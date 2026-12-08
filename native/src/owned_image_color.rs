@@ -149,9 +149,86 @@ fn validate(raw:&[u8])->Result<()>{
     }
     Ok(())
 }
-pub(crate) struct ColorTransform{
-    to_linear:Box<TransformF64BitExecutor>,
-    from_linear:Box<TransformF64BitExecutor>,
+/// Explicit, complete conventional PNG colorimetry, retained in its original
+/// integer chunk domain (gamma and white/red/green/blue xy, scaled by 100000).
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct PngColor{pub gamma:u32,pub chromaticities:[u32;8]}
+impl PngColor{
+    pub(crate) fn chunks(&self)->([u8;4],[u8;32]){
+        let mut chrm=[0u8;32];
+        for(i,v)in self.chromaticities.iter().enumerate(){chrm[i*4..i*4+4].copy_from_slice(&v.to_be_bytes());}
+        (self.gamma.to_be_bytes(),chrm)
+    }
+    pub(crate) fn digest(&self)->String{
+        let(g,c)=self.chunks();let mut hash=Sha256::new();hash.update(g);hash.update(c);format!("{:x}",hash.finalize())
+    }
+    pub(crate) fn descriptor(&self)->Value{
+        json!({"schema":"asterion.original-png-color/1","gamma":self.gamma,"chromaticities":self.chromaticities,"sha256":self.digest()})
+    }
+    pub(crate) fn from_descriptor(v:&Value)->Result<Self>{
+        if v["schema"]!="asterion.original-png-color/1"{return Err("E_TYPE: actual original PNG color descriptor".into());}
+        let gamma=u32::try_from(v["gamma"].as_u64().ok_or("E_TYPE: original PNG gamma")?)?;
+        let rows=v["chromaticities"].as_array().filter(|v|v.len()==8).ok_or("E_TYPE: original PNG chromaticity coordinates")?;
+        let mut chromaticities=[0;8];for(i,v)in rows.iter().enumerate(){chromaticities[i]=u32::try_from(v.as_u64().ok_or("E_TYPE: original PNG chromaticity")?)?;}
+        let result=Self{gamma,chromaticities};
+        if v["sha256"]!=result.digest(){return Err("E_INTEGRITY: original PNG color descriptor digest".into());}
+        Ok(result)
+    }
+}
+/// Only a complete gAMA+cHRM pair with no overriding ICC/sRGB authority
+/// establishes this color domain. The full native decode verifies the
+/// actual CRC, chunk order, terminal extent and immutable original digest.
+pub(crate) fn read_png_color(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<Option<PngColor>>{
+    let mut sig=[0u8;8];read(source,0,&mut sig,b,c)?;
+    if &sig!=b"\x89PNG\r\n\x1a\n"{return Err("E_TYPE: actual PNG signature".into());}
+    let mut at=8;let mut gamma=None;let mut chromaticities=None;
+    while at<source.len(){
+        let mut header=[0u8;8];read(source,at,&mut header,b,c)?;
+        let n=usize::try_from(u32::from_be_bytes(header[..4].try_into()?))?;
+        let start=add(at,8)?;let next=add(add(start,n)?,4)?;
+        if next>source.len(){return Err("E_TRUNCATED: original PNG color chunk".into());}
+        match &header[4..]{
+            b"iCCP"|b"sRGB"=>return Ok(None),
+            b"IDAT"=>break,
+            b"gAMA"=>{if n!=4||gamma.is_some(){return Err("E_TYPE: unique original gamma".into());}
+                let mut raw=[0;4];read(source,start,&mut raw,b,c)?;gamma=Some(u32::from_be_bytes(raw));},
+            b"cHRM"=>{if n!=32||chromaticities.is_some(){return Err("E_TYPE: unique original chromaticities".into());}
+                let mut raw=[0;32];read(source,start,&mut raw,b,c)?;let mut v=[0;8];
+                for(i,w)in raw.chunks_exact(4).enumerate(){v[i]=u32::from_be_bytes(w.try_into()?);}chromaticities=Some(v);},
+            _=>{}
+        }
+        at=next;
+    }
+    Ok(gamma.zip(chromaticities).map(|(gamma,chromaticities)|PngColor{gamma,chromaticities}))
+}
+type Mat=[[f64;3];3];
+fn apply(m:Mat,v:[f64;3])->[f64;3]{m.map(|r|r[0]*v[0]+r[1]*v[1]+r[2]*v[2])}
+fn multiply(a:Mat,b:Mat)->Mat{std::array::from_fn(|i|std::array::from_fn(|j|(0..3).map(|k|a[i][k]*b[k][j]).sum()))}
+fn diagonal(v:[f64;3])->Mat{std::array::from_fn(|i|std::array::from_fn(|j|if i==j{v[i]}else{0.}))}
+fn inverse(m:Mat)->Result<Mat>{
+    let [[a,b,c],[d,e,f],[g,h,i]]=m;
+    let adj=[[e*i-f*h,c*h-b*i,b*f-c*e],[f*g-d*i,a*i-c*g,c*d-a*f],[d*h-e*g,b*g-a*h,a*e-b*d]];
+    let det=a*adj[0][0]+b*adj[1][0]+c*adj[2][0];
+    if !det.is_finite()||det.abs()<1e-12{return Err("E_NUMERIC: nonsingular original PNG color primaries required".into());}
+    let result=adj.map(|r|r.map(|v|v/det));
+    let norm=|a:Mat|a.iter().map(|r|r.iter().map(|v|v.abs()).sum::<f64>()).fold(0.,f64::max);
+    if norm(m)*norm(result)>1e8||result.iter().flatten().any(|v|!v.is_finite()){return Err("E_NUMERIC: ill-conditioned original PNG color primaries".into());}
+    Ok(result)
+}
+const SRGB_CHRM:[u32;8]=[31270,32900,64000,33000,30000,60000,15000,6000];
+fn color_matrix(c:[u32;8])->Result<(Mat,[f64;3])>{
+    let xyz=|x:u32,y:u32|->Result<[f64;3]>{
+        if y==0||x.checked_add(y).is_none_or(|v|v>100000){return Err("E_RANGE: original PNG chromaticity simplex".into());}
+        Ok([f64::from(x)/f64::from(y),1.,f64::from(100000-x-y)/f64::from(y)])
+    };
+    let w=xyz(c[0],c[1])?;let r=xyz(c[2],c[3])?;let g=xyz(c[4],c[5])?;let b=xyz(c[6],c[7])?;
+    let primaries=std::array::from_fn(|i|[r[i],g[i],b[i]]);let scale=apply(inverse(primaries)?,w);
+    if scale.iter().any(|v|!v.is_finite()||*v<=0.){return Err("E_RANGE: original white outside admitted RGB primaries".into());}
+    Ok((multiply(primaries,diagonal(scale)),w))
+}
+pub(crate) enum ColorTransform{
+    Icc{to_linear:Box<TransformF64BitExecutor>,from_linear:Box<TransformF64BitExecutor>},
+    Png{to_linear:Mat,from_linear:Mat,gamma:f64},
 }
 impl ColorTransform{
     pub(crate) fn new(raw:&[u8])->Result<Self>{
@@ -170,15 +247,38 @@ impl ColorTransform{
             .map_err(|e|format!("E_CAPABILITY: actual ICC source-to-linear transform: {e}"))?;
         let from_linear=linear.create_transform_f64(Layout::Rgb,&source,Layout::Rgb,options)
             .map_err(|e|format!("E_CAPABILITY: actual ICC linear-to-source transform: {e}"))?;
-        Ok(Self{to_linear,from_linear})
+        Ok(Self::Icc{to_linear,from_linear})
     }
     fn transform(executor:&TransformF64BitExecutor,input:[f64;3])->Result<[f64;3]>{
         if input.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite actual color input".into());}
         let mut result=[0.;3];executor.transform(&input,&mut result).map_err(|e|format!("E_NUMERIC: actual ICC transform: {e}"))?;
         if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite actual ICC transform output".into());}Ok(result)
     }
-    pub(crate) fn linear(&self,input:[f64;3])->Result<[f64;3]>{Self::transform(&*self.to_linear,input)}
-    pub(crate) fn source(&self,input:[f64;3])->Result<[f64;3]>{Self::transform(&*self.from_linear,input)}
+    pub(crate) fn new_png(color:PngColor)->Result<Self>{
+        let gamma=f64::from(color.gamma)/100000.;
+        if !(0.01..=10.).contains(&gamma){return Err("E_RANGE: admitted original PNG transfer exponent".into());}
+        let(src,white)=color_matrix(color.chromaticities)?;let(dst,d65)=color_matrix(SRGB_CHRM)?;
+        // Relative-colorimetric Bradford adaptation between the actual
+        // encoded white and the working linear-sRGB white.
+        let bradford=[[0.8951,0.2664,-0.1614],[-0.7502,1.7135,0.0367],[0.0389,-0.0685,1.0296]];
+        let from=apply(bradford,white);let to=apply(bradford,d65);
+        if from.iter().chain(to.iter()).any(|v|!v.is_finite()||*v<=1e-8){return Err("E_NUMERIC: valid source chromatic adaptation".into());}
+        let ratios=std::array::from_fn(|i|to[i]/from[i]);
+        let adapt=multiply(multiply(inverse(bradford)?,diagonal(ratios)),bradford);
+        let to_linear=multiply(multiply(inverse(dst)?,adapt),src);let from_linear=inverse(to_linear)?;
+        Ok(Self::Png{to_linear,from_linear,gamma})
+    }
+    pub(crate) fn is_png(&self)->bool{matches!(self,Self::Png{..})}
+    pub(crate) fn linear(&self,input:[f64;3])->Result<[f64;3]>{
+        let result=match self{Self::Icc{to_linear,..}=>return Self::transform(&**to_linear,input),
+            Self::Png{to_linear,gamma,..}=>apply(*to_linear,input.map(|v|libm::pow(v.clamp(0.,1.),1./gamma)))};
+        if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: original PNG color transform".into());}Ok(result)
+    }
+    pub(crate) fn source(&self,input:[f64;3])->Result<[f64;3]>{
+        let result=match self{Self::Icc{from_linear,..}=>return Self::transform(&**from_linear,input),
+            Self::Png{from_linear,gamma,..}=>apply(*from_linear,input).map(|v|libm::pow(v.clamp(0.,1.),*gamma))};
+        if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: original PNG inverse color transform".into());}Ok(result)
+    }
 }
 pub(crate) fn srgb(value:f64)->f64{
     let value=value.clamp(0.,1.);if value<=0.0031308{12.92*value}else{1.055*libm::pow(value,1./2.4)-0.055}
@@ -213,16 +313,17 @@ pub(crate) fn png_chunk_data(raw:&[u8])->Result<Vec<u8>>{
 /// projection as resource-backed production. Profile and transform workspace
 /// are released before returning the requested bounded output.
 pub(crate) fn condition_slice(raw:&[u8],codec:&str,maximum:usize,window:Option<[u32;4]>,output:[u32;2],
-    b:&mut Budget,c:&AtomicBool)->Result<(image::RgbaImage,(u32,u32),[u32;4],String,Option<String>)>{
+    b:&mut Budget,c:&AtomicBool)->Result<(image::RgbaImage,(u32,u32),[u32;4],String,Option<String>,Option<String>)>{
     let before=b.live_bytes;
     let result=(||->Result<_>{
         let mut source=super::SliceSource(raw);
         let profile=read_profile(&mut source,codec,b,c)?;
+        let png_color=if codec=="png"&&profile.is_none(){read_png_color(&mut source,b,c)?}else{None};
         let transform=if let Some(raw)=&profile{
             b.reserve(PROFILE_WORKSPACE)?;
             b.charge(u64::try_from(raw.len())?.checked_mul(64).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: actual ICC initialization")?,c)?;
             Some(ColorTransform::new(raw)?)
-        }else{None};
+        }else if let Some(color)=png_color{b.charge(4096,c)?;Some(ColorTransform::new_png(color)?)}else{None};
         let profile_digest=profile.as_ref().map(|raw|format!("{:x}",Sha256::digest(raw)));
         let(image,extent,selected,digest)=match codec{
             "png"=>super::decode_png_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),b,c)?,
@@ -230,7 +331,7 @@ pub(crate) fn condition_slice(raw:&[u8],codec:&str,maximum:usize,window:Option<[
             "webp"=>super::decode_webp_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),b,c)?,
             _=>return Err("E_TYPE: actual original still-image codec".into())
         };
-        Ok((image,extent,selected,digest,profile_digest))
+        Ok((image,extent,selected,digest,profile_digest,png_color.map(|v|v.digest())))
     })();
     let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: managed image output bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: managed source projection memory")?);
