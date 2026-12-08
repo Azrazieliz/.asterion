@@ -377,6 +377,13 @@ continuation. No other branch is merged or changed.
   readback and cancellation. This is native reader source, not a Nexus or
   device change, and does not claim fast arbitrary seek through delta frames.
 
+- Native GIF playback now indexes real image packet controls and exact
+  centisecond timing, respects declared finite/infinite play counts, and
+  composites through only the requested frame via the owned decoder. It
+  does not retain every decoded frame or substitute a still preview. The
+  encoded-GIF read remains bounded as a whole; the streamed large-animation
+  route remains APNG.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

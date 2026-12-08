@@ -149,6 +149,13 @@ fn image_in(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<ima
     }
     let id=resource_id(value)?;
     let source=Resource::with_grant(grant,id)?;let length=source.size;
+    if length>=6&&matches!(grant.read(id,0,6)?.as_slice(),b"GIF87a"|b"GIF89a"){
+        let raw=grant.all(id,64<<20,c)?;let _raw=grant.hold(raw.capacity()as u64+64)?;
+        let mut decode=crate::owned_inference::Budget::new(grant.memory(),grant.work_remaining());
+        let result=crate::owned_video::gif_preview(&raw,time_ms,&mut decode,c);
+        grant.charge(decode.work)?;
+        return result;
+    }
     if let Some(timeline)=png_timeline_read(source,length,grant.memory(),c,&|work|grant.charge(work))?{
         let _timeline=grant.hold(timeline.memory()?)?;
         let _reader=grant.hold(64<<10)?;
@@ -893,6 +900,14 @@ pub(super) fn info_granted(grant:&Grant<'_>,snapshot:&Value,id:&str,c:&AtomicBoo
                 grant.charge(timeline.denominator.bits().div_ceil(8)*16+64)?;
                 out["playable"]=json!(true);out["durationMs"]=json!(timeline.duration_ms()?);
                 out["frames"]=json!(timeline.delays.len());out["playCount"]=json!(timeline.plays);out["medium"]=json!("animation");}
+        }else if mime=="image/gif"{
+            let raw=grant.all(resource,64<<20,c)?;let _raw=grant.hold(raw.capacity()as u64+64)?;
+            let mut decode=crate::owned_inference::Budget::new(grant.memory(),grant.work_remaining());
+            let timeline=crate::owned_video::gif_clock(&raw,&mut decode,c);
+            grant.charge(decode.work)?;let timeline=timeline?;let _clock=grant.hold(timeline.resident_bytes())?;
+            out["playable"]=json!(timeline.duration_centiseconds>0);
+            out["durationMs"]=json!(timeline.duration_centiseconds.checked_mul(10).ok_or("E_LIMIT: GIF presentation duration")?);
+            out["frames"]=json!(timeline.frames());out["playCount"]=json!(timeline.plays);out["medium"]=json!("animation");
         }else if matches!(mime,"audio/wav"|"audio/x-wav"|"audio/wave")||value["codec"]=="pcm"||value["audio"].is_object(){
             let audio=audio_in(&grant,snapshot,&json!({"object":id,"frames":0}),c)?;
             out["playable"]=json!(true);out["medium"]=json!("audio");

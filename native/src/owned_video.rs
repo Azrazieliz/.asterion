@@ -1460,3 +1460,143 @@ mod gif_export_observation_tests {
         assert!(observe(&bytes).is_err());
     }
 }
+
+pub(crate) struct GifClock{
+    delays:Vec<u16>, pub duration_centiseconds:u64, pub plays:u64, pub width:u16, pub height:u16,
+}
+impl GifClock{
+    pub(crate) fn frames(&self)->usize{self.delays.len()}
+    pub(crate) fn resident_bytes(&self)->u64{(self.delays.capacity()as u64)*2+4096}
+    fn frame_at(&self,milliseconds:u64)->Result<usize>{
+        if self.duration_centiseconds==0{return Err("E_CLOCK: GIF has no positive presentation interval".into());}
+        let elapsed=milliseconds/10;
+        if self.plays>0&&self.duration_centiseconds.checked_mul(self.plays).is_some_and(|end|elapsed>=end){
+            return Ok(self.delays.len()-1);
+        }
+        let mut clock=elapsed%self.duration_centiseconds;
+        for (index,delay) in self.delays.iter().enumerate(){
+            let delay=u64::from(*delay);if clock<delay{return Ok(index);}clock-=delay;
+        }
+        Err("E_INTEGRITY: exact GIF presentation interval coverage".into())
+    }
+}
+/// Index only actual GIF controls and packet extents; no raster decoding or
+/// retained image planes is needed to choose the presentation frame.
+pub(crate) fn gif_clock(bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<GifClock>{
+    let mut source=GifSource{bytes,at:0};
+    let signature=source.take(6)?;
+    if signature!=b"GIF87a"&&signature!=b"GIF89a"{return Err("E_MEDIA: GIF signature".into());}
+    let descriptor=source.take(7)?;
+    let width=le16(descriptor,0)?;let height=le16(descriptor,2)?;
+    if width==0||height==0{return Err("E_RANGE: actual GIF canvas".into());}
+    let global=gif_palette(&mut source,descriptor[4],b,c)?;
+    let mut pending=None;let mut repeat=None;let mut ended=false;
+    let mut delays=Vec::new();let mut duration_centiseconds=0u64;
+    while source.at<bytes.len(){
+        b.charge(32,c)?;
+        match source.byte()?{
+            0x3b=>{ended=true;break;}
+            0x21=>match source.byte()?{
+                0xf9=>{
+                    if pending.is_some()||source.byte()?!=4{return Err("E_INTEGRITY: actual GIF frame control".into());}
+                    let control=source.take(4)?;
+                    if control[0]&0xe2!=0||(control[0]>>2)&7>3||source.byte()?!=0{
+                        return Err("E_CAPABILITY: unsupported GIF automatic playback control".into());}
+                    pending=Some(le16(control,1)?);
+                }
+                0xff=>{
+                    if source.byte()?!=11{return Err("E_ENCODING: actual GIF application header".into());}
+                    let name=source.take(11)?;
+                    if name==b"NETSCAPE2.0"||name==b"ANIMEXTS1.0"{
+                        if repeat.is_some()||source.byte()?!=3||source.byte()?!=1{return Err("E_INTEGRITY: actual GIF play count extension".into());}
+                        repeat=Some(le16(source.take(2)?,0)?);
+                        if source.byte()?!=0{return Err("E_ENCODING: GIF play count terminator".into());}
+                    }else{source.sub_blocks(bytes.len(),false,b,c)?;}
+                }
+                0xfe=>{source.sub_blocks(bytes.len(),false,b,c)?;}
+                _=>return Err("E_CAPABILITY: unsupported GIF rendered extension".into()),
+            },
+            0x2c=>{
+                let header=source.take(9)?;let x=u32::from(le16(header,0)?);let y=u32::from(le16(header,2)?);
+                let w=u32::from(le16(header,4)?);let h=u32::from(le16(header,6)?);
+                if w==0||h==0||x+w>u32::from(width)||y+h>u32::from(height)||header[8]&0x18!=0
+                    ||gif_palette(&mut source,header[8],b,c)?.or(global).is_none(){
+                    return Err("E_ENCODING: actual GIF frame extent and palette".into());
+                }
+                if !(2..=8).contains(&source.byte()?){return Err("E_ENCODING: GIF actual raster code size".into());}
+                let at=source.at;source.sub_blocks(bytes.len(),false,b,c)?;
+                if source.at<=at+1{return Err("E_TRUNCATED: GIF has no source raster".into());}
+                if delays.len()>=100_000{return Err("E_LIMIT: actual GIF frame clock".into());}
+                if delays.len()==delays.capacity(){
+                    let new=delays.capacity().saturating_mul(2).max(16).min(100_000);
+                    b.reserve(u64::try_from(amount(new,2)?)?)?;let old=delays.capacity();
+                    delays.try_reserve_exact(new-delays.len())?;b.release(u64::try_from(amount(old,2)?)?);
+                }
+                let delay=pending.take().unwrap_or(0);
+                duration_centiseconds=duration_centiseconds.checked_add(u64::from(delay)).ok_or("E_LIMIT: actual GIF cycle time")?;
+                delays.push(delay);
+            }
+            _=>return Err("E_ENCODING: actual GIF block header".into()),
+        }
+    }
+    if !ended||source.at!=bytes.len()||pending.is_some()||delays.is_empty(){
+        return Err("E_TRUNCATED: actual GIF clock trailer and complete frame controls".into());
+    }
+    let plays=match repeat{None=>1,Some(0)=>0,Some(repeat)=>u64::from(repeat)+1};
+    Ok(GifClock{delays,duration_centiseconds,plays,width,height})
+}
+
+#[derive(Debug)]
+struct GifPreviewSelected;
+impl std::fmt::Display for GifPreviewSelected{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("selected presentation frame decoded")}
+}
+impl std::error::Error for GifPreviewSelected{}
+
+/// Decode through the selected real presentation frame, keeping only the
+/// compositing canvas and the selected output. Later rasters are not decoded.
+pub(crate) fn gif_preview(bytes:&[u8],milliseconds:u64,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
+    let before=b.live_bytes;
+    let clock=gif_clock(bytes,b,c)?;
+    b.charge(u64::try_from(clock.frames())?,c)?;
+    let target=clock.frame_at(milliseconds)?;
+    let pixels=amount(usize::from(clock.width),usize::from(clock.height))?;
+    let limits=json!({"maximumFrames":clock.frames(),"maximumFramePixels":pixels,"maximumPixels":amount(pixels,clock.frames())?,
+        "maximumMetadataBytes":amount(clock.frames(),1024)?.checked_add(bytes.len()).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: actual GIF metadata")?,
+        "maximumEncodedFrameBytes":bytes.len()});
+    let mut selected=None;
+    let result=gif(bytes,&limits,b,c,Some(&mut |index,image,b|{
+        if index==target{
+            b.reserve(u64::try_from(amount(pixels,4)?)?)?;
+            selected=Some(image.clone());
+            return Err(Box::new(GifPreviewSelected));
+        }
+        Ok(())
+    }));
+    b.live_bytes=before;
+    match result{
+        Err(cause) if cause.is::<GifPreviewSelected>()=>{
+            b.charge(0,c)?;
+            let image=selected.ok_or("E_INTERNAL: selected native GIF frame missing")?;
+            b.reserve(u64::try_from(amount(pixels,4)?)?)?;Ok(image)
+        }
+        Err(cause)=>Err(cause),
+        Ok(_)=>Err("E_INTEGRITY: actual selected GIF frame was not presented".into()),
+    }
+}
+
+#[cfg(test)]
+mod native_gif_playback_tests{
+    use super::*;
+    #[test]
+    fn native_gif_stops_on_actual_finite_clock_and_composites_only_through_the_requested_frame(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<20,1<<22);
+        let bytes=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff\x21\xf9\x04\x00\x07\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+        let clock=gif_clock(bytes,&mut b,&cancel).unwrap();
+        assert_eq!(clock.duration_centiseconds,7);
+        assert_eq!(clock.plays,1);
+        assert_eq!(gif_preview(bytes,50_000,&mut b,&cancel).unwrap().get_pixel(0,0).0,[255,0,0,255]);
+        assert!(gif_preview(&bytes[..bytes.len()-1],0,&mut b,&cancel).is_err());
+    }
+}
