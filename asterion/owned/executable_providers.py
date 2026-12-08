@@ -377,6 +377,7 @@ class ExecutableNativeConstructor:
                         for name in ("apng","gif","ugoira","mov"):
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,**({"gifPolicy":gif} if name=="gif" else {}))
                         spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[],"sourcePose":spatial["source_pose"],"duration":None,"loopPolicy":"native"}
+                        from ..knowledge_motion import mechanical_fields_contract
                         spatial_operation="produce/spatial/"+label
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,
                             "contract":contract(spatial_operation,["instruction","seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
@@ -386,9 +387,7 @@ class ExecutableNativeConstructor:
                             "inputSlots":[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
                                 "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}],
                             "cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,"multiple":True,"required":False,
-                                "requiredContract":ordinary_contract("motion","mechanical-fields",["start","end","receiver","correspondence","receiverState","correspondenceState","drivers","periods"],
-                                    ["state","clock","fields","retargeting","source","receiverModified","sourceAuthorityUnchanged","empiricalAcceptance"],
-                                    nullable=["receiver","correspondence","receiverState","correspondenceState","drivers","periods"]),"requiredRelatedContracts":related_verifier()}],
+                                "requiredContract":mechanical_fields_contract(),"requiredRelatedContracts":related_verifier()}],
                             "parameterControls":[*controls,{"id":"loopPolicy","label":"Trajectory continuity","type":"choice","default":"native",
                                 "options":[{"value":"native","label":"Use native motion continuity"},{"value":"periodic","label":"Require closed loop"},{"value":"finite","label":"Finite trajectory"}]}],
                             "inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
