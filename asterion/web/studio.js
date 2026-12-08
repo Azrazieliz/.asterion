@@ -1505,6 +1505,16 @@ async function production(card, expanded) {
           if(["number","integer"].includes(field.type)&&!(field.nullable&&value===null)&&(!Number.isFinite(value)||field.type==="integer"&&!Number.isInteger(value)||field.minimum!=null&&value<field.minimum||field.maximum!=null&&value>field.maximum))throw new Error("Set "+(field.label||words(field.id))+" within its native control range.");
         }
         const inputs={...cooperationInputs(local),...(ownMethod ? ownMethod.bind():{})};
+        if(d.studyForm){
+          const baseline={},candidate={};
+          for(const field of controls){
+            if(!Object.hasOwn(task.parameters,field.id))continue;
+            if(field.id.startsWith("study.Baseline."))baseline[field.id.slice("study.Baseline.".length)]=task.parameters[field.id];
+            else if(field.id.startsWith("study.Candidate."))candidate[field.id.slice("study.Candidate.".length)]=task.parameters[field.id];
+          }
+          if(d.inputSlots?.length){baseline.nativeInputs={...task.inputs};candidate.nativeInputs={...task.inputs};}
+          inputs.baselineInputs=baseline;inputs.candidateInputs=candidate;
+        }
         if(!Object.hasOwn(fixed,"instruction")&&(d.contract?.inputs?.instruction||Object.hasOwn(defaults,"instruction")))inputs.instruction=optional.open?instructions.value:"";
         if(d.producerRole){const offer=local.taskProducer;if(!offer)throw new Error("Choose an attached executable with the required native construction role.");
           inputs.producer={namespace:offer.namespace,revision:offer.revision,operation:offer.operation,constructionRole:offer.constructionRole,inputs:producerInputs(offer,task),
