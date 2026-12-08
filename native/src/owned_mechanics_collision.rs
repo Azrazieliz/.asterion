@@ -800,6 +800,60 @@ fn joined_collar(a:[Point;3],z:[Point;3],one:&Triangle,two:&Triangle,fraction:f6
 #[path="owned_mechanics_thickness_support.rs"]mod thickness_support;
 #[path="owned_mechanics_normal_motion.rs"]mod normal_motion;
 
+fn observed_grazing_margin(source:&Value,path:&Path<'_>,time:f64,segment:Segment,minimum_width:f64,program:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let value=|u:Range,rate:bool,b:&mut Budget|->Result<Range>{
+        let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+        let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+        if rate{
+            Ok(interval::evaluate_with_rate(source,&state,&|i|path.acceleration(i,u),program,b,c)?.1)
+        }else{interval::evaluate(source,&state,program,b,c)}
+    };
+    let sign=|v:Range|if !v.defined{None}else if v.low>0.{Some(Ordering::Greater)}else if v.high<0.{Some(Ordering::Less)}
+        else if v.low==0.&&v.high==0.{Some(Ordering::Equal)}else{None};
+    let (a,z)=(segment.low,segment.high);
+    let direction=value(Range::interval(a,z),true,b)?;
+    let monotone=direction.defined&&(direction.low>0.||direction.high<0.);
+    let start=sign(value(Range::exact(a),false,b)?);let end=sign(value(Range::exact(z),false,b)?);
+    let endpoints=[start==Some(Ordering::Equal),end==Some(Ordering::Equal)];
+    if endpoints.into_iter().any(|v|v){
+        b.reserve(1024)?;
+        return Ok(Some(json!({"state":"exact-retained-endpoint-grazing","parameter":if endpoints[0]&&endpoints[1]{vec![a,z]}
+            else if endpoints[0]{vec![a]}else{vec![z]},"uniqueWithinCell":monotone,
+            "sourceMarginRatePerSecond":if direction.defined{Some([direction.low,direction.high])}else{None},
+            "squaredMarginOnly":true,"dynamicContactLoad":false})));
+    }
+    let (Some(first),Some(last))=(start,end)else{return Ok(None);};
+    if !monotone||first==last{return Ok(None);}
+    let(mut low,mut high)=(a,z);
+    for _ in 0..53{
+        if high-low<=minimum_width{break;}
+        let mid=low+(high-low)*0.5;
+        if mid<=low||mid>=high{break;}
+        let middle=sign(value(Range::exact(mid),false,b)?);
+        if middle.is_none(){
+            // Outward arithmetic often encloses zero at an exactly
+            // representable root. Keep the two certified outside signs
+            // and narrow the bracket from both sides instead of choosing
+            // a direction from an unproved midpoint sign.
+            let (left,right)=(low+(mid-low)*0.5,mid+(high-mid)*0.5);
+            if left<=low||right>=high{break;}
+            let x=sign(value(Range::exact(left),false,b)?);let y=sign(value(Range::exact(right),false,b)?);
+            if x==Some(Ordering::Equal){low=left;high=left;break;}
+            if y==Some(Ordering::Equal){low=right;high=right;break;}
+            if x==Some(first)&&y==Some(last){low=left;high=right;continue;}
+            break;
+        }
+        let middle=middle.ok_or("E_INVARIANT: actual grazing midpoint sign")?;
+        if middle==Ordering::Equal{low=mid;high=mid;break;}
+        if middle==first{low=mid;}else if middle==last{high=mid;}else{return Ok(None);}
+    }
+    b.reserve(1024)?;
+    Ok(Some(json!({"state":"unique-grazing-from-opposite-signed-source-margin",
+        "parameterEnclosure":[low,high],"uniqueWithinCell":true,"sourceMarginRatePerSecond":[direction.low,direction.high],
+        "squaredMarginOnly":true,"dynamicContactLoad":false})))
+}
+
 fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
     law:Option<BoundaryLaw<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     pair_with_join(first,second,triangles,sources,path,time,program,policy,law,None,b,c)
@@ -1150,6 +1204,9 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
             "localEdge":[edge,(edge+1)%3],"edgeParameter":[bounds[0].low,bounds[0].high],
             "faceBarycentric":bounds[1..].iter().map(|value|[value.low,value.high]).collect::<Vec<_>>(),
             "barycentricCornerOrder":[1,2,0]}));
+        let grazing=if let Some((proof,_,false))=normalized_envelope{
+            if let Some((_,margin))=proof.margin{observed_grazing_margin(margin,path,time,segment,width,program,b,c)?}else{None}
+        }else{None};
         let contact_patch=planar_contact.map(|(axis,kind,a,z)|json!({"planeAxis":axis,"predicate":kind,
             "localWitness":[a,z],"exactCommonAffinePlane":exact_affine_plane,
             "planeAxisFrame":if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},
@@ -1227,6 +1284,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 "exactMaterialAnchorOffsetMetres":p.direction,"exactCoplanarVertices":p.exact_outward_plane_vertices,
                 "admittedConstraint":if admitted_thick{admitted_constraint}else{None},
                 "scope":"exact constant offset; independently directed outward support despite relative tangential deformation; no load claim"})),
+            "independentSignedGapGrazingOccurrence":grazing,
             "exactNormalizedAnchorEnvelope":normalized_envelope.map(|(p,v,strict)|json!({
                 "signedCornerIncidence":if p.weights.iter().all(|r|r.contains(&1.)){Some(p.anchors)}else{None},
                 "signedMaterialBarycentric":p.weights,"exactOutwardPlaneVertices":p.exact_outward_plane_vertices,
@@ -1777,6 +1835,17 @@ mod translated_contact_tests{
         assert_eq!(records[0]["classification"],"proved-admitted-source-gap-nonpenetration-contact-possible");
         assert_eq!(records[0]["exactNormalizedAnchorEnvelope"]["gapVersusExactThicknessSum"],"at-least");
         assert!(records[0]["exactNormalizedAnchorEnvelope"]["absoluteSourceGapMetres"].is_null());
+        assert_eq!(records[0]["independentSignedGapGrazingOccurrence"]["state"],"exact-retained-endpoint-grazing");
+        let margin=json!({"op":"sub","args":[phase,0.0625]});
+        for axis in 0..3{
+            grazes[3]["position"][axis]["args"][0]["args"][1]=json!({"op":"mul","args":[margin,margin]});
+        }
+        let inside=pair(0,1,&triangles,&grazes,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        let event=&inside["intervals"][0]["independentSignedGapGrazingOccurrence"];
+        assert_eq!(event["state"],"unique-grazing-from-opposite-signed-source-margin");
+        let bracket=event["parameterEnclosure"].as_array().unwrap();
+        let (lo,hi)=(bracket[0].as_f64().unwrap(),bracket[1].as_f64().unwrap());
+        assert!(lo<=0.5&&hi>=0.5&&hi-lo<0.002);
         for axis in 0..3{grazes[3]["position"][axis]["args"][0]["args"][0]=json!(0.125);}
         let penetration=pair(0,1,&triangles,&grazes,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_ne!(penetration["state"],"proved");

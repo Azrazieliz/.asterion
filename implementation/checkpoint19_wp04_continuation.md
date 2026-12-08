@@ -2161,8 +2161,12 @@ continuation. No other branch is merged or changed.
   exact nonnegative squared margin above the signed thickness. Even
   when a retained interval includes a zero margin, independently
   opposed finite supports can certify nonpenetration without claiming
-  persistent contact or inventing a grazing time. Negative baseline,
-  unbound directions, and actual penetration do not inherit this proof.
+  persistent contact. When the original margin also has an exact endpoint
+  zero or independent derivative and opposite signs across the cell,
+  a separate observation records the actual endpoint or bounded unique
+  interior grazing occurrence. An unresolved interval remains possible
+  contact only; negative baseline, unbound directions and penetration
+  do not inherit this proof.
 
 ## Open entry points
 
