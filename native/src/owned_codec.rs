@@ -678,16 +678,10 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     let retained=output_extent.checked_mul(64).ok_or("E_LIMIT: native image value tree")?;
                     b.reserve(retained)?;
                     let result=(||->Result<Value>{
-                        let(image,(width,height),selected,mime,implementation)=if format==image::ImageFormat::Png{
-                            let(image,extent,selected)=crate::owned_video::decode_png_conditioning(&bytes,maximum,window,[w,h],b,c)?;
-                            (image,extent,selected,"image/png","bounded-png-scanline-adam7")
-                        }else if format==image::ImageFormat::Jpeg{
-                            let(image,extent,selected)=crate::owned_video::decode_jpeg_conditioning(&bytes,maximum,window,[w,h],b,c)?;
-                            (image,extent,selected,"image/jpeg","bounded-jpeg-mcu-strips")
-                        }else{
-                            let(image,extent,selected)=crate::owned_video::decode_webp_conditioning(&bytes,maximum,window,[w,h],b,c)?;
-                            (image,extent,selected,"image/webp","bounded-webp-rolling-scanlines")
-                        };
+                        let(codec,mime,implementation)=if format==image::ImageFormat::Png{("png","image/png","bounded-png-scanline-adam7")}
+                            else if format==image::ImageFormat::Jpeg{("jpeg","image/jpeg","bounded-jpeg-mcu-strips")}
+                            else{("webp","image/webp","bounded-webp-rolling-scanlines")};
+                        let(image,(width,height),selected,digest,profile_digest)=crate::owned_video::image_color::condition_slice(&bytes,codec,maximum,window,[w,h],b,c)?;
                         let conversion=(||->Result<Vec<f32>>{
                             b.charge(output_extent,c)?;
                             let mut values=Vec::new();values.try_reserve_exact(usize::try_from(output_extent)?)?;
@@ -696,10 +690,10 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                         })();
                         drop(image);b.release(rgba_bytes);
                         let values=conversion?;
-                        let mut hash=Sha256::new();for chunk in bytes.chunks(65536){b.charge(chunk.len()as u64,c)?;hash.update(chunk);}
-                        Ok(json!({"pixels":{"shape":[1,channels,h,w],"values":values},"sourceSha256":format!("{:x}",hash.finalize()),
+                        Ok(json!({"pixels":{"shape":[1,channels,h,w],"values":values},"sourceSha256":digest,
                             "native":{"mime":mime,"width":width,"height":height,"originalResourcePreserved":true,"presentationOrientationApplied":true,
-                                "colorSpace":"actual decoded source code values; original color-profile bytes retained",
+                                "colorSpace":if profile_digest.is_some(){"sRGB from authenticated original ICC; linear-light premultiplied filtering"}else{"actual decoded source code values; original color-profile bytes retained"},
+                                "iccProfileSha256":profile_digest,
                                 "conditioning":{"width":w,"height":h,"channels":channels,"filter":"lanczos3",
                                     "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
                                     "implementation":implementation,"fullOriginalDecodedCanvasRetained":false,
