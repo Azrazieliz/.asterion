@@ -297,3 +297,59 @@ def test_force_fade_enrollment_requires_opened_evidence_and_never_grants_hidden_
         owned_force_envelope({**driver,"stateLaw":[{"op":"coordinate","index":0}]},evidence)
     with pytest.raises(OwnedFault):
         owned_force_envelope({**driver,"forcePlacementEnvelope":{**driver["forcePlacementEnvelope"],"maximumGain":1.1}},evidence)
+
+
+def test_two_clips_use_the_same_immutable_motion_on_different_actual_phase_clocks():
+    """Deferred qualification: one original Motion, two simultaneous clip instances."""
+    filename=os.environ.get("ASTERION_WP04_REPEATED_SINGLE_MOTION_QUALIFICATION_CASE")
+    if not filename:
+        raise OwnedFault("unacquired_acceptance_case","Freeze E04 artwork with two actual independent placements of one selected Motion")
+    case=json.loads(Path(filename).read_text("utf-8"))
+    if case.get("schema")!="asterion.e04-repeated-motion-placement-qualification/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied","Repeated Motion qualification needs separate execution authorization")
+    library=NativeLibrary(case["nativeLibrary"])
+    produced=case["produced"]
+    with library.open(produced["package"],**produced["openOptions"]) as session:
+        motion=_value(session,produced,"/payload/motionConstruction")
+        verification=_value(session,produced,"/payload/motionVerification")
+    assert verification["complete"] is True and verification["coherent"] is True
+    sampled=motion["sampled"]
+    calls=sampled["calls"]
+    assert len(motion["sources"])==1 and len(calls)==2 and calls[0]["pin"]==calls[1]["pin"]
+    assert [c["sampleCallIndex"] for c in calls]==[0,1]
+    assert all(c["sourceIndex"]==0 and c["placement"]["sourcePin"]==c["pin"] for c in calls)
+    assert calls[0]["placement"]["clipId"]!=calls[1]["placement"]["clipId"]
+    assert calls[0]["invocation"]["result"]["clock"]["times"]!=calls[1]["invocation"]["result"]["clock"]["times"]
+    times=list(map(_time,sampled["times"]))
+    duration=_time(sampled["duration"])
+    delay=times[1]-times[0]
+    expected={}
+    for call in calls:
+        p=call["placement"]
+        raw=call["invocation"]["result"]
+        assert raw["source"]==call["pin"] and len(raw["fields"])==len(call["fields"])==1
+        driver=raw["fields"][0]["nativeDriver"]
+        assert driver["composition"]=="additive" and driver.get("weightKnots") is None
+        shift=duration-p["firstFrame"]*delay+_time(p["phaseOffset"])
+        spectra=[]
+        for k,(time,actual) in enumerate(zip(times,call["fields"][0]["samples"],strict=True)):
+            value,rate=_field_value(driver,time+shift)
+            gain,gain_rate=_gate(k,p,delay)
+            projected=[gain*x for x in value]
+            velocity=[gain*y+gain_rate*x for x,y in zip(value,rate,strict=True)]
+            _same(actual["value"],projected);_same(actual["derivative"],velocity)
+            spectra.append((projected,velocity))
+        expected[p["clipId"]]=spectra
+    point=case["commonUnanchoredPoint"]
+    overlap=False
+    for i,frame in enumerate(motion["solved"]["frames"]):
+        active=[]
+        for goal in frame["goals"]:
+            clip=goal["source"].get("placementId")
+            if goal["point"]==point and clip in expected:
+                value,rate=expected[clip][i]
+                _same(goal["value"],value);_same(goal["velocity"],rate)
+                if any(abs(x)>1e-7 for x in value):
+                    active.append(clip)
+        overlap|=len(set(active))==2
+    assert overlap

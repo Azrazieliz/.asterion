@@ -340,8 +340,9 @@ def _schedule_functions(functions, define, call, policy):
             Q("eq",G(actual_field,"/observationPlan",C(None)),C(None)))),
             Q("in",actual_id,{"op":"keys","value":bound_periods}),
             Q("eq",G(actual_field,"/nativeDriver/period"),At(bound_periods,actual_id)))))
-    samples = L([("observation", At(V("sources"), V("sourceIndex"))),
-        ("placement",Call("artwork.place.for-source",V("admittedPlacements"),V("sourceIndex"))),
+    samples = L([("slot",At(V("callSlots"),V("sampleCallIndex"))),
+        ("sourceIndex",G(V("slot"),"/sourceIndex")),("observation", At(V("sources"), V("sourceIndex"))),
+        ("placement",G(V("slot"),"/placement")),
         ("choices", choices),
         ("selectedPeriods",Obj(Map(V("choices"),List(G(V("item"),"/driver"),G(V("item"),"/choice/period"))))),
         ("sourceTimes",T(placed,Map(V("times"),_rational(V("item"),offset=G(placement,"/sourceTimeShift"))),V("times"))),
@@ -353,12 +354,17 @@ def _schedule_functions(functions, define, call, policy):
             T(placed,placement_source_check,C(True))),
             R(source=G(V("observation"), "/source"), pin=G(V("observation"), "/pin"), invocation=V("called"),
                 correspondence=V("correspondence"), choices=V("choices"),placement=placement,
+                sourceIndex=V("sourceIndex"),sampleCallIndex=V("sampleCallIndex"),
                 fields=Map(G(V("sampled"), "/fields"), Merge(T(placed,
                     T(rephase_force(V("field")),Call("artwork.placeForce.project",V("field"),placement,V("times")),
                         T(rephase_soft(V("field")),Call("artwork.placeSoft.project",V("field"),placement,V("times")),
-                            Call("artwork.place.project-field",V("field"),placement,V("times")))),V("field")), R(sourceIndex=V("sourceIndex"),
+                            Call("artwork.place.project-field",V("field"),placement,V("times")))),V("field")), R(sourceIndex=V("sourceIndex"),sampleCallIndex=V("sampleCallIndex"),placementId=G(placement,"/clipId",C(None)),
                     mapping=At(G(V("correspondence"), "/bindings"), G(V("field"), "/id")))), "field")),
             "actual-retargeted-Motion-samples-and-complete-artwork-clock"))
+    define("clip-call-slots",["admittedPlacements","sources"],_flat(Map(Range(C(0),Len(V("sources"))),L([
+        ("selected",Call("artwork.place.for-source",V("admittedPlacements"),V("sourceIndex"))),
+    ], T(Q("eq",Len(V("selected")),C(0)),List(R(sourceIndex=V("sourceIndex"),placement=C(None))),
+        Map(V("selected"),R(sourceIndex=V("sourceIndex"),placement=V("item"))))),"sourceIndex")))
     define("sample-clock", ["artwork", "receiver", "sources", "requestedDuration", "count","placements"], L([
         ("duration", _rational(V("requestedDuration"))),
         ("clock", Require(Q("gt", V("duration"), C({"numerator": 0, "denominator": 1})), C(True), "positive-artwork-playback-duration")),
@@ -367,7 +373,8 @@ def _schedule_functions(functions, define, call, policy):
         ("delay",_rational(V("duration"),scale=R(numerator=C(1),denominator=V("count")))),
         ("times", Map(Range(C(0), Z("add", V("count"), C(1))), _rational(V("delay"),scale=V("item")))),
         ("admittedPlacements",Call("artwork.place.admit",V("placements"),V("artwork"),V("sources"),V("duration"),V("count"),V("delay"))),
-        ("calls", Map(Range(C(0), Len(V("sources"))), samples, "sourceIndex")),
+        ("callSlots",call("clip-call-slots",V("admittedPlacements"),V("sources"))),
+        ("calls", Map(Range(C(0), Len(V("callSlots"))), samples, "sampleCallIndex")),
         ("fields",_flat(Map(V("calls"),G(V("item"),"/fields")))),
         ("physicalPlacement",Q("gt",Len(Filter(V("admittedPlacements"),Q("in",G(V("item"),"/effectScope"),physical_scopes))),C(0))),
         ("forcePlacement",Both(V("physicalPlacement"),Q("gt",Len(Filter(V("fields"),external_force(V("item")))),C(0)))),
@@ -426,7 +433,10 @@ def _coupled_functions(functions, define, call, policy):
             velocity=T(Q("eq", G(V("field"), "/effect"), C("displacement")), Call("style.scale", V("velocity"), V("weight")), V("velocity")),
             combination=G(native_driver, "/composition", C("exclusive")),
             objectiveWeight=T(Q("eq", G(V("field"), "/effect"), C("soft-trajectory")), G(native_driver, "/stiffness"), C(policy["goalWeight"])),
-            source=R(pin=G(V("field"), "/source"), driver=G(V("field"), "/id")), binding=G(V("field"), "/mapping")))
+            source=Merge(R(pin=G(V("field"), "/source"), driver=G(V("field"), "/id")),
+                T(Q("eq",G(V("field"),"/placementId",C(None)),C(None)),R(),
+                    R(placementId=G(V("field"),"/placementId"),sampleCallIndex=G(V("field"),"/sampleCallIndex")))),
+            binding=G(V("field"), "/mapping")))
     define("goals", ["artwork", "fields", "sampleIndex"], _flat(Map(Filter(V("fields"), Q("in", G(V("item"), "/effect"),
         C(["displacement", "soft-trajectory", "hard-contact"]))), L([
             ("region", call("region", V("artwork"), G(V("field"), "/mapping/region"))),

@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:32 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `d65d49ae6469d391b29b161c28f1527b86088094`.
+this update: `e38db6385a6b57f7b6ff45460f3e46347ec83566`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3123,3 +3123,19 @@ a substituted midpoint copied into both native metadata and conventional
 coefficients fails the independent affine check. Future fixture source
 covers no-grant, conflicting original seam, substituted targets and
 weights. No runtime or creative acceptance was performed.
+
+### Independently placed instances of one immutable Motion
+
+Direct E04 artwork composition can now place one selected native Motion
+multiple times without requiring the owner to duplicate its Library
+source. Distinct clip instances retain their identities, original
+source pin, exact independent phase and sampling receipts. The ordinary
+additive displacement solver consumes each actual projected instance,
+including overlaps, and closure is invoked on each clip separately.
+Physical receipts use the actual sampling call rather than assuming the
+source index equals it. Repeating a physical source remains open until
+its independently observed force/contact lineage can identify separate
+instances. Existing stationary and unplaced hard-goal identities are
+unchanged. The future qualification fixture independently reconstructs
+both shifted trajectories and verifies simultaneous contributions at
+one original artwork point. No runtime validation was executed.

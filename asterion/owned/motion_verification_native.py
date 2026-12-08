@@ -134,7 +134,9 @@ def verification_functions():
             integer("sub",length(get(var("prepared"),"/sampled/times")),const(1)),raster("end"),get(var("selected"),"/fields"),get(var("prepared"),"/receiver")),get(var("measured"),"/endByDriver")),ledgers=get(var("measured"),"/ledgers"))
     artwork_production=bind([("measured",call("motion.observation.collect",get(var("prepared"),"/solved/observationFrames",[]),get(var("selected"),"/pin")))],artwork_production)
     f["motion.verify.artwork"]=function(["prepared","raster","producer"],bind([
-        ("checks",map_(actual,"selected",call("motion.verify.source",get(var("selected"),"/source"),get(var("selected"),"/pin"),artwork_production))),
+        ("checks",map_(actual,"selected",merge(
+            call("motion.verify.source",get(var("selected"),"/source"),get(var("selected"),"/pin"),artwork_production),
+            record(placementId=get(var("selected"),"/placement/clipId",None),sampleCallIndex=get(var("selected"),"/sampleCallIndex",None))))),
     ],record(complete=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/complete"))),length(var("checks"))),
         coherent=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/coherent"))),length(var("checks"))),sources=var("checks"),
         scope=const("every-selected-independent-Motion-complete-owned-closure-obligations"))))

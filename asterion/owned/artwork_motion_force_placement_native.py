@@ -133,7 +133,7 @@ def force_placement_functions():
     independently_expected_gain_rate=T(Both(windowed_soft,inside),
         T(Q("lt",into,ramp_in),bernstein_rate(into,ramp_in,"fadeInSeconds",1),
             T(Q("lt",until,ramp_out),bernstein_rate(until,ramp_out,"fadeOutSeconds",-1),C(0.0))),C(0.0))
-    call_row=At(G(sampled,"/calls"),G(V("field"),"/sourceIndex"))
+    call_row=At(G(sampled,"/calls"),G(V("field"),"/sampleCallIndex",G(V("field"),"/sourceIndex")))
     owners=Map(fields,L([
         ("receipt",call_row),
         ("sourceFields",G(V("receipt"),"/invocation/result/fields")),

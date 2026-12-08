@@ -10,6 +10,7 @@ from ..knowledge_motion_force_envelope import (
     SOFT_PORT as SOFT_ENVELOPE, SOFT_SCHEMA as SOFT_ENVELOPE_SCHEMA, SOFT_METHOD as SOFT_ENVELOPE_METHOD,
     KEYS as ENVELOPE_KEYS,
 )
+from .contracts import OwnedFault
 from .artwork_motion_force_placement_native import DISPLACEMENT, EXTERNAL, external_force, force_placement_functions
 from .artwork_motion_soft_placement_native import SOFT, MIXED, soft_target, soft_placement_functions
 
@@ -54,6 +55,11 @@ def placement_functions(policy):
     first=G(row,"/firstFrame");last=G(row,"/lastFrameExclusive")
     fade_in=G(row,"/fadeInFrames");fade_out=G(row,"/fadeOutFrames")
     phase=G(row,"/phaseOffset");speed=G(row,"/speed");gain=G(row,"/strength")
+    clip=G(row,"/clipId",C(None))
+    has_clip=Q("in",C("clipId"),{"op":"keys","value":row})
+    clip_shape=T(has_clip,Both(_keys(row,(*_PLACEMENT_KEYS,"clipId")),_kind(clip,"string"),
+        Q("gt",Len(clip),C(0)),Q("le",Len(clip),C(policy.get("limits",{}).get("label_bytes",256)))),_keys(row,_PLACEMENT_KEYS))
+    clip_key=T(has_clip,clip,{"op":"digest","domain":"owned-E04-placed-Motion-instance/v1","value":row})
     normalized=lambda value:Require(_exact(value),_rational(value),"exact-positive-denominator-planar-placement-clock")
     plain=Both(Q("eq",first,C(0)),Q("eq",last,count),Q("eq",fade_in,C(0)),Q("eq",fade_out,C(0)),
         Q("ge",gain,C(1)),Q("le",gain,C(1)))
@@ -78,7 +84,7 @@ def placement_functions(policy):
             _kind(G(grant,"/maximumGain"),"number"),Q("le",G(grant,"/maximumGain"),C(1)),Q("le",gain,G(grant,"/maximumGain"))),
             List(driver_id,grant),code)),"sampledField")
     define("admit-row",["row","sources","duration","count","delay"],L([
-        ("shape",Require(Both(_keys(row,_PLACEMENT_KEYS),Q("eq",G(row,"/schema"),C(SCHEMA)),_keys(owner,_SOURCE_KEYS),
+        ("shape",Require(Both(clip_shape,Q("eq",G(row,"/schema"),C(SCHEMA)),_keys(owner,_SOURCE_KEYS),
             *[_kind(v,"integer") for v in (source_index,first,last,fade_in,fade_out)],
             Q("ge",source_index,C(0)),Q("lt",source_index,Len(sources)),Q("ge",first,C(0)),Q("le",last,count),
             Q("gt",last,first),Q("ge",fade_in,C(0)),Q("ge",fade_out,C(0)),
@@ -103,7 +109,7 @@ def placement_functions(policy):
         ("valid",Require(Both(Q("ge",G(V("phase"),"/numerator"),C(0)),Q("lt",V("phase"),duration),
             Q("gt",G(V("speed"),"/numerator"),C(0))),C(True),"positive-exact-receiver-speed-and-in-period-phase-origin")),
         ("offset",_rational(duration,offset=_rational(delay,scale=Z("sub",C(0),first)))),
-    ],Merge(row,R(source=V("source"),sourcePin=G(At(sources,source_index),"/pin"),phaseOffset=V("phase"),speed=V("speed"),
+    ],Merge(row,R(clipId=clip_key,source=V("source"),sourcePin=G(At(sources,source_index),"/pin"),phaseOffset=V("phase"),speed=V("speed"),
         effectScope=T(V("force"),T(V("soft"),C(MIXED),C(EXTERNAL)),T(V("soft"),C(SOFT),C(DISPLACEMENT))),
         sourceTimeShift=_rational(V("offset"),offset=V("phase")),fadeInSeconds=V("fadeInSeconds"),fadeOutSeconds=V("fadeOutSeconds"),
         phaseOriginConvention=C("shifted-effective-source-seconds-at-activation-plus-one-complete-global-cycle"),
@@ -118,8 +124,12 @@ def placement_functions(policy):
     physical_scopes=C([EXTERNAL,SOFT,MIXED])
     all_physical=_each(sources,_each(G(V("source"),"/observation/result/fields"),
         Either(external_force(V("driver")),soft_target(V("driver"))),"driver"),"source")
+    limit=policy.get("maximumPlacements")
+    if limit is not None and (type(limit) is not int or limit<1):
+        raise OwnedFault("invalid_resource_profile","An explicit native placement resource grant must be positive")
     define("admit",["placements","artwork","sources","duration","count","delay"],L([
-        ("amount",Require(Q("le",Len(placements),Len(sources)),Len(placements),"bounded-planar-placement-count")),
+        ("amount",Require(C(True) if limit is None else Q("le",Len(placements),C(limit)),
+            Len(placements),"explicit native placement work grant")),
         ("rows",Map(placements,call("admit-row",row,sources,duration,count,delay),"row")),
         ("physicalPlacements",Len(Filter(V("rows"),Q("in",G(V("item"),"/effectScope"),physical_scopes)))),
         ("physicalScope",Require(T(Q("eq",V("amount"),C(0)),C(True),
@@ -127,11 +137,12 @@ def placement_functions(policy):
                 Q("ne",G(art,"/dynamics",C(None)),C(None)),all_physical),
                 Both(Q("eq",G(art,"/dynamics",C(None)),C(None)),sources_have_no_physics))),C(True),
             "owned-additive-physical-placement-cannot-admit-a-hard-contact-or-hidden-state-law")),
-    ],Require(Q("eq",Len({"op":"unique","value":Map(V("rows"),G(V("item"),"/sourceIndex"))}),Len(V("rows"))),
-        V("rows"),"one-explicit-placement-per-selected-Motion-source")))
-    define("for-source",["placements","sourceIndex"],L([
-        ("rows",Filter(placements,Q("eq",G(V("item"),"/sourceIndex"),V("sourceIndex")))),
-    ],T(Q("eq",Len(V("rows")),C(0)),C(None),At(V("rows"),C(0)))))
+    ],Require(Both(Q("eq",Len({"op":"unique","value":Map(V("rows"),G(V("item"),"/clipId"))}),Len(V("rows"))),
+        T(Q("eq",V("physicalPlacements"),C(0)),C(True),
+            Q("eq",Len({"op":"unique","value":Map(V("rows"),G(V("item"),"/sourceIndex"))}),Len(V("rows"))))),
+        V("rows"),"distinct-clip-identities-and-unique-physical-source-incidence-until-law-repeated-instance-evidence-is-enrolled")))
+    define("for-source",["placements","sourceIndex"],Filter(placements,
+        Q("eq",G(V("item"),"/sourceIndex"),V("sourceIndex"))))
 
     field=V("field")
     driver=G(field,"/nativeDriver")
