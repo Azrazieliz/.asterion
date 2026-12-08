@@ -270,11 +270,35 @@ public final class NexusCorpusClient implements Closeable {
             JSONArray rows=result.getJSONArray("assets");require(rows.length()<=limit&&result.getLong("first")>=0,"E_INTEGRITY: inventory page extent");
             for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);nonempty(row,"assetId");nonempty(row,"sourceRevision");
                 require(row.isNull("originalSha256"),"E_INTEGRITY: discovery row cannot assert a verified digest");}
-            boolean complete=result.getBoolean("complete"),awaiting=result.getBoolean("awaitingMore");
-            require(complete==result.isNull("next")&&!(complete&&awaiting)&&
-                (complete||awaiting||rows.length()>0),"E_INTEGRITY: inventory frontier");
+            validateInventoryPageFrontier(result,rows.length());
             return result;
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: observed inventory page",e);}
+    }
+    static void validateInventoryPageFrontier(JSONObject page,int rows)throws Exception{
+        JSONObject summary=page.getJSONObject("inventory");
+        String state=summary.getString("state");
+        long count=summary.getLong("observedAssetCount"),first=page.getLong("first");
+        boolean complete=page.getBoolean("complete"),awaiting=page.getBoolean("awaitingMore");
+        boolean running="PENDING".equals(state)||"SCANNING".equals(state);
+        boolean ready="READY".equals(state),failed="FAILED".equals(state);
+        require((running||ready||failed)&&first>=0&&first<=count&&rows>=0&&rows<=count-first,
+            "E_INTEGRITY: inventory page bounds or provider state");
+        boolean atTail=rows==count-first;
+        require(complete==page.isNull("next")&&complete==(ready&&atTail)&&awaiting==(running&&atTail)
+            &&(rows>0||complete||awaiting||(failed&&atTail)),
+            "E_INTEGRITY: inventory frontier");
+        if(failed)nonempty(summary,"errorCode");
+    }
+
+    /** At a failed provider's retained tail, discovery cannot progress without
+     * an explicit resume or a new inventory. Partial rows remain observable.
+     * Provider completion must never be inferred from similar empty pages. */
+    static JSONObject inventoryDiscoveryFailure(JSONObject page,int rows)throws Exception{
+        JSONObject summary=page.getJSONObject("inventory");
+        if(!"FAILED".equals(summary.getString("state"))||
+                rows!=summary.getLong("observedAssetCount")-page.getLong("first"))return null;
+        String code=nonempty(summary,"errorCode");
+        return new JSONObject().put("errorCode",code).put("resumeAvailable","UNAVAILABLE".equals(code)||"RESOURCE".equals(code));
     }
     private JSONObject observedRequest(String inventoryId,String assetId,String sourceRevision)throws Exception {
         return request().put("inventoryId",inventoryId).put("assetId",assetId).put("sourceRevision",sourceRevision);

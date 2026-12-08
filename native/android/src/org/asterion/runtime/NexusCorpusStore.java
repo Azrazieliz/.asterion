@@ -130,6 +130,8 @@ public final class NexusCorpusStore implements Closeable {
                 JSONArray assets=page.getJSONArray("assets"),mimes=state.getJSONArray("mimes");long first=state.getLong("nextOrdinal");
                 NexusCorpusClient.require(id.equals(summary.getString("inventoryId"))&&state.getString("collectionId").equals(summary.getString("collectionId"))&&
                     "library_read".equals(summary.getString("purpose"))&&page.getLong("first")==first,"E_INTEGRITY: observed frontier retargeted");
+                JSONObject discoveryFailure=NexusCorpusClient.inventoryDiscoveryFailure(page,assets.length());
+                if(assets.length()==0&&discoveryFailure!=null)return state.put("discoveryFailure",discoveryFailure);
                 if(assets.length()==0&&page.getBoolean("awaitingMore"))return state.put("awaitingMore",true);
                 db.beginTransaction();try{
                     for(int i=0;i<assets.length();i++){
@@ -146,6 +148,7 @@ public final class NexusCorpusStore implements Closeable {
                     checkStorage();db.setTransactionSuccessful();
                 }finally{db.endTransaction();}
                 state=observedProgress(id);
+                if(discoveryFailure!=null)return state.put("discoveryFailure",discoveryFailure);
             }
             return state;
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: embedded inventory retained its last committed metadata page",error);}

@@ -421,12 +421,14 @@
         "snapshotRequestId"
       ],
       "stages": [
+        "inventory-discovery-blocked",
         "inventory-verification",
         "inventory-blocked",
         "verified-snapshot-pending",
         "selection-admission",
         "selection-admitted"
       ],
+      "discovery": "A provider FAILED tail retains previously witnessed rows and reports inventory-discovery-blocked with discoveryFailure.errorCode and resumeAvailable. Only transient UNAVAILABLE and RESOURCE mark the existing inventory as eligible for explicit NexusCorpusClient.inventoryResume. Resume keeps the same inventory and cursor. The runtime never completes a partial failed selection or resumes it implicitly.",
       "verification": "The bounded activation shares the same call allowance between first attempts and existing polls. Persisted ordinal rotation resumes after interruption. A full provider verification queue defers first attempts without dropping them or preventing polls. inventory-blocked is terminal for automatic verification of the exact selection: enumeration is complete, no active items remain, and failed or unavailable items are still selected. Failed originals may be retried explicitly with NexusCorpusStore.retryObserved; ordinary Library reading remains independent. A changed selection needs new keys.",
       "open": "NexusAcquisition.openPreparedEmbedded",
       "openByExactBinding": "NexusAcquisition.openObserved",

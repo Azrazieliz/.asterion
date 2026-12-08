@@ -175,6 +175,7 @@ public final class NexusAcquisition {
             JSONObject run=store.retainObserved(client,collection,inventoryKey,mediaTypes);
             String inventory=run.getString("inventoryId");
             JSONObject enumerated=store.advanceObserved(client,inventory,pageSize,maximumPages,signal);
+            if(enumerated.has("discoveryFailure"))return enumerated;
             JSONObject verified=store.verifyObserved(client,inventory,maximumVerifications,signal);
             return verified.put("awaitingMore",enumerated.optBoolean("awaitingMore"));
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: observed Nexus acquisition remains resumable",e);}
@@ -191,6 +192,7 @@ public final class NexusAcquisition {
             JSONObject inventory=prepareEmbeddedInventory(client,store,collection,inventoryKey,mediaTypes,pageSize,maximumPages,maximumVerifications,signal);
             JSONObject result=new JSONObject().put("protocol","asterion.embedded-selection-frontier/1").put("inventory",inventory)
                 .put("snapshotRequestId",snapshotRequestId).put("complete",false).put("intelligenceExecuted",false);
+            if(inventory.has("discoveryFailure"))return result.put("stage","inventory-discovery-blocked");
             if(!inventory.getBoolean("compatibleOriginalsVerified"))return result.put("stage",
                 NexusCorpusStore.observedVerificationBlocked(inventory)?"inventory-blocked":"inventory-verification");
             NexusCorpusClient.require(inventory.getJSONObject("counts").optLong("verified")>0,"E_INCOMPLETE: no compatible verified originals");

@@ -69,4 +69,34 @@ public final class NexusVerificationSchedulingTest extends AndroidTestCase {
         progress.put("enumerated",false);
         assertFalse(NexusCorpusStore.observedVerificationBlocked(progress));
     }
+    private JSONObject providerPage(String state,String error,long first,long count,boolean complete,boolean awaiting)throws Exception{
+        return new JSONObject().put("inventory",new JSONObject().put("state",state).put("errorCode",error)
+            .put("observedAssetCount",count)).put("first",first).put("complete",complete).put("awaitingMore",awaiting)
+            .put("next",complete?JSONObject.NULL:"retained-cursor");
+    }
+
+    public void testFailedProviderTailPreservesCursorAndDoesNotSealPartialSelection()throws Exception{
+        JSONObject partial=providerPage("FAILED","UNAVAILABLE",4,10,false,false);
+        NexusCorpusClient.validateInventoryPageFrontier(partial,2);
+        assertNull(NexusCorpusClient.inventoryDiscoveryFailure(partial,2));
+        NexusCorpusClient.validateInventoryPageFrontier(partial,6);
+        assertTrue(NexusCorpusClient.inventoryDiscoveryFailure(partial,6).getBoolean("resumeAvailable"));
+        JSONObject retained=providerPage("FAILED","STALE",10,10,false,false);
+        NexusCorpusClient.validateInventoryPageFrontier(retained,0);
+        assertFalse(NexusCorpusClient.inventoryDiscoveryFailure(retained,0).getBoolean("resumeAvailable"));
+        assertEquals("retained-cursor",retained.getString("next"));
+        try{
+            NexusCorpusClient.validateInventoryPageFrontier(providerPage("FAILED","STALE",10,10,true,false),0);
+            fail("An incomplete failed discovery cannot seal the selection");
+        }catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_INTEGRITY:"));}
+    }
+
+    public void testRunningAndReadyProviderTailsAreNotDiscoveryFailures()throws Exception{
+        JSONObject running=providerPage("SCANNING","",8,8,false,true);
+        NexusCorpusClient.validateInventoryPageFrontier(running,0);
+        assertNull(NexusCorpusClient.inventoryDiscoveryFailure(running,0));
+        JSONObject ready=providerPage("READY","",8,8,true,false);
+        NexusCorpusClient.validateInventoryPageFrontier(ready,0);
+        assertNull(NexusCorpusClient.inventoryDiscoveryFailure(ready,0));
+    }
 }
