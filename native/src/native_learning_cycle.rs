@@ -43,7 +43,11 @@ impl Work{
     }
     pub(super) fn load(&self,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Option<Value>>{
         let pointer=self.root.join("CURRENT");if !pointer.exists(){return Ok(None);}
-        let pointer=operative::transactions::read_json_bounded(&pointer,4096,b)?;let pin=operative::field(&pointer,"state")?;Digest::from_str(pin)?;
+        let pointer=operative::transactions::read_json_bounded(&pointer,4096,b)?;let pin=operative::field(&pointer,"state")?;
+        Ok(Some(self.load_pin(pin,owner,trust,b)?))
+    }
+    fn load_pin(&self,pin:&str,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Value>{
+        if Digest::from_str(pin)?.to_string()!=pin{return Err("E_ENCODING: exact learning state digest".into());}
         let envelope=operative::transactions::read_json_bounded(&self.root.join(format!("state-{pin}.json")),self.maximum,b)?;
         let extent=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
         b.charge(extent.checked_mul(4).and_then(|n|n.checked_add(6_400_000)).ok_or("E_LIMIT: signed checkpoint admission work")?,0)?;
@@ -51,7 +55,7 @@ impl Work{
             return Err("E_INTEGRITY: learning checkpoint authority or content changed".into());
         }
         verify_statement(trust,owner,"learning-cycle-state",&envelope["body"],&envelope["proof"])?;
-        Ok(Some(envelope["body"].clone()))
+        Ok(envelope["body"].clone())
     }
     /// An explicitly granted host retention policy may retire old numerical
     /// checkpoint payloads, not signed state envelopes or accepted revisions.
@@ -62,6 +66,7 @@ impl Work{
     /// numerical generation, including equal-sequence signed snapshots.
     fn reclaim_acquisition_history(&self,current:&Value,configuration:&Value,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<()> {
         let Some(policy)=configuration.get("acquisitionRollbackGenerations")else{return Ok(())};
+        if current["acquisitionRollbackGenerations"]!=*policy{return Err("E_PERMISSION: numerical history policy must match signed cycle creation".into());}
         let generations=usize::try_from(policy.as_u64().filter(|n|(2..=16).contains(n)).ok_or("E_RESOURCE: explicit numerical rollback generation count 2..16")?)?;
         if !current["acquisitionCheckpoint"].is_object(){return Ok(());}
         let owner=operative::field(current,"owner")?;let sequence=current["sequence"].as_u64().ok_or("E_INTEGRITY: signed learning sequence")?;
@@ -302,7 +307,7 @@ impl NativeSession{
     }
     pub(super) fn learning_cycle(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.cycle_configuration()?;let operation=operative::field(q,"operation")?;
-        if !matches!(operation,"start"|"advance"|"inspect"|"cancel"){return Err("E_UNSUPPORTED: native learning cycle operation".into());}
+        if !matches!(operation,"start"|"advance"|"inspect"|"cancel"|"rollback-acquisition"){return Err("E_UNSUPPORTED: native learning cycle operation".into());}
         let id=operative::field(q,"cycle")?;let work=Work::open(&configuration,id,operation!="inspect")?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         if operation=="inspect"{let state=current.ok_or("E_UNAVAILABLE: actual learning cycle")?;return summary_bounded(&state,b);}
@@ -332,12 +337,38 @@ impl NativeSession{
                 "requestDigest":operative::digest("learning-cycle-request",&request)?,"planDigest":plan_digest,"plan":plan,"episodes":episodes,
                 "episodeFamilies":families,"episodeGroups":groups,"phase":"induction","sequence":0,"developmentResults":[],"sealedResults":[],
                 "publicationParent":self.publication.as_ref().map(|publication|&publication.vector),
-                "protectedTruth":"independent evaluator only","canonicalPublication":false})
+                "protectedTruth":"independent evaluator only","canonicalPublication":false,
+                "acquisitionRollbackGenerations":configuration["acquisitionRollbackGenerations"]})
         }else{current.ok_or("E_UNAVAILABLE: actual learning cycle")?};
         let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: retained native learning cycle state")?;
         let _state=self.reserve_external(retained)?;
         b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(retained).filter(|n|*n>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: learning state and phase working set")?;
-        if operation=="cancel"{
+        if state["acquisitionRollbackGenerations"]!=configuration["acquisitionRollbackGenerations"]{
+            return Err("E_PERMISSION: change of signed numerical history policy requires a new owner-authorized cycle".into());
+        }
+        if operation=="rollback-acquisition"{
+            if configuration["acquisitionRollbackAuthorized"]!=true||state["phase"]!="owned-acquisition"||q["expectedSequence"]!=state["sequence"]{
+                return Err("E_PERMISSION: guarded numerical rollback requires an explicit host grant and exact current sequence".into());
+            }
+            let pin=operative::field(q,"stateDigest")?;
+            let historical=work.load_pin(pin,self.source.namespace(),&self.trust,b)?;
+            let previous=historical["sequence"].as_u64().ok_or("E_INTEGRITY: rollback state sequence")?;
+            let current=state["sequence"].as_u64().ok_or("E_INTEGRITY: current state sequence")?;
+            if previous>=current||historical["phase"]!="owned-acquisition"||!historical["acquisitionCheckpoint"].is_object()||
+                historical["owner"]!=state["owner"]||historical["id"]!=state["id"]||historical["baseline"]!=state["baseline"]||
+                historical["requestDigest"]!=state["requestDigest"]||historical["planDigest"]!=state["planDigest"]||
+                historical["acquisitionRollbackGenerations"]!=state["acquisitionRollbackGenerations"]{
+                return Err("E_CONFLICT: target is not an earlier exact signed numerical generation of this cycle".into());
+            }
+            let memory=crate::native_program::value_bytes(&historical,b.limits.memory_bytes,0)?;
+            let _historical=self.reserve_external(memory.checked_mul(2).ok_or("E_LIMIT: restored state residency")?)?;
+            if memory>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: exact rollback checkpoint workspace".into());}
+            acquisition_storage::verify_retained_checkpoint(&work.root,&historical["acquisitionCheckpoint"],b)?;
+            state["acquisitionCheckpoint"]=historical["acquisitionCheckpoint"].clone();
+            state["acquisitionProgress"]=historical["acquisitionProgress"].clone();
+            state["pending"]=json!("Exact authenticated numerical checkpoint restored; no model executed or canonical revision changed.");
+            state["numericalRollback"]=json!({"stateDigest":pin,"fromSequence":current,"restoredSequence":previous,"restoredStep":state["acquisitionCheckpoint"]["step"]});
+        }else if operation=="cancel"{
             if state["phase"]=="published"{return Err("E_STATE: published learning uses explicit guarded rollback, not cancellation".into());}
             state["phase"]=json!("cancelled");state["pending"]=json!("retained previous operational revision");
         }else if operation=="advance"{

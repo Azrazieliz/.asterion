@@ -22,6 +22,43 @@ fn chunk_hash(bytes:u64)->Sha256{
     let mut domain=b"chunk/v1/".to_vec();domain.extend_from_slice(&ChunkKind::NATIVE.0.to_le_bytes());
     let mut hash=Sha256::new();hash.update(b"ASTERION\0SHA256\0");hash.update((domain.len()as u64).to_le_bytes());hash.update(&domain);hash.update(bytes.to_le_bytes());hash
 }
+/// Independent host-side verification before a signed CURRENT rollback.
+/// No parameter, activation, or optimizer array is loaded as a whole.
+pub(super) fn verify_retained_checkpoint(root:&Path,checkpoint:&Value,b:&mut Budget<'_>)->Result<()>{
+    let rows=checkpoint["parameters"].as_object().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: rollback parameter set")?;
+    let mut buffer=[0u8;65536];
+    if b.limits.memory_bytes<buffer.len()as u64*4{return Err("E_RESOURCE_EXHAUSTED: rollback verification buffer".into());}
+    for row in rows.values(){
+        b.branch()?;row["step"].as_u64().ok_or("E_INTEGRITY: rollback optimizer step")?;
+        let shape=integers(&row["tensor"]["shape"])?;
+        for (slot,width,dtype) in [("tensor",4,"f32le"),("first",8,"f64le"),("second",8,"f64le")]{
+            let record=&row[slot];let expected=(extent(&shape)?as u64).checked_mul(width as u64).ok_or("E_LIMIT: restored optimizer extent")?;
+            if record["dtype"]!=dtype||integers(&record["shape"])?!=shape||record["bytes"].as_u64()!=Some(expected){return Err("E_INTEGRITY: restored optimizer representation".into());}
+            let mut full=Sha256::new();let mut total=0u64;
+            for reference in record["nativeSpans"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: missing retained rollback spans")?{
+                let path=span_path(root,reference)?;let count=size(reference)?;
+                if count%width as u64!=0{return Err("E_INTEGRITY: rollback span alignment".into());}
+                total=total.checked_add(count).filter(|n|*n<=expected).ok_or("E_INTEGRITY: rollback span coverage")?;
+                let metadata=std::fs::symlink_metadata(&path).map_err(|_|"E_UNAVAILABLE: requested rollback payload was retired or is absent")?;
+                if !metadata.file_type().is_file()||metadata.len()!=count{return Err("E_INTEGRITY: retained rollback span extent".into());}
+                let mut file=File::open(path)?;let mut raw=Sha256::new();let mut native=chunk_hash(count);let mut remaining=count;
+                while remaining>0{let n=usize::try_from(remaining.min(buffer.len()as u64))?;b.charge((n as u64).checked_mul(4).ok_or("E_LIMIT: rollback hash work")?,n as u64)?;
+                    file.read_exact(&mut buffer[..n])?;let bytes=&buffer[..n];raw.update(bytes);native.update(bytes);full.update(bytes);
+                    for word in bytes.chunks_exact(width){
+                        let finite=if width==4{f32::from_le_bytes(word.try_into()?).is_finite()}else{
+                            let v=f64::from_le_bytes(word.try_into()?);v.is_finite()&&(slot!="second"||v>=0.0)};
+                        if !finite{return Err("E_NUMERIC: retained rollback optimizer value".into());}
+                    }
+                    remaining-=n as u64;
+                }
+                b.charge(1,1)?;let mut extra=[0u8;1];if file.read(&mut extra)?!=0||format!("{:x}",raw.finalize())!=operative::field(reference,"sha256")?||
+                    format!("{:x}",native.finalize())!=operative::field(reference,"nativeDigest")?{return Err("E_INTEGRITY: retained rollback native span digest".into());}
+            }
+            if total!=expected||format!("{:x}",full.finalize())!=operative::field(record,"sha256")?{return Err("E_INTEGRITY: exact full rollback parameter digest".into());}
+        }
+    }
+    Ok(())
+}
 struct Grants{reads:Arc<operative::ReadMeter>,output:u64}
 pub(super) struct Storage{
     root:PathBuf,maximum:u64,used:AtomicU64,written:AtomicU64,
@@ -426,8 +463,10 @@ mod tests{
             }).unwrap();
         }
         assert!(numeric.peak_bytes<20*n as u64);
-        let checkpoint=json!({"parameters":{"owned":{"tensor":next[0],"first":next[1],"second":next[2]}}});
+        let checkpoint=json!({"parameters":{"owned":{"step":1,"tensor":next[0],"first":next[1],"second":next[2]}}});
         storage.observed_result(&json!({"checkpoint":checkpoint}),&mut numeric,&cancelled).unwrap();drop(storage);
+        let mut verification=Budget::new(Limits{read_bytes:128<<20,work:1<<30,..Limits::default()},&cancelled);
+        verify_retained_checkpoint(root.path(),&checkpoint,&mut verification).unwrap();
         let recovered=Storage::open(root.path(),192<<20,Some(&checkpoint),&mut host).unwrap();
         recovered.admit_metadata(8<<20).unwrap();recovered.grant(Arc::new(operative::ReadMeter::new(192<<20)),128<<20).unwrap();
         for key in ["tensor","first","second"]{recovered.validate_record(&checkpoint["parameters"]["owned"][key],key=="second",&mut numeric,&cancelled).unwrap();}
