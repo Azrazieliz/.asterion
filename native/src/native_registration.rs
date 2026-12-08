@@ -15,6 +15,11 @@ pub(super) fn trust_bytes(trust:&TrustedKeys)->Result<u64>{
         .and_then(|bytes|bytes.checked_add(4096)).ok_or_else(||"E_LIMIT: registration trust retention".into())
 }
 
+fn remaining_registration_memory(limit:u64,live:&[u64])->Result<u64>{
+    let held=live.iter().try_fold(0u64,|sum,bytes|sum.checked_add(*bytes).ok_or("E_LIMIT: registration live memory"))?;
+    limit.checked_sub(held).filter(|left|*left>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: simultaneous registration state".into())
+}
+
 /// Derive disposable recognition postings only from the actual K01 identity
 /// and exact signed K07 vocabulary. An asserted artwork tag is not intrinsic
 /// appearance, and absent K01 assertions are not negative evidence.
@@ -98,18 +103,18 @@ impl NativeSession{
         let path=PathBuf::from(operative::field(q,"path")?);
         let request_memory=crate::native_program::value_bytes(q,budget.limits.memory_bytes,0)?.checked_mul(3)
             .and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: registration request retention")?;
-        let trust_memory=trust_bytes(&self.trust)?;
-        let transient=request_memory.checked_add(trust_memory).filter(|bytes|*bytes<budget.limits.memory_bytes)
-            .ok_or("E_RESOURCE_EXHAUSTED: registration authority workspace")?;
         let saved=budget.limits.memory_bytes;
-        budget.limits.memory_bytes=saved-transient;
-        let opened=(||->Result<NativeSession>{
+        let request_allowance=remaining_registration_memory(saved,&[request_memory])?;
+        // Reserve actual host overlap before cloning options. The borrowed
+        // request survives this phase in the caller; the reservation covers
+        // its additional JSON representation and publication metadata.
+        let request_reservation=self.reserve_external(request_memory)?;
+        let open_memory=request_allowance.min(self.available_memory()?);
+        let target=budget.with_memory_cap(open_memory,|budget|{
             let mut options=q.clone();options["compute"]=json!(self.compute);options["revision"]=json!(revision);
             options["observedTime"]=json!(self.now);options["budget"]=serde_json::to_value(&budget.limits)?;
             Self::open_metered(&path,&options,budget)
-        })();
-        budget.limits.memory_bytes=saved;
-        let target=opened?;
+        })?;
         let reader=target.source.reader.clone();
         if reader.manifest().manifest.namespace!=owner||q["manifestChunk"]!=reader.manifest().chunk_digest()?.to_string(){
             return Err("E_STALE: constructed file identity or manifest changed".into());
@@ -119,16 +124,25 @@ impl NativeSession{
         // The target's own signed Reader and the registered dependency share
         // one Arc. A second unmetered opening/locator inventory is unnecessary.
         let target_memory=target.resident_bytes()?;
-        let occupied=target_memory.checked_add(transient).filter(|bytes|*bytes<saved)
-            .ok_or("E_RESOURCE_EXHAUSTED: registered target and closure workspace")?;
-        budget.limits.memory_bytes=saved-occupied;
-        let observed=target.observe_neutral(&json!({"history":false,"includeOptional":false,"semanticTables":false}),budget,&cancel);
-        budget.limits.memory_bytes=saved;
-        let observed=observed?;
+        let target_reservation=self.reserve_external(target_memory)?;
+        let closure_memory=remaining_registration_memory(saved,&[request_memory,target_memory])?.min(self.available_memory()?);
+        let mut observed=budget.with_memory_cap(closure_memory,|budget|
+            target.observe_neutral(&json!({"history":false,"includeOptional":false,"semanticTables":false}),budget,&cancel))?;
         if observed["complete"]!=true||observed["closure"]["complete"]!=true{
             return Err("E_INCOMPLETE: constructed target's actual owned closure".into());
         }
+        let closure=observed.as_object_mut().and_then(|map|map.remove("closure")).ok_or("E_INTEGRITY: registration closure observation")?;
+        drop(observed);
+        let closure_bytes=crate::native_program::value_bytes(&closure,closure_memory,0)?;
+        let closure_reservation=self.reserve_external(closure_bytes)?;
         let key=target.signing.as_ref().ok_or("E_AUTHORITY: actual constructed owner key unavailable")?;
+        // The target key set and current trust set are still resident while
+        // building their independent union. Admit that additional union before
+        // cloning either map; one later signature failure releases only memory.
+        let trust_peak=trust_bytes(&self.trust)?.checked_add(trust_bytes(&target.trust)?).ok_or("E_LIMIT: registration trust union")?;
+        remaining_registration_memory(saved,&[request_memory,target_memory,closure_bytes,trust_peak])?;
+        let trust_reservation=self.reserve_external(trust_peak)?;
+        budget.charge(trust_peak.div_ceil(64)+1,0)?;
         let mut trust=self.trust.as_ref().clone();
         for(namespace,keys)in &target.trust.keys{trust.keys.entry(*namespace).or_default().extend(keys.iter().copied());}
         trust.revoked.extend(target.trust.revoked.iter().copied());
@@ -138,7 +152,7 @@ impl NativeSession{
         }
         // Merged authority may raise the epoch or revoke a key accepted by the
         // target's local options. Recheck before adding any source to the host.
-        budget.charge(6_400_000u64.checked_mul(reader.manifest().signatures.len()as u64+1).ok_or("E_LIMIT: registration signatures")?,0)?;
+        budget.charge(6_400_000u64.checked_mul(reader.manifest().signatures.len()as u64+2).ok_or("E_LIMIT: registration signatures")?,0)?;
         trust.authorize(reader.manifest())?;
         let epoch=trust.minimum_epoch.get(&owner).copied().unwrap_or(0);
         let lease_id=format!("constructed-{}-{}-{}-{}",namespace,revision,epoch,self.now);
@@ -154,12 +168,9 @@ impl NativeSession{
         let policy=json!({"title":q["title"],"object":object,"purpose":lease.purpose,"activeLease":lease_id,"leases":[{"lease":lease,"proof":proof}],"bindings":{}});
         let policy_memory=crate::native_program::value_bytes(&policy,saved,0)?.checked_mul(8).and_then(|bytes|bytes.checked_add(65536))
             .ok_or("E_LIMIT: registration policy memory")?;
-        let retained=target_memory.checked_add(trust_bytes(&trust)?).and_then(|bytes|bytes.checked_add(policy_memory))
-            .and_then(|bytes|bytes.checked_add(path.capacity()as u64+4096)).ok_or("E_LIMIT: registered native view extent")?;
-        let available=saved.min(self.available_memory()?);
-        if retained.checked_add(request_memory).is_none_or(|bytes|bytes>available){
-            return Err("E_RESOURCE_EXHAUSTED: constructed registration retained state".into());
-        }
+        let policy_free=remaining_registration_memory(saved,&[request_memory,target_memory,closure_bytes,trust_peak,policy_memory])?;
+        let policy_reservation=self.reserve_external(policy_memory)?;
+        let reply_memory=policy_free.min(self.available_memory()?);
         let mut book=self.leases.lock().map_err(|_|"E_INTERNAL: registration lease book")?;
         let mut clips=self.clips.lock().map_err(|_|"E_INTERNAL: registration clip table")?;
         let generation=book.generation();
@@ -167,8 +178,9 @@ impl NativeSession{
             "recipient":{"namespace":self.source.namespace(),"revision":self.source.revision()},"receiverUnchanged":true});
         let mut result=json!({"namespace":namespace,"revision":revision,"object":object,"native_type":"asterion.profile","selector":"",
             "lease":lease.id,"lease_epoch":lease.epoch,"generation":generation,"manifestChunk":reader.manifest().chunk_digest()?.to_string(),
-            "receiverUnchanged":true,"registration":attached,"hostView":true,"closureObservation":observed["closure"]});
-        budget.output(&result)?;budget.check()?;
+            "receiverUnchanged":true,"registration":attached,"hostView":true});
+        result["closureObservation"]=closure;
+        budget.with_memory_cap(reply_memory,|budget|budget.output(&result))?;budget.check()?;
         // All fallible I/O and allocations are admitted before the capability
         // becomes visible. Existing revocation/usage history is never reset.
         book.admit(lease.clone(),&proof,|body,proof|verify_statement(&trust,&namespace,"lease-authority",body,proof))?;
@@ -178,6 +190,11 @@ impl NativeSession{
         self.trust=Arc::new(trust);self.dependencies.insert(namespace.clone(),reader.clone());
         self.pinned_sources.insert((namespace.clone(),revision.clone()),reader);
         self.dependency_paths.insert(namespace.clone(),path);self.registered_views.insert(namespace,Box::new(target));
+        // The independently owned target, new trust and policy are now
+        // accounted by resident_bytes. Keep the transient reservations
+        // through activation and release them only after the handoff.
+        drop(policy_reservation);drop(trust_reservation);drop(target_reservation);
+        drop(request_reservation);drop(closure_reservation);
         result["budget"]=budget.receipt();Ok(result)
     }
 }
@@ -185,6 +202,11 @@ impl NativeSession{
 #[cfg(test)]
 mod character_recognition_posting_fixtures{
     use super::*;
+    #[test]fn individually_small_registration_states_must_fit_together(){
+        assert_eq!(remaining_registration_memory(1<<20,&[400<<10,400<<10]).unwrap(),224<<10);
+        assert!(remaining_registration_memory(1<<20,&[400<<10,400<<10,200<<10]).is_err());
+        assert!(remaining_registration_memory(u64::MAX,&[u64::MAX,1]).is_err());
+    }
     #[test]fn only_known_subject_ids_in_signed_character_identity_produce_postings(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
         let taxonomy=json!({"families":{"HC":{"scope":"subject"},"EX":{"scope":"image"}},
