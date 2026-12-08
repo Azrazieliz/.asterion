@@ -84,9 +84,8 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
             }
         }
     }
-    if state["request"]["derivative"]=="E09"&&state["successor"]["complete"]!=true{
-        return Err("E_INCOMPLETE: a constructed File Creator has not authored and independently admitted its held-out derivative without its predecessor".into());
-    }Ok(())
+    if state["request"]["derivative"]=="E09"{successor::validate_successor_admission(state)?;}
+    Ok(())
 }
 fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let published=state["publication"]["published"]==true;
@@ -331,8 +330,8 @@ impl NativeSession{
                     // trusted old status. A failed current obligation starts
                     // actual selective repair with the already observed
                     // originals, retaining the negative independent result.
-                    state["retainedAdmission"]=json!({"candidate":state["candidate"],"review":state["review"],"receipt":state["reviewReceipt"],"accepted":false});
-                    for field in ["native","candidate","candidateDigest","closure","review","reviewSummary","reviewReceipt","inspectionPages","inspectionCursor"]{state[field]=Value::Null;}
+                    state["retainedAdmission"]=json!({"candidate":state["candidate"],"review":state["review"],"receipt":state["reviewReceipt"],"successor":state["successor"],"accepted":false});
+                    for field in ["native","candidate","candidateDigest","closure","review","reviewSummary","reviewReceipt","inspectionPages","inspectionCursor","successor","successorSummary","successorSuite","successorProgress","successorAdvances"]{state[field]=Value::Null;}
                     state["observations"]=json!([]);state["inspection"]=json!([]);state["retainedCandidate"]=json!(false);state["phase"]=json!("fitting");
                 }else{state["phase"]=json!("rejected");state["pending"]=json!("The actual independently reviewed candidate did not satisfy every mandatory obligation.");}
             },
@@ -372,7 +371,7 @@ impl NativeSession{
         let mut state=json!({"request":{"derivative":"E09","obligations":["profile_valid"]},"candidateDigest":"candidate","candidate":{"revision":"revision","candidateSha256":"bytes"},
             "review":{"verifier":"independent","independent":true,"candidateDigest":"candidate","candidateRevision":"revision","candidateSha256":"bytes","witnesses":{"profile_valid":{"verdict":"true"}}}});
         assert!(admitted(&state,&json!({"revision":"independent"})).is_err());
-        state["successor"]=json!({"complete":true});assert!(admitted(&state,&json!({"revision":"independent"})).is_ok());
+        state["successor"]=json!({"complete":true});assert!(admitted(&state,&json!({"revision":"independent"})).is_err());
         state["review"]["candidateSha256"]=json!("another-file");assert!(admitted(&state,&json!({"revision":"independent"})).is_err());
     }
     #[test]fn refreshed_evidence_leases_cannot_retarget_a_durable_creator_authority(){
