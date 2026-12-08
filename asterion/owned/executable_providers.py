@@ -265,6 +265,7 @@ class ExecutableNativeConstructor:
                         from .visual_tiling_native import tiling_policy
                         factor=2**len(spec.codec_widths)
                         high=tiling_policy(profile["high_resolution"],extent,factor)
+                        plan.update(maximum_source_bytes=profile["maximum_source_bytes"],maximum_source_pixels=high["maximumPixels"],source_conditioning_channels=spec.input_channels)
                         provenance=assets["high_resolution_acquisition"]
                         if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
                             raise OwnedFault("unacquired_high_resolution","Global overview, absolute-position detail and seam fidelity require actual owned multiscale acquisition evidence")
