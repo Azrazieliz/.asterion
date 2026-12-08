@@ -33,6 +33,7 @@ fn inner(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value
     let scratch=amount(cells,16)?.checked_add(amount(basis_cells,16)?)
         .and_then(|n|n.checked_add(amount(activation_cells,16).ok()?))
         .and_then(|n|n.checked_add(amount(bins,8).ok()?))
+        .and_then(|n|n.checked_add(amount(rank,64).ok()?))
         .and_then(|n|n.checked_add(amount(frame,48).ok()?))
         .and_then(|n|n.checked_add(amount(source.samples,8).ok()?))
         .ok_or("E_LIMIT: spectral factor scratch")?;
@@ -160,11 +161,20 @@ fn inner(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value
     }
     b.charge(residual.values.len()as u64,c)?;
     let leftover=residual.output(b)?;
-    residual.release(b);source.release(b);b.release(scratch);
-    Ok(json!({"components":output,"residual":leftover,"sampleRate":rate,
+    residual.release(b);drop(residual);source.release(b);drop(source);
+    let factor_cells=basis_cells.checked_add(activation_cells).ok_or("E_LIMIT: retained source factor extent")?;
+    b.reserve(amount(factor_cells,std::mem::size_of::<Value>()+8)?)?;
+    b.charge(factor_cells as u64*4+32,c)?;
+    let result=json!({"components":output,"residual":leftover,"sampleRate":rate,"factorModel":{
+        "schema":"asterion.spectral-decomposition/1","sampleRate":rate,"frameSamples":frame,"hopSamples":hop,
+        "basis":{"shape":[rank,bins],"values":w},"activations":{"shape":[count,rank],"values":h},
+        "coordinate":"frame centers on exact original sample clock","componentAuthority":"unattributed-native-estimate"},
         "measurement":{"observedFrames":count,"iterations":updates,"rank":rank,"normalizedSpectralError":error,
             "peakResidual":maximum_residual,"linearExportGain":(0.999999/peak.max(0.999999)).min(1.0),"unknownComponentSemantics":true,
-            "sameTimeOrigin":true,"independentSourceSeparationAcceptance":"pending"}}))
+            "sameTimeOrigin":true,"independentSourceSeparationAcceptance":"pending"}});
+    drop((w,h,wt,ht,mixtures,estimates,support,window,spectrum,original,sum_by_bin));
+    b.release(scratch);
+    Ok(result)
 }
 
 #[cfg(test)]

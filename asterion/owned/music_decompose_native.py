@@ -40,7 +40,7 @@ def decompose_program(namespace,plan,operations):
             const("Recombination residual"),const("Isolated spectral component")),
             resource=var("resource"),mime=const("audio/wav"),sampleRate=const(plan["sample_rate"]),
             sameTimeOrigin=const(True),originalSha256=var("digest"),componentIndex=get(signal,"/index"),attribution=const("unresolved"),
-            representation=record(operation=const(plan["operation"]),scope=var("identity"),measurement=meter),
+            representation=record(operation=const(plan["operation"]),scope=var("identity"),model=var("model"),measurement=meter),
             exports=array(record(format=const("wav"),resource=var("resource"),filename=const("Asterion-audition-component.wav"))))),
         artifact=record(id=var("resource"),bytes=get(var("file"),"/bytes"),sha256=get(var("file"),"/sha256"),mime=get(var("file"),"/mime"),
             filename=const("Asterion-audition-component.wav"))))
@@ -62,9 +62,12 @@ def decompose_program(namespace,plan,operations):
         ("admitted_clock",require(both(compare("eq",get(var("decoded"),"/sourceSha256"),var("digest")),
             compare("eq",get(var("decoded"),"/sampleRate"),const(plan["sample_rate"]))),const(True),"exact-original-and-E05-profile-sample-clock")),
         ("decomposed",invoke("separate",signal=get(var("decoded"),"/audio"),sampleRate=const(plan["sample_rate"]),rank=get(inputs,"/rank"))),
+        ("model",call("identity",*args,record(original=original,sha256=var("digest"),rank=get(inputs,"/rank"),role=const("spectral-decomposition-model")))),
         ("components",concat(get(var("decomposed"),"/components"),array(record(index=const(-1),kind=const("recombination-residual"),
             signal=get(var("decomposed"),"/residual"))))),
         ("rows",map_(var("components"),"component",output)),
-    ],record(artifacts=map_(var("rows"),"row",get(var("row"),"/artifact")),objects=map_(var("rows"),"row",get(var("row"),"/object")),
+    ],record(artifacts=map_(var("rows"),"row",get(var("row"),"/artifact")),objects=concat(map_(var("rows"),"row",get(var("row"),"/object")),
+        array(record(id=var("model"),kind=const("Object"),type=const("owned:E05-source-decomposition"),
+            payload=record(original=original,sha256=var("digest"),model=get(var("decomposed"),"/factorModel"),measurement=meter)))),
         outputs=map_(var("rows"),"row",get(var("row"),"/id")),source=record(original=original,sha256=var("digest"),sampleRate=const(plan["sample_rate"])),
-        measurement=meter,state=const("unaccepted-original-source-decomposition")))}
+        construction=var("model"),measurement=meter,state=const("unaccepted-original-source-decomposition")))}

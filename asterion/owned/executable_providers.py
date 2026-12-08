@@ -634,7 +634,7 @@ class ExecutableNativeConstructor:
                         math_operation=prefix+"decompose-original-sound"
                         codecs.append({"operation":math_operation,"kernel":"signal.program","max_input_bytes":maximum_input,
                             "program":{"schema":"asterion.signal/1","operation":"decompose-original-sound","numericPolicy":"strict-reference-v1",**split},
-                            "contract":contract(math_operation,["signal","sampleRate","rank"],["components","residual","sampleRate","measurement"])})
+                            "contract":contract(math_operation,["signal","sampleRate","rank"],["components","residual","sampleRate","factorModel","measurement"])})
                         split_operation="decompose/original-sound/"+label
                         split_defaults={"resource":None,"nativeInputs":{},"originalSha256":None,"track":None,"rank":min(2,split["maximumRank"])}
                         plans.append({**plan,"operation":split_operation,"kind":"native-original-sound-decomposition","mode":"deterministic",
@@ -642,7 +642,7 @@ class ExecutableNativeConstructor:
                                 "gain":native_entries["gain"],"wav":native_entries["export"]},
                             "maximum_source_bytes":profile["maximum_source_bytes"],"input_defaults":split_defaults,
                             "contract":contract(split_operation,["seed","revision",*split_defaults],
-                                ["artifacts","objects","outputs","source","measurement","state"],nullable=split_defaults)})
+                                ["artifacts","objects","outputs","construction","source","measurement","state"],nullable=split_defaults)})
                         assembly.object("production/sound-components/"+label,"owned:production-interface",{
                             "title":"Explore original sound components","description":"Separate the selected original into aligned playable components without assigning unverified instruments or speakers.",
                             "actions":{"produce":{"operation":split_operation,"mode":"deterministic"}},"actionLabels":{"produce":"Separate sound components"},
