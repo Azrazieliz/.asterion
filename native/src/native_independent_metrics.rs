@@ -102,24 +102,40 @@ fn points(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Opti
 fn protected(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let actual_frames=list(actual)?;let truth_frames=list(&truth["frames"])?;let masks=list(&truth["editableMasks"])?;
     let maximum=count(&spec["maximumElements"])?;
+    // Existing byte-RGBA instruments keep their exact previous meaning. A
+    // high-precision instrument must explicitly freeze the decoded sample
+    // domain. No implicit downconversion or alpha premultiplication is legal.
+    let format=match spec.get("sampleFormat"){None=> "rgba8",Some(v)=>v.as_str().ok_or("E_TYPE: independent sample format")?};
+    let (ceiling,depth)=match format{"rgba8"=>(255.,8),"rgba16"=>(65535.,16),_=>return Err("E_TYPE: frozen independent RGBA sample format".into())};
     if actual_frames.len()!=truth_frames.len()||masks.len()!=truth_frames.len(){return measured(1.,1,json!({"frameCountMismatch":true}));}
     let mut compared=0usize;let mut errors=0usize;let mut all=0usize;
     for((a,t),mask)in actual_frames.iter().zip(truth_frames).zip(masks){
         b.charge(1,0)?;
         if a["width"]!=t["width"]||a["height"]!=t["height"]||a["duration"]!=t["duration"]{return measured(1.,1,json!({"extentOrExactClockChanged":true}));}
+        // 16-bit observations must attest the actual independent decoder's
+        // bit depth, not merely contain numeric values within 16-bit range.
+        if depth==16&&(a["bitDepth"].as_u64()!=Some(16)||t["bitDepth"].as_u64()!=Some(16)){return Ok(None);}
+        if depth==8&&[a,t].iter().any(|frame|frame.get("bitDepth").is_some_and(|v|v.as_u64()!=Some(8))){return Ok(None);}
+        if spec.get("requireColorAuthority").is_some_and(|v|v.as_bool()!=Some(true)&&v.as_bool()!=Some(false)){return Err("E_TYPE: frozen color-authority policy".into());}
+        if spec["requireColorAuthority"]==true{
+            let(Some(ac),Some(tc))=(a.get("colorAuthority"),t.get("colorAuthority"))else{return Ok(None)};
+            if ac.is_null()||tc.is_null(){return Ok(None);}
+            let mut extent=0;
+            if !equal(ac,tc,&mut extent,maximum,0,b)?{return measured(1.,1,json!({"colorAuthorityChanged":true}));}
+        }
         let width=count(&t["width"])?;let height=count(&t["height"])?;
         let pixels=width.checked_mul(height).ok_or("E_LIMIT: independent pixel extent")?;
         all=all.checked_add(pixels).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: independent protected pixels")?;
-        let av=values(&a["rgba"],maximum.checked_mul(4).ok_or("E_LIMIT: pixel channels")?,b)?;
-        let tv=values(&t["rgba"],maximum*4,b)?;let mv=values(mask,maximum,b)?;
-        if av.len()!=pixels*4||tv.len()!=pixels*4||mv.len()!=pixels{return Err("E_TYPE: complete independently decoded RGBA/mask extent".into());}
-        for pixel in 0..pixels{b.charge(6,0)?;
+        let channels=pixels.checked_mul(4).ok_or("E_LIMIT: independent pixel channels")?;
+        let av=values(&a["rgba"],channels,b)?;let tv=values(&t["rgba"],channels,b)?;let mv=values(mask,pixels,b)?;
+        if av.len()!=channels||tv.len()!=channels||mv.len()!=pixels{return Err("E_TYPE: complete independently decoded RGBA/mask extent".into());}
+        for pixel in 0..pixels{b.charge(10,0)?;
             if mv[pixel]!=0.&&mv[pixel]!=1.{return Err("E_TYPE: exact independently protected edit mask".into());}
-            if av[pixel*4..pixel*4+4].iter().chain(&tv[pixel*4..pixel*4+4]).any(|v|*v<0.||*v>255.||v.fract()!=0.){return Err("E_TYPE: actual byte RGBA channels".into());}
+            if av[pixel*4..pixel*4+4].iter().chain(&tv[pixel*4..pixel*4+4]).any(|v|*v<0.||*v>ceiling||v.fract()!=0.){return Err("E_TYPE: actual integer RGBA channels in frozen domain".into());}
             if mv[pixel]==0.{compared+=1;if av[pixel*4..pixel*4+4]!=tv[pixel*4..pixel*4+4]{errors+=1;}}
         }
     }
-    measured(if compared==0{0.}else{errors as f64/compared as f64},compared,json!({"protectedPixels":compared,"changedProtectedPixels":errors,"sampledFrames":actual_frames.len()}))
+    measured(if compared==0{0.}else{errors as f64/compared as f64},compared,json!({"protectedPixels":compared,"changedProtectedPixels":errors,"sampledFrames":actual_frames.len(),"sampleFormat":format,"transparentRgbCompared":true}))
 }
 fn waveform(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let maximum=count(&spec["maximumElements"])?;let a=values(actual,maximum,b)?;let t=values(truth,maximum,b)?;
@@ -257,6 +273,21 @@ mod tests{
         let actual=json!([frame(json!([4,5,7,255]))]);let truth=json!({"frames":[frame(json!([4,5,6,255]))],"editableMasks":[[0]]});
         let result=observed(&policy("protected-rgba"),&request(actual,truth))?;
         assert_eq!(result["verdict"],"false");assert_eq!(result["measurementDetail"]["changedProtectedPixels"],1);Ok(())
+    }
+    #[test]fn rgba16_exact_protection_includes_hidden_rgb_and_source_profile()->Result<()>{
+        let mut spec=policy("protected-rgba");spec["sampleFormat"]=json!("rgba16");spec["requireColorAuthority"]=json!(true);
+        let frame=|pixel:Value|json!({"width":1,"height":1,"duration":null,"bitDepth":16,"rgba":pixel,
+            "colorAuthority":{"kind":"icc","sha256":"independently-decoded-profile"}});
+        let truth=json!({"frames":[frame(json!([32768,65534,42,0]))],"editableMasks":[[0]]});
+        let exact=request(json!([frame(json!([32768,65534,42,0]))]),truth.clone());
+        assert_eq!(observed(&spec,&exact)?["verdict"],"true");
+        let changed=request(json!([frame(json!([32769,65534,42,0]))]),truth.clone());
+        assert_eq!(observed(&spec,&changed)?["verdict"],"false");
+        let mut missing=exact.clone();missing["candidate"]["decoded"][0].as_object_mut().unwrap().remove("bitDepth");
+        assert_eq!(observed(&spec,&missing)?["verdict"],"unknown");
+        let mut wrong_profile=exact;wrong_profile["candidate"]["decoded"][0]["colorAuthority"]["sha256"]=json!("other-profile");
+        assert_eq!(observed(&spec,&wrong_profile)?["verdict"],"false");
+        Ok(())
     }
     #[test]fn empirical_losses_require_both_actual_sides()->Result<()>{
         let mut spec=policy("numeric");spec["kind"]=json!("empirical");spec["aggregation"]=json!("rmse");spec["lossNormalization"]=json!(2.);
