@@ -76,6 +76,12 @@ public final class NativePackage implements Closeable {
         NexusCanonicalActions actions=canonicalActions;
         return actions==null?result:actions.complete(this,json,result);
     }
+    boolean canRefreshCollectionAuthority(){return handle.get()!=0&&canonicalActions!=null;}
+    org.json.JSONObject refreshCollectionAuthority()throws IOException {
+        NexusCanonicalActions actions=canonicalActions;
+        if(handle.get()==0||actions==null)throw new IOException("E_PERMISSION: current owner-granted authority snapshot capability required");
+        return actions.refreshAssociationSnapshot();
+    }
     /** The embedding owner binds its explicit single-authority grant once.
      * Subsequent unambiguous canonical conversation executes the real remote
      * transaction through that provider; no second local taxonomy is edited. */
