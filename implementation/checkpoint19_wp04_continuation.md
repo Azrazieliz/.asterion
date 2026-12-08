@@ -2170,7 +2170,9 @@ continuation. No other branch is merged or changed.
 
 - Multiple actual signed geometrical contact laws can now share one
   native triangle pair only over disjoint explicitly enrolled exact
-  parameter windows of its retained solver interval. Each window
+  parameter windows or absolute rational source-clock windows clipped
+  to the actual retained solver interval. Nonrepresentable substep
+  phases fail closed rather than widening permission. Each window
   independently checks its own actual material anchor, geometry and
   signed authority. Unenrolled gaps use no contact permission. The
   aggregate temporal proof grant is not reset when a law changes;

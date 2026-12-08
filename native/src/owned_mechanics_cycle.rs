@@ -13,7 +13,7 @@ pub(super) fn exact_float(value:&Value)->Result<f64>{
     Ok(value)
 }
 
-fn rational(value:&Value)->Result<Rational>{
+pub(super) fn rational(value:&Value)->Result<Rational>{
     let fields=value.as_object().filter(|v|v.len()==2&&v.contains_key("numerator")&&v.contains_key("denominator")).ok_or("E_CLOCK: exact native rational clock fields")?;
     let numerator=fields["numerator"].as_i64().ok_or("E_CLOCK: signed exact native clock numerator")?;
     let denominator=fields["denominator"].as_u64().ok_or("E_CLOCK: exact native clock denominator")?;let result=Rational::new(numerator,denominator)?;

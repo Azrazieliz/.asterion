@@ -1391,6 +1391,54 @@ fn pair_with_laws(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
         "testedTemporalCells":tested,"authorizedBoundaryLawWindows":handoff,
         "state":if proved{"proved"}else if violating{"violating"}else{"unresolved"}}))
 }
+fn exact_contact_window(start:&Value,end:&Value,step:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<[f64;2]>>{
+    use crate::operative::contracts::Rational;
+    use num_bigint::BigUint;
+    if step["units"]!="s"{return Err("E_CLOCK: absolute contact windows need the actual retained rational step clock".into());}
+    let rational=super::cycle::rational;
+    let (a,z,l,r)=(rational(start)?,rational(end)?,rational(&step["start"])?,rational(&step["end"])?);
+    let order=|x:&Rational,y:&Rational|(i128::from(x.numerator)*i128::from(y.denominator))
+        .cmp(&(i128::from(y.numerator)*i128::from(x.denominator)));
+    if order(&a,&z)!=Ordering::Less||order(&l,&r)!=Ordering::Less{
+        return Err("E_CLOCK: advancing absolute contact window and actual step clock".into());
+    }
+    let left=if order(&a,&l)==Ordering::Greater{a}else{l};
+    let right=if order(&z,&r)==Ordering::Less{z}else{r};
+    if order(&left,&right)!=Ordering::Less{return Ok(None);}
+    let difference=|x:&Rational,y:&Rational|->Result<u128>{
+        let value=(i128::from(x.numerator)*i128::from(y.denominator))
+            .checked_sub(i128::from(y.numerator)*i128::from(x.denominator)).ok_or("E_CLOCK: exact contact rational difference")?;
+        Ok(u128::try_from(value)?)
+    };
+    let saved=b.live_bytes;
+    let result=(||->Result<_>{
+        b.reserve(8192)?;
+        let project=|x:&Rational,b:&mut Budget|->Result<f64>{
+            b.charge(96,c)?;
+            if order(x,&l)==Ordering::Equal{return Ok(0.);}if order(x,&r)==Ordering::Equal{return Ok(1.);}
+            let numerator=BigUint::from(difference(x,&l)?)*BigUint::from(r.denominator);
+            let denominator=BigUint::from(difference(&r,&l)?)*BigUint::from(x.denominator);
+            let (mut a,mut z)=(numerator.clone(),denominator.clone());
+            while z!=BigUint::default(){
+                b.charge(32,c)?;
+                let rest=&a%&z;a=z;z=rest;
+            }
+            let top=numerator/&a;let bottom=denominator/&a;
+            let places=usize::try_from(bottom.bits().checked_sub(1).ok_or("E_CLOCK: empty contact window phase denominator")?)?;
+            let digits=top.to_u64_digits();
+            if bottom!=(BigUint::from(1u8)<<places)||digits.len()!=1||top.bits()>53{
+                return Err("E_CLOCK: absolute law boundary cannot be projected exactly into this native interval".into());
+            }
+            let result=(digits[0]as f64)*2f64.powi(-i32::try_from(places)?);
+            if !(0.<result&&result<1.){return Err("E_CLOCK: invalid exact absolute contact phase projection".into());}
+            Ok(result)
+        };
+        let a=project(&left,b)?;let z=project(&right,b)?;
+        if a>=z{return Err("E_CLOCK: absolute contact window collapsed in the actual coordinate path".into());}
+        Ok(Some([a,z]))
+    })();
+    b.live_bytes=saved;result
+}
 fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeMap<(usize,usize),Vec<TimedLaw<'a>>>>{
     let mut admitted=std::collections::BTreeMap::<(usize,usize),Vec<TimedLaw<'a>>>::new();
     if policy["allowBoundSurfaceContact"]!=true{
@@ -1404,9 +1452,16 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
             b.charge(24,c)?;b.reserve(128)?;
             if row.as_object().is_none_or(|v|v.len()!=3){return Err("E_TYPE: exact signed contact law window fields".into());}
             let name=row["constraint"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual timed contact law identity")?;
-            let a=real(&row["startParameter"])?;let z=real(&row["endParameter"])?;
-            if !(0.<=a&&a<z&&z<=1.)||windows.insert(name,[a,z]).is_some(){
-                return Err("E_SCOPE: exact unique signed boundary contact time window".into());
+            let range=if row.get("startClock").is_some()||row.get("endClock").is_some(){
+                super::cycle::validate_step_clock(inputs)?;
+                exact_contact_window(&row["startClock"],&row["endClock"],&inputs["clock"],b,c)?
+            }else{
+                let a=real(&row["startParameter"])?;let z=real(&row["endParameter"])?;
+                if !(0.<=a&&a<z&&z<=1.){return Err("E_SCOPE: exact advancing signed boundary contact phase window".into());}
+                Some([a,z])
+            };
+            if windows.insert(name,range).is_some(){
+                return Err("E_SCOPE: unique signed boundary contact time window per actual constraint".into());
             }
         }
     }
@@ -1433,11 +1488,11 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
             .map(|(i,j)|if first<second{[i,j]}else{[j,i]});
         b.reserve(256)?;
         if !identities.insert(identity){return Err("E_SCOPE: duplicate actual allowed contact constraint identifier".into());}
-        let range=windows.remove(identity).unwrap_or([0.,1.]);
+        let range=match windows.remove(identity){Some(Some(range))=>range,Some(None)=>continue,None=>[0.,1.]};
         let law=BoundaryLaw{id:identity,vertex_anchors,anchor_rows};
         admitted.entry((first.min(second),first.max(second))).or_default().push(TimedLaw{law,range});
     }
-    if !windows.is_empty(){return Err("E_SCOPE: a contact window did not bind an actual authorized geometry/constraint pair".into());}
+    if windows.values().any(Option::is_some){return Err("E_SCOPE: an active contact window did not bind an actual authorized geometry/constraint pair".into());}
     for lanes in admitted.values_mut(){
         b.charge(u64::try_from(lanes.len())?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: enrolled boundary law window ordering")?,c)?;
         lanes.sort_unstable_by(|a,z|a.range[0].total_cmp(&z.range[0]));
@@ -1539,6 +1594,17 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn exact_absolute_contact_windows_clip_to_the_current_native_step_only(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let r=|n,d|json!({"numerator":n,"denominator":d});
+        let step=json!({"units":"s","start":r(1,2),"end":r(3,2)});
+        assert_eq!(exact_contact_window(&r(3,4),&r(5,4),&step,&mut b,&c).unwrap(),Some([0.25,0.75]));
+        assert_eq!(exact_contact_window(&r(-1,1),&r(5,4),&step,&mut b,&c).unwrap(),Some([0.,0.75]));
+        assert_eq!(exact_contact_window(&r(2,1),&r(3,1),&step,&mut b,&c).unwrap(),None);
+        assert!(exact_contact_window(&r(2,3),&r(5,4),&step,&mut b,&c).is_err());
+    }
+
     #[test]
     fn actual_contact_handoff_uses_only_each_signed_law_window_and_shared_work_grant(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
