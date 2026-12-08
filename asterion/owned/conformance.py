@@ -275,6 +275,53 @@ def png_schedule(raw, budget):
     return {"width": header[0], "height": header[1], "depth": header[2], "colorType": header[3], "frames": frames, "plays": animation[1] if animation else None}
 
 
+def independent_still_presentation(header, budget):
+    """Read conventional presentation metadata independently of the producer.
+
+    The native correction exporter writes an oriented PNG and preserves its
+    original ICC authority. Compare the source and result in that actual
+    presentation frame, without applying ICC conversion to raw sample codes.
+    """
+    budget.charge(work=64)
+    exif = header.getexif()
+    orientation = exif.get(274, 1)
+    if type(orientation) is not int or orientation not in range(1, 9):
+        fail("corrupt_image", "Actual independent EXIF orientation is invalid")
+    profile = header.info.get("icc_profile")
+    intent = header.info.get("srgb")
+    # EXIF ColorSpace is normally in the ExifIFD, not IFD0.
+    color_space = exif.get(40961)
+    if 34665 in exif:
+        sub = exif.get_ifd(34665)
+        if 40961 in sub:
+            if color_space is not None and color_space != sub[40961]:
+                fail("corrupt_image", "Independent EXIF color declarations conflict")
+            color_space = sub[40961]
+    if profile is not None:
+        if intent is not None or color_space == 1:
+            fail("corrupt_image", "Conflicting actual ICC and standard color authorities")
+        if not isinstance(profile, bytes) or len(profile) > 512 << 10:
+            fail("resource_exhausted", "Independent original ICC bytes exceed their frozen grant")
+        budget.charge(work=len(profile))
+        color = {"kind": "icc", "sha256": sha256(profile).hexdigest()}
+    elif intent is not None:
+        if type(intent) is not int or not 0 <= intent <= 3:
+            fail("corrupt_image", "Invalid actual sRGB rendering intent")
+        color = {"kind": "srgb", "intent": intent}
+    elif color_space == 1:
+        # EXIF declares sRGB but no intent. The native conventional PNG
+        # presentation convention explicitly uses perceptual intent zero.
+        color = {"kind": "srgb", "intent": 0}
+    elif color_space is not None:
+        color = {"kind": "explicit-exif-color", "colorSpace": color_space}
+    elif "gamma" in header.info or "chromaticity" in header.info:
+        color = {"kind": "explicit-png-color", "gamma": header.info.get("gamma"),
+                 "chromaticity": header.info.get("chromaticity")}
+    else:
+        color = {"kind": "untagged"}
+    return orientation, color
+
+
 def decode_png16(raw, budget, *, maximum_frames, maximum_pixels):
     """Separate conventional libav reader for actual still PNG16 code values.
 
@@ -305,19 +352,7 @@ def decode_png16(raw, budget, *, maximum_frames, maximum_pixels):
             with Image.open(io.BytesIO(raw)) as header:
                 if header.format != "PNG" or header.size != (width, height):
                     fail("corrupt_image", "Independent PNG readers disagree on the actual extent")
-                profile = header.info.get("icc_profile")
-                intent = header.info.get("srgb")
-                if profile is not None and intent is not None:
-                    fail("corrupt_image", "Conflicting independent PNG color authorities")
-                if profile is not None:
-                    color = {"kind": "icc", "sha256": sha256(profile).hexdigest()}
-                elif intent is not None:
-                    color = {"kind": "srgb", "intent": intent}
-                else:
-                    color = {"kind": "untagged"}
-                    if "gamma" in header.info or "chromaticity" in header.info:
-                        color = {"kind": "explicit-png-color", "gamma": header.info.get("gamma"),
-                                 "chromaticity": header.info.get("chromaticity")}
+                orientation, color = independent_still_presentation(header, budget)
             with av.open(io.BytesIO(raw), mode="r", format="png_pipe") as container:
                 video = list(container.streams.video)
                 if len(video) != 1:
@@ -340,7 +375,25 @@ def decode_png16(raw, budget, *, maximum_frames, maximum_pixels):
                         fail("corrupt_image", "Independent PNG16 plane stride is incomplete")
                     packed = np.frombuffer(plane, dtype=np.uint8, count=plane.line_size * height).reshape(height, plane.line_size)
                     actual = packed[:, :width * 8].copy().view("<u2").reshape(height, width, 4)
-                    output.retain({"width": width, "height": height, "bitDepth": 16, "colorAuthority": color,
+                    if orientation == 2:
+                        actual = actual[:, ::-1]
+                    elif orientation == 3:
+                        actual = actual[::-1, ::-1]
+                    elif orientation == 4:
+                        actual = actual[::-1]
+                    elif orientation == 5:
+                        actual = actual.transpose(1, 0, 2)
+                    elif orientation == 6:
+                        actual = actual[::-1].transpose(1, 0, 2)
+                    elif orientation == 7:
+                        actual = actual[::-1, ::-1].transpose(1, 0, 2)
+                    elif orientation == 8:
+                        actual = actual[:, ::-1].transpose(1, 0, 2)
+                    if orientation != 1:
+                        actual = np.ascontiguousarray(actual)
+                    presented_height, presented_width = actual.shape[:2]
+                    output.retain({"width": presented_width, "height": presented_height, "bitDepth": 16, "colorAuthority": color,
+                                   "presentationOrientationApplied": True,
                                    "duration": None, "rgba": actual,
                                    "rgbaSha256": sha256(memoryview(actual).cast("B")).hexdigest()})
             if len(output) != 1:
@@ -364,16 +417,38 @@ def decode_images(raw, budget, *, maximum_frames, maximum_pixels):
             frames = getattr(image, "n_frames", 1)
             if not 0 < frames <= maximum_frames or image.width * image.height * frames > maximum_pixels:
                 fail("resource_exhausted", "Independent image/frame admission exceeds the frozen profile")
+            # Preserve a still image's actual presentation orientation and
+            # source code domain. Animation clocks keep the original behavior.
+            if frames == 1 and image.format == "PNG" and len(raw) >= 29 and raw[24] == 16:
+                fail("unavailable_observation", "Use the independent PNG16 path; byte conversion would lose source precision")
             for index in range(frames):
                 budget.charge(work=image.width * image.height * 16)
-                with reserved(budget, image.width * image.height * 12):
+                with reserved(budget, image.width * image.height * 16 + (2 << 20)):
                     image.seek(index)
+                    color = None
+                    orientation = 1
+                    if frames == 1 and image.format in ("PNG", "JPEG", "WEBP"):
+                        orientation, color = independent_still_presentation(image, budget)
                     with image.convert("RGBA") as decoded:
                         decoded.load()
-                        actual = decoded.tobytes()
-                    if len(actual) != image.width * image.height * 4:
+                        if orientation != 1:
+                            # Explicitly transpose the already expanded
+                            # independent samples; never resample them.
+                            transpose = {2:Image.Transpose.FLIP_LEFT_RIGHT, 3:Image.Transpose.ROTATE_180,
+                                4:Image.Transpose.FLIP_TOP_BOTTOM, 5:Image.Transpose.TRANSPOSE,
+                                6:Image.Transpose.ROTATE_270, 7:Image.Transpose.TRANSVERSE,
+                                8:Image.Transpose.ROTATE_90}
+                            with decoded.transpose(transpose[orientation]) as presented:
+                                actual = presented.tobytes()
+                                presented_width, presented_height = presented.size
+                        else:
+                            actual = decoded.tobytes()
+                            presented_width, presented_height = decoded.size
+                    if len(actual) != presented_width * presented_height * 4 or presented_width * presented_height != image.width * image.height:
                         fail("corrupt_image", "Independent image decoder returned a different canvas")
-                    row={"width":image.width,"height":image.height,"rgbaSha256":sha256(actual).hexdigest(),"rgba":actual}
+                    row={"width":presented_width,"height":presented_height,"rgbaSha256":sha256(actual).hexdigest(),"rgba":actual}
+                    if color is not None:
+                        row.update(bitDepth=8, colorAuthority=color, presentationOrientationApplied=True)
                     if gif_clock:
                         delay=image.info.get("duration",0)
                         if type(delay) is not int or delay<0 or delay%10:
@@ -610,11 +685,12 @@ def protected_pixels(before, after, editable_mask, budget):
     depth = before.get("bitDepth", 8)
     if depth not in (8, 16) or after.get("bitDepth", 8) != depth:
         return {"verdict": "unknown", "reason": "independent_sample_domains_differ"}
-    if depth == 16:
+    if depth == 16 or "colorAuthority" in before or "colorAuthority" in after:
         if before.get("colorAuthority") is None or after.get("colorAuthority") is None:
             return {"verdict": "unknown", "reason": "independent_color_authority_missing"}
         if before["colorAuthority"] != after["colorAuthority"]:
             return {"verdict": "false", "reason": "actual_color_authority_changed"}
+    if depth == 16:
         if any(getattr(row["rgba"], "dtype", None) is None or row["rgba"].dtype.str != "<u2"
                for row in (before, after)):
             return {"verdict": "unknown", "reason": "actual_unsigned_16bit_samples_unavailable"}
