@@ -5,12 +5,13 @@
 //! an interval, not snapped to the most convenient assignment.
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
 use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
 
 const PPM:u128=1_000_000;
 fn count(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: actual registered Character mask extent")?)?)}
 fn rows(value:&Value)->Result<&[Value]>{Ok(value.as_array().ok_or("E_TYPE: actual registered Character rows")?.as_slice())}
-#[derive(Clone,Copy)]struct Bound{lower:[u64;2],upper:[u64;2]}
+#[derive(Clone,Copy)]struct Bound{lower:[u64;2],upper:[u64;2],admissible:bool,definite_intersection:u64,covered_quadrants:usize}
 fn clears_minimum([n,d]:[u64;2],minimum:u128)->bool{u128::from(n)*PPM>=u128::from(d)*minimum}
 fn clears_rival([n,d]:[u64;2],[r,s]:[u64;2],margin:u128)->bool{
     let a=u128::from(n)*u128::from(s);let z=u128::from(r)*u128::from(d);
@@ -264,6 +265,140 @@ impl AlphaSupport{
     }
 }
 
+struct Occlusion{
+    alpha:Vec<u8>,checked_components:usize,visible:u64,occluded:u64,unknown:u64,check_count:usize,
+    minimum_intersection:u64,minimum_visible_prototype:u128,minimum_visible_region:u128,minimum_quadrants:usize,
+}
+impl Occlusion{
+    fn payload(&self,catalog:&Value)->Value{
+        json!({"foregroundEvidence":catalog["occlusionPolicy"]["foregroundEvidence"],
+            "foregroundSource":catalog["foregroundHandle"],"originalMaskSha256":catalog["occlusionPolicy"]["maskSha256"],
+            "originalMaskSource":catalog["maskHandle"],
+            "actualIndependentlyObservedFrontDepthChecks":self.check_count,"independentlySupportedOccluderComponents":self.checked_components,
+            "knownVisiblePixelDomain":self.visible,"verifiedForegroundCoveragePixels":self.occluded,
+            "undeterminedBoundaryPixels":self.unknown,"hiddenOrUnknownShapeAuthority":null,
+            "scope":"original foreground alpha and independently checked front/back depth on the exact target; hidden support is not an identity observation"})
+    }
+    fn read(catalog:&Value,canvas:(u32,u32),b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let policy=&catalog["occlusionPolicy"];let ordering=&catalog["verifiedForegroundOrder"];
+        if ordering["schema"]!="asterion.character-plate-observed-foreground-order/1"
+            ||ordering["state"]!="independent-visible-foreground-over-signed-plate"
+            ||ordering["depthConvention"]!="registered-near-to-far-metric-intervals/1"
+            ||ordering["backgroundScope"]!="all-registered-feature-candidates-in-the-same-plate-plane"
+            ||ordering["coverageConvention"]!="whole-component-certified-foreground-order"
+            ||ordering["sourceSha256"]!=catalog["source"]||ordering["prototypeDigest"]!=catalog["prototypeDigest"]
+            ||ordering["registration"]!=catalog["registration"]||ordering["form"]!=catalog["form"]
+            ||ordering["frame"]!=catalog["frame"]||ordering["extent"]!=catalog["extent"]
+            ||ordering["evidenceRoot"]!=policy["foregroundEvidence"]||ordering["maskSha256"]!=policy["maskSha256"]{
+            return Err("E_BINDING: exact independent foreground evidence does not match the authorized plate, prototype and mask".into());
+        }
+        let signed_hash=strkey(&policy["maskSha256"])?;
+        if signed_hash.len()!=64||!signed_hash.bytes().all(|v|matches!(v,b'0'..=b'9'|b'a'..=b'f'))
+            ||policy["maskSha256"]==catalog["source"]||policy["foregroundEvidence"]==catalog["source"]
+            ||policy["maskSha256"]==catalog["prototypeEvidence"]||policy["foregroundEvidence"]==catalog["prototypeEvidence"]
+            ||policy["maskSha256"]==policy["foregroundEvidence"]{
+            return Err("E_EVIDENCE: original occlusion mask and depth witness must be independent of the target".into());
+        }
+        let values=rows(&catalog["verifiedOcclusionImage"]["nativeBytes"])?;
+        if values.is_empty()||values.len()!=count(&policy["encodedMaskBytes"])?{return Err("E_INTEGRITY: exact actual original occluder encoded extent".into());}
+        let bytes_count=u64::try_from(values.len())?;b.reserve(bytes_count)?;
+        let mut bytes=Vec::new();bytes.try_reserve_exact(values.len())?;let mut hasher=Sha256::new();
+        for chunk in values.chunks(4096){
+            b.charge(u64::try_from(chunk.len())?.checked_mul(8).ok_or("E_LIMIT: actual occluder original hash/read work")?,c)?;
+            let start=bytes.len();
+            for octet in chunk{bytes.push(u8::try_from(octet.as_u64().ok_or("E_TYPE: actual original occluder bytes")?)?);}
+            hasher.update(&bytes[start..]);
+        }
+        if format!("{:x}",hasher.finalize())!=signed_hash{return Err("E_HASH: actual original occluder bytes do not match exact authority".into());}
+        if bytes.get(..8)!=Some(&[137,80,78,71,13,10,26,10][..])||bytes.get(12..16)!=Some(b"IHDR".as_slice())
+            ||bytes.get(24..26)!=Some(&[8,6][..]){
+            return Err("E_CAPABILITY: admitted occlusion mask must be an original 8-bit RGBA still PNG".into());
+        }
+        let mut offset=8usize;
+        while offset<bytes.len(){
+            b.charge(1,c)?;
+            let header=bytes.get(offset..offset.checked_add(8).ok_or("E_LIMIT: original occluder header")?)
+                .ok_or("E_TRUNCATED: original occluder PNG chunk")?;
+            if &header[4..8]==b"acTL"{return Err("E_CAPABILITY: animated occlusion masks are not one measured state".into());}
+            let extent=usize::try_from(u32::from_be_bytes(header[..4].try_into()?))?;
+            offset=offset.checked_add(extent).and_then(|v|v.checked_add(12)).filter(|n|*n<=bytes.len()).ok_or("E_TRUNCATED: original occluder PNG extent")?;
+        }
+        let width=usize::try_from(canvas.0)?;let height=usize::try_from(canvas.1)?;
+        let count_=width.checked_mul(height).filter(|v|*v>0).ok_or("E_LIMIT: exact occluder canvas")?;
+        let image=crate::owned_video::decode_image(&bytes,image::ImageFormat::Png,count_,count_,Some(canvas),b,c)?;
+        drop(bytes);b.release(bytes_count);
+        let workspace=u64::try_from(count_)?.checked_mul(24).ok_or("E_LIMIT: independent occluder connected-components workspaces")?;
+        b.reserve(workspace)?;
+        let mut alpha=Vec::new();alpha.try_reserve_exact(count_)?;
+        let mut visible=0u64;let mut hidden=0u64;let mut unknown=0u64;
+        for pixels in image.as_raw().chunks(4096){
+            b.charge(u64::try_from(pixels.len())?,c)?;
+            for pixel in pixels.chunks_exact(4){
+                let a=pixel[3];alpha.push(a);match a{0=>visible+=1,255=>hidden+=1,_=>unknown+=1}
+            }
+        }
+        drop(image);b.release(u64::try_from(count_)?.checked_mul(4).ok_or("E_LIMIT: decoded occluder raster release")?);
+        if hidden==0||visible==0{return Err("E_EVIDENCE: actual partial occlusion needs both visible and demonstrably foreground pixels".into());}
+        let max_components=count(&policy["maximumOccluderComponents"])?;
+        if !(1..=256).contains(&max_components){return Err("E_LIMIT: actual occluder component count grant".into());}
+        let mut components=vec![usize::MAX;count_];let mut component_count=0usize;let mut pending=Vec::new();
+        pending.try_reserve_exact(count_)?;
+        for index in 0..count_{
+            if index%1024==0{b.charge(1024,c)?;}
+            if alpha[index]!=255||components[index]!=usize::MAX{continue;}
+            if component_count==max_components{return Err("E_LIMIT: actual independent occluder connected components".into());}
+            components[index]=component_count;pending.push(index);
+            while let Some(p)=pending.pop(){
+                b.charge(16,c)?;
+                for neighbor in [(p%width>0).then(||p-1),(p%width+1<width).then(||p+1),
+                    (p>=width).then(||p-width),(p/width+1<height).then(||p+width)].into_iter().flatten(){
+                    if alpha[neighbor]==255&&components[neighbor]==usize::MAX{components[neighbor]=component_count;pending.push(neighbor);}
+                }
+            }
+            component_count+=1;
+        }
+        let max_checks=count(&policy["maximumDepthChecks"])?;let min_checks=count(&policy["minimumDepthChecksPerOccluder"])?;
+        let checks=rows(&ordering["frontDepthChecks"])?;
+        if !(2..=1024).contains(&max_checks)||min_checks<2||checks.len()>max_checks||checks.len()<min_checks{
+            return Err("E_EVIDENCE: bounded independently observed front/back depth samples required".into());
+        }
+        let front_checks_bytes=u64::try_from(checks.len())?.checked_mul(112).and_then(|n|n.checked_add(4096))
+            .ok_or("E_LIMIT: actual foreground sample uniqueness workspace")?;
+        b.reserve(front_checks_bytes)?;
+        let margin=positive(&policy["minimumFrontSeparationMetres"])?;
+        let mut observed=BTreeSet::new();let mut support=vec![0usize;component_count];
+        for report in checks{
+            b.charge(128,c)?;
+            let [x,y]=rows(&report["pixel"])?else{return Err("E_TYPE: actual exact foreground pixel".into());};
+            let x=count(x)?;let y=count(y)?;
+            if x>=width||y>=height||!observed.insert([x,y])||report["state"]!="measured-foreground-and-background-depth"
+                ||report["evidenceRoot"]!=policy["foregroundEvidence"]{
+                return Err("E_EVIDENCE: distinct measured foreground samples in the exact native target".into());
+            }
+            let at=y*width+x;
+            if alpha[at]!=255{return Err("E_EVIDENCE: an actual front-depth sample does not land inside a certain occluder".into());}
+            let a=coordinate(&report["foregroundMetres"])?;let z=coordinate(&report["backgroundMetres"])?;
+            let guard=(1.+a[1].abs()+z[0].abs()+margin)*16.*f64::EPSILON;
+            if a[0]<=0.||z[0]<=0.||a[0]>a[1]||z[0]>z[1]||a[1]+margin+guard>=z[0]{
+                return Err("E_EVIDENCE: uncertain or reversed depth cannot establish foreground occlusion".into());
+            }
+            support[components[at]]+=1;
+        }
+        if support.iter().any(|v|*v<min_checks){return Err("E_EVIDENCE: an opaque mask component has insufficient independent front-order support".into());}
+        let min_intersection=u64::try_from(count(&policy["minimumVisibleIntersectionPixels"])?)?;
+        let minimum_visible_prototype=count(&policy["minimumVisiblePrototypeFractionPpm"])? as u128;
+        let minimum_visible_region=count(&policy["minimumVisibleRegionFractionPpm"])? as u128;
+        let minimum_quadrants=count(&policy["minimumSupportedQuadrants"])?;
+        if min_intersection<4||!(1..=PPM).contains(&minimum_visible_prototype)||!(1..=PPM).contains(&minimum_visible_region)
+            ||!(2..=4).contains(&minimum_quadrants){return Err("E_TYPE: conservative anti-fragment evidence minima must be explicitly enrolled".into());}
+        drop(components);drop(pending);drop(support);drop(observed);
+        b.release(workspace.checked_sub(u64::try_from(count_)?).and_then(|n|n.checked_add(front_checks_bytes))
+            .ok_or("E_LIMIT: retained original occlusion alpha")?);
+        Ok(Self{alpha,checked_components:component_count,visible,occluded:hidden,unknown,check_count:checks.len(),
+            minimum_intersection:min_intersection,minimum_visible_prototype,minimum_visible_region,minimum_quadrants})
+    }
+}
+
 pub(super) fn observe(observation:&Value,catalog:&Value,canvas:(u32,u32),b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     if catalog["schema"]!="asterion.character-plate-feature-correspondence/1"||catalog["source"]!=observation["source"]||
@@ -315,6 +450,20 @@ pub(super) fn observe(observation:&Value,catalog:&Value,canvas:(u32,u32),b:&mut 
             let Some(calibration)=calibrate(catalog,b,c)?else{return Ok(unavailable("unresolved-independent-geometric-registration"));};
             Some(calibration)
         }else{None};
+        let occlusion=if catalog["occlusionPolicy"].is_null(){None}else{Some(Occlusion::read(catalog,canvas,b,c)?)};
+        let mut visible_region_sizes=sizes.iter().map(|v|[*v,*v]).collect::<Vec<_>>();
+        if let Some(occlusion)=&occlusion{
+            visible_region_sizes.fill([0,0]);
+            for (i,&owner) in owners.iter().enumerate(){
+                if i%1024==0{b.charge(1024,c)?;}
+                if owner==usize::MAX{continue;}
+                match occlusion.alpha[i]{
+                    0=>{visible_region_sizes[owner][0]+=1;visible_region_sizes[owner][1]+=1;},
+                    255=>{},
+                    _=>{visible_region_sizes[owner][1]+=1;},
+                }
+            }
+        }
         let mut scores=Vec::<Vec<Bound>>::new();scores.try_reserve_exact(prototypes.len())?;
         let mut identities=std::collections::BTreeSet::new();
         for feature in prototypes{
@@ -333,30 +482,68 @@ pub(super) fn observe(observation:&Value,catalog:&Value,canvas:(u32,u32),b:&mut 
             let (mask,image_bytes)=raster(source.as_ref().unwrap_or(&feature["path"]),canvas.0,canvas.1,b,c)?;
             drop(source);b.release(path_bytes);
             let support=if let Some(model)=&calibration{Some(AlphaSupport::new(&mask,model.pad,b,c)?)}else{None};
+            let coverage=|x:usize,y:usize|if let Some(mask)=&support{mask.at(x,y)}else{
+                let alpha=mask.get_pixel(x as u32,y as u32).0[3];(alpha==255,alpha>0)
+            };
+            let mut original_possible=0u64;
+            let mut extent=[width,height,0,0];
+            if occlusion.is_some(){
+                for y in 0..height{
+                    b.charge(u64::try_from(width)?.checked_mul(8).ok_or("E_LIMIT: complete registered prototype extent")?,c)?;
+                    for x in 0..width{
+                        if coverage(x,y).1{
+                            original_possible+=1;
+                            extent[0]=extent[0].min(x);extent[1]=extent[1].min(y);
+                            extent[2]=extent[2].max(x);extent[3]=extent[3].max(y);
+                        }
+                    }
+                }
+            }
             let mut inside=0u64;let mut possible=0u64;
-            let mut overlap=vec![[0u64;2];actual.len()];
+            let mut overlap=vec![[0u64;2];actual.len()];let mut spatial=vec![[0u64;4];actual.len()];
             for y in 0..height{
-                b.charge(u64::try_from(width)?.checked_mul(8).ok_or("E_LIMIT: actual independent raster mask comparison")?,c)?;
+                b.charge(u64::try_from(width)?.checked_mul(16).ok_or("E_LIMIT: actual independent raster mask comparison")?,c)?;
                 for x in 0..width{
-                    let (certain,may)=if let Some(coverage)=&support{coverage.at(x,y)}else{
-                        let alpha=mask.get_pixel(x as u32,y as u32).0[3];(alpha==255,alpha>0)
-                    };
+                    let (certain,may)=coverage(x,y);
                     if !may{continue;}
+                    let at=y*width+x;
+                    let occluder=occlusion.as_ref().map_or(0,|mask|mask.alpha[at]);
+                    // Unknown fringe cannot create positive evidence, but can
+                    // still contribute to the maximum possible rival overlap.
+                    if occluder==255{continue;}
                     possible+=1;
-                    if certain{inside+=1;}
-                    let owner=owners[y*width+x];
+                    let positive=certain&&occluder==0;
+                    if positive{inside+=1;}
+                    let owner=owners[at];
                     if owner!=usize::MAX{
                         overlap[owner][1]+=1;
-                        if certain{overlap[owner][0]+=1;}
+                        if positive{
+                            overlap[owner][0]+=1;
+                            if occlusion.is_some(){
+                                let q=usize::from(x<=extent[0]+(extent[2]-extent[0])/2)
+                                    +2*usize::from(y<=extent[1]+(extent[3]-extent[1])/2);
+                                spatial[owner][q]+=1;
+                            }
+                        }
                     }
                 }
             }
             if let Some(support)=support{let bytes=support.bytes;drop(support);b.release(bytes);}
             drop(mask);b.release(image_bytes);
-            let ranges=overlap.into_iter().zip(&sizes).map(|([lo,hi],actual)|Bound{
-                lower:[lo,*actual+possible-lo],
-                upper:[hi,*actual+inside-lo],
-            }).collect::<Vec<_>>();
+            let ranges=overlap.into_iter().zip(&sizes).zip(&visible_region_sizes).zip(spatial)
+                .map(|((([lo,hi],original_region),[visible_region,possible_region]),quadrants)|{
+                    let mut covered=0usize;
+                    let admissible=if let Some(mask)=&occlusion{
+                        let threshold=mask.minimum_intersection.div_ceil(mask.minimum_quadrants as u64);
+                        covered=quadrants.iter().filter(|v|**v>=threshold).count();
+                        lo>=mask.minimum_intersection&&covered>=mask.minimum_quadrants&&original_possible>0
+                            &&u128::from(inside)*PPM>=u128::from(original_possible)*mask.minimum_visible_prototype
+                            &&u128::from(*visible_region)*PPM>=u128::from(*original_region)*mask.minimum_visible_region
+                    }else{true};
+                    let upper_union=(*visible_region+inside-lo).max(1);
+                    Bound{lower:[lo,(*possible_region+possible-lo).max(1)],upper:[hi.min(upper_union),upper_union],
+                        admissible,definite_intersection:lo,covered_quadrants:covered}
+                }).collect::<Vec<_>>();
             scores.push(ranges);
         }
         let mut assignments=Vec::new();assignments.try_reserve_exact(actual.len())?;
@@ -368,9 +555,11 @@ pub(super) fn observe(observation:&Value,catalog:&Value,canvas:(u32,u32),b:&mut 
                 b.charge(u64::try_from(scan)?.checked_mul(16).ok_or("E_LIMIT: actual Character ambiguity work")?,c)?;
                 let across_features=scores.iter().enumerate().all(|(other,score)|other==j||clears_rival(own.lower,score[i].upper,margin));
                 let across_components=column.iter().enumerate().all(|(other,score)|other==i||clears_rival(own.lower,score.upper,margin));
-                if clears_minimum(own.lower,minimum)&&across_features&&across_components{count+=1;unique=Some(j);}
+                if own.admissible&&clears_minimum(own.lower,minimum)&&across_features&&across_components{count+=1;unique=Some(j);}
                 if own.upper[0]>0{
-                    alternatives.push(json!({"feature":prototypes[j]["feature"],"overlapLower":own.lower,"overlapUpper":own.upper}));
+                    alternatives.push(json!({"feature":prototypes[j]["feature"],"overlapLower":own.lower,"overlapUpper":own.upper,
+                        "certainVisibleIntersectionPixels":own.definite_intersection,
+                        "occlusionAntiFragmentEvidence":occlusion.as_ref().map(|_|json!({"passes":own.admissible,"independentlySupportedQuadrants":own.covered_quadrants}))}));
                 }
             }
             let selected=unique.filter(|_|count==1);
@@ -382,7 +571,8 @@ pub(super) fn observe(observation:&Value,catalog:&Value,canvas:(u32,u32),b:&mut 
             "registration":catalog["registration"],"form":catalog["form"],"representation":catalog["representation"],"prototypeDigest":catalog["prototypeDigest"],
             "scope":if calibration.is_some(){"unique conservative overlap after independently checked bounded out-of-sample same-form landmark registration"}
                 else{"unique conservative raster overlap in independently enrolled same-form same-pixel frame"},
-            "geometricRegistration":calibration.as_ref().map(|model|model.payload(catalog)),"assignments":assignments,"canonicalMutation":false,"hiddenOrUnseenFeaturesAssigned":false}))
+            "geometricRegistration":calibration.as_ref().map(|model|model.payload(catalog)),"occlusionEvidence":occlusion.as_ref().map(|mask|mask.payload(catalog)),
+            "visibleSupportOnly":occlusion.is_some(),"assignments":assignments,"canonicalMutation":false,"hiddenOrUnseenFeaturesAssigned":false}))
     })();
     b.live_bytes=baseline;
     let value=result?;
@@ -463,4 +653,69 @@ mod tests{
         assert!(extrapolated["assignments"].as_array().unwrap().iter().all(|v|v["feature"].is_null()));
     }
 
+}
+
+#[cfg(test)]
+mod independent_occlusion_tests{
+    use super::*;
+    fn catalog_with_mask(fragment:bool)->Value{
+        let width=24usize;let height=16usize;
+        let mut pixels=vec![0u8;width*height*4];
+        // Feature spans x=2..16 and y=3..13. A real foreground panel covers
+        // either its right part or all but a small accidental fragment.
+        let start=if fragment{4}else{10};
+        for y in 2..14{for x in start..18{pixels[(y*width+x)*4+3]=255;}}
+        pixels[(2*width+18)*4+3]=127;
+        let bytes=crate::owned_codec::png(&pixels,width,height).unwrap();
+        let hash=format!("{:x}",Sha256::digest(&bytes));
+        let check=|x:usize,y:usize|json!({"pixel":[x,y],"foregroundMetres":[1.10,1.12],"backgroundMetres":[1.80,1.85],
+            "state":"measured-foreground-and-background-depth","evidenceRoot":"exact-independent-foreground-depth"});
+        json!({"schema":"asterion.character-plate-feature-correspondence/1","source":"actual-source",
+            "prototypeEvidence":"signed-independent-native-shape","prototypeDigest":"exact-prototype-digest","registration":"signed-registration",
+            "form":"known-form","frame":"target-px","extent":[width,height],"minimumOverlapPpm":500000,"minimumSeparationPpm":100000,
+            "foregroundHandle":{"revision":"actual-foreground-revision"},"maskHandle":{"revision":"exact-alpha-original-revision"},
+            "occlusionPolicy":{"foregroundEvidence":"exact-independent-foreground-depth","maskSha256":hash,"encodedMaskBytes":bytes.len(),
+                "maximumDepthChecks":12,"minimumDepthChecksPerOccluder":2,"maximumOccluderComponents":2,"minimumVisibleIntersectionPixels":20,
+                "minimumVisiblePrototypeFractionPpm":350000,"minimumVisibleRegionFractionPpm":600000,"minimumSupportedQuadrants":2,
+                "minimumFrontSeparationMetres":0.1},
+            "verifiedForegroundOrder":{"schema":"asterion.character-plate-observed-foreground-order/1",
+                "state":"independent-visible-foreground-over-signed-plate","depthConvention":"registered-near-to-far-metric-intervals/1",
+                "backgroundScope":"all-registered-feature-candidates-in-the-same-plate-plane","coverageConvention":"whole-component-certified-foreground-order",
+                "sourceSha256":"actual-source","prototypeDigest":"exact-prototype-digest","registration":"signed-registration","form":"known-form",
+                "frame":"target-px","extent":[width,height],"evidenceRoot":"exact-independent-foreground-depth","maskSha256":hash,
+                "frontDepthChecks":[check(start+1,4),check(start+2,10)]},"verifiedOcclusionImage":{"nativeBytes":bytes},
+            "features":[{"feature":"known-brick","path":{"id":"genuine-prototype","closed":true,"points":[[2,3],[16,3],[16,13],[2,13]]}}]})
+    }
+    fn visible_region(end:usize)->Value{
+        json!({"source":"actual-source","regions":[{"localCandidate":"partially-visible","visiblePixels":(end-2)*10,
+            "spans":(3..13).map(|p|json!([p,2,end])).collect::<Vec<_>>()}]})
+    }
+    #[test]
+    fn exclusively_observed_visible_domain_matches_but_an_accidental_small_fragment_is_not_promoted(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        let full=catalog_with_mask(false);
+        let good=observe(&visible_region(10),&full,(24,16),&mut b,&cancel).unwrap();
+        assert_eq!(good["assignments"][0]["feature"],"known-brick");
+        assert_eq!(good["assignments"][0]["possibleMatches"][0]["certainVisibleIntersectionPixels"],80);
+        assert!(good["occlusionEvidence"]["hiddenOrUnknownShapeAuthority"].is_null());
+        assert_eq!(good["occlusionEvidence"]["undeterminedBoundaryPixels"],1);
+        let small=observe(&visible_region(4),&catalog_with_mask(true),(24,16),&mut b,&cancel).unwrap();
+        assert_eq!(small["assignments"][0]["state"],"unresolved");
+        assert_eq!(small["assignments"][0]["possibleMatches"][0]["overlapUpper"],json!([20,20]));
+        assert_eq!(small["assignments"][0]["possibleMatches"][0]["occlusionAntiFragmentEvidence"]["passes"],false);
+        assert_eq!(small["canonicalMutation"],false);
+    }
+    #[test]
+    fn caller_or_unobserved_occlusion_does_not_override_original_authority(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        let mut reordered=catalog_with_mask(false);
+        reordered["verifiedForegroundOrder"]["frontDepthChecks"][1]["backgroundMetres"]=json!([0.75,0.88]);
+        assert!(observe(&visible_region(10),&reordered,(24,16),&mut b,&cancel).is_err());
+        let mut tampered=catalog_with_mask(false);
+        tampered["verifiedOcclusionImage"]["nativeBytes"][0]=json!(0);
+        assert!(observe(&visible_region(10),&tampered,(24,16),&mut b,&cancel).is_err());
+        let mut weak=catalog_with_mask(false);
+        weak["occlusionPolicy"]["minimumDepthChecksPerOccluder"]=json!(3);
+        assert!(observe(&visible_region(10),&weak,(24,16),&mut b,&cancel).is_err());
+    }
 }

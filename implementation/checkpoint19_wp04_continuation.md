@@ -1330,6 +1330,13 @@ continuation. No other branch is merged or changed.
   expressions are independently differentiated. A loose upper bound
   never becomes a reported violation. Future joint fixtures not executed.
 
+- K01 visible region matching can now use a distinct signed original
+  foreground mask and independent metric depth-order evidence. Native
+  observation checks real opaque components and separates definitely
+  visible from ambiguous or hidden areas. Distributed and absolute
+  coverage prevent a small surviving fragment from assigning identity.
+  No hidden labels or canonical changes. Future fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

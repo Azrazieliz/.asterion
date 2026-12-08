@@ -138,6 +138,47 @@ def _calibrated_registration(spec, allowed, *, source, prototype, frame, extent,
     return {"handle":{key:grant[key] for key in required+optional if grant.get(key) is not None},"policy":approved}
 
 
+def _occlusion_registration(spec, allowed, catalog, plate_policy):
+    """Keep immutable foreground evidence out of the caller's region request."""
+    if spec is None:
+        return None
+    if not isinstance(spec,dict) or spec.get("schema")!="asterion.character-authorized-plate-occlusion/1":
+        fail("unscoped_character_plate_occlusion","Select an independently authorized, exact foreground-order and mask registration")
+    witness,mask=spec.get("foregroundWitness"),spec.get("maskResource")
+    evidence,mask_sha=spec.get("foregroundEvidence"),spec.get("maskSha256")
+    fields=("namespace","revision","object")
+    optional=("lease","lease_epoch","generation","selector","binding")
+    calibration=catalog.get("geometricRegistration",{})
+    distinct=(catalog["source"],catalog["prototypeEvidence"],calibration.get("calibrationEvidence"),
+              *calibration.get("fitEvidence",()),*calibration.get("heldoutEvidence",()))
+    if (not isinstance(evidence,str) or not isinstance(mask_sha,str) or len(mask_sha)!=64 or any(v not in "0123456789abcdef" for v in mask_sha)
+            or evidence not in allowed or mask_sha not in allowed or evidence in distinct or mask_sha in distinct or evidence==mask_sha):
+        fail("unscoped_character_plate_occlusion","Original occultation mask and foreground depth evidence must be separately authorized and independent of the target and prototype")
+    for handle in (witness,mask):
+        if (not isinstance(handle,dict) or any(not isinstance(handle.get(key),str) or not handle[key] for key in fields)
+                or handle["revision"]=="self" or not handle["object"].startswith(handle["namespace"]+":")):
+            fail("unscoped_character_plate_occlusion","Exact signed immutable foreground evidence and mask resource handles are required")
+    approved={"foregroundEvidence":evidence,"maskSha256":mask_sha}
+    for key,minimum,maximum in (
+        ("encodedMaskBytes",1,plate_policy["maximumRasterBytes"]),("maximumDepthChecks",2,1024),
+        ("minimumDepthChecksPerOccluder",2,128),("maximumOccluderComponents",1,256),
+        ("minimumVisibleIntersectionPixels",4,plate_policy["maximumRasterPixels"]),
+        ("minimumVisiblePrototypeFractionPpm",1,1000000),("minimumVisibleRegionFractionPpm",1,1000000),
+        ("minimumSupportedQuadrants",2,4)):
+        value=spec.get(key)
+        if type(value) is not int or not minimum<=value<=maximum:
+            fail("invalid_character_plate_occlusion","Conservative occultation coverage and uncertainty policies must be explicitly bounded",field=key)
+        approved[key]=value
+    if approved["minimumDepthChecksPerOccluder"]>approved["maximumDepthChecks"]:
+        fail("invalid_character_plate_occlusion","Independent front-order support exceeds its measurement grant")
+    separation=finite(spec.get("minimumFrontSeparationMetres"))
+    if not 0<separation<=1000.:
+        fail("invalid_character_plate_occlusion","An exact positive foreground separation is required")
+    approved["minimumFrontSeparationMetres"]=separation
+    pick=lambda handle:{key:handle[key] for key in fields+optional if handle.get(key) is not None}
+    return {"foregroundHandle":pick(witness),"maskHandle":pick(mask),"occlusionPolicy":approved}
+
+
 def _feature_match_catalog(source, policy, assembly, character, evidence, representations, feature_ids):
     requested = source.get("registeredFeatureMatching")
     if requested is None:
@@ -218,6 +259,9 @@ def _feature_match_catalog(source, policy, assembly, character, evidence, repres
             "frame":geometric["targetFrame"] if geometric is not None else native["frame"],"features":features,**numeric}
         if calibration is not None:
             catalog[root].update(calibrationHandle=calibration["handle"],geometricRegistration=geometric)
+        occlusion=_occlusion_registration(row.get("occlusionEvidence"),allowed,catalog[root],policy)
+        if occlusion is not None:
+            catalog[root].update(occlusion)
     return catalog
 
 
@@ -320,9 +364,10 @@ def compile_plate_fit(policy, matching=None):
     policy_guard = Both(Q("gt",P("maximumRegions"),C(0)),Q("gt",P("maximumSegments"),C(0)),
         Q("gt",P("maximumSamples"),C(0)),Q("gt",P("minimumNormalDeterminant"),C(0.)),
         Q("gt",P("maximumHoldoutError"),C(0.)),Q("gt",Len(P("evidence")),C(0)))
-    from .owned.production_native import scoped_request
+    from .owned.production_native import resource_functions, scoped_request
     from .owned.resolver_native import const, get
     from .knowledge_providers import Entries, Obj
+    functions.update(resource_functions())
     item=V("item")
     enrolled=At(item,C(1))
     handle=V("handle")
@@ -333,8 +378,35 @@ def compile_plate_fit(policy, matching=None):
         ("only",At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
             G(V("query"),"/records"),"actual-exact-signed-Character-landmark-registration"),C(0))),
     ],Merge(enrolled,R(verifiedCalibration=G(V("only"),"/value"))))
-    match_catalog=Obj(Map(Filter(Entries(C(matching or {})),Q("in",At(item,C(0)),accepted)),
-        List(At(item,C(0)),T(Q("eq",G(enrolled,"/calibrationHandle",C(None)),C(None)),enrolled,calibrated))))
+    current=V("registered")
+    foreground=V("foreground")
+    mask=V("mask")
+    expected=G(current,"/occlusionPolicy/encodedMaskBytes")
+    occulted=L([("foreground",G(current,"/foregroundHandle")),
+        ("mask",G(current,"/maskHandle")),
+        ("query",{"op":"native.query","request":scoped_request(foreground,operation=const("get"),kind=const("objects"),
+            id=get(foreground,"/object"),pointer=const("/payload"))}),
+        ("only",At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+            G(V("query"),"/records"),"actual-exact-signed-Character-foreground-order"),C(0))),
+        ("info",G({"op":"native.query","request":scoped_request(mask,operation=const("resourceInfo"),
+            id=get(mask,"/object"))},"/info")),
+        ("admission",Require(Both(Q("eq",G(V("info"),"/size"),expected),
+            Q("eq",G(V("info"),"/sha256"),G(current,"/occlusionPolicy/maskSha256"))),
+            C(True),"actual-authorized-original-occluder-mask-byte-pin")),
+        ("original",Call("read_animation_original",mask)),
+        ("verified",Require(Both(Q("eq",G(V("original"),"/metadata/size"),expected),
+            Q("eq",G(V("original"),"/resourcePin/sha256"),G(current,"/occlusionPolicy/maskSha256")),
+            Q("eq",{"op":"bytes.sha256","value":G(V("original"),"/bytes")},G(current,"/occlusionPolicy/maskSha256"))),
+            G(V("original"),"/bytes"),"verified-original-Character-occultation-mask-bytes")),
+    ],Merge(current,R(verifiedForegroundOrder=G(V("only"),"/value"),verifiedOcclusionImage=V("verified"))))
+    chosen_catalog=Filter(Entries(C(matching or {})),Q("in",At(item,C(0)),accepted))
+    match_catalog=L([("chosenCatalog",chosen_catalog),
+        ("occlusionAllocation",Require(Q("le",Fold(V("chosenCatalog"),C(0),Z("add",V("acc"),
+            G(At(item,C(1)),"/occlusionPolicy/encodedMaskBytes",C(0)))),P("maximumRasterBytes")),
+            C(True),"aggregate-original-Character-occluder-byte-admission-before-reads"))],
+        Obj(Map(V("chosenCatalog"),L([
+            ("registered",T(Q("eq",G(enrolled,"/calibrationHandle",C(None)),C(None)),enrolled,calibrated)),
+        ],List(At(item,C(0)),T(Q("eq",G(current,"/foregroundHandle",C(None)),C(None)),current,occulted))))))
     output=L([("admission",Require(policy_guard,C(True),"actual-native-plate-construction-policy")),
         ("observedRaster",Q("ne",G(request,"/rasterEvidence",C(None)),C(None))),
         ("vectorPolicy",Require(T(Q("eq",G(request,"/traceObservedRegions",C(False)),C(True)),
