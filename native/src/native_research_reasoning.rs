@@ -98,7 +98,7 @@ fn preference(candidate:&Value,model:&Value)->Value{
         if let Some(row)=model["counts"].get(&f){
             let p=row["include"].as_u64().unwrap_or(0);let n=row["exclude"].as_u64().unwrap_or(0);
             let weight=if f=="global"{0.25}else{1.0};
-            positive+=weight*p as f64;negative+=weight*n as f64;total=total.saturating_add(p.saturating_add(n));used.push(f);
+            positive+=weight*p as f64;negative+=weight*n as f64;total=total.max(p.saturating_add(n));used.push(f);
         }
     }
     let score=(1.0+positive)/(2.0+positive+negative);
@@ -233,13 +233,28 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         // Host adds only native observation receipts; visual confidence never
         // follows from successful transport or a claimed search result label.
         let visual=if portraits.as_array().is_some_and(|p|p.iter().any(|r|r["identityVerified"]==true&&r["nativeIdentityWitness"].is_object())){"identity-verified-native-observation"}else{"unverified"};
-        let previously_excluded=exclusions.as_array().is_some_and(|r|r.iter().any(|v|v==&key));
+        let mut previously_excluded=false;let mut possible_exclusion=false;
+        if let Some(history)=exclusions.as_object(){
+            for(old_key,old)in history{
+                b.charge(1,0)?;
+                if old_key==&key{previously_excluded=true;continue;}
+                let prior=old.get("candidate").unwrap_or(old);
+                let same_series=old["seriesScope"]==objective["seriesScope"]||old["seriesReference"].as_str().is_some_and(|r|normalize(r)==normalize(reference));
+                let same_pin=prior["identityAlternatives"].as_array().is_some_and(|ids|ids.iter().any(|id|id.as_str().is_some_and(|id|pinned_ids.contains(id))));
+                let same_anchor=prior["evidence"].as_array().is_some_and(|prior_rows|prior_rows.iter().any(|a|evidence.iter().any(|e|a["role"]=="roster"&&e["role"]=="roster"&&a["sourceSha256"]==e["sourceSha256"]&&a["anchor"]==e["anchor"])));
+                if same_pin||same_anchor{previously_excluded=true;}
+                else if same_series&&(prior["name"].as_str().is_some_and(|n|normalize(n)==normalize(name)||aliases.iter().any(|a|normalize(a)==normalize(n)))||
+                    prior["aliases"].as_array().is_some_and(|rows|rows.iter().any(|a|a.as_str().is_some_and(|n|normalize(n)==normalize(name)||aliases.iter().any(|a|normalize(a)==normalize(n)))))){
+                    possible_exclusion=true;
+                }
+            }
+        }
         let mut candidate=json!({"key":key,"name":name,"aliases":aliases,"affiliations":affiliations,"classification":if classes.len()==1{json!(classes.first())}else{Value::Null},
             "classificationAlternatives":classes,"continuity":continuities,"franchise":objective["seriesScope"],"transformations":transforms,"identityConfidence":identity_confidence,
             "identityAlternatives":pinned_ids,"visualConfidence":visual,"portraits":portraits,"canonicalMatches":existing,
-            "evidence":evidence,"sourcePins":source_pins,"independentLineages":lineages,"unresolved":conflicts,"previouslyExcluded":previously_excluded,
+            "evidence":evidence,"sourcePins":source_pins,"independentLineages":lineages,"unresolved":conflicts,"previouslyExcluded":previously_excluded,"possiblePriorExclusion":possible_exclusion,
             "decision":"undecided","ownerAuthorized":false});
-        candidate["recommendation"]=if previously_excluded{json!({"suggestion":"exclude","reason":"prior-owner-exclusion","ownerAuthorized":false})}else{preference(&candidate,preferences)};
+        candidate["recommendation"]=if previously_excluded{json!({"suggestion":"exclude","reason":"prior-owner-exclusion","ownerAuthorized":false})}else if possible_exclusion{json!({"suggestion":"undecided","reason":"possible-prior-owner-exclusion-review-required","ownerAuthorized":false})}else{preference(&candidate,preferences)};
         candidates.push(candidate);
     }
     candidates.sort_by(|a,b|{
@@ -249,7 +264,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     if goals.len()>maximum_goals{return Err("E_RESOURCE_EXHAUSTED: unresolved research goals exceed admitted frontier".into());}
     let history=rows(&input["history"],maximum_goals.saturating_mul(4))?;
     let discoveries=rows(&input["discoveries"],maximum_goals)?;
-    let acquired=rows(&input["acquired"],maximum_hits)?;
+    let acquired=rows(&input["acquired"],4096)?;
     let mut next=Value::Null;
     // Search the unresolved frontier with deterministic preference for the
     // least investigated goal; then select an actual not-yet-consumed hit.
@@ -257,7 +272,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     goals.sort_by_key(|goal|history.iter().filter(|h|h["goal"]==goal["key"]).count());
     'goals:for goal in &goals{
         b.branch()?;
-        if let Some(result)=discoveries.iter().find(|row|row["goal"]==goal["key"]){
+        if let Some(result)=discoveries.iter().rev().find(|row|row["goal"]==goal["key"]){
             let hits=rows(&result["hits"],maximum_hits)?;
             let mut ranked=Vec::new();
             for hit in hits{
@@ -274,6 +289,11 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
             ranked.sort_by(|a,b|(b.0,b.1,b.2).cmp(&(a.0,a.1,a.2)));
             if let Some((_,_,_,hit))=ranked.first(){
                 next=json!({"kind":"acquire","goal":goal["key"],"media":goal["kind"],"locator":hit["locator"],"discoveryPin":result["pin"],"hit":hit["id"]});
+                break 'goals;
+            }
+            if !result["continuation"].is_null()&&!history.iter().any(|h|h["kind"]=="discover"&&h["goal"]==goal["key"]&&h["previousDiscoveryPin"]==result["pin"]){
+                next=json!({"kind":"discover","goal":goal["key"],"media":goal["kind"],"query":goal["query"],"locale":objective["locale"],
+                    "continuation":result["continuation"],"previousDiscoveryPin":result["pin"]});
                 break 'goals;
             }
         }else if !history.iter().any(|h|h["kind"]=="discover"&&h["goal"]==goal["key"]){
