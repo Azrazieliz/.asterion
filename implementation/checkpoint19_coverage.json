@@ -1824,11 +1824,13 @@
         "native/src/operative/tasks_collection.rs",
         "native/src/operative/tasks_collection_tests.rs",
         "native/src/owned_decode.rs",
-        "tests/test_native_creator_conversation.py"
+        "tests/test_native_creator_conversation.py",
+        "native/src/operative/text.rs",
+        "asterion/owned/semantic_ambiguity_native.py"
       ],
       "future_tests": [],
       "omissions": [
-        "Pinned deterministic resolver/query/answer/guarded canonical changes and separately seeded creative actions are connected. All arbitrary derivative-native selected-content question/edit outcomes and repeated-context fixtures remain to reconcile."
+        "WP06 exact selected Writing revision, deterministic semantic reading and material ambiguity are connected to the native host. Global derivative-specific producer/interaction reconciliation and independent repeated-context G16 execution remain outside WP06."
       ],
       "key": "F16@717",
       "runtime_verified": false,
@@ -1846,7 +1848,7 @@
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "native/src/operative/conversation.rs::{Context::capture,resolve,render_answer,stage_patch}; native/src/native_session.rs::resolve; native/src/native_action_forms.rs; asterion/owned/resolver.py",
-        "conclusion": "Pinned deterministic resolver/query/answer/guarded canonical changes and separately seeded creative actions are connected. All arbitrary derivative-native selected-content question/edit outcomes and repeated-context fixtures remain to reconcile.",
+        "conclusion": "WP06 exact selected Writing revision, deterministic semantic reading and material ambiguity are connected to the native host. Global derivative-specific producer/interaction reconciliation and independent repeated-context G16 execution remain outside WP06.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -4863,7 +4865,7 @@
       "id": "E07.1",
       "requirement": "Broad language, narrative, temporal/causal interpretation, dialogue, revision and complete text/documents",
       "source_line": 756,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_music_evidence.py",
         "asterion/knowledge_music_native_fit.py",
@@ -4931,12 +4933,26 @@
         "native/src/owned_document_codec.rs",
         "native/src/owned_inference.rs",
         "tests/test_native_audio_editorial_views.py",
-        "tests/test_native_document_output.py"
+        "tests/test_native_document_output.py",
+        "asterion/owned/discourse_search_native.py",
+        "asterion/owned/narrative_perspective_native.py",
+        "asterion/owned/narrative_causal_windows_native.py",
+        "asterion/owned/narrative_intent_native.py",
+        "asterion/owned/semantic_ambiguity_native.py",
+        "asterion/owned/writing_variations_native.py",
+        "asterion/owned/writing_factual_context_native.py",
+        "asterion/owned/factual_evidence_proofs_native.py",
+        "asterion/owned/factual_inference_native.py",
+        "asterion/owned/writing_language_native.py",
+        "native/src/native_action_forms.rs",
+        "native/src/native_independent_writing.rs"
       ],
-      "future_tests": [],
-      "omissions": [
-        "Literal native/Android/web text selection, exact contextual semantic ranges and TXT/Markdown/DOCX output are connected. Broad grammar/morphology acquisition, linguistic/literary reasoning, long-source structural revision and synchronized alternative/comparison/editorial-study interfaces remain."
+      "future_tests": [
+        "tests/test_native_factual_source.py",
+        "tests/test_owned_document_continuation_native.py",
+        "tests/test_owned_narrative_semantics.py"
       ],
+      "omissions": [],
       "key": "E07.1@756",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -4947,12 +4963,12 @@
         "C19-FINAL-12",
         "C19-FINAL-18"
       ],
-      "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
+      "source_review_scope": "Assigned E07 and shared-linguistic source reconciled in WP06. Data acquisition, multilingually independent editorial/literary assessment, protected checks, interfaces across branches and G09/G16 execution remain deferred.",
       "source_audit": {
-        "method": "static connected source inspection",
-        "entrypoint_trace": "production_native.text_program/discourse_native.discourse_program -> narrative_native/semantic_native/document_revision_native causal plan, independently acquired parse-back, repair and literal protected-span preservation; document_continuation_native durable plan/passages -> document_exports.selected_export -> native TXT/Markdown/DOCX with actual document structure. nativeText/operative::text -> Context.text_selection -> exact owned selected read catalog -> native answer path; NativeTextPane/web textView -> verified literal ranges.",
-        "conclusion": "Literal native/Android/web text selection, exact contextual semantic ranges and TXT/Markdown/DOCX output are connected. Broad grammar/morphology acquisition, linguistic/literary reasoning, long-source structural revision and synchronized alternative/comparison/editorial-study interfaces remain.",
-        "source_complete": false,
+        "method": "static connected source inspection only",
+        "entrypoint_trace": "Owned text decoder and pinned locale/grammar/morphology -> exact causal completion, belief/viewpoint, goal and typed source evidence -> guarded realization, semantic ambiguity and exact Unicode edits -> long document continuation and native navigation/export -> separately pinned independent literal and semantic instruments.",
+        "conclusion": "Assigned Writing source mechanisms are connected. Prose quality, load-time, dataset breadth, representative protected fixtures and physical Samsung qualification have not been evaluated.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -21272,7 +21288,7 @@
     "post_closure_observability_fix": "4de33cdd18d2b3c3c612574be45d60397504aa1a"
   },
   "wp06": {
-    "state": "source-in-progress",
+    "state": "source-complete-runtime-qualification-deferred",
     "entry_checkpoint": "27d9e14663490ee17689a5740d7ca29a70771905",
     "continuation": "implementation/checkpoint19_wp06_continuation.md",
     "runtime_verified": false,
@@ -21281,7 +21297,34 @@
       "asterion/owned/factual_source_native.py",
       "asterion/owned/factual_reconciliation_native.py",
       "asterion/owned/semantic_native.py",
-      "tests/test_native_factual_source.py"
-    ]
+      "tests/test_native_factual_source.py",
+      "asterion/owned/discourse_native.py",
+      "asterion/owned/discourse_search_native.py",
+      "asterion/owned/narrative_native.py",
+      "asterion/owned/narrative_perspective_native.py",
+      "asterion/owned/narrative_causal_windows_native.py",
+      "asterion/owned/narrative_intent_native.py",
+      "asterion/owned/semantic_ambiguity_native.py",
+      "asterion/owned/writing_variations_native.py",
+      "asterion/owned/writing_factual_context_native.py",
+      "asterion/owned/factual_evidence_proofs_native.py",
+      "asterion/owned/factual_inference_native.py",
+      "asterion/owned/writing_language_native.py",
+      "asterion/owned/linguistic_acquisition_native.py",
+      "asterion/owned/document_revision_native.py",
+      "asterion/owned/document_structural_native.py",
+      "native/src/operative/text.rs",
+      "native/src/native_action_forms.rs",
+      "native/src/native_action_tasks.rs",
+      "native/src/native_independent_writing.rs"
+    ],
+    "source_complete": true,
+    "ASRC_012": "Assigned Writing and shared-linguistic source addressed; global defect open.",
+    "remaining_integration": [
+      "WP07 native use of attributed factual evidence",
+      "WP08 typed Writing controls and conversational-task presentation",
+      "WP09 frozen end-to-end trials and later independent owner/Samsung acceptance"
+    ],
+    "last_verified_implementation_parent": "71d800260c13b7a3bae5a41f3d1949cda5d869ba"
   }
 }
