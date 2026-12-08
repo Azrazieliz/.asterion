@@ -11,6 +11,7 @@ use std::{collections::{BTreeMap, BTreeSet}, sync::atomic::AtomicBool};
 #[path = "owned_skin_math.rs"] mod math;
 #[path = "owned_skin_cap_measurements.rs"] mod cap_measurements;
 #[path = "owned_skin_cap_path.rs"] mod cap_path;
+#[path = "owned_skin_cap_arc.rs"] mod cap_arc;
 use math::*;
 
 type Point = [f64; 3];
@@ -289,7 +290,7 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
         let trajectory=policy.get("continuousCapPoseChecks").filter(|v|!v.is_null());
         if let Some(trajectory)=trajectory{
             if !matches!(trajectory["schema"].as_str(),Some("asterion.native-decoded-cap-affine-path-proof/1"|
-                "asterion.native-decoded-cap-affine-or-common-rigid-path-proof/1"))||trajectory.as_object().is_none_or(|v|v.len()!=5)||poses.len()<2{
+                "asterion.native-decoded-cap-affine-or-common-rigid-path-proof/1"|"asterion.native-decoded-cap-local-arc-path-proof/1"))||trajectory.as_object().is_none_or(|v|v.len()!=5)||poses.len()<2{
                 return Err("E_SCOPE: signed exact affine cap path with adjacent independently measured poses".into());
             }
         }
@@ -372,12 +373,16 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                     let local_a=array(&poses[ordinal-1]["joints"])?;let local_z=array(&pose["joints"])?;
                     let affine=local_a.len()==local_z.len()&&local_a.iter().zip(local_z).all(|(a,z)|a["rotation"]==z["rotation"]&&a["scale"]==z["scale"])&&
                         cap_path::same_linear_transform(&bank[ordinal-1],matrices,b,c)?;
-                    let common=if config["schema"]=="asterion.native-decoded-cap-affine-or-common-rigid-path-proof/1"{
+                    let common=if config["schema"]!="asterion.native-decoded-cap-affine-path-proof/1"{
                         cap_path::common_rigid_action(rig,local_a,local_z,weights,b,c)?
                     }else{None};
                     path=if let Some(proved)=common{proved}
                         else if affine{cap_path::observe(first,&positions,&source_faces,&mesh.faces,&cap_faces,config,&p,b,c)?}
-                        else{return Err("E_SCOPE: varying relative joint rotation/scale has no admitted cap trajectory proof".into());};
+                        else if config["schema"]=="asterion.native-decoded-cap-local-arc-path-proof/1"{
+                            cap_arc::observe(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
+                                &source_faces,&cap_faces,config,&p,b,c)?
+                                .ok_or("E_SCOPE: actual changing relative joint pose is not one admitted leaf arc")?
+                        }else{return Err("E_SCOPE: varying relative joint rotation/scale has no admitted cap trajectory proof".into());};
                     path["fromPose"]=poses[ordinal-1]["id"].clone();path["toPose"]=json!(id);
                 }
                 Ok((json!({"pose":id,"capFaces":cap_faces.len(),"wholeShellFacePairs":tested,"minimumCapAreaRatio":minimum_ratio,

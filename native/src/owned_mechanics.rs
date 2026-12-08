@@ -82,6 +82,25 @@ pub(crate) fn verify_reopened_affine_shell(first:&[[f64;3]],last:&[[f64;3]],tria
     Ok(result)
 }
 
+pub(crate) fn verify_reopened_analytic_shell(geometry:&Value,maximum_pairs:usize,
+    maximum_cells:usize,maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let vertices=geometry["vertices"].as_array().ok_or("E_SHAPE: actual analytic cap vertices")?.len();
+    let triangles=geometry["triangles"].as_array().ok_or("E_SHAPE: actual analytic cap triangles")?.len();
+    if vertices==0||triangles==0||maximum_pairs==0||maximum_cells==0||!(1..=24).contains(&maximum_depth){
+        return Err("E_SCOPE: bounded reopened analytic cap shell".into());
+    }
+    let result=b.with_live_scope(|b|->Result<_>{
+        let program=json!({"maximumExpressionNodes":32,"maximumExpressionDepth":8,"collision":{
+            "maximumVertices":vertices,"maximumTriangles":triangles,"maximumPairs":maximum_pairs,"leafTriangles":8,
+            "maximumCoverageCells":maximum_pairs,"maximumDepth":maximum_depth,"maximumIntervals":maximum_cells,
+            "minimumParameterWidth":libm::ldexp(1.,-(maximum_depth as i32))}});
+        let input=json!({"constraints":[],"collisionGeometry":copy(geometry,b,c)?});
+        let path=continuous::Path{previous:&[],previous_velocity:&[],current:&[],current_velocity:&[],dt:1.,cubic:false};
+        collision::verify(&program,&input,&path,0.,b,c)?.ok_or_else(||"E_BINDING: actual analytic cap swept shell coverage absent".into())
+    })?;
+    let retained=held(&result,b,c)?;b.reserve(retained)?;Ok(result)
+}
+
 pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
     budget.charge(1,cancel)?;
     if program["schema"]!="asterion.mechanics/1"||program["numericPolicy"]!="strict-reference-v1"{return Err("E_TYPE: actual owned mechanical integration program".into());}

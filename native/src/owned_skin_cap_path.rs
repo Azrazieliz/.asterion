@@ -6,9 +6,9 @@ use crate::{owned_inference::Budget,owned_mechanics::interval::{Range,sqrt_range
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
-type Vec3=[Range;3];
-fn sub(a:Vec3,z:Vec3)->Vec3{std::array::from_fn(|i|a[i].sub(z[i]))}
-fn exact(v:Point)->Vec3{v.map(Range::exact)}
+pub(super) type Vec3=[Range;3];
+pub(super) fn sub(a:Vec3,z:Vec3)->Vec3{std::array::from_fn(|i|a[i].sub(z[i]))}
+pub(super) fn exact(v:Point)->Vec3{v.map(Range::exact)}
 fn cross(a:Vec3,z:Vec3)->Vec3{std::array::from_fn(|i|{let j=(i+1)%3;let k=(i+2)%3;a[j].mul(z[k]).sub(a[k].mul(z[j]))})}
 fn norm(v:Vec3,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     let squared=v.into_iter().fold(Range::exact(0.),|sum,k|sum.add(k.square()));
@@ -76,8 +76,7 @@ pub(super) fn common_rigid_action(rig:&Value,first:&[Value],last:&[Value],weight
         "allCapAreasEdgesAndWholeShellIncidenceInvariant":true})))
 }
 
-pub(super) fn observe(first:&[Point],last:&[Point],base:&[[Point;3]],faces:&[[usize;3]],caps:&[usize],
-    limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn proof_limits(limits:&Value,p:&Policy)->Result<[usize;4]>{
     let max_cells=count(&limits["maximumIntervalCells"])?;
     let max_pair_cells=count(&limits["maximumPairIntervalCells"])?;
     let depth=count(&limits["maximumSubdivisionDepth"])?;
@@ -85,13 +84,16 @@ pub(super) fn observe(first:&[Point],last:&[Point],base:&[[Point;3]],faces:&[[us
     if max_cells==0||max_pair_cells==0||max_pairs==0||max_pairs>p.pairs||!(1..=24).contains(&depth){
         return Err("E_SCOPE: bounded continuous reopened cap proof limits".into());
     }
+    Ok([max_cells,max_pair_cells,depth,max_pairs])
+}
+pub(super) fn observe_curve(base:&[[Point;3]],faces:&[[usize;3]],caps:&[usize],p:&Policy,admission:[usize;4],
+    mut edge:impl FnMut(usize,usize,f64,f64,&mut Budget)->Result<Vec3>,b:&mut Budget,c:&AtomicBool)->Result<(usize,usize)>{
+    let [max_cells,_,depth,_]=admission;
     b.reserve(u64::try_from(depth)?.checked_add(3).and_then(|n|n.checked_mul(128)).ok_or("E_LIMIT: directed cap interval stack")?)?;
     let mut checks=0usize;let mut leaves=0usize;
     for &face in caps{
         let f=*faces.get(face).ok_or("E_BINDING: actual retained cap topology face")?;
-        if f.iter().any(|i|*i>=first.len()||*i>=last.len()){return Err("E_BINDING: invalid reopened cap path incidence".into());}
-        let a=f.map(|i|exact(first[i]));let z=f.map(|i|exact(last[i]));
-        let source=base[face].map(exact);
+        let source=base.get(face).ok_or("E_BINDING: actual original cap angle reference")?.map(exact);
         let source_area=norm(cross(sub(source[1],source[0]),sub(source[2],source[0])),b,c)?;
         let mut source_edges=[Range::exact(0.);3];
         for i in 0..3{source_edges[i]=norm(sub(source[(i+1)%3],source[i]),b,c)?;}
@@ -99,16 +101,14 @@ pub(super) fn observe(first:&[Point],last:&[Point],base:&[[Point;3]],faces:&[[us
         while let Some((lo,hi,level))=stack.pop(){
             if checks==max_cells{return Err("E_UNIDENTIFIED: continuous cap geometry exceeds admitted interval cells".into());}
             checks+=1;b.charge(288,c)?;
-            // Edge controls are differenced before taking the hull. This
-            // preserves exact cancellation under a common translation.
             let mut edges=[[Range::exact(0.);3];3];
             let mut edges_ok=true;
             for i in 0..3{
-                edges[i]=band(sub(a[(i+1)%3],a[i]),sub(z[(i+1)%3],z[i]),lo,hi);
+                edges[i]=edge(f[i],f[(i+1)%3],lo,hi,b)?;
                 let observed=norm(edges[i],b,c)?;
                 edges_ok&=allowed(observed,source_edges[i],[p.minimum_edge_ratio,p.maximum_edge_ratio],p.minimum_edge);
             }
-            let second=band(sub(a[2],a[0]),sub(z[2],z[0]),lo,hi);
+            let second=edge(f[0],f[2],lo,hi,b)?;
             let area=norm(cross(edges[0],second),b,c)?;
             if edges_ok&&allowed(area,source_area,[p.minimum_area_ratio,p.maximum_area_ratio],p.minimum_area){leaves+=1;continue;}
             if level==depth{return Err("E_UNIDENTIFIED: between-pose cap area or edge ratios cannot be independently bounded".into());}
@@ -116,6 +116,18 @@ pub(super) fn observe(first:&[Point],last:&[Point],base:&[[Point;3]],faces:&[[us
             stack.push((middle,hi,level+1));stack.push((lo,middle,level+1));
         }
     }
+    Ok((checks,leaves))
+}
+pub(super) fn observe(first:&[Point],last:&[Point],base:&[[Point;3]],faces:&[[usize;3]],caps:&[usize],
+    limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let admission=proof_limits(limits,p)?;
+    let [_,max_pair_cells,depth,max_pairs]=admission;
+    let endpoint=|points:&[Point],i:usize|->Result<Vec3>{points.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual cap endpoint incidence".into())};
+    let (checks,leaves)=observe_curve(base,faces,caps,p,admission,|a,z,lo,hi,_|{
+        let first=sub(endpoint(first,z)?,endpoint(first,a)?);
+        let last=sub(endpoint(last,z)?,endpoint(last,a)?);
+        Ok(band(first,last,lo,hi))
+    },b,c)?;
     let swept=crate::owned_mechanics::verify_reopened_affine_shell(first,last,faces,max_pairs,max_pair_cells,depth,b,c)?;
     if swept["state"]!="proved"||swept["coverageComplete"]!=true{
         return Err("E_UNIDENTIFIED: continuous decoded cap shell intersections are unresolved".into());
