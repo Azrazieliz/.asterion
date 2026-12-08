@@ -80,6 +80,12 @@ continuation. No other branch is merged or changed.
   difference over each segment. Unsupported normalization poles or unbounded
   branches remain unavailable; the native result is preserved.
 
+- Linear final-world component trajectories now lower to an actual
+  independently reopened morph-weight animation without applying the skin
+  twice. The observer checks exact one-hot weights, topology, clock, and
+  decoded positions; linear interpolation binds intermediate positions. Cubic
+  world surfaces, animated shading equivalence, and broader clocks remain open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

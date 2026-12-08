@@ -373,7 +373,10 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let mechanical_channels=mechanical_glb::lower(mesh,b,c)?;
     let mechanical=mechanical_channels.is_some();
     let mut normalized=mesh.clone();
-    if let Some(channels)=mechanical_channels{normalized["timeline"]["channels"]=channels;}
+    if let Some(mut lowered)=mechanical_channels{
+        normalized["timeline"]["channels"]=lowered["channels"].take();
+        normalized["timeline"]["cloth"]=lowered["cloth"].take();
+    }
     if let Some(components)=mesh["components"].as_array(){
         normalized["parts"]=json!(components.iter().map(|component|{
             let mut part=component.clone();part["name"]=component["id"].clone();part["faces"]=component["triangles"].clone();
@@ -397,7 +400,9 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
             if let Some(texture)=material.get("texture_rgba"){result["nativeTexture"]=texture.clone();}result
         }).collect::<Vec<_>>());
     }
-    if let Some(cloth)=mesh.pointer("/timeline/cloth").and_then(Value::as_array){
+    if let Some(cloth)=normalized.pointer_mut("/timeline/cloth").and_then(|value|match value.take(){
+        Value::Array(rows)=>Some(rows),_=>None,
+    }){
         let parts=normalized["parts"].as_array_mut().ok_or("E_TYPE: actual cloth components")?;
         let mut selected=std::collections::BTreeSet::new();
         for field in cloth{
