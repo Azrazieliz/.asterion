@@ -358,7 +358,7 @@ class ExecutableNativeConstructor:
                             codecs.append({"operation":window_operation,"program":{"schema":"asterion.codec/1","format":"png","input":"media",
                                 "layout":"animation-window","windowFrames":extent[0],"height":extent[1],"width":extent[2],**window_policy},
                                 "kernel":"media.encode","max_input_bytes":maximum_input,
-                                "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation"],
+                                "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation","nativeWindow"],
                                     nullable=["nativeTail","anchor","overlapObservation"])})
                             native_entries["export_animation_windows"]=codec(prefix+"complete-stream-planar-animation","apng",layout="animation-frames",
                                 maximumFrames=window_policy["maximumFrames"],maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],

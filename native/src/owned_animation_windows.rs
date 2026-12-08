@@ -27,6 +27,33 @@ fn validate_overlap(proposal:&[Value],previous:&[Value],channels:usize,frames:us
     Ok((rms,max))
 }
 
+fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usize,height:usize,
+    offset:usize,skip:usize,append:usize,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
+    use std::io::Write;
+    let plane=product(&[width,height])?;
+    let mut buffer=Vec::new();buffer.try_reserve_exact(65536+256)?;
+    let mut writer=binding.output_writer(namespace,revision,b)?;
+    write!(&mut buffer,"{{\"schema\":\"asterion.native-animation-window-state/1\",\"firstFrame\":{offset},\"shape\":[1,{channels},{append},{height},{width}],\"values\":[")?;
+    let mut previous=false;
+    for k in 0..channels{
+        let start=(k*frames+skip)*plane;let end=start+append*plane;
+        for batch in proposal[start..end].chunks(4096){
+            b.charge(u64::try_from(batch.len())?*24,0)?;
+            for value in batch{
+                finite(value)?;
+                if previous{buffer.push(b',');}else{previous=true;}
+                serde_json::to_writer(&mut buffer,value)?;
+                if buffer.len()>=65536{writer.write(&buffer,b)?;buffer.clear();}
+            }
+        }
+    }
+    buffer.extend_from_slice(b"]}");
+    writer.write(&buffer,b)?;
+    let reference=writer.finish(b)?;
+    Ok(json!({"firstFrame":offset,"frameCount":append,"bytes":reference,"sha256":reference["sha256"],
+       "mime":"application/json","role":"native-animation-window"}))
+}
+
 pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     b.charge(0,0)?;
     let input=&inputs["media"];let shape=input["proposal"]["shape"].as_array().filter(|v|v.len()==5&&v[0]==1).ok_or("E_TYPE: animation NCTHW window")?;
@@ -64,6 +91,10 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let reserved=u64::try_from(staging)?;
     b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(reserved)
         .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous animation frame, native overlap and journal")?;
+    // Keep editable native samples independently of playable quantized PNG.
+    // The host writer meters aggregate durable output while this routine
+    // writes only small serialized ranges from the already live proposal.
+    let native_window=retain_native_samples(proposal,channels,frames,width,height,offset,skip,append,binding,namespace,revision,b)?;
     let mut retained=Vec::new();retained.try_reserve_exact(append)?;
     for (out,frame) in (skip..skip+append).enumerate(){
         let mut rgba=vec![0u8;product(&[plane,4])?];
@@ -108,7 +139,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         let mut record=json!({"shape":[1,channels,height,width],"values":null});record["values"]=Value::Array(values);record
     };
     b.limits.memory_bytes+=reserved;
-    let mut output=json!({"nextIndex":next,"nativeTail":null,"anchor":null,"retained":null,"overlapObservation":checked});
+    let mut output=json!({"nextIndex":next,"nativeTail":null,"anchor":null,"retained":null,"overlapObservation":checked,"nativeWindow":native_window});
     output["nativeTail"]=tail;output["anchor"]=anchor;output["retained"]=Value::Array(retained);
     Ok(output)
 }

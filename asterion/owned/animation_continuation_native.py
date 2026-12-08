@@ -59,7 +59,7 @@ def window_program(namespace, plan, entries, functions):
             ("locality",Call("visual.locality",V("local"),G(defer,"/nativeProtection",C(None))))],
             R(pixels=G(V("decoded"),"/pixels"),sha256=G(V("decoded"),"/sourceSha256"),locality=V("locality"),source=V("handle"))))),
     ],R(schema=C("asterion.planar-window-state/1"),total=V("total"),offset=C(0),delay=V("time"),
-        encoded=V("encoded"),artwork=V("artwork"),anchor=C(None),nativeTail=C(None),journal=C([]),overlaps=C([]))))
+        encoded=V("encoded"),artwork=V("artwork"),anchor=C(None),nativeTail=C(None),journal=C([]),nativeWindows=C([]),overlaps=C([]))))
     define("step",["state","captured","scope"],L([
         ("first",Q("eq",G(state,"/offset"),C(0))),
         ("origin",T(V("first"),C(0),Z("sub",G(state,"/offset"),C(overlap)))),
@@ -79,32 +79,47 @@ def window_program(namespace, plan, entries, functions):
         ("covered",T(Q("eq",G(state,"/artwork"),C(None)),V("decoded"),Call("visual.preserve",V("decoded"),G(state,"/artwork")))),
         ("retained",invoke("retain_animation_window",R(media=R(proposal=V("covered"),priorTail=G(state,"/nativeTail"),
             offset=G(state,"/offset"),totalFrames=G(state,"/total"))))),
+        ("construction",Call("identity",C(namespace),G(defer,"/seed"),R(role=C("construction"),
+            scope=R(operation=C(plan["operation"]),revision=G(defer,"/revision"),input=defer)))),
         ("outputs",Map(G(V("retained"),"/retained"),L([
             ("name",Concat(C("planar-frame-"),{"op":"digest","domain":"owned-planar-frame-journal-key/v1",
                 "value":R(scope=V("scope"),index=G(V("item"),"/index"))})),
-            ("artifact",Call("identity",C(namespace),G(defer,"/seed"),R(scope=V("scope"),name=V("name"))))],
-            R(index=G(V("item"),"/index"),name=V("name"),id=V("artifact"),bytes=G(V("item"),"/bytes"),
-                mime=G(V("item"),"/mime"),sha256=G(V("item"),"/sha256"),filename=Concat(V("name"),C(".png")),taskArtifactName=V("name"))))),
+            ("artifact",Call("identity",C(namespace),G(defer,"/seed"),R(scope=V("scope"),name=V("name")))),
+            ("journalName",Concat(C(namespace),C("@"),G(ctx,"/entry/revision"),C("/"),V("artifact")))],
+            R(index=G(V("item"),"/index"),name=V("journalName"),id=V("artifact"),bytes=G(V("item"),"/bytes"),construction=V("construction"),
+                mime=G(V("item"),"/mime"),sha256=G(V("item"),"/sha256"),filename=Concat(V("name"),C(".png")),taskArtifactName=V("journalName"))))),
+        ("native",G(V("retained"),"/nativeWindow")),
+        ("nativeName",Concat(C("planar-native-window-"),{"op":"digest","domain":"owned-planar-native-window-key/v1",
+            "value":R(scope=V("scope"),first=G(V("native"),"/firstFrame"))})),
+        ("nativeId",Call("identity",C(namespace),G(defer,"/seed"),R(scope=V("scope"),name=V("nativeName")))),
+        ("nativeJournalName",Concat(C(namespace),C("@"),G(ctx,"/entry/revision"),C("/"),V("nativeId"))),
+        ("nativeArtifact",R(id=V("nativeId"),construction=V("construction"),filename=Concat(V("nativeName"),C(".json")),
+            taskArtifactName=V("nativeJournalName"),bytes=G(V("native"),"/bytes"),mime=G(V("native"),"/mime"),sha256=G(V("native"),"/sha256"))),
     ],R(state=Merge(state,R(offset=G(V("retained"),"/nextIndex"),nativeTail=G(V("retained"),"/nativeTail"),
         anchor=G(V("retained"),"/anchor"),journal=Concat(G(state,"/journal"),Map(V("outputs"),
             R(index=G(V("item"),"/index"),name=G(V("item"),"/name"),sha256=G(V("item"),"/sha256"),duration=G(state,"/delay")))),
+        nativeWindows=Concat(G(state,"/nativeWindows"),List(R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
+            firstFrame=G(V("native"),"/firstFrame"),frameCount=G(V("native"),"/frameCount"),sha256=G(V("native"),"/sha256")))),
         overlaps=Concat(G(state,"/overlaps"),List(G(V("retained"),"/overlapObservation"))))),
-        artifacts=V("outputs"))))
+        artifacts=Concat(V("outputs"),List(V("nativeArtifact"))))))
     handles=G(ctx,"/artifacts/artifacts")
+    prior_artifacts=G(ctx,"/nativeState/artifacts",C([]))
     bound=L([("matches",Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(V("frame"),"/name")),
         Q("eq",G(V("item"),"/sha256"),G(V("frame"),"/sha256")))))],
         R(index=G(V("frame"),"/index"),duration=G(V("frame"),"/duration"),retained=At(Require(Q("eq",Len(V("matches")),C(1)),
             V("matches"),"actual-exact-task-retained-planar-frame"),C(0))))
     result=native_result("E04",namespace,plan,payload=R(width=C(width),height=C(height),frameCount=G(state,"/total"),
         native2D=C(True),complete=C(True),loop=C(False)),
-        construction=R(frameJournal=G(state,"/journal"),overlaps=G(state,"/overlaps"),extent=C([width,height]),delay=G(state,"/delay"),
+        construction=R(frameJournal=G(state,"/journal"),nativeWindows=G(state,"/nativeWindows"),overlaps=G(state,"/overlaps"),
+            extent=C([width,height]),delay=G(state,"/delay"),
             originalArtwork=G(state,"/artwork/source",C(None)),acquisition=C(plan["acquisition"]),conventionalEncoding=G(V("encoded"),"/metadata"),
             bounds=C(policy),temporalAcceptance=C("pending"),loopClosure=C("not-requested-or-admitted")),
         encoded=V("encoded"),format_="apng",medium="media:animation")
     define("finish",["state","captured"],L([
         ("encoded",invoke("export_animation_windows",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
             frames=Map(G(state,"/journal"),bound,"frame"),plays=C(1))))),
-    ],_request(result,defer)))
+        ("final",_request(result,defer)),
+    ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
     stage=L([("scope",scope),("captured",request),
         ("state",T(first,call("initialize",defer),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.planar-animation-continuation/1")),
             Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),C("asterion.planar-window-state/1")),
@@ -113,7 +128,8 @@ def window_program(namespace, plan, entries, functions):
         ("step",T(first,R(state=state,artifacts=C([])),T(V("done"),R(state=state,artifacts=C([])),
             call("step",state,defer,V("scope"))))),
         ("result",T(V("done"),call("finish",state,defer),R(state=C("planar-animation-in-progress"),
-            completedFrames=G(V("step"),"/state/offset"),totalFrames=G(state,"/total"),artifacts=G(V("step"),"/artifacts"),outputs=C([]),objects=C([]))))],
+            completedFrames=G(V("step"),"/state/offset"),totalFrames=G(state,"/total"),
+            artifacts=Concat(prior_artifacts,G(V("step"),"/artifacts")),outputs=C([]),objects=C([]))))],
         R(protocol=C("asterion.continuation/1"),status=T(V("done"),C("completed"),C("yielded")),
             phase=T(V("done"),C("assembled-planar-APNG"),T(first,C("retained-source-artwork-and-clock"),C("retained-native-temporal-window"))),
             nativeState=V("result"),continuation=T(V("done"),C(None),R(schema=C("asterion.planar-animation-continuation/1"),

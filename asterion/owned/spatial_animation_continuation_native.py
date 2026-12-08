@@ -70,13 +70,18 @@ def spatial_continuation(namespace, plan, entries, functions, prepare):
         ("png",invoke("spatial_frame_png",R(media=R(width=C(width),height=C(height),frames=List(G(V("rendered"),"/rgba")))))),
         ("name",Concat(C("spatial-frame-"),{"op":"digest","domain":"owned-spatial-frame-journal-key/v1",
             "value":R(scope=V("scope"),index=V("index"))})),
-        ("artifact",R(id=Call("identity",C(namespace),G(V("captured"),"/seed"),R(scope=V("scope"),name=V("name"))),
+        ("id",Call("identity",C(namespace),G(V("captured"),"/seed"),R(scope=V("scope"),name=V("name")))),
+        ("journalName",Concat(C(namespace),C("@"),G(context,"/entry/revision"),C("/"),V("id"))),
+        ("construction",Call("identity",C(namespace),G(V("captured"),"/seed"),R(role=C("construction"),
+            scope=R(operation=C(operation),revision=G(V("captured"),"/revision"),input=V("captured"))))),
+        ("artifact",R(id=V("id"),construction=V("construction"),
             bytes=G(V("png"),"/bytes"),mime=G(V("png"),"/mime"),sha256=G(V("png"),"/sha256"),filename=Concat(V("name"),C(".png")),
-            taskArtifactName=V("name"),nativeRole=C("retained-native-spatial-frame"))),
-        ("updated",Merge(state,R(frames=Concat(G(state,"/frames"),List(R(index=V("index"),time=V("time"),name=V("name"),
+            taskArtifactName=V("journalName"),nativeRole=C("retained-native-spatial-frame"))),
+        ("updated",Merge(state,R(frames=Concat(G(state,"/frames"),List(R(index=V("index"),time=V("time"),name=V("journalName"),
             sha256=G(V("png"),"/sha256"),duration=G(state,"/delay"))))))),
     ],R(state=V("updated"),artifact=V("artifact"))))
     handles=G(context,"/artifacts/artifacts")
+    prior_artifacts=G(context,"/nativeState/artifacts",C([]))
     frame=V("frame")
     bound=L([("matches",Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(frame,"/name")),
         Q("eq",G(V("item"),"/sha256"),G(frame,"/sha256")))))],
@@ -105,7 +110,8 @@ def spatial_continuation(namespace, plan, entries, functions, prepare):
             Q("eq",G(V("initial"),"/rgba"),G(V("terminal"),"/rgba"))))),
         ("encoded",invoke("spatial_frames_apng",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
             frames=Map(G(state,"/frames"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1)))))),
-    ],_request(final,V("captured"))))
+        ("final",_request(final,V("captured"))),
+    ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
     stage=L([
         ("scope",scope),
         ("captured",request),
@@ -118,7 +124,7 @@ def spatial_continuation(namespace, plan, entries, functions, prepare):
             call("step",state,V("scope"),V("captured"))))),
         ("result",T(V("complete"),call("finish",state,V("captured")),
             R(state=C("spatial-animation-in-progress"),objects=C([]),outputs=C([]),
-                artifacts=T(first,C([]),List(G(V("step"),"/artifact"))),
+                artifacts=T(first,C([]),Concat(prior_artifacts,List(G(V("step"),"/artifact")))),
                 completedFrames=Len(G(V("step"),"/state/frames")),totalFrames=G(state,"/frameCount")))),
     ],R(protocol=C("asterion.continuation/1"),status=T(V("complete"),C("completed"),C("yielded")),
         phase=T(V("complete"),C("encoded-complete-spatial-animation"),T(first,C("retained-native-trajectory"),C("retained-one-spatial-frame"))),

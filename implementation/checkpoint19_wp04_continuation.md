@@ -264,6 +264,11 @@ continuation. No other branch is merged or changed.
   failed seams by blending or rewriting them. Original still artwork stays
   on the native image path and existing protected-pixel rules apply. Journal
   frame output streams into the same independently reopened APNG path.
+  The native unquantized samples of every accepted window are separately
+  streamed as exact JSON resources and associated with the resulting
+  construction. Both long E04 paths now bind their ledgers to journal-
+  normalized namespace/revision/semantic names and carry authenticated
+  earlier descriptors through final publication.
   Enrollment needs authorized window calibration; none was acquired or run.
   This route does not yet support long Motion-bound planar work, standalone
   loop synthesis, or full persistent continuous latent/appearance history.
