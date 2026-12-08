@@ -365,46 +365,81 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         p(b).total_cmp(&p(a)).then(a["key"].as_str().cmp(&b["key"].as_str()))
     });
     if goals.len()>maximum_goals{return Err("E_RESOURCE_EXHAUSTED: unresolved research goals exceed admitted frontier".into());}
-    let history=rows(&input["history"],maximum_goals.saturating_mul(4))?;
-    let discoveries=rows(&input["discoveries"],maximum_goals)?;
+    // Goals, search pages and actions are distinct resource frontiers. A
+    // single goal can legitimately span many provider pages. Index retained
+    // state once rather than repeatedly scanning all previous acquisitions.
+    let history=rows(&input["history"],16384)?;
+    let discoveries=rows(&input["discoveries"],16384)?;
     let acquired=rows(&input["acquired"],4096)?;
+    let mut attempts=BTreeMap::<&str,usize>::new();
+    let mut tried=BTreeSet::<&str>::new();
+    let mut continued=BTreeSet::<(&str,&str)>::new();
+    let mut pages=BTreeMap::<&str,Vec<&Value>>::new();
+    let mut reuse=BTreeMap::<&str,usize>::new();
+    for row in history{
+        b.branch()?;
+        if let Some(goal)=row["goal"].as_str(){
+            *attempts.entry(goal).or_default()+=1;
+            if row["kind"]=="discover"{if let Some(previous)=row["previousDiscoveryPin"].as_str(){continued.insert((goal,previous));}}
+        }
+        if row["kind"]=="acquire"{if let Some(locator)=row["locator"].as_str(){tried.insert(locator);}}
+    }
+    for row in acquired{
+        b.branch()?;
+        if let Some(locator)=row["locator"].as_str(){tried.insert(locator);}
+        if let Some(group)=row["sourceGroup"].as_str(){*reuse.entry(group).or_default()+=1;}
+    }
+    for row in discoveries{
+        b.branch()?;
+        if let Some(goal)=row["goal"].as_str(){pages.entry(goal).or_default().push(row);}
+    }
     let mut next=Value::Null;
-    // Search the unresolved frontier with deterministic preference for the
-    // least investigated goal; then select an actual not-yet-consumed hit.
     // Search metadata only guides retrieval, never contributes a source claim.
-    goals.sort_by_key(|goal|history.iter().filter(|h|h["goal"]==goal["key"]).count());
+    goals.sort_by_key(|goal|attempts.get(goal["key"].as_str().unwrap_or("")).copied().unwrap_or(0));
     'goals:for goal in &goals{
         b.branch()?;
-        if let Some(result)=discoveries.iter().rev().find(|row|row["goal"]==goal["key"]){
-            let hits=rows(&result["hits"],maximum_hits)?;
-            let mut ranked=Vec::new();
-            for hit in hits{
-                b.charge(1,0)?;
-                let Some(locator)=label(&hit["locator"])else{continue;};
-                if acquired.iter().any(|v|v["locator"]==locator)||history.iter().any(|v|v["kind"]=="acquire"&&v["locator"]==locator){continue;}
-                let subject=normalize(goal["subject"].as_str().unwrap_or(""));
-                let metadata=normalize(&format!("{} {}",hit["title"].as_str().unwrap_or(""),hit["snippet"].as_str().unwrap_or("")));
-                let relevance=subject.split_whitespace().filter(|token|metadata.contains(token)).count();
-                let domain=hit["sourceGroup"].as_str().unwrap_or("");
-                let reuse=acquired.iter().filter(|v|v["sourceGroup"]==domain).count();
-                // Source-derived exact original references take precedence over
-                // metadata resemblance, but retrieval never verifies them.
-                let attributed=goal["role"]=="portrait"&&candidates.iter().any(|candidate|
-                    goal["subject"]==format!("{reference} {}",candidate["name"].as_str().unwrap_or(""))&&
-                    candidate["portraitAttributions"].as_array().is_some_and(|rows|rows.iter().any(|r|r["exactReference"]==locator)));
-                ranked.push((attributed,relevance,std::cmp::Reverse(reuse),std::cmp::Reverse(locator),hit));
+        let key=goal["key"].as_str().unwrap_or("");
+        if let Some(retained)=pages.get(key){
+            let result=*retained.last().ok_or("E_INTEGRITY: empty indexed discovery frontier")?;
+            let subject=normalize(goal["subject"].as_str().unwrap_or(""));
+            let subject_tokens=subject.split_whitespace().collect::<Vec<_>>();
+            let exact_refs=candidates.iter().filter(|candidate|
+                goal["role"]=="portrait"&&goal["subject"]==format!("{reference} {}",candidate["name"].as_str().unwrap_or("")))
+                .flat_map(|candidate|candidate["portraitAttributions"].as_array().into_iter().flatten())
+                .filter_map(|row|row["exactReference"].as_str()).collect::<BTreeSet<_>>();
+            let mut best:Option<((bool,usize,std::cmp::Reverse<usize>,std::cmp::Reverse<&str>),&Value,&Value)>=None;
+            // Earlier pages remain eligible when subsequent text evidence
+            // identifies an exact portrait, or when all pages have been read.
+            for page in retained{
+                b.branch()?;
+                for hit in rows(&page["hits"],maximum_hits)?{
+                    b.charge(1,0)?;
+                    let Some(locator)=label(&hit["locator"])else{continue;};
+                    if tried.contains(locator){continue;}
+                    let metadata=normalize(&format!("{} {}",hit["title"].as_str().unwrap_or(""),hit["snippet"].as_str().unwrap_or("")));
+                    let relevance=subject_tokens.iter().filter(|token|metadata.contains(**token)).count();
+                    let group=hit["sourceGroup"].as_str().unwrap_or("");
+                    let attributed=exact_refs.contains(locator);
+                    let rank=(attributed,relevance,std::cmp::Reverse(reuse.get(group).copied().unwrap_or(0)),std::cmp::Reverse(locator));
+                    if best.as_ref().is_none_or(|(current,_,_)|rank>*current){best=Some((rank,hit,*page));}
+                }
             }
-            ranked.sort_by(|a,b|(b.0,b.1,b.2,b.3).cmp(&(a.0,a.1,a.2,a.3)));
-            if let Some((_,_,_,_,hit))=ranked.first(){
-                next=json!({"kind":"acquire","goal":goal["key"],"media":goal["kind"],"locator":hit["locator"],"discoveryPin":result["pin"],"hit":hit["id"]});
-                break 'goals;
+            let can_continue=!result["continuation"].is_null()&&!continued.contains(&(key,result["pin"].as_str().unwrap_or("")));
+            // Do not spend scarce original-byte grants on a metadata-unrelated
+            // hit before inspecting remaining pages. At exhaustion a source
+            // without descriptive metadata remains a legitimate candidate.
+            if let Some((rank,hit,page))=best{
+                if rank.0||rank.1>0||!can_continue{
+                    next=json!({"kind":"acquire","goal":goal["key"],"media":goal["kind"],"locator":hit["locator"],"discoveryPin":page["pin"],"hit":hit["id"]});
+                    break 'goals;
+                }
             }
-            if !result["continuation"].is_null()&&!history.iter().any(|h|h["kind"]=="discover"&&h["goal"]==goal["key"]&&h["previousDiscoveryPin"]==result["pin"]){
+            if can_continue{
                 next=json!({"kind":"discover","goal":goal["key"],"media":goal["kind"],"query":goal["query"],"locale":objective["locale"],
                     "continuation":result["continuation"],"previousDiscoveryPin":result["pin"]});
                 break 'goals;
             }
-        }else if !history.iter().any(|h|h["kind"]=="discover"&&h["goal"]==goal["key"]){
+        }else if attempts.get(key).copied().unwrap_or(0)==0{
             next=json!({"kind":"discover","goal":goal["key"],"media":goal["kind"],"query":goal["query"],"locale":objective["locale"]});
             break 'goals;
         }
