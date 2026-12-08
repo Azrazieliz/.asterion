@@ -646,6 +646,9 @@ impl NativeSession{
         let tasks=effective_plan(state)["tasks"].as_array().ok_or("E_EVALUATION: actual frozen native tasks")?;
         if completed==tasks.len(){state["phase"]=json!(if state["request"]["derivative"]=="E09"{"succession"}else{"review"});return Ok(());}
         let task=tasks.get(completed).ok_or("E_INTEGRITY: actual native test cursor")?;let candidate=&state["candidate"];
+        let independent=self.creator_independent_measurement(configuration,state,task,b)?;
+        let measured_extent=crate::native_program::value_bytes(&independent,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: held-out comparison workspace")?;
+        let _measured_memory=self.reserve_external(measured_extent)?;
         let preservation_task=effective_plan(state)["originalPreservation"]["bindings"].as_array().is_some_and(|rows|rows.iter().any(|row|row["task"]==task["id"]));
         let(child,_memory)=self.creator_child(Path::new(operative::field(candidate,"candidateFile")?),operative::field(candidate,"revision")?,configuration,b,None)?;
         let export=child.source.reader.manifest().manifest.exports.get(operative::field(task,"operation")?).ok_or("E_INCOMPLETE: actual candidate does not own the frozen operation")?;
@@ -659,7 +662,6 @@ impl NativeSession{
         }else{Value::Null};
         let captured=json!({"candidateProfile":profile["payload"],"objective":state["request"]["objective"],"identity":state["request"]["identity"],"obligations":state["request"]["obligations"],
             "retained":original.map(|row|&row["native"]),"candidate":public_candidate(candidate)});
-        let independent=self.creator_independent_measurement(configuration,state,task,b)?;
         let mut inputs=independent.as_ref().map(|m|m["input"].clone()).unwrap_or_else(||task["inputs"].clone());
         if let Some(bindings)=task["inputBindings"].as_object(){for(role,pointer)in bindings{
             if role=="revision"||!contract.inputs.contains_key(role){return Err("E_EVALUATION: frozen task binding is outside the actual input contract".into());}
@@ -753,7 +755,8 @@ impl NativeSession{
             "successor":state["successor"],"productionReceipt":state["productionReceipt"],"sourceEvidence":state["sourceEvidence"],
             "reconstruction":state["fitting"],"reconstructionReceipt":state["fittingReceipt"],
             "inductionRequirements":state["inductionRequirements"],"originalPreservation":preservation,
-            "originalReviewSelection":state["originalPlanSelection"],"originalResolvedPlanDigest":state["originalResolvedPlanDigest"]});
+            "originalReviewSelection":state["originalPlanSelection"],"originalResolvedPlanDigest":state["originalResolvedPlanDigest"],
+            "originalSpecialistWork":state["originalSpecialistWork"]});
         let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual independent observation context")?;
         let _request=self.reserve_external(extent)?;let mut inputs=serde_json::Map::new();inputs.insert(operative::field(evaluator,"requestRole")?.into(),request);
         let result=self.creator_call(&reviewer,&json!({"operation":evaluator["operation"],"revision":evaluator["revision"],"inputs":inputs,
