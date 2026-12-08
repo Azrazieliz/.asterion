@@ -67,7 +67,7 @@ pub fn fit(observations:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let stride=(n as u64).checked_mul(24).and_then(|v|v.checked_add(2048)).ok_or("E_LIMIT: calibration row workspace")?;
     let reserved=(input.len()as u64).checked_mul(stride).and_then(|v|v.checked_add(matrix)).ok_or("E_LIMIT: calibration workspace")?;b.reserve(reserved)?;
     let mut rows=Vec::new();let mut identities=BTreeSet::new();let mut groups=BTreeMap::<String,String>::new();let mut roots=BTreeMap::<String,String>::new();
-    let mut class_works=BTreeMap::<(String,u8),BTreeSet<String>>::new();let mut evidence=BTreeSet::new();let mut source=None;
+    let mut class_works=BTreeMap::<(String,u8),BTreeSet<usize>>::new();let mut evidence=BTreeSet::new();let mut source=None;
     let mut parents=(0..input.len()).collect::<Vec<_>>();let mut correlated=BTreeMap::<(u8,&str),usize>::new();
     for(index,value)in input.iter().enumerate(){
         b.charge(n as u64+1,c)?;let id=text(&value["id"])?;let work=text(&value["sourceWork"])?;let partition=text(&value["partition"])?;
@@ -86,20 +86,22 @@ pub fn fit(observations:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         // A single work can have many frames/subjects, and distinct works can
         // share an original or declared acquisition group. Count the entire
         // connected component once when bounding independent decision error.
-        for(kind,identifier)in actual_groups.iter().map(|v|(0,v)).chain(actual_roots.iter().map(|v|(1,v))).chain(std::iter::once((2,&value["sourceWork"]))){
+        for(kind,identifier)in actual_groups.iter().map(|v|(0,v)).chain(actual_roots.iter().map(|v|(1,v))).chain(std::iter::once((0,&value["sourceWork"]))){
             b.charge(1,c)?;let identifier=text(identifier)?;
             if let Some(previous)=correlated.get(&(kind,identifier)){
                 let a=root(&mut parents,index);let z=root(&mut parents,*previous);parents[a]=z;
             }else{b.reserve((identifier.len()as u64).checked_mul(4).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: calibration source grouping")?)?;correlated.insert((kind,identifier),index);}
         }
         let label=value["label"].as_bool().ok_or("E_TYPE: actual independent binary reference outcome")?;
-        class_works.entry((partition.into(),u8::from(label))).or_default().insert(work.into());
         let features=array(&value["features"])?;if features.len()!=dimensions{return Err("E_SHAPE: actual calibration features".into());}
         let mut x=vec![1.];for v in features{x.push(real(v)?);}
         let weight=real(&value["weight"])?;if weight<=0.{return Err("E_RANGE: positive evidence weight".into());}
         rows.push(Row{x,y:if label{1.}else{0.},weight,work,partition,unit:index});
     }
-    for(index,row)in rows.iter_mut().enumerate(){row.unit=root(&mut parents,index);}
+    for(index,row)in rows.iter_mut().enumerate(){
+        row.unit=root(&mut parents,index);
+        class_works.entry((row.partition.into(),u8::from(row.y==1.))).or_default().insert(row.unit);
+    }
     for phase in ["fit","selection","evaluation"]{
         let minimum=count(&policy["minimumClassWorks"][phase])?;
         if minimum==0||(0..=1).any(|label|class_works.get(&(phase.into(),label)).is_none_or(|works|works.len()<minimum)){
