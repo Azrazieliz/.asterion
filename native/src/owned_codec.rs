@@ -602,6 +602,7 @@ fn part_weights_are_not_empty(value:Option<&Value>)->bool{
 }
 #[path="owned_codec_direct_light_glb.rs"]pub(crate) mod direct_light_glb;
 #[path="owned_codec_timed_light_glb.rs"]pub(crate) mod timed_light_glb;
+#[path="owned_codec_render_parity.rs"]mod render_parity;
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     b.charge(1,c)?;
     if !mesh["timeline"]["materialChannels"].is_null(){material_glb::check_profile(mesh,b,c)?;}
@@ -1131,11 +1132,21 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         let baseline=b.live_bytes;
         return match glb(input,b,c){
             Ok((bytes,shading))=>{
+                let parity=if let Some(policy)=program.get("conventionalSampleParity").filter(|v|!v.is_null()){
+                    render_parity::observe(input,&bytes,policy,b,c)?
+                }else{Value::Null};
+                if parity["requiredForAlternate"]==true&&parity["state"]!="sampled-native-and-reopened-conventional-raster-parity"{
+                    drop((bytes,shading));b.live_bytes=baseline;
+                    let retained=crate::native_program::value_bytes(&parity,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                    b.reserve(retained.checked_add(1024).ok_or("E_LIMIT: retained actual scene parity rejection")?)?;
+                    return Ok(json!({"state":"unavailable","status":{"reason":"signed-native-and-reopened-raster-parity-not-established",
+                        "sampledRasterParity":parity},"artifact":null}));
+                }
                 b.charge(u64::try_from(bytes.len())?,c)?;
                 let hash=format!("{:x}",Sha256::digest(&bytes));
                 let clock=mechanical_glb::clock_observation(input,b,c)?;
                 Ok(json!({"state":"available","status":{"motion":"decoded-joint-curves-and-world-surface-positions-where-applicable","clock":clock,
-                    "morphShading":shading},
+                    "morphShading":shading,"sampledRasterParity":parity},
                     "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
             }
             Err(error)=>{

@@ -742,7 +742,9 @@ class ExecutableNativeConstructor:
                                 "absoluteMetres":1e-5,"relative":4e-6},
                             "viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
                             "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent","collisionGeometry"],["width","height","rgba","metadata","work","alpha","colorSpace"])})
-                        native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb",optionalMechanicalExport=True)
+                        native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb",optionalMechanicalExport=True,
+                            **({"conventionalSampleParity":spatial["conventional_sample_parity"]}
+                                if "conventional_sample_parity" in spatial else {}))
                         for name in ("apng","gif","ugoira","mov"):
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,
                                 **({"playCountInput":"plays"} if name in ("apng","gif") else {}),

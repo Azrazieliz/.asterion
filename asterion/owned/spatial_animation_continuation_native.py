@@ -306,6 +306,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             invoke("spatial_glb",R(media=Merge(G(state,"/animated"),
                 R(explicitNativeViewLighting=G(state,"/view/lighting",C(None)),
                     explicitNativeViewCamera=R(camera=G(state,"/view/camera",C(None)),width=C(width),height=C(height),
+                        background=G(state,"/view/background",C(None)),
                         dolly=G(state,"/view/cameraDolly",C(None))))))),
             R(state=C("unavailable"),status=R(reason=C("native-key-count-exceeds-the-owned-long-output-grant")),artifact=C(None)))),
         ("available",Q("eq",G(V("encoded"),"/state"),C("available"))),

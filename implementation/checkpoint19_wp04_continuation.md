@@ -2666,3 +2666,21 @@ overlapping pairs still require the original directed narrow checks.
 The aggregate narrow-cell work and candidate count per cell are both
 bounded. An authored future fixture checks a large disjoint universe
 with zero narrow grant and detects a deliberately unlisted overlap.
+
+### Sampled rendered parity of final conventional spatial exports
+
+`owned_codec_render_parity.rs` optionally compares the original authored
+E04 scene to an independently parsed final GLB using the same admitted
+native rasterizer at ordered exact source samples including both ends.
+The conventional path uses its own decoded animation, material accessors,
+camera and punctual light nodes, not native overrides; both use the same
+declared inspection background. The observer measures RGBA, visible
+coverage and metric depth, requiring positive joint foreground rather
+than passing two empty frames. Both render routes are bounded under the
+same operation admission. The one-shot and staged exporters retain the
+result and may withhold only the optional GLB if the signed
+`conventional_sample_parity` gate requires it. Covers conventional
+directional-light profile and exact comparison clocks, not cross-viewer,
+continuous pixel, shadow, ambient or contextual tonemapping equivalence.
+A future source fixture checks an actual reopened interior render and
+rejects changed original pigment. No product, builds or tests run.

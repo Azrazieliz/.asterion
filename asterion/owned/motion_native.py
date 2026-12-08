@@ -549,6 +549,7 @@ def spatial_motion_program(namespace,plan,operations):
         ("spatial_alternate",get(native_invocation(namespace,entries["spatial_glb"],record(media=merge(var("animated"),
             record(explicitNativeViewLighting=get(var("view"),"/lighting",None),
                 explicitNativeViewCamera=record(camera=get(var("view"),"/camera",None),width=const(width),height=const(height),
+                    background=get(var("view"),"/background",None),
                     dolly=get(var("view"),"/cameraDolly",None)))))),"/result")),
     ]
     construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),view=var("view"),

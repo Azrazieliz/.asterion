@@ -1232,7 +1232,7 @@ impl NativeAsset{
         let mut work=0;
         self.render_observed(width,height,view,budget,c,1,&mut work)
     }
-    fn render_observed(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64)->Result<NativeRendered>{
+    pub(crate) fn render_observed(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64)->Result<NativeRendered>{
         let light_source=&self.asset.description["portableDirectionalLighting"];
         let camera_source=&self.asset.description["portableProductionCamera"];
         let use_lighting=!view.lighting_explicit&&!light_source.is_null();
