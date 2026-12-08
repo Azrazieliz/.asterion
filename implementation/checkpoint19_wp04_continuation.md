@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-08 22:57 UTC)
+## Current source continuation (2026-12-08 23:19 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `bf308fe462cc4f029e4e88bd08a3ceb67639ce85`.
+this update: `319a5eca5e81300789443aca2c51142f8b952c2d`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -15,7 +15,7 @@ use the current coverage/defect registers and actual source for closure.
 
 - K01: exact chart joins now include bounded folded common refinements,
   independent held-out semantic/equipment coverage and source-preserving
-  seam rechecks. Next: unsupported non-dyadic or inconsistent seams,
+  seam rechecks. Next: inconsistent supporting planes or over-budget rational seams,
   independently evidenced hidden semantic topology/appearance and body/item
   decomposition when separate original observations actually support it.
   Entry: `owned_character_bare_overlay.rs`, `owned_character_equipment_membership.rs`
@@ -2968,3 +2968,21 @@ remain required. Independent future source covers dry-side dye
 exclusion, pressure imbalance, incorrect triangulation and overtopping.
 Moving or submerged objects, geometric interface cuts, free-surface
 meshing at baffles, and actual coupled rigid-body motion remain open.
+
+
+### Controlled oriented Character reflectance
+
+The signed K01 photometry policy now admits explicit candidate tangent
+attenuations and pinned world reference axes. Actual retained normals and
+calibrated half-vector geometry determine the tangent projections at each
+original first-hit sample. An oriented material must beat measured
+isotropic and other applicable oriented alternatives by the existing
+uncertainty-adjusted fit gap, and pass separately acquired held-out
+radiance without refit. The native consumer rederives tangent projections
+from the exact retained triangles and rejects directions outside separately
+retained fit and check azimuth bounds. Exact retained candidates stay
+directly usable without receiver retraining. Future fixtures cover
+isotropic/rotated alternatives, cross-azimuth prediction, holdout conflict
+and unauthorized orientation. This is bounded controlled directional
+response; no full BRDF, layered transmission or arbitrary surface texture
+orientation claim. No source fixture was executed.

@@ -354,6 +354,7 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
                 .and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: photometric capture read workspace")?)?;
             Some(reflectance::Capture::read(reflectance.as_ref().ok_or("E_INVARIANT: requested reflectance collector")?.settings(),v,source,view,original)?)
         }else{None};
+        let oriented=reflectance.as_ref().is_some_and(|r|r.settings().uses_oriented());
         let measured_channel=if use_reflectance{Some("linearRadianceRgb")}else if use_color{Some("linearRgb")}else{None};
         let mut rows=load_pixels(v,view,&settings,use_settings,measured_channel,&mut remaining,b,c)?;
         if view.width>(1usize<<30)||view.height>(1usize<<30){return Err("E_LIMIT: representable appearance raster coordinates".into());}
@@ -391,13 +392,14 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
                     }
                 }
                 if let (Some(capture),Some(sample))=(capture.as_ref(),texture_sample(hit,rgb)){
-                    if let Some((row,ray))=reflectance::Sample::at(capture,vertices,triangles[hit.face],sample.weights,sample.localization_error,rgb,hit.coverage){
+                    b.charge(if oriented{256}else{96},c)?;
+                    if let Some((row,ray))=reflectance::Sample::at(capture,vertices,triangles[hit.face],sample.weights,sample.localization_error,rgb,hit.coverage,oriented){
                         let visibility=light_visibility.as_ref().ok_or("E_INVARIANT: actual material illuminant geometry")?;
                         // Already certified the measured camera's nearest hit.
                         // Independently preclude self-shadow along the actual
                         // controlled light direction at this surface point.
                         if visibility.closest(ray,crate::native_geometry::Interval::open(0.,f64::INFINITY),&[hit.face],b,c)?.is_none(){
-                            b.reserve(256)?;light_rows.entry(hit.face).or_default().push(row);
+                            b.reserve(352)?;light_rows.entry(hit.face).or_default().push(row);
                         }
                     }
                 }

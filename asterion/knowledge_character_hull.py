@@ -488,6 +488,22 @@ def install_silhouette_hull(assembly, character, authorized):
                 fail("invalid_character_hull","Controlled spectral reflectance needs explicit signed authority")
             if spectral:
                 reflectance["allowCalibratedSpectralLobe"]=True
+            oriented=measured.get("orientedLobeAlternatives")
+            if oriented is not None:
+                if not isinstance(oriented,list) or not 1<=len(oriented)<=12:
+                    fail("invalid_character_hull","Retain a bounded set of authorized oriented reflectance rivals")
+                distinct=set()
+                for lobe in oriented:
+                    if (not isinstance(lobe,dict) or set(lobe)!={"worldAxis","attenuation"}
+                        or type(lobe["worldAxis"]) is not int or lobe["worldAxis"] not in range(3)
+                        or not isinstance(lobe["attenuation"],list) or len(lobe["attenuation"])!=2
+                        or any(type(v) is not int or not 0<=v<=128 for v in lobe["attenuation"])
+                        or lobe["attenuation"][0]==lobe["attenuation"][1]):
+                        fail("invalid_character_hull","An oriented lobe needs an original world-axis reference and distinct tangent attenuations")
+                    distinct.add((lobe["worldAxis"],*lobe["attenuation"]))
+                if len(distinct)!=len(oriented):
+                    fail("invalid_character_hull","Oriented reflectance rivals must be distinct")
+                reflectance["orientedLobeAlternatives"]=oriented
             for key,minimum,maximum in (("maximumRegionFaces",2,policy["maximumFaces"]),
                     ("minimumPixelsPerFacePerView",3,color["maximumSamples"]),
                     ("minimumFitViews",3,policy["maximumViews"]-1),("minimumHeldoutViews",1,policy["maximumViews"]-3)):
@@ -511,6 +527,8 @@ def install_silhouette_hull(assembly, character, authorized):
                 if type(maximum_view_faces) is not int or not 1<=maximum_view_faces<=reflectance["maximumRegionFaces"]:
                     fail("invalid_character_hull","Native directional-material viewing needs an exact fitted-face resource grant")
                 reflectance["view"]={"maximumViewFaces":maximum_view_faces}
+                if oriented is not None:
+                    reflectance["view"]["orientedLobeAlternatives"]=oriented
             color["reflectance"]=reflectance
         if appearance.get("texture") is not None:
             texture=appearance["texture"]

@@ -30,6 +30,25 @@ fn covers(values:&Value,data:[f64;4])->Result<bool>{
     Ok(support)
 }
 
+fn squared_tangents(normal:Point,half:Point,axis:usize)->Result<[f64;2]>{
+    let height=normal[axis];
+    let across=std::array::from_fn(|k| f64::from(u8::from(k==axis))-normal[k]*height);
+    if dot(across,across)<0.0625{return Err("E_INTEGRITY: retained material tangent is singular on its fitted facet".into());}
+    let tangent=unit(across).ok_or("E_INTEGRITY: retained material tangent is singular")?;
+    let bitangent=super::cross(normal,tangent);
+    Ok([dot(tangent,half).powi(2).min(1.),dot(bitangent,half).powi(2).min(1.)])
+}
+fn covers_tangents(envelope:&Value,angles:[f64;2])->Result<bool>{
+    let bounds=envelope["tangentSquared"].as_array().filter(|v|v.len()==2).ok_or("E_INTEGRITY: actual fitted azimuth domain")?;
+    for (bounds,value) in bounds.iter().zip(angles){
+        let [lo,hi]=tuple::<2>(bounds)?;
+        if lo<0.||hi>1.||lo>hi{return Err("E_INTEGRITY: actual fitted azimuth extrema".into());}
+        let guard=192.*f64::EPSILON;
+        if value<lo-guard||value>hi+guard{return Ok(false);}
+    }
+    Ok(true)
+}
+
 pub(super) fn evaluate(field:&Value,vertices:&[Point],triangles:&[[usize;3]],request:&Value,policy:&Value,
     component:&str,frame:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
@@ -76,6 +95,21 @@ pub(super) fn evaluate(field:&Value,vertices:&[Point],triangles:&[[usize;3]],req
     };
     if !(1..=128).contains(&exponent)||specular.iter().any(|s|!s.is_finite()||!(0. ..1.).contains(s))
         ||specular.iter().all(|s|*s==0.){return Err("E_INTEGRITY: fitted candidate material domain".into());}
+    let oriented=match material.get("orientationModel"){
+        None=>None,
+        Some(model)=>{
+            let axis=count(&model["worldAxis"])?;
+            let v=model["attenuation"].as_array().filter(|v|v.len()==2).ok_or("E_INTEGRITY: fitted tangent attenuation")?;
+            let decay=[count(&v[0])?,count(&v[1])?];
+            let enrolled=policy["orientedLobeAlternatives"].as_array().is_some_and(|bank|bank.iter().any(|p|
+                p["worldAxis"]==model["worldAxis"]&&p["attenuation"]==model["attenuation"]));
+            if model["schema"]!="asterion.character-oriented-controlled-lobe/1"||axis>=3||decay.iter().any(|v|*v>128)
+                ||decay[0]==decay[1]||!enrolled{
+                return Err("E_INTEGRITY: unregistered actual oriented material model".into());
+            }
+            Some((axis,decay))
+        },
+    };
     let rows=material["diffuseFaces"].as_array().ok_or("E_INTEGRITY: fitted material facet fields")?;
     if rows.len()>count(&policy["maximumViewFaces"])?{
         return Err("E_LIMIT: actual connected fitted regions exceed approved view extent".into());
@@ -107,10 +141,19 @@ pub(super) fn evaluate(field:&Value,vertices:&[Point],triangles:&[[usize;3]],req
             if !covers(&row["fitAngularEnvelope"],settings)?{
                 samples.push(json!({"face":id,"state":"unavailable-outside-fit-angle-domain","linearRadianceRgb":null}));continue;
             }
-            let checked_envelope=covers(&row["independentCheckAngularEnvelope"],settings)?;
+            let mut checked_envelope=covers(&row["independentCheckAngularEnvelope"],settings)?;
+            let attenuation=if let Some((axis,decay))=oriented{
+                b.charge(192,c)?;
+                let squared=squared_tangents(normal,half,axis)?;
+                if !covers_tangents(&row["fitAngularEnvelope"],squared)?{
+                    samples.push(json!({"face":id,"state":"unavailable-outside-fit-azimuth-domain","linearRadianceRgb":null}));continue;
+                }
+                checked_envelope&=covers_tangents(&row["independentCheckAngularEnvelope"],squared)?;
+                1./libm::exp(decay[0]as f64*squared[0]+decay[1]as f64*squared[1])
+            }else{1.};
             let pigment=tuple::<3>(&row["linearDiffuseAlbedo"])?;
             if pigment.iter().zip(specular).any(|(&v,s)|v<0.||v+s>1.){return Err("E_INTEGRITY: finite actual pigment and specular candidate".into());}
-            let directional=(exponent as f64+2.)*half_cosine.powi(exponent as i32)/(2.*PI);
+            let directional=(exponent as f64+2.)*half_cosine.powi(exponent as i32)/(2.*PI)*attenuation;
             let radiance=std::array::from_fn::<_,3,_>(|k|scale*light_cosine*(pigment[k]/PI+specular[k]*directional));
             if radiance.iter().any(|v|!v.is_finite()||!(0. ..=1.).contains(v)){
                 samples.push(json!({"face":id,"state":"unavailable-outside-calibrated-radiance-domain","linearRadianceRgb":null}));continue;
@@ -193,4 +236,35 @@ mod tests{
         off["calibrationSha256"]=json!("another-calibration");
         assert!(evaluate(&field,&positions,&faces,&off,&json!({"maximumViewFaces":2}),"coat","rest",&mut b,&c).is_err());
     }
+    #[test]
+    fn reopened_oriented_view_evaluates_azimuth_and_requires_enrolled_model(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let cal="observed-angle-calibration";
+        let support=json!({"halfCosine":[0.7,1.],"lightCosine":[0.7,1.],"viewCosine":[0.7,1.],
+            "incidentRadianceScale":[0.8,1.],"tangentSquared":[[0.,0.4],[0.,0.4]]});
+        let model=json!({"schema":"asterion.character-oriented-controlled-lobe/1","worldAxis":0,"attenuation":[0,4]});
+        let mut field=json!({"schema":"asterion.character-regional-reflectance/1","canonicalMutation":false,"calibrationSha256":cal,
+            "regions":[{"state":"independently-tested-material-candidate","feature":"silk","regionSeedFace":0,"faces":[0],
+                "material":{"directionalLobeExponent":6,"specularModel":"neutral-controlled-lobe","neutralSpecularStrength":0.1,
+                    "orientationModel":model,"diffuseFaces":[{"face":0,"linearDiffuseAlbedo":[0.25,0.25,0.25],
+                        "fitAngularEnvelope":support,"independentCheckAngularEnvelope":support}]}}]});
+        let mut request=json!({"schema":"asterion.character-controlled-reflectance-view/1","frame":"rest","component":"coat",
+            "feature":"silk","regionSeedFace":0,"directionConvention":"world-unit-to-view-and-neutral-light",
+            "directionToView":[0.6,0,0.8],"directionToLight":[0.6,0,0.8],"incidentRadianceScale":1,"calibrationSha256":cal});
+        let v=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]];let t=[[0,1,2]];
+        let policy=json!({"maximumViewFaces":1,"orientedLobeAlternatives":[{"worldAxis":0,"attenuation":[0,4]}]});
+        let evaluate_at=|f:&Value,q:&Value,b:&mut Budget|evaluate(f,&v,&t,q,&policy,"coat","rest",b,&c);
+        let along=evaluate_at(&field,&request,&mut b).unwrap();
+        request["directionToView"]=json!([0,0.6,0.8]);request["directionToLight"]=request["directionToView"].clone();
+        let across=evaluate_at(&field,&request,&mut b).unwrap();
+        let a=along["samples"][0]["linearRadianceRgb"][0].as_f64().unwrap();
+        let z=across["samples"][0]["linearRadianceRgb"][0].as_f64().unwrap();
+        let diffuse=0.8*0.25/PI;
+        assert!(((z-diffuse)/(a-diffuse)-(-1.44f64).exp()).abs()<1e-12);
+        field["regions"][0]["material"]["diffuseFaces"][0]["fitAngularEnvelope"]["tangentSquared"][1][1]=json!(0.2);
+        assert_eq!(evaluate_at(&field,&request,&mut b).unwrap()["samples"][0]["state"],"unavailable-outside-fit-azimuth-domain");
+        field["regions"][0]["material"]["orientationModel"]["attenuation"]=json!([4,0]);
+        assert!(evaluate_at(&field,&request,&mut b).is_err());
+    }
+
 }
