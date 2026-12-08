@@ -100,13 +100,21 @@ def validate_archive_policy(methodology):
                 fail("invalid_semantic_alignment", "Bounded actual representation alternatives required")
             paths = []
             for variant in variants:
-                if not isinstance(variant,dict) or set(variant)!={"path","scope","scale","offset"}:
-                    fail("invalid_semantic_alignment", "An actual affine scalar correspondence requires a native path and typed local scope")
+                if not isinstance(variant,dict) or set(variant) not in ({"path","scope","scale","offset"}, {"path","scope","projection","direction","offset"}):
+                    fail("invalid_semantic_alignment", "An actual scalar or vector correspondence requires a native path and typed local scope")
+                if "projection" in variant:
+                    projection, direction = variant["projection"], variant["direction"]
+                    if (not isinstance(projection,list) or not isinstance(direction,list)
+                            or not 1<=len(projection)<=16 or len(direction)!=len(projection)
+                            or abs(sum(finite(a)*finite(z) for a,z in zip(projection,direction))-1.0)>1e-10):
+                        fail("invalid_semantic_alignment", "Vector update direction must be dual to the authored projection")
+                elif finite(variant["scale"])==0:
+                    fail("invalid_semantic_alignment", "Scalar conversion must be nonzero")
                 path, local = variant["path"], variant["scope"]
                 if (not isinstance(path,str) or not path.startswith("/") or len(path)>4096 or not isinstance(local,dict)
                         or any(local.get(k)!=canonical[k] for k in ("role","semanticType","semanticAnchor"))
                         or not local.get("representation") or not (local.get("unit") or local.get("units"))
-                        or not (local.get("frame") or local.get("coordinateFrame")) or finite(variant["scale"])==0):
+                        or not (local.get("frame") or local.get("coordinateFrame"))):
                     fail("invalid_semantic_alignment", "Exact typed local representation and actual affine conversion required")
                 finite(variant["offset"]);paths.append(path)
             if parameter["path"] not in paths:
