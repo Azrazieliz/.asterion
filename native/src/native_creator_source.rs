@@ -447,6 +447,9 @@ impl NativeSession{
             }
             if state["sourceEvidence"].is_null(){
                 let(observed,media)=self.creator_evidence(configuration,&request,&profile,b,cancel)?;
+                if let Some(original)=observed.as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction"){
+                    state["originalSourceCoverage"]=super::verify::original_source_coverage(&original["native"],&state["plan"],b)?;
+                }
                 state["sourceEvidence"]=observed;state["mediaAssets"]=media;return Ok(());
             }
             if let Some(original)=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction"){
