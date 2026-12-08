@@ -38,7 +38,7 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_learning_cycle.rs"]mod learning_cycle;
 #[path="native_manifest_metadata.rs"]mod manifest_metadata;
 #[path="native_acquisition.rs"]mod acquisition;
-#[path="native_acquisition_storage.rs"]mod acquisition_storage;
+#[path="native_acquisition_storage.rs"]pub(crate) mod acquisition_storage;
 #[path="native_acquisition_corpus.rs"]mod acquisition_corpus;
 #[path="native_corpus_acquisition.rs"]mod corpus_acquisition;
 #[path="native_creator.rs"]mod creator;
@@ -326,6 +326,7 @@ pub struct NativeSession {
     task_runtime:Option<Value>,
     embedded_library:Option<library_port::EmbeddedLibrary>,
     acceleration_qualifications:Arc<Value>,
+    inference_scratch:Option<Arc<acquisition_storage::InferenceScratchGrant>>,
     external_memory:Arc<std::sync::atomic::AtomicU64>,
 }
 impl NativeSession {
@@ -355,6 +356,12 @@ impl NativeSession {
             return Err("E_AUTHORITY: accelerator qualification belongs to a trusted opening host".into());
         }
         let acceleration_qualifications=Arc::new(qualification);
+        // Only a trusted compute-enabled opening host can grant disposable
+        // numerical disk residency. It is not a file-owned program property.
+        let inference_scratch=options.get("inferenceScratch").filter(|v|!v.is_null()).map(|v|{
+            if inspect||options["compute"]!=true{return Err("E_AUTHORITY: inference scratch belongs to a trusted compute host".into());}
+            acquisition_storage::InferenceScratchGrant::new(v).map(Arc::new)
+        }).transpose()?;
         let task_runtime=if let Some(configuration)=options.get("taskRuntime").filter(|value|!value.is_null()){
             if inspect||!configuration.is_object(){return Err("E_AUTHORITY: durable task configuration belongs to a trusted opening host".into());}
             operative::field(configuration,"journal")?;operative::field(configuration,"worker")?;
@@ -443,7 +450,7 @@ impl NativeSession {
             incoming:Vec::new(),live_clock:options.get("observedTime").is_none(),
             registered_views:BTreeMap::new(),
             output_views:BTreeMap::new(),output_only:false,
-            publication,dependency_paths,task_runtime,acceleration_qualifications,embedded_library:None,
+            publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,embedded_library:None,
             continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
             view_state:json!({"section":0,"selected":null,"version":null,"yaw":0.35,"pitch":0.15,"zoom":1.0,"mode":"surface","isolation":[],"tick":0})};
         session.resident_bytes()?;Ok(session)
@@ -924,7 +931,7 @@ impl NativeSession {
         let mut transients=BTreeMap::new();transients.insert((self.source.namespace().into(),self.source.revision().into()),TaskObjects{records:self.generated.clone(),buffers:self.artifacts.clone()});
         for(pin,view)in &self.output_views{transients.insert(pin.clone(),TaskObjects{records:view.generated.clone(),buffers:view.artifacts.clone()});}
         NativeRouter{sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
-            caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),
+            caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:self.inference_scratch.clone(),
             clips:self.clips.clone(),mechanism:None,cancel,continuations:self.continuations.clone(),live_clock:self.live_clock,
             consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,mechanism_continuations:None,staged_reads:None,acquisition_scope:None,acquisition_storage:None,acquisition_context:None,embedded_library:self.embedded_library.clone()}
     }
@@ -1104,7 +1111,7 @@ impl NativeSession {
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
-            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
+            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
     }
     fn retained_output_right(&self,id:&str,body:&Value,retention:&str)->Result<()>{
         if self.generated.contains_key(id)&&!body["outputRights"]["modes"].as_array().is_some_and(|modes|modes.iter().any(|mode|mode==retention)){
@@ -1450,6 +1457,7 @@ struct NativeRouter {
     sources:BTreeMap<(String,String),Arc<Reader>>,root:String,root_revision:String,path:Vec<String>,now:u64,caller:String,
     trust:Arc<TrustedKeys>,leases:Arc<Mutex<operative::leases::LeaseBook>>,
     acceleration_qualifications:Arc<Value>,
+    inference_scratch:Option<Arc<acquisition_storage::InferenceScratchGrant>>,
     mechanism:Option<String>,cancel:Arc<AtomicBool>,
     clips:Arc<Mutex<BTreeMap<(String,String,String,String),Value>>>,
     continuations:Arc<Mutex<BTreeMap<String,Value>>>,
@@ -1746,7 +1754,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         namespace==&self.root&&revision==&self.root_revision&&mechanism==&mechanism_id);
                     let storage=if acquisition{self.acquisition_storage.as_deref().map(|storage|storage as &dyn crate::owned_training::CheckpointStorage)}else{None};
                     let context=if acquisition{self.acquisition_context.as_deref()}else{None};
-                    crate::native_kernels::request(&q,&snapshot,&mechanism_id,&mut b,acquisition,storage,context,self.task_read.as_deref(),&self.acceleration_qualifications,&self.trust,self.observed_authority_time()?)?
+                    crate::native_kernels::request(&q,&snapshot,&mechanism_id,&mut b,acquisition,storage,context,self.task_read.as_deref(),&self.acceleration_qualifications,self.inference_scratch.as_deref(),&self.trust,self.observed_authority_time()?)?
                 }
             },
             _=>return Err("E_PERMISSION: native call kind".into()),

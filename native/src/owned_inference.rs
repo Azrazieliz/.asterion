@@ -60,8 +60,22 @@ impl Budget {
 
 /// A capability-mediated immutable parameter reader. Implementations verify the
 /// descriptor digest, pinned owner/revision, shape and dtype before returning.
+#[path="owned_inference_paged.rs"]mod paged;
 pub trait ParameterSource {
+    /// An attenuated host-owned invocation scratch capability. The file's
+    /// program, inputs and parameter declarations cannot supply this object.
+    fn inference_storage(&self)->Option<&dyn crate::owned_training::CheckpointStorage>{None}
     fn load(&self, name: &str, descriptor: &Value, budget: &mut Budget, cancelled: &AtomicBool) -> Result<Tensor>;
+    /// Native owners override this with authenticated bounded chunk access.
+    /// The reference-only default must admit the actual whole tensor.
+    fn visit_f32(&self,name:&str,descriptor:&Value,consume:&mut dyn FnMut(&[f32],&mut Budget,&AtomicBool)->Result<()>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let shape=integers(&descriptor["shape"])?;
+        let amount=(extent(&shape)?as u64).checked_mul(4).ok_or("E_LIMIT: resident parameter visit")?;b.reserve(amount)?;
+        let result=(||{let t=self.load(name,descriptor,b,c)?;
+            if t.shape!=shape{return Err("E_INTEGRITY: parameter visitor shape".into());}
+            for block in t.values.chunks(16384){b.charge(1,c)?;consume(block,b,c)?;}Ok(())
+        })();b.release(amount);result
+    }
 }
 
 pub(crate) fn integer(v: &Value, key: &str) -> Result<usize> { Ok(usize::try_from(v[key].as_u64().ok_or_else(|| format!("E_MODEL: {key}"))?)?) }
@@ -330,6 +344,15 @@ fn generated(op:&str,attrs:&Value)->Result<Tensor>{
 /// The caller admits output storage before invoking this primitive.
 pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<usize>>{
     for arg in args{if arg.shape.len()>16||arg.shape.contains(&0)||extent(&arg.shape)?!=arg.values.len(){return Err("E_MODEL: admitted tensor shape/extent".into());}}
+    let shapes=args.iter().map(|arg|arg.shape.as_slice()).collect::<Vec<_>>();
+    primitive_shape_only(op,&shapes,attrs)
+}
+/// The exact same topology admission for resident and storage-backed operands.
+pub(crate) fn primitive_shape_only(op:&str,shapes:&[&[usize]],attrs:&Value)->Result<Vec<usize>>{
+    struct Shape {shape:Vec<usize>}
+    let owned=shapes.iter().map(|s|Shape{shape:s.to_vec()}).collect::<Vec<_>>();
+    let args=owned.iter().collect::<Vec<_>>();
+    for arg in &args{if arg.shape.len()>16||arg.shape.contains(&0){return Err("E_MODEL: admitted tensor shape".into());}extent(&arg.shape)?;}
     let valid=match op{
         "constant"|"position_grid"=>args.is_empty(),"linear"|"conv"|"conv_transpose"=>(2..=3).contains(&args.len()),
         "rms_norm"|"embedding"|"batch_matmul"=>args.len()==2,"group_norm"=>args.len()==3,"attention"=>(3..=4).contains(&args.len()),
@@ -372,7 +395,7 @@ pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<
         "batch_matmul"=>{let z=&args[1].shape;if x.len()!=3||z.len()!=3||x[0]!=z[0]||x[2]!=z[1]{return Err("E_MODEL: batch matrix extent".into());}vec![x[0],x[1],z[2]]},
         "transpose"=>{let p=integers(&attrs["permutation"])?;let mut ordered=p.clone();ordered.sort();if ordered!=(0..x.len()).collect::<Vec<_>>(){return Err("E_MODEL: permutation".into());}p.iter().map(|i|x[*i]).collect()},
         "concat"=>{let axis=integer(attrs,"axis")?;if axis>=x.len(){return Err("E_MODEL: concatenation axis".into());}let mut shape=x.to_vec();shape[axis]=0;
-            for arg in args{if arg.shape.len()!=shape.len()||arg.shape.iter().enumerate().any(|(i,n)|i!=axis&&*n!=x[i]){return Err("E_MODEL: concatenation shape".into());}
+            for arg in &args{if arg.shape.len()!=shape.len()||arg.shape.iter().enumerate().any(|(i,n)|i!=axis&&*n!=x[i]){return Err("E_MODEL: concatenation shape".into());}
                 shape[axis]=shape[axis].checked_add(arg.shape[axis]).ok_or("E_LIMIT: concatenation extent")?;}shape},
         "embedding"=>{let w=&args[1].shape;if w.len()!=2{return Err("E_MODEL: embedding table rank".into());}let mut shape=x.to_vec();shape.push(w[1]);shape},
         "adaptive_avg_pool"=>{if x.len()!=3{return Err("E_MODEL: pooling rank".into());}vec![x[0],integer(attrs,"length")?,x[2]]},
@@ -440,40 +463,130 @@ pub(crate) fn primitive_reference(op:&str,args:&[&Tensor],attrs:&Value,budget:&m
 /// actual internal copies and output-clone peak, then restores the caller's
 /// baseline on both success and failure. Callers must reserve returned tensors
 /// for the full lifetime of those arrays before another operation proceeds.
+/// A stable ready frontier over the declared, topologically ordered graph.
+pub(crate) struct ReadyGraph {
+    remaining:Vec<usize>,children:Vec<Vec<usize>>,ready:std::collections::BTreeSet<usize>,done:usize
+}
+impl ReadyGraph{
+    pub(crate) fn new(nodes:&[Value],inputs:&serde_json::Map<String,Value>,parameters:&serde_json::Map<String,Value>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let mut edges=0u64;for node in nodes{edges=edges.checked_add(node["inputs"].as_array().ok_or("E_MODEL: input edges")?.len()as u64).ok_or("E_LIMIT: graph edges")?;}
+        b.reserve((nodes.len()as u64).checked_mul(384).and_then(|n|edges.checked_mul(96).and_then(|e|n.checked_add(e))).ok_or("E_LIMIT: ready graph workspace")?)?;
+        let mut ids=BTreeMap::<&str,usize>::new();let mut remaining=vec![0;nodes.len()];let mut children=vec![Vec::new();nodes.len()];let mut ready=std::collections::BTreeSet::new();
+        for (index,node) in nodes.iter().enumerate(){
+            b.charge(1,c)?;let id=node["id"].as_str().ok_or("E_MODEL: node identity")?;
+            if inputs.contains_key(id)||parameters.contains_key(id)||ids.contains_key(id){return Err("E_MODEL: duplicate graph identity".into());}
+            let mut parents=std::collections::BTreeSet::new();
+            for e in node["inputs"].as_array().ok_or("E_MODEL: graph input edges")?{
+                b.charge(1,c)?;let e=e.as_str().ok_or("E_MODEL: edge identity")?;
+                if let Some(parent)=ids.get(e){parents.insert(*parent);}else if !inputs.contains_key(e)&&!parameters.contains_key(e){return Err("E_MODEL: unresolved/forward edge".into());}
+            }
+            for parent in &parents{children[*parent].push(index);}
+            remaining[index]=parents.len();if parents.is_empty(){ready.insert(index);}ids.insert(id,index);
+        }
+        Ok(Self{remaining,children,ready,done:0})
+    }
+    pub(crate) fn candidates(&self)->Vec<usize>{self.ready.iter().take(3).copied().collect()}
+    pub(crate) fn complete(&mut self,index:usize)->Result<()>{
+        if !self.ready.remove(&index){return Err("E_INVARIANT: completing nonready graph node".into());}
+        self.done+=1;for child in &self.children[index]{let n=&mut self.remaining[*child];*n=n.checked_sub(1).ok_or("E_INVARIANT: graph dependency count")?;if *n==0{self.ready.insert(*child);}}Ok(())
+    }
+    pub(crate) fn finish(&self)->Result<()>{if self.done!=self.remaining.len(){Err("E_MODEL: graph dependency frontier did not complete".into())}else{Ok(())}}
+}
+fn graph_inputs<'a>(node:&'a Value)->Result<Vec<&'a str>>{
+    node["inputs"].as_array().ok_or("E_MODEL: edges")?.iter().map(|v|v.as_str().ok_or_else(||"E_MODEL: edge".into())).collect()
+}
+fn materialize_inputs(names:&[&str],values:&mut BTreeMap<String,Tensor>,parameters:&serde_json::Map<String,Value>,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for name in names{if !values.contains_key(*name){
+        let descriptor=parameters.get(*name).ok_or("E_MODEL: unresolved/forward edge")?;
+        let shape=integers(&descriptor["shape"])?;
+        b.reserve((extent(&shape)?as u64).checked_mul(4).ok_or("E_LIMIT: parameter bytes")?)?;
+        let tensor=source.load(name,descriptor,b,c)?;if tensor.shape!=shape{return Err("E_MODEL: parameter shape".into());}values.insert((*name).to_owned(),tensor);
+    }}Ok(())
+}
+fn release_graph_inputs(names:&[&str],refs:&mut BTreeMap<String,usize>,values:&mut BTreeMap<String,Tensor>,b:&mut Budget)->Result<()>{
+    for name in names{let count=refs.get_mut(*name).ok_or("E_INVARIANT: graph reference count")?;*count=count.checked_sub(1).ok_or("E_INVARIANT: exhausted graph reference")?;
+        if *count==0{if let Some(tensor)=values.remove(*name){b.release(tensor.bytes()?);}}
+    }Ok(())
+}
+fn graph_wave(indices:&[usize],nodes:&[Value],values:&mut BTreeMap<String,Tensor>,parameters:&serde_json::Map<String,Value>,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Tensor>>>{
+    if !cfg!(target_os="android")||indices.len()<2||!indices.iter().any(|i|nodes[*i]["op"].as_str().is_some_and(|op|b.acceleration.has_device_route(op,"forward"))){return Ok(None);}
+    let mut missing=std::collections::BTreeSet::new();let mut names=Vec::new();let mut need=0u64;
+    for idx in indices{
+        let node=&nodes[*idx];let inputs=graph_inputs(node)?;
+        for name in &inputs{if !values.contains_key(*name)&&missing.insert(*name){let shape=integers(&parameters.get(*name).ok_or("E_MODEL: wave parameter")?["shape"])?;need=need.checked_add((extent(&shape)?as u64).checked_mul(12).ok_or("E_LIMIT: wave operand")?).ok_or("E_LIMIT: wave operands")?;}}
+        need=need.checked_add((extent(&integers(&node["shape"])?)?as u64).checked_mul(16).ok_or("E_LIMIT: wave output")?).ok_or("E_LIMIT: wave outputs")?;
+        names.push(inputs);
+    }
+    if need.checked_add(12<<20).is_none_or(|n|n>b.max_bytes.saturating_sub(b.live_bytes)/2){return Ok(None);}
+    for inputs in &names{materialize_inputs(inputs,values,parameters,source,b,c)?;}
+    let mut jobs=Vec::new();
+    for (idx,inputs) in indices.iter().zip(names.iter()){
+        let node=&nodes[*idx];let op=node["op"].as_str().ok_or("E_MODEL: operator")?;
+        let args=inputs.iter().map(|name|values.get(*name).ok_or("E_MODEL: missing ready edge")).collect::<std::result::Result<Vec<_>,_>>()?;
+        if primitive_shape(op,&args,&node["attrs"])?!=integers(&node["shape"])?{return Err("E_MODEL: ready node typed shape".into());}
+        jobs.push(crate::native_acceleration::ForwardJob{op,args,attrs:&node["attrs"]});
+    }
+    crate::native_acceleration::execute_ready_wave(&jobs,b,c)
+}
 pub fn execute(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,budget:&mut Budget,cancelled:&AtomicBool)->Result<BTreeMap<String,Tensor>>{
+    if let Some(storage)=source.inference_storage(){
+        if paged::needs_spill(program,budget,cancelled)?{
+            return paged::execute(storage,program,inputs,source,budget,cancelled);
+        }
+    }
+    execute_resident(program,inputs,source,budget,cancelled)
+}
+pub(crate) fn flow_needs_spill(program:&Value,state:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let state_peak=state.bytes()?.checked_mul(5).ok_or("E_LIMIT: flow state workspace")?;
+    if state_peak>b.max_bytes.saturating_sub(b.live_bytes)/2{return Ok(true);}
+    b.with_live_scope(|b|{b.reserve(state_peak)?;paged::needs_spill(program,b,c)})
+}
+pub(crate) fn integrate_paged(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
+    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,b,c)
+}
+pub(crate) fn execute_resident(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,budget:&mut Budget,cancelled:&AtomicBool)->Result<BTreeMap<String,Tensor>>{
     if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: unowned or unsupported program".into());}
     let nodes=program["nodes"].as_array().ok_or("E_MODEL: program nodes")?;
     let parameters=program["parameters"].as_object().ok_or("E_MODEL: program parameters")?;
     let signatures=program["inputs"].as_object().ok_or("E_MODEL: program input signatures")?;
     if signatures.len()!=inputs.len(){return Err("E_MODEL: input set".into());}
     let outputs=program["outputs"].as_object().ok_or("E_MODEL: output signatures")?;
-    let mut references:BTreeMap<String,usize>=BTreeMap::new();
-    for node in nodes{for input in node["inputs"].as_array().ok_or("E_MODEL: input edges")?{*references.entry(input.as_str().ok_or("E_MODEL: edge identity")?.to_owned()).or_default()+=1;}}
-    for value in outputs.values(){*references.entry(value.as_str().ok_or("E_MODEL: output edge")?.to_owned()).or_default()+=1;}
     let mut values=BTreeMap::new();let baseline=budget.live_bytes;
     let outcome=(||{
-        for (name,tensor)in inputs{if integers(&signatures[name]["shape"])?!=tensor.shape{return Err("E_MODEL: native input shape".into());}budget.reserve(tensor.bytes()?)?;values.insert(name.clone(),tensor.clone());}
-        for node in nodes{
+        let mut ready=ReadyGraph::new(nodes,signatures,parameters,budget,cancelled)?;
+        let mut references:BTreeMap<String,usize>=BTreeMap::new();
+        for node in nodes{for input in graph_inputs(node)?{*references.entry(input.to_owned()).or_default()+=1;}}
+        for value in outputs.values(){*references.entry(value.as_str().ok_or("E_MODEL: output edge")?.to_owned()).or_default()+=1;}
+        for(name,tensor)in inputs{if integers(&signatures[name]["shape"])?!=tensor.shape{return Err("E_MODEL: native input shape".into());}budget.reserve(tensor.bytes()?)?;values.insert(name.clone(),tensor.clone());}
+        loop{
+            let indices=ready.candidates();if indices.is_empty(){break;}
             budget.charge(1,cancelled)?;
-            let name=node["id"].as_str().ok_or("E_MODEL: node identity")?;if values.contains_key(name)||parameters.contains_key(name)||signatures.contains_key(name){return Err("E_MODEL: duplicate node".into());}
-            let input_names=node["inputs"].as_array().ok_or("E_MODEL: edges")?.iter().map(|v|v.as_str().ok_or("E_MODEL: edge")).collect::<std::result::Result<Vec<_>,_>>()?;
-            for input in &input_names{if !values.contains_key(*input){let descriptor=parameters.get(*input).ok_or("E_MODEL: unresolved/forward edge")?;
-                let expected_parameter_shape=integers(&descriptor["shape"])?;
-                let parameter_bytes=u64::try_from(extent(&expected_parameter_shape)?)?.checked_mul(4).ok_or("E_LIMIT: parameter bytes")?;
-                budget.reserve(parameter_bytes)?;
-                let tensor=source.load(input,descriptor,budget,cancelled)?;if expected_parameter_shape!=tensor.shape{return Err("E_MODEL: parameter shape".into());}values.insert((*input).to_owned(),tensor);}}
+            let mut wave=None;
+            for width in (2..=indices.len()).rev(){if let Some(results)=graph_wave(&indices[..width],nodes,&mut values,parameters,source,budget,cancelled)?{wave=Some((width,results));break;}}
+            if let Some((width,results))=wave{
+                if results.len()!=width{return Err("E_INVARIANT: ready wave coverage".into());}
+                for(idx,tensor)in indices[..width].iter().zip(results.into_iter()){
+                    let node=&nodes[*idx];let name=node["id"].as_str().ok_or("E_MODEL: node identity")?;
+                    if tensor.shape!=integers(&node["shape"])?{return Err("E_MODEL: wave output shape".into());}
+                    budget.reserve(tensor.bytes()?)?;budget.charge(tensor.values.len()as u64,cancelled)?;values.insert(name.to_owned(),tensor);
+                }
+                for idx in &indices[..width]{release_graph_inputs(&graph_inputs(&nodes[*idx])?,&mut references,&mut values,budget)?;let id=nodes[*idx]["id"].as_str().ok_or("E_MODEL: node identity")?;if !references.contains_key(id){if let Some(t)=values.remove(id){budget.release(t.bytes()?);}}ready.complete(*idx)?;}
+                continue;
+            }
+            let idx=indices[0];let node=&nodes[idx];let name=node["id"].as_str().ok_or("E_MODEL: node identity")?;
+            let input_names=graph_inputs(node)?;materialize_inputs(&input_names,&mut values,parameters,source,budget,cancelled)?;
             let args=input_names.iter().map(|name|values.get(*name).ok_or("E_MODEL: missing edge")).collect::<std::result::Result<Vec<_>,_>>()?;
             let op=node["op"].as_str().ok_or("E_MODEL: operator")?;let attrs=&node["attrs"];
             let expected=integers(&node["shape"])?;let bytes=u64::try_from(extent(&expected)?)?.checked_mul(4).ok_or("E_LIMIT: tensor bytes")?;
             if primitive_shape(op,&args,attrs)?!=expected{return Err("E_MODEL: primitive allocation differs from its admitted shape".into());}
-            budget.reserve(bytes)?;
-            let result=primitive(op,&args,attrs,budget,cancelled)?;
+            budget.reserve(bytes)?;let result=primitive(op,&args,attrs,budget,cancelled)?;
             if result.shape!=expected{return Err("E_MODEL: computed output shape differs from typed program".into());}
-            budget.charge(u64::try_from(result.values.len())?,cancelled)?;
-            values.insert(name.to_owned(),result);
-            for input in input_names{if let Some(count)=references.get_mut(input){*count-=1;if *count==0{if let Some(tensor)=values.remove(input){budget.release(tensor.bytes()?);}}}}
+            budget.charge(result.values.len()as u64,cancelled)?;values.insert(name.to_owned(),result);
+            release_graph_inputs(&input_names,&mut references,&mut values,budget)?;if !references.contains_key(name){if let Some(t)=values.remove(name){budget.release(t.bytes()?);}}ready.complete(idx)?;
         }
-        let mut result=BTreeMap::new();for(name,edge)in outputs{let edge=edge.as_str().ok_or("E_MODEL: output")?;let tensor=values.get(edge).ok_or("E_MODEL: unavailable output")?;budget.reserve(tensor.bytes()?)?;result.insert(name.clone(),tensor.clone());}
+        ready.finish()?;
+        let mut result=BTreeMap::new();for(name,edge)in outputs{let edge=edge.as_str().ok_or("E_MODEL: output")?;materialize_inputs(&[edge],&mut values,parameters,source,budget,cancelled)?;let tensor=values.get(edge).ok_or("E_MODEL: unavailable output")?;budget.reserve(tensor.bytes()?)?;result.insert(name.clone(),tensor.clone());}
         Ok(result)
     })();budget.live_bytes=baseline;outcome
 }

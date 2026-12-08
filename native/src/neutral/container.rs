@@ -4,6 +4,7 @@
 //! the last complete authorized commit available through bounded recovery.
 use super::{closure::{self, ChunkRef}, identity::{Digest, Genesis, SignedManifest}, Chunk, ChunkKind, ChunkRead, ChunkWrite};
 use crate::Result;
+use sha2::{Digest as HashDigest,Sha256};
 use std::{cell::{Cell,RefCell},collections::{BTreeMap, BTreeSet}, fs::{File, OpenOptions}, io::{Cursor, Read, Seek, SeekFrom, Write}, path::Path,
     sync::{Arc,Mutex, atomic::{AtomicBool, Ordering}}};
 #[path="container_storage.rs"]mod storage;
@@ -334,6 +335,72 @@ fn record_metered(file:&mut(impl Read+Seek),digest:Digest,location:Location,boun
     Ok(Chunk { kind, bytes })
 }
 
+/// Stream the actual raw or independent Zstandard record through a bounded
+/// private sink. The sink MUST discard its private result on any error:
+/// integrity is established only after complete framing, EOF and digest
+/// verification. The physical source and the codec retain no raw-size array.
+fn visit_record_metered(file:&mut(impl Read+Seek),digest:Digest,location:Location,bound:u64,limits:ReadLimits,
+    cancel:&AtomicBool,charge:&OpeningDebit<'_>,consume:&mut dyn FnMut(&[u8])->Result<()>)->Result<()>{
+    if location.offset<HEADER_BYTES||location.length<RECORD_BYTES||location.offset.checked_add(location.length).is_none_or(|n|n>bound){
+        return Err("E_CONTAINER: streamed native record bounds".into());
+    }
+    let mut prefix=[0u8;RECORD_BYTES as usize];read_at(file,location.offset,&mut prefix)?;
+    let kind=ChunkKind(u16::from_le_bytes(prefix[..2].try_into()?));
+    let codec=u16::from_le_bytes(prefix[2..4].try_into()?);let flags=u32::from_le_bytes(prefix[4..8].try_into()?);
+    let raw=u64::from_le_bytes(prefix[8..16].try_into()?);let stored=u64::from_le_bytes(prefix[16..24].try_into()?);
+    if flags!=0||kind!=ChunkKind::NATIVE||kind!=location.kind||raw!=location.raw_bytes||
+        Digest(prefix[24..56].try_into()?)!=digest||stored.checked_add(RECORD_BYTES)!=Some(location.length){
+        return Err("E_INTEGRITY: streamed native framing".into());
+    }
+    if codec>1{return Err("E_UNSUPPORTED: streamed native record codec".into());}
+    if codec==0&&raw!=stored||raw>limits.raw_record_bytes||stored>limits.stored_record_bytes{
+        return Err("E_RESOURCE_EXHAUSTED: streamed native record extent/grant".into());
+    }
+    let workspace=limits.live_decode_bytes;
+    if workspace<256<<10{return Err("E_RESOURCE_EXHAUSTED: streamed native reader buffers".into());}
+    // The full codec/hash tariff is admitted before any payload consumption.
+    charge(raw.checked_mul(32).and_then(|n|n.checked_add(stored.checked_mul(8)?)).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: streamed native codec work")?,0)?;
+    let mut domain=b"chunk/v1/".to_vec();domain.extend_from_slice(&kind.0.to_le_bytes());
+    let mut hash=Sha256::new();hash.update(b"ASTERION\0SHA256\0");hash.update((domain.len()as u64).to_le_bytes());hash.update(&domain);hash.update(raw.to_le_bytes());
+    let mut output=[0u8;64<<10];let mut received=0u64;
+    let mut decode=|reader:&mut dyn Read|->Result<()>{
+        while received<raw{
+            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: private native chunk stream".into());}
+            let n=usize::try_from((raw-received).min(output.len()as u64))?;reader.read_exact(&mut output[..n])?;
+            hash.update(&output[..n]);consume(&output[..n])?;received+=n as u64;
+        }
+        let mut extra=[0u8;1];if reader.read(&mut extra)?!=0{return Err("E_INTEGRITY: native stream decoded excess bytes".into());}
+        Ok(())
+    };
+    if codec==0{
+        let mut source=file.take(stored);decode(&mut source)?;
+        if source.limit()!=0{return Err("E_INTEGRITY: incomplete native raw stream".into());}
+    }else{
+        // A bounded decoder window plus independently bounded input/output
+        // buffers; smaller grants may reject a larger source frame, never
+        // reinterpret it or silently consume additional memory.
+        let window_bytes=workspace.checked_sub(4<<20).ok_or("E_RESOURCE_EXHAUSTED: Zstandard stream context")?;
+        if window_bytes<1<<10{return Err("E_RESOURCE_EXHAUSTED: Zstandard window grant".into());}
+        let log=(63-window_bytes.leading_zeros()).min(limits.zstd_window_log).min(30);
+        let mut compressed=file.take(stored);let mut magic=[0u8;4];compressed.read_exact(&mut magic)?;
+        if magic!=[0x28,0xb5,0x2f,0xfd]{return Err("E_CONTAINER: ordinary independent Zstandard frame required".into());}
+        // Replay the already-debited magic; Take prevents reading the next
+        // physical record even if the decoder requests more input.
+        let chain=Cursor::new(magic).chain(compressed);
+        let buffer=std::io::BufReader::with_capacity(64<<10,chain);
+        let mut decoder=zstd::stream::read::Decoder::with_buffer(buffer)?.single_frame();
+        decoder.window_log_max(log)?;
+        decode(&mut decoder)?;
+        let buffer=decoder.finish();
+        if !buffer.buffer().is_empty(){return Err("E_INTEGRITY: extra Zstandard frame or trailing data".into());}
+        let (magic,remaining)=buffer.into_inner().into_inner();
+        if magic.position()!=4||remaining.limit()!=0{return Err("E_INTEGRITY: incomplete Zstandard physical frame".into());}
+    }
+    drop(decode);
+    if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native stream publication".into());}
+    if received!=raw||Digest(hash.finalize().into())!=digest{return Err("E_INTEGRITY: complete streamed native chunk digest".into());}Ok(())
+}
+
 fn head_bytes(value:u64)->usize{if value<24{1}else if value<=255{2}else if value<=65535{3}else if value<=u32::MAX as u64{5}else{9}}
 fn append_head(bytes:&mut Vec<u8>,major:u8,value:u64){
     let prefix=major<<5;
@@ -602,6 +669,7 @@ impl Reader {
         let mut current=self.admitted_indexes.lock().map_err(|_|"E_INTERNAL: current semantic admission")?;
         for(table,proof)in proofs{current.entry(table).or_insert(proof);}
         Ok(())
+    }
     /// An unpublished private reader shares a real committed source prefix.
     /// Its own resident allocation does not include that separately retained
     /// Arc. Aggregate owners count this source once using `shared_prefix`.
@@ -655,6 +723,18 @@ impl Reader {
         // separately bounds attempts, including interrupted/short I/O retries.
         let mut source=MeteredPhysicalRead{file:&mut *file,read:0,reserved:0,maximum:u64::MAX,cancel,charge:&debit};
         record_metered(&mut source,digest,location,self.commit.locator_offset,limits,false,&|work|debit(work,0))
+    }
+    /// Host-private native parameter consumer. It must not re-enter this
+    /// Reader from the callback or publish a partially verified result.
+    pub(crate) fn visit_native_metered(&self,digest:Digest,memory:u64,cancel:&AtomicBool,charge:&OpeningDebit<'_>,consume:&mut dyn FnMut(&[u8])->Result<()>)->Result<()>{
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native parameter stream".into());}
+        let location=*self.directory.get(&digest).ok_or("E_UNAVAILABLE: native chunk")?;
+        if location.kind!=ChunkKind::NATIVE{return Err("E_PERMISSION: private numerical stream requires native bytes".into());}
+        let mut limits=self.limits;limits.live_decode_bytes=limits.live_decode_bytes.min(memory);
+        let mut file=self.file.lock().map_err(|_|"E_INTERNAL: native reader mutex")?;
+        let debit=|work,bytes|{if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native parameter stream".into());}charge(work,bytes)};
+        let mut source=MeteredPhysicalRead{file:&mut *file,read:0,reserved:0,maximum:u64::MAX,cancel,charge:&debit};
+        visit_record_metered(&mut source,digest,location,self.commit.locator_offset,limits,cancel,&debit,consume)
     }
     pub fn get_bounded(&self,digest:Digest,memory:u64,cancel:&AtomicBool)->Result<Chunk>{
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native bounded read".into());}

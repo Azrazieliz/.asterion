@@ -2,54 +2,117 @@
 # Build the native runtime AAR using the installed Android NDK, Android platform and JDK.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-ndk=${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to an installed NDK}
-jar_file=${ANDROID_JAR:-${ANDROID_HOME:-}/platforms/android-35/android.jar}
+# The phone profile uses the qualified ARM64/Bionic host, not a Linux x86_64
+# NDK executable. No network resolution, device installation or signing here.
+profile=${ASTERION_ANDROID_HOST:-}
+if [[ -z "$profile" ]]; then
+ if [[ "$(uname -m)" == aarch64 && -n "${PREFIX:-}" && "$(uname -o)" == Android ]]; then profile=phone; else profile=ndk; fi
+fi
+case "$profile" in
+ phone)
+  [[ "$(uname -m)" == aarch64 && -n "${PREFIX:-}" ]] || { echo "phone profile requires local ARM64/Bionic Termux" >&2; exit 2; }
+  export JAVA_HOME=${JAVA_HOME:-"$PREFIX/lib/jvm/java-25-openjdk"}
+  export PATH="$JAVA_HOME/bin:$PATH"
+  jar_file=${ANDROID_JAR:-"$HOME/asterion-probe-sdk/android.jar"}
+  ;;
+ ndk)
+  ndk=${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to an installed NDK}
+  jar_file=${ANDROID_JAR:-${ANDROID_HOME:-}/platforms/android-35/android.jar}
+  ;;
+ *) echo "Unsupported Android host profile $profile" >&2; exit 2;;
+esac
+[[ -f "$jar_file" ]] || { echo "Provide locally installed API 35 Android Java platform" >&2; exit 2; }
+[[ "${ASTERION_QAIRT_LOCAL_LICENSE_ACK:-}" == 1 ]] || { echo "Review QAIRT license/packaging terms and explicitly acknowledge permitted local packaging" >&2; exit 2; }
 out=${1:-"$here/build"}
 shift || true
 mkdir -p "$out"; out=$(cd "$out" && pwd)
 stage=$(mktemp -d "$out/stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 abis=("$@")
-if (( ${#abis[@]} == 0 )); then abis=(arm64-v8a x86_64); fi
-tool_bin="$ndk/toolchains/llvm/prebuilt/${ANDROID_NDK_HOST:-linux-x86_64}/bin"
-# This is a future authorized build step. QAIRT supplies generic HTP runtime
-# libraries and public headers, never model weights or an external AI service.
-qnn_sdk=${QNN_SDK_ROOT:?Set QNN_SDK_ROOT to the licensed installed QAIRT SDK}
+if (( ${#abis[@]} == 0 )); then
+ if [[ "$profile" == phone ]]; then abis=(arm64-v8a); else abis=(arm64-v8a x86_64); fi
+fi
+api=${ASTERION_ANDROID_API:-26}
+[[ "$api" =~ ^[0-9]+$ && "$api" -ge 26 && "$api" -le 37 ]] || { echo "Unsupported Android native API" >&2; exit 2; }
+if [[ "$profile" == phone ]]; then
+ [[ "${abis[*]}" == arm64-v8a ]] || { echo "Phone build supports its actual arm64-v8a ABI only" >&2; exit 2; }
+ tool_bin="$PREFIX/bin"
+ for tool in clang clang++ llvm-ar llvm-strip llvm-readelf glslc python3 rustc cargo javac jar; do command -v "$tool" >/dev/null || { echo "Missing local phone-host tool: $tool" >&2; exit 2; }; done
+ [[ "$(rustc -vV | sed -n 's/^host: //p')" == aarch64-linux-android ]] || { echo "Local Android Rust host is required" >&2; exit 2; }
+ glslc=${GLSLC:-"$tool_bin/glslc"}
+ qnn_sdk="$stage/qairt"
+ # Only the owner's exact local archive; no SDK material enters the repository.
+ python3 "$here/package_qairt.py" extract "${QNN_SDK_ARCHIVE:-/sdcard/Download/v2.50.40.260831.zip}" "$qnn_sdk"
+else
+ tool_bin="$ndk/toolchains/llvm/prebuilt/${ANDROID_NDK_HOST:-linux-x86_64}/bin"
+ glslc=${GLSLC:-$ndk/shader-tools/${ANDROID_NDK_HOST:-linux-x86_64}/glslc}
+ qnn_sdk=${QNN_SDK_ROOT:?Set QNN_SDK_ROOT to the licensed installed QAIRT SDK}
+fi
+# The final WP09 integrated dependency closure must already be resolved and
+# available locally. Never edit Cargo.lock or install dependencies here.
+cargo_flags=(--locked)
+fixture_defines=()
+if [[ "$profile" == phone ]]; then cargo_flags+=(--offline); fi
+if [[ "${ASTERION_PHONE_QUALIFICATION_FIXTURES:-0}" == 1 ]]; then
+ [[ "$profile" == phone ]] || { echo "Phone qualification must be built on the phone" >&2; exit 2; }
+ cargo_flags+=(--features phone-qualification-fixtures)
+ fixture_defines+=(-DASTERION_PHONE_QUALIFICATION_FIXTURES=1)
+fi
 # Numerical qualifications bind the actual Rust toolchain and flags as well as
 # the owned source digest. These are captured only by this future build.
 rust_build_identity=$(rustc --version --verbose)
-glslc=${GLSLC:-$ndk/shader-tools/${ANDROID_NDK_HOST:-linux-x86_64}/glslc}
 [ -x "$glslc" ] || { echo "Set GLSLC to the installed Vulkan shader compiler" >&2; exit 2; }
 "$glslc" --target-env=vulkan1.1 -O "$here/../acceleration/shaders/tensor.comp" -o "$stage/tensor.spv"
-python3 "$here/../acceleration/embed_spirv.py" "$stage/tensor.spv" "$stage/tensor_spv.h"
+cooperative=()
+if [[ "${ASTERION_COOPERATIVE_SHADERS:-1}" == 1 ]]; then
+ for mode in 0 1 2; do
+   "$glslc" --target-env=vulkan1.2 -O -DMODE="$mode" "$here/../acceleration/shaders/cooperative.comp" -o "$stage/coop$mode.spv"
+   cooperative+=("$stage/coop$mode.spv")
+ done
+ "$glslc" --target-env=vulkan1.2 -O -DPADDED=1 "$here/../acceleration/shaders/cooperative.comp" -o "$stage/coop-padded.spv"
+ cooperative+=("$stage/coop-padded.spv")
+fi
+python3 "$here/../acceleration/embed_spirv.py" "$stage/tensor.spv" "$stage/tensor_spv.h" "${cooperative[@]}"
 for abi in "${abis[@]}"; do
  case "$abi" in arm64-v8a) triple=aarch64-linux-android ;; x86_64) triple=x86_64-linux-android ;; *) echo "Unsupported ABI $abi" >&2; exit 2 ;; esac
- cc="$tool_bin/${triple}26-clang"
- cxx="$tool_bin/${triple}26-clang++"
+ if [[ "$profile" == phone ]]; then
+   # Cargo and the C dependency build need actual executable linker wrappers.
+   # The Termux compiler provides the installed Bionic sysroot.
+   cc="$stage/cc-android"; cxx="$stage/cxx-android"
+   printf '#!/usr/bin/env bash\nexec "%s/clang" --target=%s%s "$@"\n' "$tool_bin" "$triple" "$api" > "$cc"
+   printf '#!/usr/bin/env bash\nexec "%s/clang++" --target=%s%s "$@"\n' "$tool_bin" "$triple" "$api" > "$cxx"
+   chmod 700 "$cc" "$cxx"
+ else
+   cc="$tool_bin/${triple}${api}-clang"
+   cxx="$tool_bin/${triple}${api}-clang++"
+ fi
+ rust_libdir=$(rustc --target "$triple" --print target-libdir)
+ [[ -d "$rust_libdir" ]] || { echo "Rust target libraries must already be locally installed: $triple" >&2; exit 2; }
  mkdir -p "$stage/jni/$abi"
- "$cxx" -std=c++17 -O3 -fPIC -shared -static-libstdc++ -Wl,-soname,libasterion_accel.so \
+ "$cxx" -std=c++17 -O3 -fPIC -shared -static-libstdc++ "${fixture_defines[@]}" -Wl,-soname,libasterion_accel.so -Wl,-z,max-page-size=16384 -Wl,--no-undefined \
    -I"$qnn_sdk/include/QNN" -I"$stage" -I"$here/../acceleration" \
    "$here/../acceleration/driver.cpp" "$here/../acceleration/qnn.cpp" \
    -lvulkan -ldl -llog -o "$stage/jni/$abi/libasterion_accel.so"
  if [[ "$abi" == arm64-v8a ]]; then
-   qnn_libs=${QNN_ANDROID_LIB_DIR:-$qnn_sdk/lib/aarch64-android}
-   [ -f "$qnn_libs/libQnnHtp.so" ] || { echo "QNN_ANDROID_LIB_DIR lacks libQnnHtp.so" >&2; exit 2; }
-   for library in "$qnn_libs"/*.so; do cp "$library" "$stage/jni/$abi/"; done
-   # Skeleton architecture is selected from the actual deployment SDK/device;
-   # never guessed from a benchmark score or GPU marketing name.
-   dsp_libs=${QNN_DSP_LIB_DIR:?Set QNN_DSP_LIB_DIR to the SDK skeleton directory for the actual phone HTP}
-   for library in "$dsp_libs"/*.so; do cp "$library" "$stage/jni/$abi/"; done
+   python3 "$here/package_qairt.py" package "$qnn_sdk" "$stage"
  fi
  cargo_key=${triple//-/_}
- env "RUSTFLAGS=${RUSTFLAGS:-} -L native=$stage/jni/$abi" "ASTERION_NUMERIC_RUST_BUILD=$rust_build_identity" "ASTERION_NUMERIC_RUST_FLAGS=${RUSTFLAGS:-};target=$triple;profile=release" "CC_$cargo_key=$cc" "AR_$cargo_key=$tool_bin/llvm-ar" "CARGO_TARGET_${cargo_key^^}_LINKER=$cc" \
-   cargo build --locked --release --lib --target "$triple" --manifest-path "$here/../Cargo.toml"
+ env "RUSTFLAGS=${RUSTFLAGS:-} -L native=$stage/jni/$abi -C link-arg=-Wl,-z,max-page-size=16384" "ASTERION_NUMERIC_RUST_BUILD=$rust_build_identity" "ASTERION_NUMERIC_RUST_FLAGS=${RUSTFLAGS:-};target=$triple;profile=release" "CC_$cargo_key=$cc" "AR_$cargo_key=$tool_bin/llvm-ar" "CXX_$cargo_key=$cxx" "CARGO_TARGET_${cargo_key^^}_LINKER=$cc" \
+   cargo build "${cargo_flags[@]}" --release --lib --target "$triple" --manifest-path "$here/../Cargo.toml"
  mkdir -p "$stage/jni/$abi"
  cp "${CARGO_TARGET_DIR:-$here/../target}/$triple/release/libasterion_store.so" "$stage/jni/$abi/"
  "$tool_bin/llvm-strip" --strip-unneeded "$stage/jni/$abi/libasterion_store.so"
 done
-mkdir -p "$stage/classes"
-javac -source 8 -target 8 -classpath "$jar_file" -d "$stage/classes" "$here"/src/org/asterion/runtime/*.java
+mkdir -p "$stage/classes" "$stage/assets"
+javac --release 8 -classpath "$jar_file" -d "$stage/classes" "$here"/src/org/asterion/runtime/*.java
 (cd "$stage/classes" && jar cf "$stage/classes.jar" .)
 cp "$here/AndroidManifest.xml" "$stage/"
-(cd "$stage" && jar cf "$stage/sdk.aar" AndroidManifest.xml classes.jar jni)
+# The ELF closure is checked against packaged files and public Android
+# libraries; a Termux-private library or vendor namespace bypass is refused.
+python3 "$here/package_qairt.py" receipt "$stage" "$tool_bin/llvm-readelf" "$profile" "$api" "$here/../Cargo.lock" "$jar_file"
+(cd "$stage" && jar cf "$stage/sdk.aar" AndroidManifest.xml classes.jar jni assets)
 mv "$stage/sdk.aar" "$out/asterion-runtime.aar"
+cp "$stage/assets/asterion/native-build-receipt.json" "$out/native-build-receipt.json"
+sha256sum "$out/asterion-runtime.aar" > "$out/asterion-runtime.aar.sha256"
+# AARs have no APK signer. The host must preserve its installed signing
+# identity, merge the public FastRPC declarations, and package JNI and assets.

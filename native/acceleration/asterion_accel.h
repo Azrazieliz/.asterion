@@ -58,10 +58,22 @@ int asterion_accel_bind_process_memory_v1(void*, AstAcquireBytesFn, AstReleaseBy
 /* OS observation only. Returns no estimate of private vendor allocations. */
 int asterion_accel_system_memory_v1(uint64_t* available, uint64_t* total);
 int asterion_accel_dispatch_v1(const AstDispatchV1*, AstReceiptV1*);
+/* Optional separate timing extension; the existing receipt and request ABI
+ * remain unchanged. Times describe observed submissions and completions,
+ * not GPU occupancy or dependency-connected training throughput. */
+typedef struct {
+    uint64_t first_submit_ns,last_completion_ns,submissions,completions;
+} AstTimingV1;
+int asterion_accel_dispatch_timed_v1(const AstDispatchV1*, AstReceiptV1*, AstTimingV1*);
 /* Observation only: Rust owns the NEON instructions. This cannot assert that
  * any numerical work ran; it supplies the actual Android host/code identity. */
 int asterion_accel_host_receipt_v1(AstReceiptV1*);
 uint32_t asterion_accel_thermal_status_v1(void);
+uint64_t asterion_accel_monotonic_ns_v1(void);
+#ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
+int asterion_accel_fixture_arm_v1(uint32_t mode);
+uint32_t asterion_accel_fixture_observed_v1(void);
+#endif
 /* Opaque caches are bounded host-owned bytes. No file-owned ambient path is
  * accepted. Imported bytes are disposable and may be rejected by the driver. */
 int asterion_accel_cache_read_v1(uint32_t backend, void* bytes, uint64_t capacity, uint64_t* written);

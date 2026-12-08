@@ -7,16 +7,44 @@ use crate::{owned_inference::{self as forward,Tensor,ParameterSource,Budget,exte
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 use sha2::{Digest as HashDigest,Sha256};
+#[path="owned_training_streamed.rs"]
+mod streamed;
+#[path="owned_training_paged.rs"]
+pub(crate) mod paged;
+#[path="owned_training_paged_objective.rs"]
+mod paged_objective;
 
 /// A host capability bound to one private acquisition checkpoint directory.
 /// Implementations must meter actual streaming I/O, verify complete immutable
 /// spans and return no ambient filesystem paths to the invoking file.
+/// Private, invocation-scoped writable adjoints. Only finalized immutable
+/// records may enter the signed checkpoint. Contributions are accumulated in
+/// the order supplied by the reference algebra, even for aliased graph edges.
+pub trait AdjointWorkspace {
+    fn add(&mut self,group:usize,index:usize,value:f64,b:&mut Budget,c:&AtomicBool)->Result<()>;
+    fn finish(self:Box<Self>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>;
+}
 pub trait CheckpointStorage{
+    fn import_parameter(&self,source:&dyn ParameterSource,name:&str,descriptor:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>;
+    fn read_numeric_span(&self,record:&Value,index:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>;
+    fn read_f32_range(&self,record:&Value,start:usize,count:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f32>>;
+    fn read_f64_range(&self,record:&Value,start:usize,count:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>;
+    fn write_f32_blocks(&self,shape:&[usize],fill:&mut dyn FnMut(usize,usize,&mut Budget,&AtomicBool)->Result<Vec<f32>>,b:&mut Budget,c:&AtomicBool)->Result<Value>;
+    fn write_f64_blocks(&self,shape:&[usize],fill:&mut dyn FnMut(usize,usize,&mut Budget,&AtomicBool)->Result<Vec<f64>>,b:&mut Budget,c:&AtomicBool)->Result<Value>;
+    fn adjoint_workspace<'a>(&'a self,groups:&[(Vec<usize>,Option<&Value>)],b:&mut Budget,c:&AtomicBool)->Result<Box<dyn AdjointWorkspace+'a>>;
     fn save_f32(&self,tensor:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<Value>;
     fn save_f64(&self,values:&[f64],shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>;
     fn load_f32(&self,record:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>;
     fn load_f64(&self,record:&Value,shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>;
     fn observed_result(&self,result:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>;
+    fn generate_f32(&self,shape:&[usize],work_per_element:u64,generate:&mut dyn FnMut(usize)->Result<f32>,b:&mut Budget,c:&AtomicBool)->Result<Value>;
+    fn validate_record(&self,record:&Value,variance:bool,b:&mut Budget,c:&AtomicBool)->Result<()>;
+    fn zero_f64(&self,shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>;
+    fn accumulate_squares(&self,record:&Value,sum:&mut f64,b:&mut Budget,c:&AtomicBool)->Result<()>;
+    fn update_adamw(&self,row:&Value,gradient:&Value,coefficients:[f64;9],b:&mut Budget,c:&AtomicBool)->Result<[Value;3]>;
+    /// Keep the signed input generation and explicitly live private records.
+    /// The capability may reclaim only scratch spans it created itself.
+    fn retain_live(&self,records:&[&Value],b:&mut Budget,c:&AtomicBool)->Result<()>;
 }
 
 /// A bounded admitted window of a larger immutable corpus. The host resolves
@@ -72,24 +100,35 @@ fn slot(value:&Value,shape:&[usize])->Result<Vec<f64>>{
 
 /// Initial randomness is a named counter stream pinned by the file, parameter
 /// identity and explicit acquisition seed. It is not a pretrained parameter.
-fn initialize(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-    let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;
-    if shape.len()>16||shape.contains(&0){return Err("E_MODEL: initialized parameter extent".into());}
-    let initial=&descriptor["initializer"];let kind=field(initial,"kind")?;
-    let seed=hash_value("native-acquisition-initializer",&json!({"name":name,"seed":seed,"initializer":initial,"shape":shape}),b,c)?;
-    let mut values=Vec::with_capacity(n);
-    for i in 0..n{
-        if i%1024==0{b.charge(u64::try_from((n-i).min(1024))?.checked_mul(if kind=="constant"{1}else if kind=="uniform"{128}else{256}).ok_or("E_LIMIT: initializer work")?,c)?;}
-        let uniform=|lane:u64|->f64{let mut h=Sha256::new();h.update(seed.as_bytes());h.update((i as u64).to_le_bytes());h.update(lane.to_le_bytes());
-            let bytes=h.finalize();let word=u64::from_le_bytes(bytes[..8].try_into().expect("SHA-256 prefix"));((word>>11)as f64+0.5)/((1u64<<53)as f64)};
-        let value=match kind{
-            "constant"=>number(initial,"value",0.0)?,
-            "uniform"=>{let low=number(initial,"low",0.0)?;let high=number(initial,"high",1.0)?;if low>=high{return Err("E_MODEL: initializer interval".into());}low+(high-low)*uniform(0)},
-            "normal"=>{let standard=number(initial,"standard_deviation",1.0)?;if standard<=0.0{return Err("E_MODEL: positive initializer scale".into());}
-                number(initial,"mean",0.0)?+standard*libm::sqrt(-2.0*libm::log(uniform(0)))*libm::cos(2.0*std::f64::consts::PI*uniform(1))},
+struct Initializer{seed:String,kind:String,low:f64,high:f64}
+impl Initializer{
+    fn new(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let shape=integers(&descriptor["shape"])?;
+        if shape.len()>16||shape.contains(&0){return Err("E_MODEL: initialized parameter extent".into());}
+        let initial=&descriptor["initializer"];let kind=field(initial,"kind")?;
+        let seed=hash_value("native-acquisition-initializer",&json!({"name":name,"seed":seed,"initializer":initial,"shape":shape}),b,c)?;
+        let(low,high)=match kind{
+            "constant"=>(number(initial,"value",0.0)?,0.0),
+            "uniform"=>{let low=number(initial,"low",0.0)?;let high=number(initial,"high",1.0)?;if low>=high{return Err("E_MODEL: initializer interval".into());}(low,high)},
+            "normal"=>{let standard=number(initial,"standard_deviation",1.0)?;if standard<=0.0{return Err("E_MODEL: positive initializer scale".into());}(number(initial,"mean",0.0)?,standard)},
             _=>return Err("E_INCOMPLETE: inherited parameters require their actual independently owned byte descriptors".into()),
-        };values.push(value as f32);
-    }Tensor::new(shape,values)
+        };Ok(Self{seed,kind:kind.into(),low,high})
+    }
+    fn work(&self)->u64{match self.kind.as_str(){"constant"=>1,"uniform"=>128,_=>256}}
+    fn value(&self,i:usize)->Result<f32>{
+        let uniform=|lane:u64|->f64{let mut h=Sha256::new();h.update(self.seed.as_bytes());h.update((i as u64).to_le_bytes());h.update(lane.to_le_bytes());
+            let bytes=h.finalize();let word=u64::from_le_bytes(bytes[..8].try_into().expect("SHA-256 prefix"));((word>>11)as f64+0.5)/((1u64<<53)as f64)};
+        let value=match self.kind.as_str(){"constant"=>self.low,"uniform"=>self.low+(self.high-self.low)*uniform(0),
+            "normal"=>self.low+self.high*libm::sqrt(-2.0*libm::log(uniform(0)))*libm::cos(2.0*std::f64::consts::PI*uniform(1)),
+            _=>return Err("E_INVARIANT: validated initializer".into())}as f32;
+        if !value.is_finite(){return Err("E_NUMERIC: initialized parameter is nonfinite".into());}Ok(value)
+    }
+}
+fn initialize(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;let initializer=Initializer::new(name,descriptor,seed,b,c)?;
+    let mut values=Vec::with_capacity(n);
+    for i in 0..n{if i%1024==0{b.charge(((n-i).min(1024)as u64).checked_mul(initializer.work()).ok_or("E_LIMIT: initializer work")?,c)?;}values.push(initializer.value(i)?);}
+    Tensor::new(shape,values)
 }
 
 struct Parameter { tensor:Tensor, first:Vec<f64>, second:Vec<f64>, step:u64, acquisition:Value }
@@ -274,7 +313,8 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
         if start>=steps{return Err("E_STALE: acquisition checkpoint already exhausted its exact recipe".into());}
         let end=start.saturating_add(call_steps).min(steps);
         let mut parameters=BTreeMap::new();
-        for name in &needed{
+        let mut disk=if let Some(store)=storage{Some(streamed::Parameters::open(store,&needed,&trainable,declarations,checkpoint,&recipe["seed"],source,parse,b,c)?)}else{None};
+        if disk.is_none(){for name in &needed{
             let descriptor=declarations.get(name).ok_or("E_INCOMPLETE: actual selected parameter descriptor")?;
             b.charge(1,c)?;let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;
             let active=trainable.contains(name);b.reserve(bytes(n,if active{20}else{4})?.checked_add(2048).ok_or("E_LIMIT: parameters and optimizer residency")?)?;
@@ -294,7 +334,7 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
             if acquisition["updates"].as_u64().is_none()||!acquisition["evidence"].is_array()||!acquisition["objectives"].is_array(){return Err("E_INTEGRITY: actual parameter acquisition lineage".into());}
             b.reserve(crate::native_program::value_bytes(&acquisition,b.max_bytes,0)?)?;
             parameters.insert(name.clone(),Parameter{tensor,first,second,step,acquisition});
-        }
+        }}
         if !checkpoint.is_null()&&checkpoint["parameters"].as_object().is_none_or(|rows|rows.len()!=trainable.len()){
             return Err("E_INTEGRITY: exact continued parameter identity set".into());
         }
@@ -341,6 +381,10 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
             let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;
             let sample=if let Some(bank)=batch{bank.rows.get(&(name.to_owned(),ordinal)).ok_or("E_PENDING: the exact next immutable corpus sample is not admitted in this bounded window")?}
                 else{&samples[rows[usize::try_from(ordinal)?]]};
+            if let Some(disk)=disk.as_mut(){
+                last=disk.step(graph,stage,sample,step,ordinal,&trainable,declarations,source,parse,[rate,decay,beta1,beta2,epsilon,clipping],&mut changed,b,c)?;
+                cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);continue;
+            }
             let frame=b.live_bytes;let mut retained_growth=0u64;
             let result=(||->Result<Value>{
                 let mut data=BTreeMap::new();for(input,location)in stage["inputs"].as_object().ok_or("E_MODEL: stage input bindings")?{
@@ -402,9 +446,9 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
             })();b.live_bytes=frame;b.reserve(retained_growth)?;last=result?;cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);
         }
         let complete=end==steps;
-        if complete&&trainable.iter().any(|name|parameters[name].step==0){return Err("E_INCOMPLETE: declared acquisition never updated every selected parameter".into());}
-        if complete{changed=parameters.iter().filter(|(name,parameter)|trainable.contains(*name)&&parameter.step>0).map(|(name,_)|name.clone()).collect();}
-        let mut saved=serde_json::Map::new();
+        if complete&&trainable.iter().any(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)==0}else{parameters[name].step==0}){return Err("E_INCOMPLETE: declared acquisition never updated every selected parameter".into());}
+        if complete{changed=trainable.iter().filter(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)>0}else{parameters[*name].step>0}).cloned().collect();}
+        let mut saved=if let Some(disk)=disk.take(){disk.into_rows()}else{serde_json::Map::new()};
         for(name,parameter)in &parameters{
             if !trainable.contains(name){continue;}
             let tensor=if let Some(storage)=storage{storage.save_f32(&parameter.tensor,b,c)?}else{tensor_record(&parameter.tensor,b,c)?};
@@ -421,22 +465,23 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
         checkpoint["parameters"]=Value::Object(saved);
         let mut output=json!({"sourceRevision":inputs["revision"],"canonicalWrite":false,"acquisitionPerformed":end>start,"complete":complete,
             "changedParameters":changed,"last":last,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false,
-            "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt()});
+            "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
+            "residency":if storage.is_some(){"immutable-spill-paged-primitives-f64-adjoint-streamed-adamw-v2"}else{"bounded-in-memory-reference"}});
         output["checkpoint"]=checkpoint;
         if let Some(storage)=storage{storage.observed_result(&output,b,c)?;}Ok(output)
     })();b.live_bytes=baseline;outcome
 }
 
 #[cfg(test)]
-mod tests{
+pub(crate) mod tests{
     use super::*;
-    struct Parents;
+    pub(crate) struct Parents;
     impl ParameterSource for Parents{
         fn load(&self,name:&str,descriptor:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
             b.charge(4,c)?;Tensor::new(integers(&descriptor["shape"])?,vec![if name=="weight"{0.25}else{0.1}])
         }
     }
-    fn parse(value:&Value,_:&Value)->Result<Tensor>{
+    pub(crate) fn parse(value:&Value,_:&Value)->Result<Tensor>{
         let shape=integers(&value["shape"])?;
         let values=if let Some(values)=value["values"].as_array(){values.iter().map(|value|value.as_f64().map(|v|v as f32).ok_or_else(||"E_TYPE: fixture scalar".into())).collect::<Result<Vec<_>>>()?}
             else{let raw=value["bytes"]["nativeBytes"].as_array().ok_or("E_TYPE: fixture actual bytes")?;
@@ -444,9 +489,9 @@ mod tests{
                     Ok(f32::from_le_bytes(bytes.try_into().map_err(|_|"E_TYPE: fixture word")?))}).collect::<Result<Vec<_>>>()?};
         Tensor::new(shape,values)
     }
-    fn acquisition_fixture(slice:u64)->(Value,BTreeMap<String,Value>,Value){
+    pub(crate) fn acquisition_fixture(slice:u64)->(Value,BTreeMap<String,Value>,Value){
         let mut parameters=json!({"weight":{"dtype":"<f4","shape":[1,1],"bytes":4,"chunks":[]},"bias":{"dtype":"<f4","shape":[1],"bytes":4,"chunks":[]}});
-        for value in parameters.as_object_mut().unwrap().values_mut(){value["acquisition"]=json!({"updates":2,"evidence":["actual-parent"],"objectives":["prior-owned-objective"]});}
+        for (name,value) in parameters.as_object_mut().unwrap().iter_mut(){value["sha256"]=json!(format!("{:x}",Sha256::digest(if name=="weight"{0.25f32}else{0.1f32}.to_le_bytes())));value["acquisition"]=json!({"updates":2,"evidence":["actual-parent"],"objectives":["prior-owned-objective"]});}
         let program=json!({"schema":"asterion.native-acquisition/1","origin":"asterion-developed","parameters":parameters,
             "policy":{"maximumStepsPerCall":4,"optimizer":{"kind":"adamw","learningRate":0.01,"weightDecay":0.01,"beta1":0.9,"beta2":0.999,"epsilon":1e-8,"gradientClip":1.0}}});
         let graph=json!({"version":1,"origin":"asterion-developed","inputs":{"input":{"shape":[1,1],"dtype":"f32le"}},
@@ -517,4 +562,77 @@ mod tests{
         next.counts.insert("actual-fit".into(),3);next.rows.remove(&("actual-fit".into(),2));let mut b=Budget::new(1<<26,1<<28);
         assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,Some(&next)).unwrap_err().to_string().starts_with("E_PENDING"));
     }
+}
+
+#[cfg(test)]
+pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let tensor=|shape:Vec<usize>|->Result<Tensor>{let n=extent(&shape)?;Tensor::new(shape,(0..n).map(|i|(i%7)as f32/8.0+0.125).collect())};
+    let cases=vec![
+        ("linear",vec![vec![3,4],vec![2,4],vec![2]],json!({})),
+        ("batch_matmul",vec![vec![2,3,4],vec![2,4,5]],json!({})),
+        ("conv",vec![vec![1,2,4],vec![3,2,3],vec![3]],json!({"stride":[1],"padding":[1]})),
+        ("conv_transpose",vec![vec![1,2,3],vec![2,3,3],vec![3]],json!({"stride":[2],"padding":[1]})),
+        ("softmax",vec![vec![2,3]],json!({"axis":1})),
+        ("rms_norm",vec![vec![2,3],vec![3]],json!({"epsilon":1e-6})),
+        ("group_norm",vec![vec![1,4,3],vec![4],vec![4]],json!({"groups":2,"epsilon":1e-5})),
+        ("attention",vec![vec![1,3,4],vec![1,3,4],vec![1,3,4]],json!({"heads":2,"causal":true})),
+        ("mul",vec![vec![2,3],vec![3]],json!({})),
+        ("bilinear",vec![vec![1,2,3,4]],json!({"height":5,"width":6})),
+    ];
+    for (op,shapes,attrs) in cases{b.with_live_scope(|b|{
+        let args=shapes.into_iter().map(&tensor).collect::<Result<Vec<_>>>()?;
+        let refs=args.iter().collect::<Vec<_>>();
+        let expected=forward::primitive_reference(op,&refs,&attrs,b,c)?;
+        let records=args.iter().map(|t|b.with_live_scope(|b|store.save_f32(t,b,c))).collect::<Result<Vec<_>>>()?;
+        let actual=b.with_live_scope(|b|paged::run_forward(store,op,&records,&expected.shape,&attrs,b,c))?;
+        let actual=store.load_f32(&actual,b,c)?;
+        assert_eq!(actual.shape,expected.shape,"{op}");
+        assert!(actual.values.iter().zip(&expected.values).all(|(a,z)|a.to_bits()==z.to_bits()),"forward {op}");
+        let upstream=(0..expected.values.len()).map(|i|(i%5)as f64/8.0-0.25).collect::<Vec<_>>();
+        let grad=b.with_live_scope(|b|store.save_f64(&upstream,&expected.shape,b,c))?;
+        let groups=args.iter().map(|t|(t.shape.clone(),None)).collect::<Vec<_>>();
+        let mapping=(0..args.len()).map(Some).collect::<Vec<_>>();
+        let mut oracle=args.iter().map(|t|vec![0.0f64;t.values.len()]).collect::<Vec<_>>();
+        crate::owned_backward::backward_reference(op,&refs,&expected,&upstream,&attrs,b,c,|a,i,v|{oracle[a][i]+=v;Ok(())})?;
+        let actual=b.with_live_scope(|b|paged::run_backward(store,op,&records,&expected.shape,&grad,&attrs,&groups,&mapping,b,c))?;
+        for (i,record) in actual.iter().enumerate(){let observed=store.load_f64(record,&groups[i].0,b,c)?;
+            assert!(observed.iter().zip(&oracle[i]).all(|(a,z)|a.to_bits()==z.to_bits()),"backward {op}/{i}");}
+        Ok(())
+    })?;}
+    b.with_live_scope(|b|{
+        let t=tensor(vec![2,3])?;let g=vec![0.25f64;6];let attrs=json!({});
+        let r=b.with_live_scope(|b|store.save_f32(&t,b,c))?;let upstream=b.with_live_scope(|b|store.save_f64(&g,&t.shape,b,c))?;
+        let initial=vec![0.125f64;6];let prior=b.with_live_scope(|b|store.save_f64(&initial,&t.shape,b,c))?;
+        let groups=vec![(t.shape.clone(),Some(&prior))];
+        let result=b.with_live_scope(|b|paged::run_backward(store,"mul",&[r.clone(),r],&t.shape,&upstream,&attrs,&groups,&[Some(0),Some(0)],b,c))?;
+        let actual=store.load_f64(&result[0],&t.shape,b,c)?;let mut expected=initial;
+        for i in 0..6{expected[i]+=g[i]*t.values[i]as f64;expected[i]+=g[i]*t.values[i]as f64;}
+        assert_eq!(actual,expected);Ok(())
+    })?;
+    for (kind,attrs,target,validity) in [
+        ("mse",json!({"kind":"mse","weight":2.0}),tensor(vec![2,3])?,Some(Tensor::new(vec![2,3],vec![1.0,0.0,0.5,1.0,0.0,1.0])?)),
+        ("cross_entropy",json!({"kind":"cross_entropy","class_axis":1,"ignore_index":-100,"weight":1.0}),Tensor::new(vec![2],vec![2.0,-100.0])?,None),
+        ("cosine",json!({"kind":"cosine","axis":1,"epsilon":1e-8,"weight":1.0}),tensor(vec![2,3])?,Some(Tensor::new(vec![2],vec![1.0,0.5])?)),
+    ]{b.with_live_scope(|b|{
+        let p=tensor(vec![2,3])?;let (loss,grad)=objective(&p,&target,validity.as_ref(),&attrs,b,c)?;
+        let pr=b.with_live_scope(|b|store.save_f32(&p,b,c))?;let tr=b.with_live_scope(|b|store.save_f32(&target,b,c))?;
+        let vr=validity.as_ref().map(|v|b.with_live_scope(|b|store.save_f32(v,b,c))).transpose()?;
+        let (actual,r)=b.with_live_scope(|b|paged_objective::run(store,&pr,&tr,vr.as_ref(),None,&attrs,b,c))?;
+        assert!((actual-loss).abs()<1e-12,"objective {kind}");
+        assert!(store.load_f64(&r,&p.shape,b,c)?.iter().zip(&grad).all(|(a,z)|(a-z).abs()<1e-12),"objective adjoint {kind}");Ok(())
+    })?;}Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn oversized_parameter_fixture(store:&dyn CheckpointStorage,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let rows=2_097_153usize;let shape=[rows,4];
+    assert!(bytes(extent(&shape)?,4)?>b.max_bytes);
+    let weights=b.with_live_scope(|b|store.generate_f32(&shape,1,&mut |i|Ok((i%13)as f32/16.0),b,c))?;
+    let ids=Tensor::new(vec![2],vec![0.0,(rows-1)as f32])?;
+    let indices=b.with_live_scope(|b|store.save_f32(&ids,b,c))?;
+    let attrs=json!({});
+    let output=b.with_live_scope(|b|paged::run_forward(store,"embedding",&[indices,weights],&[2,4],&attrs,b,c))?;
+    let observed=store.load_f32(&output,b,c)?;
+    let expected=(0..4).chain((rows-1)*4..rows*4).map(|i|(i%13)as f32/16.0).collect::<Vec<_>>();
+    assert_eq!(observed.values,expected);assert!(b.peak_bytes<=b.max_bytes);Ok(())
 }
