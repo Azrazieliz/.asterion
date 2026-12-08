@@ -184,7 +184,7 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
         }
         b.reserve(u64::try_from(law.len())?.checked_mul(4608).ok_or("E_LIMIT: actual analytic coordinate source materialization")?)?;
         let position=(0..3).map(|k|expression(&law,k,&angles)).collect::<Vec<_>>();
-        geometry_vertices.push(json!({"id":index,"position":position}));
+        geometry_vertices.push(json!({"id":index,"source":{"component":"decoded-nested-cap-shell","vertex":index},"position":position}));
         paths.push(law);
     }
     let admission=cap_path::proof_limits(limits,p)?;
@@ -210,7 +210,8 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
     let triangles=faces.iter().enumerate().map(|(i,v)|json!({"id":i,
         "source":{"component":"decoded-nested-cap-shell","triangle":i},"vertices":v,"thickness":0.})).collect::<Vec<_>>();
     let geometry=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
-        "vertices":geometry_vertices,"triangles":triangles});
+        "vertices":geometry_vertices,"triangles":triangles,
+        "surfacePhysics":{"decoded-nested-cap-shell":{"id":"decoded-nested-cap-shell","domain":"surface","thickness":0.}}});
     let sweep=crate::owned_mechanics::verify_reopened_analytic_shell(&geometry,pairs,pair_cells,depth,b,c)?;
     if sweep["state"]!="proved"||sweep["coverageComplete"]!=true{return Err("E_UNIDENTIFIED: nested articulated cap sweep was not completely proved".into());}
     Ok(Some(json!({"state":"independently-checked-decoded-nested-rig-cap","actualAuthoredJointArcCount":angles.len(),

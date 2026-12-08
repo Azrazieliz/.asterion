@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:32 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `d5ffa9367c5242cb166085e8f257f0eb9790dc29`.
+this update: `45cd146fd98087e9a60aa8aeecbf12420b561cb5`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3200,3 +3200,16 @@ vertices are not filled. Future source separates four exact influence
 coefficients, withholding a contradictory pose and nearly dependent
 support. This is acquired skinning within an authorized retained rig,
 not autonomous anatomy, arbitrary deformation or runtime qualification.
+
+### Repair disconnected reopened swept-cap geometry admission
+
+Static end-to-end inspection found that the affine, relative arc and
+nested analytic reopened E03 cap paths sent real triangles but omitted
+the required source vertex component IDs and explicit physical surface
+declaration. The common independent verifier would therefore leave its
+geometry unresolved. Each now binds the actual native vertex/triangle
+universe as one explicit boundary surface. This does not grant separate
+solid-volume authority: the existing exact closed-shell and decoded pose
+checks still govern it. Authored future source independently distinguishes
+a translating separated pair from an actual mid-cell crossing. No source
+acceptance code was executed.

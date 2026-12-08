@@ -135,11 +135,12 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
         edge(arcs[a],arcs[z],&angles,lo,hi,b,c)
     },b,c)?;
     let vertices=arcs.iter().copied().enumerate().map(|(i,arc)|json!({"id":i,
-        "position":(0..3).map(|k|coordinate(arc,k,&angles)).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        "source":{"component":"decoded-cap-arc-shell","vertex":i},"position":(0..3).map(|k|coordinate(arc,k,&angles)).collect::<Vec<_>>()})).collect::<Vec<_>>();
     let triangles=faces.iter().enumerate().map(|(i,v)|json!({"id":i,
         "source":{"component":"decoded-cap-arc-shell","triangle":i},"vertices":v,"thickness":0.})).collect::<Vec<_>>();
     let geometry=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
-        "vertices":vertices,"triangles":triangles});
+        "vertices":vertices,"triangles":triangles,
+        "surfacePhysics":{"decoded-cap-arc-shell":{"id":"decoded-cap-arc-shell","domain":"surface","thickness":0.}}});
     let sweep=crate::owned_mechanics::verify_reopened_analytic_shell(&geometry,pairs,pair_cells,depth,b,c)?;
     if sweep["state"]!="proved"||sweep["coverageComplete"]!=true{
         return Err("E_UNIDENTIFIED: analytic relative leaf rotation has unresolved swept decoded cap shell geometry".into());

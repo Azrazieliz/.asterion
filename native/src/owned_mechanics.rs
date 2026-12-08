@@ -49,6 +49,9 @@ pub(crate) fn clock_projection(start:&Value,end:&Value)->Result<(f64,f64)>{cycle
 /// Reuse the complete swept-triangle engine on actual reopened affine cap
 /// endpoints. The caller independently owns articulation and interval
 /// geometry; this path admits no unilateral contacts or projection.
+/// A single actual closed-boundary assembly is checked as an indexed
+/// surface universe here. Solid orientation and interior authority are
+/// verified separately by the owning reopened cap proof.
 pub(crate) fn verify_reopened_affine_shell(first:&[[f64;3]],last:&[[f64;3]],triangles:&[[usize;3]],
     maximum_pairs:usize,maximum_cells:usize,maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if first.is_empty()||first.len()!=last.len()||triangles.is_empty()||maximum_pairs==0||maximum_cells==0||!(1..=24).contains(&maximum_depth){
@@ -61,7 +64,8 @@ pub(crate) fn verify_reopened_affine_shell(first:&[[f64;3]],last:&[[f64;3]],tria
         for i in 0..first.len(){
             b.charge(24,c)?;
             let base=i.checked_mul(3).ok_or("E_LIMIT: affine cap coordinate index")?;
-            vertices.push(json!({"id":i,"position":(0..3).map(|k|json!({"op":"coordinate","index":base+k})).collect::<Vec<_>>()}));
+            vertices.push(json!({"id":i,"source":{"component":"decoded-cap-shell","vertex":i},
+                "position":(0..3).map(|k|json!({"op":"coordinate","index":base+k})).collect::<Vec<_>>()}));
         }
         for (i,t) in triangles.iter().enumerate(){
             b.charge(24,c)?;
@@ -73,7 +77,8 @@ pub(crate) fn verify_reopened_affine_shell(first:&[[f64;3]],last:&[[f64;3]],tria
             "maximumCoverageCells":maximum_pairs,"maximumDepth":maximum_depth,"maximumIntervals":maximum_cells,
             "minimumParameterWidth":libm::ldexp(1.,-(maximum_depth as i32))}});
         let input=json!({"constraints":[],"collisionGeometry":{"schema":"asterion.mechanical-collision-geometry/1",
-            "frame":"world","positionUnit":"m","vertices":vertices,"triangles":faces}});
+            "frame":"world","positionUnit":"m","vertices":vertices,"triangles":faces,
+            "surfacePhysics":{"decoded-cap-shell":{"id":"decoded-cap-shell","domain":"surface","thickness":0.}}}});
         let first=first.iter().flatten().copied().collect::<Vec<_>>();let last=last.iter().flatten().copied().collect::<Vec<_>>();
         let zero=vec![0.;first.len()];
         let path=continuous::Path{previous:&first,previous_velocity:&zero,current:&last,current_velocity:&zero,dt:1.,cubic:false};
@@ -149,4 +154,22 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     // actual JSON result, preserving work and the peak reached by every trial.
     budget.live_bytes=baseline;
     if let Ok(value)=&result{let amount=held(value,budget,cancel)?;budget.reserve(amount)?;}result
+}
+
+#[cfg(test)]
+mod future_reopened_shell_contract_fixtures{
+    use super::*;
+    #[test]
+    fn actual_affine_reopened_boundary_is_admitted_and_cannot_cross_another_face(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<27);
+        let start=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.],[0.25,0.25,1.],[1.,0.25,1.],[0.25,1.,1.]];
+        let separated=start.map(|p|[1.+p[0],p[1],p[2]]);
+        let a=verify_reopened_affine_shell(&start,&separated,&[[0,1,2],[3,4,5]],8,16,8,&mut b,&c).unwrap();
+        assert_eq!(a["state"],"proved");
+        assert_eq!(a["coverageComplete"],true);
+        let mut crossed=start;
+        for p in &mut crossed[3..]{p[2] = -1.;}
+        let a=verify_reopened_affine_shell(&start,&crossed,&[[0,1,2],[3,4,5]],8,48,8,&mut b,&c).unwrap();
+        assert_ne!(a["state"],"proved");
+    }
 }
