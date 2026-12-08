@@ -37,6 +37,7 @@ final class NativeResultPane {
     private final java.util.function.Consumer<JSONObject> openText;
     private final java.util.function.BiConsumer<JSONObject,JSONObject> startVariation;
     private final java.util.function.Consumer<JSONObject> openCorrection;
+    private final java.util.function.Consumer<JSONObject> openAudioForm;
     private JSONObject currentOutput;
     private final ArrayList<Slot> slots=new ArrayList<>();
     private Slot playing;
@@ -44,8 +45,8 @@ final class NativeResultPane {
     private boolean compareVisible=false;
 
     NativeResultPane(Context context,NativePackage file,ExecutorService worker,Failure failure,PackageView.OutputPicker picker,Runnable dismissed,java.util.function.Consumer<JSONObject> openText,
-                     java.util.function.BiConsumer<JSONObject,JSONObject> startVariation,java.util.function.Consumer<JSONObject> openCorrection){
-        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.dismissed=dismissed;this.openText=openText;this.startVariation=startVariation;this.openCorrection=openCorrection;
+                     java.util.function.BiConsumer<JSONObject,JSONObject> startVariation,java.util.function.Consumer<JSONObject> openCorrection,java.util.function.Consumer<JSONObject> openAudioForm){
+        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.dismissed=dismissed;this.openText=openText;this.startVariation=startVariation;this.openCorrection=openCorrection;this.openAudioForm=openAudioForm;
     }
     private static JSONObject pin(JSONObject h,String method)throws Exception{
         JSONObject q=new JSONObject().put("method",method).put("namespace",h.getString("namespace"))
@@ -418,10 +419,11 @@ final class NativeResultPane {
             if(rows!=null){for(int k=0;k<rows.length();k++){JSONObject entry=rows.optJSONObject(k);if(entry!=null)content.addView(action(entry.optString("label"),()->{menu.dismiss();audioPage(entry.optString("id"),0);}));}}
             else{JSONArray entries=page.optJSONArray("rows");if(entries!=null)for(int k=0;k<entries.length();k++){
                 JSONObject row=entries.optJSONObject(k);if(row==null)continue;String caption=row.optString("label");
-                if("components".equals(panel)){content.addView(action("Listen: "+caption,()->{menu.dismiss();selectComponent(row);}));continue;}
+                if("components".equals(panel)){content.addView(action("Listen: "+caption,()->{menu.dismiss();selectComponent(row);}));if(!currentHandle.optBoolean("outputView")&&!currentHandle.optBoolean("hostView"))content.addView(action("Adjust this component",()->{menu.dismiss();prepareAudioCorrection(row.optString("object"),null);}));continue;}
                 boolean mapped="seconds".equals(row.optString("clock"));TextView title=new TextView(context);
                 title.setText(caption+String.format(Locale.ROOT," · %.3f–%.3f %s",row.optDouble("start"),row.optDouble("end"),mapped?"s":"native ticks"));content.addView(title);
                 JSONObject nativeValue=row.optJSONObject("native");if(nativeValue!=null){TextView facts=new TextView(context);StringBuilder summary=new StringBuilder();for(String key:new String[]{"pitch","frequency_hz","language","stress","boundary","motif","literalSpan","voicing"})if(nativeValue.has(key))summary.append(key).append(": ").append(nativeValue.opt(key)).append("  ");facts.setText(summary);content.addView(facts);}
+                if("voiceUnits".equals(panel)&&!currentHandle.optBoolean("outputView")&&!currentHandle.optBoolean("hostView"))content.addView(action("Correct selected voiced interval",()->{menu.dismiss();prepareAudioCorrection(currentHandle.optString("object"),row.optLong("index"));}));
                 if(mapped){content.addView(action("Seek to this interval",()->{menu.dismiss();restoreMix();position=Math.max(0,Math.min(duration-1,(long)(row.optDouble("start")*1000)));updateClock();}));
                     if(!"score".equals(panel))content.addView(action("Loop exact interval",()->{menu.dismiss();loopInterval(panel,row.optInt("index"));}));}
                 else{TextView note=new TextView(context);note.setText("No audio clock correspondence is recorded.");content.addView(note);}
@@ -432,6 +434,18 @@ final class NativeResultPane {
             }
             if(content.getChildCount()==0){TextView note=new TextView(context);note.setText("No applicable retained score, phoneme alignment or independent component.");content.addView(note);}
             menu.show();
+        }
+        void prepareAudioCorrection(String object,Long unit){
+            if(!open||currentHandle==null)return;pause();final JSONObject handle=currentHandle;final int g=++generation;
+            worker.execute(()->{try{
+                JSONObject q=pin(handle,"nativeAudioCorrection").put("object",object).put("operation","prepare");if(unit!=null)q.put("unit",unit);
+                JSONObject reply=new JSONObject(file.request(q.toString()));JSONArray choices=reply.getJSONArray("choices");
+                ui.post(()->{if(!open||g!=generation)return;try{
+                    if(choices.length()==0){failure.report(new IOException("No applicable correction is enrolled for this exact retained selection."));return;}
+                    String[] names=new String[choices.length()];for(int i=0;i<names.length;i++)names[i]=choices.getJSONObject(i).optString("title","Native audio correction");
+                    new AlertDialog.Builder(context).setTitle("Actual selected audio correction").setItems(names,(d,index)->{JSONObject prompt=choices.optJSONObject(index);if(prompt!=null){close();openAudioForm.accept(prompt);}}).setNegativeButton("Close",null).show();
+                }catch(Exception e){failure.report(e);}});
+            }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
         }
         void selectComponent(JSONObject row){
             pause();final JSONObject original=currentHandle;final int g=++generation;final long previous=position;

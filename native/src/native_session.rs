@@ -856,6 +856,7 @@ impl NativeSession {
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
             "nativeResultCorrection"=>self.result_correction(&q,&mut b,cancel.clone()),
+            "nativeAudioCorrection"=>self.retained_audio_correction(&q,&mut b,cancel.clone()),
             "nativeContextClips"=>self.context_clips(&q,&mut b,cancel.clone()),
             "nativeTask"|"nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"=>{
                 if method!="nativeTask"&&!self.edit{return Err("E_PERMISSION: host session has no construction/publication authority".into());}
