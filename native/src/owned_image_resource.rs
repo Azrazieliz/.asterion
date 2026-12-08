@@ -1,7 +1,7 @@
 //! Generic media projection over an already authorized immutable resource.
 //! The caller supplies the existing native resource reader and grant. This
 //! module cannot resolve a package, source, selector, lease, or host path.
-use crate::{owned_inference,owned_video::{ImageByteSource,decode_png_conditioning_source,decode_png_exact_tile,decode_jpeg_conditioning_source,decode_webp_conditioning_source},operative::Budget,Result};
+use crate::{owned_inference,owned_video::{ImageByteSource,decode_png_conditioning_source,decode_png_exact_tile,decode_jpeg_conditioning_source,decode_webp_conditioning_source,decode_webp_exact_tile},operative::Budget,Result};
 use serde_json::{json,Value};
 
 const MAX_BLOCK:usize=1<<20;
@@ -70,7 +70,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let window=if q["window"].is_null(){None}else{Some(extent::<4>(&q["window"],"oriented source window [x,y,width,height]")?)};
     let exact=match q.get("mode"){None=>false,Some(v) if v=="conditioning"=>false,Some(v) if v=="exact-source-tile"=>true,
         _=>return Err("E_TYPE: actual image source projection mode".into())};
-    if exact&&codec!="png"{return Err("E_CAPABILITY: exact unsigned source tiles currently require PNG".into());}
+    if exact&&codec=="jpeg"{return Err("E_CAPABILITY: exact unsigned source tiles currently require PNG or lossless WebP".into());}
     let origin=if exact{Some(extent::<2>(&q["origin"],"oriented exact source tile origin")?)}else{None};
     if exact&&window.is_some(){return Err("E_TYPE: exact source tiles do not resample a window".into());}
     let channels=positive(q,"conditioningChannels")?;
@@ -101,7 +101,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         let mut source=CachedResource{length:usize::try_from(size)?,block,cache_start:0,cache:Vec::new(),
             read_cap,budget:b,read};
         if let Some(origin)=origin{
-            let tile=decode_png_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?;
+            let tile=if codec=="png"{decode_png_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?}
+                else{decode_webp_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?};
             let retained_bytes=pixels.checked_mul(8).ok_or("E_LIMIT: exact source tile allocation")?;
             let result=(||->Result<Value>{
                 if !tile.digest.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: exact source tile digest mismatch".into());}
@@ -114,11 +115,11 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                 }}
                 Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
                     "sourcePixels":{"shape":[1,4,output[1],output[0]],"values":codes,"sampleFormat":"uint16-expanded-rgba"},
-                    "sourceSha256":tile.digest,"native":{"mime":"image/png","width":tile.extent[0],"height":tile.extent[1],
+                    "sourceSha256":tile.digest,"native":{"mime":mime,"width":tile.extent[0],"height":tile.extent[1],
                         "sourceBitDepth":tile.depth,"srgbIntent":tile.srgb_intent,"otherColorMetadata":tile.other_color_metadata,
                         "originalResourcePreserved":true,"presentationOrientationApplied":true,
                         "conditioning":{"origin":origin,"extent":output,"padding":"replicated-edge-outside-canvas",
-                            "implementation":"authenticated-range-png-exact-tile","fullOriginalDecodedCanvasRetained":false,
+                            "implementation":if codec=="png"{"authenticated-range-png-exact-tile"}else{"authenticated-range-webp-lossless-exact-tile"},"fullOriginalDecodedCanvasRetained":false,
                             "fullOriginalCompressedProjectionRetained":false}}}))
             })();
             drop(tile);numeric.release(retained_bytes);return result;
