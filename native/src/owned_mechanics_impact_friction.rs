@@ -1,5 +1,4 @@
-//! A single signed Coulomb impact in an admitted locally decoupled and
-//! isotropic tangent metric. This is a momentum jump, not an XPBD multiplier.
+//! A single signed Coulomb impact in an admitted locally decoupled normal/tangent metric, including anisotropic tangent mobility. This is a momentum jump, not an XPBD multiplier.
 use super::{expression,friction,interval,metric::Metric,real,Budget,Result,Value};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
@@ -20,7 +19,7 @@ pub(super) struct Tangent<'a>{
     pub impulse:[f64;2],
     radius:f64,
     slip_factor:f64,
-    effective:f64,
+    effective:[f64;3],
     sliding:bool,
 }
 pub(super) fn apply<'a>(constraint:&'a Value,normal:&expression::SparseGradient,normal_direction:&[(usize,f64)],
@@ -55,20 +54,41 @@ pub(super) fn apply<'a>(constraint:&'a Value,normal:&expression::SparseGradient,
         gradients.push(gradient);
         directions.push(direction);
     }
-    let effective=diagonal[0].max(diagonal[1]);
-    if (diagonal[0]-diagonal[1]).abs()>effective*1e-12||
-        scalar_pair(&gradients[0].coordinates,&directions[1],b,c)?.abs()>effective*1e-12||
-        scalar_pair(&gradients[1].coordinates,&directions[0],b,c)?.abs()>effective*1e-12{
-        return Err("E_SCOPE: anisotropic impact requires its own coupled Coulomb solve".into());
+    let scale=diagonal[0].max(diagonal[1]);
+    let cross0=scalar_pair(&gradients[0].coordinates,&directions[1],b,c)?;
+    let cross1=scalar_pair(&gradients[1].coordinates,&directions[0],b,c)?;
+    if (cross0-cross1).abs()>scale*1e-12{
+        return Err("E_EVIDENCE: asymmetric actual tangent effective inertia".into());
     }
+    let cross=0.5*cross0+0.5*cross1;
+    let effective=[diagonal[0],cross,diagonal[1]];
+    let solve=|shift:f64|friction::solve_disk_linear_system(effective,slip.map(|v|-v),shift,1e-12);
     let speed=norm(slip);
     if !speed.is_finite(){return Err("E_NUMERIC: actual material tangential speed after normal projection".into());}
-    let unconstrained=speed/effective;
-    let sliding=unconstrained>radius;
-    let amplitude=unconstrained.min(radius);
-    let impulse=if speed==0.{[0.;2]}else{slip.map(|v|-amplitude*(v/speed))};
-    let slip_factor=if sliding{speed/radius-effective}else{0.};
-    if !slip_factor.is_finite()||slip_factor<0.{return Err("E_NUMERIC: actual sliding multiplier at contact impulse".into());}
+    let free=solve(0.)?.ok_or("E_EVIDENCE: actual tangent effective inertia is singular")?;
+    let (impulse,slip_factor,sliding)=if norm(free)<=radius{(free,0.,false)}else{
+        let mut upper=speed/radius;
+        if !upper.is_finite()||upper<=0.{return Err("E_NUMERIC: actual impact cone multiplier bracket".into());}
+        let mut inside=None;
+        for _ in 0..8{
+            b.charge(64,c)?;
+            if let Some(value)=solve(upper)?{if norm(value)<=radius{inside=Some(value);break;}}
+            upper*=2.;
+            if !upper.is_finite(){break;}
+        }
+        let mut contained=inside.ok_or("E_EVIDENCE: admissible upper bound on Coulomb impact multiplier")?;
+        let mut lower=0.;
+        for _ in 0..64{
+            b.charge(64,c)?;
+            let middle=0.5*lower+0.5*upper;
+            if middle<=lower||middle>=upper{break;}
+            match solve(middle)?{
+                Some(value) if norm(value)<=radius=>{contained=value;upper=middle;},
+                _=>lower=middle,
+            }
+        }
+        (contained,upper,true)
+    };
     for axis in 0..2{for &(index,value) in &directions[axis]{
         b.charge(16,c)?;after[index]+=impulse[axis]*value;
     }}
@@ -100,7 +120,7 @@ impl Tangent<'_>{
         }
         let output=json!({"kind":if self.sliding{"sliding"}else{"sticking"},"actualTangentImpulseNewtonSeconds":self.impulse,
             "coneRadiusNewtonSeconds":self.radius,"beforeRelativeMetresPerSecond":observed_before,
-            "afterRelativeMetresPerSecond":observed_after,"tangentInverseMass":self.effective,
+            "afterRelativeMetresPerSecond":observed_after,"tangentInverseMassPackedSymmetric":self.effective,
             "workJoules":[work.low,work.high],"independentConeAndStationarity":true});
         Ok((work,output))
     }

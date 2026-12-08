@@ -357,15 +357,19 @@ mod fixtures{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<27);
         let (mut inputs,program)=restitution_fixture(true);
         let (sliding,receipt)=apply(&inputs,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).unwrap().unwrap();
-        assert_eq!(sliding,vec![1.,0.25,0.]);
+        assert_eq!(sliding[0],1.);
+        assert!((sliding[1]-0.25).abs()<1e-12&&sliding[2]==0.);
         let proof=&receipt["coulombTangentialImpulse"];
         assert_eq!(proof["kind"],"sliding");
-        assert_eq!(proof["actualTangentImpulseNewtonSeconds"],json!([-1.5,0.]));
+        assert!((proof["actualTangentImpulseNewtonSeconds"][0].as_f64().unwrap()+1.5).abs()<1e-12);
         let (sticking,receipt)=apply(&inputs,&program,&[1.,0.,0.],&[-2.,0.25,0.],&mut b,&c).unwrap().unwrap();
         assert_eq!(sticking,vec![1.,0.,0.]);
         assert_eq!(receipt["coulombTangentialImpulse"]["kind"],"sticking");
         let mut anisotropic=inputs.clone();anisotropic["inverseMass"]["diagonal"][2]=json!(0.75);
-        assert!(apply(&anisotropic,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).is_err());
+        let (after,proof)=apply(&anisotropic,&program,&[1.,0.,0.],&[-2.,1.,1.],&mut b,&c).unwrap().unwrap();
+        assert_eq!(after[0],1.);
+        assert_eq!(proof["coulombTangentialImpulse"]["tangentInverseMassPackedSymmetric"],json!([0.5,0.,0.75]));
+        assert!(after[1]>0.&&after[2]>0.&&after[1]!=after[2]);
         inputs["constraints"][0]["friction"]["basisVectors"][0][0]["value"]=json!(0.5);
         assert!(apply(&inputs,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).is_err());
     }

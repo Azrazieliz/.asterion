@@ -41,7 +41,7 @@ pub(super) fn basis(source:&Value,normal:&Value,state:expression::State<'_>,prog
     b.charge(24,c)?;maximum=maximum.max((super::dot(&cross,&actual[2])?-1.).abs());
     if !maximum.is_finite()||maximum>tolerance{return Err("E_UNACCEPTED: actual contact basis is outside its declared orthonormal proper-frame tolerance".into());}Ok(maximum)
 }
-fn solve(matrix:[f64;3],right:[f64;2],shift:f64,pivot:f64)->Result<Option<[f64;2]>>{
+pub(super) fn solve_disk_linear_system(matrix:[f64;3],right:[f64;2],shift:f64,pivot:f64)->Result<Option<[f64;2]>>{
     let a=matrix[0]+shift;let d=matrix[2]+shift;let scale=a.abs().max(d.abs()).max(matrix[1].abs());if !scale.is_finite(){return Err("E_NUMERIC: actual friction shifted metric overflow".into());}if scale==0.{return Ok(None);}
     let aa=a/scale;let zz=matrix[1]/scale;let dd=d/scale;let determinant=aa*dd-zz*zz;
     if determinant<=pivot||!determinant.is_finite(){return Ok(None);}let right=[right[0]/scale,right[1]/scale];
@@ -71,13 +71,13 @@ pub(super) fn project(source:&Value,normal:&Value,normal_multiplier:f64,old:[f64
     if pivot<=0.||pivot>=1.||iterations==0||tolerance<=0.{return Err("E_TYPE: actual friction solve admission and numerical policy".into());}
     let mut next=[0.;2];
     if radius>0.&&norm(right)>0.{
-        if let Some(unconstrained)=solve(matrix,right,0.,pivot)?{if norm(unconstrained)<=radius{next=unconstrained;}}
+        if let Some(unconstrained)=solve_disk_linear_system(matrix,right,0.,pivot)?{if norm(unconstrained)<=radius{next=unconstrained;}}
         if next==[0.;2]{
             let mut high=norm(right)/radius;if !high.is_finite()||high<=0.{return Err("E_NUMERIC: representable actual friction cone shift".into());}let mut upper=None;
-            for _ in 0..iterations{b.charge(32,c)?;if let Some(value)=solve(matrix,right,high,pivot)?{if norm(value)<=radius{upper=Some(value);break;}}high*=2.;if !high.is_finite(){break;}}
+            for _ in 0..iterations{b.charge(32,c)?;if let Some(value)=solve_disk_linear_system(matrix,right,high,pivot)?{if norm(value)<=radius{upper=Some(value);break;}}high*=2.;if !high.is_finite(){break;}}
             next=upper.ok_or("E_NUMERIC: actual friction disk bracket could not be established within its policy")?;let mut low=0.;
             for _ in 0..iterations{b.charge(32,c)?;let middle=low+(high-low)*0.5;if middle<=low||middle>=high{break;}
-                match solve(matrix,right,middle,pivot)?{Some(value) if norm(value)<=radius=>{high=middle;next=value;},_=>low=middle,}
+                match solve_disk_linear_system(matrix,right,middle,pivot)?{Some(value) if norm(value)<=radius=>{high=middle;next=value;},_=>low=middle,}
                 if (radius-norm(next)).abs()<=tolerance*radius{break;}
             }
         }
