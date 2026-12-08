@@ -2567,3 +2567,17 @@ impact clock or load transfer; collapsed references and insufficient
 margins remain unresolved. Authored future source cases change the true
 closest feature and check strict far/overlap, ambiguous equality and
 degeneracy. Not compiled or executed.
+
+### Terminal exact contact is retained as a boundary, not a flight cell
+
+`owned_mechanics_affine_impact.rs` now independently applies a verified
+source-window-end normal or Coulomb impulse without inserting a zero-length
+flight or changing the incoming Hermite curve. The returned state for the
+next step carries the post-impact velocity, while flattened render frames
+retain the incoming value and the separate exact receipt. `motion_native.py`
+and `owned_mechanics_pose_binding.rs` bind both derivatives to the same
+key and reject double application. An optional following flight must begin
+with that outgoing state; a final key does not require such a flight.
+Source fixtures cover both terminal and intermediate source windows and
+tampered derivatives. Irrational clocks and discrete periodic impact
+shooting are still open. No fixtures, builds or product were executed.

@@ -422,6 +422,37 @@ mod fixtures{
     }
 
     #[test]
+    fn automatic_law_commits_a_terminal_impulse_without_rewriting_the_approach(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (mut inputs,program)=restitution_fixture(false);
+        let law=inputs.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
+        inputs["discoverContactImpact"]=law;
+        inputs["state"]=json!({"coordinates":[3.],"velocity":[-2.],"multipliers":[]});
+        inputs["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        inputs["dt"]=json!(1.);inputs["damping"]=json!(0.);inputs["forces"]=json!([0.]);
+        let actual=super::super::execute(&program,&inputs,&mut b,&c).unwrap();
+        let frames=actual["segmentFrames"].as_array().unwrap();
+        assert_eq!(frames.len(),1);
+        let old=&frames[0];
+        assert_eq!(old["continuousVerification"]["state"],"proved");
+        assert_eq!(old["state"]["coordinates"],json!([1.]));
+        assert_eq!(old["state"]["velocity"],json!([-2.]));
+        assert_eq!(old["continuousVerification"]["path"]["endVelocity"],json!([-2.]));
+        let proof=&old["integration"]["terminalContactImpact"];
+        assert_eq!(proof["originalClock"],inputs["clock"]["end"]);
+        assert_eq!(proof["actualPostImpactVelocity"],json!([1.]));
+        assert_eq!(actual["state"]["velocity"],json!([1.]));
+        inputs["time"]=json!(1.);
+        inputs["clock"]["start"]=json!({"numerator":1,"denominator":1});
+        inputs["clock"]["end"]=json!({"numerator":2,"denominator":1});
+        inputs["state"]=actual["state"].clone();
+        let next=super::super::execute(&program,&inputs,&mut b,&c).unwrap();
+        assert_eq!(next["state"]["coordinates"],json!([2.]));
+        assert_eq!(next["integration"]["terminalContactImpact"],Value::Null);
+        assert_eq!(next["integration"]["initialContactImpact"],Value::Null);
+    }
+
+    #[test]
     fn actual_isotropic_coulomb_impact_observes_stick_slide_and_rejects_a_wrong_frame(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<27);
         let (mut inputs,program)=restitution_fixture(true);

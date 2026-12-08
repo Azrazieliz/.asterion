@@ -269,22 +269,47 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
                 return Err("E_BINDING: actual automatic impact cell falls outside its original authored window".into());
             }
         }
-        if !integration["discoveredImpactSourceClock"].is_null(){
+        let terminal_impulse=&integration["terminalContactImpact"];
+        if &segment["terminalContactImpulse"]!=terminal_impulse{
+            return Err("E_BINDING: actual terminal solver impulse was lost or replaced".into());
+        }
+        if !terminal_impulse.is_null(){
+            let incoming=&integration["discoveredImpactSourceClock"];
+            let window=&integration["affineDiscoveryOriginalWindow"];
+            if timeline["periodic"]==true||terminal_impulse["terminalFlightBoundary"]!=true
+                ||terminal_impulse["trajectoryStartsWithPostImpactState"]!=false
+                ||terminal_impulse["state"]!="independently-observed-native-initial-normal-impulse"
+                ||incoming!=&segment["sourceClock"]||window["units"]!="s"
+                ||!same_rational(&window["end"],&times[index+1])?
+                ||!same_rational(&terminal_impulse["originalClock"],&times[index+1])?
+                ||!match_vectors(&terminal_impulse["originalVelocity"],&states[index+1]["velocity"],b)?
+                ||!match_vectors(&terminal_impulse["actualPostImpactVelocity"],&states[index+1]["outgoingVelocity"],b)?
+                ||certified.get(index+1).is_some_and(|next|!next["integration"]["initialContactImpact"].is_null()){
+                return Err("E_BINDING: exact terminal material boundary must preserve both independent derivative states without double application".into());
+            }
+        }else if !integration["discoveredImpactSourceClock"].is_null(){
             let after=certified.get(index+1).ok_or("E_BINDING: discovered impact window lost the outgoing motion cell")?;
             if !same_rational(&after["integration"]["discoveredImpactClock"],&times[index+1])?{
                 return Err("E_BINDING: discovered impact window lost its exact material contact event".into());
             }
+        }else if index+1==segments.len()&&states[index+1].get("outgoingVelocity").is_some(){
+            return Err("E_BINDING: trailing derivative has no independently certified terminal event".into());
         }
         let outgoing=states[index].get("outgoingVelocity");
         if index>0{
+            let previous_terminal=&certified[index-1]["integration"]["terminalContactImpact"];
+            if !previous_terminal.is_null()&&!source_impulse.is_null(){
+                return Err("E_BINDING: the same key cannot publish both terminal and initial impulses".into());
+            }
+            let boundary_impulse=if previous_terminal.is_null(){source_impulse}else{previous_terminal};
             if let Some(outgoing)=outgoing{
-                if timeline["periodic"]==true||source_impulse["state"]!="independently-observed-native-initial-normal-impulse"
-                    ||!same_rational(&source_impulse["originalClock"],&times[index])?
-                    ||!match_vectors(&source_impulse["actualPostImpactVelocity"],outgoing,b)?
-                    ||!match_vectors(&source_impulse["originalVelocity"],&states[index]["velocity"],b)?{
+                if timeline["periodic"]==true||boundary_impulse["state"]!="independently-observed-native-initial-normal-impulse"
+                    ||!same_rational(&boundary_impulse["originalClock"],&times[index])?
+                    ||!match_vectors(&boundary_impulse["actualPostImpactVelocity"],outgoing,b)?
+                    ||!match_vectors(&boundary_impulse["originalVelocity"],&states[index]["velocity"],b)?{
                     return Err("E_BINDING: one-sided native derivatives do not match independently observed impact phase states".into());
                 }
-            }else if !source_impulse.is_null(){return Err("E_BINDING: no outgoing native sample for retained impact".into());}
+            }else if !boundary_impulse.is_null(){return Err("E_BINDING: no outgoing native sample for retained impact".into());}
         }
         for (source,actual) in [("startCoordinates",&states[index]["coordinates"]),("endCoordinates",&states[index+1]["coordinates"]),
             ("startVelocity",outgoing.unwrap_or(&states[index]["velocity"])),("endVelocity",&states[index+1]["velocity"])]{
@@ -350,6 +375,31 @@ mod continuous_binding_tests{
         let solver=json!([frame(0.,2.,1.,-1.,-1.,clock(&a,&m),&Value::Null),
             frame(1.,1.,1.5,0.5,0.5,clock(&m,&z),&contact)]);
         assert_eq!(verify_continuous_binding(&timeline,&solver,&geometry,&mut b,&c).unwrap()["complete"],true);
+        timeline["coordinatePath"]["states"][1]["outgoingVelocity"]=json!([-1.]);
+        assert!(verify_continuous_binding(&timeline,&solver,&geometry,&mut b,&c).is_err());
+
+        let mut terminal=contact.clone();
+        terminal["terminalFlightBoundary"]=json!(true);
+        terminal["trajectoryStartsWithPostImpactState"]=json!(false);
+        timeline["coordinatePath"]["states"][1]["outgoingVelocity"]=json!([0.5]);
+        timeline["coordinatePath"]["segments"][0]["approachingDiscoveryCell"]=clock(&a,&m);
+        timeline["coordinatePath"]["segments"][0]["originalDiscoveryWindow"]=clock(&a,&m);
+        timeline["coordinatePath"]["segments"][0]["terminalContactImpulse"]=terminal.clone();
+        timeline["coordinatePath"]["segments"][1]["contactImpulse"]=Value::Null;
+        let mut solver=solver;
+        solver[0]["integration"]["terminalContactImpact"]=terminal;
+        solver[0]["integration"]["discoveredImpactSourceClock"]=clock(&a,&m);
+        solver[0]["integration"]["affineDiscoveryOriginalWindow"]=clock(&a,&m);
+        solver[1]["integration"]["initialContactImpact"]=Value::Null;
+        assert!(verify_continuous_binding(&timeline,&solver,&geometry,&mut b,&c).is_ok());
+        solver[1]["continuousVerification"]["path"]["startVelocity"]=json!([-1.]);
+        assert!(verify_continuous_binding(&timeline,&solver,&geometry,&mut b,&c).is_err());
+        solver.as_array_mut().unwrap().truncate(1);
+        timeline["duration"]=m;
+        timeline["times"].as_array_mut().unwrap().truncate(2);
+        timeline["coordinatePath"]["states"].as_array_mut().unwrap().truncate(2);
+        timeline["coordinatePath"]["segments"].as_array_mut().unwrap().truncate(1);
+        assert!(verify_continuous_binding(&timeline,&solver,&geometry,&mut b,&c).is_ok());
         timeline["coordinatePath"]["states"][1]["outgoingVelocity"]=json!([-1.]);
         assert!(verify_continuous_binding(&timeline,&solver,&geometry,&mut b,&c).is_err());
     }

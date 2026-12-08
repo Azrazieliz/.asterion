@@ -342,8 +342,10 @@ def realization_functions(namespace,plan,entries):
     frames=get(var("solved"),"/frames")
     outgoing=bind([("next",integer("add",var("i"),const(1))),
         ("original",get(at(frames,var("i")),"/state")),
-        ("impulse",branch(compare("lt",var("next"),length(frames)),
-            get(at(frames,var("next")),"/integration/initialContactImpact",None),const(None)))],
+        ("terminal",get(at(frames,var("i")),"/integration/terminalContactImpact",None)),
+        ("impulse",branch(compare("ne",var("terminal"),const(None)),var("terminal"),
+            branch(compare("lt",var("next"),length(frames)),
+                get(at(frames,var("next")),"/integration/initialContactImpact",None),const(None))))],
         branch(compare("eq",var("impulse"),const(None)),var("original"),
             merge(var("original"),record(outgoingVelocity=get(var("impulse"),"/actualPostImpactVelocity")))))
     states=concat(array(actual_initial),map_(range_(length(frames)),"i",outgoing))
@@ -362,6 +364,7 @@ def realization_functions(namespace,plan,entries):
         coordinatePath=record(schema=const("asterion.mechanical-coordinate-trajectory/1"),interpolation=get(motion,"/trajectory/interpolation"),bindings=get(motion,"/bindings"),states=var("states"),
             segments=map_(get(var("solved"),"/frames"),"frame",record(startTime=get(var("frame"),"/integration/startTime"),dt=get(var("frame"),"/integration/dt"),
                 sourceClock=get(var("frame"),"/integration/sourceClock"),contactImpulse=get(var("frame"),"/integration/initialContactImpact",None),
+                terminalContactImpulse=get(var("frame"),"/integration/terminalContactImpact",None),
                 discoveredContactClock=get(var("frame"),"/integration/discoveredImpactClock",None),
                 approachingDiscoveryCell=get(var("frame"),"/integration/discoveredImpactSourceClock",None),
                 originalDiscoveryWindow=get(var("frame"),"/integration/affineDiscoveryOriginalWindow",None)))),

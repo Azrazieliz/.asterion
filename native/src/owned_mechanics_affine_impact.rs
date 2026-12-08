@@ -318,9 +318,6 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             let mut next_law=Value::Null;
             if let Some((boundary,active))=next{
                 if frames.len()>=admitted_events{return Err("E_LIMIT: aggregate authored affine contact event count".into());}
-                if boundary==&clock["end"]{
-                    return Err("E_EVIDENCE: automatic contact exactly at terminal time needs an authorized following step".into());
-                }
                 let (_,dt)=cycle::clock_projection(&cursor,boundary)?;
                 interval["dt"]=json!(dt);
                 interval["clock"]["end"]=copy(boundary,b,c)?;
@@ -345,6 +342,29 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             b.reserve(bytes(candidates.len(),1024)?)?;
             result["integration"]["affineCandidateContactClocks"]=json!(candidates.iter().map(|(clock,request)|
                 json!({"clock":clock,"constraint":request["constraint"]})).collect::<Vec<_>>());
+            if boundary==clock["end"]{
+                // The approaching interval must retain its incoming
+                // derivative. Apply the independently verified impulse at
+                // that very boundary, without fabricating a future cell.
+                let contact=b.with_live_scope(|b|->Result<_>{
+                    let mut boundary_input=copy(&interval,b,c)?;
+                    boundary_input["clock"]["start"]=copy(&boundary,b,c)?;
+                    boundary_input["contactImpactBoundary"]=copy(&boundary,b,c)?;
+                    boundary_input["initialContactImpact"]=next_law;
+                    let exact=cycle::rational(&boundary)?;
+                    boundary_input["time"]=json!(exact.numerator as f64/exact.denominator as f64);
+                    let q=super::vector(&result["state"]["coordinates"],n,b)?;
+                    let v=super::vector(&result["state"]["velocity"],n,b)?;
+                    let (_,mut receipt)=super::initial_impact::apply(&boundary_input,program,&q,&v,b,c)?
+                        .ok_or("E_INVARIANT: authorized terminal boundary lost its exact material impulse")?;
+                    receipt["trajectoryStartsWithPostImpactState"]=json!(false);
+                    receipt["terminalFlightBoundary"]=json!(true);
+                    Ok(receipt)
+                })?;
+                b.reserve(super::held(&contact,b,c)?)?;
+                result["integration"]["terminalContactImpact"]=contact;
+                return Ok((result,None));
+            }
             Ok((result,Some((boundary,next_law))))
         })?;
         let result_bytes=super::held(&result,b,c)?;
@@ -359,10 +379,14 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             b.release(retained_boundary);retained_boundary=next_bytes;
             frames.push(result);
         }else{
-            if frames.is_empty(){return Ok(result);}
-            // Preserve terminal state in the ordinary result shape used by
-            // the continuation, plus every checked physical cell for render.
+            let impact=&result["integration"]["terminalContactImpact"];
+            if frames.is_empty()&&impact.is_null(){return Ok(result);}
+            // Publish the committed postimpact velocity to the next native
+            // step, while rendering the independently checked incoming cell.
             let mut terminal=copy(&result,b,c)?;
+            if !impact.is_null(){
+                terminal["state"]["velocity"]=copy(&impact["actualPostImpactVelocity"],b,c)?;
+            }
             frames.push(result);terminal["segmentFrames"]=Value::Array(frames);
             return Ok(terminal);
         }
