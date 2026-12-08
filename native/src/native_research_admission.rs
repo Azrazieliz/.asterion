@@ -338,7 +338,8 @@ impl NativeSession{
             if decision=="include"{
                 let default=json!({});
                 let choice=s["identityChoices"].get(&key).unwrap_or(&default);
-                identity["portraitReview"]=reviewed_portrait(row,choice,&identity,self.now)?;
+                let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+                identity["portraitReview"]=reviewed_portrait(row,choice,&identity,now)?;
             }
             decisions.push(json!({"key":key,"candidate":row,"decision":decision,"identityChoice":identity}));
         }
