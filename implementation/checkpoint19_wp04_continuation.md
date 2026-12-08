@@ -26,6 +26,13 @@ continuation. No other branch is merged or changed.
   settings omit the animation selector. The collision-bound render path
   rejects a missing typed coordinate track.
 
+- E04 no longer advertises a stationary GLB in place of its actual motion.
+  Primary native/raster animation is independent of the unavailable alternate.
+  Direct GLB conversion rejects unhandled coordinate paths before encoding.
+  Remaining: faithfully lower supported joint and surface tracks and check
+  decoded motion at endpoints and interior non-key times before publishing it.
+  Static exports and established explicit GLB track encodings remain separate.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend independent rendered topology binding to

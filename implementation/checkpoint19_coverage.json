@@ -4655,7 +4655,7 @@
         "tests/test_native_gif_output.py"
       ],
       "omissions": [
-        "Native E04 now selects its retained mechanics timeline explicitly and binds all posed indexed primitives to the collision geometry at render samples. Continuous coordinate agreement and independently decoded export binding are open. Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain."
+        "Native E04 now selects its retained mechanics timeline explicitly and binds all posed indexed primitives to the collision geometry at render samples. Continuous coordinate agreement and independently decoded export binding are open. Direct GLB conversion rejects unhandled coordinate paths and E04 withholds that alternate until motion equivalence is implemented. Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain."
       ],
       "key": "E04.1@753",
       "runtime_verified": false,

@@ -367,6 +367,14 @@ fn mesh_normals(vertices:&[f32],faces:&Value)->Result<Vec<f32>>{
     Ok(normals.into_iter().map(|value|value as f32).collect())
 }
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    b.charge(1,c)?;
+    // The existing conventional encoder consumes explicit GLB-compatible
+    // tracks, not the general retained coordinate solver path. Producing a
+    // well-formed file while discarding that path would falsely advertise
+    // equivalent animation, even if some legacy channels happen to exist.
+    if mesh.pointer("/timeline/coordinatePath").is_some_and(|path|!path.is_null()){
+        return Err("E_CAPABILITY: equivalent GLB encoding of the retained mechanical coordinate path is not yet available".into());
+    }
     let mut normalized=mesh.clone();
     if let Some(components)=mesh["components"].as_array(){
         normalized["parts"]=json!(components.iter().map(|component|{
@@ -778,5 +786,23 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             Ok(json!({"parts":parts,"nodes":nodes,"skins":skins,"animations":animations,"images":images,"document":document,"nativeBytes":{"nativeBytes":bytes},"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
         },
         _=>Err("E_UNSUPPORTED: portable media decoder format".into()),
+    }
+}
+
+#[cfg(test)]
+mod wp04_glb_source_tests {
+    use super::*;
+    #[test]
+    fn mechanical_timeline_is_not_silently_discarded_even_with_other_channels() {
+        let c=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,1<<20);
+        for channels in [json!([]),json!([{"target":{"kind":"joint","id":"wrist"}}])] {
+            let source=json!({"timeline":{"channels":channels,"coordinatePath":{
+                "schema":"asterion.mechanical-coordinate-trajectory/1",
+                "states":[{"coordinates":[0.]},{"coordinates":[1.]}]
+            }}});
+            let error=glb(&source,&mut budget,&c).unwrap_err();
+            assert!(error.to_string().contains("equivalent GLB encoding"));
+        }
     }
 }

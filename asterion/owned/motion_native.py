@@ -214,7 +214,7 @@ def spatial_motion_program(namespace,plan,operations):
     from .motion_verification_native import verification_functions
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
     required={"context","construction_labels","construction_fields","spatial_scene","spatial_plan","mechanical_step","mechanical_cycle","spatial_render",
-        "spatial_glb","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov"}
+        "spatial_apng","spatial_gif","spatial_ugoira","spatial_mov"}
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Native spatial animation lacks an actual owned planning/constraint/render/export path")
     profile=plan["spatial_profile"]
@@ -297,16 +297,16 @@ def spatial_motion_program(namespace,plan,operations):
         ("pixels",record(width=const(width),height=const(height),frames=map_(var("rendered"),"frame",get(var("frame"),"/rgba")))),
         ("durations",map_(range_(const(frame_count)),"frame",{"op":"rational","value":get(var("motion"),"/duration"),"scale":const({"numerator":1,"denominator":frame_count})})),
         ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True)),
-        ("glb",get(native_invocation(namespace,entries["spatial_glb"],record(media=var("animated"))),"/result")),
     ]
     construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),view=var("view"),
         samples=var("times"),durations=var("durations"),renderMetadata=map_(var("rendered"),"frame",get(var("frame"),"/metadata")),
         importedGeometry=var("imported_geometry"),sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),
         correction=var("search"),ownedOperations=const(entries),exportFormat=get(var("encoded"),"/format"),
-        conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),inspectionEndpoint=var("inspection_end"),empiricalAcceptance=const("pending"))
+        conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),inspectionEndpoint=var("inspection_end"),
+        alternateExportStatus=const({"glb":{"state":"unavailable","reason":"retained-mechanical-coordinate-path-equivalence-not-implemented"}}),
+        empiricalAcceptance=const("pending"))
     completed=bind(render_values,native_result("E04",namespace,plan,payload=merge(var("animated"),record(width=const(width),height=const(height),frameCount=const(frame_count),
-        duration=get(var("motion"),"/duration"),native3D=const(True),complete=const(True))),construction=construction,encoded=var("encoded"),format_=get(var("encoded"),"/format"),medium="media:animation",
-        alternate_exports=(("glb",var("glb")),)))
+        duration=get(var("motion"),"/duration"),native3D=const(True),complete=const(True))),construction=construction,encoded=var("encoded"),format_=get(var("encoded"),"/format"),medium="media:animation"))
     incomplete=native_result("E04",namespace,plan,payload=record(native3D=const(True),complete=const(False),
         status=const("mechanical-frontier-unresolved"),actualCandidate=var("candidate")),
         construction=record(scene=var("scene"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),
