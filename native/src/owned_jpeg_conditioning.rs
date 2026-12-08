@@ -181,8 +181,10 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
                         return Err("E_TYPE: actual JPEG component incidence".into());}
                     components.push(Component{id,h:hh,v:vv,q});
                 }
-                if components.iter().map(|x|x.h*x.v).sum::<usize>()>10||
-                    (n==1&&(components[0].h!=1||components[0].v!=1)){
+                // A one-component scan's MCU is always one 8x8 block;
+                // sampling factors have no relative meaning in this case.
+                if n==1{components[0].h=1;components[0].v=1;}
+                if components.iter().map(|x|x.h*x.v).sum::<usize>()>10{
                     return Err("E_CAPABILITY: bounded JPEG interleaved MCU sampling".into());}
                 dimensions=Some((w,h));
             }
@@ -309,6 +311,23 @@ fn sample(frame:&Frame,component:usize,columns:usize,mh:usize,mv:usize,row:usize
     };
     (1.-dy)*((1.-dx)*get(x0,y0)+dx*get(x1,y0))+dy*((1.-dx)*get(x0,y1)+dx*get(x1,y1))
 }
+fn project_strip(frame:&Frame,columns:usize,mh:usize,mv:usize,row:usize,
+    previous:&Strip,current:&Strip,next:&Strip,projection:&mut ScanlineProjection,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let start=row*mv*8;let end=(start+mv*8).min(frame.height);
+    for y in start..end{
+        b.charge((frame.width as u64).checked_mul(96).ok_or("E_LIMIT: JPEG component resampling work")?,c)?;
+        projection.row(y,0,1,frame.width,|x|{
+            let s=|component|sample(frame,component,columns,mh,mv,row,previous,current,next,x,y);
+            let q=|v:f64|v.round().clamp(0.,255.)as u8;
+            let a=s(0);
+            if frame.components.len()==1{let v=q(a);return Ok([v,v,v,255]);}
+            let u=s(1);let v=s(2);
+            if frame.rgb{return Ok([q(a),q(u),q(v),255]);}
+            Ok([q(a+1.402*(v-128.)),q(a-0.344136*(u-128.)-0.714136*(v-128.)),q(a+1.772*(u-128.)),255])
+        },b,c)?;
+    }
+    Ok(())
+}
 fn digest(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<String>{
     let mut hash=Sha256::new();let mut buf=[0u8;65536];let mut at=0usize;
     while at<source.len(){
@@ -350,19 +369,7 @@ pub(crate) fn decode_jpeg_conditioning_source(source:&mut impl ImageByteSource,m
             decode_strip(&frame,columns,0,&mut current,&mut predictors,&mut bits,&basis,b,c)?;
             for row in 0..rows{
                 if row+1<rows{decode_strip(&frame,columns,row+1,&mut next,&mut predictors,&mut bits,&basis,b,c)?;}
-                let start=row*mv*8;let end=(start+mv*8).min(frame.height);
-                for y in start..end{
-                    b.charge((frame.width as u64).checked_mul(96).ok_or("E_LIMIT: JPEG component resampling work")?,c)?;
-                    projection.row(y,0,1,frame.width,|x|{
-                        let s=|component|sample(&frame,component,columns,mh,mv,row,&previous,&current,&next,x,y);
-                        let q=|v:f64|v.round().clamp(0.,255.)as u8;
-                        let a=s(0);
-                        if frame.components.len()==1{let v=q(a);return Ok([v,v,v,255]);}
-                        let u=s(1);let v=s(2);
-                        if frame.rgb{return Ok([q(a),q(u),q(v),255]);}
-                        Ok([q(a+1.402*(v-128.)),q(a-0.344136*(u-128.)-0.714136*(v-128.)),q(a+1.772*(u-128.)),255])
-                    },b,c)?;
-                }
+                project_strip(&frame,columns,mh,mv,row,&previous,&current,&next,&mut projection,b,c)?;
                 std::mem::swap(&mut previous,&mut current);std::mem::swap(&mut current,&mut next);
             }
             if bits.boundary(b,c)?!=0xd9||bits.reader.at!=bits.reader.source.len(){
