@@ -1088,6 +1088,16 @@ class NativeExperimentSession:
                             or prefix.native_state.get("files") != self._file_pins()
                             or prefix.profile != self.files[self.primary].profile):
                         fail("stale_receipt", "Recovered prefix differs from the actual frozen source allocation")
+                    # Optional byte absence is not encoded by the required
+                    # closure digest. Reobserve an actual omitted package before
+                    # resuming its signed task; never substitute a restored cache.
+                    for preparation in steps:
+                        if preparation["id"] not in recovery["prefixOrder"] or preparation.get("kind") != "closureVariant":
+                            continue
+                        actual = self.closure_variant_observation(preparation["file"], preparation["variant"],
+                            preparation["omittedDigest"], execution_role=preparation.get("executionFileRole"))
+                        if actual != prefix.native_state["steps"][preparation["id"]]["result"]:
+                            fail("stale_receipt", "Actual closure omission changed since the durable submission")
                     results.update(prefix.native_state["steps"])
                     receipts.extend(prefix.receipts)
                     artifacts.update(prefix.outputs)
