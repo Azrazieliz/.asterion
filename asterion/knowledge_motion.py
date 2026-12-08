@@ -130,6 +130,13 @@ def mechanics_program(policy):
                 type(continuous.get("maximumDepth")) is not int or not 1 <= continuous["maximumDepth"] <= 53 or
                 not 0 < finite(continuous["minimumParameterWidth"]) <= 1 or finite(continuous["scaledTolerance"]) < 0):
             fail("invalid_motion_dynamics", "Continuous native constraints need the actual bounded interval proof policy")
+        balance = continuous.get("forceBalance")
+        if isinstance(balance, dict) and balance.get("schema") == "asterion.native-affine-manifold-force-balance-policy/1":
+            for key in ("maximumCoordinates", "maximumConstraints"):
+                if type(balance.get(key)) is not int or balance[key] <= 0:
+                    fail("invalid_motion_dynamics", "Continuous manifold force proof needs an explicit positive signed budget", field=key)
+            if finite(balance["absoluteToleranceNewtons"]) < 0:
+                fail("invalid_motion_dynamics", "Continuous manifold force proof needs a nonnegative Newton residual tolerance")
     result.update(schema="asterion.mechanics/1", numericPolicy="strict-reference-v1", operation="periodic-cycle", warmStart=False)
     return result
 

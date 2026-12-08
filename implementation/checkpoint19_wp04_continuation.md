@@ -1427,6 +1427,15 @@ continuation. No other branch is merged or changed.
   continuity, or a claim that conventional exports convey the new sample.
   Future source fixtures were not executed.
 
+- E04 now optionally checks full continuous force balance for multiple
+  fixed oblique affine contacts on constant Cartesian metrics, including
+  dense inverse-mass coupling. It derives exact affine gap identities from
+  retained endpoint position and velocity, then independently encloses
+  the coupled dual reactions and checks force residuals and unilateral
+  sign without solver multipliers. Separate geometry, moving contact
+  frames, friction, compliance and nonlinear kinetic proofs remain
+  required as applicable. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

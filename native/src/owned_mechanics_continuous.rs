@@ -22,7 +22,7 @@ fn bernstein_blend(a:Range,z:Range,t:f64)->Range{
     let time=Range::exact(t);
     a.mul(Range::exact(1.).sub(time)).add(z.mul(time))
 }
-fn bernstein_cell<const N:usize>(controls:[Range;N],u:Range)->Range{
+pub(super) fn bernstein_cell<const N:usize>(controls:[Range;N],u:Range)->Range{
     if !u.defined||u.low<0.||u.high>1.{return Range::interval(f64::NEG_INFINITY,f64::INFINITY);}
     let mut lower=f64::INFINITY;let mut upper=f64::NEG_INFINITY;
     // The full-cell hull is just the original controls.
@@ -99,6 +99,9 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let dt=real(&inputs["dt"])?;let start=real(&inputs["time"])?;if dt<=0.||!start.is_finite()||!(start+dt).is_finite(){return Err("E_CLOCK: actual continuous trajectory time".into());}
     if previous.len()!=current.len()||previous_velocity.len()!=previous.len()||current_velocity.len()!=current.len(){return Err("E_TYPE: actual retained trajectory extent".into());}
     let path=Path{previous,previous_velocity,current,current_velocity,dt,cubic};let source=inputs["constraints"].as_array().ok_or("E_TYPE: actual continuous predicate set")?;
+    let manifold=policy["forceBalance"]["schema"]=="asterion.native-affine-manifold-force-balance-policy/1";
+    let manifold_affine=manifold&&previous.len()<=size(&policy["forceBalance"]["maximumCoordinates"])?
+        &&source.len()<=size(&policy["forceBalance"]["maximumConstraints"])?;
     b.reserve(bytes(source.len(),std::mem::size_of::<Value>())?.checked_add(bytes(previous.len(),512)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual continuous proof output")?)?;
     let mut constraints=Vec::new();constraints.try_reserve_exact(source.len())?;let mut all_proved=true;let mut any_violating=false;
     for(index,constraint)in source.iter().enumerate(){b.charge(1,c)?;if real(&constraint["compliance"])?!=0.{continue;}
@@ -113,10 +116,15 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
             let extent=maximum.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: continuous partition extent")?;
             b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,std::mem::size_of::<Enclosed>())?).ok_or("E_LIMIT: interval partition admission")?)?;
             let mut queue=Vec::new();queue.try_reserve_exact(depth+2)?;queue.push(Segment{low:0.,high:1.,depth:0});let mut output=Vec::new();output.try_reserve_exact(extent)?;let mut visited=0usize;
+            let affine=if manifold_affine{super::reactions::manifold::predicate(&constraint["expression"],&path,program,b,c)?}else{None};
             while let Some(segment)=queue.pop(){b.charge(1,c)?;let u=Range::interval(segment.low,segment.high);
                 let coordinate=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
                 let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(dt))))};
-                let bound=if visited<maximum{visited+=1;interval::evaluate(&constraint["expression"],&state,program,b,c)?}else{Range{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}};
+                let bound=if visited<maximum{
+                    visited+=1;
+                    if let Some(affine)=&affine{b.charge(32,c)?;affine(u)}
+                    else{interval::evaluate(&constraint["expression"],&state,program,b,c)?}
+                }else{Range{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}};
                 let class=if bound.defined&&bound.low>=-allowed&&(unilateral||bound.high<=allowed){"proved"}
                     else if bound.defined&&(bound.high< -allowed||!unilateral&&bound.low>allowed){"violating"}else{"unresolved"};
                 if class=="unresolved"&&visited<maximum&&segment.depth<depth&&segment.high-segment.low>width{
@@ -159,7 +167,10 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     path.insert("coordinateUnits".into(),units);path.insert("sourceClock".into(),source_clock.unwrap_or(Value::Null));
     let output=result.as_object_mut().ok_or("E_INVARIANT: actual continuous certificate")?;output.insert("constraints".into(),Value::Array(constraints));
     output.insert("geometry".into(),geometry.unwrap_or(Value::Null));output.insert("frictionFrames".into(),friction.unwrap_or(Value::Null));
-    output.insert("continuousAxisForceBalance".into(),reactions.unwrap_or(Value::Null));output.insert("jointEnvelopes".into(),joints.unwrap_or(Value::Null));Ok(result)
+    let force_key=if manifold{"continuousManifoldForceBalance"}else{"continuousAxisForceBalance"};
+    output.insert(force_key.into(),reactions.unwrap_or(Value::Null));
+    if manifold{output.insert("continuousAxisForceBalance".into(),Value::Null);}
+    output.insert("jointEnvelopes".into(),joints.unwrap_or(Value::Null));Ok(result)
 }
 
 #[cfg(test)]

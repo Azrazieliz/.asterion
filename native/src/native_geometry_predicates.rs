@@ -101,6 +101,35 @@ pub(crate) fn common_plane_shift(base:[Point;6],slope:[Point;6],b:&mut Budget,c:
     b.release(EXACT_SCRATCH);result
 }
 
+/// Outward interval for a dot product of actual binary64 coefficients
+/// and endpoint state with an exact binary64 offset. Cancellation is
+/// performed before rounding, which preserves exact affine contact.
+pub(crate) fn exact_affine_enclosure(coefficients:&[f64],state:&[f64],offset:f64,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
+    if coefficients.len()!=state.len()||!offset.is_finite()||coefficients.iter().chain(state).any(|v|!v.is_finite()){
+        return Err("E_TYPE: finite corresponding affine state coordinates".into());
+    }
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<_>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let ce=exponent(coefficients.iter().copied().chain([1.]));
+        let xe=exponent(state.iter().copied().chain([offset]));
+        let one=a.scaled(1.,ce)?;let constant=a.scaled(offset,xe)?;
+        let mut sum=a.mul(&one,&constant)?;
+        for (&coefficient,&value) in coefficients.iter().zip(state){
+            a.work(1)?;
+            if coefficient==0.||value==0.{continue;}
+            let x=a.scaled(value,xe)?;let k=a.scaled(coefficient,ce)?;
+            let product=a.mul(&k,&x)?;sum=a.add(&sum,&product)?;
+        }
+        let power=ce.checked_add(xe).ok_or("E_LIMIT: exact affine combined exponent")?;
+        let one=BigInt::from(1u8);
+        let (numerator,denominator)=if power>=0{(a.shift(&sum,power as usize)?,one)}
+            else{(sum,a.shift(&one,power.unsigned_abs()as usize)?)};
+        Ok(a.display(&numerator,&denominator)?.bounds())
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 fn plane_fields(normal:Point,offset:f64,points:&[Point],band:f64,a:&mut Arithmetic<'_>)->Result<([BigInt;3],BigInt,i32)>{
     if normal.iter().all(|v|*v==0.)||normal.iter().chain([&offset,&band]).chain(points.iter().flatten()).any(|v|!v.is_finite())||band<0.{
         return Err("E_TYPE: finite nonzero metric plane and nonnegative distance band".into());
