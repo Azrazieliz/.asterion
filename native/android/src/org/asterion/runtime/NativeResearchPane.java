@@ -29,7 +29,7 @@ final class NativeResearchPane implements Closeable {
     private final NativePackage file;
     private final ExecutorService worker;
     private final Consumer<Exception> failure;
-    private boolean closed;
+    private volatile boolean closed;
     private AlertDialog launch;
     private Panel current;
     NativeResearchPane(View view,NativePackage file,ExecutorService worker,Consumer<Exception> failure){
@@ -135,7 +135,7 @@ final class NativeResearchPane implements Closeable {
                 worker.execute(()->{try{
                     JSONObject next=request(scope,run,op,pinned);
                     view.post(()->{if(!live())return;busy=false;report=next;try{draw();}catch(Exception e){error(e);}});
-                }catch(Exception e){view.post(()->{if(live()){busy=false;draw();detail.setText(String.valueOf(e.getMessage()));}});}});
+                }catch(Exception e){view.post(()->{if(live()){busy=false;redraw();detail.setText(String.valueOf(e.getMessage()));}});}});
             }catch(Exception e){error(e);}
         }
         void setControls(boolean enabled){enableTree(controls,enabled);enableTree(placement,enabled);enableTree(roster,enabled);}
