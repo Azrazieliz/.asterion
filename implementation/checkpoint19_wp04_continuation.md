@@ -2356,9 +2356,12 @@ continuation. No other branch is merged or changed.
   A bounded affine contact catalog now selects the earliest rational knot,
   groups all exact ties for independent simultaneous frictionless restitution,
   and retains every candidate clock for provenance. The signed single-contact
-  Coulomb law can also use this discovery route. Non-affine, forced, multiple
-  successive events within one scheduled step, exact terminal ties and
-  periodic impacts remain separate source limits.
+  Coulomb law can also use this discovery route. After every admitted
+  jump, discovery now recomputes all signed candidate times from the actual
+  post-impact velocities, allowing successive exact events in the original
+  authored interval. Retained source bounds, paired one-sided tangents and
+  each independently verified flight cell are rebound by the renderer.
+  Non-affine, forced, exact terminal ties and periodic impacts remain open.
 
 - E04 admits a separately signed single Coulomb impulse at an authored
   exact boundary. The tangent solve uses the actual positive-definite

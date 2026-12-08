@@ -244,7 +244,8 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
         }
         let integration=&certified[index]["integration"];
         if segment["discoveredContactClock"]!=integration["discoveredImpactClock"]||
-            segment["originalDiscoveryWindow"]!=integration["discoveredImpactSourceClock"]{
+            segment["approachingDiscoveryCell"]!=integration["discoveredImpactSourceClock"]||
+            segment["originalDiscoveryWindow"]!=integration["affineDiscoveryOriginalWindow"]{
             return Err("E_BINDING: actual discovered impact clock or original window changed".into());
         }
         if !integration["discoveredImpactClock"].is_null(){
@@ -253,8 +254,19 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
             let original=&before["integration"]["discoveredImpactSourceClock"];
             if !same_rational(&integration["discoveredImpactClock"],&times[index])?||
                 !same_rational(&original["start"],&times[index-1])?||
-                !same_rational(&original["end"],&times[index+1])?||original["units"]!="s"||source_impulse.is_null(){
-                return Err("E_BINDING: discovered impact does not partition the actual admitted source window".into());
+                !same_rational(&original["end"],&times[index])?||original["units"]!="s"||source_impulse.is_null()||
+                before["integration"]["affineDiscoveryOriginalWindow"]!=integration["affineDiscoveryOriginalWindow"]{
+                return Err("E_BINDING: discovered impact does not bind adjacent checked cells in the admitted source window".into());
+            }
+        }
+        if !integration["affineDiscoveryOriginalWindow"].is_null(){
+            let window=&integration["affineDiscoveryOriginalWindow"];
+            let earlier=super::cycle::rational(&window["start"])?;let later=super::cycle::rational(&window["end"])?;
+            let a=super::cycle::rational(&times[index])?;let z=super::cycle::rational(&times[index+1])?;
+            let lt=|a:crate::operative::contracts::Rational,z:crate::operative::contracts::Rational|
+                i128::from(a.numerator)*i128::from(z.denominator)<i128::from(z.numerator)*i128::from(a.denominator);
+            if window["units"]!="s"||lt(a,earlier)||lt(later,z)||!lt(earlier,later){
+                return Err("E_BINDING: actual automatic impact cell falls outside its original authored window".into());
             }
         }
         if !integration["discoveredImpactSourceClock"].is_null(){
