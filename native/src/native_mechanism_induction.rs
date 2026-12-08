@@ -10,6 +10,7 @@ use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_paths.rs"]mod paths;
 #[path="native_mechanism_abstraction.rs"]mod abstraction;
 #[path="native_mechanism_composition.rs"]mod composition;
+#[path="native_mechanism_row_laws.rs"]mod row_laws;
 
 const MAX_SAMPLES:usize=256;
 const MAX_FIELDS:usize=48;
@@ -32,8 +33,8 @@ const MAX_COUPLED_ROLLOUTS:usize=24;
 // the enclosing field. Equality of incidental IDs or scalar values is
 // insufficient to propose a semantic join across unrelated types.
 #[derive(Clone)]
-struct RowPort<'a>{path:&'a str,kind:&'a str,semantic:&'a str,unit:&'a Value}
-fn row_ports(v:&Value)->Result<Vec<RowPort<'_>>>{
+struct RowPort<'a>{path:&'a str,kind:&'a str,semantic:&'a str,unit:&'a Value,tolerance:Option<f64>}
+fn row_ports(v:&Value,output:bool)->Result<Vec<RowPort<'_>>>{
     let Some(rows)=v.get("rowPorts")else{return Ok(Vec::new());};
     let rows=rows.as_array().filter(|v|v.len()<=MAX_ROW_PORTS).ok_or("E_LIMIT: induction row ports")?;
     let mut seen=BTreeSet::new();
@@ -46,7 +47,9 @@ fn row_ports(v:&Value)->Result<Vec<RowPort<'_>>>{
             !seen.insert(path)||semantic.is_empty()||!matches!(kind,"string"|"integer"|"number"|"boolean"){
             return Err("E_TYPE: exact typed relation port".into());
         }
-        Ok(RowPort{path,kind,semantic,unit})
+        let tolerance=r.get("tolerance").map(numeric).transpose()?;
+        if tolerance.is_some_and(|t|!output||kind!="number"||t<0.0){return Err("E_TYPE: row tolerance requires a finite nonnegative measured output coordinate".into());}
+        Ok(RowPort{path,kind,semantic,unit,tolerance})
     }).collect()
 }
 fn compatible_ports(a:&RowPort<'_>,b:&RowPort<'_>)->bool{
@@ -60,7 +63,7 @@ fn port_value<'a>(row:&'a Value,port:&RowPort<'_>)->Result<&'a Value>{
 }
 
 #[derive(Clone)]
-struct Field<'a>{path:&'a str,kind:&'a str,semantic:&'a str,unit:&'a Value,tolerance:f64,row_ports:Vec<RowPort<'a>>,temporal:Option<Temporal<'a>>,graph_search:Option<paths::Scope>}
+struct Field<'a>{path:&'a str,kind:&'a str,semantic:&'a str,unit:&'a Value,tolerance:f64,row_ports:Vec<RowPort<'a>>,temporal:Option<Temporal<'a>>,graph_search:Option<paths::Scope>,row_laws:Option<row_laws::Scope>}
 #[derive(Clone)]
 struct TemporalPort<'a>{initial:&'a str,state:&'a str,tolerance:f64}
 #[derive(Clone)]
@@ -112,11 +115,24 @@ fn fields(v:&Value,output:bool)->Result<Vec<Field<'_>>>{
             !matches!(kind,"number"|"integer"|"string"|"boolean"|"object"|"array"|"null")||tolerance<0.0{
             return Err("E_TYPE: bounded and uniquely typed induction field".into());
         }
-        let row_ports=row_ports(r)?;
+        let row_ports=row_ports(r,output)?;
         if kind!="array"&&!row_ports.is_empty(){return Err("E_TYPE: row ports require a native collection".into());}
         let temporal=temporal_scope(r,output,kind,&row_ports)?;
         let graph_search=paths::Scope::from_declaration(r,output,kind)?;
-        Ok(Field{path,kind,semantic,unit,tolerance,row_ports,temporal,graph_search})
+        let row_laws=row_laws::Scope::from_declaration(r,output,kind)?;
+        if row_laws.is_some(){
+            if temporal.is_some()||!row_ports.iter().any(|p|matches!(p.kind,"string"|"integer"))||
+                !row_ports.iter().any(|p|p.kind=="number")||
+                row_ports.iter().any(|p|p.kind=="number"&&p.tolerance.is_none())||
+                row_ports.iter().enumerate().any(|(i,p)|row_ports.iter().skip(i+1).any(|q|
+                    p.path.strip_prefix(q.path).is_some_and(|tail|tail.starts_with('/'))||
+                    q.path.strip_prefix(p.path).is_some_and(|tail|tail.starts_with('/')))){
+                return Err("E_TYPE: keyed row law search requires disjoint measured keys and explicit numeric port tolerances".into());
+            }
+        }else if row_ports.iter().any(|p|p.tolerance.is_some()){
+            return Err("E_TYPE: row tolerance requires an explicitly measured row law search".into());
+        }
+        Ok(Field{path,kind,semantic,unit,tolerance,row_ports,temporal,graph_search,row_laws})
     }).collect()
 }
 fn same_type(a:&Field<'_>,b:&Field<'_>)->bool{a.kind==b.kind&&a.semantic==b.semantic&&a.unit==b.unit}
@@ -799,6 +815,7 @@ fn measured_match(out:&Field<'_>,a:&Value,b:&Value,tolerance_scale:f64,budget:&m
     if let Some(t)=&out.temporal{
         return Ok(trajectory_residual(a,b,t,budget)?.is_some_and(|errors|errors.iter().zip(&t.states).all(|(error,state)|*error<=tolerance_scale*state.tolerance)));
     }
+    if out.row_laws.is_some(){return row_laws::matches(out,a,b,tolerance_scale,budget);}
     Ok(a==b)
 }
 // State coordinates are replaced together, while the other row fields
@@ -977,6 +994,11 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
         let closures=paths::closure_terms(out,ins,samples,budget)?;closure_count=closures.len();
         for term in closures{if !hypotheses.contains(&term){hypotheses.push(term);}}
     }
+    // Separately bounded continuous laws over keyed heterogeneous measured
+    // collections. Fit chooses alignment and terms; ordinary selection
+    // replay below compares the complete new collections.
+    let (row_terms,row_law_report)=row_laws::discover(out,ins,samples,budget)?;
+    for term in row_terms{if !hypotheses.contains(&term){hypotheses.push(term);}}
     let(temporal,temporal_attempted)=temporal_laws(out,ins,samples,budget)?;
     // Keep stateless explanations as alternatives, but record separately
     // which hypotheses actually exercise a discovered transition.
@@ -1025,7 +1047,7 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
     let stateless_alternative=candidates.iter().any(|term|!recurrent_survivors.contains(term));
     Ok((best,json!({"path":out.path,"kind":"structural","alternatives":candidates,"rejected":rejected,
         "joinAttempts":join_attempted,"joinFrontierCapped":join_capped,"graphRewriteAttempts":rewrite_attempted,"graphRewriteFrontierCapped":rewrite_capped,"temporalAttempts":temporal_attempted,
-        "connectedRelationSearch":connected_search,"transitiveRelationAlternatives":closure_count,
+        "connectedRelationSearch":connected_search,"transitiveRelationAlternatives":closure_count,"keyedRowLawSearch":row_law_report,
         "trajectoryReplays":trajectory_replays,"temporalScope":out.temporal.as_ref().map(|t|json!({"schedule":t.schedule,"scheduleTime":t.time,
             "states":t.states.iter().map(|s|json!({"initial":s.initial,"state":s.state,"tolerance":s.tolerance})).collect::<Vec<_>>(),
             "simultaneousStateUpdates":true,"causalIdentification":false,
