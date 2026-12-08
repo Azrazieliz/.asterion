@@ -178,7 +178,7 @@ public final class NexusResearch {
         Object actual=source.opt(key);return actual instanceof String&&validLabel((String)actual,maximum)?(String)actual:null;
     }
     private static boolean media(String requested,String mime){
-        if("text".equals(requested))return "text/plain".equals(mime);
+        if("text".equals(requested))return WebResearch.textMime(mime);
         if(!"image".equals(requested))return false;
         return "image/png".equals(mime)||"image/apng".equals(mime)||"image/jpeg".equals(mime)||"image/webp".equals(mime)||
             "image/gif".equals(mime)||"image/tiff".equals(mime);
