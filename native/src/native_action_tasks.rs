@@ -5,6 +5,80 @@ use super::*;
 use operative::tasks::{Artifact,Entry,Journal,Pin,Policy,Resources,SeedStream,SourceFile,TaskSpec};
 use sha2::{Digest as HashDigest,Sha256};
 
+/// Exact literal scope verification at result admission is independent of
+/// the producer's semantic and structural guards. It prevents moving an
+/// unchanged protected prefix/suffix to another location in the document.
+fn verify_literal_correction(source:&str,candidate:&str,start:u64,end:u64,b:&mut Budget<'_>)->Result<()>{
+    if start>=end{return Err("E_SCOPE: empty protected correction interval".into());}
+    let(mut a,mut z)=(None,None);let mut scalar=0u64;
+    for(index,_)in source.char_indices(){
+        if scalar==start{a=Some(index);}if scalar==end{z=Some(index);}
+        scalar=scalar.checked_add(1).ok_or("E_LIMIT: source scalar extent")?;
+        if scalar%4096==0{b.charge(4096,0)?;}
+    }
+    b.charge(scalar%4096+1,0)?;
+    if start==scalar{a=Some(source.len());}if end==scalar{z=Some(source.len());}
+    let a=a.ok_or("E_SCOPE: original correction start outside retained text")?;
+    let z=z.ok_or("E_SCOPE: original correction end outside retained text")?;
+    let prefix=&source[..a];let suffix=&source[z..];
+    b.charge((candidate.len()as u64).div_ceil(16)+1,0)?;
+    if candidate.len()<prefix.len().checked_add(suffix.len()).ok_or("E_LIMIT: literal protection")?||
+        !candidate.starts_with(prefix)||!candidate.ends_with(suffix){
+        return Err("E_INTEGRITY: completed document changed literal content outside the selected correction".into());
+    }
+    Ok(())
+}
+fn verify_retained_document_correction(spec:&TaskSpec,result:&Value,b:&mut Budget<'_>)->Result<()>{
+    if spec.request["documentAction"]!="revise-selected"||!spec.context["selection"]["textRange"].is_object(){return Ok(());}
+    let handle=&spec.request["documentSource"];let id=operative::field(handle,"object")?;
+    // The existing durable task input closure captures actual transient
+    // records. Do not substitute current generated state, a rendered image,
+    // a source caption or a later revision at restoration time.
+    let captured=&spec.context["transientInputs"];
+    let Some(source)=captured["records"].get(id)else{return Ok(());};
+    if captured["namespace"]!=handle["namespace"]||captured["revision"]!=handle["revision"]||source["id"]!=id{
+        return Err("E_INTEGRITY: protected correction source differs from its authenticated durable input".into());
+    }
+    let range:operative::text::Selection=serde_json::from_value(spec.context["selection"]["textRange"].clone())?;
+    operative::text::verify(source,&range,b)?;
+    let(root,body)=operative::text::body(source);
+    if spec.request["documentSourcePointer"]!=root||body["complete"]!=true||body["coordinateSystem"]!="unicode-scalar"{
+        return Err("E_INTEGRITY: protected correction has no exact complete source document".into());
+    }
+    let text=body["text"].as_str().ok_or("E_TYPE: actual original document text")?;
+    let(a,z)=if range.path==format!("{root}/text"){(range.start,range.end)}else{
+        let mut matched=None;
+        for(index,passage)in body["passages"].as_array().ok_or("E_TYPE: actual source passages")?.iter().enumerate(){
+            b.charge(1,0)?;
+            if range.path==format!("{root}/passages/{index}/text"){
+                let start=passage["start"].as_u64().ok_or("E_TYPE: source passage start")?;
+                let end=passage["end"].as_u64().ok_or("E_TYPE: source passage end")?;
+                let a=start.checked_add(range.start).ok_or("E_LIMIT: global scalar start")?;
+                let z=start.checked_add(range.end).ok_or("E_LIMIT: global scalar end")?;
+                if z>end{return Err("E_SCOPE: protected range exceeds source passage".into());}
+                matched=Some((a,z));break;
+            }
+        }
+        matched.ok_or("E_SCOPE: selected protected text has no original document correspondence")?
+    };
+    let outputs=result["outputs"].as_array().filter(|values|values.len()==1).ok_or("E_INCOMPLETE: actual complete document output")?;
+    let objects=result["objects"].as_array().ok_or("E_INCOMPLETE: actual native document construction")?;
+    let mut output=None;let mut construction=None;
+    for row in objects{
+        b.charge(1,0)?;
+        if row["id"]==outputs[0]{if output.replace(row).is_some(){return Err("E_INTEGRITY: duplicate document output".into());}}
+        if row["id"]==result["construction"]{if construction.replace(row).is_some(){return Err("E_INTEGRITY: duplicate document construction".into());}}
+    }
+    let output=output.ok_or("E_INCOMPLETE: retained document object")?;let construction=construction.ok_or("E_INCOMPLETE: retained document construction object")?;
+    let result_text=output["payload"]["text"].as_str().ok_or("E_TYPE: actual corrected document text")?;
+    if output["type"]!="media:text"||construction["type"]!="owned:E07-construction"||output["payload"]["construction"]!=construction["id"]||
+        output["payload"]["complete"]!=true||construction["payload"]["complete"]!=true||
+        construction["payload"]["text"]!=result_text||construction["payload"]["structuralRevision"]["originalText"]!=text||
+        construction["payload"]["structuralRevision"]["source"]!=*handle{
+        return Err("E_INTEGRITY: actual correction output lacks its matching retained construction and exact source".into());
+    }
+    verify_literal_correction(text,result_text,a,z,b)
+}
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
 fn remaining(b:&Budget<'_>)->Result<Limits>{
     let mut limits=b.limits.clone();
@@ -514,6 +588,7 @@ impl NativeSession{
             witnessed["receipt"]["spec"]!=checkpoint.task_spec||invocation["taskBinding"]["task"]!=spec.id||invocation["taskBinding"]["stage"]!=checkpoint.stage{
             return Err("E_INTEGRITY: retained output execution origin differs from the authenticated task checkpoint".into());
         }
+        verify_retained_document_correction(spec,&checkpoint.native_state,b)?;
         let mut artifacts=BTreeMap::new();
         for id in &checkpoint.artifacts{let actual=journal.artifact_info(&spec.id,Some(checkpoint.stage),id,b)?;
             if artifacts.insert(actual.name.clone(),(id.clone(),actual)).is_some(){return Err("E_IDENTITY: duplicate retained task artifact name".into());}}
