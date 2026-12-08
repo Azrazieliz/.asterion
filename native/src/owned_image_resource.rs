@@ -112,11 +112,12 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         let mut source=CachedResource{length:usize::try_from(size)?,block,cache_start:0,cache:Vec::new(),
             read_cap,budget:b,read};
         let profile=image_color::read_profile(&mut source,codec,&mut numeric,cancel)?;
+        let png_color=if codec=="png"&&profile.is_none(){image_color::read_png_color(&mut source,&mut numeric,cancel)?}else{None};
         let transform=if let Some(raw)=&profile{
             numeric.reserve(image_color::PROFILE_WORKSPACE)?;
             numeric.charge(u64::try_from(raw.len())?.checked_mul(64).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: actual ICC initialization work")?,cancel)?;
             Some(image_color::ColorTransform::new(raw)?)
-        }else{None};
+        }else if let Some(color)=png_color{numeric.charge(4096,cancel)?;Some(image_color::ColorTransform::new_png(color)?)}else{None};
         let profile_digest=profile.as_ref().map(|raw|{
             use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))
         });
@@ -127,7 +128,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             let retained_bytes=pixels.checked_mul(8).ok_or("E_LIMIT: exact source tile allocation")?;
             let result=(||->Result<Value>{
                 if !tile.digest.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: exact source tile digest mismatch".into());}
-                if tile.icc_present!=profile.is_some()||profile.is_some()&&(tile.other_color_metadata||tile.srgb_intent.is_some()){
+                if tile.icc_present!=profile.is_some()||tile.png_color!=png_color||transform.is_some()&&(tile.other_color_metadata||tile.srgb_intent.is_some()){
                     return Err("E_CONFLICT: actual source ICC and competing color metadata".into());
                 }
                 numeric.charge(result_elements,cancel)?;
@@ -162,7 +163,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                     "sourceSha256":tile.digest,"native":{"mime":mime,"width":tile.extent[0],"height":tile.extent[1],
                         "sourceBitDepth":tile.depth,"srgbIntent":tile.srgb_intent,"otherColorMetadata":tile.other_color_metadata,
                         "iccProfile":profile.as_ref().filter(|_|exact).map(|raw|image_color::descriptor(raw)),"iccProfileSha256":profile_digest,
-                        "conditioningColorSpace":if profile.is_some(){"sRGB-from-authenticated-original-ICC"}else{"native-source-code-values"},
+                        "pngColor":png_color.filter(|_|exact).map(|v|v.descriptor()),"pngColorSha256":png_color.map(|v|v.digest()),
+                        "conditioningColorSpace":if profile.is_some(){"sRGB-from-authenticated-original-ICC"}else if png_color.is_some(){"sRGB-from-authenticated-original-PNG-color"}else{"native-source-code-values"},
                         "originalResourcePreserved":true,"presentationOrientationApplied":true,
                         "conditioning":{"origin":origin,"extent":output,"validExtent":valid,
                             "padding":if source_window{"zero-conditioning-outside-canvas"}else{"replicated-edge-outside-canvas"},
@@ -193,8 +195,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
             "sourceSha256":digest,"native":{"mime":mime,"width":width,"height":height,
                 "originalResourcePreserved":true,"presentationOrientationApplied":true,
-                "colorSpace":if profile.is_some(){"sRGB from authenticated original ICC; linear-light premultiplied filtering"}else{"actual decoded source code values; original color-profile bytes retained"},
-                "iccProfileSha256":profile_digest,
+                "colorSpace":if transform.is_some(){"sRGB from authenticated original complete color authority; linear-light premultiplied filtering"}else{"actual decoded source code values; original color-profile bytes retained"},
+                "iccProfileSha256":profile_digest,"pngColorSha256":png_color.map(|v|v.digest()),
                 "conditioning":{"width":output[0],"height":output[1],"channels":channels,"filter":"lanczos3",
                     "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
                     "globalOutputGrid":grid.map(|g|json!({"canvas":g.canvas,"origin":g.origin,"padding":"replicated-edge-outside-canvas"})),
