@@ -101,3 +101,7 @@ The existing Android native acquisition path now opens input descriptors nonbloc
 ### Authoritative Character relationship corrections
 
 Legacy Character projection applies the actual Fusion primary/fallback field pairs within each source row, then lets the next owner-pinned correction replace that logical relation even if it uses the alternate spelling. Historical Fusion exports may store metadata_json as serialized JSON; the existing strict parser now decodes that representation without accepting ambiguous duplicate keys. Exact current relationship scopes reject stale supplied targets and attach missing witnessed targets through admitted K07 roles. Original source rows and earlier relationships remain evidence; no new roles, IDs or archive contents are invented. Future fixtures cover corrections, explicit empty fields and stale target rejection; none were executed.
+
+### Authoritative tag relationship corrections
+
+Tag migration now applies Fusion's documented ordered parent spellings inside one retained row and lets newer owner corrections replace older alternate fields. It preserves the producer's narrow species-only fallback when precisely one related species is recorded, separately from the related-species link itself. Existing native role definitions still govern operative links: witnessed parent, eye, mouth and species links are checked against the projection without renumbering IDs or flattening historical originals. Future source fixtures cover stale tag parent rejection and the SP fallback; no builds, migration or validation run.

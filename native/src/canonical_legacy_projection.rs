@@ -21,13 +21,16 @@ const CHARACTER_FALLBACKS:&[(&str,&str,&str)]=&[
     ("canonical_weapon_ids","weapon_ids","character-weapon"),
 ];
 
+const TAG_PARENT_FIELDS:&[&str]=&["parent_tag","parent_tag_id","parent_id","parent_species_id",
+    "species_parent_id","parent_action","parent_outfit","parent_weapon"];
+
 fn write_exact(target:&mut Value,key:&str,source:&Value)->Result<()>{
     let object=target.as_object_mut().ok_or("E_SCHEMA: native legacy projection target")?;
     if let Some(value)=object.get(key){
         if value!=source{return Err(format!("E_INTEGRITY: native projection contradicts authoritative legacy field {key}").into());}
     }else{object.insert(key.to_owned(),source.clone());}Ok(())
 }
-fn latest(entry:&Value,character:bool,budget:&RefCell<&mut Budget<'_>>)->Result<Value>{
+fn latest(entry:&Value,kind:&str,budget:&RefCell<&mut Budget<'_>>)->Result<Value>{
     let origins=entry["legacyOrigins"].as_array().ok_or("E_EVIDENCE: independently verified legacy origins")?;
     let mut fields=serde_json::Map::new();
     for origin in origins{
@@ -52,12 +55,15 @@ fn latest(entry:&Value,character:bool,budget:&RefCell<&mut Budget<'_>>)->Result<
         // actual row, not incidental display names inside metadata.
         for key in names{row.remove(key);}
         row.extend(record.iter().map(|(key,value)|(key.clone(),value.clone())));
-        if character{
+        if kind=="character"{
             for &(preferred,fallback,_) in CHARACTER_FALLBACKS{
                 if row.contains_key(preferred)||row.contains_key(fallback){
                     fields.remove(preferred);fields.remove(fallback);
                 }
             }
+        }
+        if kind=="tag"&&TAG_PARENT_FIELDS.iter().any(|key|row.contains_key(*key)){
+            for &key in TAG_PARENT_FIELDS{fields.remove(key);}
         }
         let name=names.iter()
             .find_map(|key|row.get(*key).and_then(Value::as_str)).map(str::to_owned);
@@ -101,43 +107,81 @@ fn namespace_for(taxonomy:&Value,id:&str)->Result<String>{
         .max_by_key(|code|code.len()).ok_or("E_IDENTITY: legacy referenced canonical ID lacks an admitted namespace")?;
     Ok(code.clone())
 }
-fn link_exact(payload:&mut Value,def:&Definition,taxonomy:&Value,field:&str,default_role:&str,target:&str,required:bool)->Result<()>{
-    // Do not impose semantic roles based on free-text labels. A legacy field
-    // has a stable default only where the actual historical producer named
-    // that relationship. Other roles must be owner-declared.
-    let role=def.authority_contract["legacyRelationBindings"].get(field).and_then(Value::as_str).unwrap_or(default_role);
-    if !def.relationships.contains_key(role){
-        if required{return Err(format!("E_INCOMPLETE: actual legacy {field} relation needs an authority-defined native role").into());}
-        return Ok(());
+#[derive(Default)]
+struct ExactLinks(BTreeMap<String,BTreeSet<Reference>>);
+impl ExactLinks{
+    fn record(&mut self,def:&Definition,taxonomy:&Value,field:&str,default_role:&str,id:&str,
+        targets:Vec<String>,required:bool)->Result<()>{
+        let role=def.authority_contract["legacyRelationBindings"].get(field).and_then(Value::as_str).unwrap_or(default_role);
+        if !def.relationships.contains_key(role){
+            if required&&targets.iter().any(|target|target!=id){
+                return Err(format!("E_INCOMPLETE: actual legacy {field} relation needs an authority-defined native role").into());
+            }
+            return Ok(());
+        }
+        let expected=self.0.entry(role.to_owned()).or_default();
+        for target in targets.into_iter().filter(|target|target!=id){
+            expected.insert(Reference{canonical_namespace:namespace_for(taxonomy,&target)?,canonical_id:target});
+        }
+        Ok(())
     }
-    let code=namespace_for(taxonomy,target)?;
-    let link=json!({"role":role,"target":{"canonicalNamespace":code,"canonicalId":target}});
-    let links=payload["relationships"].as_array_mut().ok_or("E_SCHEMA: native legacy relation projection")?;
-    if !links.contains(&link){links.push(link);}
-    if links.len()>MAX_LINKS{return Err("E_RESOURCE: exact legacy relationships".into());}Ok(())
+    fn apply(self,payload:&mut Value)->Result<()>{
+        let supplied=links(payload)?;
+        let output=payload["relationships"].as_array_mut().ok_or("E_SCHEMA: native legacy relation projection")?;
+        for (role,expected) in self.0{
+            let recorded=supplied.iter().filter(|link|link.role==role).map(|link|link.target.clone()).collect::<BTreeSet<_>>();
+            if !recorded.is_subset(&expected){
+                return Err(format!("E_INTEGRITY: projected {role} contradicts the latest exact legacy relationship").into());
+            }
+            for target in expected.difference(&recorded){
+                output.push(json!({"role":role,"target":target}));
+            }
+        }
+        if output.len()>MAX_LINKS{return Err("E_RESOURCE: exact legacy relationships".into());}
+        Ok(())
+    }
 }
 fn merge_tag(source:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,id:&str)->Result<()>{
     if payload.get("attributes").is_none(){payload["attributes"]=json!({});}
     for key in TAG_FIELDS{
         if let Some(value)=source.get(*key){write_exact(&mut payload["attributes"],key,value)?;}
-    }
-    // Historical import selects a recorded parent, ignores self-sentinels,
-    // and retains the original field even when no native hierarchy is formed.
-    for field in ["parent_tag","parent_tag_id","parent_id","parent_species_id","species_parent_id","parent_action","parent_outfit","parent_weapon"]{
-        let targets=ids(&source[field])?;
-        if let Some(target)=targets.iter().find(|value|value.as_str()!=id){
-            let implicit=def.parent(id)?.is_some_and(|parent|parent==target.as_str());
-            link_exact(payload,def,taxonomy,field,"parent-tag",target,!implicit)?;
-            break;
+        else if TAG_PARENT_FIELDS.contains(key)&&TAG_PARENT_FIELDS.iter().any(|field|source.get(*field).is_some())&&
+            payload["attributes"].get(*key).is_some(){
+            return Err("E_INTEGRITY: projected tag attributes retained a superseded parent spelling".into());
         }
+    }
+    let mut exact=ExactLinks::default();
+    let mut parent=None;let mut recorded_parent_field=None;
+    // ReferenceKnowledgeImporter uses the ordered first non-self parent,
+    // with an SP-only fallback to a single recorded related species.
+    for &field in TAG_PARENT_FIELDS{
+        if source.get(field).is_some(){
+            recorded_parent_field.get_or_insert(field);
+            if let Some(target)=ids(&source[field])?.into_iter().find(|value|!value.eq_ignore_ascii_case(id)){
+                parent=Some((field,target));break;
+            }
+        }
+    }
+    let species=ids(&source["related_species"])?;
+    if parent.is_none()&&def.code=="SP"&&species.len()==1&&!species[0].eq_ignore_ascii_case(id){
+        // Use the parent role, not the independently recorded species
+        // association role named by the original field.
+        parent=Some(("parent_tag",species[0].clone()));
+    }
+    if let Some((field,target))=parent{
+        let implicit=def.parent(id)?.is_some_and(|parent|parent==target.as_str());
+        exact.record(def,taxonomy,field,"parent-tag",id,vec![target],!implicit)?;
+    }else if let Some(field)=recorded_parent_field.or_else(||(def.code=="SP"&&source.get("related_species").is_some()).then_some("parent_tag")){
+        exact.record(def,taxonomy,field,"parent-tag",id,Vec::new(),false)?;
     }
     for(field,role)in [("primary_eye_state","primary-eye-state"),("primary_mouth_state","primary-mouth-state"),("related_species","related-species")]{
-        for target in ids(&source[field])?{
-            if target!=id{link_exact(payload,def,taxonomy,field,role,&target,false)?;}
+        if source.get(field).is_some(){
+            exact.record(def,taxonomy,field,role,id,ids(&source[field])?,false)?;
         }
     }
-    Ok(())
+    exact.apply(payload)
 }
+
 fn merge_character(source:&Value,entry:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,id:&str)->Result<()>{
     if payload.get("attributes").is_none(){payload["attributes"]=json!({});}
     for field in CH_FIELDS{if let Some(value)=source.get(*field){write_exact(payload,field,value)?;}}
@@ -177,45 +221,20 @@ fn merge_character(source:&Value,entry:&Value,def:&Definition,taxonomy:&Value,pa
     Ok(())
 }
 fn reconcile_character_links(source:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,id:&str)->Result<()>{
-    let mut exact=BTreeMap::<String,BTreeSet<Reference>>::new();
-    let mut collect=|field:&str,default_role:&str,targets:Vec<String>|->Result<()>{
-        let role=def.authority_contract["legacyRelationBindings"].get(field).and_then(Value::as_str).unwrap_or(default_role);
-        if !def.relationships.contains_key(role){
-            if targets.iter().any(|target|target!=id){
-                return Err(format!("E_INCOMPLETE: actual legacy {field} relation needs an authority-defined native role").into());
-            }
-            return Ok(());
-        }
-        let expected=exact.entry(role.to_owned()).or_default();
-        for target in targets.into_iter().filter(|target|target!=id){
-            expected.insert(Reference{canonical_namespace:namespace_for(taxonomy,&target)?,canonical_id:target});
-        }
-        Ok(())
-    };
+    let mut exact=ExactLinks::default();
     for &(preferred,fallback,role) in CHARACTER_FALLBACKS{
         if source.get(preferred).is_none()&&source.get(fallback).is_none(){continue;}
         let targets=ids(&source[preferred])?;
         if targets.is_empty()&&source.get(fallback).is_some(){
-            collect(fallback,role,ids(&source[fallback])?)?;
-        }else{collect(preferred,role,targets)?;}
+            exact.record(def,taxonomy,fallback,role,id,ids(&source[fallback])?,true)?;
+        }else{exact.record(def,taxonomy,preferred,role,id,targets,true)?;}
     }
     if source.get("parent_character_id").is_some(){
-        collect("parent_character_id","parent-character",ids(&source["parent_character_id"])?)?;
+        exact.record(def,taxonomy,"parent_character_id","parent-character",id,ids(&source["parent_character_id"])?,true)?;
     }
-    let supplied=links(payload)?;
-    let output=payload["relationships"].as_array_mut().ok_or("E_SCHEMA: native legacy relation projection")?;
-    for (role,expected) in exact{
-        let recorded=supplied.iter().filter(|link|link.role==role).map(|link|link.target.clone()).collect::<BTreeSet<_>>();
-        if !recorded.is_subset(&expected){
-            return Err(format!("E_INTEGRITY: projected {role} contradicts the latest exact legacy relationship").into());
-        }
-        for target in expected.difference(&recorded){
-            output.push(json!({"role":role,"target":target}));
-        }
-    }
-    if output.len()>MAX_LINKS{return Err("E_RESOURCE: exact legacy relationships".into());}
-    Ok(())
+    exact.apply(payload)
 }
+
 fn pointer_parts(pointer:&str)->Result<Vec<String>>{
     if !pointer.starts_with('/')||pointer.len()>4096{return Err("E_SCHEMA: explicit legacy field pointer".into());}
     pointer[1..].split('/').map(|part|{
@@ -259,7 +278,7 @@ fn field_bindings(source:&Value,def:&Definition,payload:&mut Value)->Result<()>{
     }Ok(())
 }
 pub(super) fn reconcile(entry:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,budget:&RefCell<&mut Budget<'_>>)->Result<()>{
-    let source=latest(entry,def.kind=="character",budget)?;let id=operative::field(entry,"canonicalId")?;
+    let source=latest(entry,&def.kind,budget)?;let id=operative::field(entry,"canonicalId")?;
     names(&source,payload,def.kind=="series")?;
     match def.kind.as_str(){
         "series"=>{
@@ -311,14 +330,14 @@ mod future_projection_fixtures{
             {"record":{"primary_series_code":"SE0001","canonical_outfit_ids":["OF001"],"parent_character_id":"CH000001"}},
             {"record":{"metadata_json":"{\"series_code\":\"SE0002\",\"parent_character_id\":null}","outfit_ids":[]}}
         ]});
-        let row=latest(&entry,true,&budget).unwrap();
+        let row=latest(&entry,"character",&budget).unwrap();
         assert_eq!(row["series_code"],"SE0002");
         assert!(row.get("primary_series_code").is_none());
         assert_eq!(row["outfit_ids"],json!([]));
         assert!(row.get("canonical_outfit_ids").is_none());
         assert!(row["parent_character_id"].is_null());
         let bad=json!({"legacyOrigins":[{"record":{"metadata_json":"{\"series_code\":\"SE0001\",\"series_code\":\"SE0002\"}"}}]});
-        assert!(latest(&bad,true,&budget).is_err());
+        assert!(latest(&bad,"character",&budget).is_err());
     }
 
     #[test]fn projection_cannot_retain_a_contradictory_prior_character_link(){
@@ -334,6 +353,33 @@ mod future_projection_fixtures{
         payload["relationships"]=json!([]);
         reconcile_character_links(&source,&def,&json!({}),&mut payload,"CH000001").unwrap();
         assert_eq!(payload["relationships"][0]["target"]["canonicalId"],"SE0002");
+    }
+
+    #[test]fn a_tag_parent_correction_supersedes_an_older_alias_without_changing_canonical_id(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(operative::Limits::default(),&cancel);
+        let budget=RefCell::new(&mut budget);
+        let entry=json!({"legacyOrigins":[
+            {"record":{"parent_tag":"SP001"}},
+            {"record":{"parent_species_id":"SP002","related_species":["SP004"]}}
+        ]});
+        let source=latest(&entry,"tag",&budget).unwrap();
+        assert!(source.get("parent_tag").is_none());
+        let def:Definition=serde_json::from_value(json!({"code":"SP","kind":"tag","minimumDigits":3,"allocationDigits":3,
+            "maxDepth":0,"names":["Species"],"authorityContract":{},"relationships":{
+                "parent-tag":{"targetKinds":["tag"],"minimum":0,"maximum":1,"acyclic":true},
+                "related-species":{"targetKinds":["tag"],"minimum":0,"maximum":32,"acyclic":false}
+            }})).unwrap();
+        let taxonomy=json!({"canonicalIndex":{"namespaces":{"SP":{}}}});
+        let stale=json!({"role":"parent-tag","target":{"canonicalNamespace":"SP","canonicalId":"SP001"}});
+        assert!(merge_tag(&source,&def,&taxonomy,&mut json!({"relationships":[stale]}),"SP003").is_err());
+        let mut payload=json!({"relationships":[]});
+        merge_tag(&source,&def,&taxonomy,&mut payload,"SP003").unwrap();
+        assert_eq!(payload["relationships"][0]["target"]["canonicalId"],"SP002");
+        assert_eq!(payload["relationships"][1]["target"]["canonicalId"],"SP004");
+        let mut fallback=json!({"relationships":[]});
+        merge_tag(&json!({"related_species":["SP004"]}),&def,&taxonomy,&mut fallback,"SP003").unwrap();
+        assert_eq!(fallback["relationships"][0]["target"]["canonicalId"],"SP004");
     }
 
 }
