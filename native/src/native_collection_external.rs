@@ -76,6 +76,26 @@ pub(super) fn external_facts(row:&Value)->Result<Value>{
     for field in ["character","associationStatus","maintenance","revision"]{payload.remove(field);}
     Ok(value)
 }
+// A revision-only advance may be reconciled before the first transaction.
+// An actual fact or association change is never silently rebased, including
+// an update to maintenance evidence by another independently authorized task.
+fn association_source_rebase(frozen:&Value,current:&Value)->Result<Value>{
+    let facts=external_facts(frozen)?;
+    if facts!=external_facts(current)?{
+        return Err("E_CONFLICT: actual canonical facts changed since approved construction; native Character retained".into());
+    }
+    let old=&frozen["sourceRecord"];let now=&current["sourceRecord"];
+    for field in ["character","associationStatus","maintenance"]{
+        if old["payload"].get(field)!=now["payload"].get(field){
+            return Err("E_CONFLICT: actual canonical association changed since approved construction; native Character retained".into());
+        }
+    }
+    let prior=operative::field(old,"revision")?;let current=operative::field(now,"revision")?;
+    Ok(json!({"frozenEntryRevision":prior,"currentEntryRevision":current,
+        "revisionOnly":prior!=current,"sourceFactsDigest":operative::digest("collection-external-source-facts/1",&facts)?,
+        "priorAssociationDigest":operative::digest("collection-external-source-association/1",&json!({
+            "character":old["payload"]["character"],"associationStatus":old["payload"]["associationStatus"],"maintenance":old["payload"]["maintenance"]}))?}))
+}
 impl NativeSession{
     fn collection_external_issuer(&self,configuration:&Value)->Result<String>{
         if self.embedded_library.is_some()||configuration["externalAssociationGrant"]!=true{return Err("E_PERMISSION: separately owner-granted external association required".into());}
@@ -97,10 +117,7 @@ impl NativeSession{
         let existing=read(&work,"association-intent.json",b)?;
         let envelope=if let Some(value)=existing{value}else{
             if snapshot_pending{return Err("E_PENDING: reconcile existing authority snapshot before a new association".into());}
-            if external_facts(&current["payload"])?!=external_facts(&context["entry"])?||
-                current["payload"]["sourceRecord"]["revision"]!=context["entry"]["sourceRecord"]["revision"]{
-                return Err("E_CONFLICT: actual authority entry changed since approved construction; native Character retained".into());
-            }
+            let source_rebase=association_source_rebase(&context["entry"],&current["payload"])?;
             let prior=current_value(&current["payload"],true);
             if !prior["character"].is_null()&&prior["character"]["namespace"]!=target["namespace"]{
                 return Err("E_CONFLICT: external authority has another independent Character owner".into());
@@ -119,7 +136,7 @@ impl NativeSession{
                 "baseline":self.source.revision(),"run":context["run"],"scope":context["scope"],"task":call.spec.id,"identity":context["identity"],
                 "requestDigest":context["requestDigest"],"nativeNamespace":taxonomy.source.namespace(),"entryObject":context["entry"]["object"],
                 "target":target,"maintenance":maintenance,"sourceFacts":external_facts(&current["payload"])?,
-                "issuer":issuer,"externalRequest":effect["externalCanonical"]});
+                "sourceRebase":source_rebase,"issuer":issuer,"externalRequest":effect["externalCanonical"]});
             let signed=sign(self.signing.as_ref().ok_or("E_AUTHORITY: collection association owner")?,INTENT,&body,b)?;
             retain(&work,"association-intent.json",&signed,b)?;signed
         };
@@ -197,6 +214,16 @@ impl NativeSession{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn source_revision_rebase_requires_identical_facts_and_prior_association(){
+        let frozen=json!({"sourceRecord":{"canonicalNamespace":"CH","canonicalId":"CH000001","revision":"r1",
+            "payload":{"name":"original","series":"SE000001","character":{"namespace":"owner","revision":"v1"},"maintenance":{"verification":"proof"},"associationStatus":"associated"}}});
+        let mut current=frozen.clone();current["sourceRecord"]["revision"]=json!("r2");
+        assert_eq!(association_source_rebase(&frozen,&current).unwrap()["revisionOnly"],true);
+        for (field,value) in [("name",json!("different")),("series",json!("SE000002")),("maintenance",json!({"verification":"other"})),("character",json!({"namespace":"owner","revision":"v2"}))]{
+            let mut changed=current.clone();changed["sourceRecord"]["payload"][field]=value;
+            assert!(association_source_rebase(&frozen,&changed).is_err());
+        }
+    }
     #[test]fn association_receipt_cannot_allocate_another_identity(){
         let intent=json!({"identity":"CH000001","externalRequest":{"mutation":{"idempotencyKey":"same","expectedRevision":"old"}}});
         let receipt=json!({"state":"committed","idempotencyKey":"same","mutationDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
