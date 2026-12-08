@@ -329,6 +329,8 @@ impl NativeSession{
     }
     fn collection_finish_entry(&self,configuration:&Value,journal:&mut Journal,task:&str,b:&mut Budget<'_>)->Result<()>{
         let spec=journal.specification(task,b)?;let context=task_body(&spec);let(_,checkpoint)=journal.historical_checkpoint(task,None,b)?;
+        let current=journal.collection_entry(operative::field(context,"run")?,operative::field(context,"identity")?,b)?;
+        if current["task"]!=task{return Err("E_STALE: superseded collection task cannot replace the current association result".into());}
         if checkpoint.phase=="complete"{
             let signed=&checkpoint.native_state["association"];let result=verify(signed,self.source.namespace(),"native-collection-result",&self.trust,b)?;
             if result["run"]!=context["run"]||result["identity"]!=context["identity"]||result["requestDigest"]!=context["requestDigest"]{return Err("E_INTEGRITY: task completion and actual canonical association witness differ".into());}
@@ -393,7 +395,12 @@ impl NativeSession{
         let admission=CollectionAdmission::new(self,run)?;
         admission.rebase(&previous,&checkpoint,&next,b)?;
         let replacement=journal.submit(next,&admission,b)?;
-        if replacement.status!="queued"{return Err("E_PENDING: renewed source grants not yet admitted".into());}
+        if replacement.status=="paused"{
+            // A concurrent generic queue scan may see the authenticated
+            // replacement before its binding commits. No stage can run
+            // while unbound. Resume only after the actual source admission.
+            journal.resume(&replacement.id,&admission,b)?;
+        }else if replacement.status!="queued"{return Err("E_PENDING: renewed source grants not yet admitted".into());}
         // No running task can be replaced: the exact old checkpoint is
         // immutable, and cancellation revokes promotion before binding.
         if item["taskStatus"]!="cancelled"{
