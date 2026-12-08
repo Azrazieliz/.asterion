@@ -11,6 +11,12 @@ use semantic_regions::{Collector,Locator,Observation,PixelVotes};
 #[path="owned_character_reflectance.rs"]mod reflectance;
 #[path="owned_character_depth_observation.rs"]mod depth_observation;
 #[path="owned_character_hidden_texture.rs"]mod hidden_texture;
+#[path="owned_character_equipment_membership.rs"]mod equipment_membership;
+
+pub(super) fn separate_body_equipment(request:&Value,policy:&Value,raw:&[Value],vertices:&[Point],triangles:&[[usize;3]],near:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    equipment_membership::separate(request,policy,raw,vertices,triangles,near,b,c)
+}
 
 pub(super) fn transfer_hidden_texture(request:&Value,policy:&Value,occlusion:&Value,occlusion_policy:&Value,
     vertices:&[Point],triangles:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -206,7 +212,7 @@ fn semantic_locator(hit:Hit,pixel:[usize;2],measured:[f64;2])->Option<Locator>{
     Some(Locator{pixel,barycentric:inside.then_some(center),bounds,
         shell_depth:[hit.axial.lo,hit.axial.hi],observed_depth:measured})
 }
-fn texture_sample(hit:Hit,rgb:Point)->Option<texture::Sample>{
+fn barycentric_localization(hit:Hit)->Option<(Point,f64)>{
     if hit.barycentric.iter().any(|w|!w.finite()||w.lo<0.||w.hi>1.){return None;}
     let mut weights=hit.barycentric.map(|v|v.lo*0.5+v.hi*0.5);
     let sum=weights.iter().sum::<f64>();if !sum.is_finite()||sum<=0.{return None;}
@@ -215,7 +221,24 @@ fn texture_sample(hit:Hit,rgb:Point)->Option<texture::Sample>{
         let error=hit.barycentric[k].sub(Interval::exact(weights[k]));
         a.add(Interval::exact(error.lo.abs().max(error.hi.abs())))
     });
-    localization.finite().then_some(texture::Sample{rgb,weights,localization_error:localization.hi,coverage:hit.coverage})
+    localization.finite().then_some((weights,localization.hi))
+}
+fn texture_sample(hit:Hit,rgb:Point)->Option<texture::Sample>{
+    let (weights,localization_error)=barycentric_localization(hit)?;
+    Some(texture::Sample{rgb,weights,localization_error,coverage:hit.coverage})
+}
+
+// A measured ray whose localization envelope straddles a cell edge cannot
+// establish covered area. The n² small triangles tile an actual source face.
+fn coverage_cell(weights:Point,localization_error:f64,n:usize)->Option<usize>{
+    let resolution=n as f64;
+    let u=weights[0]*resolution;let v=weights[1]*resolution;
+    let error=localization_error*resolution+resolution*64.*f64::EPSILON;
+    let i=u.floor();let j=v.floor();
+    if u-error<=i||v-error<=j||u+error>=i+1.||v+error>=j+1.||i+j>=resolution{return None;}
+    let diagonal=(u-i)+(v-j);
+    let second=if diagonal+error<1.{false}else if diagonal-error>1.&&i+j+1.<resolution{true}else{return None;};
+    Some(2*(i as usize*n+j as usize)+usize::from(second))
 }
 
 #[derive(Clone,Copy)]

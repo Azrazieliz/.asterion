@@ -1,0 +1,192 @@
+"""Enroll original captured paired-state K01 body/element membership evidence."""
+from .knowledge_providers import (At, Both, C, Call, Fold, G, L, Len, Map, Merge, Q, R, Require, V, Z, fail, finite)
+from .owned.production_native import scoped_request
+from .owned.resolver_native import const, get
+
+
+_SCHEMA = "asterion.character-controlled-body-equipment-policy/1"
+
+
+def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
+    if raw is None:
+        return None, None
+    if not isinstance(raw, dict) or raw.get("schema") != _SCHEMA:
+        fail("unscoped_character_membership", "Body and equipped membership need actual independently observed controlled pairs")
+
+    def natural(key, lowest, highest):
+        value = raw.get(key)
+        if type(value) is not int or not lowest <= value <= highest:
+            fail("invalid_character_membership", "Controlled membership needs exact support and resource limits", field=key)
+        return value
+
+    def real(key, highest):
+        value = finite(raw.get(key))
+        if not 0 < value <= highest:
+            fail("invalid_character_membership", "Controlled membership requires calibrated positive metric and optical bounds", field=key)
+        return value
+
+    def label(value):
+        if not isinstance(value, str) or not 1 <= len(value) <= 256:
+            fail("unscoped_character_membership", "Require actual scoped Character and source identities")
+        return value
+
+    def sha(value):
+        if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+            fail("unscoped_character_membership", "Each actual pose, configuration and source needs its exact digest")
+        return value
+
+    pose = sha(raw.get("registeredPoseSha256"))
+    bare = sha(raw.get("bareConfigurationSha256"))
+    equipped = sha(raw.get("equippedConfigurationSha256"))
+    if len({pose, bare, equipped}) != 3:
+        fail("unscoped_character_membership", "Both independently observed configurations must differ while keeping one registered pose")
+    form = label(character.get("identity", {}).get("canonicalForm"))
+    component = label(raw.get("component"))
+    element = raw.get("element")
+    asset = None
+    if element is not None:
+        if not isinstance(element, dict) or element.get("kind") not in ("clothing", "weapons", "equipment"):
+            fail("unscoped_character_membership", "Name an existing protected Character element or leave its identity unresolved")
+        name, kind = label(element.get("name")), element["kind"]
+        retained = character.get(kind, {}).get(name)
+        if not isinstance(retained, dict):
+            fail("unscoped_character_membership", "No new canonical equipment identity can be guessed from pair geometry")
+        asset = {"kind": kind, "name": name, "elementIdentity": label(retained.get("elementIdentity"))}
+
+    policy = {
+        "schema": _SCHEMA, "characterForm": form, "component": component, "existingEquipment": asset,
+        "registeredPoseSha256": pose, "bareConfigurationSha256": bare, "equippedConfigurationSha256": equipped,
+        "maximumPixelsPerPair": natural("maximumPixelsPerPair", 1, 16_777_216),
+        "maximumAggregatePairPixels": natural("maximumAggregatePairPixels", 2, 67_108_864),
+        "maximumAggregateEncodedBytes": natural("maximumAggregateEncodedBytes", 4, 128 << 20),
+        "maximumRegions": natural("maximumRegions", 1, 16384),
+        "maximumRowsPerTraceBand": natural("maximumRowsPerTraceBand", 1, 256),
+        "coverageSubdivisions": natural("coverageSubdivisions", 2, 10),
+        "minimumSamplesPerCell": natural("minimumSamplesPerCell", 1, 16),
+        "minimumFitPairs": natural("minimumFitPairs", 1, 8),
+        "minimumHeldoutPairs": natural("minimumHeldoutPairs", 1, 8),
+        "maximumPixelLocalizationError": real("maximumPixelLocalizationError", 0.499),
+        "maximumShellDepthMismatchMetres": real("maximumShellDepthMismatchMetres", 0.05),
+        "maximumFirstHitDepthIntervalMetres": real("maximumFirstHitDepthIntervalMetres", 0.05),
+        "maximumSameSurfaceSeparationMetres": real("maximumSameSurfaceSeparationMetres", 0.05),
+        "minimumEquipmentDepthDifferenceMetres": real("minimumEquipmentDepthDifferenceMetres", 1.),
+    }
+    if (policy["minimumEquipmentDepthDifferenceMetres"] <= policy["maximumSameSurfaceSeparationMetres"]
+            or policy["coverageSubdivisions"]**2 * policy["minimumSamplesPerCell"] > policy["maximumPixelsPerPair"]):
+        fail("invalid_character_membership", "Leave a real metric uncertainty interval between shared body surface and equipment")
+    seen = {*hull_roots, *hull_assets, *[pin["sha256"] for pin in hull_assets.values()], pose, bare, equipped}
+    handles = set()
+
+    def authorize(value, is_root):
+        identifier = label(value) if is_root else sha(value)
+        if identifier in seen or is_root and identifier not in authorized:
+            fail("unscoped_character_membership", "Hull construction, fit and held-out pairs must not reuse enrolled evidence or original bytes")
+        seen.add(identifier)
+        return identifier
+
+    def exact_handle(value):
+        fields = ("namespace", "revision", "object")
+        optional = ("lease", "lease_epoch", "generation", "selector", "binding")
+        if (not isinstance(value, dict) or any(not isinstance(value.get(key), str) or not value[key] for key in fields)
+                or value["revision"] == "self" or not value["object"].startswith(value["namespace"]+":")):
+            fail("unscoped_character_membership", "Need exact immutable signed pair and original depth capability handles")
+        identity = tuple(value[key] for key in fields)
+        if identity in handles:
+            fail("unscoped_character_membership", "Do not reuse any actual pair or original locator")
+        handles.add(identity)
+        return {key: value[key] for key in fields+optional if value.get(key) is not None}
+
+    pairs = raw.get("pairs")
+    if not isinstance(pairs, list) or not 2 <= len(pairs) <= 16:
+        fail("unscoped_character_membership", "Separate fitting and held-out original paired-state registrations are required")
+    specs, pins, counts, encoded = [], {}, {"fit": 0, "heldout": 0}, 0
+    for pair in pairs:
+        if not isinstance(pair, dict) or pair.get("partition") not in counts:
+            fail("unscoped_character_membership", "Pin each independently observed pair explicitly to fitting or held-out registration")
+        root = authorize(pair.get("evidenceRoot"), True)
+        partition = pair["partition"]
+        counts[partition] += 1
+        spec = {"evidenceRoot": root, "partition": partition, "witness": exact_handle(pair.get("witness"))}
+        pin = {"partition": partition}
+        for state in ("bare", "equipped"):
+            view = pair.get(state)
+            if not isinstance(view, dict):
+                fail("unscoped_character_membership", "Pair must independently observe the bare and equipped metric first hits")
+            media = authorize(view.get("sourceRoot"), True)
+            capture = authorize(view.get("captureRoot"), True)
+            sha256 = authorize(view.get("sha256"), False)
+            size = view.get("encodedBytes")
+            if type(size) is not int or not 1 <= size <= 64 << 20:
+                fail("invalid_character_membership", "Each captured native depth original needs a bounded exact byte extent")
+            encoded += size
+            pin[state] = {"sourceRoot": media, "captureRoot": capture, "sha256": sha256, "encodedBytes": size}
+            spec[state] = {**pin[state], **exact_handle(view.get("handle"))}
+        specs.append(spec)
+        pins[root] = pin
+    if (encoded > policy["maximumAggregateEncodedBytes"] or counts["fit"] < policy["minimumFitPairs"]
+            or counts["heldout"] < policy["minimumHeldoutPairs"]):
+        fail("unscoped_character_membership", "Admit separate actual pair partitions within aggregate original bytes before any reads")
+    return {**policy, "pairPins": pins}, specs
+
+
+def membership_program_functions(policy, specs):
+    def lookup(handle, operation, **extra):
+        return {"op": "native.query", "request": scoped_request(handle, operation=const(operation), id=get(handle, "/object"), **extra)}
+
+    pin, info, read = map(V, ("membershipPin", "membershipInfo", "membershipRead"))
+    source_reader = L([
+        ("membershipInfo", G(lookup(pin, "resourceInfo"), "/info")),
+        ("membershipExtent", Require(Both(Q("eq", G(info, "/sha256"), G(pin, "/sha256")),
+            Q("eq", G(info, "/size"), G(pin, "/encodedBytes"))), C(True), "exact-controlled-pair-depth-size-before-read")),
+        ("membershipRead", Call("read_animation_original", pin)),
+    ], Require(Both(Q("eq", G(read, "/resourcePin/sha256"), G(pin, "/sha256")),
+        Q("eq", {"op": "bytes.sha256", "value": G(read, "/bytes")}, G(pin, "/sha256")),
+        Q("eq", G(read, "/metadata/size"), G(pin, "/encodedBytes"))), G(read, "/bytes"), "actual-paired-depth-original-byte-pin"))
+
+    spec, req, pair = map(V, ("membershipSpec", "membershipRequest", "membershipRecord"))
+    pin_matches = [Q("eq", G(pair, f"/{state}/nativeDepth/{key}", C(None)), G(spec, f"/{state}/{key}"))
+        for state in ("bare", "equipped") for key in ("sourceRoot", "captureRoot", "sha256", "encodedBytes")]
+    no_embedded_originals = [Q("eq", G(pair, f"/{state}/nativeDepthInput", C(None)), C(None)) for state in ("bare", "equipped")]
+    dims = G(pair, "/extent")
+    scoping = L([
+        ("membershipReply", lookup(G(spec, "/witness"), "get", kind=const("objects"), pointer=const("/payload"))),
+        ("membershipRecord", G(At(Require(Both(G(V("membershipReply"), "/complete"),
+            Q("eq", Len(G(V("membershipReply"), "/records")), C(1))), G(V("membershipReply"), "/records"),
+            "exact-authorized-original-controlled-pair-record"), C(0)), "/value")),
+    ], Require(Both(
+        Q("eq", G(pair, "/schema", C(None)), C("asterion.character-controlled-depth-pair/1")),
+        Q("eq", G(pair, "/evidenceRoot", C(None)), G(spec, "/evidenceRoot")),
+        Q("eq", G(pair, "/partition", C(None)), G(spec, "/partition")),
+        Q("eq", G(pair, "/frame", C(None)), G(req, "/frame")),
+        Q("eq", G(pair, "/component", C(None)), G(req, "/component")),
+        Q("eq", G(pair, "/component", C(None)), C(policy["component"])),
+        Q("eq", G(pair, "/characterForm", C(None)), C(policy["characterForm"])),
+        Q("eq", G(pair, "/registeredPoseSha256", C(None)), C(policy["registeredPoseSha256"])),
+        Q("eq", G(pair, "/bareConfigurationSha256", C(None)), C(policy["bareConfigurationSha256"])),
+        Q("eq", G(pair, "/equippedConfigurationSha256", C(None)), C(policy["equippedConfigurationSha256"])),
+        Q("eq", G(pair, "/elementIdentity", C(None)), C((policy["existingEquipment"] or {}).get("elementIdentity"))),
+        Q("eq", G(pair, "/controlledChange", C(None)), C("single-removable-element-other-surface-state-held")),
+        Q("eq", G(pair, "/bareScene", C(None)), C("body-only-reference")),
+        Q("eq", G(pair, "/depthSupport", C(None)), C("outward-first-hit-over-registered-pixel-localization")),
+        Q("eq", Len(dims), C(2)), Q("ge", At(dims,C(0)), C(1)), Q("ge", At(dims,C(1)), C(1)),
+        Q("le", Z("mul",At(dims,C(0)),At(dims,C(1))), C(policy["maximumPixelsPerPair"])),
+        *pin_matches, *no_embedded_originals), R(record=pair, spec=spec), "actual-signed-same-pose-controlled-pair-originals"))
+
+    resolved = V("resolvedPair")
+    def add_bytes(state):
+        return Merge(G(resolved, f"/record/{state}"), R(nativeDepthInput=Call("hull.membership.read", G(resolved, f"/spec/{state}"))))
+    read_pair = Merge(G(resolved, "/record"), R(signedPairPin=G(resolved, "/spec/witness"), bare=add_bytes("bare"), equipped=add_bytes("equipped")))
+    pairs = V("membershipPairs")
+    extent = G(V("item"), "/record/extent")
+    pixels = Fold(pairs, C(0), Z("add", V("acc"), Z("mul", At(extent,C(0)), At(extent,C(1)))))
+    all_pairs = L([
+        ("membershipPairs", Map(C(specs), Call("hull.membership.scope", V("item"), req))),
+        ("membershipAggregate", Require(Q("le", pixels, C(policy["maximumAggregatePairPixels"])), C(True),
+            "all-controlled-pair-pixels-admitted-before-original-depth-reads")),
+    ], Map(pairs, Call("hull.membership.pair", V("item"))))
+    return {
+        "hull.membership.read": {"parameters": ["membershipPin"], "body": source_reader},
+        "hull.membership.scope": {"parameters": ["membershipSpec", "membershipRequest"], "body": scoping},
+        "hull.membership.pair": {"parameters": ["resolvedPair"], "body": read_pair},
+        "hull.membership.all": {"parameters": ["membershipRequest"], "body": all_pairs},
+    }

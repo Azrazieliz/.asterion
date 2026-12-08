@@ -1,0 +1,532 @@
+//! Controlled differential body/element membership on an already qualified
+//! equipped Character shell. Original paired first hits, not a taxonomy or a
+//! guessed mesh partition, decide which existing facets can be isolated.
+use super::{barycentric_localization,camera_sign,count,coverage_cell,digest_pin,positive,project,trace_with_uncertainty,
+    tuple,values,Interval,Matrix,Pixel,Point};
+use super::super::depth;
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+fn key(value:&Value)->Result<&str>{
+    value.as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or_else(||"E_EVIDENCE: exact paired-state Character evidence identity".into())
+}
+fn size(value:&Value)->Result<usize>{let n=count(value)?;if n==0{Err("E_LIMIT: actual positive paired-state bound".into())}else{Ok(n)}}
+fn add<'a>(pins:&mut BTreeSet<&'a str>,value:&'a str,b:&mut Budget)->Result<()>{
+    if !pins.contains(value){b.reserve(128)?;pins.insert(value);}Ok(())
+}
+fn lineage<'a>(row:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for capture in row["captureLineage"].as_array().filter(|v|(1..=64).contains(&v.len()))
+        .ok_or("E_EVIDENCE: actual bounded independent acquisition lineage")?{
+        b.charge(32,c)?;add(pins,key(capture)?,b)?;
+    }
+    Ok(())
+}
+fn source_pins<'a>(row:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    add(pins,key(&row["evidenceRoot"])?,b)?;lineage(row,pins,b,c)?;
+    if !row["sourceWork"].is_null(){add(pins,key(&row["sourceWork"])?,b)?;}
+    if !row["sourceMediaSha256"].is_null(){add(pins,digest_pin(&row["sourceMediaSha256"])?,b)?;}
+    for member in ["nativeMask","nativeDepth"]{
+        if !row[member].is_null(){
+            add(pins,key(&row[member]["sourceRoot"])?,b)?;add(pins,digest_pin(&row[member]["sha256"])?,b)?;
+        }
+    }
+    Ok(())
+}
+struct Settings{
+    floor:usize,min_fit:usize,min_check:usize,cells:usize,band:usize,
+    shell_error:f64,interval_width:f64,same:f64,differ:f64,max_pixel_error:f64,
+}
+impl Settings{
+    fn read(policy:&Value)->Result<Self>{
+        let s=Self{floor:size(&policy["minimumSamplesPerCell"])?,min_fit:size(&policy["minimumFitPairs"])?,
+            min_check:size(&policy["minimumHeldoutPairs"])?,cells:size(&policy["coverageSubdivisions"])?,
+            band:size(&policy["maximumRowsPerTraceBand"])?,shell_error:positive(&policy["maximumShellDepthMismatchMetres"])?,interval_width:positive(&policy["maximumFirstHitDepthIntervalMetres"])?,
+            same:positive(&policy["maximumSameSurfaceSeparationMetres"])?,differ:positive(&policy["minimumEquipmentDepthDifferenceMetres"])?,
+            max_pixel_error:positive(&policy["maximumPixelLocalizationError"])?};
+        if !(2..=10).contains(&s.cells)||s.floor>16||s.min_fit>8||s.min_check>8||s.band>256||s.shell_error>0.05||s.interval_width>0.05
+            ||s.same>0.05||s.differ>1.||s.differ<=s.same||s.max_pixel_error>0.499{
+            return Err("E_TYPE: separate bounded calibrated body matching, equipment difference and sampling uncertainty".into());
+        }
+        Ok(s)
+    }
+}
+struct Pair<'a>{
+    record:&'a Value,root:&'a str,width:usize,height:usize,matrix:Matrix,radius:f64,heldout:bool,
+}
+impl<'a> Pair<'a>{
+    fn admit(row:&'a Value,request:&Value,policy:&Value,s:&Settings,occupied:&mut BTreeSet<&'a str>,
+        pixels:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let root=key(&row["evidenceRoot"])?;let pin=&policy["pairPins"][root];
+        let heldout=match row["partition"].as_str(){Some("fit")=>false,Some("heldout")=>true,
+            _=>return Err("E_SCOPE: signed independent fit/heldout pair role".into())};
+        if row["schema"]!="asterion.character-controlled-depth-pair/1"||row["partition"]!=pin["partition"]
+            ||row["frame"]!=request["frame"]||row["component"]!=request["component"]||row["component"]!=policy["component"]
+            ||row["characterForm"]!=policy["characterForm"]||row["registeredPoseSha256"]!=policy["registeredPoseSha256"]
+            ||row["bareConfigurationSha256"]!=policy["bareConfigurationSha256"]||row["equippedConfigurationSha256"]!=policy["equippedConfigurationSha256"]
+            ||row["elementIdentity"]!=policy["existingEquipment"]["elementIdentity"]
+            ||row["controlledChange"]!="single-removable-element-other-surface-state-held"
+            ||row["bareScene"]!="body-only-reference"
+            ||row["depthSupport"]!="outward-first-hit-over-registered-pixel-localization"
+            ||row["pixelConvention"]!="top-left-pixel-cell"||row["units"]!="m"{
+            return Err("E_SCOPE: exact signed Character in body-only and one-element configurations, same registered pose, paired camera and bounded depth support".into());
+        }
+        let calibration=digest_pin(&row["cameraCalibrationSha256"])?;
+        let mut pair_pins=BTreeSet::new();
+        add(&mut pair_pins,key(&row["sourceWork"])?,b)?;
+        source_pins(row,&mut pair_pins,b,c)?;
+        let mut member_identities=BTreeSet::new();
+        let mut member_pins=BTreeSet::new();
+        for (role,configuration) in [("bare","bareConfigurationSha256"),("equipped","equippedConfigurationSha256")]{
+            let view=&row[role];let depth=&view["nativeDepth"];
+            if view["schema"]!="asterion.character-controlled-depth-member/1"||view["configurationSha256"]!=policy[configuration]
+                ||view["frame"]!=row["frame"]||view["component"]!=row["component"]||view["extent"]!=row["extent"]
+                ||view["camera"]!=row["camera"]||view["cameraCalibrationSha256"]!=calibration
+                ||view["registeredPoseSha256"]!=row["registeredPoseSha256"]||view["characterForm"]!=row["characterForm"]
+                ||view["evidenceRoot"]!=pin[role]["captureRoot"]||depth["captureRoot"]!=pin[role]["captureRoot"]{
+                return Err("E_SCOPE: unchanged world pose and same exact calibrated camera in each original controlled pair".into());
+            }
+            for field in ["sourceRoot","encodedBytes","sha256"]{
+                b.charge(32,c)?;
+                if depth[field]!=pin[role][field]{return Err("E_EVIDENCE: exact distinct original member depth source pins".into());}
+            }
+            for identifier in [key(&view["evidenceRoot"])?,key(&depth["sourceRoot"])?,digest_pin(&depth["sha256"])?]{
+                b.reserve(128)?;
+                if identifier==root||!member_identities.insert(identifier){
+                    return Err("E_EVIDENCE: distinct actually observed bare and equipped capture/original identities".into());
+                }
+            }
+            // Members can share this controlled study's session lineage.
+            // Their union is excluded from all other fit/check/hull studies.
+            source_pins(view,&mut member_pins,b,c)?;
+        }
+        pair_pins.extend(member_pins);
+        if pair_pins.iter().any(|key|occupied.contains(key)){
+            return Err("E_EVIDENCE: hull construction and independent paired fit/check must not reuse acquisition lineages or original bytes".into());
+        }
+        occupied.extend(pair_pins);
+        let dims=values(&row["extent"],2)?;let width=size(&dims[0])?;let height=size(&dims[1])?;
+        let area=width.checked_mul(height).ok_or("E_LIMIT: paired depth raster extent")?;
+        if area>size(&policy["maximumPixelsPerPair"])?||width>1usize<<30||height>1usize<<30{
+            return Err("E_LIMIT: actual paired depth raster extent exceeds grant".into());
+        }
+        *pixels=pixels.checked_sub(area).ok_or("E_LIMIT: total actual paired raster pixels")?;
+        let rows=values(&row["camera"],3)?;
+        let matrix=[tuple(&rows[0])?,tuple(&rows[1])?,tuple(&rows[2])?];
+        let radius=positive(&row["pixelLocalizationError"])?;
+        if camera_sign(&matrix)==0||((0..3).map(|k|matrix[2][k].powi(2)).sum::<f64>()-1.).abs()>1e-8||radius>s.max_pixel_error{
+            return Err("E_EVIDENCE: paired views need a nonsingular calibrated metric axial camera and bounded registration footprint".into());
+        }
+        Ok(Self{record:row,root,width,height,matrix,radius,heldout})
+    }
+}
+const BODY:usize=0;
+const EQUIPMENT:usize=1;
+const UNKNOWN:usize=2;
+const CONFLICT:usize=3;
+
+fn observation(equipped:PointInterval,bare:Option<PointInterval>,axial:Interval,s:&Settings)->usize{
+    let narrow=|r:PointInterval|Interval::exact(r[1]).sub(Interval::exact(r[0])).hi<=s.interval_width;
+    if !narrow(equipped){return UNKNOWN;}
+    let shell_error=Interval::exact(s.shell_error);
+    let lo=Interval::exact(equipped[0]).sub(shell_error);
+    let hi=Interval::exact(equipped[1]).add(shell_error);
+    if axial.hi<lo.lo||axial.lo>hi.hi{return CONFLICT;}
+    if axial.lo<lo.hi||axial.hi>hi.lo{return UNKNOWN;}
+    let Some(bare)=bare.filter(|r|narrow(*r))else{return UNKNOWN;};
+    let actual_bare=Interval::enclosing(bare[0],bare[1]);
+    let delta=actual_bare.sub(Interval::enclosing(equipped[0],equipped[1]));
+    let actual_shell_delta=actual_bare.sub(axial);
+    if !delta.finite()||!actual_shell_delta.finite(){return UNKNOWN;}
+    // Appearance of new shallower first hits is not inferred from missing
+    // returns. Body is per-ray shared first-hit support under two actual
+    // observations, not the complement of the nearer equipment hypothesis.
+    if delta.lo>s.differ&&actual_shell_delta.lo>s.differ{EQUIPMENT}
+    else if delta.lo>=-s.same&&delta.hi<=s.same&&actual_shell_delta.lo>=-s.same&&actual_shell_delta.hi<=s.same{BODY}
+    else if delta.hi< -s.differ||actual_shell_delta.hi< -s.differ{CONFLICT}
+    else{UNKNOWN}
+}
+type PointInterval=[f64;2];
+struct RayWitness{
+    pixel:[usize;2],barycentric:Point,localization:f64,shell:PointInterval,equipped:PointInterval,bare:PointInterval,
+}
+impl RayWitness{
+    fn json(&self)->Value{json!({"pixel":self.pixel,"barycentric":self.barycentric,"barycentricLocalizationL1":self.localization,
+        "equippedHullAxialMetres":self.shell,"pairedEquippedAxialMetres":self.equipped,"pairedBareAxialMetres":self.bare})}
+}
+struct Votes{
+    counts:[usize;4],seen_cells:[usize;2],cells:Vec<[usize;2]>,example:[Option<RayWitness>;2],
+}
+impl Votes{
+    fn new(total:usize)->Self{Self{counts:[0;4],seen_cells:[0;2],cells:vec![[0;2];2*total],example:[None,None]}}
+}
+#[derive(Default)]
+struct FaceDecision{
+    observed:[bool;2],contradicted:bool,fit:[usize;2],heldout:[usize;2],
+}
+fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&Settings,decision:&mut [FaceDecision],
+    bytes:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let result=b.with_live_scope(|b|->Result<Value>{
+        b.reserve(u64::try_from(vertices.len())?.checked_mul(96).ok_or("E_LIMIT: actual equipped native-shell projection")?)?;
+        let mut points=Vec::new();points.try_reserve_exact(vertices.len())?;
+        for &vertex in vertices{
+            b.charge(96,c)?;
+            let Some(point)=project(&pair.matrix,vertex,near)else{
+                return Ok(json!({"root":pair.root,"state":"unresolved-shell-outside-paired-metric-camera"}));
+            };
+            points.push(point);
+        }
+        let bare=depth::acquire(&pair.record["bare"],&json!({"maximumEncodedBytesPerDepth":64<<20}),pair.width,pair.height,bytes,b,c)?;
+        let equipped=depth::acquire(&pair.record["equipped"],&json!({"maximumEncodedBytesPerDepth":64<<20}),pair.width,pair.height,bytes,b,c)?;
+        let mut votes=BTreeMap::<usize,Votes>::new();
+        let cells=s.cells*s.cells;
+        let sample_bytes=u64::try_from(std::mem::size_of::<Pixel<'_>>())?;
+        // Rasterize the same whole native shell in bounded row bands. Both
+        // decoded exact depth fields remain resident, but ray candidates and
+        // competing intersections cannot retain an image-sized work buffer.
+        for start in (0..pair.height).step_by(s.band){
+            let end=(start+s.band).min(pair.height);
+            let band_cells=pair.width.checked_mul(end-start).ok_or("E_LIMIT: actual paired ray band cells")?;
+            let band_workspace=u64::try_from(band_cells)?.checked_mul(sample_bytes)
+                .and_then(|v|v.checked_add(u64::try_from(end-start).ok()?.checked_mul(384)?))
+                .ok_or("E_LIMIT: actual bounded paired depth ray-band workspace")?;
+            b.reserve(band_workspace)?;
+            let mut rows=BTreeMap::new();
+            for y in start..end{
+                let raster=&equipped.intervals[y*pair.width..(y+1)*pair.width];
+                b.charge(u64::try_from(raster.len())?.checked_mul(12).ok_or("E_LIMIT: actual equipment-depth comparison row")?,c)?;
+                let mut selected=Vec::new();selected.try_reserve_exact(raster.len())?;
+                for (x,interval) in raster.iter().enumerate(){
+                    if let Some(depth)=interval{
+                        selected.push(Pixel{x,depth:*depth,rgb:None,semantic:None,nearest:None,other_lower:f64::INFINITY});
+                    }
+                }
+                if !selected.is_empty(){rows.insert(y,selected);}
+            }
+            trace_with_uncertainty(&points,triangles,camera_sign(&pair.matrix),&mut rows,pair.width,pair.height,pair.radius,b,c)?;
+            for (&y,row) in &rows{for ray in row{
+                b.charge(48,c)?;
+                let Some(hit)=ray.nearest else{continue;};
+                if !hit.outward||hit.axial.hi>=ray.other_lower{continue;}
+                let bare_interval=bare.intervals[y*pair.width+ray.x];
+                let hypothesis=observation(ray.depth,bare_interval,hit.axial,s);
+                if !votes.contains_key(&hit.face){
+                    b.reserve(u64::try_from(cells)?.checked_mul(48).and_then(|v|v.checked_add(512))
+                        .ok_or("E_LIMIT: actual per-facet coverage and differentiation evidence")?)?;
+                }
+                let vote=votes.entry(hit.face).or_insert_with(||Votes::new(cells));
+                vote.counts[hypothesis]+=1;
+                if hypothesis==BODY||hypothesis==EQUIPMENT{
+                    let Some((weights,localization))=barycentric_localization(hit)else{continue;};
+                    if let Some(cell)=coverage_cell(weights,localization,s.cells){
+                        if vote.cells[cell][hypothesis]<s.floor{
+                            vote.cells[cell][hypothesis]+=1;
+                            if vote.cells[cell][hypothesis]==s.floor{vote.seen_cells[hypothesis]+=1;}
+                        }
+                    }
+                    if vote.example[hypothesis].is_none(){
+                        vote.example[hypothesis]=Some(RayWitness{pixel:[ray.x,y],barycentric:weights,localization,
+                            shell:[hit.axial.lo,hit.axial.hi],equipped:ray.depth,bare:bare_interval
+                                .ok_or("E_INVARIANT: the body/equipment witness always includes an observed bare first hit")?});
+                    }
+                }
+            }}
+            drop(rows);b.release(band_workspace);
+        }
+        let mut receipts=Vec::new();
+        for (face,vote) in votes{
+            b.charge(48,c)?;b.reserve(4096)?;
+            let out=decision.get_mut(face).ok_or("E_INTEGRITY: actual paired-state face incidence")?;
+            out.contradicted|=vote.counts[CONFLICT]>0;
+            for k in [BODY,EQUIPMENT]{
+                out.observed[k]|=vote.counts[k]>0;
+                if vote.seen_cells[k]==cells{
+                    if pair.heldout{out.heldout[k]+=1;}else{out.fit[k]+=1;}
+                }
+            }
+            receipts.push(json!({"sourceFace":face,"sharedBodyRays":vote.counts[BODY],"equippedNearerThanBareRays":vote.counts[EQUIPMENT],
+                "unknownRays":vote.counts[UNKNOWN],"contradictoryRays":vote.counts[CONFLICT],
+                "bodyFullyCoveredCells":vote.seen_cells[BODY],"equipmentFullyCoveredCells":vote.seen_cells[EQUIPMENT],
+                "firstBodyWitness":vote.example[BODY].as_ref().map(RayWitness::json),
+                "firstSeparableEquipmentWitness":vote.example[EQUIPMENT].as_ref().map(RayWitness::json)}));
+        }
+        let mut result=json!({"root":pair.root,"state":"actual-first-hit-pairs-compared","partition":pair.record["partition"],
+            "pixelLocalizationError":pair.radius,"exactSignedPairPin":pair.record["signedPairPin"],
+            "sameCameraCalibrationSha256":pair.record["cameraCalibrationSha256"],
+            "bareOriginal":bare.receipt,"equippedOriginal":equipped.receipt});
+        result["faces"]=Value::Array(receipts);Ok(result)
+    })?;
+    let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(retained)?;Ok(result)
+}
+
+fn classification(vote:&FaceDecision,s:&Settings)->(Option<usize>,&'static str){
+    if vote.contradicted{return (None,"unresolved-contradicts-equipped-shell-or-configuration");}
+    if vote.observed[BODY]&&vote.observed[EQUIPMENT]{return (None,"unresolved-mixed-body-equipment-facet");}
+    for k in [BODY,EQUIPMENT]{
+        if vote.fit[k]>=s.min_fit&&vote.heldout[k]>=s.min_check{
+            return (Some(k),if k==BODY{"heldout-supported-shared-body-surface"}else{"heldout-supported-separable-equipped-surface"});
+        }
+    }
+    (None,"unresolved-insufficient-independent-paired-spatial-coverage")
+}
+fn extract_regions(labels:&[Option<usize>],vertices:&[Point],triangles:&[[usize;3]],policy:&Value,frame:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.reserve(u64::try_from(triangles.len())?.checked_mul(1280).ok_or("E_LIMIT: independent equipment/body native topology")?)?;
+    let mut edges=BTreeMap::<[usize;2],(usize,Option<usize>)>::new();
+    let mut neighbors=vec![[None;3];triangles.len()];
+    for (face,&tri) in triangles.iter().enumerate(){
+        for e in 0..3{
+            b.charge(64,c)?;
+            let mut edge=[tri[e],tri[(e+1)%3]];edge.sort_unstable();
+            if let Some((peer,second))=edges.get_mut(&edge){
+                if second.replace(face).is_some(){return Err("E_INTEGRITY: nonmanifold source shell partition".into());}
+                let incidence=triangles[*peer];
+                let k=(0..3).find(|i|{let mut segment=[incidence[*i],incidence[(*i+1)%3]];segment.sort_unstable();segment==edge})
+                    .ok_or("E_INTEGRITY: source shell shared edge membership")?;
+                neighbors[face][e]=Some(*peer);neighbors[*peer][k]=Some(face);
+            }else{edges.insert(edge,(face,None));}
+        }
+    }
+    let mut seen=vec![false;triangles.len()];
+    let mut regions=Vec::new();let max=size(&policy["maximumRegions"])?;
+    for (seed,&label) in labels.iter().enumerate(){
+        b.charge(16,c)?;
+        let Some(label)=label else{continue;};
+        if seen[seed]{continue;}
+        if regions.len()>=max{return Err("E_LIMIT: actual independently separable Character region count".into());}
+        let mut active=vec![seed];let mut domain=Vec::new();seen[seed]=true;
+        while let Some(face)=active.pop(){
+            b.charge(32,c)?;domain.push(face);
+            for &mate in neighbors[face].iter().flatten(){
+                if !seen[mate]&&labels[mate]==Some(label){seen[mate]=true;active.push(mate);}
+            }
+        }
+        let len=u64::try_from(domain.len())?;
+        b.charge(len.checked_mul(u64::from(u64::BITS-len.leading_zeros())+1).ok_or("E_LIMIT: native region ordering")?,c)?;
+        domain.sort_unstable();
+        let mut positions=Vec::new();let mut faces=Vec::new();let mut source_vertices=Vec::new();let mut local=BTreeMap::new();
+        let mut boundary_uses=Vec::new();
+        for &face in &domain{
+            let mut translated=[0;3];
+            for (k,&vertex) in triangles[face].iter().enumerate(){
+                b.charge(48,c)?;
+                let id=*local.entry(vertex).or_insert_with(||{
+                    let ordinal=positions.len();positions.push(vertices[vertex]);source_vertices.push(vertex);ordinal
+                });
+                translated[k]=id;
+            }
+            for (e,mate) in neighbors[face].iter().enumerate(){
+                if mate.is_none_or(|m|labels[m]!=Some(label)){
+                    boundary_uses.push(json!({"localEdge":[translated[e],translated[(e+1)%3]],
+                        "sourceFace":face,"adjacentSourceFace":mate}));
+                }
+            }
+            faces.push(translated);
+        }
+        let equipment=if label==EQUIPMENT{policy["existingEquipment"].get("elementIdentity").cloned().unwrap_or(Value::Null)}else{Value::Null};
+        let mut native=json!({"frame":frame,"units":"m","vertices":positions,"triangles":faces,"sourceFaces":domain});
+        let operative_isolation=if let Some(owner)=equipment.as_str(){
+            // The evidence classifier, not the caller, created this exact
+            // candidate incidence. Reopen it through the ordinary native
+            // isolated-element contract without adopting it as canonical.
+            b.reserve(u64::try_from(faces.len())?.checked_mul(u64::try_from(owner.len())?.checked_add(192)
+                .ok_or("E_LIMIT: qualified candidate face ownership")?).ok_or("E_LIMIT: qualified candidate face ownership")?)?;
+            native["faceOwnership"]=json!(vec![vec![owner];faces.len()]);
+            let reopened=crate::owned_element::isolate(&native,&equipment,b,c)?;
+            if reopened["vertices"]!=native["vertices"]||reopened["triangles"]!=native["triangles"]
+                ||reopened["sourceFaces"]!=native["sourceFaces"]||reopened["faceOwnership"]!=native["faceOwnership"]{
+                return Err("E_INTEGRITY: independent element re-opening changed the actual observed candidate domain".into());
+            }
+            native=reopened;true
+        }else{false};
+        native["schema"]=json!("asterion.character-paired-region-native-surface/1");
+        let mut region=json!({"regionSeedSourceFace":seed,"hypothesis":if label==BODY{"body"}else{"separable-equipment"},
+            "existingEquipmentIdentity":equipment,"sourceVertexIndices":source_vertices,"sourceFaceIndices":domain,
+            "exactNativeElementIsolationReopened":operative_isolation,
+            "surfaceBoundary":boundary_uses,"newBoundaryCaps":false,"actualRigOrMaterialsAcquired":false,"canonicalMutation":false});
+        region["native"]=native;regions.push(region);
+    }
+    Ok(Value::Array(regions))
+}
+
+pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Value],vertices:&[Point],triangles:&[[usize;3]],
+    near:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    if policy["schema"]!="asterion.character-controlled-body-equipment-policy/1"||request["component"]!=policy["component"]
+        ||digest_pin(&policy["bareConfigurationSha256"])?==digest_pin(&policy["equippedConfigurationSha256"])?{
+        return Err("E_SCOPE: independently enrolled body-only and one-element configurations".into());
+    }
+    digest_pin(&policy["registeredPoseSha256"])?;
+    let captures=request["membershipPairs"].as_array().filter(|v|(2..=16).contains(&v.len()))
+        .ok_or("E_EVIDENCE: actual independent paired-state captured originals")?;
+    if policy["pairPins"].as_object().is_none_or(|v|v.len()!=captures.len()){
+        return Err("E_EVIDENCE: require every independently enrolled pair exactly once".into());
+    }
+    let result=b.with_live_scope(|b|->Result<Value>{
+        let s=Settings::read(policy)?;
+        let mut seen=BTreeSet::new();
+        for row in shell_sources{
+            b.charge(32,c)?;
+            if row["characterForm"]!=policy["characterForm"]||row["registeredPoseSha256"]!=policy["registeredPoseSha256"]
+                ||row["configurationSha256"]!=policy["equippedConfigurationSha256"]{
+                return Err("E_SCOPE: actual hull sources must independently establish this exact pose and one-element configuration".into());
+            }
+            source_pins(row,&mut seen,b,c)?;
+        }
+        let mut pixels=size(&policy["maximumAggregatePairPixels"])?;
+        let mut bytes=size(&policy["maximumAggregateEncodedBytes"])?;
+        let mut aggregate=bytes;
+        let mut pairs=Vec::new();
+        for row in captures{
+            b.reserve(512)?;
+            let pair=Pair::admit(row,request,policy,&s,&mut seen,&mut pixels,b,c)?;
+            for state in ["bare","equipped"]{
+                b.charge(32,c)?;
+                let source=&row[state];let input=&source["nativeDepthInput"];
+                let actual=input.get("nativeBytes").unwrap_or(input).as_array().ok_or("E_EVIDENCE: exact paired original depth bytes")?.len();
+                if actual!=size(&source["nativeDepth"]["encodedBytes"])?||actual>64<<20{
+                    return Err("E_LIMIT: actual exact encoded pair member byte extent".into());
+                }
+                aggregate=aggregate.checked_sub(actual).ok_or("E_LIMIT: all captured paired originals must fit the actual encoded-byte admission")?;
+            }
+            pairs.push(pair);
+        }
+        let heldout=pairs.iter().filter(|v|v.heldout).count();
+        if heldout<s.min_check||pairs.len()-heldout<s.min_fit{return Err("E_EVIDENCE: independent controlled fit and heldout partitions unavailable".into());}
+        b.reserve(u64::try_from(triangles.len())?.checked_mul(1280)
+            .ok_or("E_LIMIT: actual body/equipment assignments and editable incidence")?)?;
+        let mut votes=(0..triangles.len()).map(|_|FaceDecision::default()).collect::<Vec<_>>();
+        let mut diagnostics=Vec::new();
+        for pair in &pairs{
+            let result=compare(pair,vertices,triangles,near,&s,&mut votes,&mut bytes,b,c)?;
+            b.reserve(256)?;diagnostics.push(result);
+        }
+        let mut labels=Vec::new();let mut assignments=Vec::new();let mut resolved=[0usize;2];
+        for (face,vote) in votes.into_iter().enumerate(){
+            b.charge(32,c)?;
+            let (label,state)=classification(&vote,&s);
+            if let Some(label)=label{resolved[label]+=1;}
+            labels.push(label);
+            assignments.push(json!({"sourceFace":face,"class":label.map(|v|if v==BODY{"body"}else{"separable-equipment"}),
+                "state":state,"body":{"fitPairs":vote.fit[BODY],"heldoutPairs":vote.heldout[BODY],"witnessed":vote.observed[BODY]},
+                "equipment":{"fitPairs":vote.fit[EQUIPMENT],"heldoutPairs":vote.heldout[EQUIPMENT],"witnessed":vote.observed[EQUIPMENT]}}));
+        }
+        let regions=extract_regions(&labels,vertices,triangles,policy,&request["frame"],b,c)?;
+        let mut result=json!({"schema":"asterion.character-controlled-body-equipment-membership/1",
+            "state":if resolved[0]+resolved[1]>0{"independent-partial-native-body-equipment-representations"}else{"unresolved-controlled-membership"},
+            "actualBodyFaces":resolved[BODY],"actualSeparableEquipmentFaces":resolved[EQUIPMENT],
+            "unresolvedFaces":triangles.len()-resolved[0]-resolved[1],"characterForm":policy["characterForm"],
+            "frame":request["frame"],"component":request["component"],"registeredPoseSha256":policy["registeredPoseSha256"],
+            "bareConfigurationSha256":policy["bareConfigurationSha256"],"equippedConfigurationSha256":policy["equippedConfigurationSha256"],
+             "actualTraceBandRowsMaximum":s.band,"coverageSubdivisions":s.cells,"minimumSamplesPerCell":s.floor,"existingEquipment":policy["existingEquipment"],
+            "scope":"Actual equipped shell facets observed from separately fit and held-out controlled body/equipment depth pairs. Mixed, missing and contradictory evidence remains unresolved. Hidden bare body was not fabricated.",
+            "canonicalMutation":false});
+        result["faceAssignments"]=Value::Array(assignments);result["regions"]=regions;
+        result["actualPairedCaptures"]=Value::Array(diagnostics);Ok(result)
+    })?;
+    let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(retained)?;Ok(result)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use image::ImageEncoder;
+    use sha2::{Digest,Sha256};
+
+    fn encoded_depth(codes:impl IntoIterator<Item=u16>,w:u32,h:u32)->Vec<u8>{
+        let bytes=codes.into_iter().flat_map(u16::to_ne_bytes).collect::<Vec<_>>();
+        let mut png=Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(&bytes,w,h,image::ExtendedColorType::L16).unwrap();
+        png
+    }
+    fn pair(view:usize,mixed:bool)->Value{
+        let root=format!("paired-study-{view}");let session=format!("paired-study-session-{view}");
+        let partition=if view==0{"fit"}else{"heldout"};
+        let extent=[96u32,40u32];let [w,h]=extent;
+        let origin=(4+2*view) as f64;
+        let axial_offset=view as f64;
+        let range=1.+axial_offset;
+        let focal=24.*range;
+        let camera=[[focal,0.,origin,origin*axial_offset],[0.,focal,origin,origin*axial_offset],[0.,0.,1.,axial_offset]];
+        let gray=|d:f64|(d*10000.).round()as u16;
+        let raster=|bare:bool|encoded_depth((0..h).flat_map(|_|(0..w).map(move|x|{
+            let x=(f64::from(x)+0.5-origin)/24.;
+            if !bare{gray(range)}
+            else if x<1.1{gray(range)}
+            else if x<2.3{if mixed&&x<1.55{gray(range)}else{gray(range+0.5)}}
+            else{0}
+        })),w,h);
+        let member=|name:&str,original:Vec<u8>,configuration:char|{
+            let capture=format!("{root}-{name}");let sha=format!("{:x}",Sha256::digest(&original));
+            json!({"schema":"asterion.character-controlled-depth-member/1","evidenceRoot":capture,"captureLineage":[session],
+                "configurationSha256":configuration.to_string().repeat(64),"frame":"part","component":"whole-character","extent":extent,
+                "camera":camera,"cameraCalibrationSha256":"7".repeat(64),"registeredPoseSha256":"3".repeat(64),"characterForm":"local-form",
+                "nativeDepth":{"schema":"asterion.character-calibrated-original-depth/1","captureRoot":capture,
+                    "frame":"part","component":"whole-character","extent":extent,"pixelConvention":"top-left-pixel-cell","mime":"image/png",
+                    "kind":"first-visible-axial-depth-rounded","units":"m","sourceRoot":format!("{capture}-depth-original"),
+                    "sha256":sha,"encodedBytes":original.len(),"metresPerCode":0.0001,"offsetMetres":0.,"maximumAbsoluteErrorMetres":0.0001,"invalidCodes":[0]},
+                "nativeDepthInput":{"nativeBytes":original}})
+        };
+        json!({"schema":"asterion.character-controlled-depth-pair/1","evidenceRoot":root,"partition":partition,
+            "sourceWork":format!("pair-work-{view}"),"captureLineage":[session],"frame":"part","component":"whole-character","characterForm":"local-form",
+            "registeredPoseSha256":"3".repeat(64),"bareConfigurationSha256":"4".repeat(64),"equippedConfigurationSha256":"5".repeat(64),
+            "elementIdentity":"independent-cloak","controlledChange":"single-removable-element-other-surface-state-held","bareScene":"body-only-reference",
+            "depthSupport":"outward-first-hit-over-registered-pixel-localization","pixelConvention":"top-left-pixel-cell",
+            "units":"m","extent":extent,"camera":camera,"pixelLocalizationError":0.001,"cameraCalibrationSha256":"7".repeat(64),
+            "bare":member("bare",raster(true),'4'),"equipped":member("equipped",raster(false),'5')})
+    }
+    fn operation(mixed:bool)->(Value,Value,[Value;1]){
+        let captures=[pair(0,false),pair(1,mixed)];
+        let pins=captures.iter().map(|view| {
+            let resource=|role:&str|json!({"sourceRoot":view[role]["nativeDepth"]["sourceRoot"],"captureRoot":view[role]["evidenceRoot"],
+                "sha256":view[role]["nativeDepth"]["sha256"],"encodedBytes":view[role]["nativeDepth"]["encodedBytes"]});
+            (view["evidenceRoot"].as_str().unwrap().to_owned(),json!({"partition":view["partition"],"bare":resource("bare"),"equipped":resource("equipped")}))
+        }).collect::<serde_json::Map<String,Value>>();
+        (json!({"component":"whole-character","frame":"part","membershipPairs":captures}),
+        json!({"schema":"asterion.character-controlled-body-equipment-policy/1","component":"whole-character","characterForm":"local-form",
+            "registeredPoseSha256":"3".repeat(64),"bareConfigurationSha256":"4".repeat(64),"equippedConfigurationSha256":"5".repeat(64),
+            "existingEquipment":{"kind":"clothing","name":"cloak","elementIdentity":"independent-cloak"},
+            "pairPins":pins,"maximumPixelsPerPair":3840,"maximumAggregatePairPixels":7680,"maximumAggregateEncodedBytes":1048576,
+            "coverageSubdivisions":3,"minimumSamplesPerCell":2,"minimumFitPairs":1,"minimumHeldoutPairs":1,
+            "maximumPixelLocalizationError":0.01,"maximumShellDepthMismatchMetres":0.001,"maximumFirstHitDepthIntervalMetres":0.001,
+             "maximumSameSurfaceSeparationMetres":0.001,"minimumEquipmentDepthDifferenceMetres":0.05,"maximumRegions":12,"maximumRowsPerTraceBand":11}),
+        [json!({"characterForm":"local-form","registeredPoseSha256":"3".repeat(64),"configurationSha256":"5".repeat(64),
+            "evidenceRoot":"source-equipped-shell","sourceWork":"shell-acquisition-work","captureLineage":["shell-source-capture-id"]})])
+    }
+    fn classify_fixture(request:&Value,policy:&Value,shell:&[Value])->Result<Value>{
+        let vertices=[[0.,0.,1.],[0.,1.,1.],[1.,0.,1.],[1.2,0.,1.],[1.2,1.,1.],[2.2,0.,1.],
+            [2.4,0.,1.],[2.4,1.,1.],[3.4,0.,1.]];
+        separate(request,policy,shell,&vertices,&[[0,1,2],[3,4,5],[6,7,8]],0.001,&mut Budget::new(1<<27,1<<28),&AtomicBool::new(false))
+    }
+    #[test]
+    fn actual_independent_controlled_originals_separate_body_and_equipment_open_facets_and_keep_no_returns_unknown(){
+        let (request,policy,shell)=operation(false);
+        let output=classify_fixture(&request,&policy,&shell).unwrap();
+        assert_eq!(output["actualBodyFaces"],1);
+        assert_eq!(output["actualSeparableEquipmentFaces"],1);
+        assert_eq!(output["unresolvedFaces"],1);
+        assert_eq!(output["faceAssignments"][0]["class"],"body");
+        assert_eq!(output["faceAssignments"][1]["class"],"separable-equipment");
+        assert!(output["faceAssignments"][2]["class"].is_null());
+        let separable=&output["regions"][1];
+        assert_eq!(separable["existingEquipmentIdentity"],"independent-cloak");
+        assert_eq!(separable["native"]["triangles"],json!([[0,1,2]]));
+        assert_eq!(separable["native"]["isolation"]["owner"],"independent-cloak");
+        assert_eq!(separable["exactNativeElementIsolationReopened"],true);
+        assert_eq!(separable["sourceVertexIndices"],json!([3,4,5]));
+        assert_eq!(separable["surfaceBoundary"].as_array().unwrap().len(),3);
+        assert_eq!(separable["newBoundaryCaps"],false);
+        assert_eq!(output["canonicalMutation"],false);
+    }
+    #[test]
+    fn independent_heldout_disagreement_preserves_a_mixed_hypothesis_instead_of_guessing_component_identity(){
+        let (mut request,policy,shell)=operation(true);
+        let output=classify_fixture(&request,&policy,&shell).unwrap();
+        assert_eq!(output["faceAssignments"][1]["state"],"unresolved-mixed-body-equipment-facet");
+        assert!(output["faceAssignments"][1]["class"].is_null());
+        request["membershipPairs"][1]["bare"]["captureLineage"]=json!(["paired-study-session-0"]);
+        assert!(classify_fixture(&request,&policy,&shell).unwrap_err().to_string().contains("must not reuse"));
+    }
+}

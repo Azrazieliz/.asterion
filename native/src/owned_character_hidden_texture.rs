@@ -1,7 +1,7 @@
 //! Transfer actual independently repeated, registered pigment variation into
 //! editable charts on the verified hidden interior of the *completed* patch.
 //! The target foreground is geometry evidence only, never a texture donor.
-use super::{camera_sign,count,digest_pin,positive,project,texture,texture_sample,trace_with_uncertainty,tuple,values,
+use super::{camera_sign,count,coverage_cell,digest_pin,positive,project,texture,texture_sample,trace_with_uncertainty,tuple,values,
     Interval,Matrix,Pixel,Point,Projected};
 use super::super::{depth,mask,texture_preview};
 use crate::{owned_inference::Budget,Result};
@@ -160,19 +160,6 @@ fn decode_color(view:&View<'_>,aggregate:&mut usize,b:&mut Budget,c:&AtomicBool)
     Ok(decoded)
 }
 
-// Each accepted view must independently see all n² small triangles on the
-// actual face. A sample with an uncertainty envelope straddling a cell's
-// boundary can validate a prediction but cannot establish covered area.
-fn coverage_cell(sample:&texture::Sample,n:usize)->Option<usize>{
-    let resolution=n as f64;
-    let u=sample.weights[0]*resolution;let v=sample.weights[1]*resolution;
-    let error=sample.localization_error*resolution+resolution*64.*f64::EPSILON;
-    let i=u.floor();let j=v.floor();
-    if u-error<=i||v-error<=j||u+error>=i+1.||v+error>=j+1.||i+j>=resolution{return None;}
-    let diagonal=(u-i)+(v-j);
-    let second=if diagonal+error<1.{false}else if diagonal-error>1.&&i+j+1.<resolution{true}else{return None;};
-    Some(2*(i as usize*n+j as usize)+usize::from(second))
-}
 struct FaceCoverage{
     cells:Vec<usize>,reached:usize,
 }
@@ -257,7 +244,7 @@ fn collect<'a>(view:&View<'a>,policy:&Value,vertices:&[Point],triangles:&[[usize
             }
             let Some(rgb)=pixel.rgb else{continue;};
             let Some(sample)=texture_sample(hit,rgb) else{continue;};
-            if let Some(cell)=coverage_cell(&sample,n){
+            if let Some(cell)=coverage_cell(sample.weights,sample.localization_error,n){
                 if !coverage.contains_key(&hit.face){
                     b.reserve(u64::try_from(cells)?.checked_mul(64).and_then(|v|v.checked_add(512))
                         .ok_or("E_LIMIT: actual per-face texture coverage accumulation")?)?;

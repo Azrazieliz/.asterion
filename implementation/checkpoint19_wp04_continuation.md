@@ -1493,6 +1493,14 @@ continuation. No other branch is merged or changed.
   geometry, contacts, repeat materials or nonperiodic functions.
   Future source fixtures were not executed.
 
+- K01 now can derive actual open body/removable-element surface regions
+  from independently held-out paired body-only/equipped depth captures of
+  the same registered Character state. Exact first-hit and closer-surface
+  predicates check the existing qualified shell; ambiguous, missing or
+  contradictory regions stay unresolved. Known enrolled equipment can
+  be isolated through its existing identity without inventing a label
+  or a hidden bare body. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

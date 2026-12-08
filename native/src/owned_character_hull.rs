@@ -311,6 +311,12 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     let raw=request["views"].as_array().filter(|v|v.len()>=3).ok_or("E_EVIDENCE: multi-view and heldout silhouette witnesses")?;
     let frame=request["frame"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: exact metric reconstruction frame")?;
     let component=request["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual Character component scope")?;
+    let separate=request["inferBodyEquipmentMembership"]==true;
+    let pair_policy=&policy["bodyEquipmentMembership"];
+    if separate&&(pair_policy.is_null()||request["component"]!=pair_policy["component"])
+        ||!separate&&!request["membershipPairs"].is_null(){
+        return Err("E_SCOPE: require exact enrolled independently controlled pairs for this actual equipped Character hull".into());
+    }
     if raw.len()>count(&policy["maximumViews"])?{return Err("E_LIMIT: actual silhouette view count".into());}
     let origin=tuple::<3>(&request["origin"])?;let cell=positive(&request["cellMetres"])?;
     let axes=values(&request["grid"],3)?;let grid=[count(&axes[0])?,count(&axes[1])?,count(&axes[2])?];
@@ -339,6 +345,10 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     for row in raw{
         b.charge(1,c)?;
         if row["frame"]!=frame||row["component"]!=component{return Err("E_SCOPE: actual registered Character frame and identity differ".into());}
+        if separate&&(row["characterForm"]!=pair_policy["characterForm"]||row["registeredPoseSha256"]!=pair_policy["registeredPoseSha256"]
+            ||row["configurationSha256"]!=pair_policy["equippedConfigurationSha256"]){
+            return Err("E_SCOPE: native hull evidence does not establish this Character in the same equipped registered pose".into());
+        }
         let observed=view(row,policy,&mut pixels,&mut encoded_masks,&mut encoded_depth,b,c)?;
         if let Some(hash)=row["nativeMask"]["sha256"].as_str(){
             b.reserve(256)?;
@@ -463,6 +473,11 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
         return Ok(unresolved("heldout-native-depth-does-not-support-the-actual-emitted-shell",
             json!({"silhouetteHeldout":checks,"actualShellDepthVerification":depth_shell})));
     }
+    let membership=if separate{
+        if qualified_mesh{
+            appearance::separate_body_equipment(request,pair_policy,raw,&vertices,&triangles,near,b,c)?
+        }else{json!({"state":"unresolved-no-independently-qualified-equipped-shell","faceAssignments":null,"regions":null,"canonicalMutation":false})}
+    }else{Value::Null};
     let infer_color=request["inferAppearance"]==true;
     let semantic_layer=&request["semanticLayer"];
     let infer_texture=request["inferTexture"]==true;
@@ -501,7 +516,7 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
         "evidenceRoot":v.source,"partition":if v.heldout{"heldout"}else{"fit"},"observation":v.mask_provenance})).collect::<Vec<_>>();
     let depth_originals=views.iter().filter(|v|!v.depth_provenance.is_null()).map(|v|json!({
         "evidenceRoot":v.source,"partition":if v.heldout{"heldout"}else{"fit"},"observation":v.depth_provenance})).collect::<Vec<_>>();
-    Ok(json!({"state":"inferred-supported-envelope","canonicalMutation":false,"heldout":checks,"originalMaskObservations":originals,
+    let mut result=json!({"state":"inferred-supported-envelope","canonicalMutation":false,"heldout":checks,"originalMaskObservations":originals,
         "originalDepthObservations":depth_originals,"actualShellDepthVerification":depth_shell,
         "freeSpaceCarvedCells":free_carved,"representation":{"frame":frame,"units":"m","component":component,
             "vertices":qualified_mesh.then_some(vertices),"triangles":qualified_mesh.then_some(triangles),
@@ -510,7 +525,9 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,"appearance":diffuse,"semanticRegions":semantics,"texture":texture,"texturePreview":preview,"regionalReflectance":reflectance,"regionalReflectanceView":reflectance_result,
             "shellVerification":{"state":if qualified_mesh{"closed-oriented-manifold-grid-shell"}else{"unresolved-nonmanifold-grid-shell"},
                 "firstCounterexample":defect,"scope":"directed edge pairs and connected simple vertex links"},
-            "qualification":"heldout conservative projection, not material or physical-solid certification"}}))
+            "qualification":"heldout conservative projection, not material or physical-solid certification"}});
+    if separate{result["representation"]["bodyEquipmentMembership"]=membership;}
+    Ok(result)
 }
 
 // Independent incidence over already reconstructed native cells of one metric
