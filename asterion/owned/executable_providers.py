@@ -42,6 +42,17 @@ def spatial_schema(limits):
     material = object_schema({"id": label, "base_color": array({**number, "minimum":0, "maximum":1},4,4),
         "metallic": {**number,"minimum":0,"maximum":1}, "roughness": {**number,"minimum":0,"maximum":1},
         "native_controls": vec(6)})
+    # Optional native appearance fields stay operative when this structure
+    # becomes the actual E04 posed scene. No emission/transmission is invented
+    # for a material whose admitted candidate did not contain it.
+    material["properties"].update({
+        "emissive": array({**number, "minimum": 0},3,3),
+        "doubleSided": {"type":"boolean"},
+        "nativeRayTransmission": object_schema({
+            "schema":{"const":"asterion.native-rgb-surface-light-transmission/1"},
+            "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)
+        })
+    })
     joint = object_schema({"id": label, "parent": {"oneOf":[{"type":"null"},integer]}, "translation":vec(3),
         "rotation":vec(4),"scale":array({**number,"minimum":1e-8},3,3),"axis":vec(3),"limits":vec(2)})
     component = object_schema({"id":label,"vertices":array(vec(3),limits["vertices"],3),

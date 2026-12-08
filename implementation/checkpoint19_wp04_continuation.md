@@ -3355,3 +3355,11 @@ a distinct two-coordinate trajectory with analytically nonzero cross
 terms, then checks that substituting a diagonal metric cannot verify
 the same trajectory. No new state-dependent metric, arbitrary
 nonlinear forces or nonrepresentable impact clock is claimed.
+
+The E04-owned spatial scene and motion candidate decoders now admit
+the actual optional emission, sidedness, RGB transmission and hemisphere
+emitter controls. These are passed through the same owned scene and view
+used by ordinary and task-continuation rendering. The structured
+candidate fixtures check legacy omission and actual bound values;
+render admission still requires the hemisphere sample grant and signed
+view/material law. This does not invent lighting evidence for a model.
