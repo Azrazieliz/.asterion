@@ -901,6 +901,15 @@ continuation. No other branch is merged or changed.
   does not certify rendered material response. Deferred source fixtures
   vary actual source rest joint data, inverse bind and context geometry.
 
+- E04's actual collision-bound viewport now observes posed shading inputs
+  independently after deformation. All consumed native vertex UV and
+  color rows must remain exact at display precision; final-world normals
+  are compared against an independent oriented-face accumulation, with
+  unsupported/degenerate rows reported separately. An explicitly declared
+  chord tolerance may gate acceptance for the eligible normal domain.
+  This is a sampled observation, not continuous normal or pixel-lighting
+  equivalence. See `native/src/scene_pose_surface_observation.rs`; fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

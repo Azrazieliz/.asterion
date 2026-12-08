@@ -1135,6 +1135,7 @@ fn bind_rendered_topology(native:&Value,rendered:&Asset,proof:&Value,c:&AtomicBo
     if vertex_base!=vertices.len()||face_base!=faces.len(){return Err("E_BINDING: extra primitives outside the rendered universe".into());}
     Ok(())
 }
+#[path="scene_pose_surface_observation.rs"]mod posed_surface_observation;
 fn bind_rendered_joint_authority(native:&Value,geometry:&Value,b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<()>{
     let observed=native["joints"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let proved=geometry["jointEnvelopes"].as_array().ok_or("E_BINDING: complete signed joint envelope enumeration")?;
@@ -1178,7 +1179,7 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     let frame=asset.render_observed(width,height,&view,&bounded,cancel,per_fragment,&mut projection);
     let work=fixed.checked_add(projection).ok_or("E_LIMIT: scene total work")?;
     *observed=work;let frame=frame?;
-    let mut position_agreement=Value::Null;
+    let mut position_agreement=Value::Null;let mut sampled_shading=Value::Null;
     if let Some((geometry,policy))=collision{
         bind_rendered_topology(native,&frame.evaluated,geometry,cancel)?;
         let mut points=frame.evaluated.instances.iter().flat_map(|instance|
@@ -1193,12 +1194,16 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         *observed=work.checked_add(meter.work).ok_or("E_LIMIT: mechanical comparison work")?;
         position_agreement=receipt?;
         if points.next().is_some(){return Err("E_BINDING: unchecked evaluated renderer position".into());}
+        drop(points);
+        let shading=posed_surface_observation::observe(native,&frame.evaluated,policy,&mut meter,cancel);
+        *observed=work.checked_add(meter.work).ok_or("E_LIMIT: mechanical shading observation work")?;
+        sampled_shading=shading?;
     }
     let work=*observed;
     let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
         "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
     let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height,"view":view.value(),"faces":faces,
-        "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
+        "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
         "faceIdUncovered":u32::MAX,"renderer":"direct GGX and explicit ambient; no shadows or global illumination","work":work,
         "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});
     check(cancel)?;let Rendered{rgba,depth,ids,..}=frame.rendered;
