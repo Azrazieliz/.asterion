@@ -69,9 +69,57 @@ impl Dolly{
         if after==self.keys.len()||self.interpolation==Interpolation::Step{return Ok(first.eye);}
         let last=self.keys[after];
         let mix=((time-first.time)/(last.time-first.time)).clamp(0.,1.);
-        let position=std::array::from_fn(|i|((1.-mix)*f64::from(first.eye[i])+mix*f64::from(last.eye[i]))as f32);
+        let position=std::array::from_fn(|i|if first.eye[i]==last.eye[i]{first.eye[i]}
+            else{((1.-mix)*f64::from(first.eye[i])+mix*f64::from(last.eye[i]))as f32});
         if position.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite interpolated camera eye".into());}
         Ok(position)
+    }
+    pub(crate) fn step_eye(&self,time:[u64;2])->[f32;3]{
+        let at=self.keys.partition_point(|key|compare(key.rational,time)!=std::cmp::Ordering::Greater);
+        self.keys[at.saturating_sub(1)].eye
+    }
+    pub(crate) fn check_step_knots(&self,times:&[Value],b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<()>{
+        if self.interpolation!=Interpolation::Step{return Ok(());}
+        let mut i=0usize;
+        for time in times{
+            b.charge(32,c)?;
+            if i>=self.keys.len(){break;}
+            match compare(self.keys[i].rational,exact_time(time)?){
+                std::cmp::Ordering::Less=>return Err("E_CLOCK: a moving-camera STEP requires one actual independently verified solver boundary".into()),
+                std::cmp::Ordering::Equal=>i+=1,
+                _=>(),
+            }
+        }
+        if i!=self.keys.len(){return Err("E_CLOCK: incomplete moving-camera STEP/solver incidence".into());}Ok(())
+    }
+    pub(crate) fn linear_eye_range(&self,time:crate::owned_mechanics::interval::Range,
+        b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<[crate::owned_mechanics::interval::Range;3]>{
+        use crate::owned_mechanics::interval::Range;
+        if !time.defined||self.interpolation!=Interpolation::Linear{return Err("E_BINDING: finite continuous authored camera range".into());}
+        let first=time.low.clamp(self.keys[0].time,self.keys[self.keys.len()-1].time);
+        let last=time.high.clamp(self.keys[0].time,self.keys[self.keys.len()-1].time);
+        let mut low=[f64::INFINITY;3];let mut high=[f64::NEG_INFINITY;3];
+        let start=self.keys.partition_point(|key|key.time<first).saturating_sub(1);
+        for pair in self.keys[start..].windows(2){
+            b.charge(96,c)?;
+            if pair[0].time>last{break;}
+            if pair[1].time<first{continue;}
+            let evaluation=Range::interval(first.max(pair[0].time),last.min(pair[1].time));
+            // Follow the same rounded denominator as the viewport. The
+            // directed range encloses every binary64 phase/mix expression
+            // before the renderer's monotone final binary32 conversion.
+            let dt=pair[1].time-pair[0].time;
+            let fraction=evaluation.sub(Range::exact(pair[0].time)).div(Range::exact(dt));
+            if !fraction.defined{return Err("E_NUMERIC: moving camera interpolation loses its bounded clock".into());}
+            let mix=Range::interval(fraction.low.clamp(0.,1.),fraction.high.clamp(0.,1.));
+            for i in 0..3{
+                let a=Range::exact(f64::from(pair[0].eye[i]));let z=Range::exact(f64::from(pair[1].eye[i]));
+                let value=if a.low==z.low{a}else{Range::exact(1.).sub(mix).mul(a).add(mix.mul(z))};
+                if !value.defined{return Err("E_NUMERIC: continuous camera eye range unavailable".into());}
+                low[i]=low[i].min(f64::from(value.low as f32));high[i]=high[i].max(f64::from(value.high as f32));
+            }
+        }
+        Ok(std::array::from_fn(|i|Range::interval(low[i],high[i])))
     }
     pub(crate) fn value(&self)->Value{
         json!({"schema":"asterion.native-fixed-basis-camera-dolly/1",

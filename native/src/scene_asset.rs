@@ -804,9 +804,6 @@ pub(crate) struct EventPerspective{
     pub scale:f64,pub near:f64,pub far:f64,pub width:f64,pub height:f64,
 }
 pub(crate) fn event_perspective(view:&Value,extent:&Value)->Result<EventPerspective>{
-    if !view["cameraDolly"].is_null(){
-        return Err("E_CAPABILITY: moving-camera visibility requires a separately verified continuous native camera interval".into());
-    }
     let view=NativeView::from_value(view)?;
     let explicit=view.camera.as_ref().filter(|v|v.orthographic_height.is_none())
         .ok_or("E_SCOPE: continuous spatial visibility requires the actual explicit perspective camera")?;
@@ -1334,7 +1331,14 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         dolly.validate_extent(&times[0],&times[times.len()-1])?;
         let camera=view.camera.as_mut().ok_or("E_BINDING: native camera path has no original clip-space basis")?;
         if camera.position!=dolly.keys[0].eye{return Err("E_BINDING: source camera path starts from a different eye".into());}
-        let eye=dolly.sample(view.time)?;camera.with_dolly_eye(eye);
+        let source_clock=crate::scene_camera_dolly::exact_time(&settings["cameraSourceTime"])?;
+        if source_clock[0] as f64/source_clock[1] as f64!=view.time{
+            return Err("E_CLOCK: native rendered camera clock does not match the retained source sample".into());
+        }
+        let eye=if dolly.interpolation==crate::scene_camera_dolly::Interpolation::Step{
+            dolly.step_eye(source_clock)
+        }else{dolly.sample(view.time)?};
+        camera.with_dolly_eye(eye);
         camera_observation=json!({"state":"exact-authored-clock-fixed-basis-camera-sampled","actualEye":eye,"keyCount":count,
             "interpolation":authored["interpolation"],"sourceClockBound":true});
     }

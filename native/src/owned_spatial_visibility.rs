@@ -3,6 +3,7 @@
 //! material can still make a geometrically visible point transparent.
 use super::{bytes,clock_projection,evaluate,real,shape,size,Anchor,Budget,Path,Range,Result,State,Value,ZERO};
 use crate::scene_asset::{event_perspective,EventPerspective};
+use crate::scene_camera_dolly::{exact_time,Dolly,Interpolation};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 type Point=[Range;3];
@@ -11,7 +12,7 @@ fn sub(a:Point,z:Point)->Point{std::array::from_fn(|i|a[i].sub(z[i]))}
 fn dot(a:Point,z:Point)->Range{a.into_iter().zip(z).fold(ZERO,|sum,(a,z)|sum.add(a.mul(z)))}
 fn cross(a:Point,z:Point)->Point{std::array::from_fn(|i|a[(i+1)%3].mul(z[(i+2)%3]).sub(a[(i+2)%3].mul(z[(i+1)%3])))}
 
-pub(super) struct Scope<'a>{camera:EventPerspective,subject:&'a Value,chosen:&'a Anchor<'a>,phases:BTreeSet<&'a str>,margin:f64,triangles:Vec<[usize;3]>,target:usize}
+pub(super) struct Scope<'a>{camera:EventPerspective,dolly:Option<Dolly>,subject:&'a Value,chosen:&'a Anchor<'a>,phases:BTreeSet<&'a str>,margin:f64,triangles:Vec<[usize;3]>,target:usize}
 impl<'a> Scope<'a>{
     pub(super) fn read(scope:&'a Value,request:&'a Value,actor:&'a Anchor<'a>,target:&'a Anchor<'a>,recovery:&'a Anchor<'a>,geometry:&Value,
         view:&Value,extent:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
@@ -49,6 +50,15 @@ impl<'a> Scope<'a>{
             return Err("E_SCOPE: continuous visible anchor must lie strictly inside its actual oriented face".into());
         }
         let camera=event_perspective(view,extent)?;
+        let dolly=if view["cameraDolly"].is_null(){None}else{
+            let count=Dolly::count(&view["cameraDolly"])?;
+            b.reserve(bytes(count,192)?)?;b.charge(u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: moving camera evidence admission")?,c)?;
+            let track=Dolly::read(&view["cameraDolly"],c)?;
+            if track.keys[0].eye.map(f64::from)!=camera.eye{
+                return Err("E_BINDING: actual moving visibility eye starts outside the authored view basis".into());
+            }
+            Some(track)
+        };
         let margin=real(&scope["minimumScreenMarginPixels"])?;
         if margin<=0.||margin>=0.5*camera.width.min(camera.height){return Err("E_SCOPE: positive open viewport margin for continuous visibility".into());}
         let rows=geometry["triangles"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual visibility triangle universe")?;
@@ -67,11 +77,12 @@ impl<'a> Scope<'a>{
             if indices.iter().any(|i|*i>=vertices){return Err("E_BINDING: visibility surface escapes actual native vertex incidence".into());}
             triangles.push(indices);
         }
-        Ok(Self{camera,subject,chosen,phases,margin,triangles,target:target.ok_or("E_BINDING: actual visibility target face disappeared")?})
+        Ok(Self{camera,dolly,subject,chosen,phases,margin,triangles,target:target.ok_or("E_BINDING: actual visibility target face disappeared")?})
     }
     pub(super) fn applies(&self,phase:&str)->bool{self.phases.contains(phase)}
     pub(super) fn identity(&self)->Value{json!({"subject":self.subject,"nativeViewBasisPinned":true,
-        "projection":"perspective","minimumScreenMarginPixels":self.margin,"geometryOnly":true})}
+        "projection":"perspective","minimumScreenMarginPixels":self.margin,"geometryOnly":true,
+        "movingCameraEyeBound":self.dolly.is_some()})}
 }
 /// Rebind each actual collision triangle to its rendered source
 /// material slot. Filter only a proved whole-face native MASK gate:
@@ -178,10 +189,10 @@ fn ray_against(eye:Point,p:Point,tri:[Point;3])->ResultCell{
     ResultCell::Unknown
 }
 fn cell(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<ResultCell>{
-    cell_with_masks(scope,vertices,path,time,u,program,None,b,c)
+    cell_with_masks(scope,vertices,path,time,u,program,None,None,b,c)
 }
 fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:Range,program:&Value,masks:Option<(&MaskTimeline<'_>,usize)>,
-    b:&mut Budget,c:&AtomicBool)->Result<ResultCell>{
+    step_eye:Option<[f32;3]>,b:&mut Budget,c:&AtomicBool)->Result<ResultCell>{
     let live=b.live_bytes;
     let result=(||->Result<ResultCell>{
         let coordinates=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
@@ -196,7 +207,12 @@ fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:
         let [a,z,q]=scope.triangles[scope.target].map(|i|world[i]);
         let weights=scope.chosen.weights;
         let p=std::array::from_fn(|i|a[i].mul(weights[0]).add(z[i].mul(weights[1])).add(q[i].mul(weights[2])));
-        let eye=exact(scope.camera.eye);
+        let eye=if let Some(value)=step_eye{exact(value.map(f64::from))}
+            else if let Some(track)=&scope.dolly{
+                let clock=state.time.ok_or("E_CLOCK: continuous actual camera/geometry time binding")?;
+                track.linear_eye_range(clock,b,c)?
+            }else{exact(scope.camera.eye)};
+        if eye.iter().any(|axis|!axis.defined){return Ok(ResultCell::Unknown);}
         let offset=sub(p,eye);
         let depth=dot(offset,exact(scope.camera.forward));
         let axis=dot(cross(sub(z,a),sub(q,a)),sub(eye,a));
@@ -227,6 +243,10 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
         let vertices=geometry["vertices"].as_array().ok_or("E_BINDING: complete raw visibility domain")?;
         b.reserve(bytes(end.saturating_sub(start),1024)?.checked_add(bytes(depth as usize+2,64)?).ok_or("E_LIMIT: actual visibility output history")?)?;
         let mut intervals=Vec::new();let mut complete=true;
+        if let Some(track)=&scope.dolly{
+            track.validate_extent(times.first().ok_or("E_CLOCK: visibility start")?,times.last().ok_or("E_CLOCK: visibility end")?)?;
+            track.check_step_knots(times,b,c)?;
+        }
         for step in start..end{
             let target_hidden=masks.is_some_and(|m|m.hidden(scope.target,step)||m.hidden(scope.target,step+1));
             if target_hidden{
@@ -243,6 +263,9 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
                 for v in values{b.charge(4,c)?;out.push(real(v)?);}Ok(out)
             };
             let (time,dt)=clock_projection(&times[step],&times[step+1])?;
+            let (left_eye,right_eye)=if let Some(track)=scope.dolly.as_ref().filter(|v|v.interpolation==Interpolation::Step){
+                (Some(track.step_eye(exact_time(&times[step])?)),Some(track.step_eye(exact_time(&times[step+1])?)))
+            }else{(None,None)};
             let (a,z,av,zv)=(load(&states[step],"coordinates",b)?,load(&states[step+1],"coordinates",b)?,
                 load(&states[step],"velocity",b)?,load(&states[step+1],"velocity",b)?);
             if a.len()!=z.len()||a.len()!=av.len()||a.len()!=zv.len(){return Err("E_BINDING: actual visibility phase space".into());}
@@ -251,7 +274,7 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
             let (mut verified,mut obstruction,mut count,mut cursor)=(true,false,0usize,0.);
             while let Some((a,z,level))=work.pop(){
                 b.charge(12,c)?;
-                let proof=if count<maximum{count+=1;cell_with_masks(scope,vertices,&path,time,Range::interval(a,z),program,masks.map(|m|(m,step)),b,c)?}
+                let proof=if count<maximum{count+=1;cell_with_masks(scope,vertices,&path,time,Range::interval(a,z),program,masks.map(|m|(m,step)),left_eye,b,c)?}
                     else{ResultCell::Unknown};
                 if proof==ResultCell::Unknown&&count<maximum&&level<depth&&z-a>min{
                     let mid=a+(z-a)*0.5;
@@ -262,13 +285,13 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
             }
             if cursor!=1.{return Err("E_INVARIANT: geometric visibility did not cover an actual solver interval".into());}
             let changed=masks.is_some_and(|m|m.changes[step+1]);
-            let end_mask_checked=if let Some(m)=masks.filter(|_|changed){
-                // STEP changes can alter occluders at the exact right
-                // endpoint. Keep a distinct actual endpoint query rather
-                // than borrowing the left-hand material state.
+            let camera_changed=left_eye!=right_eye;
+            let true_end_checked=if changed||camera_changed{
+                // Sample both independent authored STEP authorities at
+                // the same exact right endpoint, not their left limits.
                 if count<maximum{
                     count+=1;
-                    let proof=cell_with_masks(scope,vertices,&path,time,Range::exact(1.),program,Some((m,step+1)),b,c)?;
+                    let proof=cell_with_masks(scope,vertices,&path,time,Range::exact(1.),program,masks.map(|m|(m,step+1)),right_eye,b,c)?;
                     verified&=proof==ResultCell::Clear;obstruction|=proof==ResultCell::Obstructed;true
                 }else{verified=false;false}
             }else{false};
@@ -276,10 +299,12 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
             b.reserve(1024)?;complete&=verified;
             intervals.push(json!({"solverInterval":step,"complete":verified,"observedGeometricSegmentObstruction":obstruction,
                 "actualMaterialVisibilityGateClosed":false,"rightEndpointMaterialStateChanged":changed,
-                "rightEndpointMaterialStateChecked":end_mask_checked,"visitedSubcells":count}));
+                "rightEndpointMaterialStateChecked":changed&&true_end_checked,"rightEndpointCameraStateChanged":camera_changed,
+                "rightEndpointCameraStateChecked":camera_changed&&true_end_checked,"visitedSubcells":count}));
         }
         Ok(json!({"complete":complete,"independentTriangleUniverse":scope.triangles.len(),"intervals":intervals,
-            "signedViewScope":scope.identity(),"wholeFaceMaskTransitionsBound":masks.is_some(),"rasterPixelVisibilityProved":false}))
+            "signedViewScope":scope.identity(),"wholeFaceMaskTransitionsBound":masks.is_some(),
+            "fixedBasisDollyIntervalsBound":scope.dolly.is_some(),"rasterPixelVisibilityProved":false}))
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{let e=super::super::held(value,b,c)?;b.reserve(e)?;}
@@ -337,6 +362,19 @@ mod tests{
         let concealed=observe(&scope,&second,&times,&states,0,1,false,&program,3,0.001,16,Some(&masks),&mut b,&c).unwrap();
         assert_eq!(concealed["complete"],false);
         assert_eq!(concealed["intervals"][0]["actualMaterialVisibilityGateClosed"],true);
+        let mut moving=view.clone();
+        moving["cameraDolly"]=json!({"schema":"asterion.native-fixed-basis-camera-dolly/1",
+            "times":[key(0),key(1)],"positions":[[0.,0.,2.],[0.25,0.,2.]],"interpolation":"linear"});
+        let tracking=Scope::read(&rule,&request,&a,&a,&a,&first,&moving,&extent,&mut b,&c).unwrap();
+        let travel=observe(&tracking,&first,&times,&states,0,1,false,&program,3,0.001,16,None,&mut b,&c).unwrap();
+        assert_eq!(travel["complete"],true);
+        assert_eq!(travel["fixedBasisDollyIntervalsBound"],true);
+        moving["cameraDolly"]["interpolation"]=json!("step");
+        moving["cameraDolly"]["positions"][1]=json!([20.,0.,2.]);
+        let cut=Scope::read(&rule,&request,&a,&a,&a,&first,&moving,&extent,&mut b,&c).unwrap();
+        let endpoint=observe(&cut,&first,&times,&states,0,1,false,&program,3,0.001,16,None,&mut b,&c).unwrap();
+        assert_eq!(endpoint["complete"],false);
+        assert_eq!(endpoint["intervals"][0]["rightEndpointCameraStateChecked"],true);
         let mut isolated=view;isolated["isolation"]=json!([0]);
         assert!(Scope::read(&rule,&request,&a,&a,&a,&first,&isolated,&extent,&mut b,&c).is_err());
     }

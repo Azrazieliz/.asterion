@@ -2248,8 +2248,11 @@ continuation. No other branch is merged or changed.
   all exactly representable source times and eye keys, the frustum, and
   the unchanged prior scene. Matching-aspect native animation and picking
   consume that conventional camera path. Nonportable ticks stay native and
-  the optional alternate abstains; changing orientation/lens and moving
-  camera line-of-sight remain distinct obligations.
+  the optional alternate abstains. Signed geometric visibility bounds the
+  actual translating eye over linear intervals and checks both camera and
+  material STEP state on exact enrolled endpoints. Native STEP raster
+  samples use the same rational clock. Changing orientation/lens and
+  rendered-pixel visibility remain distinct obligations.
 
 ## Open entry points
 

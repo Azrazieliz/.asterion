@@ -265,7 +265,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         Merge(V("prepared"),R(correctionSearch=G(state,"/search/trace"),retryProposal=V("retry")))))
     define("render",["state","time"],invoke("spatial_render",R(scene=G(state,"/animated"),extent=C([width,height]),
         collisionGeometry=G(state,"/solved/collisionGeometry"),view=Merge(G(state,"/view"),R(animation=C(0),
-            time={"op":"rational","value":V("time"),"float":True},loopAnimation=C(False))))))
+            time={"op":"rational","value":V("time"),"float":True},cameraSourceTime=V("time"),loopAnimation=C(False))))))
     define("step",["state","scope","captured","taskContext"],L([
         ("index",Len(G(state,"/frames"))),
         ("time",rat(G(state,"/motion/duration"),V("index"),G(state,"/frameCount"))),

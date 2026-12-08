@@ -350,7 +350,7 @@ def spatial_motion_program(namespace,plan,operations):
     # The owned production has exactly one native timeline. An inspection
     # camera request must not silently select rest pose or another animation.
     render_view=lambda time:merge(var("view"),record(animation=const(0),
-        time={"op":"rational","value":time,"float":True},loopAnimation=const(False)))
+        time={"op":"rational","value":time,"float":True},cameraSourceTime=time,loopAnimation=const(False)))
     rendered=map_(var("times"),"time",get(native_invocation(namespace,entries["spatial_render"],record(
         scene=var("animated"),extent=const([width,height]),collisionGeometry=get(var("solved"),"/collisionGeometry"),
         view=render_view(var("time")))),"/result"))
