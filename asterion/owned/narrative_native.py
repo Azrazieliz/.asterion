@@ -43,7 +43,8 @@ def rational(value, *, scale=None, offset=None):
 def narrative_functions(bounds):
     from .narrative_perspective_native import perspective_functions
     from .narrative_causal_windows_native import causal_window_functions
-    f = {**perspective_functions(bounds), **causal_window_functions()}
+    from .narrative_intent_native import intentional_action_functions
+    f = {**perspective_functions(bounds), **causal_window_functions(), **intentional_action_functions(bounds)}
     f["narrative.local"] = function(["table", "value"], both(
         compare("eq", get(var("value"), "/authority", None), const(LOCAL_AUTHORITY)),
         branch(compare("eq", var("table"), const("assertions")), compare("eq", get(var("value"), "/status", None), const("inferred")), const(True))))
@@ -51,13 +52,15 @@ def narrative_functions(bounds):
         compare("le", rational(get(var("fact"), "/start", 0)), rational(var("time"))),
         branch(compare("eq", get(var("fact"), "/end", None), const(None)), const(True), compare("gt", rational(get(var("fact"), "/end")), rational(var("time"))))))
     f["narrative.schema"] = function(["memory"], bind([
+        ("event_schema",branch(compare("gt",length(keys(get(var("memory"),"/goals",{}))),const(0)),
+            const(event_schema(bounds,with_intent=True)),const(event_schema(bounds)))),
         ("entity_schema", schema_object({
             "id": const({"type": "string", "minLength": 1, "maxLength": bounds["maximum_text_bytes"]}),
             "name": const({"type": "string", "minLength": 1, "maxLength": bounds["maximum_text_bytes"]}),
             "role": const({"type": "string", "minLength": 1, "maxLength": bounds["maximum_text_bytes"]}),
             "source": branch(compare("eq", length(keys(get(var("memory"), "/entities"))), const(0)), const({"type": "null"}),
                 record(oneOf=array(const({"type": "null"}), record(enum=keys(get(var("memory"), "/entities"))))))})),
-        ("replacements", record(entities=var("entity_schema"), events=const(event_schema(bounds)), assertions=const({
+        ("replacements", record(entities=var("entity_schema"), events=var("event_schema"), assertions=const({
             "type": "object", "additionalProperties": False, "required": ["entity", "property", "value", "start", "end"],
             "properties": {"entity": {"type": "string", "minLength": 1, "maxLength": bounds["maximum_text_bytes"]},
                 "property": {"type": "string", "minLength": 1, "maxLength": bounds["maximum_text_bytes"]},
@@ -73,7 +76,7 @@ def narrative_functions(bounds):
             ], schema_object({"table": record(const=var("table")), "id": record(const=at(var("row"), const(0))),
                 "before": record(const=at(var("row"), const(1))), "after": record(oneOf=array(const({"type": "null"}), var("replacement")))}))))}),
     ], schema_object({"entities": bounded_array(var("entity_schema"), const(bounds["maximum_entities"])),
-        "events": bounded_array(const(event_schema(bounds)), const(bounds["maximum_events"])),
+        "events": bounded_array(var("event_schema"), const(bounds["maximum_events"])),
         "structure": const({"type": "array", "maxItems": bounds["maximum_events"], "items": {"type": "string", "minLength": 1, "maxLength": bounds["maximum_text_bytes"]}}),
         "changes": record(type=const("array"), maxItems=branch(compare("eq", length(var("alternatives")), const(0)), const(0), const(sum(bounds[key] for key in ("maximum_entities", "maximum_events", "maximum_claims")))),
             items=branch(compare("eq", length(var("alternatives")), const(0)), const({"type": "null"}), record(oneOf=var("alternatives")))),
@@ -131,7 +134,7 @@ def narrative_functions(bounds):
             merge(var("old"), record(priorEnd=get(var("old"), "/end", None), end=get(var("event"), "/time"), endSource=get(var("event"), "/id"))), "independent-canon-protected-and-simultaneous-effects"), var("old"))))),
     ], set_(var("revised"), var("id"), merge(var("effect"), record(status=const("inferred"), source=get(var("event"), "/id"), start=get(var("event"), "/time"), end=const(None), authority=const(LOCAL_AUTHORITY)),
         branch(compare("in",const("viewpoints"),keys(var("event"))),record(viewpoints=get(var("event"),"/viewpoints")),const({}))))))
-    f["narrative.event"] = function(["state", "id", "memory", "protected"], bind([
+    f["narrative.event"] = function(["state", "id", "memory", "protected", "goals"], bind([
         ("event", at(get(var("memory"), "/events"), var("id"))),
         ("completed_causes",get(var("event"),"/completedCauses",[])),
         ("valid", require(both(compare("ge", rational(get(var("event"), "/time")), const(0)), compare("ge", rational(get(var("event"), "/duration")), const(0)),
@@ -150,17 +153,19 @@ def narrative_functions(bounds):
                 compare("eq", get(var("left"), "/entity"), get(var("right"), "/entity")), compare("eq", get(var("left"), "/property"), get(var("right"), "/property"))),
                 negate(call("narrative.claim-opposed",var("left"),var("right"))), const(True))))), const(True), "native-causality-subject-and-effect-consistency")),
         ("supports", map_(get(var("event"), "/preconditions"), "claim", call("narrative.support", var("claim"), get(var("state"), "/assertions"), get(var("event"), "/time")))),
+        ("intent",call("narrative.intentional-action",var("event"),merge(var("memory"),record(assertions=get(var("state"),"/assertions"))),var("goals"))),
         ("assertions", {"op": "fold", "value": get(var("event"), "/effects"), "itemName": "effect", "initial": get(var("state"), "/assertions"),
             "body": call("narrative.effect", var("acc"), var("effect"), var("event"), get(var("state"), "/complete"), var("protected"), get(var("memory"), "/entities"))}),
     ], record(assertions=var("assertions"), complete=concat(get(var("state"), "/complete"), array(var("id"))),
         pending=filter_(get(var("state"), "/pending"), "pending", compare("ne", var("pending"), var("id"))),
-        trace=concat(get(var("state"), "/trace"), array(record(event=var("id"), causes=get(var("event"), "/causes"), supports=var("supports"), effects=get(var("event"), "/effects")))))))
-    f["narrative.next"] = function(["state", "memory", "protected"], branch(compare("eq", length(get(var("state"), "/pending")), const(0)), var("state"), bind([
+        trace=concat(get(var("state"), "/trace"), array(record(event=var("id"), causes=get(var("event"), "/causes"),
+            supports=var("supports"), effects=get(var("event"), "/effects"),intent=var("intent")))))))
+    f["narrative.next"] = function(["state", "memory", "protected", "goals"], branch(compare("eq", length(get(var("state"), "/pending")), const(0)), var("state"), bind([
         ("ready", filter_(get(var("state"), "/pending"), "id", all_(get(at(get(var("memory"), "/events"), var("id")), "/causes"), "cause", compare("in", var("cause"), get(var("state"), "/complete"))))),
         ("ready", require(compare("gt", length(var("ready")), const(0)), var("ready"), "complete-acyclic-native-causal-support")),
         ("id", {"op": "fold", "value": var("ready"), "itemName": "id", "initial": at(var("ready"), const(0)),
             "body": branch(compare("lt", rational(get(at(get(var("memory"), "/events"), var("id")), "/time")), rational(get(at(get(var("memory"), "/events"), var("acc")), "/time"))), var("id"), var("acc"))}),
-    ], call("narrative.event", var("state"), var("id"), var("memory"), var("protected")))))
+    ], call("narrative.event", var("state"), var("id"), var("memory"), var("protected"),var("goals")))))
     f.update(temporal_functions())
     relevant_assertions = filter_(get(var("support"), "/assertions"), "assertion", compare("in", var("assertion"), var("impact")))
     relevant_support = filter_(get(var("trace"), "/supports"), "support", compare("gt", length(relevant_assertions), const(0)))
@@ -173,7 +178,8 @@ def narrative_functions(bounds):
     f["narrative.impact-step"] = function(["memory", "trace", "impact"], {"op": "unique", "value": concat(var("impact"), affected_events, map_(affected_facts, "row", at(var("row"), const(0))))})
     f["narrative.apply"] = function(["old", "plan", "protected"], bind([
         ("old", merge(record(entities=get(var("old"), "/entities"), assertions=get(var("old"), "/assertions"), events=get(var("old"), "/events")),
-            branch(compare("in",const("beliefs"),keys(var("old"))),record(beliefs=get(var("old"),"/beliefs")),const({})))),
+            branch(compare("in",const("beliefs"),keys(var("old"))),record(beliefs=get(var("old"),"/beliefs")),const({})),
+            branch(compare("in",const("goals"),keys(var("old"))),record(goals=get(var("old"),"/goals")),const({})))),
         ("protected_valid", require(all_(var("protected"), "id", compare("in", var("id"), keys(get(var("old"), "/assertions")))), const(True), "actual-protected-narrative-scope")),
         ("state", {"op": "fold", "value": get(var("plan"), "/changes", []), "itemName": "change", "initial": record(memory=var("old"), touched=const([]), changes=const([]), impact=const([])),
             "body": call("narrative.mutate", var("acc"), var("change"), var("protected"), var("old"))}),
@@ -181,6 +187,7 @@ def narrative_functions(bounds):
             "body": {"op": "fold", "value": at(var("plan"), var("table")), "itemName": "item", "initial": var("acc"), "body": call("narrative.add", var("acc"), var("table"), var("item"))}}),
         ("memory", get(var("state"), "/memory")), ("events", get(var("memory"), "/events")),
         ("belief_evidence",call("perspective.belief-sources",var("memory"))),
+        ("goals",call("narrative.goal-store",var("memory"))),
         ("pending", filter_(keys(var("events")), "id", call("narrative.local", const("events"), at(var("events"), var("id"))))),
         ("effects", {"op": "fold", "value": var("pending"), "itemName": "id", "initial": const([]), "body": concat(var("acc"), map_(get(at(var("events"), var("id")), "/effects"), "effect", record(id=get(var("effect"), "/id"), event=var("id"))))}),
         ("effects_valid", require(both(compare("eq", length(var("effects")), length({"op": "unique", "value": map_(var("effects"), "effect", get(var("effect"), "/id"))})),
@@ -189,11 +196,14 @@ def narrative_functions(bounds):
             ], both(call("narrative.local", const("assertions"), var("existing")), compare("eq", get(var("existing"), "/source", None), get(var("effect"), "/event")))), const(True)))), const(True), "stable-independent-event-effect-identities")),
         ("base", call("narrative.base", var("memory"), {"op": "unique", "value": concat(keys(get(var("old"), "/events")), keys(var("events")))}, var("protected"))),
         ("replayed", {"op": "fold", "value": var("pending"), "itemName": "iteration", "initial": record(assertions=var("base"), pending=var("pending"), complete=filter_(keys(var("events")), "id", negate(compare("in", var("id"), var("pending")))), trace=const([])),
-            "body": call("narrative.next", var("acc"), var("memory"), var("protected"))}),
+            "body": call("narrative.next", var("acc"), var("memory"), var("protected"),var("goals"))}),
         ("memory", merge(var("memory"), record(assertions=get(var("replayed"), "/assertions")))),
         ("trace",call("narrative.window-witnesses",get(var("replayed"),"/trace"),var("events"),get(var("memory"),"/assertions"))),
         ("continuous_support",require(all_(var("trace"),"step",all_(get(var("step"),"/windows"),"window",get(var("window"),"/valid"))),
             const(True),"retained-causal-span-threat-or-uncovered-time-window")),
+        ("trace",map_(var("trace"),"step",branch(compare("eq",get(var("step"),"/intent",None),const(None)),var("step"),
+            merge(var("step"),record(intentOutcome=call("narrative.intent-outcome",at(var("events"),get(var("step"),"/event")),
+                get(var("step"),"/intent"),var("memory"),var("goals"))))))),
         ("protected_unchanged", require(all_(var("protected"), "id", branch(compare("in", var("id"), keys(get(var("memory"), "/assertions"))), compare("eq", at(get(var("old"), "/assertions"), var("id")), at(get(var("memory"), "/assertions"), var("id"))), const(False))), const(True), "unchanged-protected-narrative-closure")),
         ("temporal", call("narrative.temporal", var("events"), get(var("plan"), "/temporal", []))),
         ("impact", {"op": "fold", "value": {"op": "range", "start": const(0), "end": integer("add", integer("add", length(keys(var("events"))), length(keys(get(var("memory"), "/assertions")))), integer("add", length(keys(get(var("memory"), "/entities"))), const(1)))}, "itemName": "iteration", "initial": get(var("state"), "/impact"),

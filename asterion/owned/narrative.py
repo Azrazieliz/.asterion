@@ -79,7 +79,7 @@ def continuous_support(event, requirement, assertions, budget):
         "continuousUntil":rational_record(cursor),"assertions":supporting,"threats":[]}
 
 
-def event_schema(bounds):
+def event_schema(bounds, *, with_intent=False):
     label = {"type": "string", "minLength": 1, "maxLength": bounds["maximum_text_bytes"]}
     scalar = {"oneOf": [label, {"type": "number", "maxDigits": 20}, {"type": "boolean"}, {"type": "null"}]}
     assertion = object_schema({"entity": label, "property": label, "value": scalar})
@@ -95,6 +95,11 @@ def event_schema(bounds):
         "effects": bounded(effect, bounds["maximum_claims"]),
         "purpose": label, "discourse": label})
     schema["properties"]["completedCauses"] = bounded(label,bounds["maximum_events"])
+    if with_intent:
+        reason = object_schema({"kind":{"enum":["perceived-world","attributed-belief"]},
+            "entity":label,"property":label,"value":scalar,
+            "polarity":{"enum":["positive","negative"]},"assertion":{"oneOf":[{"type":"null"},label]}})
+        schema["properties"]["intent"] = object_schema({"actor":label,"goal":label,"reasons":bounded(reason,bounds["maximum_claims"],1)})
     return schema
 
 

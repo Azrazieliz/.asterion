@@ -3,7 +3,7 @@ from .construction_native import fold
 from .identification_native import filter_
 from .narrative_native import any_, both, negate, rational, rows
 from .production_native import length
-from .resolver_native import array, at, bind, branch, call, compare, concat, const, function, get, map_, record, require, var
+from .resolver_native import array, at, bind, branch, call, compare, concat, const, function, get, map_, merge, record, var
 
 
 def causal_window_functions():
@@ -60,6 +60,5 @@ def causal_window_functions():
             ("required",filter_(get(event,"/preconditions"),"requirement",both(compare("eq",
                 get(requirement,"/holds","at-start"),const("through-end")),compare("gt",rational(get(event,"/duration")),const(0))))),
             ("windows",map_(var("required"),"requirement",call("narrative.window",event,requirement,var("assertions")))),
-        ],record(event=get(var("step"),"/event"),causes=get(var("step"),"/causes"),effects=get(var("step"),"/effects"),
-            supports=concat(get(var("step"),"/supports"),var("windows")),windows=var("windows"))))),
+        ],merge(var("step"),record(supports=concat(get(var("step"),"/supports"),var("windows")),windows=var("windows")))))),
     }

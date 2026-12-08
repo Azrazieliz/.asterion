@@ -95,9 +95,14 @@ def document_functions(bounds):
         events=map_(rows(get(var("memory"), "/events")), "row", record(id=at(var("row"), const(0)),
             participants=get(at(var("row"), const(1)), "/participants"), purpose=get(at(var("row"), const(1)), "/purpose", None)))))
     value = var("value")
+    goal=at(var("row"),const(1))
+    related_goals=filter_(rows(get(var("memory"),"/goals",{})),"row",any_(
+        compare("eq",get(goal,"/actor"),get(ref,"/id")),compare("eq",get(goal,"/target/entity"),get(ref,"/id"))))
+    goal_neighbors={"op":"fold","value":related_goals,"itemName":"row","initial":const([]),"body":concat(var("acc"),
+        _refs("entities",array(get(goal,"/actor"),get(goal,"/target/entity"))))}
     optional_event = lambda name: branch(compare("in", get(value, "/" + name, None), keys(get(var("memory"), "/events"))),
         array(_reference("events", get(value, "/" + name))), const([]))
-    entity_neighbors = concat(
+    entity_neighbors = concat(goal_neighbors,
         branch(compare("in", get(value, "/source", None), keys(get(var("memory"), "/entities"))),
             array(_reference("entities", get(value, "/source"))), const([])),
         _refs("assertions", map_(filter_(rows(get(var("memory"), "/assertions")), "row",
@@ -111,6 +116,8 @@ def document_functions(bounds):
             concat(var("acc"), _refs("events", array(get(var("constraint"), "/left/event"), get(var("constraint"), "/right/event")))), var("acc"))}
     event_neighbors = concat(_refs("entities", _unique(concat(get(value, "/participants"), array(get(value, "/viewpoint"))))), temporal_neighbors,
         _refs("events", get(value, "/causes")),
+        _refs("assertions",map_(filter_(get(value,"/intent/reasons",[]),"reason",compare("eq",get(var("reason"),"/kind"),const("perceived-world"))),
+            "reason",get(var("reason"),"/assertion"))),
         _refs("assertions", map_(filter_(rows(get(var("memory"), "/assertions")), "row", any_(
             compare("eq", get(at(var("row"), const(1)), "/source", None), get(ref, "/id")),
             compare("gt", length(filter_(get(value, "/preconditions"), "claim", both(
@@ -161,6 +168,11 @@ def document_functions(bounds):
                 compare("in",get(belief,"/entity"),keys(get(var("memory"),"/entities"))),
                 compare("in",get(belief,"/sourceEvent"),keys(get(var("memory"),"/events"))))),
                 "row",at(var("row"),const(0)),belief))),var("memory"))),
+        ("memory",branch(compare("in",const("goals"),keys(var("source_memory"))),merge(var("memory"),record(
+            goals=object_(filter_(rows(get(var("source_memory"),"/goals")),"row",both(
+                compare("in",get(goal,"/actor"),keys(get(var("memory"),"/entities"))),
+                compare("in",get(goal,"/target/entity"),keys(get(var("memory"),"/entities"))))),
+                "row",at(var("row"),const(0)),goal))),var("memory"))),
         ("temporal", filter_(var("temporal"), "constraint", both(
             compare("in", get(var("constraint"), "/left/event"), keys(get(var("memory"), "/events"))),
             compare("in", get(var("constraint"), "/right/event"), keys(get(var("memory"), "/events")))))),

@@ -164,6 +164,32 @@ class NativeDocumentContinuationTests(unittest.TestCase):
         self.assertEqual(threatened["threats"],[{"id":"closure","event":"tide"}])
         self.assertFalse(verify({"unobserved-gap":{**initial,"start":15,"end":18}})["valid"])
 
+    def test_goal_fulfillment_needs_real_causal_route_and_actor_evidence(self):
+        from asterion.owned.narrative_native import narrative_functions
+        functions=narrative_functions({"maximum_claims":16,"maximum_events":8,"maximum_entities":8,"maximum_text_bytes":128})
+        memory=self.memory()
+        memory["events"]={}
+        memory["assertions"]={"hint":{"entity":"mira","property":"has-map","value":True,"status":"observed",
+            "start":0,"end":None,"viewpoints":[{"observer":"mira","learnedAt":4,"until":None}]}}
+        memory["goals"]={"crossing":{"actor":"mira","target":{"entity":"mira","property":"location","value":"east-bank"},"start":3,"deadline":24}}
+        def action(id,time,causes=(),effects=()):
+            return {"id":id,"time":time,"duration":2,"viewpoint":"mira","participants":["mira"],"causes":list(causes),
+                "preconditions":[],"effects":list(effects),"purpose":"reach the east bank","discourse":"scene"}
+        start=action("follow-map",8)
+        start["intent"]={"actor":"mira","goal":"crossing","reasons":[{"kind":"perceived-world","entity":"mira",
+            "property":"has-map","value":True,"polarity":"positive","assertion":"hint"}]}
+        end=action("cross",19,["follow-map"],[{"id":"east","entity":"mira","property":"location","value":"east-bank"}])
+        def replay(events):
+            return self.invoke(call("narrative.apply",const(memory),const({"entities":[],"events":events,"temporal":[]}),const([])),
+                extra_functions=functions)
+        outcome=replay([start,end])["trace"][0]["intentOutcome"]
+        self.assertEqual(outcome["state"],"actual-causal-fulfillment")
+        self.assertEqual(outcome["witnesses"],[{"assertion":"east","sourceEvent":"cross"}])
+        self.assertEqual(replay([start,{**end,"causes":[]}])["trace"][0]["intentOutcome"]["state"],"pending-authored-horizon")
+        with self.assertRaises(Exception) as failed:
+            replay([{**start,"time":3},end])
+        self.assertIn("actor-visible-reasons",str(failed.exception))
+
 class NativeDocumentStructuralTests(NativeDocumentContinuationTests):
     """Independent literal/correspondence checks; not literary acceptance."""
     def structure(self, expression):
