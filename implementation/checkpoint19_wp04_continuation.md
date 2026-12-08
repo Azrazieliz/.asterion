@@ -759,6 +759,14 @@ continuation. No other branch is merged or changed.
   See `native/src/owned_character_texture.rs`; hidden/cross-chart completion,
   interaction with other optical fields and texture interchange remain open.
 
+- E04's optional native-to-GLB alternate now verifies the complete active
+  component/joint node universe and every decoded material-partitioned
+  oriented index stream. A driven component may retain multiple materials
+  only when their primitives share exact actual vertex and morph accessors;
+  the existing full-segment motion/normal checks then use that common
+  geometry. No animated material/light-response equivalence is inferred.
+  See `native/src/owned_codec_mechanical_glb.rs`; future fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

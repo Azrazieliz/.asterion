@@ -404,6 +404,137 @@ fn verify_key_normal_field(part:&Value,indices:&[[usize;3]],coordinates:&[Value]
     Ok(normal)
 }
 
+// A material split is not a split of native vertex, skin, or morph
+// authority. Inspect every actual oriented index stream and equality of the
+// independently decoded conventional accessors before using one common
+// vertex-domain reader for the continuous world-surface proof.
+fn world_partition<'a>(mesh:gltf::Mesh<'a>,part:&Value,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(gltf::mesh::Primitive<'a>,usize)>{
+    use std::collections::BTreeMap;
+    let faces=row(&part["triangles"])?;
+    if faces.is_empty(){return Err("E_EXPORT: actual driven surface is empty".into());}
+    let assignments=if part["faceMaterials"].is_null(){None}else{
+        Some(part["faceMaterials"].as_array().filter(|v|v.len()==faces.len()).ok_or("E_EXPORT: exact driven surface material incidence")?)
+    };
+    let material=|value:&Value|if value.is_null(){Ok(None)}else{index(value).map(Some)};
+    let baseline=b.live_bytes;
+    let result=(||->Result<(gltf::mesh::Primitive<'a>,usize)>{
+        b.reserve(u64::try_from(byte_extent(&[faces.len(),192])?)?)?;
+        let mut expected=BTreeMap::<Option<usize>,Vec<&Value>>::new();
+        for (face,value) in faces.iter().enumerate(){
+            b.charge(8,c)?;
+            expected.entry(material(assignments.map_or(&part["material"],|v|&v[face]))?).or_default().push(value);
+        }
+        let mut primitives=mesh.primitives();
+        let canonical=primitives.next().ok_or("E_EXPORT: missing decoded surface primitive")?;
+        let attributes=|primitive:&gltf::mesh::Primitive<'_>,b:&mut Budget|->Result<Vec<(String,usize)>>{
+            let mut rows=Vec::new();
+            for (semantic,accessor) in primitive.attributes(){
+                b.charge(8,c)?;b.reserve(128)?;rows.push((format!("{semantic:?}"),accessor.index()));
+            }
+            rows.sort_unstable();Ok(rows)
+        };
+        let targets=|primitive:&gltf::mesh::Primitive<'_>,b:&mut Budget|->Result<Vec<[Option<usize>;3]>>{
+            let mut rows=Vec::new();
+            for target in primitive.morph_targets(){
+                b.charge(8,c)?;b.reserve(128)?;
+                rows.push([target.positions().map(|v|v.index()),target.normals().map(|v|v.index()),target.tangents().map(|v|v.index())]);
+            }
+            Ok(rows)
+        };
+        let actual_attributes=attributes(&canonical,b)?;
+        let actual_targets=targets(&canonical,b)?;
+        let mut count=0usize;
+        for primitive in mesh.primitives(){
+            b.charge(8,c)?;
+            if primitive.mode()!=gltf::mesh::Mode::Triangles{
+                return Err("E_EXPORT: driven material primitive changes triangle topology".into());
+            }
+            let saved=b.live_bytes;
+            let fields=attributes(&primitive,b)?;let morphs=targets(&primitive,b)?;
+            if fields!=actual_attributes||morphs!=actual_targets{
+                return Err("E_EXPORT: material partition changes the driven vertex or morph domain".into());
+            }
+            drop(fields);drop(morphs);b.live_bytes=saved;
+            let wanted=expected.remove(&primitive.material().index()).ok_or("E_EXPORT: duplicate or unexpected driven material assignment")?;
+            let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+            let mut decoded=reader.read_indices().ok_or("E_EXPORT: final world surface indexed topology")?.into_u32();
+            for face in wanted{for corner in row(face)?{
+                b.charge(1,c)?;
+                if decoded.next().map(u64::from)!=corner.as_u64(){return Err("E_EXPORT: driven surface oriented indices or material assignment changed".into());}
+            }}
+            if decoded.next().is_some(){return Err("E_EXPORT: extra driven surface indices".into());}
+            count+=1;
+        }
+        if !expected.is_empty(){return Err("E_EXPORT: actual driven material primitive omitted".into());}
+        Ok((canonical,count))
+    })();
+    b.live_bytes=baseline;result
+}
+
+fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeSet<usize>>{
+    use std::collections::{BTreeMap,BTreeSet};
+    let components=row(&source["components"])?;let joints=row(&source["joints"])?;
+    let size=components.len().checked_add(joints.len()).ok_or("E_LIMIT: decoded active scene extent")?;
+    let count=document.nodes().count();
+    if document.meshes().count()!=components.len()||count!=size{
+        return Err("E_EXPORT: active alternate changes component or joint node universe".into());
+    }
+    b.reserve(u64::try_from(byte_extent(&[size,512])?)?)?;
+    let mut parts=BTreeMap::new();let mut rig=BTreeSet::new();
+    for component in components{
+        b.charge(1,c)?;let id=component["id"].as_str().ok_or("E_EXPORT: stable native component name")?;
+        if parts.insert(id,component).is_some(){return Err("E_EXPORT: ambiguous native component name".into());}
+    }
+    for joint in joints{
+        b.charge(1,c)?;if !rig.insert(joint["id"].as_str().ok_or("E_EXPORT: stable native joint name")?){
+            return Err("E_EXPORT: ambiguous native joint name".into());
+        }
+    }
+    let bindings=row(&source["timeline"]["coordinatePath"]["bindings"])?;
+    let mut driven=BTreeSet::new();
+    for binding in bindings{
+        b.charge(1,c)?;
+        if binding["kind"]=="component"{
+            driven.insert(binding["id"].as_str().ok_or("E_EXPORT: driven native component identity")?);
+        }
+    }
+    let scene=document.default_scene().ok_or("E_EXPORT: actual decoded mechanical alternate has no active scene")?;
+    let mut pending=Vec::new();pending.try_reserve_exact(size)?;
+    for node in scene.nodes(){pending.push((node,None));}
+    let mut seen=BTreeSet::new();let mut seen_mesh=BTreeSet::new();
+    while let Some((node,parent))=pending.pop(){
+        b.charge(16,c)?;
+        if !seen.insert(node.index()){return Err("E_EXPORT: repeated active scene node or cycle".into());}
+        let id=node.name().ok_or("E_EXPORT: actual active node identity")?;
+        if let Some(mesh)=node.mesh(){
+            let part=parts.remove(id).ok_or("E_EXPORT: unexpected active geometry component")?;
+            if !seen_mesh.insert(mesh.index())||mesh.name()!=Some(id)||parent.is_some()||
+                node.transform().matrix()!=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]{
+                return Err("E_EXPORT: actual animated component was reparented, moved or duplicated".into());
+            }
+            let skinned=!driven.contains(id)&&part["weights"].as_array().is_some_and(|rows|!rows.is_empty());
+            if (skinned&&node.skin().is_none_or(|v|v.index()!=0))||(!skinned&&node.skin().is_some()){
+                return Err("E_EXPORT: active animated component uses a different skin authority".into());
+            }
+            // Driven components already go through this observer with their
+            // actual channel. Ordinary visible context geometry also gets its
+            // complete independently decoded material/index incidence.
+            if !driven.contains(id){world_partition(mesh,part,binary,b,c)?;}
+        }else if !rig.remove(id)||node.skin().is_some(){
+            return Err("E_EXPORT: unexpected active or skin-bearing joint node".into());
+        }
+        for child in node.children(){
+            b.charge(1,c)?;
+            if pending.len()>=size{return Err("E_EXPORT: actual active scene edge universe".into());}
+            pending.push((child,Some(node.index())));
+        }
+    }
+    if seen.len()!=count||!parts.is_empty()||!rig.is_empty(){
+        return Err("E_EXPORT: active animated scene omitted a native component or joint".into());
+    }
+    Ok(seen)
+}
+
 fn verify_world_surface(
     source:&Value,channel:gltf::animation::Channel<'_>,binary:&[u8],
     used:&mut std::collections::BTreeSet<usize>,b:&mut Budget,c:&AtomicBool,
@@ -460,17 +591,8 @@ fn verify_world_surface(
         return Err("E_EXPORT: decoded native initial morph coefficients changed".into());
     }
     if weights.next().is_some(){return Err("E_EXPORT: extra decoded surface morph weight".into());}
-    let mut primitives=mesh.primitives();let primitive=primitives.next().ok_or("E_EXPORT: missing decoded surface primitive")?;
-    if primitives.next().is_some()||primitive.mode()!=gltf::mesh::Mode::Triangles{
-        return Err("E_EXPORT: driven surface primitive universe changed".into());
-    }
+    let (primitive,material_partitions)=world_partition(mesh,part,binary,b,c)?;
     let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
-    let mut faces=reader.read_indices().ok_or("E_EXPORT: final world surface indexed topology")?.into_u32();
-    for face in row(&part["triangles"])?{for corner in row(face)?{
-        b.charge(1,c)?;
-        if faces.next().map(u64::from)!=corner.as_u64(){return Err("E_EXPORT: driven surface oriented indices changed".into());}
-    }}
-    if faces.next().is_some(){return Err("E_EXPORT: extra driven surface indices".into());}
     let mut targets=reader.read_morph_targets();
     let normal_scratch=u64::try_from(byte_extent(&[indices.len(),256])?)?;
     b.reserve(normal_scratch)?;
@@ -557,7 +679,7 @@ fn verify_world_surface(
     // decoded endpoint and derivative bounds to all intermediate positions.
     b.reserve(2048)?;
     Ok(json!({"component":id,"boundedVertexSegments":bounded,"unresolvedVertexSegments":unresolved,
-        "maximumTangentUpperBoundOnBoundedSegments":(bounded>0).then_some(maximum)}))
+        "verifiedMaterialPartitionsWithSharedMorphs":material_partitions,"maximumTangentUpperBoundOnBoundedSegments":(bounded>0).then_some(maximum)}))
 }
 
 // Read the actual binary attribute accessors independently of the lowering
@@ -574,6 +696,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         b.charge(extent.checked_mul(4).ok_or("E_LIMIT: GLB animation byte verification work")?,c)?;
         let decoded=gltf::Gltf::from_slice(bytes)?;
         let binary=decoded.blob.as_deref().ok_or("E_EXPORT: verified GLB animation has no binary samples")?;
+        let active=active_geometry(source,&decoded.document,binary,b,c)?;
         let timeline=&source["timeline"];let track=&timeline["coordinatePath"];
         let bindings=row(&track["bindings"])?;let states=row(&track["states"])?;
         let keys=row(&timeline["times"])?;let joints=row(&source["joints"])?;
@@ -585,6 +708,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         for channel in animation.channels(){
             b.charge(32,c)?;
             let target=channel.target();let node=target.node();
+            if !active.contains(&node.index()){return Err("E_EXPORT: animation channel is not in the active decoded scene".into());}
             let id=node.name().ok_or("E_EXPORT: decoded joint or surface name")?;
             if target.property()==Property::MorphTargetWeights{
                 if !channel_ids.insert((id,"weights")){return Err("E_EXPORT: duplicate decoded driven surface channel".into());}
@@ -692,7 +816,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         if used.len()!=bindings.len(){return Err("E_EXPORT: decoded animation dropped retained mechanical coordinates".into());}
         Ok(json!({"scope":"decoded morph normals versus independently derived continuous oriented source normals at corresponding segment phase",
             "method":"outward Bernstein cross/dot bounds; unresolved is not equivalent",
-            "componentBounds":normal_bounds,"betweenKeyMaterialOrLightingEquivalence":false}))
+            "componentBounds":normal_bounds,"activeSceneAndPrimitiveMaterialsObserved":true,"betweenKeyMaterialOrLightingEquivalence":false}))
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
@@ -702,6 +826,30 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
 #[cfg(test)]
 mod independent_normal_tests{
     use super::*;
+    #[test]
+    fn actual_world_morph_spans_exact_material_partitions_without_duplicate_geometry(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let bindings=(0..4).flat_map(|vertex|(0..3).map(move|axis|
+            json!({"kind":"component","id":"panel","vertex":vertex,"axis":axis,"frame":"world","unit":"m"}))).collect::<Vec<_>>();
+        let mut source=json!({"components":[{
+            "id":"panel","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[1.,1.,0.]],
+            "triangles":[[0,1,2],[1,3,2]],"material":0,"faceMaterials":[1,0]}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
+            "joints":[],"materials":[{"base_color":[1.,0.,0.,1.]},{"base_color":[0.,1.,0.,1.]}],
+            "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,"coordinatePath":{
+                "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"linear","bindings":bindings,
+                "states":[{"coordinates":[0,0,0,1,0,0,0,1,0,1,1,0],"velocity":[0,0,0,0,0,0,0,0,0,0,0,0]},
+                    {"coordinates":[0,0,0,1,0,0,0,1,0,1,1,0.25],"velocity":[0,0,0,0,0,0,0,0,0,0,0,0]}],
+                "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]
+            }}});
+        let (bytes,observed)=super::super::glb(&source,&mut b,&c).unwrap();
+        assert_eq!(observed["componentBounds"][0]["verifiedMaterialPartitionsWithSharedMorphs"],2);
+        assert!(verify_binary(&source,&bytes,&mut b,&c).is_ok());
+        source["components"][0]["faceMaterials"]=json!([0,1]);
+        assert!(verify_binary(&source,&bytes,&mut b,&c).is_err());
+    }
+
     #[test]
     fn world_normal_witness_follows_retained_oriented_topology_not_exported_normal_declarations(){
         let cancel=AtomicBool::new(false);
