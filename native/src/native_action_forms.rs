@@ -10,6 +10,18 @@ fn cooperation_handle(offer:&Value)->Value{
     }Value::Object(value)
 }
 
+fn vocal_selection(voice:&Value,selection:&Value)->Result<Option<(u64,u64,Value)>>{
+    let Some(window)=selection.get("vocalSampleWindow")else{return Ok(None);};
+    let path=selection["nativePath"].as_str().filter(|path|path.strip_prefix("/performance/units/")
+        .and_then(|index|index.parse::<usize>().ok()).is_some()).ok_or("E_SCOPE: selected exact retained phoneme")?;
+    let unit=voice["payload"].pointer(path).ok_or("E_REFERENT: selected exact retained phoneme")?;
+    let a=unit["startSample"].as_u64().ok_or("E_TYPE: exact retained phoneme start")?;
+    let z=unit["endSample"].as_u64().filter(|z|*z>a).ok_or("E_TYPE: exact retained phoneme end")?;
+    if window["start"]!=a||window["end"]!=z{return Err("E_CONFLICT: explicit timing differs from the selected exact phoneme".into());}
+    Ok(Some((a,z,window["currentRequestedHz"].clone())))
+}
+
+
 fn motion_driver_role(role:&str)->bool{
     matches!(role,"asterion:motion/sample-times"|"asterion:motion/start")
 }
@@ -852,6 +864,7 @@ impl NativeSession{
         if record["type"]!="media:audio"{return Ok(json!({"choices":[]}));}
         let native=&record["payload"];
         let (flag,role,parameter)=match profile{
+            Some(Profile::Executable(5)) if q["event"].as_u64().is_some()=>("selectedRetainedSoundEvent","mixSource","eventLevel"),
             Some(Profile::Executable(5)) if native["sourceRole"].is_string()=>("selectedRetainedSoundStem","mixSource","stemLevel"),
             Some(Profile::Executable(6)) if native["performance"].is_object()=>("selectedRetainedVocalTake","voiceSource","targetHz"),
             _=>return Ok(json!({"choices":[]})),
@@ -860,6 +873,17 @@ impl NativeSession{
         let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id});
         let mut selection=handle.clone();let mut fixed=serde_json::Map::new();fixed.insert(role.into(),handle);
         let mut current_pitch=Value::Null;
+        if flag=="selectedRetainedSoundEvent"{
+            let index=usize::try_from(q["event"].as_u64().ok_or("E_TYPE: actual selected score event")?)?;
+            let candidates=["/score/events","/nativeScore/score/events"];
+            let (path,event)=candidates.iter().find_map(|path|native.pointer(path).and_then(Value::as_array).and_then(|rows|rows.get(index)).map(|row|(format!("{path}/{index}"),row))).ok_or("E_REFERENT: exact retained score event")?;
+            let event_id=operative::field(event,"id")?;
+            if event["kind"]=="rest"||!event["nativeArtistEvent"].is_null()||
+                native["score"]["protectedArtistEventIds"].as_array().is_some_and(|ids|ids.iter().any(|id|id==event_id)){
+                return Ok(json!({"choices":[],"reason":"retained Artist material or rest is protected"}));
+            }
+            selection["nativePath"]=json!(path);fixed.insert("eventId".into(),json!(event_id));
+        }
         if role=="voiceSource"{
             let Some(index)=q["unit"].as_u64()else{return Ok(json!({"choices":[]}))};
             let performance=&native["performance"];
@@ -953,6 +977,71 @@ impl NativeSession{
             if actual.get(name).is_some_and(|selected|selected!=value){return Err("E_PERMISSION: input conflicts with the signed action binding".into());}
             supplied.insert(name.clone(),value.clone());
         }}
+        if action["selectedRetainedSoundStem"]==true||action["selectedRetainedSoundEvent"]==true{
+            if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision()||!contract.inputs.contains_key("mixSource"){
+                return Err("E_SCOPE: stem correction belongs to the actual local Sound closure".into());
+            }
+            let selected=q.get("selection").unwrap_or(&self.view_state["selected"]);
+            if self.foreign_request(selected)||selected["outputView"]==true||selected.get("revision").is_some_and(|r|r!=self.source.revision()){
+                return Err("E_SCOPE: select a stem retained by this exact Sound revision".into());
+            }
+            let id=operative::field(selected,"object")?;
+            let retained=self.generated.get(id).ok_or("E_REFERENT: select a retained Sound output")?;
+            self.retained_output_right(id,&retained["payload"],"local")?;
+            self.check_output_retention(&retained["payload"]["consumption"],"local",&cancel)?;
+            if retained["type"]!="media:audio"{return Err("E_SCOPE: select an actual retained Sound output".into());}
+            if action["selectedRetainedSoundStem"]==true&&!retained["payload"]["sourceRole"].is_string(){
+                return Err("E_SCOPE: select an isolated stem, not the complete mix".into());
+            }
+            if action["selectedRetainedSoundEvent"]==true{
+                if !contract.inputs.contains_key("eventId"){return Err("E_TYPE: actual Sound event correction input".into());}
+                let path=selected["nativePath"].as_str().filter(|path|["/score/events/","/nativeScore/score/events/"].iter()
+                    .any(|base|path.strip_prefix(*base).and_then(|index|index.parse::<usize>().ok()).is_some()))
+                    .ok_or("E_SCOPE: select one actual retained score event")?;
+                let event=retained["payload"].pointer(path).and_then(|row|row["id"].as_str()).ok_or("E_REFERENT: exact retained score event")?;
+                b.charge(path.len()as u64+event.len()as u64+1,0)?;
+                if supplied.get("eventId").is_some_and(|value|!value.is_null()&&value!=event){
+                    return Err("E_CONFLICT: explicit Sound event differs from the selected retained event".into());
+                }
+                supplied.insert("eventId".into(),json!(event));
+            }
+            b.charge(id.len()as u64+1,0)?;
+            let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id});
+            if supplied.get("mixSource").is_some_and(|value|!value.is_null()&&*value!=handle){
+                return Err("E_CONFLICT: explicit stem differs from the selected output".into());
+            }
+            supplied.insert("mixSource".into(),handle);
+        }
+        if action["selectedRetainedVocalTake"]==true{
+            if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision()||!contract.inputs.contains_key("voiceSource"){
+                return Err("E_SCOPE: vocal correction belongs to the actual local Voice closure".into());
+            }
+            let selected=q.get("selection").unwrap_or(&self.view_state["selected"]);
+            if self.foreign_request(selected)||selected["outputView"]==true||selected.get("revision").is_some_and(|r|r!=self.source.revision()){
+                return Err("E_SCOPE: select a vocal take retained by this exact Voice revision".into());
+            }
+            let id=operative::field(selected,"object")?;
+            let retained=self.generated.get(id).ok_or("E_REFERENT: select a retained vocal take")?;
+            self.retained_output_right(id,&retained["payload"],"local")?;
+            self.check_output_retention(&retained["payload"]["consumption"],"local",&cancel)?;
+            if retained["type"]!="media:audio"||!retained["payload"]["performance"].is_object(){
+                return Err("E_SCOPE: selected output is not an actual retained vocal take".into());
+            }
+            b.charge(id.len()as u64+1,0)?;
+            let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id});
+            if supplied.get("voiceSource").is_some_and(|value|!value.is_null()&&*value!=handle){
+                return Err("E_CONFLICT: explicit vocal take differs from the selected output".into());
+            }
+            if let Some((a,z,_))=vocal_selection(retained,selected)?{
+                for (field,frame) in [("startSample",a),("endSample",z)]{
+                    if actual.get(field).is_some_and(|value|!value.is_null()&&value.as_u64()!=Some(frame)){
+                        return Err("E_CONFLICT: explicit vocal timing differs from the selected sample window".into());
+                    }
+                    supplied.insert(field.into(),json!(frame));
+                }
+            }
+            supplied.insert("voiceSource".into(),handle);
+        }
         validate_contextual_parameter_choices(payload,&supplied,b)?;
         self.validate_action_cooperation(payload,&supplied,&contract,b,&cancel)?;
         let creative=action["mode"]=="creative"||mechanism["payload"]["mode"]=="creative";
