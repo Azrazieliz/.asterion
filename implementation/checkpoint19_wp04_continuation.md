@@ -436,6 +436,15 @@ continuation. No other branch is merged or changed.
   contour fit. This is measured local boundary geometry, not inferred semantic
   part labels, global segmentation or reflectance reconstruction.
 
+- A short Motion-bound planar correction may now add typed scoped soft
+  kinematic targets to actual image-space points and re-solve the coupled
+  constraints. The signed prior authority, scope clocks and contact equations
+  are unchanged. Points and derivatives are exact outside selected regions and
+  at both cuts; untouched native pixels are compared, never spliced after
+  Motion verification. The physical-force path does not admit these targets,
+  and long-window, learned target nomination and repeat edits using inherited
+  prior kinematic targets remain open. Deferred scope-regression source added.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -446,8 +455,8 @@ continuation. No other branch is merged or changed.
 - K01 / ASRC-012: automatic semantic regions and hidden textured/material
   completion beyond isolated charts/patches; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
-- E03/E04: scoped topology/material changes, Motion-bound planar kinematic
-  correction, independent standalone long-loop synthesis, incremental global planar
+- E03/E04: scoped topology/material changes, dynamic and long Motion-bound
+  planar kinematic correction, independent standalone long-loop synthesis, incremental global planar
   solve, and checkpointing during generated spatial recovery/periodic shooting
   remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04

@@ -129,6 +129,29 @@ class NativeArtworkAlgebra(unittest.TestCase):
         self.assertTrue(result["inspection"]["pixels"][0]["inferred"])
 
 
+    def test_native_kinematic_cut_locks_adjacent_derivatives_and_nonselected_regions(self):
+        from asterion.owned.animation_correction_native import animation_correction_functions
+        functions = animation_correction_functions("authored-regression", {"operation": "produce/planar"})
+        program = Program(R(result=Call("animation.check-kinematic", I("/boundary"), I("/old"), I("/edit"))),
+                          {"animation.check-kinematic": functions["animation.check-kinematic"]})
+        frame = {"points": [[0., 0.], [1., 1.]], "velocity": [0., 0., 0., 0.], "constraintDigest": "unchanged"}
+        old = {"authority": "same-source-authority", "pointRegions": ["cloth", "face"],
+            "frames": [deepcopy(frame) for _ in range(5)]}
+        candidate = deepcopy(old)
+        candidate["frames"][2]["points"][0] = [.5, 0.]
+        edit = {"firstFrame": 1, "lastFrameExclusive": 3, "kinematicTargets": [{"region": "cloth"}]}
+        def observe(proposal):
+            return self.invoke(program, {"boundary": proposal, "old": old, "edit": edit}, ["result"])["result"]
+        self.assertTrue(observe(candidate))
+        adjacent = deepcopy(candidate)
+        adjacent["frames"][1]["velocity"][0] = .125
+        unrelated = deepcopy(candidate)
+        unrelated["frames"][2]["points"][1] = [1., .9]
+        for invalid in (old, adjacent, unrelated):
+            with self.assertRaisesRegex(Exception, "actual-nonempty-planar-kinematic-change"):
+                observe(invalid)
+
+
 def read_apng_clock(data):
     """Independent container timing observer, not the product's encoder."""
     if data[:8] != b"\x89PNG\r\n\x1a\n":

@@ -204,7 +204,7 @@ def artwork_functions(namespace, plan, entries):
         # The QP path has already produced real positions and velocities. Its
         # source-owned flux/event equations are measured on those exact paths,
         # through the same independent interval observer as physical dynamics.
-        retained=functions["artwork.solve"]["body"]
+        retained=functions["artwork.solve-with-targets"]["body"]
         clocks=G(V("sampled"),"/times")
         segment=L([("start",At(clocks,Z("sub",V("index"),C(1)))),("end",At(clocks,V("index")))],
             R(integration=R(observations=G(native_invocation(namespace,entries["artwork_observe"],R(
@@ -212,7 +212,7 @@ def artwork_functions(namespace, plan, entries):
                 time=_rational(V("start"),floating=True),dt=_rational(V("end"),offset=_rational(V("start"),scale=C(-1)),floating=True),
                 clock=R(start=V("start"),end=V("end"),units=C("s")),trajectory=R(interpolation=C("cubic-hermite")),
                 controlReceipts=G(V("sampled"),"/calls"))),"/result/observations"))))
-        functions["artwork.solve"]["body"]=L([("computed",retained)],Merge(V("computed"),
+        functions["artwork.solve-with-targets"]["body"]=L([("computed",retained)],Merge(V("computed"),
             R(observationFrames=Map(Range(C(1),Len(clocks)),segment,"index"))))
     return functions
 
@@ -237,11 +237,16 @@ def prepare_artwork(namespace, plan, entries, inputs):
         ("receiver", Call("artwork.receiver", V("artwork"), V("source_state"), V("sources"))),
         ("sampled", Call("artwork.sample-clock", V("artwork"), V("receiver"), V("sources"), G(inputs, "/duration"),
             G(inputs, "/frameCount", C(plan["artwork_profile"]["frames"])))),
-        ("solved", T(Either(Q("ne", G(V("artwork"), "/dynamics", C(None)), C(None)),
+        ("edit", G(inputs, "/nativeAnimationCorrection", C(None))),
+        ("controls", G(V("edit"), "/kinematicTargets", C([]))),
+        ("physical", Either(Q("ne", G(V("artwork"), "/dynamics", C(None)), C(None)),
             Q("gt", Len(Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
-                Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))), C(0))),
-            Call("artwork.dynamic-solve", V("artwork"), V("sampled"), V("receiver")),
-            Call("artwork.solve", V("artwork"), V("sampled")))),
+                Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))), C(0)))),
+        ("solved", T(V("physical"),
+            Require(Q("eq", Len(V("controls")), C(0)),
+                Call("artwork.dynamic-solve", V("artwork"), V("sampled"), V("receiver")),
+                "localized-kinematic-constraints-cannot-bypass-source-owned-dynamics"),
+            Call("artwork.solve-with-targets", V("artwork"), V("sampled"), V("controls"), V("edit")))),
         ("completionContext", Call("construction.context", R(nativeConstruction=G(inputs, "/nativeConstruction", C(None)),
             artwork=V("artwork"), sampledMotionFields=G(V("sampled"), "/fields"), solvedPlanarTrajectory=V("solved")),
             G(V("original_encoded"), "/context"), G(V("original_encoded"), "/mask")))],
@@ -392,19 +397,48 @@ def _coupled_functions(functions, define, call, policy):
             velocity=A("add", A("mul", V("baseWeight"), offsets("velocity")),
                 _sum(Map(V("soft"), A("mul", G(V("item"), "/objectiveWeight"), At(G(V("item"), "/velocity"), V("axis"))))))),
             "positive-actual-artwork-objective-metric"))
-    define("frame", ["artwork", "fields", "sampleIndex"], L([("extent", extent), ("rest", _flat(call("rest", V("artwork")))),
-        ("goals", call("goals", V("artwork"), V("fields"), V("sampleIndex"))),
+    target_goals = Map(Filter(V("targets"), Q("eq", G(V("item"), "/frame"), V("sampleIndex"))),
+        R(point=G(V("item"), "/globalPoint"), effect=C("soft-trajectory"), value=G(V("item"), "/position"),
+            velocity=G(V("item"), "/velocity"), objectiveWeight=G(V("item"), "/weight"),
+            source=R(kind=C("scoped-owner-correction"), region=G(V("item"), "/region"))))
+    define("frame-with-targets", ["artwork", "fields", "sampleIndex", "targets"], L([("extent", extent), ("rest", _flat(call("rest", V("artwork")))),
+        ("goals", Concat(call("goals", V("artwork"), V("fields"), V("sampleIndex")), target_goals)),
         ("constraints", call("constraints", V("artwork"), V("goals"))), ("objectives", Map(indices, objectives, "coordinate")),
         ("solution", call("qp", V("objectives"), V("constraints")))],
         Merge(V("solution"), R(goals=V("goals"), constraints=V("constraints"),
             points=Map(Range(C(0), G(V("artwork"), "/pointCount")), Map(C([0, 1]),
                 At(G(V("solution"), "/coordinates"), Z("add", Z("mul", V("point"), C(2)), V("axis"))), "axis"), "point"),
             interpretation=C("actual-joint-native-2d-solve")))))
-    define("solve", ["artwork", "sampled"], L([
+    valid_vector = lambda name: Both(Q("eq", Len(G(V("target"), "/"+name)), C(2)),
+        _all(G(V("target"), "/"+name), G({"op":"match","value":V("item"),"pattern":{"$var":"scalar","$type":"number"}},"/matched")))
+    target = L([("region", call("region", V("artwork"), G(V("target"), "/region"))),
+        ("local", G(V("target"), "/point")), ("frameIndex", G(V("target"), "/frame")),
+        ("position", G(V("target"), "/position")), ("velocity", G(V("target"), "/velocity"))],
+        Require(Both(valid_vector("position"), valid_vector("velocity"),
+            Q("ge", V("local"), C(0)), Q("lt", V("local"), Len(G(V("region"), "/points"))),
+            Q("eq", Z("rem", V("local"), C(1)), C(0)),Q("eq", Z("rem", V("frameIndex"), C(1)), C(0)),
+            Q("gt", V("frameIndex"), G(V("edit"), "/firstFrame")), Q("lt", V("frameIndex"), G(V("edit"), "/lastFrameExclusive")),
+            Q("le", norm(Call("style.sub",V("position"),G(At(G(V("region"),"/points"),V("local")),"/position"))),
+                C(policy["maximumDisplacement"])),
+            Q("gt", G(V("target"), "/weight"), C(0.0)),Q("le", G(V("target"), "/weight"), C(policy["goalWeight"]))),
+            Merge(V("target"), R(globalPoint=Z("add", G(V("region"), "/pointOffset"), V("local")))),
+            "bounded-interior-planar-correction-target-in-native-pixel-frame"))
+    define("admit-targets", ["artwork", "sampled", "controls", "edit"], T(Q("eq", Len(V("controls")), C(0)), C([]), L([
+        ("domain", Require(Both(Q("ge", G(V("edit"), "/firstFrame"), C(0)),
+            Q("le",G(V("edit"), "/lastFrameExclusive"),G(V("sampled"), "/frameCount")),
+            Q("le",Len(V("controls")),Z("mul",G(V("artwork"), "/pointCount"),G(V("sampled"), "/frameCount")))),
+            C(True),"actual-kinematic-target-clock-and-cardinality")),
+        ("targets",Map(V("controls"), target, "target"))],
+        Require(Q("eq",Len({"op":"unique","value":Map(V("targets"),R(frame=G(V("item"),"/frame"),point=G(V("item"),"/globalPoint")))}),
+            Len(V("targets"))),V("targets"),"one-owner-goal-per-native-point-and-sample"))))
+    define("solve", ["artwork", "sampled"], call("solve-with-targets", V("artwork"), V("sampled"), C([]), C(None)))
+    define("solve-with-targets", ["artwork", "sampled", "controls", "edit"], L([
         ("physical", Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
             Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))),
         ("physicalScope", Require(Q("eq", Len(V("physical")), C(0)), C(True), "state-dependent-artwork-fields-require-the-actual-coupled-mechanical-path")),
-        ("frames", Map(Range(C(0), Len(G(V("sampled"), "/times"))), call("frame", V("artwork"), G(V("sampled"), "/fields"), V("sampleIndex")), "sampleIndex")),
+        ("targets", call("admit-targets", V("artwork"), V("sampled"), V("controls"), V("edit"))),
+        ("frames", Map(Range(C(0), Len(G(V("sampled"), "/times"))), call("frame-with-targets", V("artwork"), G(V("sampled"), "/fields"),
+            V("sampleIndex"), V("targets")), "sampleIndex")),
         ("continuous", call("continuous-contacts", V("frames"), G(V("sampled"), "/times"))),
         ("first", At(V("frames"), C(0))), ("last", At(V("frames"), Z("sub", Len(V("frames")), C(1)))),
         ("positionError", norm(Call("style.sub", G(V("first"), "/coordinates"), G(V("last"), "/coordinates")))),

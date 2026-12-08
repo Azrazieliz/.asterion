@@ -386,21 +386,30 @@ def visual_program(profile, namespace, plan, operations):
         ])
         values.append(("durations", map_({"op": "range", "start": const(0), "end": const(plan["extent"][0])}, "frame",
             {"op": "rational", "value": get(inputs, "/duration"), "scale": const({"numerator": 1, "denominator": plan["extent"][0]})})))
+        from .construction_native import flat
+        motion_authority=record(artwork=get(var("artwork_motion"),"/artwork"),
+            sourceSha256=get(var("source_state"),"/sourceSha256"),
+            motionPins=map_(get(var("artwork_motion"),"/sources"),"driver",get(var("driver"),"/pin")),
+            times=get(var("artwork_motion"),"/sampled/times"),fields=get(var("artwork_motion"),"/sampled/fields"))
+        poses=get(var("artwork_motion"),"/solved/frames")
         values.extend([
             ("motion_signature",branch(compare("eq",var("artwork_motion"),const(None)),const(None),{"op":"digest",
-                "domain":"owned-planar-correction-motion-boundary/v1","value":record(
-                    artwork=get(var("artwork_motion"),"/artwork"),
-                    sourceSha256=get(var("source_state"),"/sourceSha256"),
-                    motionPins=map_(get(var("artwork_motion"),"/sources"),"driver",get(var("driver"),"/pin")),
-                    times=get(var("artwork_motion"),"/sampled/times"),fields=get(var("artwork_motion"),"/sampled/fields"),
-                    poses=map_(get(var("artwork_motion"),"/solved/frames"),"pose",record(
+                "domain":"owned-planar-correction-motion-boundary/v1","value":merge(motion_authority,record(
+                    poses=map_(poses,"pose",record(
                         points=get(var("pose"),"/points"),velocity=get(var("pose"),"/velocity"),
-                        constraints=get(var("pose"),"/constraints",[]))))})),
+                        constraints=get(var("pose"),"/constraints",[])))))})),
+            ("motion_boundary",branch(compare("eq",var("artwork_motion"),const(None)),const(None),record(
+                authority={"op":"digest","domain":"owned-planar-correction-motion-authority/v1","value":motion_authority},
+                pointRegions=flat(map_(get(var("artwork_motion"),"/artwork/regions"),"region",
+                    map_(get(var("region"),"/points"),"point",get(var("region"),"/id")))),
+                frames=map_(poses,"pose",record(points=get(var("pose"),"/points"),velocity=get(var("pose"),"/velocity"),
+                    constraintDigest={"op":"digest","domain":"owned-planar-correction-motion-constraints/v1",
+                        "value":get(var("pose"),"/constraints",[])}))))),
             ("current_editable", get(var("source_state"),"/locality/editable",None)),
             ("time_correction", branch(compare("eq",var("time_edit"),const(None)),
                 record(media=var("media"),scope=const(None),editable=var("current_editable")),
                 call("animation.correct",var("media"),var("durations"),var("time_edit"),var("current_editable"),
-                    get(inputs,"/nativeProtection",None),var("motion_signature")))),
+                    get(inputs,"/nativeProtection",None),var("motion_signature"),var("motion_boundary")))),
             ("media", get(var("time_correction"),"/media")),
         ])
         same_frame = lambda side: map_(get(var("artwork_render"),"/inspection/"+side+"/pixels"),
@@ -434,7 +443,8 @@ def visual_program(profile, namespace, plan, operations):
             playback=var("loop"),
             animationSourceState=record(schema=const("asterion.native-animation-state/1"), operation=const(plan["operation"]),
                 media=var("media"), durations=var("durations"), motionBound=compare("ne",var("motion_signature"),const(None)),
-                motionSignature=var("motion_signature"),editable=get(var("time_correction"),"/editable"),
+                motionSignature=var("motion_signature"),motionBoundary=var("motion_boundary"),
+                editable=get(var("time_correction"),"/editable"),
                 correction=get(var("time_correction"),"/scope")),
             exportFormat=get(var("encoded_output"), "/format"), conventionalEncoding=get(var("encoded_output"), "/metadata", None)))
         body=bind(values,native_result(profile,namespace,plan,payload=record(width=const(plan["extent"][-1]),height=const(plan["extent"][-2]),
