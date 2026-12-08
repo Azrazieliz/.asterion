@@ -37,30 +37,62 @@ fn scalar(row:&Value)->Result<f64>{
     if !(0.0..=1.0).contains(&value){return Err("E_RANGE: normalized native PBR factor".into());}
     Ok(value)
 }
-fn exclusive(doc:&Value,row:&Value,slot:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+#[derive(Clone,Copy)]
+struct Incidence{mesh:usize,uses:usize}
+fn occurrence(doc:&Value,row:&Value,slot:usize,b:&mut Budget,c:&AtomicBool)->Result<Incidence>{
     let wanted=row["component"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: targeted owned material component")?;
     let material=rows(&doc["materials"])?.get(slot).ok_or("E_BINDING: actual animated conventional material")?;
     if !material["pbrMetallicRoughness"].is_object()||!material["extensions"]["KHR_materials_unlit"].is_null(){
         return Err(unsupported("the material curve needs an actual lit PBR material"));
     }
     let meshes=rows(&doc["meshes"])?;
-    let mut matched=0usize;
+    let mut matched=None;let mut uses=0usize;
     for node in rows(&doc["nodes"])?{
         b.charge(32,c)?;
         let Some(mesh)=node.get("mesh") else{continue};
-        let mesh=meshes.get(index(mesh)?).ok_or("E_EXPORT: actual material component mesh")?;
+        let mesh=index(mesh)?;
+        let geometry=meshes.get(mesh).ok_or("E_EXPORT: actual material component mesh")?;
         let mut active=false;
-        for primitive in rows(&mesh["primitives"])?{
+        for primitive in rows(&geometry["primitives"])?{
             b.charge(16,c)?;
             if primitive["material"].as_u64()==Some(slot as u64){active=true;}
         }
         if active{
-            if node["name"]!=wanted{return Err(unsupported("a native scoped material slot is shared by other component instances"));}
-            matched+=1;
+            uses+=1;
+            if node["name"]==wanted&&matched.replace(mesh).is_some(){
+                return Err("E_BINDING: actual native material component is ambiguous".into());
+            }
         }
     }
-    if matched!=1{return Err("E_BINDING: actual exclusive native material target is absent or ambiguous".into());}
-    Ok(())
+    let mesh=matched.ok_or("E_BINDING: actual native material target is absent")?;
+    // The existing mechanical encoder uses an independent mesh for every
+    // component. Refuse an underlying instanced mesh instead of retargeting
+    // another node that happens to refer to the same primitive.
+    let mut same_mesh=0;
+    for node in rows(&doc["nodes"])?{b.charge(8,c)?;if node["mesh"].as_u64()==Some(mesh as u64){same_mesh+=1;}}
+    if same_mesh!=1{return Err(unsupported("conventional animated component geometry unexpectedly shares an underlying mesh"));}
+    Ok(Incidence{mesh,uses})
+}
+type Slots=std::collections::BTreeMap<(usize,usize),usize>;
+fn target_slot(base:&Value,doc:&mut Value,slots:&mut Slots,row:&Value,source:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let Incidence{mesh,uses}=occurrence(base,row,source,b,c)?;
+    if uses==1{return Ok(source);}
+    if let Some(slot)=slots.get(&(mesh,source)){return Ok(*slot);}
+    let material=&base["materials"][source];
+    let extent=crate::native_program::value_bytes(material,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(extent.checked_mul(4).ok_or("E_LIMIT: scoped conventional animation material copy")?)?;
+    b.charge(extent,c)?;
+    let catalog=doc["materials"].as_array_mut().ok_or("E_EXPORT: actual conventional material catalog")?;
+    let slot=catalog.len();catalog.push(material.clone());
+    let mut moved=0usize;
+    let primitives=doc["meshes"][mesh]["primitives"].as_array_mut().ok_or("E_EXPORT: actual scoped conventional faces")?;
+    for primitive in primitives{
+        b.charge(16,c)?;
+        if primitive["material"].as_u64()==Some(source as u64){primitive["material"]=json!(slot);moved+=1;}
+    }
+    if moved==0{return Err("E_EXPORT: no actual primitive incidence to scope material animation".into());}
+    slots.insert((mesh,source),slot);
+    Ok(slot)
 }
 fn parsed(bytes:&[u8])->Result<gltf::binary::Glb<'_>>{
     let total=bytes.get(8..12).ok_or("E_EXPORT: truncated pointer GLB header")?;
@@ -135,10 +167,26 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
     }
     let mut max_error=0f64;
     let mut claimed=BTreeSet::new();
+    let mut copies=Slots::new();
+    let mut expected_splits=BTreeSet::new();
     for (i,(channel,expected)) in channels[position..].iter().zip(input).enumerate(){
         b.charge(256,c)?;
-        let (slot,field,mode)=output_shape(expected)?;
-        exclusive(&doc,expected,slot,b,c)?;
+        let (source_slot,field,mode)=output_shape(expected)?;
+        let incidence=occurrence(base,expected,source_slot,b,c)?;
+        let slot=if incidence.uses==1{source_slot}else{
+            let original_catalog=rows(&base["materials"])?.len();
+            let next=original_catalog.checked_add(copies.len()).ok_or("E_LIMIT: independent conventional material slot count")?;
+            let slot=*copies.entry((incidence.mesh,source_slot)).or_insert(next);
+            if doc["materials"].get(slot)!=base["materials"].get(source_slot){
+                return Err("E_EXPORT: independently scoped material copy changed its original content".into());
+            }
+            expected_splits.insert((incidence.mesh,source_slot,slot));
+            slot
+        };
+        let final_incidence=occurrence(&doc,expected,slot,b,c)?;
+        if final_incidence.mesh!=incidence.mesh||final_incidence.uses!=1{
+            return Err("E_EXPORT: actual animated material slot escaped its retained component scope".into());
+        }
         let target=&channel["target"];
         let pointer=format!("/materials/{slot}/pbrMetallicRoughness/{field}");
         if target.get("node").is_some()||target["path"]!="pointer"||target["extensions"][EXT]["pointer"]!=pointer
@@ -168,6 +216,24 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
             max_error=max_error.max((native-f64::from(actual)).abs());
         }
     }
+    // Eliminate only independently expected scoped copies. Every exact
+    // index partition must still agree after reversing that material remap.
+    for (mesh,source,slot) in expected_splits{
+        let original=rows(&base["meshes"][mesh]["primitives"])?;
+        let actual=doc["meshes"][mesh]["primitives"].as_array_mut().ok_or("E_EXPORT: actual scoped conventional primitives")?;
+        if actual.len()!=original.len(){return Err("E_EXPORT: scoped material changed primitive topology".into());}
+        for (one,before) in actual.iter_mut().zip(original){
+            b.charge(16,c)?;
+            if before["material"].as_u64()==Some(source as u64){
+                if one["material"].as_u64()!=Some(slot as u64){return Err("E_EXPORT: a source primitive missed its scoped animated material copy".into());}
+                one["material"]=json!(source);
+            }
+        }
+    }
+    let catalog=doc["materials"].as_array_mut().ok_or("E_EXPORT: actual final material catalog")?;
+    let original_count=rows(&base["materials"])?.len();
+    if catalog.len()!=original_count+copies.len(){return Err("E_EXPORT: unbound material data appended to animated GLB".into());}
+    catalog.truncate(original_count);
     // Prove all pre-existing scene data, accessors and animation channels
     // are identical to the already reopened non-pointer conventional base.
     for field in ["channels","samplers"]{
@@ -185,7 +251,8 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
     if &doc!=base{return Err("E_EXPORT: material animation modified previously verified scene data".into());}
     Ok(json!({"requiredExtension":EXT,"actualChannels":input.len(),"exactClock":true,
         "decodedFullIntervalAbsoluteFactorErrorBound":if max_error==0.{0.}else{f64::from_bits(max_error.to_bits()+1)},
-        "preservedVerifiedMechanicalScene":true,"foreignRendererLightingOrPixelsVerified":false}))
+        "preservedVerifiedMechanicalScene":true,"independentlyScopedMaterialCopies":copies.len(),
+        "foreignRendererLightingOrPixelsVerified":false}))
 }
 
 pub(super) fn extend(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
@@ -229,9 +296,10 @@ pub(super) fn extend(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Resu
         };
         let clock=append(&mut doc,&mut tail,&times,true)?;
         let mut claimed=BTreeSet::new();
+        let mut scoped=Slots::new();
         for row in tracks{
-            let (slot,field,mode)=output_shape(row)?;
-            exclusive(&base,row,slot,b,c)?;
+            let (original,field,mode)=output_shape(row)?;
+            let slot=target_slot(&base,&mut doc,&mut scoped,row,original,b,c)?;
             if !claimed.insert((slot,field)){return Err("E_CONFLICT: more than one native curve for the actual PBR factor".into());}
             let keys=rows(&row["values"])?;
             if keys.len()!=times.len(){return Err("E_SHAPE: material factors must cover the entire actual clock".into());}
@@ -315,7 +383,13 @@ mod fixtures{
         assert!(verify(&mesh,&base_doc,base_bin,&edited,&mut b,&c).is_err());
         let mut shared=mesh["components"][0].clone();shared["id"]=json!("unrelated");
         mesh["components"].as_array_mut().unwrap().push(shared);
-        assert!(super::super::glb(&mesh,&mut b,&c).is_err());
+        let (shared,witness)=super::super::glb(&mesh,&mut b,&c)?;
+        assert_eq!(witness["materialFactorCurveObservation"]["independentlyScopedMaterialCopies"],1);
+        let shared=parsed(&shared)?;
+        let document:Value=serde_json::from_slice(&shared.json)?;
+        assert_eq!(document["meshes"][0]["primitives"][0]["material"],1);
+        assert_eq!(document["meshes"][1]["primitives"][0]["material"],0);
+        assert_eq!(document["materials"][0],document["materials"][1]);
         Ok(())
     }
 }

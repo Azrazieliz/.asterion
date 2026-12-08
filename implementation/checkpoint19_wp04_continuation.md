@@ -1709,6 +1709,14 @@ continuation. No other branch is merged or changed.
   the bounded factor law in the file, not viewer support or pixel equivalence.
   Future source fixtures were not executed.
 
+- A native scoped metallic/roughness track may now target one component
+  whose original material is shared. The standalone GLB creates an
+  exact local material copy, rebinds only that component's existing
+  face partitions and retains the original scene authority. Independent
+  decoding reverses only the expected remap and checks that every other
+  material, primitive and mechanical buffer is unchanged. Future
+  source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
