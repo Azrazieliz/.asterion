@@ -16,7 +16,7 @@ use sha2::{Digest,Sha256};
 #[path="native_gesture.rs"]mod gesture;
 #[path="native_recognition_calibration.rs"]mod recognition_calibration;
 #[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
-#[path="native_mechanism_induction.rs"]mod mechanism_induction;
+#[path="native_mechanism_induction.rs"]pub(crate) mod mechanism_induction;
 #[path="native_research_reasoning.rs"]mod research_reasoning;
 type Scope=BTreeMap<String,Value>;
 /// Only this interpreter's explicit owned assertion can be handled by the
