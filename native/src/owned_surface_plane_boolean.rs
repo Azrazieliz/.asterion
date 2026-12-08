@@ -529,9 +529,8 @@ fn edited_roles<'a>(scope:&Value,requirements:&'a Value,source:&Value,retain_fea
     let key=find(requirements_rows,"component",id,b,c)?;
     let original=&requirements_rows[key];
     if original["connectedComponents"]!=1||original["boundaryLoops"]!=0
-        ||["protectedRegions","contactSurfaces"].iter().any(|k|nonempty(&original[*k]))
         ||!retain_features&&(nonempty(&source["surfaceFeatures"])||
-            ["protectedVertices","featureEdges"].iter().any(|k|nonempty(&original[*k]))){
+            ["protectedVertices","featureEdges","protectedRegions","contactSurfaces"].iter().any(|k|nonempty(&original[*k]))){
         return Err("E_SCOPE: planar Boolean would rewrite protected or unsupported source boundary topology".into());
     }
     let acquire=|labels:&[Value],b:&mut Budget,c:&AtomicBool|->Result<BTreeSet<String>>{
@@ -866,6 +865,35 @@ mod fixtures{
         difference["scope"]["boolean"]["preserveBoundaryAppearance"]["cavityMaterial"]=json!(2);
         let result=super::super::super::apply(&difference,&mut b,&c)?;
         assert!(rows(&result["asset"]["components"][0],"faceMaterials")?.contains(&json!(2)));
+        Ok(())
+    }
+
+    #[test]
+    fn protected_surface_subdivision_requires_exact_complete_original_area_and_lineage()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);let mut request=request();
+        let scope=&mut request["scope"]["boolean"];
+        scope["operation"]=json!("union");
+        scope["expectedResultTopology"]["connectedComponents"]=json!(2);
+        scope["preserveTargetFeatures"]=json!("asterion.native-planar-boolean-protected-target/1");
+        scope["preserveBoundaryAppearance"]=json!({
+            "schema":"asterion.native-planar-boolean-retained-appearance/1","maximumOriginalFaces":8,
+            "maximumPortableUvError":0.00001,"maximumUnitNormalError":0.00001,"coincidentDonor":"target"
+        });
+        let mut region=json!({"id":"protected-casing","schema":"asterion.native-planar-boolean-protected-surface/1",
+            "faceLabels":["outer"],"allowSubdivision":true});
+        request["surfaceRequirements"]["components"][0]["protectedRegions"]=json!([region]);
+        let cutter=&mut request["source"]["components"][1];
+        for p in cutter["vertices"].as_array_mut().ok_or("fixture distinct protected surface cutter vertices")?{
+            let [x,y,z]=vec::<3>(p)?;*p=json!([x,y+3.,z]);
+        }
+        let result=super::super::super::apply(&request,&mut b,&c)?;
+        let witness=&result["solidBooleanWitness"]["protectedTargetObservation"];
+        assert_eq!(witness["exactProtectedSurfaceCoverage"],4);
+        assert!(count(&witness["protectedOriginalFacetsSubdivided"])? >0);
+        region["allowSubdivision"]=json!(false);
+        request["surfaceRequirements"]["components"][0]["protectedRegions"]=json!([]);
+        request["surfaceRequirements"]["components"][0]["contactSurfaces"]=json!([region]);
+        assert!(super::super::super::apply(&request,&mut b,&c).is_err());
         Ok(())
     }
 

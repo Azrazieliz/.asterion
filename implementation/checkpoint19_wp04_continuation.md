@@ -2066,6 +2066,16 @@ continuation. No other branch is merged or changed.
   geometric exemption. General coordinate-dependent moving friction,
   indeterminate sticking and feature changes remain open.
 
+- An enrolled protected surface region may now retain its exact original
+  coverage through an explicitly authorized subdivision. The native
+  verifier rebinds each actual original donor triangle, proves all child
+  corners lie on and inside that triangle with identical orientation,
+  and sums exact projected area over the independently enumerated
+  nonintersecting decoded facets. Regions cannot silently pick up
+  another donor's similarly labelled faces. Protected contact surfaces
+  retain the exact original facet incidence; neither rounded protected
+  points nor a feature-edge rewrite are accepted.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

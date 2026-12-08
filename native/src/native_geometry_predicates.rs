@@ -27,6 +27,48 @@ pub fn orientation_3d(points:[Point;4],b:&mut Budget,c:&AtomicBool)->Result<Orde
     if points.iter().flatten().any(|v|!v.is_finite()){return Err("E_TYPE: finite exact spatial coordinates".into());}
     b.reserve(EXACT_SCRATCH)?;let result=orient3(points,&mut Arithmetic{budget:b,cancel:c}).map(|v|sign_order(v.sign()));b.release(EXACT_SCRATCH);result
 }
+/// An exact oriented partition of one retained triangle. The caller
+/// separately proves that these are distinct nonintersecting facets of
+/// the selected arrangement. This check proves containment in every
+/// original half-plane and equality of the complete projected area.
+pub(crate) fn exact_planar_partition(source:Triangle,parts:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if parts.is_empty()||source.iter().chain(parts.iter().flatten()).flatten().any(|v|!v.is_finite()){
+        return Ok(false);
+    }
+    b.charge(u64::try_from(parts.len())?.checked_mul(96).ok_or("E_LIMIT: exact protected partition extent")?,c)?;
+    let exponent=exponent(source.into_iter().chain(parts.iter().flatten().copied()).flatten());
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<bool>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let [x,y,z]=source;
+        let old=[a.vector(x,exponent)?,a.vector(y,exponent)?,a.vector(z,exponent)?];
+        let y=a.vector_sub(&old[1],&old[0])?;let z=a.vector_sub(&old[2],&old[0])?;
+        let normal=a.cross(&y,&z)?;
+        let Some(axis)=normal.iter().position(|v|v.sign()!=Sign::NoSign)else{return Ok(false);};
+        let sign=normal[axis].sign();let mut area=BigInt::from(0u8);
+        for tri in parts{
+            let points=[a.vector(tri[0],exponent)?,a.vector(tri[1],exponent)?,a.vector(tri[2],exponent)?];
+            for point in &points{
+                let delta=a.vector_sub(point,&old[0])?;
+                if a.dot(&normal,&delta)?.sign()!=Sign::NoSign{return Ok(false);}
+                for i in 0..3{
+                    let edge=a.vector_sub(&old[(i+1)%3],&old[i])?;
+                    let v=a.vector_sub(point,&old[i])?;
+                    let oriented=a.cross(&edge,&v)?;
+                    if opposite(oriented[axis].sign(),sign){return Ok(false);}
+                }
+            }
+            let y=a.vector_sub(&points[1],&points[0])?;let z=a.vector_sub(&points[2],&points[0])?;
+            let cross=a.cross(&y,&z)?;
+            if cross[axis].sign()!=sign{return Ok(false);}
+            area=a.add(&area,&cross[axis])?;
+            if (sign==Sign::Plus&&area>normal[axis])||(sign==Sign::Minus&&area<normal[axis]){return Ok(false);}
+        }
+        Ok(area==normal[axis])
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 /// Sign of the exact signed volume sum from actual oriented triangles.
 pub(crate) fn shell_orientation(triangles:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
     if triangles.is_empty()||triangles.iter().flatten().flatten().any(|v|!v.is_finite()){
