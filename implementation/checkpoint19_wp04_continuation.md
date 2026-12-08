@@ -835,6 +835,15 @@ continuation. No other branch is merged or changed.
   Contact authorization and continuous load transfer remain separate.
   Future source fixture covers tangential and off-plane laws; not run.
 
+- Successive standalone long appearance corrections now reopen actual
+  signed native sample blocks, including the real leading overlap, instead
+  of treating a composite candidate latent as its inverse. Each block has
+  exact channel/frame/pixel placement and binary64 digest in the retained
+  window resource. The native kernel checks complete unique incidence,
+  preserves off-scope bits, and never materializes candidate padding as
+  prior evidence. Older unindexed compositions fail closed; standalone
+  periodic synthesis remains a separate evidence dependency. Fixtures authored.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -846,7 +855,7 @@ continuation. No other branch is merged or changed.
   completion beyond isolated charts/patches and silhouette envelopes; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
 - E03/E04: arbitrary scoped topology replacement, broader coupled nonlinear physical planar correction,
-  repeated standalone long appearance replay, independent standalone long-loop synthesis, within-stage force-based planar
+  independent standalone long-loop synthesis, within-stage force-based planar
   recovery, and checkpointing within individual generated spatial candidates
   or individual periodic verification intervals remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04

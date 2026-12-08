@@ -59,19 +59,77 @@ fn sample_hash(width:usize,height:usize,channels:usize,offset:usize,append:usize
     Ok(digest)
 }
 
+const SAMPLE_BLOCK:usize=4096;
+fn sample_block_hash(channel:usize,frame:usize,first:usize,samples:usize)->Result<Sha256>{
+    let mut digest=Sha256::new();
+    digest.update(b"asterion:planar-window-sample-block:b64:v1\0");
+    for extent in [channel,frame,first,samples]{digest.update(u64::try_from(extent)?.to_le_bytes());}
+    Ok(digest)
+}
+
+// Do not substitute codec padding or a candidate latent for an observed
+// source frame. Entries beyond the last real sample remain null until the
+// uncommitted candidate's own private padding is selected.
+fn reopen_prior_blocks(blocks:&Value,channels:usize,frames:usize,width:usize,height:usize,
+    origin:usize,total:usize,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    let plane=product(&[width,height])?;
+    if origin>=total{return Err("E_SCOPE: signed native raster origin outside source playback".into());}
+    let real_frames=frames.min(total-origin);
+    let extent=product(&[channels,frames,plane])?;
+    let expected=product(&[channels,real_frames,plane.div_ceil(SAMPLE_BLOCK)])?;
+    let windows=blocks.as_array().filter(|v|!v.is_empty()&&v.len()<=real_frames).ok_or("E_TYPE: actual signed native sample groups")?;
+    let mut prior=Vec::new();prior.try_reserve_exact(extent)?;prior.resize(extent,Value::Null);
+    let mut checked=0usize;
+    for window in windows{
+        b.charge(1,0)?;
+        let rows=window.as_array().filter(|r|!r.is_empty()&&r.len()<=expected).ok_or("E_TYPE: actual signed native sample block list")?;
+        for block in rows{
+            b.charge(1,0)?;
+            checked=checked.checked_add(1).filter(|n|*n<=expected).ok_or("E_INTEGRITY: extra signed native sample blocks")?;
+            let channel=count(&block["channel"])?;let frame=count(&block["frame"])?;let first=count(&block["firstPixel"])?;
+            let local=frame.checked_sub(origin).filter(|n|*n<real_frames).ok_or("E_SCOPE: native replay block outside actual output and overlap")?;
+            if channel>=channels||first>=plane||first%SAMPLE_BLOCK!=0{return Err("E_SCOPE: source sample block outside exact canvas channel/pixel incidence".into());}
+            let count=(plane-first).min(SAMPLE_BLOCK);
+            let values=block["values"].as_array().filter(|v|v.len()==count).ok_or("E_TYPE: exact native source sample block size")?;
+            let at=(channel*frames+local)*plane+first;
+            let mut proof=sample_block_hash(channel,frame,first,count)?;
+            b.charge(u64::try_from(count)?.checked_mul(24).ok_or("E_LIMIT: exact native sample block work")?,0)?;
+            for(index,sample)in values.iter().enumerate(){
+                if !prior[at+index].is_null(){return Err("E_INTEGRITY: duplicate actual native sample incidence".into());}
+                proof.update(finite(sample)?.to_bits().to_le_bytes());prior[at+index]=sample.clone();
+            }
+            if block["digest"].as_str()!=Some(format!("{:x}",proof.finalize()).as_str()){
+                return Err("E_INTEGRITY: signed native sample block has different binary64 content".into());
+            }
+        }
+    }
+    if checked!=expected{return Err("E_INTEGRITY: incomplete exact prior native sample or overlap coverage".into());}
+    Ok(prior)
+}
+
+fn old_samples<'a>(correction:&'a Value,exact:Option<&'a[Value]>,channels:usize,frames:usize,width:usize,height:usize,
+    count:usize)->Result<&'a[Value]>{
+    if let Some(samples)=exact{
+        if correction["mode"]!="standalone-appearance-splice"||samples.len()!=count||!correction["priorProposal"].is_null(){
+            return Err("E_TYPE: one authentic native sample replay authority".into());
+        }
+        return Ok(samples);
+    }
+    let previous=&correction["priorProposal"];
+    if previous["shape"]!=json!([1,channels,frames,height,width]){
+        return Err("E_TYPE: exact earlier native planar tensor extent".into());
+    }
+    Ok(previous["values"].as_array().filter(|v|v.len()==count).ok_or("E_TYPE: complete earlier native planar samples")?)
+}
+
 // A standalone appearance correction may combine the newly generated
 // proposal with an exact reopened predecessor before retention. Motion-bound
 // windows use the observer only, so no renderer-backed claim is spliced.
-fn compose_appearance(input:&Value,proposal:&[Value],channels:usize,frames:usize,width:usize,height:usize,
+fn compose_appearance(input:&Value,proposal:&[Value],exact:Option<&[Value]>,channels:usize,frames:usize,width:usize,height:usize,
     origin:usize,total:usize,b:&mut Budget<'_>)->Result<Option<Vec<Value>>>{
     let correction=&input["correction"];
     if correction["mode"]!="standalone-appearance-splice"{return Ok(None);}
-    let previous=&correction["priorProposal"];
-    if previous["shape"]!=json!([1,channels,frames,height,width]){
-        return Err("E_TYPE: exact earlier standalone native planar tensor extent".into());
-    }
-    let old=previous["values"].as_array().filter(|v|v.len()==proposal.len())
-        .ok_or("E_TYPE: complete earlier standalone planar samples")?;
+    let old=old_samples(correction,exact,channels,frames,width,height,proposal.len())?;
     let plane=product(&[width,height])?;
     if correction["region"]["shape"]!=json!([height,width]){
         return Err("E_TYPE: exact standalone native correction raster extent".into());
@@ -87,7 +145,7 @@ fn compose_appearance(input:&Value,proposal:&[Value],channels:usize,frames:usize
         let time=origin.checked_add(local).ok_or("E_LIMIT: standalone appearance clock")?;
         let active=region[pixel].as_bool().ok_or("E_TYPE: boolean standalone correction selection")?;
         let editable=permitted[pixel].as_bool().ok_or("E_TYPE: boolean standalone correction permission")?;
-        let selected=if time>=first&&time<last&&active&&editable{candidate}else{prior};
+        let selected=if time>=total||time>=first&&time<last&&active&&editable{candidate}else{prior};
         finite(selected)?;
         output.push(selected.clone());
     }
@@ -97,16 +155,11 @@ fn compose_appearance(input:&Value,proposal:&[Value],channels:usize,frames:usize
 // Verify the actual earlier rendered values against their revision-pinned
 // digest, then compare every exact appended sample. Leading overlap is not
 // republished and has its separate continuous window-boundary observation.
-fn verify_correction(input:&Value,proposal:&[Value],channels:usize,frames:usize,width:usize,height:usize,
+fn verify_correction(input:&Value,proposal:&[Value],exact:Option<&[Value]>,channels:usize,frames:usize,width:usize,height:usize,
     offset:usize,skip:usize,append:usize,b:&mut Budget<'_>)->Result<Value>{
     let correction=&input["correction"];
     if correction.is_null(){return Ok(Value::Null);}
-    let previous=&correction["priorProposal"];
-    if previous["shape"]!=json!([1,channels,frames,height,width]){
-        return Err("E_TYPE: exact earlier native planar tensor extent".into());
-    }
-    let old=previous["values"].as_array().filter(|v|v.len()==proposal.len())
-        .ok_or("E_TYPE: complete earlier native planar tensor")?;
+    let old=old_samples(correction,exact,channels,frames,width,height,proposal.len())?;
     let plane=product(&[width,height])?;
     let region=&correction["region"];
     if region["shape"]!=json!([height,width]){return Err("E_TYPE: exact planar correction pixel domain".into());}
@@ -139,11 +192,12 @@ fn verify_correction(input:&Value,proposal:&[Value],channels:usize,frames:usize,
     }}
     let digest=format!("{:x}",evidence.finalize());
     if correction["priorSampleDigest"].as_str()!=Some(digest.as_str()){
-        return Err("E_INTEGRITY: rerender does not reproduce the signed prior native window".into());
+        return Err("E_INTEGRITY: reconstructed samples do not reproduce the signed prior native window".into());
     }
     if protected_change{return Err("E_SCOPE: correction alters protected or out-of-scope native samples".into());}
     Ok(json!({"priorSampleDigest":digest,"changedSignedUnitSamples":changed,"firstFrame":offset,
-        "frameCount":append,"offScopeNativeSamples":"exact-binary64-match"}))
+        "frameCount":append,"offScopeNativeSamples":"exact-binary64-match",
+        "priorMode":if exact.is_some(){"signed-native-sample-blocks-with-exact-overlap"}else{"prior-latent-rerender"}}))
 }
 
 fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usize,height:usize,
@@ -153,16 +207,24 @@ fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usi
     let mut buffer=Vec::new();buffer.try_reserve_exact(65536+256)?;
     let mut writer=binding.output_writer(namespace,revision,b)?;
     write!(&mut buffer,"{{\"schema\":\"asterion.native-animation-window-state/1\",\"firstFrame\":{offset},\"shape\":[1,{channels},{append},{height},{width}],\"values\":[")?;
+    let samples_start=u64::try_from(buffer.len())?;
     let mut previous=false;
     let mut flushed=0u64;
     let mut evidence=sample_hash(width,height,channels,offset,append)?;
-    for k in 0..channels{
-        let start=(k*frames+skip)*plane;let end=start+append*plane;
-        for batch in proposal[start..end].chunks(4096){
+    let block_count=product(&[channels,append,plane.div_ceil(SAMPLE_BLOCK)])?;
+    let mut blocks=Vec::new();blocks.try_reserve_exact(block_count)?;
+    for channel in 0..channels{for local in 0..append{
+        let at=(channel*frames+skip+local)*plane;let frame=offset+local;
+        for (index,batch) in proposal[at..at+plane].chunks(SAMPLE_BLOCK).enumerate(){
+            let first=index*SAMPLE_BLOCK;
+            if previous{buffer.push(b',');}else{previous=true;}
+            let start=flushed.checked_add(u64::try_from(buffer.len())?).ok_or("E_LIMIT: native sample block start")?;
+            let mut block_hash=sample_block_hash(channel,frame,first,batch.len())?;
             b.charge(u64::try_from(batch.len())?*24,0)?;
-            for value in batch{
-                evidence.update(finite(value)?.to_bits().to_le_bytes());
-                if previous{buffer.push(b',');}else{previous=true;}
+            for (i,value) in batch.iter().enumerate(){
+                if i!=0{buffer.push(b',');}
+                let bits=finite(value)?.to_bits().to_le_bytes();
+                evidence.update(bits);block_hash.update(bits);
                 serde_json::to_writer(&mut buffer,value)?;
                 if buffer.len()>=65536{
                     writer.write(&buffer,b)?;
@@ -170,8 +232,12 @@ fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usi
                     buffer.clear();
                 }
             }
+            let end=flushed.checked_add(u64::try_from(buffer.len())?).ok_or("E_LIMIT: native sample block end")?;
+            blocks.push(json!({"channel":channel,"frame":frame,"firstPixel":first,"count":batch.len(),
+                "start":start,"end":end,"digest":format!("{:x}",block_hash.finalize())}));
         }
-    }
+    }}
+    let samples_end=flushed.checked_add(u64::try_from(buffer.len())?).ok_or("E_LIMIT: native sample array byte end")?;
     buffer.push(b']');
     let mut latent_range=None;
     if let Some(latent)=latent{
@@ -200,11 +266,27 @@ fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usi
         let end=flushed.checked_add(u64::try_from(buffer.len())?).ok_or("E_LIMIT: native latent byte end")?;
         latent_range=Some([start,end]);
     }
+    // Keep an index range in this same signed resource, rather than copying
+    // a whole clip's locator table into each continuation checkpoint.
+    buffer.extend_from_slice(b",\"sampleIndex\":");
+    writer.write(&buffer,b)?;
+    buffer.clear();
+    let index_start=writer.written_extent();
+    write!(&mut buffer,"{{\"schema\":\"asterion.animation-native-sample-index/1\",\"width\":{width},\"height\":{height},\"channels\":{channels},\"firstFrame\":{offset},\"frameCount\":{append},\"blockSize\":{SAMPLE_BLOCK},\"blocks\":[")?;
+    for (i,row) in blocks.iter().enumerate(){
+        b.charge(64,0)?;
+        if i!=0{buffer.push(b',');}
+        serde_json::to_writer(&mut buffer,row)?;
+        if buffer.len()>=65536{writer.write(&buffer,b)?;buffer.clear();}
+    }
+    buffer.extend_from_slice(b"]}");
+    let index_end=writer.written_extent().checked_add(u64::try_from(buffer.len())?).ok_or("E_LIMIT: native sample index byte end")?;
     buffer.push(b'}');
     writer.write(&buffer,b)?;
     let reference=writer.finish(b)?;
     Ok(json!({"firstFrame":offset,"frameCount":append,"bytes":reference,"sha256":reference["sha256"],
        "mime":"application/json","role":"native-animation-window","sampleDigest":format!("{:x}",evidence.finalize()),
+       "sampleClock":{"byteRange":[index_start,index_end],"blockCount":block_count,"blockSize":SAMPLE_BLOCK,"samplesStart":samples_start,"samplesEnd":samples_end},
        "latentClock":latent.map(|state|json!({"originFrame":state.origin_frame,"codecFactor":state.factor,
             "shape":state.shape,"nativeLatentRetained":true,"byteRange":latent_range}))}))
 }
@@ -243,14 +325,24 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     if !input["correction"]["mode"].is_null()&&input["correction"]["mode"]!="standalone-appearance-splice"&&input["correction"]["mode"]!="observe"{
         return Err("E_TYPE: available native planar correction mode".into());
     }
+    let prior_blocks=&input["correction"]["priorBlocks"];
+    if !prior_blocks.is_null()&&input["correction"]["mode"]!="standalone-appearance-splice"{
+        return Err("E_TYPE: signed sample-block replay is restricted to standalone appearance corrections".into());
+    }
+    let replay_scratch=if prior_blocks.is_null(){0}else{value_count.checked_mul(64).ok_or("E_LIMIT: actual signed sample replay tensor")?};
+    let index_scratch=product(&[channels,append,plane.div_ceil(SAMPLE_BLOCK),1024])?;
     let staging=retain_count.checked_add(anchor_count).and_then(|n|n.checked_mul(64)).and_then(|n|n.checked_add(append.checked_mul(8192)?))
         .and_then(|n|n.checked_add(per_frame)).and_then(|n|n.checked_add(appearance_scratch))
-        .ok_or("E_LIMIT: live codec, native tail and appearance composite space")?;
+        .and_then(|n|n.checked_add(replay_scratch)).and_then(|n|n.checked_add(index_scratch))
+        .ok_or("E_LIMIT: live codec, native tail, exact replay and appearance composite space")?;
     let reserved=u64::try_from(staging)?;
     b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(reserved)
         .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous animation frame, native overlap and journal")?;
     let result=(||->Result<Value>{
-    let composed=compose_appearance(input,proposal,channels,frames,width,height,offset-skip,total,b)?;
+    let replay=if prior_blocks.is_null(){None}else{
+        Some(reopen_prior_blocks(prior_blocks,channels,frames,width,height,offset-skip,total,b)?)
+    };
+    let composed=compose_appearance(input,proposal,replay.as_deref(),channels,frames,width,height,offset-skip,total,b)?;
     let proposal=composed.as_deref().unwrap_or(proposal);
     let checked=if offset==0{Value::Null}else{
         let prior=previous["values"].as_array().filter(|v|v.len()==channels*overlap*plane).ok_or("E_TYPE: actual retained overlap samples")?;
@@ -260,7 +352,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         }
         json!({"rms":rms,"maximum":max,"samples":prior.len(),"policy":"compare-actual-overlap; never-blend-to-hide-disagreement"})
     };
-    let correction=verify_correction(input,proposal,channels,frames,width,height,offset,skip,append,b)?;
+    let correction=verify_correction(input,proposal,replay.as_deref(),channels,frames,width,height,offset,skip,append,b)?;
     // Keep editable native samples independently of playable quantized PNG.
     // The host writer meters aggregate durable output while this routine
     // writes only small serialized ranges from the already live proposal.
@@ -321,6 +413,37 @@ mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
     #[test]
+    fn native_sample_replay_authenticates_overlap_and_never_fabricates_terminal_padding(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&cancel);
+        let block=|channel,frame,values:[f64;2]|{
+            let mut proof=sample_block_hash(channel,frame,0,2).unwrap();
+            for value in values{proof.update(value.to_bits().to_le_bytes());}
+            json!({"channel":channel,"frame":frame,"firstPixel":0,"values":values,"digest":format!("{:x}",proof.finalize())})
+        };
+        // One earlier artifact supplies leading overlap. Current window data
+        // ends before the nominal codec extent, leaving no signed padding.
+        let groups=json!([[block(0,1,[0.1,0.2]),block(1,1,[0.7,0.8])],
+            [block(0,2,[0.3,0.4]),block(0,3,[0.5,0.6]),block(1,2,[0.9,1.]),block(1,3,[-0.1,-0.2])]]);
+        let old=reopen_prior_blocks(&groups,2,4,2,1,1,4,&mut b).unwrap();
+        assert_eq!(json!(old),json!([0.1,0.2,0.3,0.4,0.5,0.6,null,null,0.7,0.8,0.9,1.,-0.1,-0.2,null,null]));
+        let edit=json!({"totalFrames":4,"correction":{"mode":"standalone-appearance-splice","priorProposal":null,
+            "firstFrame":2,"lastFrameExclusive":3,"region":{"shape":[1,2],"values":[true,false]},"editable":[true,true]}});
+        let candidate=vec![json!(-1.);16];
+        let adopted=compose_appearance(&edit,&candidate,Some(&old),2,4,2,1,1,4,&mut b).unwrap().unwrap();
+        assert_eq!(json!(adopted),json!([0.1,0.2,-1.,0.4,0.5,0.6,-1.,-1.,0.7,0.8,-1.,1.,-0.1,-0.2,-1.,-1.]));
+        let mut duplicate=groups.clone();duplicate[0][1]=groups[0][0].clone();
+        assert!(reopen_prior_blocks(&duplicate,2,4,2,1,1,4,&mut b).unwrap_err().to_string().contains("duplicate"));
+        let mut broken=groups.clone();broken[0][1]["values"][1]=json!(0.8000000001);
+        assert!(reopen_prior_blocks(&broken,2,4,2,1,1,4,&mut b).unwrap_err().to_string().contains("binary64"));
+        let mut missing=groups.clone();missing[0].as_array_mut().unwrap().pop();
+        assert!(reopen_prior_blocks(&missing,2,4,2,1,1,4,&mut b).unwrap_err().to_string().contains("incomplete"));
+        let mut fabricated=groups.clone();fabricated[1][3]=block(1,4,[0.0,0.0]);
+        assert!(reopen_prior_blocks(&fabricated,2,4,2,1,1,4,&mut b).unwrap_err().to_string().contains("outside actual"));
+    }
+
+    #[test]
     fn standalone_appearance_composition_is_before_commit_and_never_uses_protected_proposals(){
         let cancel=AtomicBool::new(false);
         let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
@@ -329,10 +452,10 @@ mod tests{
             "firstFrame":3,"lastFrameExclusive":4,"region":{"shape":[1,2],"values":[true,true]},"editable":[false,true],
             "priorProposal":{"shape":[1,1,3,1,2],"values":[0.1,0.2,0.3,0.4,0.5,0.6]}}});
         let proposal=vec![json!(1.);6];
-        let actual=compose_appearance(&input,&proposal,1,3,2,1,2,6,&mut b).unwrap().unwrap();
+        let actual=compose_appearance(&input,&proposal,None,1,3,2,1,2,6,&mut b).unwrap().unwrap();
         assert_eq!(json!(actual),json!([0.1,0.2,0.3,1.,0.5,0.6]));
         let mut observing=input.clone();observing["correction"]["mode"]=json!("observe");
-        assert!(compose_appearance(&observing,&proposal,1,3,2,1,2,6,&mut b).unwrap().is_none());
+        assert!(compose_appearance(&observing,&proposal,None,1,3,2,1,2,6,&mut b).unwrap().is_none());
     }
 
     #[test]
@@ -351,18 +474,18 @@ mod tests{
             "priorProposal":{"shape":[1,1,3,1,2],"values":prior}}});
         let mut values=prior.map(|n|json!(n));
         values[2]=json!(0.7);
-        let admitted=verify_correction(&input,&values,1,3,2,1,3,1,2,&mut b).unwrap();
+        let admitted=verify_correction(&input,&values,None,1,3,2,1,3,1,2,&mut b).unwrap();
         assert_eq!(admitted["changedSignedUnitSamples"],1);
         values[3]=json!(0.8);
-        assert!(verify_correction(&input,&values,1,3,2,1,3,1,2,&mut b).unwrap_err().to_string().contains("protected"));
+        assert!(verify_correction(&input,&values,None,1,3,2,1,3,1,2,&mut b).unwrap_err().to_string().contains("protected"));
         values[3]=json!(0.4);
         values[4]=json!(0.00000000001);
-        assert!(verify_correction(&input,&values,1,3,2,1,3,1,2,&mut b).unwrap_err().to_string().contains("out-of-scope"));
+        assert!(verify_correction(&input,&values,None,1,3,2,1,3,1,2,&mut b).unwrap_err().to_string().contains("out-of-scope"));
         values[4]=json!(0.5);
         // A difference far below conventional 8-bit playback quantization
         // still invalidates the signed native antecedent.
         input["correction"]["priorProposal"]["values"][4]=json!(0.500000000001);
-        assert!(verify_correction(&input,&values,1,3,2,1,3,1,2,&mut b).unwrap_err().to_string().contains("signed prior"));
+        assert!(verify_correction(&input,&values,None,1,3,2,1,3,1,2,&mut b).unwrap_err().to_string().contains("signed prior"));
     }
 
     #[test]

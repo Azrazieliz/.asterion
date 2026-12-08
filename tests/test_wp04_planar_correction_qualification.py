@@ -69,6 +69,35 @@ def _window(session, source, row, maximum):
     assert (latent["originFrame"], latent["codecFactor"], latent["shape"]) == (
         latent_clock["originFrame"], latent_clock["codecFactor"], latent_clock["shape"])
     assert len(latent["values"]) == math.prod(latent["shape"])
+    if "sampleClock" in row:
+        sample_clock = row["sampleClock"]
+        low, high = sample_clock["byteRange"]
+        assert 0 < sample_clock["samplesStart"] < sample_clock["samplesEnd"] < low < high <= len(raw)
+        index = json.loads(raw[low:high])
+        assert index == structure["sampleIndex"]
+        assert index["schema"] == "asterion.animation-native-sample-index/1"
+        assert (index["width"], index["height"], index["channels"], index["firstFrame"], index["frameCount"]) == (
+            width, height, channels, row["firstFrame"], frames)
+        size = index["blockSize"]
+        assert size == sample_clock["blockSize"] == 4096
+        plane = width * height
+        expected = [(channel, frame, first) for channel in range(channels)
+                    for frame in range(row["firstFrame"], row["firstFrame"] + frames) for first in range(0, plane, size)]
+        assert len(expected) == sample_clock["blockCount"]
+        for (channel, frame, first), block in zip(expected, index["blocks"], strict=True):
+            assert (block["channel"], block["frame"], block["firstPixel"]) == (channel, frame, first)
+            count = min(size, plane - first)
+            assert block["count"] == count
+            assert sample_clock["samplesStart"] <= block["start"] < block["end"] <= sample_clock["samplesEnd"]
+            actual = json.loads(b"[" + raw[block["start"]:block["end"]] + b"]")
+            origin = (channel * frames + frame - row["firstFrame"]) * plane + first
+            expected_values = samples[origin:origin+count]
+            proof = sha256(b"asterion:planar-window-sample-block:b64:v1\0")
+            proof.update(struct.pack("<QQQQ", channel, frame, first, count))
+            for a, b in zip(actual, expected_values, strict=True):
+                assert struct.pack("<d", a) == struct.pack("<d", b)
+                proof.update(struct.pack("<d", a))
+            assert proof.hexdigest() == block["digest"]
     return structure, latent
 
 
@@ -93,8 +122,14 @@ def test_frozen_signed_long_planar_correction_readback():
         appearance_only = correction.get("mode") == "standalone-appearance-splice"
         if appearance_only:
             assert old["motionBound"] is False
-            assert old.get("replayableFromLatent", True) is True and new["replayableFromLatent"] is False
-            assert correction["priorLatentsReopened"] is True and correction["nativeLatentsReused"] is False
+            assert new["replayableFromLatent"] is False and correction["nativeLatentsReused"] is False
+            uses_signed_replay = not old.get("replayableFromLatent", True)
+            assert correction["priorLatentsReopened"] is not uses_signed_replay
+            if uses_signed_replay:
+                assert correction["priorAppearanceAuthority"] == "signed-native-sample-blocks-with-exact-overlap"
+                assert all(row.get("sampleClock") is not None for row in old["nativeWindows"])
+                assert all(row["priorMode"] == "signed-native-sample-blocks-with-exact-overlap"
+                           for row in correction["observations"])
         assert correction["source"]["revision"] == prior["revision"]
         assert correction["source"]["namespace"] == prior["namespace"]
         assert correction["source"]["object"] == prior["construction"]

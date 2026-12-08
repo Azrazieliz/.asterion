@@ -364,6 +364,9 @@ class ExecutableNativeConstructor:
                                     nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])})
                             native_entries["animation_latent_decode"]=codec(prefix+"reopen-planar-window-latent","json",kernel="media.decode",
                                 maximumBytes=math.prod(profile["latent_shape"])*32+512)
+                            planar_blocks=spec.input_channels*extent[0]*((extent[1]*extent[2]+4095)//4096)
+                            native_entries["animation_sample_decode"]=codec(prefix+"reopen-planar-window-samples","json",kernel="media.decode",
+                                maximumBytes=max(4096*32+2,planar_blocks*320+512))
                             native_entries["export_animation_windows"]=codec(prefix+"complete-stream-planar-animation","apng",layout="animation-frames",
                                 maximumFrames=window_policy["maximumFrames"],maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
                                 maximumFramePixels=extent[1]*extent[2])

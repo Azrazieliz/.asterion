@@ -23,7 +23,7 @@ def animation_window_policy(value, extent, factor):
 
 
 def window_program(namespace, plan, entries, functions):
-    required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window","export_animation_windows","export_animation_windows_mov","artwork_cycle_stage","animation_latent_decode"}
+    required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window","export_animation_windows","export_animation_windows_mov","artwork_cycle_stage","animation_latent_decode","animation_sample_decode"}
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Long planar animation needs learned temporal, reference retention and actual conventional codecs")
     ctx, state = V("taskContext"),V("state")
@@ -47,6 +47,10 @@ def window_program(namespace, plan, entries, functions):
     clock_max=T(mov,C(2**32-1),C(65535))
     shape=C([height,width])
     maximum_latent_bytes=math.prod(latent)*32+512
+    samples_per_block=4096
+    blocks_per_frame=channels*((area+samples_per_block-1)//samples_per_block)
+    maximum_index_bytes=frames*blocks_per_frame*320+512
+    maximum_sample_page_bytes=samples_per_block*32
     native_region=G(V("edit"),"/region")
     all_pixels=Map(Range(C(0),C(area)),C(True))
     define("appearance-permissions",["artwork","protection"],T(Q("ne",V("artwork"),C(None)),
@@ -61,7 +65,7 @@ def window_program(namespace, plan, entries, functions):
             Q("eq",G(V("history"),"/operation"),C(plan["operation"])),
             Q("eq",G(V("history"),"/motionBound"),V("hasMotion")),
             Q("eq",V("hasMotion"),Q("gt",Len(G(V("edit"),"/kinematicTargets",C([]))),C(0))),
-            Q("eq",G(V("history"),"/replayableFromLatent",C(True)),C(True)),
+            T(V("hasMotion"),Q("eq",G(V("history"),"/replayableFromLatent",C(True)),C(True)),C(True)),
             Q("eq",G(V("history"),"/frameCount"),V("total")),Q("eq",G(V("history"),"/delay"),V("delay")),
             Q("eq",G(V("history"),"/extent"),shape),
             Q("eq",G(V("history"),"/sourceSha256",C(None)),G(V("artwork"),"/sourceSha256",C(None))),
@@ -82,10 +86,12 @@ def window_program(namespace, plan, entries, functions):
             T(Q("eq",V("artwork"),C(None)),C(True),Q("eq",Len(V("basisEditable")),C(area)))),
             C(True),"complete-actual-long-appearance-protection-domain")),
         ("windows",G(V("history"),"/nativeWindows")),
+        ("replayLatent",G(V("history"),"/replayableFromLatent",C(True))),
         ("end",Fold(V("windows"),C(0),Require(Both(Q("eq",G(V("window"),"/firstFrame"),V("acc")),
             Q("gt",G(V("window"),"/frameCount"),C(0)),Q("le",G(V("window"),"/frameCount"),C(frames)),
             Q("ne",G(V("window"),"/id",C(None)),C(None)),Q("ne",G(V("window"),"/sampleDigest",C(None)),C(None)),
-            Q("ne",G(V("window"),"/latentClock/byteRange",C(None)),C(None))),
+            Q("ne",G(V("window"),"/latentClock/byteRange",C(None)),C(None)),
+            T(V("replayLatent"),C(True),Q("ne",G(V("window"),"/sampleClock/byteRange",C(None)),C(None)))),
             Z("add",V("acc"),G(V("window"),"/frameCount")),"complete-contiguous-native-parent-window-chain"),"window")),
         ("coverage",Require(Q("eq",V("end"),V("total")),C(True),"complete-signed-parent-window-coverage")),
     ],R(source=G(V("edit"),"/source"),oldBoundary=T(V("hasMotion"),
@@ -96,7 +102,7 @@ def window_program(namespace, plan, entries, functions):
         physicalLoads=G(V("motion"),"/solved/physicalCorrection/loads",C(None)),artwork=G(V("motion"),"/artwork",C(None)),
         kinematicControls=G(V("history"),"/kinematicControls",C([])),basisEditable=V("basisEditable"),
         editable=Map(Range(C(0),C(area)),Both(At(V("earlierEditable"),V("item")),
-            At(V("currentEditable"),V("item")))),windows=V("windows"))))
+            At(V("currentEditable"),V("item")))),windows=V("windows"),replayableFromLatent=V("replayLatent"))))
 
     parent=V("predecessor")
     window=V("window")
@@ -132,6 +138,69 @@ def window_program(namespace, plan, entries, functions):
         Q("eq",G(V("latent"),"/originFrame"),V("origin")),Q("eq",G(V("latent"),"/codecFactor"),C(factor)),
         Q("eq",G(V("latent"),"/shape"),C(latent)),Q("eq",Len(G(V("latent"),"/values")),C(math.prod(latent)))),
         R(shape=C(latent),values=G(V("latent"),"/values")),"decoded-production-latent-belongs-to-the-signed-window")))
+    # Prior sample replay uses the same scoped immutable resource reader.
+    # Avoid flattening large arrays in the portable interpreter: return
+    # independently admitted blocks for one native scatter/check operation.
+    define("replay-byte-range",["predecessor","window","start","end","maximum","size"],L([
+        ("extent",Require(Both(Q("ge",V("start"),C(0)),Q("lt",V("start"),V("end")),Q("le",V("end"),V("size")),
+            Q("le",Z("sub",V("end"),V("start")),V("maximum"))),
+            Z("sub",V("end"),V("start")),"bounded-native-sample-resource-range")),
+        ("chunks",Z("div",Z("add",V("extent"),C((1<<16)-1)),C(1<<16))),
+    ],Fold(Range(C(0),V("chunks")),C({"nativeBytes":[]}),L([
+        ("low",Z("add",V("start"),Z("mul",V("chunk"),C(1<<16)))),
+        ("limit",Z("add",V("low"),C(1<<16))),
+        ("high",T(Q("lt",V("limit"),V("end")),V("limit"),V("end"))),
+        ("page",request_at("readResource",start=V("low"),end=V("high"))),
+        ("verified",Require(Both(Q("eq",G(V("page"),"/resource"),resource),Q("eq",G(V("page"),"/sha256"),G(window,"/sha256")),
+            Q("eq",G(V("page"),"/revision"),G(pinned,"/revision")),Q("eq",G(V("page"),"/namespace"),G(pinned,"/namespace")),
+            Q("eq",G(V("page"),"/start"),V("low")),Q("eq",G(V("page"),"/end"),V("high")),
+            Q("eq",{"op":"bytes.length","bytes":G(V("page"),"/bytes")},Z("sub",V("high"),V("low")))),
+            G(V("page"),"/bytes"),"verified-exact-native-sample-page")),
+    ],{"op":"bytes.concat","args":[V("acc"),V("verified")]}),"chunk")))
+    block=V("sampleBlock")
+    define("replay-sample-block",["predecessor","window","sampleBlock","size"],L([
+        ("bound",Require(Both(Q("ge",G(block,"/start"),G(window,"/sampleClock/samplesStart")),
+            Q("le",G(block,"/end"),G(window,"/sampleClock/samplesEnd")),
+            Q("gt",G(block,"/count"),C(0)),Q("le",G(block,"/count"),C(samples_per_block)),
+            Q("ge",G(block,"/frame"),G(window,"/firstFrame")),
+            Q("lt",G(block,"/frame"),Z("add",G(window,"/firstFrame"),G(window,"/frameCount")))),
+            C(True),"selected-signed-sample-block-address-is-within-actual-native-window")),
+        ("numberBytes",call("replay-byte-range",parent,window,G(block,"/start"),G(block,"/end"),C(maximum_sample_page_bytes),V("size"))),
+        ("values",G(invoke("animation_sample_decode",R(bytes={"op":"bytes.concat","args":[
+            C({"nativeBytes":[91]}),V("numberBytes"),C({"nativeBytes":[93]})]})),"/value"))],
+    Require(Q("eq",Len(V("values")),G(block,"/count")),
+        R(channel=G(block,"/channel"),frame=G(block,"/frame"),firstPixel=G(block,"/firstPixel"),digest=G(block,"/digest"),values=V("values")),
+        "actual-native-sample-block-extent")))
+    define("replay-sample-group",["predecessor","window","origin","end"],L([
+        ("info",G(request_at("resourceInfo"),"/info")),
+        ("size",Require(Both(Q("eq",G(V("info"),"/sha256"),G(window,"/sha256")),
+            Q("eq",G(V("info"),"/mime"),C("application/json"))),G(V("info"),"/size"),"actual-pinned-native-sample-resource")),
+        ("range",G(window,"/sampleClock/byteRange")),
+        ("indexBytes",Require(Both(Q("eq",Len(V("range")),C(2)),
+            Q("eq",G(window,"/sampleClock/blockSize"),C(samples_per_block)),
+            Q("eq",G(window,"/sampleClock/blockCount"),Z("mul",G(window,"/frameCount"),C(blocks_per_frame))),
+            Q("gt",G(window,"/sampleClock/samplesStart"),C(0)),
+            Q("lt",G(window,"/sampleClock/samplesStart"),G(window,"/sampleClock/samplesEnd")),
+            Q("lt",G(window,"/sampleClock/samplesEnd"),At(V("range"),C(0)))),
+            call("replay-byte-range",parent,window,At(V("range"),C(0)),At(V("range"),C(1)),C(maximum_index_bytes),V("size")),
+            "complete-native-sample-index-incidence-and-range")),
+        ("index",G(invoke("animation_sample_decode",R(bytes=V("indexBytes"))),"/value")),
+        ("rows",Require(Both(Q("eq",G(V("index"),"/schema"),C("asterion.animation-native-sample-index/1")),
+            Q("eq",G(V("index"),"/width"),C(width)),Q("eq",G(V("index"),"/height"),C(height)),
+            Q("eq",G(V("index"),"/channels"),C(channels)),
+            Q("eq",G(V("index"),"/firstFrame"),G(window,"/firstFrame")),Q("eq",G(V("index"),"/frameCount"),G(window,"/frameCount")),
+            Q("eq",G(V("index"),"/blockSize"),C(samples_per_block)),
+            Q("eq",Len(G(V("index"),"/blocks")),G(window,"/sampleClock/blockCount"))),
+            Filter(G(V("index"),"/blocks"),Both(Q("ge",G(V("item"),"/frame"),V("origin")),Q("lt",G(V("item"),"/frame"),V("end")))),
+            "decoded-signed-sample-index-belongs-to-the-parent-window"))],
+    Map(V("rows"),call("replay-sample-block",parent,window,block,V("size")),"sampleBlock")))
+    define("replay-native-samples",["predecessor","origin","total"],L([
+        ("windowEnd",Z("add",V("origin"),C(frames))),
+        ("end",T(Q("lt",V("windowEnd"),V("total")),V("windowEnd"),V("total"))),
+        ("windows",Filter(G(parent,"/windows"),Both(Q("lt",G(V("item"),"/firstFrame"),V("end")),
+            Q("gt",Z("add",G(V("item"),"/firstFrame"),G(V("item"),"/frameCount")),V("origin")))))],
+    Map(V("windows"),call("replay-sample-group",parent,window,V("origin"),V("end")),"window")))
+
     define("initialize",["captured"],L([
         ("total",Require(Both(Q("gt",G(defer,"/frameCount"),C(0)),Q("le",G(defer,"/frameCount"),C(policy["maximumFrames"])),
             Q("in",G(defer,"/outputFormat"),C(["apng","mov"])),Q("in",G(defer,"/playback",C("auto")),C(["auto","once","repeat"])),
@@ -232,15 +301,17 @@ def window_program(namespace, plan, entries, functions):
             ("matching",Filter(G(parent,"/windows"),Q("eq",G(V("item"),"/firstFrame"),G(state,"/offset"))))],
             At(Require(Q("eq",Len(V("matching")),C(1)),V("matching"),"exact-native-parent-window-at-frontier"),C(0))),C(None))),
         ("appearanceEdit",Both(V("correcting"),Q("eq",has_motion,C(False)))),
+        ("replaySigned",Both(V("appearanceEdit"),Q("eq",G(parent,"/replayableFromLatent",C(True)),C(False)))),
         ("editIntersectsProposal",T(V("correcting"),Both(Q("lt",V("origin"),G(state,"/edit/lastFrameExclusive")),
             Q("gt",Z("add",V("origin"),C(frames)),G(state,"/edit/firstFrame"))),C(True))),
         ("renderSource",T(Q("eq",G(state,"/artwork"),C(None)),C(None),Merge(G(state,"/artwork"),
             R(locality=Merge(G(state,"/artwork/locality"),R(editable=G(state,"/basisEditable"))))))),
-        ("priorLatent",T(V("correcting"),call("retained-window-latent",parent,V("parentWindow"),V("origin")),C(None))),
-        ("priorCoverage",T(V("appearanceEdit"),L([
+        ("priorLatent",T(Both(V("correcting"),Q("eq",Both(V("replaySigned"),V("editIntersectsProposal")),C(False))),
+            call("retained-window-latent",parent,V("parentWindow"),V("origin")),C(None))),
+        ("priorCoverage",T(Both(V("appearanceEdit"),Q("eq",V("replaySigned"),C(False))),L([
             ("previousDecoded",G(invoke("codec",R(latent=V("priorLatent"))),"/outputs/media"))],
             T(Q("eq",V("renderSource"),C(None)),V("previousDecoded"),Call("visual.preserve",V("previousDecoded"),V("renderSource")))),C(None))),
-        ("spatialAnchor",T(Both(V("appearanceEdit"),V("first"),V("editIntersectsProposal")),R(shape=C([1,channels,height,width]),
+        ("spatialAnchor",T(Both(V("appearanceEdit"),V("first"),V("editIntersectsProposal"),Q("eq",V("replaySigned"),C(False))),R(shape=C([1,channels,height,width]),
             values=Map(Range(C(0),C(channels*area)),
                 At(G(V("priorCoverage"),"/values"),Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames*area)),Z("rem",V("item"),C(area)))))),C(None))),
         ("newInferenceRequired",T(V("correcting"),Both(V("appearanceEdit"),V("editIntersectsProposal")),C(True))),
@@ -259,12 +330,12 @@ def window_program(namespace, plan, entries, functions):
             ("noise",{"op":"random","seed":G(defer,"/seed"),"stream":"owned-global-planar-sequence-latent","distribution":"normal","shape":C(latent),
                 "origin":List(C(0),C(0),Z("div",V("origin"),C(factor)),C(0),C(0)),
                 "globalShape":C([*latent[:2],math.ceil((policy["maximumFrames"]+frames)/factor),*latent[3:]])}),
-            ("reference",T(V("first"),T(V("appearanceEdit"),V("spatialAnchor"),G(state,"/artwork/pixels",C(None))),G(state,"/anchor"))),
+            ("reference",T(V("first"),T(Q("ne",V("spatialAnchor"),C(None)),V("spatialAnchor"),G(state,"/artwork/pixels",C(None))),G(state,"/anchor"))),
             ("flow",R(state=V("noise"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),
             ("generated",T(Q("eq",V("reference"),C(None)),invoke("flow",V("flow")),
                 invoke("flow_source",Merge(V("flow"),R(source=G(invoke("source_codec",R(media=V("reference"))),"/outputs/latent")))))),
         ],G(V("generated"),"/outputs/state")),V("priorLatent"))),
-        ("covered",T(Both(V("appearanceEdit"),Q("eq",V("newInferenceRequired"),C(False))),V("priorCoverage"),L([
+        ("covered",T(Both(Q("ne",V("priorCoverage"),C(None)),Q("eq",V("newInferenceRequired"),C(False))),V("priorCoverage"),L([
             ("decoded",G(invoke("codec",R(latent=V("latent"))),"/outputs/media"))],
             T(Q("eq",V("renderSource"),C(None)),V("decoded"),Call("visual.preserve",V("decoded"),V("renderSource")))))),
         ("olderRaster",T(V("correcting"),T(V("appearanceEdit"),R(media=V("priorCoverage")),
@@ -272,7 +343,8 @@ def window_program(namespace, plan, entries, functions):
                 G(parent,"/oldSolved"),V("renderSource"),V("covered"),V("origin"))),C(None))),
         ("rendered",T(has_motion,T(V("editIntersectsProposal"),Call("artwork.render-window",G(motion,"/artwork"),G(motion,"/sampled"),
             G(motion,"/solved"),V("renderSource"),V("covered"),V("origin")),V("olderRaster")),C(None))),
-        ("correction",T(V("correcting"),R(priorProposal=G(V("olderRaster"),"/media"),
+        ("correction",T(V("correcting"),R(priorProposal=T(V("replaySigned"),C(None),G(V("olderRaster"),"/media")),
+            priorBlocks=T(V("replaySigned"),call("replay-native-samples",parent,V("origin"),G(state,"/total")),C(None)),
             mode=T(V("appearanceEdit"),C("standalone-appearance-splice"),C("observe")),
             firstFrame=G(state,"/edit/firstFrame"),lastFrameExclusive=G(state,"/edit/lastFrameExclusive"),
             region=G(state,"/edit/region"),editable=G(parent,"/editable"),
@@ -303,7 +375,8 @@ def window_program(namespace, plan, entries, functions):
             R(index=G(V("item"),"/index"),name=G(V("item"),"/name"),sha256=G(V("item"),"/sha256"),duration=G(state,"/delay")))),
         nativeWindows=Concat(G(state,"/nativeWindows"),List(R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
             firstFrame=G(V("native"),"/firstFrame"),frameCount=G(V("native"),"/frameCount"),sha256=G(V("native"),"/sha256"),
-            sampleDigest=G(V("native"),"/sampleDigest"),latentClock=G(V("native"),"/latentClock")))),
+            sampleDigest=G(V("native"),"/sampleDigest"),latentClock=G(V("native"),"/latentClock"),
+            sampleClock=G(V("native"),"/sampleClock")))),
         overlaps=Concat(G(state,"/overlaps"),List(G(V("retained"),"/overlapObservation"))),
         corrections=T(V("correcting"),Concat(G(state,"/corrections"),List(G(V("retained"),"/correctionObservation"))),G(state,"/corrections")))),
         artifacts=Concat(V("outputs"),List(V("nativeArtifact"))))))
@@ -329,7 +402,10 @@ def window_program(namespace, plan, entries, functions):
                 correction=T(Q("eq",G(state,"/predecessor"),C(None)),C(None),R(source=G(state,"/predecessor/source"),
                     firstFrame=G(state,"/edit/firstFrame"),lastFrameExclusive=G(state,"/edit/lastFrameExclusive"),
                     regionDigest={"op":"digest","domain":"owned-planar-correction-region/v1","value":G(state,"/edit/region")},
-                    observations=G(state,"/corrections"),nativeLatentsReused=Q("eq",composed,C(False)),priorLatentsReopened=C(True),
+                    observations=G(state,"/corrections"),nativeLatentsReused=Q("eq",composed,C(False)),
+                    priorLatentsReopened=G(state,"/predecessor/replayableFromLatent",C(True)),
+                    priorAppearanceAuthority=T(Q("eq",G(state,"/predecessor/replayableFromLatent",C(True)),C(False)),
+                        C("signed-native-sample-blocks-with-exact-overlap"),C("prior-latent-rerender")),
                     mode=T(composed,C("standalone-appearance-splice"),C("native-Motion-retarget"))))),
             bounds=C(policy),temporalAcceptance=C("pending"),playback=V("loop")),
         encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation")
