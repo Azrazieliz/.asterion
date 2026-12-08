@@ -234,9 +234,11 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             if bytes>maximum as u64{return Err("E_RESOURCE_EXHAUSTED: scoped texture byte extent".into());}
             crate::native_session::read_resource(source,info,0,bytes,&mut reads)
         };
-        let raster=crate::scene_asset::rasterize_native_scene(scene,view,extent[0],extent[1],&render,&resolve,cancelled);
+        let mut scene_work=0;
+        let raster=crate::scene_asset::rasterize_native_scene_observed(scene,view,extent[0],extent[1],&render,&resolve,cancelled,&mut scene_work);
         let read_receipt=reads.borrow();budget.record_observed(read_receipt.work,read_receipt.read_bytes,read_receipt.read_meter().is_some())?;drop(read_receipt);
-        let raster=raster?;budget.record_observed(raster.work,0,true)?;budget.charge(projection_work,0)?;
+        budget.record_observed(scene_work,0,true)?;
+        let raster=raster?;budget.charge(projection_work,0)?;
         let mut result=json!({"width":raster.width,"height":raster.height,"metadata":raster.metadata,"work":raster.work,"alpha":"straight","colorSpace":"srgb"});
         if selected.contains("rgba"){result["rgba"]=json!({"nativeBytes":raster.rgba});}
         if selected.contains("depth"){

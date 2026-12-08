@@ -147,3 +147,7 @@ The common native resource read path, used by illustrations and scene textures, 
 ## ASRC-010: illustration and media decoder failure work
 
 Native illustration validators and viewers retain admitted per-layer paint, conversion and decoder work when cancellation or a layer fails. Existing formats/drawing are unchanged; PNG/JPEG decode is pre-admitted. A future cancellation fixture verifies consumed work and absence of an output image.
+
+## ASRC-010: scene raster work on failure
+
+The native scene kernel settles admitted geometry, texture/decoder work and actually visited fragments even if a dependency or later triangle fails. No partial scene is promoted. Deferred fixtures cover a canceled texture source and triangle work denied after previously visited pixels.

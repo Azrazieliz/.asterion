@@ -4,7 +4,7 @@
 use crate::{component::check,component_binary::BinarySpan,executor::Environment,
     persistence::hash,scene::{AccessibleNode,Frame,Hit},session::{string,Session},Result};
 use serde_json::{json,Value};
-use std::{collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::{Arc,atomic::AtomicBool}};
+use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::{Arc,atomic::AtomicBool}};
 #[path="scene_dynamic.rs"]mod dynamic;
 #[path="scene_native.rs"]mod native;
 
@@ -699,6 +699,10 @@ fn render(asset:&Asset,width:u32,height:u32,yaw:f32,budget:&RenderBudget,c:&Atom
     render_native(asset,width,height,&NativeView{yaw,legacy:true,..NativeView::default()},budget,c)
 }
 fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<Rendered>{
+    let mut work=0;
+    render_native_observed(asset,width,height,view,budget,c,&mut work)
+}
+fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,work:&mut u64)->Result<Rendered>{
     if asset.description["renderSupported"]!=true{return Err(format!("E_CAPABILITY: unsupported glTF features {}",asset.description["unsupported"]).into());}
     let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=u32::MAX as usize/4).ok_or("E_LIMIT: asset viewport address extent")?;
     let mut retained=RetainedScene(0);retained.asset(asset)?;let resident=usize::try_from(retained.0)?;
@@ -707,7 +711,7 @@ fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&Rend
         .and_then(|n|n.checked_add(asset.instances.len()*std::mem::size_of::<(u32,usize)>())).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: aggregate native view memory")?;
     let mut rgba=vec![0u8;count*4];for y in 0..height{let t=y as f32/height as f32;
         for pixel in rgba[(y*width*4)as usize..((y+1)*width*4)as usize].chunks_exact_mut(4){pixel.copy_from_slice(&view.background.unwrap_or([(24.+t*9.)as u8,(31.+t*10.)as u8,(43.+t*14.)as u8,255]));}}
-    let mut depth=vec![f32::INFINITY;count];let mut ids=vec![u32::MAX;count];let mut faces=vec![];let mut face_id=0u32;let mut work=0u64;
+    let mut depth=vec![f32::INFINITY;count];let mut ids=vec![u32::MAX;count];let mut faces=vec![];let mut face_id=0u32;
     let mut transparent=Vec::<Transparent>::new();
     let transparent_limit=(budget.decoded_bytes-fixed)/std::mem::size_of::<Transparent>();
     if view.mode==NativeMode::Uv&&!asset.instances.iter().any(|i|view.includes(i)&&i.geometry.uvs.contains_key(&view.uv_set)){
@@ -745,11 +749,13 @@ fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&Rend
             let minx=a.xy[0].min(b.xy[0]).min(d.xy[0]).floor().max(0.)as u32;let maxx=a.xy[0].max(b.xy[0]).max(d.xy[0]).ceil().min(width as f32)as u32;
             let miny=a.xy[1].min(b.xy[1]).min(d.xy[1]).floor().max(0.)as u32;let maxy=a.xy[1].max(b.xy[1]).max(d.xy[1]).ceil().min(height as f32)as u32;
             if minx>=maxx||miny>=maxy{continue;}
-            work=work.checked_add(u64::from(maxx-minx)*u64::from(maxy-miny)).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: asset raster work")?;
+            let width_work=u64::from(maxx-minx);
+            work.checked_add(width_work*u64::from(maxy-miny)).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: asset raster work")?;
             let derivative_x=[(d.xy[1]-b.xy[1])/area,(a.xy[1]-d.xy[1])/area,(b.xy[1]-a.xy[1])/area];
             let derivative_y=[(b.xy[0]-d.xy[0])/area,(d.xy[0]-a.xy[0])/area,(a.xy[0]-b.xy[0])/area];
             let triangle=Triangle{screen,indices,geometry,instance,derivative_x,derivative_y,front,basis};
             for y in miny..maxy{if y%32==0{check(c)?;}for x in minx..maxx{
+                *work+=1; // prior rectangle admission bounds all visited fragments
                 let p=[x as f32+0.5,y as f32+0.5];let lambda=[edge(b.xy,d.xy,p)/area,edge(d.xy,a.xy,p)/area,edge(a.xy,b.xy,p)/area];
                 if lambda.iter().any(|v|*v< -1e-6){continue;}
                 let inverse=(0..3).map(|i|lambda[i]*screen[i].inverse_depth).sum::<f32>();let z=if camera.orthographic{(0..3).map(|i|lambda[i]*screen[i].camera_depth).sum::<f32>()}else{1./inverse};let at=(y*width+x)as usize;
@@ -776,7 +782,7 @@ fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&Rend
     }
     if !transparent.is_empty(){
         check(c)?;let sort_work=(transparent.len() as u64).checked_mul(u64::from(usize::BITS-transparent.len().leading_zeros())).ok_or("E_LIMIT: transparency sort")?;
-        work=work.checked_add(sort_work).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: exact transparency work")?;
+        *work=work.checked_add(sort_work).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: exact transparency work")?;
         transparent.sort_unstable_by(|a,b|a.pixel.cmp(&b.pixel).then_with(||b.depth.total_cmp(&a.depth)).then_with(||a.face.cmp(&b.face)));
         for(i,fragment)in transparent.iter().enumerate(){if i%4096==0{check(c)?;}
             if fragment.depth>=depth[fragment.pixel]{continue;}let at=fragment.pixel*4;let alpha=f32::from(fragment.color[3])/255.;let behind=f32::from(rgba[at+3])/255.;let output_alpha=alpha+behind*(1.-alpha);
@@ -788,7 +794,7 @@ fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&Rend
             ids[fragment.pixel]=fragment.face;depth[fragment.pixel]=fragment.depth;
         }
     }
-    Ok(Rendered{rgba,depth,ids,faces,width,height,work})
+    Ok(Rendered{rgba,depth,ids,faces,width,height,work:*work})
 }
 
 /// Same native GLB parser, material renderer and topology used by the legacy
@@ -821,23 +827,35 @@ impl NativeAsset{
         Self::from_mesh_resources(value,origin,budget,&|_,_,_|Err("E_DEPENDENCY: an owned texture requires its scoped resource resolver".into()),c)
     }
     pub fn from_mesh_resources(value:&Value,origin:Value,budget:&RenderBudget,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,c:&AtomicBool)->Result<Self>{
+        Self::from_mesh_resources_observed(value,origin,budget,resolve,c,&Cell::new(0))
+    }
+    fn from_mesh_resources_observed(value:&Value,origin:Value,budget:&RenderBudget,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,
+        c:&AtomicBool,work:&Cell<u64>)->Result<Self>{
         check(c)?;let(native_bytes,encoded_bytes)=crate::native_program::canonical_extent(value,budget.decoded_bytes as u64,0)?;
         if native_bytes.checked_mul(2).and_then(|n|n.checked_add(encoded_bytes.checked_mul(2)?)).is_none_or(|n|n>budget.decoded_bytes as u64){return Err("E_LIMIT: native geometry identity scratch".into());}
         let parts=value["parts"].as_array().or_else(||value["components"].as_array()).map(|v|v.iter().collect::<Vec<_>>()).unwrap_or_else(||vec![value]);
         if parts.is_empty()||parts.len()>budget.nodes{return Err("E_LIMIT: explicit mesh parts".into());}
-        let mut preparation=encoded_bytes.checked_mul(4).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: native scene identity work")?;
-        for part in &parts{check(c)?;let vertices=part.get("vertices").or_else(||part.get("positions")).and_then(Value::as_array).ok_or("E_TYPE: explicit positions")?.len();
+        let identity_work=encoded_bytes.checked_mul(4).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: native scene identity work")?;
+        let part_work=|part:&Value|->Result<u64>{
+            let vertices=part.get("vertices").or_else(||part.get("positions")).and_then(Value::as_array).ok_or("E_TYPE: explicit positions")?.len();
             let triangles=part.get("faces").or_else(||part.get("triangles")).and_then(Value::as_array).ok_or("E_TYPE: explicit triangle topology")?.len();
-            preparation=preparation.checked_add((vertices as u64).checked_mul(512).ok_or("E_LIMIT: native vertex work")?)
+            let mut work=(vertices as u64).checked_mul(512)
                 .and_then(|n|n.checked_add((triangles as u64).checked_mul(1024)?)).and_then(|n|n.checked_add(2048)).ok_or("E_LIMIT: native geometry work")?;
-            if let Some(rows)=part["weights"].as_array(){for row in rows{if let Some(row)=row.as_array(){preparation=preparation.checked_add((row.len()as u64).checked_mul(128).ok_or("E_LIMIT: native influence work")?).ok_or("E_LIMIT: native skin work")?;}}}
-        }
+            if let Some(rows)=part["weights"].as_array(){for row in rows{if let Some(row)=row.as_array(){work=work.checked_add((row.len()as u64)
+                .checked_mul(128).ok_or("E_LIMIT: native influence work")?).ok_or("E_LIMIT: native skin work")?;}}}
+            Ok(work)
+        };
+        let preparation=parts.iter().try_fold(identity_work,|total,part|->Result<u64>{
+            check(c)?;total.checked_add(part_work(part)?).ok_or_else(||"E_LIMIT: native geometry work".into())
+        })?;
         let mut admitted=budget.clone();admitted.fragment_work=budget.fragment_work.checked_sub(preparation).ok_or("E_RESOURCE_EXHAUSTED: native scene preparation work")?;
-        let budget=&admitted;let source=crate::operative::digest("native-explicit-mesh",value)?;
+        let budget=&admitted;check(c)?;work.set(identity_work);
+        let source=crate::operative::digest("native-explicit-mesh",value)?;
         let mut instances=Vec::new();let mut materials=Vec::new();let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut bytes=0usize;
-        let mut vertices=0usize;let mut triangles=0usize;let mut textures=native::Textures::new(resolve,budget);let mut identities=BTreeSet::new();
+        let mut vertices=0usize;let mut triangles=0usize;let mut textures=native::Textures::new(resolve,budget,work);let mut identities=BTreeSet::new();
         for (index,part) in parts.iter().enumerate(){
             check(c)?;
+            work.set(work.get().checked_add(part_work(part)?).ok_or("E_LIMIT: admitted native component work")?);
             let position_values=part.get("vertices").or_else(||part.get("positions")).ok_or("E_TYPE: explicit positions")?;
             let face_values=part.get("faces").or_else(||part.get("triangles")).ok_or("E_TYPE: explicit triangle topology")?;
             let count=position_values.as_array().ok_or("E_TYPE: explicit positions")?.len();let face_count=face_values.as_array().ok_or("E_TYPE: explicit triangles")?.len();
@@ -926,13 +944,17 @@ impl NativeAsset{
     }
     pub fn describe(&self)->&Value{&self.asset.description}
     pub fn render(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<NativeRendered>{
+        let mut work=0;
+        self.render_observed(width,height,view,budget,c,&mut work)
+    }
+    fn render_observed(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_work:&mut u64)->Result<NativeRendered>{
         for (node,primitive) in &view.isolation{
             if !self.asset.instances.iter().any(|i|i.node==*node&&primitive.is_none_or(|p|i.primitive==p)){
                 return Err("E_SCOPE: isolated region is absent from the selected mesh".into());
             }
         }
         let evaluated=if self.asset.rig.is_some(){Arc::new(dynamic::evaluate(&self.asset,view,budget,c)?)}else{Arc::clone(&self.asset)};
-        let rendered=render_native(&evaluated,width,height,view,budget,c)?;
+        let rendered=render_native_observed(&evaluated,width,height,view,budget,c,fragment_work)?;
         Ok(NativeRendered{rendered,source:self.source.clone(),view:view.clone(),evaluated})
     }
     pub fn pick(&self,frame:&NativeRendered,x:u32,y:u32,c:&AtomicBool)->Result<Value>{
@@ -987,17 +1009,27 @@ impl NativeAsset{
 pub struct SceneRaster{pub width:u32,pub height:u32,pub rgba:Vec<u8>,pub depth:Vec<f32>,pub face_ids:Vec<u32>,pub metadata:Value,pub work:u64}
 pub fn rasterize_native_scene(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
     resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool)->Result<SceneRaster>{
+    let mut work=0;
+    rasterize_native_scene_observed(native,settings,width,height,budget,resolve,cancel,&mut work)
+}
+pub(crate) fn rasterize_native_scene_observed(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
+    resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64)->Result<SceneRaster>{
     check(cancel)?;
     if !settings["camera"].is_object()||!settings["lighting"].is_object()||!settings["background"].is_array(){return Err("E_TYPE: independent scene projection requires explicit camera, lighting and RGBA background".into());}
     let view=NativeView::from_value(settings)?;
     let fixed=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(8)).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: independent scene work extent")?;
     let per_fragment=512u64.checked_add((view.lighting.directional.len()as u64).checked_mul(128).ok_or("E_LIMIT: scene light work")?).ok_or("E_LIMIT: scene fragment work")?;
     let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decoding and geometry work")?;
-    let asset=NativeAsset::from_mesh_resources(native,json!({"source":"owned native scene state"}),&bounded,resolve,cancel)?;
-    let fixed=fixed.checked_add(asset.preparation_work()).ok_or("E_LIMIT: scene preparation work")?;
+    let preparation=Cell::new(0);
+    let asset=NativeAsset::from_mesh_resources_observed(native,json!({"source":"owned native scene state"}),&bounded,resolve,cancel,&preparation);
+    *observed=preparation.get();let asset=asset?;
+    let fixed=fixed.checked_add(*observed).ok_or("E_LIMIT: scene preparation work")?;
     bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decode and raster work")?/per_fragment;
-    let frame=asset.render(width,height,&view,&bounded,cancel)?;
-    let work=fixed.checked_add(frame.rendered.work.checked_mul(per_fragment).ok_or("E_LIMIT: scene raster work")?).ok_or("E_LIMIT: scene total work")?;
+    check(cancel)?;*observed=fixed;
+    let mut fragments=0;
+    let frame=asset.render_observed(width,height,&view,&bounded,cancel,&mut fragments);
+    let work=fixed.checked_add(fragments.checked_mul(per_fragment).ok_or("E_LIMIT: scene raster work")?).ok_or("E_LIMIT: scene total work")?;
+    *observed=work;let frame=frame?;
     let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
         "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
     let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height,"view":view.value(),"faces":faces,
@@ -1158,6 +1190,40 @@ pub fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    fn explicit_fixture_view()->Value{json!({"mode":"uv","camera":{"position":[0,0,3],"target":[0,0,0],"up":[0,1,0],
+        "projection":"orthographic","height":3,"near":0.1,"far":10},"lighting":{"ambient":[1,1,1],"exposure":1,"toneMap":"linear","directional":[]},
+        "background":[0,0,0,0]})}
+    fn explicit_fixture_mesh()->Value{json!({"positions":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]],
+        "uvs":[[0,0],[1,0],[0,1]]})}
+    #[test]
+    fn cancelled_scene_resource_preserves_prepared_geometry_and_texture_debits()->Result<()>{
+        use std::sync::atomic::Ordering;
+        let material=json!({"baseTexture":{"rgba":[[[1,0,0,1]]]},"emissiveTexture":{"resource":"cancelled"}});
+        let mut mesh=explicit_fixture_mesh();mesh["material"]=material.clone();
+        let budget=RenderBudget::default();
+        let(_,encoded)=crate::native_program::canonical_extent(&mesh,budget.decoded_bytes as u64,0)?;
+        let(_,texture)=crate::native_program::canonical_extent(&material["baseTexture"],budget.decoded_bytes as u64,0)?;
+        let mut work=0;let c=AtomicBool::new(false);
+        let result=rasterize_native_scene_observed(&mesh,&explicit_fixture_view(),64,64,&budget,&|id,_,cancel|{
+            assert_eq!(id,"cancelled");cancel.store(true,Ordering::Release);Err("E_CANCELLED: scoped texture fixture".into())
+        },&c,&mut work);
+        assert!(result.err().ok_or("cancelled scene promoted a buffer")?.to_string().starts_with("E_CANCELLED:"));
+        assert_eq!(work,encoded*4+32768+3*512+1024+2048+texture*4+64);
+        Ok(())
+    }
+    #[test]
+    fn rejected_second_projection_keeps_first_visited_fragments_and_no_raster()->Result<()>{
+        let mut mesh=explicit_fixture_mesh();mesh["triangles"]=json!([[0,1,2],[0,1,2]]);
+        let mut budget=RenderBudget::default();let c=AtomicBool::new(false);
+        let(_,encoded)=crate::native_program::canonical_extent(&mesh,budget.decoded_bytes as u64,0)?;
+        let fixed=64*64*8+32768+encoded*4+32768+3*512+2*1024+2048;
+        budget.fragment_work=fixed+32*32*512;
+        let mut work=0;
+        let result=rasterize_native_scene_observed(&mesh,&explicit_fixture_view(),64,64,&budget,&|_,_,_|Err("unexpected resource".into()),&c,&mut work);
+        assert!(result.err().ok_or("over-budget scene promoted a buffer")?.to_string().contains("asset raster work"));
+        assert_eq!(work,budget.fragment_work);
+        Ok(())
+    }
     #[test]
     fn filtering_obeys_color_space_wrap_modes_and_mip_average(){
         let c=AtomicBool::new(false);let base=Level{width:2,height:1,rgba:Arc::new(vec![0,0,0,255,255,255,255,255])};

@@ -21067,7 +21067,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "82e89ccaefdd661d2fb1220a2e4679ce77ac25e7",
+    "sourceCheckpointParent": "cdada02494779f59f010012b6c03ca98774f8bbb",
+    "sceneFailureWork": "A stopped native scene keeps its admitted geometry and actual visited-fragment debit.",
     "illustrationFailureWork": "Illustration raster and bounded decoder work survive failure without image publication.",
     "nativeVisualReadTariffs": "Connected resource slices charge actual physical I/O and codec work.",
     "directNumericalSettlement": "Direct evaluator paths settle measured numerical work before canceling output.",

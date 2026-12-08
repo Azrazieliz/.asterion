@@ -21,13 +21,17 @@ pub(super) fn indices<const N:usize>(value:&Value,c:&AtomicBool)->Result<Vec<[u3
 }
 pub(super) struct Textures<'a>{
     pub images:Vec<TextureImage>,pub bytes:usize,pub sources:Vec<Value>,pub work:u64,pixels:usize,cache:BTreeMap<String,usize>,
-    resolve:&'a dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,budget:&'a RenderBudget,
+    resolve:&'a dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,budget:&'a RenderBudget,scene_work:&'a Cell<u64>,
 }
 impl<'a> Textures<'a>{
-    pub fn new(resolve:&'a dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,budget:&'a RenderBudget)->Self{
-        Self{images:Vec::new(),bytes:0,sources:Vec::new(),work:0,pixels:0,cache:BTreeMap::new(),resolve,budget}
+    pub fn new(resolve:&'a dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,budget:&'a RenderBudget,scene_work:&'a Cell<u64>)->Self{
+        Self{images:Vec::new(),bytes:0,sources:Vec::new(),work:0,pixels:0,cache:BTreeMap::new(),resolve,budget,scene_work}
     }
-    fn charge(&mut self,work:u64)->Result<()>{self.work=self.work.checked_add(work).filter(|n|*n<=self.budget.fragment_work).ok_or("E_RESOURCE_EXHAUSTED: bounded scene image decode work")?;Ok(())}
+    fn charge(&mut self,work:u64)->Result<()>{
+        let next=self.work.checked_add(work).filter(|n|*n<=self.budget.fragment_work).ok_or("E_RESOURCE_EXHAUSTED: bounded scene image decode work")?;
+        self.scene_work.set(self.scene_work.get().checked_add(work).ok_or("E_LIMIT: observed scene texture work")?);
+        self.work=next;Ok(())
+    }
     fn image(&mut self,source:&Value,geometry_bytes:usize,c:&AtomicBool)->Result<usize>{
         let resource=source.as_str().or_else(||source["resource"].as_str());
         let encoded=source["bytes"]["nativeBytes"].as_array();
@@ -45,15 +49,16 @@ impl<'a> Textures<'a>{
                 let values=encoded.ok_or("E_TYPE: owned image bytes")?;if values.len()>self.budget.resource_bytes.min(allowance){return Err("E_LIMIT: retained glTF image bytes".into());}
                 let mut raw=Vec::with_capacity(values.len());for(index,value)in values.iter().enumerate(){if index%65536==0{check(c)?;}raw.push(u8::try_from(value.as_u64().ok_or("E_TYPE: actual glTF image byte")?)?);}raw
             };
-            if raw.len()>self.budget.resource_bytes.min(allowance){return Err("E_LIMIT: texture resolver extent".into());}
+            if raw.capacity()>self.budget.resource_bytes.min(allowance){return Err("E_LIMIT: texture resolver extent".into());}
+            check(c)?;self.charge((raw.len()as u64).checked_mul(4).ok_or("E_LIMIT: texture header and digest work")?)?;
             let verified=hash(&raw);if encoded.is_some()&&source["sha256"].as_str()!=Some(verified.as_str()){return Err("E_INTEGRITY: retained glTF image digest".into());}
             let format=image::guess_format(&raw)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg){return Err("E_CAPABILITY: native texture codec".into());}
             let(w,h)=image::ImageReader::with_format(Cursor::new(&raw),format).into_dimensions()?;
             let pixels=(w as usize).checked_mul(h as usize).filter(|n|*n>0&&*n<=self.budget.texture_pixels.saturating_sub(self.pixels)).ok_or("E_LIMIT: native texture dimensions")?;
-            self.charge((pixels as u64).checked_mul(256).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(4)?)).ok_or("E_LIMIT: texture decode work")?)?;
             let decoder=allowance.checked_sub(raw.capacity()).and_then(|n|n.checked_sub(pixels.checked_mul(4)?)).and_then(|n|n.checked_sub(65536))
                 .filter(|n|*n>=pixels*8).ok_or("E_LIMIT: native texture decode scratch")?;
             let mut reader=image::ImageReader::with_format(Cursor::new(&raw),format);let mut limits=image::Limits::default();limits.max_alloc=Some(decoder as u64);reader.limits(limits);
+            check(c)?;self.charge((pixels as u64).checked_mul(256).ok_or("E_LIMIT: texture decode work")?)?;
             let image=reader.decode()?.into_rgba8();check(c)?;if image.dimensions()!=(w,h){return Err("E_INTEGRITY: native texture decoded extent".into());}
             (w,h,image.into_raw(),json!({"resource":resource,"sourceImage":source["index"],"sha256":verified,"width":w,"height":h}))
         }else{
