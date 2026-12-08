@@ -25,6 +25,7 @@ impl Settings {
 struct Piece{
     family:&'static str,region:usize,source_object_index:usize,
     vertices:Vec<Point>,faces:Vec<[usize;3]>,vertex_source:Vec<usize>,face_source:Vec<usize>,
+    bare_patch_incidence:Option<Value>,
 }
 impl Piece{
     fn read(family:&'static str,ordinal:usize,region:usize,native:&Value,vertex_map:Option<&Value>,face_source:Vec<usize>,frame:&Value,
@@ -58,7 +59,7 @@ impl Piece{
             let rows=source.as_array().filter(|v|v.len()==positions.len()).ok_or("E_INTEGRITY: body source vertex provenance")?;
             rows.iter().map(|value|{b.charge(16,c)?;count(value)}).collect::<Result<Vec<_>>>()?
         }else{(0..positions.len()).collect()};
-        Ok(Self{family,region,source_object_index:ordinal,vertices:positions,faces:incidence,vertex_source,face_source})
+        Ok(Self{family,region,source_object_index:ordinal,vertices:positions,faces:incidence,vertex_source,face_source,bare_patch_incidence:None})
     }
 }
 #[derive(Clone,Copy)]
@@ -66,7 +67,7 @@ struct Ref{domain:usize,face:usize}
 fn source_receipt(pieces:&[Piece],face:Ref)->Value{
     let source=&pieces[face.domain];
     json!({"sourceKind":source.family,"sourcePatchIndex":source.source_object_index,"originalRegionSeed":source.region,
-        "sourceFace":source.face_source[face.face]})
+        "sourceFace":source.face_source[face.face],"barePatchIncidence":source.bare_patch_incidence})
 }
 fn source_face_indices(rows:&Value,field:Option<&str>,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
     let rows=rows.as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: exact independent body surface provenance")?;
@@ -88,7 +89,19 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&A
         let primary=bare["patches"].as_array().ok_or("E_INTEGRITY: actual measured bare body patches")?;
         let mut patches=Vec::new();
         b.reserve(u64::try_from(primary.len())?.checked_mul(24).ok_or("E_LIMIT: actual measured native bare body primary references")?)?;
-        patches.extend(primary);
+        patches.extend(primary.iter().enumerate().map(|(i,patch)|(patch,Some(i),None)));
+        let mut reconciliation_ids=BTreeMap::new();
+        if let Some(reconciliations)=bare["multiViewSupplement"]["exactSupportReconciliations"].as_array(){
+            for (i,record) in reconciliations.iter().enumerate(){
+                b.charge(32,c)?;b.reserve(128)?;
+                let rep=&record["representative"];
+                let key=if !rep["primaryPatch"].is_null(){(Some(count(&rep["primaryPatch"])?),None)}
+                    else{(None,Some((count(&rep["chart"])?,count(&rep["patch"])?)))};
+                if reconciliation_ids.insert(key,i).is_some(){
+                    return Err("E_INTEGRITY: exactly one measured regional support group per geometry representative".into());
+                }
+            }
+        }
         if bare["multiViewSupplement"]["state"]=="independent-disjoint-supplemental-bare-body-available"{
             let alternates=bare["alternateFitCharts"].as_array().ok_or("E_INTEGRITY: exact measured alternate fit charts")?;
             let locators=bare["multiViewSupplement"]["patches"].as_array().ok_or("E_INTEGRITY: actual independently separated alternate native patches")?;
@@ -103,15 +116,22 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&A
                     ||entry["sourceFitPair"].is_null()||entry["sourceFitBareSha256"].is_null(){
                     return Err("E_INTEGRITY: preserve exact distinct supplemental first-hit fit provenance".into());
                 }
-                patches.push(record);
+                patches.push((record,None,Some((chart,patch))));
             }
         }
-        for (i,patch) in patches.into_iter().enumerate(){
+        for (i,(patch,primary,alternate)) in patches.into_iter().enumerate(){
             if out.len()>=s.parts{return Err("E_LIMIT: actual independent body source regions".into());}
             b.reserve(512)?;
             let indices=source_face_indices(&patch["actualFaceEvidence"],Some("sourceCandidateFace"),b,c)?;
-            out.push(Piece::read("measured-bare-counterpart",i,count(&patch["priorEquippedRegionSeedFace"])?,&patch["geometry"],None,
-                indices,frame,&mut vertices,&mut faces,b,c)?);
+            let mut source=Piece::read("measured-bare-counterpart",i,count(&patch["priorEquippedRegionSeedFace"])?,&patch["geometry"],None,
+                indices,frame,&mut vertices,&mut faces,b,c)?;
+            if !patch["sourceFitPair"].is_null(){
+                b.reserve(1024)?;
+                source.bare_patch_incidence=Some(json!({"primaryPatch":primary,"alternateChartAndPatch":alternate,
+                    "sourceFitPair":patch["sourceFitPair"],"sourceFitBareSha256":patch["sourceFitBareSha256"],
+                    "exactSupportReconciliationInMeasuredBareCounterpart":reconciliation_ids.get(&(primary,alternate))}));
+            }
+            out.push(source);
         }
     }
     Ok(out)
@@ -399,7 +419,7 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
                 "triangles":part.faces,"sourceAuthority":{"kind":source.family,"patch":source.source_object_index,
                     "regionSeed":source.region}}));
             receipts.push(json!({"component":part.name,"sourceKind":source.family,"sourcePatchIndex":source.source_object_index,
-                "sourceRegionSeed":source.region,
+                "sourceRegionSeed":source.region,"barePatchIncidence":source.bare_patch_incidence,
                 "sourceVertexIndices":part.vertices.iter().map(|&v|source.vertex_source[v]).collect::<Vec<_>>(),
                 "sourceFaceIndices":part.source_local_faces.iter().map(|&f|source.face_source[f]).collect::<Vec<_>>(),
                 "actualNativeBoundaryEdges":part.boundary}));
@@ -513,9 +533,12 @@ mod tests{
         patched["alternateFitCharts"]=json!([second]);
         patched["multiViewSupplement"]=json!({"state":"independent-disjoint-supplemental-bare-body-available","patches":[
             {"chart":0,"patch":0,"sourceFitPair":"alternate-measured-root","sourceFitBareSha256":"a".repeat(64)}]});
+        patched["multiViewSupplement"]["exactSupportReconciliations"]=json!([{"representative":{"chart":0,"patch":0}}]);
         let result=apply(&source,&patched,&json!({"frame":"world"})).unwrap();
         assert_eq!(result["nativeBody"]["components"].as_array().unwrap().len(),3);
         assert!(result["partSourceEvidence"].as_array().unwrap().iter().any(|row|row["sourceFaceIndices"]==json!([8])));
+        let provenance=result["partSourceEvidence"].as_array().unwrap().iter().find(|row|row["sourceFaceIndices"]==json!([8])).unwrap();
+        assert_eq!(provenance["barePatchIncidence"]["exactSupportReconciliationInMeasuredBareCounterpart"],0);
         patched["multiViewSupplement"]["patches"][0]["sourceFitPair"]=json!("not-the-actual-original");
         assert!(apply(&source,&patched,&json!({"frame":"world"})).is_err());
     }

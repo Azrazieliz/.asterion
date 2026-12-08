@@ -460,6 +460,86 @@ fn triangle_separation(a:&Value,z:&Value,gap:f64,triangles:&mut usize,maximum:us
         Ok(Separation::Strict)
     })
 }
+type MetricPosition=[u64;3];
+type MetricTriangle=[MetricPosition;3];
+struct ExactPatch<'a>{
+    root:&'a str,media:&'a str,frame:&'a str,region:usize,
+    positions:Vec<MetricPosition>,oriented:Vec<MetricTriangle>,face_ids:BTreeMap<MetricTriangle,usize>,
+}
+fn canonical_triangle(v:MetricTriangle)->MetricTriangle{
+    let i=if v[0]<=v[1]&&v[0]<=v[2]{0}else if v[1]<=v[2]{1}else{2};
+    [v[i],v[(i+1)%3],v[(i+2)%3]]
+}
+fn exact_patch<'a>(patch:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Option<ExactPatch<'a>>>{
+    let (Some(root),Some(media),Some(frame),Some(region))=(patch["sourceFitPair"].as_str(),patch["sourceFitBareSha256"].as_str(),
+        patch["geometry"]["frame"].as_str(),patch["priorEquippedRegionSeedFace"].as_u64().and_then(|v|usize::try_from(v).ok()))else{return Ok(None);};
+    if root.is_empty()||frame.is_empty()||super::super::digest_pin(&patch["sourceFitBareSha256"]).is_err()
+        ||patch["geometry"]["units"]!="m"||patch["geometry"]["closed"]!=false{return Ok(None);}
+    let (Some(vertices),Some(triangles),Some(evidence))=(patch["geometry"]["vertices"].as_array(),
+        patch["geometry"]["triangles"].as_array(),patch["actualFaceEvidence"].as_array())else{return Ok(None);};
+    if vertices.is_empty()||triangles.is_empty()||triangles.len()!=evidence.len(){return Ok(None);}
+    let space=u64::try_from(vertices.len())?.checked_mul(192)
+        .and_then(|v|v.checked_add(u64::try_from(triangles.len()).ok()?.checked_mul(384)?))
+        .ok_or("E_LIMIT: exact measured counterpart oriented incidence correspondence")?;
+    b.reserve(space)?;
+    let mut positions=Vec::new();let mut unique=BTreeSet::new();
+    for row in vertices{
+        b.charge(96,c)?;
+        let p=super::super::tuple::<3>(row)?.map(|v|if v==0.{0}else{v.to_bits()});
+        if !unique.insert(p){return Ok(None);}
+        positions.push(p);
+    }
+    let mut face_ids=BTreeMap::new();let mut oriented=Vec::new();let mut used=BTreeSet::new();
+    for (i,(face,proof)) in triangles.iter().zip(evidence).enumerate(){
+        b.charge(128,c)?;
+        if proof["independentHeldoutPairs"].as_u64().unwrap_or(0)==0||proof["fitRayComparisons"].as_u64().unwrap_or(0)==0{return Ok(None);}
+        let Some(ids)=face.as_array().filter(|v|v.len()==3)else{return Ok(None);};
+        let ids=[count(&ids[0])?,count(&ids[1])?,count(&ids[2])?];
+        if ids.iter().any(|&v|v>=positions.len())||ids[0]==ids[1]||ids[1]==ids[2]||ids[0]==ids[2]{return Ok(None);}
+        used.extend(ids);
+        let tri=ids.map(|j|positions[j]);
+        if face_ids.insert(canonical_triangle(tri),i).is_some(){return Ok(None);}
+        oriented.push(tri);
+    }
+    if used.len()!=vertices.len(){return Ok(None);}
+    Ok(Some(ExactPatch{root,media,frame,region,positions,oriented,face_ids}))
+}
+fn exact_patch_key(proof:&ExactPatch<'_>,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    use sha2::{Digest,Sha256};
+    let mut hash=Sha256::new();
+    hash.update(b"ASTERION/K01/exact-oriented-bare-first-hit-patch/v1\0");
+    hash.update(u64::try_from(proof.frame.len())?.to_le_bytes());hash.update(proof.frame.as_bytes());
+    hash.update(u64::try_from(proof.region)?.to_le_bytes());
+    for face in proof.face_ids.keys(){
+        b.charge(128,c)?;
+        for p in face.iter().flatten(){hash.update(p.to_le_bytes());}
+    }
+    Ok(format!("{:x}",hash.finalize()))
+}
+fn exact_support_correspondence(one:&ExactPatch<'_>,representative:&ExactPatch<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if one.region!=representative.region||one.frame!=representative.frame||one.positions.len()!=representative.positions.len()
+        ||one.face_ids.len()!=representative.face_ids.len(){return Ok(None);}
+    b.reserve(u64::try_from(one.positions.len())?.checked_mul(192)
+        .and_then(|v|v.checked_add(u64::try_from(one.oriented.len()).ok()?.checked_mul(192)?))
+        .ok_or("E_LIMIT: exact correspondence between eligible bare-body support meshes")?)?;
+    let rep_index=representative.positions.iter().enumerate().map(|(i,&point)|(point,i)).collect::<BTreeMap<_,_>>();
+    let mut vertices=Vec::new();let mut faces=Vec::new();
+    for point in &one.positions{
+        b.charge(48,c)?;
+        let Some(&j)=rep_index.get(point)else{return Ok(None);};
+        vertices.push(j);
+    }
+    for &face in &one.oriented{
+        b.charge(64,c)?;
+        let Some(&j)=representative.face_ids.get(&canonical_triangle(face))else{return Ok(None);};
+        let target=representative.oriented[j];
+        let Some(rotation)=target.iter().position(|v|*v==face[0])else{return Ok(None);};
+        if face!=[target[rotation],target[(rotation+1)%3],target[(rotation+2)%3]]{return Ok(None);}
+        faces.push(json!({"representativeFace":j,"representativeCornerRotation":rotation}));
+    }
+    Ok(Some(json!({"sourceVertexToRepresentativeVertex":vertices,"sourceFaceToRepresentativeFace":faces})))
+}
+
 fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,maximum_triangles:usize,gap:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let mut candidates=Vec::new();
@@ -476,42 +556,89 @@ fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,maximum_trian
                 envelope.push((patch,measured_bounds(patch,b,c)?));
             }
         }
+        let locator=|i:usize|{
+            let p=envelope[i].0;
+            if i<fixed{json!({"primaryPatch":i,"sourceFitPair":p["sourceFitPair"],"sourceFitBareSha256":p["sourceFitBareSha256"]})}
+            else{
+                let (chart,patch)=candidates[i-fixed];
+                json!({"chart":chart,"patch":patch,"sourceFitPair":alternate[chart]["sourceFitPair"],
+                    "sourceFitBareSha256":alternate[chart]["sourceFitBareSha256"]})
+            }
+        };
+        // Full geometry equality is confirmed by exact incidence maps,
+        // never merely by this digest used for candidate grouping.
+        let mut keys=BTreeMap::<String,Vec<usize>>::new();
+        let mut proofs=Vec::new();
+        let mut representative=Vec::new();
+        for (i,&(patch,_)) in envelope.iter().enumerate(){
+            b.charge(32,c)?;b.reserve(384)?;
+            let proof=exact_patch(patch,b,c)?;
+            if let Some(proof)=&proof{keys.entry(exact_patch_key(proof,b,c)?).or_default().push(i);}
+            proofs.push(proof);representative.push(i);
+        }
+        let mut exact_reconciliations=Vec::new();
+        let mut aliases=BTreeMap::<usize,Vec<usize>>::new();
+        for (key,indices) in keys{
+            b.charge(u64::try_from(indices.len())?.checked_mul(16).ok_or("E_LIMIT: qualified counterpart duplicate groups")?,c)?;
+            if indices.len()<2{continue;}
+            if indices.len()>5||indices.iter().filter(|&&i|i<fixed).count()>1{continue;}
+            let mut work=BTreeSet::new();let mut originals=BTreeSet::new();
+            let supports=indices.iter().map(|&i|proofs[i].as_ref().ok_or("E_INTEGRITY: exact measured counterpart topology index"))
+                .collect::<std::result::Result<Vec<_>,_>>()?;
+            if !supports.iter().all(|v|work.insert(v.root)&&originals.insert(v.media)){continue;}
+            let selected=indices[0];
+            let mut mappings=Vec::new();let mut complete=true;
+            for k in 1..indices.len(){
+                b.charge(64,c)?;
+                let Some(mapping)=exact_support_correspondence(supports[k],supports[0],b,c)?else{complete=false;break;};
+                b.reserve(1024)?;
+                mappings.push(json!({"source":locator(indices[k]),"actualCorrespondence":mapping}));
+            }
+            if complete{
+                for &i in &indices[1..]{representative[i]=selected;}
+                aliases.insert(selected,indices);
+                exact_reconciliations.push(json!({"scope":"same-complete-oriented-regional-native-support",
+                    "geometricIncidenceDigest":key,"representative":locator(selected),
+                    "independentlyHeldoutVerifiedAliases":mappings,"allFittingAndHeldoutOriginalObservationsRetained":true,
+                    "geometryAveragedOrWelded":false,"actualMetricPositionsChanged":false}));
+            }
+        }
         let mut retained=Vec::new();let mut rejected=Vec::new();let mut comparisons=0usize;let mut triangles=0usize;
         let exhausted=|comparisons:usize,triangles:usize|json!({"state":"unresolved-incomplete-supplemental-spatial-verification",
-            "patches":[],"comparisons":comparisons,"trianglePairsInspected":triangles,
+            "patches":[],"comparisons":comparisons,"trianglePairsInspected":triangles,"exactSupportReconciliations":exact_reconciliations,
             "allAlternateChartsRetained":true,"overlappingGeometryMerged":false});
-        for (i,&(chart,patch)) in candidates.iter().enumerate(){
+        for i in 0..candidates.len(){
             let full=fixed+i;
+            if representative[full]!=full{continue;}
+            let members=aliases.get(&full).map_or_else(||std::slice::from_ref(&full),Vec::as_slice);
             let mut witness=None;
-            for (other,&(geometry,z)) in envelope.iter().enumerate(){
-                if full==other{continue;}
-                if comparisons==maximum{return Ok(exhausted(comparisons,triangles));}
-                comparisons+=1;b.charge(64,c)?;
-                let (candidate,a)=envelope[full];
-                if separated_axis(a,z,gap){continue;}
-                if maximum_triangles>0{
-                    match triangle_separation(candidate,geometry,gap,&mut triangles,maximum_triangles,b,c)?{
-                        Separation::Strict=>continue,
-                        Separation::Exhausted=>return Ok(exhausted(comparisons,triangles)),
-                        Separation::Competing=>{}
+            'pairs:for &member in members{
+                let (candidate,a)=envelope[member];
+                for (other,&(geometry,z)) in envelope.iter().enumerate(){
+                    if representative[other]==full{continue;}
+                    if comparisons==maximum{return Ok(exhausted(comparisons,triangles));}
+                    comparisons+=1;b.charge(64,c)?;
+                    if separated_axis(a,z,gap){continue;}
+                    if maximum_triangles>0{
+                        match triangle_separation(candidate,geometry,gap,&mut triangles,maximum_triangles,b,c)?{
+                            Separation::Strict=>continue,
+                            Separation::Exhausted=>return Ok(exhausted(comparisons,triangles)),
+                            Separation::Competing=>{}
+                        }
                     }
+                    witness=Some(other);break 'pairs;
                 }
-                witness=Some(other);break;
             }
             b.reserve(1536)?;
-            let locator=json!({"chart":chart,"patch":patch,"sourceFitPair":alternate[chart]["sourceFitPair"],
-                "sourceFitBareSha256":alternate[chart]["sourceFitBareSha256"]});
             if let Some(other)=witness{
-                let competing=if other<fixed{json!({"primaryPatch":other})}else{
-                    let (chart,patch)=candidates[other-fixed];json!({"chart":chart,"patch":patch})
-                };
-                rejected.push(json!({"candidate":locator,"competesWithinUncertaintyWith":competing}));
-            }else{retained.push(locator);}
+                rejected.push(json!({"candidate":locator(full),"competesWithinUncertaintyWith":locator(other)}));
+            }else{retained.push(locator(full));}
         }
         let accepted=retained.len();
         Ok(json!({"state":if accepted>0{"independent-disjoint-supplemental-bare-body-available"}else{"unresolved-no-independently-separated-extra-patches"},
             "patches":retained,"overlappingAlternatives":rejected,"minimumSeparationMetres":gap,"comparisons":comparisons,
-            "trianglePairsInspected":triangles,"allAlternateChartsRetained":true,"overlappingGeometryMerged":false}))
+            "trianglePairsInspected":triangles,"exactSupportReconciliations":exact_reconciliations,
+            "allAlternateChartsRetained":true,"overlappingGeometryMerged":false}))
     }).and_then(|result|{
         let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(bytes)?;Ok(result)
@@ -525,6 +652,74 @@ mod tests{
         json!({"geometry":{"vertices":[[x,0.,1.],[x+0.5,0.,1.],[x,1.,1.]]},
             "actualSourceVertexRays":[{"worldCoordinateL1UncertaintyMetres":0.001},
                 {"worldCoordinateL1UncertaintyMetres":0.001},{"worldCoordinateL1UncertaintyMetres":0.001}]})
+    }
+    fn verified_patch(x:f64,region:usize,fit:&str,media:char,renumber:bool)->Value{
+        let p=[[x,0.,1.],[x+0.5,0.,1.],[x,1.,1.]];
+        let (points,triangle)=if renumber{([p[1],p[2],p[0]],[1,2,0])}else{(p,[0,1,2])};
+        let mut value=patch(x);
+        value["geometry"]=json!({"vertices":points,"triangles":[triangle],"frame":"body","units":"m","closed":false});
+        value["priorEquippedRegionSeedFace"]=json!(region);
+        value["sourceFitPair"]=json!(fit);
+        value["sourceFitBareSha256"]=json!(media.to_string().repeat(64));
+        value["actualFaceEvidence"]=json!([{"fitRayComparisons":8,"independentHeldoutPairs":1}]);
+        value
+    }
+    #[test]
+    fn exact_renumbering_keeps_one_body_patch_and_retains_independent_geometry_correspondence(){
+        let primary=json!([verified_patch(0.,2,"primary", 'a',false)]);
+        let alternate=[json!({"sourceFitPair":"alternate","sourceFitBareSha256":"b".repeat(64),
+            "patches":[verified_patch(0.,2,"alternate",'b',true)]})];
+        let result=select_disjoint(&primary,&alternate,64,0,0.001,&mut Budget::new(1<<24,1<<18),&AtomicBool::new(false)).unwrap();
+        assert_eq!(result["patches"],json!([]));
+        assert_eq!(result["overlappingAlternatives"],json!([]));
+        let group=&result["exactSupportReconciliations"][0];
+        assert_eq!(group["representative"]["primaryPatch"],0);
+        let alias=&group["independentlyHeldoutVerifiedAliases"][0];
+        assert_eq!(alias["source"]["sourceFitPair"],"alternate");
+        assert_eq!(alias["actualCorrespondence"]["sourceVertexToRepresentativeVertex"],json!([1,2,0]));
+        assert_eq!(alias["actualCorrespondence"]["sourceFaceToRepresentativeFace"][0]["representativeCornerRotation"],2);
+        assert_eq!(group["geometryAveragedOrWelded"],false);
+    }
+    #[test]
+    fn exact_duplicate_alternate_fits_contribute_only_one_new_native_patch(){
+        let primary=json!([verified_patch(6.,2,"primary", 'a',false)]);
+        let alternate=[
+            json!({"sourceFitPair":"first","sourceFitBareSha256":"b".repeat(64),"patches":[verified_patch(0.,2,"first",'b',true)]}),
+            json!({"sourceFitPair":"second","sourceFitBareSha256":"c".repeat(64),"patches":[verified_patch(0.,2,"second",'c',false)]})];
+        let result=select_disjoint(&primary,&alternate,64,0,0.001,&mut Budget::new(1<<24,1<<18),&AtomicBool::new(false)).unwrap();
+        assert_eq!(result["patches"].as_array().unwrap().len(),1);
+        assert_eq!(result["patches"][0]["chart"],0);
+        assert_eq!(result["exactSupportReconciliations"][0]["independentlyHeldoutVerifiedAliases"][0]["source"]["chart"],1);
+    }
+    #[test]
+    fn exact_alias_does_not_discard_its_wider_uncertainty_when_testing_another_source(){
+        let primary=json!([verified_patch(0.52,2,"primary", 'a',false)]);
+        let mut wider=verified_patch(0.,2,"wide",'c',false);
+        for ray in wider["actualSourceVertexRays"].as_array_mut().unwrap(){
+            ray["worldCoordinateL1UncertaintyMetres"]=json!(0.02);
+        }
+        let alternate=[
+            json!({"sourceFitPair":"narrow","sourceFitBareSha256":"b".repeat(64),"patches":[verified_patch(0.,2,"narrow",'b',true)]}),
+            json!({"sourceFitPair":"wide","sourceFitBareSha256":"c".repeat(64),"patches":[wider]})];
+        let result=select_disjoint(&primary,&alternate,64,0,0.01,&mut Budget::new(1<<24,1<<18),&AtomicBool::new(false)).unwrap();
+        assert_eq!(result["exactSupportReconciliations"].as_array().unwrap().len(),1);
+        assert!(result["patches"].as_array().unwrap().is_empty());
+        assert_eq!(result["overlappingAlternatives"][0]["competesWithinUncertaintyWith"]["primaryPatch"],0);
+    }
+    #[test]
+    fn near_or_different_region_or_reversed_or_unverified_geometry_never_reconciles(){
+        let primary=json!([verified_patch(0.,2,"primary", 'a',false)]);
+        let mut reverse=verified_patch(0.,2,"one",'b',false);
+        reverse["geometry"]["triangles"]=json!([[1,0,2]]);
+        let mut fit_only=verified_patch(0.,2,"one",'b',false);
+        fit_only["actualFaceEvidence"][0]["independentHeldoutPairs"]=json!(0);
+        for patch in [reverse,fit_only,verified_patch(0.,3,"one",'b',false),verified_patch(0.0001,2,"one",'b',false),
+            verified_patch(0.,2,"one",'a',false)]{
+            let alternate=[json!({"sourceFitPair":"one","patches":[patch]})];
+            let result=select_disjoint(&primary,&alternate,64,0,0.001,&mut Budget::new(1<<24,1<<18),&AtomicBool::new(false)).unwrap();
+            assert_eq!(result["exactSupportReconciliations"],json!([]));
+            assert_eq!(result["overlappingAlternatives"][0]["competesWithinUncertaintyWith"]["primaryPatch"],0);
+        }
     }
     #[test]
     fn supplemental_adds_only_disjoint_measured_extent_and_preserves_a_near_alternative(){
