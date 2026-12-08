@@ -559,7 +559,7 @@ pub(crate) fn decode_webp_exact_tile(source:&mut impl ImageByteSource,maximum:us
             tile[ty*w+tx]=tile[ty.min(valid_h-1)*w+tx.min(valid_w-1)];
         }}}
         Ok(super::png_conditioning::ExactPngTile{pixels:tile,extent:[u32::try_from(dw)?,u32::try_from(dh)?],depth:8,
-            digest:hash,srgb_intent:layout.srgb_intent,icc_present:layout.icc_present,other_color_metadata:layout.other_color_metadata})
+            digest:hash,srgb_intent:layout.srgb_intent,icc_present:layout.icc_present,png_color:None,other_color_metadata:layout.other_color_metadata})
     })();
     let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: exact WebP output bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: exact WebP tile accounting")?);
