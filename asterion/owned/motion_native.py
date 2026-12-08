@@ -438,7 +438,8 @@ def spatial_motion_program(namespace,plan,operations):
             compare("eq",get(at(var("rendered"),const(0)),"/rgba"),get(var("inspection_end"),"/rgba")),
             call("spatial.materials.loop",var("material_channels"),at(var("rendered"),const(0)),var("inspection_end"))))),
         ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True,periodic=get(var("loop"),"/repeat"))),
-        ("spatial_alternate",get(native_invocation(namespace,entries["spatial_glb"],record(media=var("animated"))),"/result")),
+        ("spatial_alternate",get(native_invocation(namespace,entries["spatial_glb"],record(media=merge(var("animated"),
+            record(explicitNativeViewLighting=get(var("view"),"/lighting",None))))),"/result")),
     ]
     construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),view=var("view"),
         samples=var("times"),durations=var("durations"),renderMetadata=map_(var("rendered"),"frame",get(var("frame"),"/metadata")),

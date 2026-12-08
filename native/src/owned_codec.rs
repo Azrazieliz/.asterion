@@ -592,6 +592,7 @@ fn flat_surface(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
 fn part_weights_are_not_empty(value:Option<&Value>)->bool{
     value.is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty()))
 }
+#[path="owned_codec_direct_light_glb.rs"]pub(crate) mod direct_light_glb;
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     b.charge(1,c)?;
     if !mesh["timeline"]["materialChannels"].is_null(){material_glb::check_profile(mesh,b,c)?;}
@@ -986,6 +987,14 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
         drop(out);b.release(base_bytes);
         let (bytes,material)=next?;out=bytes;
         observation["materialFactorCurveObservation"]=material;
+    }
+    if !original["explicitNativeViewLighting"].is_null(){
+        if !mechanical{return Err("E_UNSUPPORTED: portable view-light preservation requires the separately verified mechanical timeline".into());}
+        let held=u64::try_from(out.capacity())?;b.reserve(held)?;
+        let result=direct_light_glb::extend(&original["explicitNativeViewLighting"],&out,b,c);
+        drop(out);b.release(held);
+        let (bytes,lighting)=result?;out=bytes;
+        observation["directLightFieldObservation"]=lighting;
     }
     Ok((out,observation))
 }

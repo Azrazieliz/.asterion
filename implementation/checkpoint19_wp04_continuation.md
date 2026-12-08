@@ -2076,6 +2076,16 @@ continuation. No other branch is merged or changed.
   retain the exact original facet incidence; neither rounded protected
   points nor a feature-edge rewrite are accepted.
 
+- The E04 conventional GLB alternate now carries actual opted-in native
+  directional lighting as standard active punctual-light nodes. Source
+  light direction and RGB radiance are independently observed from the
+  final JSON, while original active scene, animation and embedded texture
+  bytes stay unchanged. Native reopening derives the same direct field
+  from those standard records rather than the export report, with
+  separately admitted per-light raster work. Native ambient and tone map
+  remain viewer-dependent, and shadows, global illumination and pixel
+  equivalence are not claimed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

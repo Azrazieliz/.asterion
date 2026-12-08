@@ -313,14 +313,20 @@ impl Asset{
         // Generic measured object slots conservatively cover the typed glTF
         // fields and the simultaneously materialized viewer descriptions.
         let pointer_candidate=portable_material::might_have_pointers(&raw[20..json_end]);
+        let marker=b"KHR_lights_punctual";
+        let light_candidate=raw[20..json_end].windows(marker.len()).any(|name|name==marker);
+        let light_scratch=if light_candidate{json_owned.checked_add(32768).ok_or("E_LIMIT: decoded GLB direct light working state")?}else{0};
         let pointer_scratch=if pointer_candidate{
             json_owned.checked_mul(5).and_then(|v|v.checked_add((json_length as u64).checked_mul(4)?))
                 .ok_or("E_LIMIT: actual GLB pointer and core parser coexistence")?
         }else{0};
         let retained=json_owned.checked_mul(3).and_then(|n|n.checked_add((raw.len()-json_end)as u64))
             .and_then(|n|n.checked_add((json_length as u64).checked_mul(2)?)).and_then(|n|n.checked_add(binding_bytes.checked_mul(2)?))
-            .and_then(|n|n.checked_add(65536)).and_then(|n|n.checked_add(pointer_scratch)).ok_or("E_LIMIT: GLB document retention")?;
-        let inspection_work=inspection.work.checked_mul(if pointer_candidate{8}else{4}).ok_or("E_LIMIT: GLB syntax, typed parsing and validation work")?;
+            .and_then(|n|n.checked_add(65536)).and_then(|n|n.checked_add(pointer_scratch))
+            .and_then(|n|n.checked_add(light_scratch)).ok_or("E_LIMIT: GLB document retention")?;
+        let inspection_work=inspection.work.checked_mul(if pointer_candidate{8}else{4})
+            .and_then(|v|v.checked_add(u64::try_from(json_length).ok()?))
+            .and_then(|v|v.checked_add(if light_candidate{inspection.work}else{0})).ok_or("E_LIMIT: GLB syntax, typed parsing and validation work")?;
         let mut admitted=budget.clone();admitted.decoded_bytes=usize::try_from((budget.decoded_bytes as u64).checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: GLB document, binary and description memory")?)?;
         admitted.fragment_work=admitted.fragment_work.checked_sub(inspection_work).ok_or("E_RESOURCE_EXHAUSTED: GLB document inspection work")?;
         let budget=&admitted;
@@ -335,7 +341,9 @@ impl Asset{
         if doc.buffers().any(|b|matches!(b.source(),gltf::buffer::Source::Uri(_))){
             unsupported.push(json!({"kind":"external-buffer","reason":"no ambient URI resolution"}));
         }else{validate_buffers(doc,blob)?;}
-        for extension in doc.extensions_used(){if !matches!(extension,"KHR_materials_unlit"|"KHR_texture_transform"|"KHR_materials_emissive_strength"){unsupported.push(json!({"kind":"extension","name":extension}));}}
+        let punctual=doc.extensions_used().any(|name|name=="KHR_lights_punctual");
+        for extension in doc.extensions_used(){if !matches!(extension,"KHR_materials_unlit"|"KHR_texture_transform"|"KHR_materials_emissive_strength"|"KHR_lights_punctual"){
+            unsupported.push(json!({"kind":"extension","name":extension}));}}
         if !native_dynamic&&doc.skins().len()>0{unsupported.push(json!({"kind":"skinning","count":doc.skins().len()}));}
         let clip_count=pointer.as_ref().map_or_else(||doc.animations().len(),|v|v.clips.len());
         if !native_dynamic&&clip_count>0{unsupported.push(json!({"kind":"animation","count":clip_count}));}
@@ -370,8 +378,13 @@ impl Asset{
                 bindings.push(resolved);
             }
         }
+        let portable_lighting=if punctual{
+            check(c)?;
+            let raw_document:Value=serde_json::from_slice(&raw[20..json_end])?;
+            crate::owned_codec::direct_light_glb::read_scene_lights(&raw_document,scene.index(),c)?
+        }else{None};
         let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],
-            "binary":origin["binary"],"scene":{"index":scene.index(),"name":scene.name()},
+            "portableDirectionalLighting":portable_lighting,"binary":origin["binary"],"scene":{"index":scene.index(),"name":scene.name()},
             "scenes":doc.scenes().map(|s|json!({"index":s.index(),"name":s.name()})).collect::<Vec<_>>(),
             "nodes":doc.nodes().map(|n|json!({"index":n.index(),"name":n.name(),"mesh":n.mesh().map(|m|m.index()),
                 "children":n.children().map(|c|c.index()).collect::<Vec<_>>(),"transform":n.transform().matrix()})).collect::<Vec<_>>(),
@@ -649,12 +662,12 @@ pub struct NativeView{
     pub yaw:f32,pub pitch:f32,pub zoom:f32,pub mode:NativeMode,pub uv_set:u32,
     pub section_axis:usize,pub section_position:f32,pub selected:Option<String>,
     pub isolation:Vec<(usize,Option<usize>)>,pub time:f64,pub animation:Option<usize>,pub loop_animation:bool,legacy:bool,
-    pub camera:Option<NativeCamera>,pub lighting:NativeLighting,pub background:Option<[u8;4]>,
+    pub camera:Option<NativeCamera>,pub lighting:NativeLighting,pub background:Option<[u8;4]>,lighting_explicit:bool,
 }
 impl Default for NativeView{
     fn default()->Self{Self{yaw:0.35,pitch:0.15,zoom:1.,mode:NativeMode::Surface,uv_set:0,
         section_axis:1,section_position:0.5,selected:None,isolation:vec![],time:0.,animation:None,loop_animation:true,legacy:false,
-        camera:None,lighting:NativeLighting::default(),background:None}}
+        camera:None,lighting:NativeLighting::default(),background:None,lighting_explicit:false}}
 }
 impl NativeView{
     pub fn from_value(v:&Value)->Result<Self>{
@@ -678,7 +691,10 @@ impl NativeView{
         out.animation=v.get("animation").filter(|v|!v.is_null()).map(|v|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: animation index")?)?)}).transpose()?;
         out.loop_animation=v["loopAnimation"]!=false;
         out.camera=v.get("camera").filter(|v|!v.is_null()).map(NativeCamera::from_value).transpose()?;
-        if let Some(lighting)=v.get("lighting"){out.lighting=NativeLighting::from_value(lighting)?;}
+        if let Some(lighting)=v.get("lighting"){
+            out.lighting=NativeLighting::from_value(lighting)?;
+            out.lighting_explicit=v["lightingAuthority"]!="portable-asset";
+        }
         if let Some(background)=v.get("background").filter(|v|!v.is_null()){
             let values=background.as_array().filter(|a|a.len()==4).ok_or("E_TYPE: explicit RGBA background")?;let mut rgba=[0;4];
             for(k,value)in values.iter().enumerate(){rgba[k]=u8::try_from(value.as_u64().ok_or("E_TYPE: background byte")?)?;}out.background=Some(rgba);
@@ -698,7 +714,8 @@ impl NativeView{
         "uvSet":self.uv_set,"sectionAxis":["x","y","z"][self.section_axis],"sectionPosition":self.section_position,
         "feature":self.selected,"isolation":self.isolation.iter().map(|(node,primitive)|json!({"node":node,"primitive":primitive})).collect::<Vec<_>>(),
         "time":self.time,"animation":self.animation,"loopAnimation":self.loop_animation,
-        "camera":self.camera.as_ref().map(NativeCamera::value),"lighting":self.lighting.value(),"background":self.background})}
+        "camera":self.camera.as_ref().map(NativeCamera::value),"lighting":self.lighting.value(),
+        "lightingAuthority":if self.lighting_explicit{"viewer-override"}else{"portable-asset"},"background":self.background})}
     fn includes(&self,instance:&Instance)->bool{self.isolation.is_empty()||self.isolation.iter().any(|(node,primitive)|*node==instance.node&&primitive.is_none_or(|p|p==instance.primitive))}
 }
 
@@ -789,6 +806,13 @@ fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&Rend
 }
 fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,work:&mut u64)->Result<Rendered>{
     if asset.description["renderSupported"]!=true{return Err(format!("E_CAPABILITY: unsupported glTF features {}",asset.description["unsupported"]).into());}
+    let lighting=&asset.description["portableDirectionalLighting"];
+    let lit;
+    let view=if !view.lighting_explicit&&!lighting.is_null(){
+        let mut native=view.clone();
+        native.lighting=NativeLighting::from_value(lighting)?;
+        lit=native;&lit
+    }else{view};
     let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=u32::MAX as usize/4).ok_or("E_LIMIT: asset viewport address extent")?;
     let mut retained=RetainedScene(0);retained.asset(asset)?;let resident=usize::try_from(retained.0)?;
     let transformed=asset.instances.iter().map(|i|i.geometry.positions.len()).max().unwrap_or(0).checked_mul(std::mem::size_of::<Option<Screen>>()).ok_or("E_LIMIT: transformed vertex memory")?;
@@ -1067,6 +1091,16 @@ impl NativeAsset{
         self.render_observed(width,height,view,budget,c,1,&mut work)
     }
     fn render_observed(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64)->Result<NativeRendered>{
+        let light_source=&self.asset.description["portableDirectionalLighting"];
+        let portable;
+        let (view,fragment_cost)=if !view.lighting_explicit&&!light_source.is_null(){
+            let mut effective=view.clone();
+            effective.lighting=NativeLighting::from_value(light_source)?;
+            let lights=u64::try_from(effective.lighting.directional.len())?;
+            let cost=fragment_cost.checked_add(lights.checked_mul(128).ok_or("E_LIMIT: portable direct-light raster work")?)
+                .ok_or("E_LIMIT: combined actual lighting and view work")?;
+            portable=effective;(&portable,cost)
+        }else{(view,fragment_cost)};
         for (node,primitive) in &view.isolation{
             if !self.asset.instances.iter().any(|i|i.node==*node&&primitive.is_none_or(|p|i.primitive==p)){
                 return Err("E_SCOPE: isolated region is absent from the selected mesh".into());
