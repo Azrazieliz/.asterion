@@ -346,6 +346,7 @@ impl NativeSession{
             {"scope":"unrepresented Character properties and independent source representations","status":"requires-actual-construction-or-explicit-missing-state"}]);
         // Keep the hashed native envelope immutable. The private resource
         // access state and asset names are transport metadata, not content.
+        evidence["originalInventory"]=super::verify::original_inventory(&evidence["native"],b)?;
         evidence["artifactAccess"]=json!({"state":"authenticated-source-checkpoint","sourceBytesRetained":true,
             "transferredToCandidate":false,"assetNamePrefix":format!("retained-methodology:{}/",operative::field(&evidence,"root")?)});
         drop(child);drop(reservation);
@@ -447,6 +448,17 @@ impl NativeSession{
             if state["sourceEvidence"].is_null(){
                 let(observed,media)=self.creator_evidence(configuration,&request,&profile,b,cancel)?;
                 state["sourceEvidence"]=observed;state["mediaAssets"]=media;return Ok(());
+            }
+            if let Some(original)=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction"){
+                // Verify actual source scope against the frozen independent
+                // plan before investing in fitting or candidate production.
+                // The producer sees only the source inventory, never reviewer
+                // inputs, expected outputs or acceptance predicates.
+                let coverage=super::verify::original_source_coverage(&original["native"],&state["plan"],b)?;
+                if state["originalSourceCoverage"].is_object()&&state["originalSourceCoverage"]!=coverage{
+                    return Err("E_INTEGRITY: original fragment coverage changed after the frozen evidence phase".into());
+                }
+                state["originalSourceCoverage"]=coverage;
             }
             let Some(induction_checkpoints)=self.creator_discover(&profile,operation,state,b,cancel)?else{return Ok(());};
             let observed=state["sourceEvidence"].clone();let mut media=state["mediaAssets"].clone();
