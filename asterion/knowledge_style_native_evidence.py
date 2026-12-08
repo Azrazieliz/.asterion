@@ -150,9 +150,10 @@ def style_source_functions(namespace, plan, operations):
         Z("add",Z("mul",Z("sub",At(coordinate,C(1)),At(V("origin"),C(1))),C(tile_side)),
             Z("sub",At(coordinate,C(0)),At(V("origin"),C(0)))))
     rgba=Map(C([0,1,2,3]),A("div",At(G(V("tile"),"/sourcePixels/values"),index),C(65535.)),"channel")
-    linear=Map(C([0,1,2]),T(Q("eq",V("encoding"),C("linear-srgb")),At(V("rgba"),V("channel")),
+    linear=Map(C([0,1,2]),T(Q("ne",G(V("tile"),"/linearSourcePixels",C(None)),C(None)),
+        At(G(V("tile"),"/linearSourcePixels/values"),index),T(Q("eq",V("encoding"),C("linear-srgb")),At(V("rgba"),V("channel")),
         T(Q("le",At(V("rgba"),V("channel")),C(0.04045)),A("div",At(V("rgba"),V("channel")),C(12.92)),
-            A("pow",A("div",A("add",At(V("rgba"),V("channel")),C(0.055)),C(1.055)),C(2.4)))),"channel")
+            A("pow",A("div",A("add",At(V("rgba"),V("channel")),C(0.055)),C(1.055)),C(2.4))))),"channel")
     sample=L([
         ("rgba",Require(Both(Q("lt",At(coordinate,C(0)),G(V("tile"),"/native/width")),
             Q("lt",At(coordinate,C(1)),G(V("tile"),"/native/height"))),rgba,"style-source-coordinate-excludes-padding")),
@@ -167,11 +168,15 @@ def style_source_functions(namespace, plan, operations):
     tile_admission=Both(Q("eq",G(V("tile"),"/sourceSha256"),G(V("resource"),"/sha256")),
         Q("eq",G(V("tile"),"/sourcePixels/sampleFormat"),C("uint16-expanded-rgba")),
         Q("eq",G(V("tile"),"/sourcePixels/shape"),C([1,4,tile_side,tile_side])),
-        Either(Q("eq",G(V("metadata"),"/srgbIntent"),C(None)),Q("eq",V("encoding"),C("srgb"))),
+        Either(Both(Q("eq",G(V("metadata"),"/iccProfileSha256"),C(None)),
+            Either(Q("eq",G(V("metadata"),"/srgbIntent"),C(None)),Q("eq",V("encoding"),C("srgb")))),
+            Both(Q("ne",G(V("metadata"),"/iccProfileSha256"),C(None)),Q("eq",V("encoding"),C("icc")),
+                Q("eq",G(V("tile"),"/linearSourcePixels/sampleFormat",C(None)),C("extended-linear-srgb")),
+                Q("eq",G(V("tile"),"/linearSourcePixels/shape",C(None)),C([1,3,tile_side,tile_side])))),
         Q("eq",G(V("metadata"),"/otherColorMetadata"),C(False)))
     define("tileColor",["resource","origin","coordinates","wrapper","encoding","sum"],L([
         ("tile",bounded_image_projection(G(V("resource"),"/handle"),tile_plan,extent=[tile_side,tile_side],channels=4,
-            exact_origin=V("origin"))),
+            exact_origin=V("origin"),linear_source=True)),
         ("metadata",metadata),
         ("admission",Require(tile_admission,C(True),"actual-style-color-encoding-and-exact-original-digest"))],
         Fold(Filter(V("coordinates"),Q("eq",call("tileOrigin",V("item")),V("origin"))),V("sum"),sample,"coordinate","sum")))
@@ -182,7 +187,7 @@ def style_source_functions(namespace, plan, operations):
         ("coordinates",Require(Both(Q("gt",Len(V("coordinates")),C(0)),
             Q("le",Len(V("coordinates")),C(policy["maximumColorSamples"])),All(V("coordinates"),valid_coord)),
             Unique(V("coordinates")),"bounded-exact-style-source-coordinate-selection")),
-        ("encoding",Require(Q("in",G(V("wrapper"),"/colorEncoding"),C(["srgb","linear-srgb"])),
+        ("encoding",Require(Q("in",G(V("wrapper"),"/colorEncoding"),C(["srgb","linear-srgb","icc"])),
             G(V("wrapper"),"/colorEncoding"),"actual-style-source-color-transfer")),
         ("tiles",Unique(Map(V("coordinates"),call("tileOrigin",V("item"))))),
         ("sum",Fold(V("tiles"),R(total=C([0.,0.,0.]),mass=C(0.)),
