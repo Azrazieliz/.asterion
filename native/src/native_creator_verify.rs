@@ -25,6 +25,152 @@ fn nonfatal(error:&dyn std::error::Error)->bool{
 }
 
 const ORIGINAL_ROLES:[&str;8]=["geometry","morphology","semantic-identity","feature-relationships","materials","appearance","representations","construction"];
+const ADDITIONAL_ROLES:[&str;5]=["articulation","clothing","weapons","equipment","voice"];
+fn original_role(role:&str)->bool{ORIGINAL_ROLES.contains(&role)||ADDITIONAL_ROLES.contains(&role)}
+
+// Inventory actual available source fragments without assuming a single
+// Methodology taxonomy or a fixed mesh schema. Typed fields identify the
+// preservation role; an unfamiliar field is still construction evidence.
+fn field_role(name:&str)->Option<&'static str>{
+    match name{
+        "geometry"|"mesh"|"meshes"|"vertices"|"faces"|"topology"|"indices"|"normals"=>Some("geometry"),
+        "anatomy"|"morphology"|"proportions"|"nativeShape"|"bodyShape"=>Some("morphology"),
+        "identity"|"semanticIdentity"=>Some("semantic-identity"),
+        "features"|"featureRelationships"|"correspondences"|"graph"|"relations"=>Some("feature-relationships"),
+        "materials"|"material"|"textures"=>Some("materials"),
+        "appearance"|"palette"|"colors"|"colours"=>Some("appearance"),
+        "representations"|"illustrations"|"detailRoles"|"details"|"canonicalPlate"|"clinicalPlate"=>Some("representations"),
+        "articulation"|"rig"|"rigging"|"skeleton"|"skinWeights"|"expressionControls"=>Some("articulation"),
+        "clothing"|"outfits"|"garments"=>Some("clothing"),
+        "weapons"=>Some("weapons"),"equipment"|"accessories"=>Some("equipment"),
+        "voice"|"voiceSamples"|"vocalKnowledge"=>Some("voice"),
+        _=>None,
+    }
+}
+fn contextual_field(name:&str)->bool{
+    matches!(name,"seed"|"instruction"|"context"|"pose"|"motion"|"animation"|"camera"|"lighting"|"background"|"environment"|"composition"|"artStyle"|"style"|"view")
+}
+fn meaningful(value:&Value)->bool{match value{
+    Value::Null=>false,Value::Array(v)=>!v.is_empty(),Value::Object(v)=>!v.is_empty(),Value::String(v)=>!v.is_empty(),_=>true
+}}
+fn escaped(name:&str)->String{name.replace('~',"~0").replace('/',"~1")}
+fn below(path:&str,parent:&str)->bool{path==parent||path.strip_prefix(parent).is_some_and(|tail|tail.starts_with('/'))}
+fn inventory_row(value:&Value,path:&str,role:&str,context:bool,out:&mut Vec<Value>,b:&mut Budget<'_>)->Result<()>{
+    if !meaningful(value){return Ok(());}
+    if out.len()>=4096{return Err("E_RESOURCE_EXHAUSTED: exact original fragment inventory".into());}
+    let bytes=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
+    b.charge(bytes.div_ceil(8)+1,0)?;
+    out.push(json!({"sourcePointer":path,"role":role,"contextEligible":context,
+        "digest":operative::digest("original-character-source-fragment",value)?,"nativeBytes":bytes}));
+    Ok(())
+}
+fn inventory_walk(value:&Value,path:&str,inherited:&str,context:bool,out:&mut Vec<Value>,b:&mut Budget<'_>,depth:u32)->Result<()>{
+    b.branch()?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: original source inventory depth".into());}
+    if !meaningful(value){return Ok(());}
+    if let Some(fields)=value.as_object(){
+        for (name,child) in fields{
+            let path=format!("{path}/{}",escaped(name));
+            let role=field_role(name);
+            // Context may be retained rather than made intrinsic to K01,
+            // but an explicitly typed identity/geometry/material/etc field
+            // inside a context is still an available operative fragment.
+            if let Some(role)=role{
+                inventory_row(child,&path,role,false,out,b)?;
+            }else if contextual_field(name){
+                inventory_row(child,&path,inherited,true,out,b)?;
+            }else if child.is_object()&&inherited=="construction"{
+                inventory_walk(child,&path,inherited,context,out,b,depth+1)?;
+            }else{inventory_row(child,&path,inherited,context,out,b)?;}
+        }
+    }else{inventory_row(value,path,inherited,context,out,b)?;}
+    Ok(())
+}
+pub(super) fn original_inventory(native:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if native["schema"]!="asterion.retained-methodology-candidate/1"{return Err("E_EVIDENCE: exact retained original native source required".into());}
+    let mut rows=Vec::new();
+    let candidate=native.pointer("/candidate/native").filter(|v|meaningful(v)).ok_or("E_EVIDENCE: original native construction is absent")?;
+    inventory_walk(candidate,"/candidate/native","construction",false,&mut rows,b,0)?;
+    // The E03 producer retains actual editable native geometry separately
+    // from the Methodology design and its conventional GLB representation.
+    // Other producer bookkeeping, seed and latent state are retained in the
+    // full source envelope, not mistaken for intrinsic Character knowledge.
+    let objects=native.pointer("/realization/result/objects").and_then(Value::as_array).ok_or("E_EVIDENCE: actual original realization objects")?;
+    for (index,row) in objects.iter().enumerate(){
+        b.branch()?;
+        if row["type"]=="owned:E03-construction"{
+            let asset=&row["payload"]["asset"];
+            if !meaningful(asset){return Err("E_EVIDENCE: actual original E03 native asset is absent".into());}
+            let path=format!("/realization/result/objects/{index}/payload/asset");
+            // Include the complete asset, not a few geometry coordinates.
+            // A separately realized asset is not replaced by a preview.
+            inventory_row(asset,&path,"geometry",false,&mut rows,b)?;
+        }
+    }
+    if rows.is_empty(){return Err("E_EVIDENCE: original construction inventory is empty".into());}
+    Ok(json!({"schema":"asterion.original-character-source-inventory/1","rows":rows,
+        "completeNativeEnvelopeRetained":true,"claimsCanonicalTruth":false}))
+}
+
+// Coverage may use one enclosing comparison or several actual descendant
+// comparisons. Every present descendant must be accounted for. A source
+// role that is present cannot be excused as unavailable.
+fn covered(value:&Value,path:&str,role:&str,bindings:&[(String,String)],b:&mut Budget<'_>,depth:u32)->Result<bool>{
+    b.branch()?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: original fragment coverage depth".into());}
+    if !meaningful(value){return Ok(true);}
+    if bindings.iter().any(|(pointer,r)|r==role&&below(path,pointer)){return Ok(true);}
+    if !bindings.iter().any(|(pointer,r)|r==role&&below(pointer,path)){return Ok(false);}
+    match value{
+        Value::Object(fields)=>{for(name,child)in fields{
+            if !covered(child,&format!("{path}/{}",escaped(name)),role,bindings,b,depth+1)?{return Ok(false);}
+        }Ok(true)},
+        Value::Array(values)=>{for(index,child)in values.iter().enumerate(){
+            if !covered(child,&format!("{path}/{index}"),role,bindings,b,depth+1)?{return Ok(false);}
+        }Ok(true)},
+        _=>Ok(false)
+    }
+}
+pub(super) fn original_source_coverage(native:&Value,plan:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let inventory=original_inventory(native,b)?;
+    let policy=&plan["originalPreservation"];
+    let rows=inventory["rows"].as_array().ok_or("E_INTEGRITY: original native fragment inventory")?;
+    let bindings=policy["bindings"].as_array().ok_or("E_EVALUATION: independently frozen original bindings")?;
+    let bindings=bindings.iter().map(|row|Ok((operative::field(row,"sourcePointer")?.to_owned(),operative::field(row,"role")?.to_owned()))).collect::<Result<Vec<_>>>()?;
+    let mut contexts=BTreeMap::<String,&Value>::new();
+    if let Some(dispositions)=policy.get("retainedContext"){
+        let entries=dispositions.as_array().filter(|v|v.len()<=4096).ok_or("E_EVALUATION: bounded independent context dispositions")?;
+        for entry in entries{
+            b.branch()?;let path=operative::field(entry,"sourcePointer")?;
+            if operative::field(entry,"reason")?.trim().is_empty()||contexts.insert(path.to_owned(),entry).is_some(){
+                return Err("E_EVALUATION: exact independently justified context disposition".into());
+            }
+        }
+    }
+    let mut witnesses=Vec::new();
+    for row in rows{
+        b.branch()?;let path=operative::field(row,"sourcePointer")?;let role=operative::field(row,"role")?;
+        let actual=native.pointer(path).ok_or("E_INTEGRITY: original fragment inventory no longer resolves")?;
+        let context=contexts.remove(path);
+        let disposition=if covered(actual,path,role,&bindings,b,0)?{
+            if context.is_some(){return Err("E_EVALUATION: original fragment has conflicting operative and context dispositions".into());}
+            "operative-comparison"
+        }else if let Some(entry)=context{
+            if row["contextEligible"]!=true||entry["sourceDigest"]!=row["digest"]{
+                return Err("E_EVALUATION: actual intrinsic source fragment cannot be excused as contextual or substituted".into());
+            }
+            "retained-context"
+        }else{return Err(format!("E_PENDING: original source fragment lacks complete independent operative coverage: {path} ({role})").into());};
+        if disposition=="operative-comparison"&&policy["unavailable"].get(role).is_some(){
+            return Err("E_EVALUATION: actual original source role cannot be declared unavailable".into());
+        }
+        let mut witness=row.clone();witness["disposition"]=json!(disposition);
+        if let Some(entry)=context{witness["reason"]=entry["reason"].clone();}
+        witnesses.push(witness);
+    }
+    if !contexts.is_empty(){return Err("E_EVALUATION: context disposition refers to a nonexistent original fragment".into());}
+    Ok(json!({"schema":"asterion.original-character-source-coverage/1","complete":true,"fragments":witnesses,
+        "sourceInventoryDigest":operative::digest("original-character-source-inventory",&inventory)?,
+        "independentOperativeComparisonRequired":true}))
+}
 
 fn original_pointer(path:&str)->bool{
     path=="/candidate/native"||path.starts_with("/candidate/native/")||path.starts_with("/realization/result/objects/")
@@ -44,7 +190,7 @@ fn original_plan(plan:&Value,b:&mut Budget<'_>)->Result<()>{
         let output=operative::field(row,"outputPointer")?;let task_id=operative::field(row,"task")?;
         let task=tasks.iter().find(|t|t["id"]==task_id).ok_or("E_EVALUATION: original preservation task is not frozen")?;
         let operation=operative::field(task,"operation")?;
-        if !ORIGINAL_ROLES.contains(&role)||!original_pointer(source)||!output.starts_with('/')||
+        if !original_role(role)||!original_pointer(source)||!output.starts_with('/')||
             !operation.starts_with("character.")||!seen.insert((role,source,task_id,output))||
             task["inputBindings"].as_object().is_some_and(|m|m.values().any(|v|v.as_str().is_none_or(|p|p.starts_with("/retained")))){
             return Err("E_EVALUATION: original preservation must exercise the independent Character, not echo the original evidence".into());
@@ -56,7 +202,7 @@ fn original_plan(plan:&Value,b:&mut Budget<'_>)->Result<()>{
         roles.insert(role);
     }
     for (role,reason) in unavailable{
-        if !ORIGINAL_ROLES.contains(&role.as_str())||roles.contains(role.as_str())||reason.as_str().is_none_or(str::is_empty){
+        if !original_role(role)||roles.contains(role.as_str())||reason.as_str().is_none_or(str::is_empty){
             return Err("E_EVALUATION: conflicting or unexplained original source scope".into());
         }
         roles.insert(role.as_str());
@@ -93,6 +239,8 @@ fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<
     if operative::digest("native-retained-methodology-candidate",native)?!=source["root"]{
         return Err("E_INTEGRITY: original native evidence digest changed".into());
     }
+    let coverage=original_source_coverage(native,&state["plan"],b)?;
+    if state["originalSourceCoverage"]!=coverage{return Err("E_INTEGRITY: original source coverage changed after construction".into());}
     let identity_map=profile.pointer("/payload/data/constructionIdentityMap").and_then(Value::as_object)
         .ok_or("E_INCOMPLETE: actual independent Character local identity map")?;
     let plan=&state["plan"]["originalPreservation"];
@@ -128,7 +276,7 @@ fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<
     let complete=comparisons.iter().all(|r|r["equal"]==true);
     Ok(json!({"schema":"asterion.original-character-operative-preservation/1","sourceRoot":source["root"],
         "candidateRevision":candidate["revision"],"candidateSha256":candidate["candidateSha256"],"comparisons":comparisons,
-        "unavailableSourceRoles":plan["unavailable"],"complete":complete,"independentReviewRequired":true}))
+        "unavailableSourceRoles":plan["unavailable"],"sourceCoverage":coverage,"complete":complete,"independentReviewRequired":true}))
 }
 
 impl NativeSession{
@@ -359,5 +507,27 @@ impl NativeSession{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
         assert!(bind(&json!({"value":{"$observed":"/missing"}}),&json!({"objective":{}}),&mut b,0).is_err());
         assert_eq!(bind(&json!({"value":{"$observed":"/objective/goal"}}),&json!({"objective":{"goal":"retained content"}}),&mut b,0).unwrap(),json!({"value":"retained content"}));
+    }
+}
+
+#[cfg(test)]mod future_original_coverage{
+    use super::*;
+    fn source()->Value{json!({"schema":"asterion.retained-methodology-candidate/1","candidate":{"native":{"geometry":{"vertices":[[0,0,0],[1,1,1]],"faces":[[0,1,0]]},"materials":{"skin":{"roughness":0.5}},"pose":{"yaw":0}}},"realization":{"result":{"objects":[]}}})}
+    #[test]fn present_material_and_geometry_cannot_be_hidden_by_unavailable_role(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);let source=source();
+        let inventory=original_inventory(&source,&mut b).unwrap();
+        let pose=inventory["rows"].as_array().unwrap().iter().find(|r|r["sourcePointer"]=="/candidate/native/pose").unwrap();
+        let mut plan=json!({"originalPreservation":{"bindings":[{"role":"geometry","sourcePointer":"/candidate/native/geometry/vertices"}],"unavailable":{"materials":"missing"},"retainedContext":[{"sourcePointer":"/candidate/native/pose","sourceDigest":pose["digest"],"reason":"contextual pose; retained in original evidence"}]}});
+        assert!(original_source_coverage(&source,&plan,&mut b).is_err());
+        plan["originalPreservation"]["bindings"]=json!([{"role":"geometry","sourcePointer":"/candidate/native/geometry"},{"role":"materials","sourcePointer":"/candidate/native/materials"}]);
+        assert!(original_source_coverage(&source,&plan,&mut b).is_err());
+        plan["originalPreservation"]["unavailable"]=json!({});
+        assert_eq!(original_source_coverage(&source,&plan,&mut b).unwrap()["complete"],true);
+    }
+    #[test]fn original_inventory_retains_actual_realized_editable_asset(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);let mut source=source();
+        source["realization"]["result"]["objects"]=json!([{"type":"owned:E03-construction","payload":{"asset":{"meshes":[{"vertices":[[0,0,0]]}]}}}]);
+        let inventory=original_inventory(&source,&mut b).unwrap();
+        assert!(inventory["rows"].as_array().unwrap().iter().any(|r|r["role"]=="geometry"&&r["sourcePointer"]=="/realization/result/objects/0/payload/asset"));
     }
 }
