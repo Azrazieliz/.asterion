@@ -658,11 +658,20 @@ continuation. No other branch is merged or changed.
   cells, and authorization remains independent. Source fixture covers two
   independent laws including a nonlinear term, and an off-plane impostor.
 
+- E04 now independently compares the exact centre-plane gap with the sum of
+  both authored thickness radii for outward-facing parallel fixed or
+  co-translated triangles. Exact projected centroid inclusion proves that
+  the finite triangles attain the gap on a positive-area set. Equal gap
+  requires an independently rebound hard unilateral law before it can be
+  admitted; overlap of the two isotropic envelopes is a distinct violating
+  result. No arbitrary nonparallel manifold, closed-solid or load-transfer
+  claim follows. Source fixture covers allowed, denied and overlapped bands.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
   and independent decoded surfaces beyond checked key/raster samples. Relative
-  rotating/deforming grazing contact, thick and load-bearing manifolds and remaining joint
+  rotating/deforming grazing contact, general thick and load-bearing manifolds and remaining joint
   profiles are still open. Enter at `native/src/owned_mechanics_collision.rs`,
   `native/src/scene_dynamic.rs` and `native/src/owned_surface_export.rs`.
 - K01 / ASRC-012: automatic semantic regions and hidden textured/material

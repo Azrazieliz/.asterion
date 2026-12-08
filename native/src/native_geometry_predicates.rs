@@ -51,6 +51,68 @@ pub(crate) fn affine_common_plane(base:[Point;6],slope:[Point;6],b:&mut Budget,c
     b.release(EXACT_SCRATCH);result
 }
 
+/// Compare two strictly outward-facing parallel triangle planes under a
+/// spherical thickness envelope. Strict inclusion of an orthogonally
+/// projected centroid establishes positive projected area and that the
+/// perpendicular plane gap is attained by these finite triangles.
+pub(crate) struct ParallelEnvelope{
+    pub thickness:Ordering,
+    pub projected_open_area:bool,
+    pub metric_threshold:Option<Ordering>,
+}
+pub(crate) fn parallel_envelope(first:Triangle,second:Triangle,radii:[f64;2],threshold:Option<f64>,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<ParallelEnvelope>>{
+    if first.iter().chain(&second).flatten().any(|v|!v.is_finite())||
+        radii.into_iter().chain(threshold).any(|v|!v.is_finite()||v<0.){return Ok(None);}
+    if radii==[0.;2]{return Ok(None);}
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<Option<ParallelEnvelope>>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let e=exponent(first.into_iter().chain(second).flatten().chain(radii).chain(threshold));
+        let p=[a.vector(first[0],e)?,a.vector(first[1],e)?,a.vector(first[2],e)?];
+        let q=[a.vector(second[0],e)?,a.vector(second[1],e)?,a.vector(second[2],e)?];
+        let p1=a.vector_sub(&p[1],&p[0])?;let p2=a.vector_sub(&p[2],&p[0])?;let n=a.cross(&p1,&p2)?;
+        let q1=a.vector_sub(&q[1],&q[0])?;let q2=a.vector_sub(&q[2],&q[0])?;let m=a.cross(&q1,&q2)?;
+        if a.dot(&n,&m)?.sign()!=Sign::Minus||a.cross(&n,&m)?.iter().any(|x|x.sign()!=Sign::NoSign){
+            return Ok(None);
+        }
+        let displacement=a.vector_sub(&q[0],&p[0])?;
+        let gap=a.dot(&n,&displacement)?;
+        if gap.sign()!=Sign::Plus{return Ok(None);}
+        let normal_squared=a.dot(&n,&n)?;
+        let gap_squared=a.mul(&gap,&gap)?;
+        let compare_threshold=|sum:BigInt,a:&mut Arithmetic<'_>|->Result<Ordering>{
+            let square=a.mul(&sum,&sum)?;let expected=a.mul(&normal_squared,&square)?;
+            a.compare(&gap_squared,&expected)
+        };
+        let r0=a.scaled(radii[0],e)?;let r1=a.scaled(radii[1],e)?;
+        let radius=a.add(&r0,&r1)?;
+        let thickness=compare_threshold(radius,&mut a)?;
+        let in_projection=|source:&[[BigInt;3];3],target:&[[BigInt;3];3],normal:&[BigInt;3],a:&mut Arithmetic<'_>|->Result<bool>{
+            for edge in 0..3{
+                let direction=a.vector_sub(&target[(edge+1)%3],&target[edge])?;
+                let x=a.vector_sub(&source[0],&target[edge])?;let y=a.vector_sub(&source[1],&target[edge])?;
+                let z=a.vector_sub(&source[2],&target[edge])?;
+                let mut relative=[BigInt::from(0u8),BigInt::from(0u8),BigInt::from(0u8)];
+                for k in 0..3{let partial=a.add(&x[k],&y[k])?;relative[k]=a.add(&partial,&z[k])?;}
+                // Adding or subtracting the normal component cannot change
+                // the signed in-plane edge function. A positive factor of
+                // three avoids rounding the actual centroid.
+                let side=a.cross(&direction,&relative)?;
+                if a.dot(normal,&side)?.sign()!=Sign::Plus{return Ok(false);}
+            }
+            Ok(true)
+        };
+        let projected_open_area=in_projection(&p,&q,&m,&mut a)?||in_projection(&q,&p,&n,&mut a)?;
+        let metric_threshold=if let Some(value)=threshold{
+            let relation=compare_threshold(a.scaled(value,e)?,&mut a)?;
+            (projected_open_area||relation==Ordering::Greater).then_some(relation)
+        }else{None};
+        Ok(Some(ParallelEnvelope{thickness,projected_open_area,metric_threshold}))
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 /// A conservative Euclidean-distance bound uses the enclosing L1 norm. The
 /// exact finite coordinate difference is enclosed before each positive sum.
 pub fn distance_upper_add(mut total:f64,a:Point,z:Point)->Result<f64>{
