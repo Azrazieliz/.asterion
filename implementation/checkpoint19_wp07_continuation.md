@@ -213,3 +213,25 @@ Future fixtures were added for semantic-row mutation, actual measured multimodal
 
 **Handoff distinction:** the finite prior source implementation checklist is addressed and mapped in the reconciliation JSON; its seven entries have no outstanding concrete local item from that checklist. This is not a certification of full normative WP07 source closure. A full obligation audit, actual cross-branch reconciliation, independently granted specialist/evidence/partner and reviewer enrollment, and subsequent authorized empirical qualification are distinct. WP09 may preserve and inspect the actual source for integration, but `wp09Ready=false` remains until final readiness is justified. ASRC-012 remains open. Do not expand the controlling specification into arbitrary universal mechanism synthesis or arbitrary document-format parsing. The next audit must identify exact actual unmet normative obligations rather than repeat broad unspecific gap labels.
 
+## Final assigned WP07 source handoff — 2026-12-08
+
+**Disposition: assigned WP07-local source implementation closed, unqualified; ready for WP09 source reconciliation.** This supersedes earlier continuation-specific open handoff states. The full integrated architecture's normative compliance and empirical competence remain unverified. ASRC-012 stays open.
+
+- Previous verified remote head: `e3fd08efb1e66213d37e05b095daff5499c83c3f`.
+- Final source implementation head: `07250807e0c0823e8840de18e8559a60db1312bd`.
+- Verified comparison: five corrective source commits, five changed files, +110/−16 lines, zero divergence.
+- Machine-readable reconciliation: `8c971f930224ccfc18b2b1096ebd1cde28da6521`, including the assigned A–F/PHONE obligation-to-source review and exact final corrections.
+
+| Commit | Actual source correction |
+|---|---|
+| `e04305e977c2dba0bea4efed7d5edcc0b299c958` | E09 successor requires the actual signed canonical contract and independently owned, separately granted architecture acquisition mechanism/program, bounded policy, exact derivative enrollment and architecture-provider coverage. |
+| `09d040bfacd9ef5fac6b85650c9224a7781ebfe6` | Native measurement sequence extraction has an explicit result/error type. |
+| `2921877605a2a070534d5b7ef1ee74e88c9a7fbf` | Bounded restart recovery includes retained paused external association conflicts, restoring an already authorized immutable successor rather than requiring duplicate approval. |
+| `f3ee2a70f0f4038fe0974eabf04794ef9ba84abe` | Other authorized signed text transports authenticate complete original UTF-8 bytes, SHA-256 and exact scalar coverage through live bounded read capability before admission; no silent omitted suffix. |
+| `07250807e0c0823e8840de18e8559a60db1312bd` | Canonical snapshot reconciliation no longer revokes potentially shared original grants when a provider returns an incompatible or already covered snapshot. |
+
+All seven assigned source groups have an empty identified local-source remainder. Their detailed source bindings, remaining integration, partner/owner inputs and deferred independent qualification are preserved in the JSON record. This is the source implementation handoff, not a proof of full integrated normative compliance, universal synthesis competence, successful build, independent artistic acceptance or physical product qualification. The review does not certify every clause of the master architecture across other work packages.
+
+Read-only dependency heads observed: WP03 `369daf0224bceacf3691ca0736147f456a804e54`; WP04 `d2c29695ff0c7151028a4547522ad513bc111ab6`; WP09 `17146d593441712b0e28fba51314e9866bb01a23`; WP08 `e17de98b6f69bfbeca0d5720e257ef5f10a1943d`; acceleration `335bc41b99907da518b38d95b6189cdd13837def`. Preserve all newer valid source changes. The WP09 integrator must resolve actual provider/effect/contract conflicts, integrate native E07 factual processing and dedicated SM8850 acceleration, enroll genuine independently controlled reviewer/partner/owner resources and retain all source restrictions. The exact committed external authority snapshot remains mandatory for accepted external associations. An unavailable committed snapshot is an explicit partner availability/reconciliation block, not permission to resend a committed transaction.
+
+No other branch was modified. No compilation, builds, executed fixtures, tests, product runs, actual acquisition, training, inference, benchmarking, migration, installation, deployment or device operation took place. All commits use `[skip ci]`. Independent qualification remains deferred until the owner's separate authorization.
