@@ -31,6 +31,8 @@ final class NativeResearchPane implements AutoCloseable {
     private Bitmap displayed;
     private ImageView image;
     private String viewedHash;
+    private Button includeChoice;
+    private boolean previewPending;
     NativeResearchPane(View view,NativePackage file,ExecutorService worker,Consumer<Exception> failure){
         this.view=view;this.file=file;this.worker=worker;this.failure=failure;
     }
@@ -73,7 +75,7 @@ final class NativeResearchPane implements AutoCloseable {
         dialog=new AlertDialog.Builder(context()).setTitle("Native research and owner selection").setView(scroll).setNegativeButton("Close",null).create();
         dialog.setOnDismissListener(d->{displayGeneration++;clearImage();});render();dialog.show();
     }
-    private void clearImage(){viewedHash=null;if(image!=null)image.setImageDrawable(null);image=null;if(displayed!=null){displayed.recycle();displayed=null;}}
+    private void clearImage(){viewedHash=null;includeChoice=null;previewPending=false;if(image!=null)image.setImageDrawable(null);image=null;if(displayed!=null){displayed.recycle();displayed=null;}}
     private void send(String operation,JSONObject fields){
         if(closed||busy||state==null)return;
         final JSONObject q;
@@ -104,7 +106,7 @@ final class NativeResearchPane implements AutoCloseable {
                 if(portrait!=null){
                     image=new ImageView(context());image.setAdjustViewBounds(true);image.setMaxHeight(640);body.addView(image,new LinearLayout.LayoutParams(-1,-2));
                     TextView visual=text(body,"Reading actual retained original…");
-                    preview(portrait,image,visual,displayGeneration);
+                    previewPending=true;preview(portrait,image,visual,displayGeneration);
                     text(body,"Original "+(portraitIndex+1)+" of "+portraits.length()+" · "+(portrait.optBoolean("identityVerified")?"native identity witness":"identity unverified"));
                     if(portraits.length()>1){
                         action("Previous original",()->{portraitIndex=(portraitIndex+portraits.length()-1)%portraits.length();render();});
@@ -115,11 +117,10 @@ final class NativeResearchPane implements AutoCloseable {
                 text(body,"Affiliations: "+candidate.opt("affiliations")+"\nContinuity: "+candidate.opt("continuity")+"\nIdentity: "+candidate.opt("identityConfidence"));
                 text(body,"Owner decision: "+obj(state,"decisions").optString(candidate.optString("key"),"undecided"));
                 if(candidate.optBoolean("previouslyExcluded"))text(body,"Previously excluded by the owner; current selection remains explicit.");
-                if(portrait==null||viewedHash==null){
-                    // Actual image inspection, when available, precedes the choice.
-                    // Failed or unavailable media needs the distinct owner acknowledgement.
-                }
-                action("Include — choose identity",()->chooseIdentity(candidate,portrait));
+                // The exact original must finish loading (or fail
+                // explicitly) before an inclusion choice becomes available.
+                includeChoice=action("Include — choose identity",()->chooseIdentity(candidate,portrait));
+                includeChoice.setEnabled(!busy&&!previewPending);
                 action("Exclude",()->confirm("Exclude Character",candidate.optString("name"),()->select(candidate,"exclude",null)));
                 action("Undecided",()->select(candidate,"undecided",null));
                 action("Inspect source assertions and conflicts",()->new AlertDialog.Builder(context()).setTitle("Retained evidence")
@@ -177,6 +178,8 @@ final class NativeResearchPane implements AutoCloseable {
                     ("existing".equals(choice.optString("mode"))?choice.optString("canonicalId").equals(witness.optString("identity"))&&"independent-canonical-Character".equals(witness.optString("verificationKind")):
                     "provisional-independent-reference".equals(witness.optString("verificationKind"))&&candidate.optString("key").equals(witness.optString("provisionalCandidate")));
                 if(portrait!=null)choice.put("portraitSha256",source.getString("sha256"));
+                if(seen)choice.put("portraitInspection",new JSONObject().put("state","owner-attested-original-preview")
+                    .put("sha256",source.getString("sha256")).put("receipt",portrait.get("receipt")).put("resource",source.getJSONObject("resource")));
                 if(!compatible){choice.put("acknowledgeUnverifiedPortrait",true);
                     confirm("Unresolved visual evidence","This original is not independently verified for the chosen identity, or was not available to inspect. Inclusion does not verify it.",()->select(candidate,"include",choice));}
                 else confirm("Include reviewed Character",candidate.optString("name")+" · "+labels.get(index),()->select(candidate,"include",choice));
@@ -214,6 +217,7 @@ final class NativeResearchPane implements AutoCloseable {
      * Decode bounds first and subsample before allocating a display bitmap. */
     private final class OriginalStream extends InputStream {
         final JSONObject source,handle;final long size;long position;byte[] chunk=new byte[0];int offset;
+        final java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
         OriginalStream(JSONObject source)throws Exception{this.source=source;handle=source.getJSONObject("resource");size=source.getLong("bytes");
             if(size<=0||size>32L*1024*1024||source.getLong("expires")<=System.currentTimeMillis()/1000)throw new IOException("Original exceeds the preview budget or needs renewed rights");}
         private boolean refill()throws IOException{
@@ -228,8 +232,15 @@ final class NativeResearchPane implements AutoCloseable {
                     result.getLong("start")!=position||result.getLong("end")!=end)throw new IOException("E_INTEGRITY: original range changed");
                 JSONArray bytes=result.getJSONArray("bytes");if(bytes.length()!=end-position)throw new IOException("E_INTEGRITY: incomplete original range");
                 chunk=new byte[bytes.length()];for(int i=0;i<chunk.length;i++){int v=bytes.getInt(i);if(v<0||v>255)throw new IOException("Invalid byte");chunk[i]=(byte)v;}
-                position=end;offset=0;return true;
+                digest.update(chunk);position=end;offset=0;return true;
             }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Original preview unavailable",e);}
+        }
+        void verifyComplete()throws IOException{
+            while(position<size){if(Thread.currentThread().isInterrupted())throw new IOException("Cancelled original inspection");if(!refill())break;}
+            byte[] actual=digest.digest();StringBuilder text=new StringBuilder(64);
+            for(byte value:actual){int v=value&255;text.append(Character.forDigit(v>>>4,16)).append(Character.forDigit(v&15,16));}
+            if(position!=size||!text.toString().equals(source.optString("sha256"))||source.optLong("expires")<=System.currentTimeMillis()/1000)
+                throw new IOException("E_INTEGRITY: displayed original did not match the complete retained source under current rights");
         }
         @Override public int read()throws IOException{if(offset==chunk.length&&!refill())return -1;return chunk[offset++]&255;}
         @Override public int read(byte[] out,int start,int length)throws IOException{
@@ -246,11 +257,12 @@ final class NativeResearchPane implements AutoCloseable {
                 if(options.outWidth<1||options.outHeight<1)throw new IOException("Original is not a decodable image");
                 options.inSampleSize=1;while(Math.max(options.outWidth,options.outHeight)/(long)options.inSampleSize>768)options.inSampleSize*=2;
                 options.inJustDecodeBounds=false;options.inPreferredConfig=Bitmap.Config.ARGB_8888;
-                try(InputStream in=new OriginalStream(source)){bitmap=BitmapFactory.decodeStream(in,null,options);}
+                try(OriginalStream in=new OriginalStream(source)){bitmap=BitmapFactory.decodeStream(in,null,options);in.verifyComplete();}
                 if(bitmap==null||bitmap.getWidth()>1536||bitmap.getHeight()>1536)throw new IOException("Bounded original preview unavailable");
             }catch(Exception e){problem=e.getMessage();if(bitmap!=null){bitmap.recycle();bitmap=null;}}
             final Bitmap result=bitmap;final String reason=problem,actualHash=hash;
             view.post(()->{if(closed||generation!=displayGeneration||dialog==null||!dialog.isShowing()){if(result!=null)result.recycle();return;}
+                previewPending=false;if(includeChoice!=null)includeChoice.setEnabled(!busy);
                 if(result!=null){displayed=result;target.setImageBitmap(result);viewedHash=actualHash;status.setText("Actual original · "+actualHash);}
                 else status.setText("Original unavailable for preview: "+reason);});
         });
