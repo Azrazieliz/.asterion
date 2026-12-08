@@ -176,3 +176,94 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
     }
     Ok(result)
 }
+
+/// The entire competing envelope must bind to one connected exact support
+/// graph. Agreeing faces are coalesced; every other face remains measured.
+pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if !(3..=5).contains(&charts.len())||threshold==0{return Ok(None);}
+    let first=charts[0].0;
+    let mut roots=BTreeSet::new();let mut originals=BTreeSet::new();
+    if charts.iter().any(|(p,_)|p.frame!=first.frame||p.region!=first.region||!roots.insert(p.root)||!originals.insert(p.media)){
+        return Ok(None);
+    }
+    let Some(extent)=charts.iter().try_fold(0usize,|sum,(p,_)|sum.checked_add(p.oriented.len())).filter(|&n|n<=65536)
+        else{return Ok(None)};
+    let result=b.with_live_scope(|b|->Result<Option<Value>>{
+        b.reserve(u64::try_from(extent)?.checked_mul(3072).ok_or("E_LIMIT: actual multi-chart measured support")?)?;
+        let mut faces_by_key=BTreeMap::<[MetricPosition;3],usize>::new();
+        let mut support=Vec::<Vec<(usize,usize)>>::new();
+        let mut oriented=Vec::new();
+        let mut chart_links=[0u8;5];
+        let mut probes=0usize;
+        for (which,(proof,_)) in charts.iter().enumerate(){
+            for (face,&tri) in proof.oriented.iter().enumerate(){
+                if probes==threshold{return Ok(None);}
+                probes+=1;b.charge(112,c)?;
+                let exact=canonical_triangle(tri);
+                if faces_by_key.contains_key(&canonical_triangle([tri[0],tri[2],tri[1]])){return Ok(None);}
+                if let Some(&owner)=faces_by_key.get(&exact){
+                    for &(other,_) in &support[owner]{
+                        if other==which{return Ok(None);}
+                        chart_links[which]|=1<<other;chart_links[other]|=1<<which;
+                    }
+                    support[owner].push((which,face));
+                }else{
+                    faces_by_key.insert(exact,oriented.len());oriented.push(tri);
+                    support.push(vec![(which,face)]);
+                }
+            }
+        }
+        let mut reachable=1u8;
+        for _ in 0..charts.len(){
+            for (i,&neighbors) in chart_links.iter().enumerate(){
+                if reachable&(1<<i)!=0{reachable|=neighbors;}
+            }
+        }
+        if reachable!=(1u8<<charts.len())-1{return Ok(None);}
+        let extension=support.iter().filter(|rows|rows[0].0!=0).count();
+        if extension==0{return Ok(None);}
+        let shared=support.iter().filter(|rows|rows.len()>1).count();
+        let mut indices=BTreeMap::new();let mut vertices=Vec::new();let mut faces=Vec::new();
+        for tri in oriented{
+            let mut face=[0;3];
+            for (i,key) in tri.into_iter().enumerate(){
+                b.charge(32,c)?;
+                face[i]=*indices.entry(key).or_insert_with(||{let i=vertices.len();vertices.push(exact_point(key));i});
+            }
+            faces.push(face);
+        }
+        let Some(boundary)=shell(&faces,vertices.len(),b,c)?else{return Ok(None)};
+        let remaining=threshold-probes;
+        if remaining==0{return Ok(None);}
+        let tree=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|vertices[v])),b,c)?;
+        let (tested,hits)=match tree.surface_intersections(&faces,remaining,1,b,c){
+            Ok(v)=>v,
+            Err(e) if e.to_string().starts_with("E_LIMIT: complete surface intersection proof exceeds its admitted pair bound")=>return Ok(None),
+            Err(e)=>return Err(e),
+        };
+        if !hits.is_empty(){return Ok(None);}
+        let mut provenance=Vec::new();
+        for rows in support{
+            let mut actual=Vec::new();
+            for (which,face) in rows{
+                b.charge(64,c)?;
+                let input=charts[which].1;
+                let evidence=&input["actualFaceEvidence"][face];
+                let bytes=crate::native_program::value_bytes(evidence,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(bytes.checked_add(1024).ok_or("E_LIMIT: original multiway measured face proof")?)?;
+                actual.push(json!({"inputChart":which,"actualPatchFace":face,"sourceFitPair":input["sourceFitPair"],
+                    "sourceFitBareSha256":input["sourceFitBareSha256"],"actualFaceEvidence":evidence,"relation":"exact-original-triangle"}));
+            }
+            provenance.push(actual);
+        }
+        Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface",
+            "geometry":{"vertices":vertices,"triangles":faces,"frame":first.frame,"units":"m","closed":false},
+            "originalRegionSeed":first.region,"actualIndependentFaceSources":provenance,
+            "exactSharedOrientedFaces":shared,"independentlyRetessellatedPrimaryFaces":0,"actualUniqueExtensionFaces":extension,
+            "boundaryEdges":boundary,"actualSurfacePairsInspected":tested,"actualOrientedSupportProbes":probes,
+            "actualCombinedProofPairWork":probes.checked_add(tested).ok_or("E_LIMIT: multi-chart total geometric proof")?,
+            "averagedCount":0,"inventedFaces":0,"retainsAllOriginalCharts":true,"originalChartCount":charts.len()})))
+    })?;
+    if let Some(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
+    Ok(result)
+}

@@ -2330,6 +2330,16 @@ continuation. No other branch is merged or changed.
   native and independently reopened world triangles over each interval. Automatic collision-time insertion, frictional
   discontinuities and periodic impact behavior remain open.
 
+- K01 groups the complete bounded spatially competing measured envelope before
+  combining exact support. Up to five independently held-out registered charts
+  in one region can now contribute their actual triangles when identical oriented
+  face correspondences connect all inputs, the resulting shell is orientable and
+  manifold, and the full surface intersection enumeration passes. The body
+  composer rebinds every original face and verifies connected source coverage;
+  unverified and conflicting third views still leave all alternatives intact.
+  Existing two-chart complete retessellation support is retained. General
+  non-exact, incomplete or multiway retessellated overlap is not resolved.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

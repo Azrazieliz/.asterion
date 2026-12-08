@@ -75,18 +75,17 @@ fn source_face_indices(rows:&Value,field:Option<&str>,b:&mut Budget,c:&AtomicBoo
     b.reserve(u64::try_from(rows.len())?.checked_mul(24).ok_or("E_LIMIT: actual body face provenance")?)?;
     rows.iter().map(|v|{b.charge(16,c)?;count(field.map_or(v,|key|&v[key]))}).collect()
 }
-fn rebind_partial(receipt:&Value,primary:&Value,alternate:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<usize>,Vec<Value>)>{
+fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->Result<(Vec<usize>,Vec<Value>)>{
     let evidence=&receipt["evidence"];
     let rows=|value:&Value,key:&str|value.get(key).and_then(Value::as_array).map(Vec::len)
         .ok_or("E_INTEGRITY: exact measured partial body incidence");
-    let stages=[primary,alternate];
+    if !(2..=5).contains(&stages.len()){return Err("E_BINDING: bounded independent joined Character chart sources".into());}
+    let primary=stages[0];
     let maps=evidence["actualIndependentFaceSources"].as_array().ok_or("E_BINDING: exact partial chart source map")?;
     let mesh=&evidence["geometry"];
     let triangles=mesh["triangles"].as_array().ok_or("E_BINDING: exact partial chart triangles")?;
     if evidence["state"]!="exact-partially-overlapping-measured-surface"||maps.len()!=triangles.len()||triangles.is_empty()
-        ||evidence["originalRegionSeed"]!=primary["priorEquippedRegionSeedFace"]
-        ||evidence["originalRegionSeed"]!=alternate["priorEquippedRegionSeedFace"]
-        ||mesh["frame"]!=primary["geometry"]["frame"]||mesh["frame"]!=alternate["geometry"]["frame"]{
+        ||stages.iter().any(|p|evidence["originalRegionSeed"]!=p["priorEquippedRegionSeedFace"]||mesh["frame"]!=p["geometry"]["frame"]){
         return Err("E_BINDING: exact registered merged Character chart identity".into());
     }
     let position=|geometry:&Value,index:&Value|->Result<Point>{
@@ -101,9 +100,10 @@ fn rebind_partial(receipt:&Value,primary:&Value,alternate:&Value,b:&mut Budget,c
     b.reserve(u64::try_from(maps.len())?.checked_mul(384).ok_or("E_LIMIT: actual source location rebind worksets")?)?;
     let mut ids=Vec::new();let mut result=Vec::new();let mut seen=BTreeSet::new();
     let mut complete_partitions=BTreeMap::<usize,Vec<[Point;3]>>::new();
+    let mut links=[0u8;5];
     for (refs,merged) in maps.iter().zip(triangles){
         b.charge(96,c)?;
-        let refs=refs.as_array().filter(|r|(1..=2).contains(&r.len())).ok_or("E_BINDING: actual independent source chart overlap scope")?;
+        let refs=refs.as_array().filter(|r|(1..=stages.len()).contains(&r.len())).ok_or("E_BINDING: actual independent source chart overlap scope")?;
         let actual=triangle(mesh,merged)?;
         if !refs.iter().any(|r|r["relation"]=="exact-original-triangle") {
             return Err("E_BINDING: each refined material face must have at least one original registered direct witness".into());
@@ -136,6 +136,7 @@ fn rebind_partial(receipt:&Value,primary:&Value,alternate:&Value,b:&mut Budget,c
                 _=>return Err("E_BINDING: unsupported claimed partial chart geometry relation".into()),
             }
         }
+        for &side in &sides{for &neighbor in &sides{links[side]|=1<<neighbor;}}
         let mut bytes=128u64;
         for row in refs{
             bytes=bytes.checked_add(crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0)?)
@@ -152,8 +153,18 @@ fn rebind_partial(receipt:&Value,primary:&Value,alternate:&Value,b:&mut Budget,c
             return Err("E_BINDING: original primary body triangle is not completely and exactly covered by its measured refined children".into());
         }
     }
-    let total=rows(&primary["geometry"],"triangles")?.checked_add(rows(&alternate["geometry"],"triangles")?).ok_or("E_LIMIT: actual primary and alternate incidence")?;
-    if seen.len()!=total{return Err("E_BINDING: partial chart lost some independently measured original source faces".into());}
+    let total=stages.iter().try_fold(0usize,|sum,input|->Result<usize>{
+        Ok(sum.checked_add(rows(&input["geometry"],"triangles")?).ok_or("E_LIMIT: actual joined original chart incidence")?)
+    })?;
+    let mut connected=1u8;
+    for _ in stages{
+        for (side,&neighbors) in links.iter().enumerate(){
+            if connected&(1<<side)!=0{connected|=neighbors;}
+        }
+    }
+    if seen.len()!=total||connected!=(1u8<<stages.len())-1{
+        return Err("E_BINDING: joined chart lost original faces or lacks a connected independent overlap proof".into());
+    }
     Ok((ids,result))
 }
 fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Vec<Piece>>{
@@ -177,8 +188,7 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&A
             for merged in merges{
                 b.charge(32,c)?;b.reserve(128)?;
                 let a=count(&merged["primary"]["primaryPatch"])?;
-                let z=&merged["extension"];
-                if a>=primary.len()||partial_merges.insert(a,(merged,count(&z["chart"])?,count(&z["patch"])?)).is_some(){
+                if a>=primary.len()||partial_merges.insert(a,merged).is_some(){
                     return Err("E_BINDING: independently joined chart must have one exact primary input".into());
                 }
             }
@@ -227,16 +237,32 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&A
         for (i,(patch,primary,alternate)) in patches.into_iter().enumerate(){
             if out.len()>=s.parts{return Err("E_LIMIT: actual independent body source regions".into());}
             b.reserve(512)?;
-            let mut source=if let Some((receipt,chart,ordinal))=primary.and_then(|at|partial_merges.remove(&at)){
-                let extension=bare["alternateFitCharts"].as_array().and_then(|v|v.get(chart))
-                    .and_then(|v|v["patches"].as_array()).and_then(|v|v.get(ordinal))
-                    .ok_or("E_BINDING: actual measured partial extension input")?;
-                if receipt["primary"]["sourceFitPair"]!=patch["sourceFitPair"]||receipt["primary"]["sourceFitBareSha256"]!=patch["sourceFitBareSha256"]
-                    ||receipt["extension"]["sourceFitPair"]!=extension["sourceFitPair"]
-                    ||receipt["extension"]["sourceFitBareSha256"]!=extension["sourceFitBareSha256"]{
-                    return Err("E_BINDING: exact original registered partial body chart locators".into());
+            let mut source=if let Some(receipt)=primary.and_then(|at|partial_merges.remove(&at)){
+                let refs=if let Some(refs)=receipt.get("extensions"){
+                    refs.as_array().filter(|v|(1..=4).contains(&v.len())&&v.first()==receipt.get("extension"))
+                        .ok_or("E_BINDING: actual complete alternate chart locator group")?.as_slice()
+                }else{std::slice::from_ref(&receipt["extension"])};
+                if receipt["primary"]["sourceFitPair"]!=patch["sourceFitPair"]||receipt["primary"]["sourceFitBareSha256"]!=patch["sourceFitBareSha256"]{
+                    return Err("E_BINDING: exact original registered primary body chart locator".into());
                 }
-                let (indices,observations)=rebind_partial(receipt,patch,extension,b,c)?;
+                let mut stages=vec![patch];
+                let mut fits=BTreeSet::new();let mut media=BTreeSet::new();
+                fits.insert(patch["sourceFitPair"].as_str());media.insert(patch["sourceFitBareSha256"].as_str());
+                for locator in refs{
+                    b.charge(64,c)?;
+                    let chart=count(&locator["chart"])?;let ordinal=count(&locator["patch"])?;
+                    let extension=bare["alternateFitCharts"].as_array().and_then(|v|v.get(chart))
+                        .and_then(|v|v["patches"].as_array()).and_then(|v|v.get(ordinal))
+                        .ok_or("E_BINDING: actual measured partial extension input")?;
+                    let fit=extension["sourceFitPair"].as_str().ok_or("E_BINDING: original extension fit identity")?;
+                    let original=extension["sourceFitBareSha256"].as_str().ok_or("E_BINDING: original extension media identity")?;
+                    if locator["sourceFitPair"]!=fit||locator["sourceFitBareSha256"]!=original||
+                        !fits.insert(Some(fit))||!media.insert(Some(original)){
+                        return Err("E_BINDING: exact distinct registered partial body chart locators".into());
+                    }
+                    stages.push(extension);
+                }
+                let (indices,observations)=rebind_partial(receipt,&stages,b,c)?;
                 let mut piece=Piece::read("measured-bare-counterpart",i,count(&patch["priorEquippedRegionSeedFace"])?,
                     &receipt["evidence"]["geometry"],None,indices,frame,&mut vertices,&mut faces,b,c)?;
                 piece.partial_face_incidence=Some(observations);piece

@@ -675,47 +675,51 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                 }
             }
         }
-        // A primary view can be extended exactly by one independently
-        // admitted partial chart. If another active chart intersects either
-        // evidence envelope, keep all raw alternatives rather than selecting
-        // a convenient pair or welding through an uncertain collection.
+        // Close the whole spatially competing component before authorizing
+        // any merge. An unverified, aliased, or wrong-region member blocks the
+        // whole component; a convenient exact pair cannot hide that conflict.
         let mut partial=Vec::new();
         let mut partial_comparisons=0usize;
         let mut triangles=0usize;
-        'merge_pairs:for a in 0..(if exact_partial_support{fixed}else{0}){
+        'merges:for a in 0..(if exact_partial_support{fixed}else{0}){
             if aliases.contains_key(&a)||representative[a]!=a{continue;}
             let Some(first)=&proofs[a]else{continue;};
-            for z in fixed..envelope.len(){
-                b.charge(16,c)?;
-                if partial_comparisons==maximum||triangles==maximum_triangles{break 'merge_pairs;}
-                partial_comparisons+=1;
-                if aliases.contains_key(&z)||representative[z]!=z||separated_axis(envelope[a].1,envelope[z].1,gap){continue;}
-                let Some(second)=&proofs[z]else{continue;};
-                if first.frame!=second.frame||first.region!=second.region||first.root==second.root||first.media==second.media{continue;}
-                let mut unique=true;
-                for (other,&(_,bounds)) in envelope.iter().enumerate(){
-                    if other==a||other==z{continue;}
-                    if partial_comparisons==maximum{break 'merge_pairs;}
+            let mut group=vec![a];
+            let mut frontier=0usize;
+            while frontier<group.len(){
+                let current=group[frontier];frontier+=1;
+                for (z,&(_,bounds)) in envelope.iter().enumerate(){
+                    if group.contains(&z){continue;}
+                    if partial_comparisons==maximum{break 'merges;}
                     partial_comparisons+=1;b.charge(24,c)?;
-                    if !separated_axis(bounds,envelope[a].1,gap)||!separated_axis(bounds,envelope[z].1,gap){unique=false;break;}
+                    if separated_axis(envelope[current].1,bounds,gap){continue;}
+                    if z<fixed||group.len()==5||representative[z]!=z||aliases.contains_key(&z){continue 'merges;}
+                    let Some(other)=&proofs[z]else{continue 'merges;};
+                    if first.frame!=other.frame||first.region!=other.region||first.root==other.root||first.media==other.media{
+                        continue 'merges;
+                    }
+                    group.push(z);
                 }
-                if !unique{continue;}
-                // Spend the full reserved pair allowance on unsuccessful
-                // proof instead of assuming partial predicate work refunded.
-                let count=first.oriented.len().checked_add(second.oriented.len()).ok_or("E_LIMIT: exact partial chart face count")?;
-                let possible=count.checked_mul(count.saturating_sub(1)).and_then(|v|v.checked_add(count))
-                    .ok_or("E_LIMIT: exact partial chart support and geometry pair allowance")?;
-                let admitted=(maximum_triangles-triangles).min(possible.max(1));
-                let proof=partial_support::stitch(first,second,envelope[a].0,envelope[z].0,admitted,b,c)?;
-                let charged=proof.as_ref().and_then(|v|v["actualCombinedProofPairWork"].as_u64())
-                    .and_then(|n|usize::try_from(n).ok()).unwrap_or(admitted);
-                triangles=triangles.checked_add(charged).filter(|n|*n<=maximum_triangles).ok_or("E_LIMIT: exact joined counterpart total proof allowance")?;
-                if let Some(proof)=proof{
-                    b.reserve(1024)?;
-                    representative[z]=a;
-                    partial.push(json!({"primary":locator(a),"extension":locator(z),"evidence":proof}));
-                    break;
-                }
+            }
+            if group.len()<2{continue;}
+            let input=group.iter().map(|&at|Ok((proofs[at].as_ref().ok_or("E_INTEGRITY: admitted measured chart proof")?,envelope[at].0)))
+                .collect::<Result<Vec<_>>>()?;
+            let count=input.iter().try_fold(0usize,|sum,(p,_)|sum.checked_add(p.oriented.len())).ok_or("E_LIMIT: exact partial chart face count")?;
+            let possible=count.checked_mul(count.saturating_sub(1)).and_then(|v|v.checked_add(count))
+                .ok_or("E_LIMIT: exact partial chart support and geometry pair allowance")?;
+            let admitted=(maximum_triangles-triangles).min(possible.max(1));
+            if admitted==0{break;}
+            let proof=if input.len()==2{partial_support::stitch(input[0].0,input[1].0,input[0].1,input[1].1,admitted,b,c)?}
+                else{partial_support::stitch_multi(&input,admitted,b,c)?};
+            let charged=proof.as_ref().and_then(|v|v["actualCombinedProofPairWork"].as_u64())
+                .and_then(|n|usize::try_from(n).ok()).unwrap_or(admitted);
+            triangles=triangles.checked_add(charged).filter(|n|*n<=maximum_triangles)
+                .ok_or("E_LIMIT: exact joined counterpart total proof allowance")?;
+            if let Some(proof)=proof{
+                b.reserve(u64::try_from(group.len())?.checked_mul(1024).ok_or("E_LIMIT: actual source chart group")?)?;
+                let extensions=group[1..].iter().map(|&index|locator(index)).collect::<Vec<_>>();
+                for &member in &group[1..]{representative[member]=a;}
+                partial.push(json!({"primary":locator(a),"extension":extensions.first(),"extensions":extensions,"evidence":proof}));
             }
         }
         let mut retained=Vec::new();let mut rejected=Vec::new();let mut comparisons=partial_comparisons;
@@ -831,6 +835,41 @@ mod tests{
             "patches":[verified_patch(0.25,2,"third",'c',false)]})];
         let doubtful=select_supplement(&primary,&competitor,64,32,0.001,None,true,&mut b,&c).unwrap();
         assert_eq!(doubtful["partialExactSupportMerges"],json!([]));
+    }
+    #[test]
+    fn three_originals_extend_a_connected_chain_of_exact_measured_overlaps(){
+        let mut a=verified_patch(0.,2,"primary",'a',false);
+        a["actualFaceEvidence"][0]["sourceCandidateFace"]=json!(7);
+        let mut b=verified_patch(0.,2,"bridge",'b',false);
+        b["geometry"]["vertices"]=json!([[0.,0.,1.],[0.5,0.,1.],[0.,1.,1.],[0.5,1.,1.]]);
+        b["geometry"]["triangles"]=json!([[0,1,2],[1,3,2]]);
+        b["actualSourceVertexRays"].as_array_mut().unwrap().push(json!({"worldCoordinateL1UncertaintyMetres":0.001}));
+        b["actualFaceEvidence"]=json!([{"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":9},
+            {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":12}]);
+        let mut z=b.clone();
+        z["sourceFitPair"]=json!("third");z["sourceFitBareSha256"]=json!("c".repeat(64));
+        z["geometry"]["vertices"]=json!([[0.5,0.,1.],[0.5,1.,1.],[0.,1.,1.],[1.,0.,1.]]);
+        z["geometry"]["triangles"]=json!([[0,1,2],[0,3,1]]);
+        let primary=json!([a]);let alternates=[json!({"sourceFitPair":"bridge","sourceFitBareSha256":"b".repeat(64),"patches":[b]}),
+            json!({"sourceFitPair":"third","sourceFitBareSha256":"c".repeat(64),"patches":[z]})];
+        let c=AtomicBool::new(false);let mut budget=Budget::new(1<<25,1<<27);
+        let support=select_supplement(&primary,&alternates,128,128,0.001,None,true,&mut budget,&c).unwrap();
+        let receipt=&support["partialExactSupportMerges"][0];
+        assert_eq!(receipt["extensions"].as_array().unwrap().len(),2);
+        assert_eq!(receipt["evidence"]["exactSharedOrientedFaces"],2);
+        let observed=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":primary,
+            "alternateFitCharts":alternates,"multiViewSupplement":support});
+        let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
+            "maximumSourceVertices":32,"maximumSourceFaces":32,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
+            "maximumConflictPairs":16});
+        let body=super::super::super::independent_body::compose(&json!([]),&observed,&json!({"frame":"body"}),
+            &json!({"characterForm":"observed"}),&policy,&mut budget,&c).unwrap();
+        assert_eq!(body["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),3);
+        assert_eq!(body["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][2][0]["sourceFitPair"],"third");
+        let mut forged=observed.clone();
+        forged["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["actualIndependentFaceSources"][1][1]["actualPatchFace"]=json!(1);
+        assert!(super::super::super::independent_body::compose(&json!([]),&forged,&json!({"frame":"body"}),
+            &json!({"characterForm":"observed"}),&policy,&mut budget,&c).is_err());
     }
     #[test]
     fn exact_renumbering_keeps_one_body_patch_and_retains_independent_geometry_correspondence(){
