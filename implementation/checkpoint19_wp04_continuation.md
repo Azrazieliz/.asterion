@@ -1436,6 +1436,14 @@ continuation. No other branch is merged or changed.
   frames, friction, compliance and nonlinear kinetic proofs remain
   required as applicable. Future source fixtures were not executed.
 
+- E04's independent pair observer now recognizes an exact single
+  zero-thickness contact between independently moving nonparallel finite
+  edges. It reuses the actual signed material anchors, proves their
+  identity on every native expression coefficient, and checks strict
+  opposite open face halfspaces throughout the cell. It rejects shifted
+  anchors and same-side regions and does not infer a load or exempt a
+  thick envelope. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

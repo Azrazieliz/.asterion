@@ -795,6 +795,8 @@ fn joined_collar(a:[Point;3],z:[Point;3],one:&Triangle,two:&Triangle,fraction:f6
     Ok(None)
 }
 #[cfg(test)]
+#[path="owned_mechanics_edge_contact.rs"]mod anchored_edge_contact;
+
 fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
     law:Option<BoundaryLaw<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     pair_with_join(first,second,triangles,sources,path,time,program,policy,law,None,b,c)
@@ -810,11 +812,12 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
     let [a0,a1,a2]=triangles[first].vertices;let[z0,z1,z2]=triangles[second].vertices;
     let zero_thickness=triangles[first].radius==0.&&triangles[second].radius==0.;
     let local=translated_local([a0,a1,a2,z0,z1,z2],sources,b,c)?;
+    let edge_anchors=if zero_thickness{law.map(|law|anchored_edge_contact::anchors(law,b,c)).transpose()?.flatten()}else{None};
     let affine=if local.is_none()&&zero_thickness{
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -882,10 +885,23 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                         admitted_patch=opposed.defined&&opposed.high<0.;
                     }
                     if planar_contact.is_none(){
-                        if zero_thickness{
+                        if let Some(anchors)=edge_anchors{
+                            if let Some(sides)=anchored_edge_contact::opposing_plane(a,z,anchors,b,c)?{
+                                let invariant=match exact_edge_anchors{
+                                    Some(value)=>value,
+                                    None=>{
+                                        let value=anchored_edge_contact::invariant(&triangles[first],&triangles[second],anchors,sources,
+                                            size(&program["maximumExpressionDepth"])?,b,c)?;
+                                        exact_edge_anchors=Some(value);value
+                                    }
+                                };
+                                if invariant{anchored_edge=Some((anchors,sides));}
+                            }
+                        }
+                        if anchored_edge.is_none()&&zero_thickness{
                             isolated_point=isolated_point_contact(a,z,&triangles[first],&triangles[second],sources,b,c)?;
                         }
-                        if isolated_point.is_none()&&zero_thickness{
+                        if anchored_edge.is_none()&&isolated_point.is_none()&&zero_thickness{
                             if let Some((side,vertex,weights))=law.and_then(vertex_face_anchors){
                                 let (point,face)=if side==0{(a,z)}else{(z,a)};
                                 if vertex_face_halfspace(point,vertex,face,b,c)?{
@@ -904,12 +920,12 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                                 }
                             }
                         }
-                        if isolated_point.is_none()&&interior_contact.is_none(){fixed_contact=singleton_contact(a,triangles[first].vertices,z,triangles[second].vertices,b,c)?;}
+                        if anchored_edge.is_none()&&isolated_point.is_none()&&interior_contact.is_none(){fixed_contact=singleton_contact(a,triangles[first].vertices,z,triangles[second].vertices,b,c)?;}
                     }
                 }
             }
             if zero_thickness&&axis.is_none()&&moving.is_none()&&topological.is_none()&&crossing.is_none()&&
-                planar_contact.is_none()&&fixed_contact.is_none()&&isolated_point.is_none()&&interior_contact.is_none()&&all_defined(&a)&&all_defined(&z){
+                planar_contact.is_none()&&fixed_contact.is_none()&&anchored_edge.is_none()&&isolated_point.is_none()&&interior_contact.is_none()&&all_defined(&a)&&all_defined(&z){
                 'edges:for i in 0..3{for j in 0..3{
                     b.charge(16,c)?;
                     let reference=match &mut edge_axes[i][j]{
@@ -977,6 +993,8 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                     near=Some(json!({"state":"within-distance","cause":"proved-vertex-open-face-contact","distanceUpperSquaredSquareMetres":0.}));
                 }else if isolated_point.is_some(){
                     near=Some(json!({"state":"within-distance","cause":"proved-isolated-point-contact","distanceUpperSquaredSquareMetres":0.}));
+                }else if anchored_edge.is_some(){
+                    near=Some(json!({"state":"within-distance","cause":"proved-unique-moving-edge-crossing-contact","distanceUpperSquaredSquareMetres":0.}));
                 }else if moving_edge.is_some(){
                     near=Some(json!({"state":"within-distance","cause":"proved-moving-collinear-boundary-contact","distanceUpperSquaredSquareMetres":0.}));
                 }else if let Some(relation)=thick.as_ref().and_then(|proof|proof.metric_threshold){
@@ -996,13 +1014,13 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
         let admitted_edge=moving_edge.is_some()&&admitted_constraint.is_some();
         let admitted_point=isolated_point.is_some_and(|(i,j,_)|
             law.and_then(|law|law.vertex_anchors)==Some((i,j)));
-        if ((!band_settled&&collar_proof.is_none()&&interior_contact.is_none()&&isolated_point.is_none()&&moving_edge.is_none()&&crossing.is_none()&&((planar_contact.is_none()&&fixed_contact.is_none())||
+        if ((!band_settled&&collar_proof.is_none()&&interior_contact.is_none()&&isolated_point.is_none()&&moving_edge.is_none()&&anchored_edge.is_none()&&crossing.is_none()&&((planar_contact.is_none()&&fixed_contact.is_none())||
             admitted_constraint.is_some()&&planar_contact.is_some()&&!admitted_patch)&&axis.is_none()&&moving.is_none()&&topological.is_none())
             ||(contact.is_some()&&near.is_none()))&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{
             let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
         let separated=axis.is_some()||moving.is_some()||topological.is_some()||thick_separated;
-        proved&=separated||admitted_patch||admitted_thick||admitted_edge||admitted_point||interior_contact.is_some()||collar_proof.is_some();
+        proved&=separated||admitted_patch||admitted_thick||admitted_edge||anchored_edge.is_some()||admitted_point||interior_contact.is_some()||collar_proof.is_some();
         penetration|=crossing.is_some()||thick_overlap;
         let witness=crossing.map(|(side,edge,bounds)|json!({
             "edgeOfTriangle":if side==0{first}else{second},"faceTriangle":if side==0{second}else{first},
@@ -1020,6 +1038,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 else if collar_proof.is_some(){"proved-only-authorized-joined-thickness-collar"}
                 else if admitted_patch{"proved-admitted-opposed-zero-thickness-contact"}
                 else if admitted_thick{"proved-admitted-thickness-boundary-contact"}
+                else if anchored_edge.is_some(){"proved-admitted-unique-moving-edge-crossing-contact"}
                 else if admitted_edge{"proved-admitted-moving-edge-contact"}
                 else if moving_edge.is_some(){"proved-unadmitted-moving-edge-contact"}
                 else if interior_contact.is_some(){"proved-admitted-moving-vertex-open-face-contact"}
@@ -1042,6 +1061,10 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 "scope":if common_frame.is_some(){"exact-reference-incidence-throughout-common-invertible-affine-motion"}
                     else if common_translation{"exact-relative-coordinates-throughout-common-translation"}else{"exact-coordinates-throughout-cell"},
                 "authorization":"unresolved","penetrationInferred":false})),
+            "movingAnchoredEdgeContact":anchored_edge.map(|(anchors,sides)|json!({
+                "firstEdge":anchors.first,"secondEdge":anchors.second,"actualMaterialBarycentric":anchors.weights,
+                "oppositeOpenFaceScalarTripleProducts":sides.map(|v|[v.low,v.high]),"admittedConstraint":admitted_constraint,
+                "scope":"unique exact zero-thickness contact of finite edges; no physical load proof or envelope exemption"})),
             "joinedThicknessCollar":collar_proof.map(|(edge,gap,padding)|json!({
                 "sharedNativeEdge":edge,"maximumAuthorizedCrossEdgeFraction":collar_fraction,
                 "outsideCollarSignedGapLower":gap,"thicknessProjectionUpper":padding,
@@ -1420,6 +1443,35 @@ mod translated_contact_tests{
         assert_eq!(denied["state"],"unresolved");
         sources[3]["position"][1]=json!({"op":"coordinate","index":0});
         assert!(invariant_line([0,1,3,4],&sources,12,&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn two_independently_moving_crossed_edges_only_meet_at_their_exact_bound_material_point(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let point=|[x,y,z]:[f64;3]|json!({"position":[x,y,z]});
+        let rotating=|y,sign|json!({"position":[0.,y,{"op":"mul","args":[sign,{"op":"coordinate","index":0}]}]});
+        let mut sources=[point([-1.,0.,0.]),point([1.,0.,0.]),point([0.,0.,-1.]),
+            rotating(-1.,-1.),rotating(1.,1.),point([0.,0.,1.])];
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.125],current_velocity:&[0.],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let law=BoundaryLaw{id:"signed-finite-edge-roots",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
+        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert_eq!(result["state"],"proved");
+        let row=&result["intervals"][0];
+        assert_eq!(row["parameter"],json!([0.,1.]));
+        assert_eq!(row["classification"],"proved-admitted-unique-moving-edge-crossing-contact");
+        assert_eq!(row["movingAnchoredEdgeContact"]["firstEdge"],json!([0,1]));
+        let denied=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
+        assert!(denied["intervals"].as_array().unwrap().iter().all(|v|v["movingAnchoredEdgeContact"].is_null()));
+        sources[3]["position"][2]["args"][0]=json!(-0.5);
+        let wrong=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert!(wrong["intervals"].as_array().unwrap().iter().all(|v|v["movingAnchoredEdgeContact"].is_null()));
+        sources[3]=rotating(-1.,-1.);sources[2]=point([0.,0.,1.5]);
+        let same_side=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert!(same_side["intervals"].as_array().unwrap().iter().all(|v|v["movingAnchoredEdgeContact"].is_null()));
     }
 
     #[test]
