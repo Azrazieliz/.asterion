@@ -7,12 +7,14 @@ use crate::{owned_inference::{self,Tensor,Budget,extent,integer,integers,number}
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,ffi::{c_char,c_int,c_void},sync::atomic::{AtomicBool,Ordering},time::Instant};
 
+#[path="native_acceleration_wave.rs"]mod wave;
+pub(crate) use wave::{ForwardJob,execute_ready_wave};
 #[derive(Clone,Debug)]
 struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>}
+pub struct State {rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
@@ -135,7 +137,7 @@ impl State {
             "heterogeneousScheduler":{"pairAttempts":self.overlap.attempts,"completedPairs":self.overlap.completed_pairs,
             "observedSubmissionWindowOverlaps":self.overlap.observed_windows,"submissionWindowOverlapNanoseconds":self.overlap.window_ns,
             "pairedHostWallNanoseconds":self.overlap.wall_ns,"shapeCostEntries":self.costs.len(),
-            "scope":"independent matrix adjoints; submission/completion envelopes, not actual accelerator occupancy or model throughput"}})}
+            "graphWaves":self.waves.receipt(),"scope":"independent matrix adjoints and dependency-ready forward graph waves; submission/completion envelopes, not actual accelerator occupancy or model throughput"}})}
     fn record(&mut self,op:&str,stage:&str,r:&Receipt,reference_ns:u64,comparison:Option<(f64,f64,bool)>){
         let key=format!("{op}/{stage}/{}/{}/{}",backend(r.backend),precision(r.precision),r.status);let value=self.observed.entry(key).or_default();
         value.calls=value.calls.saturating_add(1);value.work=value.work.saturating_add(r.submitted_work);value.prepare_ns=value.prepare_ns.saturating_add(r.prepare_ns);
@@ -174,6 +176,7 @@ extern "C" {fn asterion_accel_dispatch_v1(request:*const Request,receipt:*mut Re
         acquire:unsafe extern "C" fn(*mut c_void,u64)->c_int,release:unsafe extern "C" fn(*mut c_void,u64))->c_int;
     fn asterion_accel_system_memory_v1(available:*mut u64,total:*mut u64)->c_int;
     fn asterion_accel_host_receipt_v1(receipt:*mut Receipt)->c_int;fn asterion_accel_thermal_status_v1()->u32;
+    fn asterion_accel_monotonic_ns_v1()->u64;
     fn asterion_accel_library_path_v1(path:*const c_char)->c_int;
     fn asterion_accel_thermal_v1(status:u32);fn asterion_accel_trim_v1();
     fn asterion_accel_cache_read_v1(backend:u32,bytes:*mut c_void,capacity:u64,written:*mut u64)->c_int;
@@ -355,8 +358,11 @@ fn dispatch_timed(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor,timing:Opti
             use sha2::{Digest,Sha256};let build=format!("aarch64-owned-neon/1;{:x}",Sha256::digest(format!("{compiler}\n{flags}")));
             for(slot,byte)in receipt.backend_build.iter_mut().zip(build.bytes()){*slot=byte as c_char;}
         }
-        let start=Instant::now();let mut control=CpuControl::new(r,receipt.thermal_status);
+        let start=Instant::now();let mut timing=timing;
+        #[cfg(target_os="android")]if let Some(t)=timing.as_deref_mut(){t.first_submit_ns=unsafe{asterion_accel_monotonic_ns_v1()};t.submissions=1;}
+        let mut control=CpuControl::new(r,receipt.thermal_status);
         receipt.status=match neon(op,args,&mut out.values,&mut control){Ok(true)=>0,Ok(false)=>2,Err(status)=>status};receipt.execute_ns=nanos(start);receipt.submitted_work=control.completed;
+        #[cfg(target_os="android")]if let Some(t)=timing.as_deref_mut(){t.last_completion_ns=unsafe{asterion_accel_monotonic_ns_v1()};t.completions=1;}
         let diagnostic=match receipt.status{2=>"no actual NEON operator lowering",3=>"bounded NEON dispatch time/work allowance exhausted; private result withheld",4=>"NEON cancelled before result promotion",7=>"Android reports critical thermal pressure; native checkpoint required",_=>""};
         for(slot,byte)in receipt.diagnostic.iter_mut().zip(diagnostic.bytes()){*slot=byte as c_char;}
         if let Some(thermal)=control.peak_thermal{receipt.thermal_status=thermal;}

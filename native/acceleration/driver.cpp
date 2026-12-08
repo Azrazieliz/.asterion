@@ -417,6 +417,7 @@ extern "C" void asterion_accel_trim_v1(){
     {std::unique_lock<std::mutex> gate(ast::qnn_gate,std::try_to_lock);if(gate.owns_lock())ast::qnn_trim();}
 }
 extern "C" void asterion_accel_thermal_v1(uint32_t status){if(status<=6)ast::thermal.store(status);}
+extern "C" uint64_t asterion_accel_monotonic_ns_v1(){return ast::nanos();}
 extern "C" uint32_t asterion_accel_thermal_status_v1(){return ast::thermal_status();}
 extern "C" int asterion_accel_host_receipt_v1(AstReceiptV1*receipt){
     if(!receipt)return AST_INVALID;std::memset(receipt,0,sizeof(*receipt));receipt->abi=AST_ACCEL_ABI;receipt->backend=AST_BACKEND_CPU_NEON;receipt->precision=AST_F32;
