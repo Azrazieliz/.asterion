@@ -93,3 +93,23 @@ Preserved newer implementation head `c4b197360efaf42a81776f8902f74ac886062cd7`, 
 - Future native fixtures authored for exact hit/locator, exact previous page and lease-refresh identity; none executed. Source-only reconciliation updated at `8ce524102cb8ae65efdc06b72c05d9ffb66ab07c` against actual implementation checkpoint `67f79633ff264cc74be2783d56f0142e23d52d27`.
 
 **Remaining:** the Android adapter searches only explicitly granted immutable Nexus snapshots, not the general Internet. Its source implementation does not prove that the real provider implements the required research contract or grants the research purpose. Actual application scheduler/host signer and grant enrollment, external Internet discovery, additional text source formats, long-running grant/recovery qualification, complete native calibration enrollment, original K01 specialist orchestration, construction-stage original recovery and incremental population/association, generalized K02/E09 and complete source-obligation audit remain open. No WP08 edits as assigned work, no WP09, no other-branch modifications. No compile, build, tests, product execution, acquisition, training, inference, benchmark, migration, media generation or device operation performed. WP07 and ASRC-012 remain open.
+
+
+## WP07 continuation — native original Character review and K02 variable discovery (2026-12-08)
+
+Preserved previous branch head `94cd13d6ba7f68a8883e23b59b31931527249f37`. Implementation checkpoint `75e7861324cbaf2d991c20df7d59a6a1f0a01852`; reconciliation record updated at `1b7b023db9c3adf2729dc56f0d9e3b4e7be1ff01`.
+
+### Original Character preservation
+
+- `native_creator_verify.rs` inventories actual intrinsic native fragments (including actual realized E03 native asset), preserves unknown structures as reviewable content, accounts for contextual fragments with digest and reason, and rejects incomplete available-source coverage.
+- Independent reviewer may execute its own pure source-specific selection operation against the actual retained source and frozen approved template. Selected exercises, source identity, resolved plan and receipt are durably pinned before fitting. Candidate's own claimed output cannot be used as its verification answer; candidate must own invoked exercise operation and selectors may not pass source as expected output.
+- Preparation exposes exact source inventory; final independently admitted K01 candidate must satisfy actual operative preservation comparisons and exact frozen coverage. Existing incomplete historical plans need explicit reconciliation.
+- Source path is unqualified: actual reviewer selection enrollment, semantic representation coverage and WP04 specialist operation contracts must be reconciled, plus owner-authorized association.
+
+### Methodology
+
+- Generic native `intervention.discover` examines bounded pages over the union of actual native intervention fields, with exact same-seed ordered masks, source-row digest and cursor binding. Numeric higher-order differences, presence and contextual changes are evidence hypotheses; infeasible observations remain unknown. Array positions are not presumed shared identity, scope metadata consistency is not semantic alignment, and no new canonical taxonomy, artistic score or causal claim is inferred.
+- `methodology.discover-variables` exposes the resumable operation. Laboratory retains actual additional page receipts, pages through the exact observation lattice, and supplies discovered variable frontier to subsequent construction repairs. Archive exploration can focus on matching already-authored mutable parameters while retaining ordinary seeded exploration and existing invariant validation.
+- Cross-work variable correspondence, actual reusable owned learning provider, independent evaluation and durable publication of methodology revision remain incomplete. Existing experience and learning cycle must be reused, not replaced with a parallel authority.
+
+No compilation, tests, product execution, acquisition, training, inference, benchmarking, migration, media generation or device operation performed. Future fixtures authored only. WP07 and ASRC-012 remain open; no WP08/WP09 implementation or other branch mutation.
