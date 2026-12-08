@@ -1598,7 +1598,8 @@ def compile_methodology_integration(methodology):
         fail("invalid_variable_discovery_page", "Native variable search needs a positive bounded page")
     variable_discovery = {"op": "intervention.discover", "rows": I("/counterfactuals"),
         "concepts": I("/requiredConcepts"), "declared": C([path for _, path, _, _, _ in channels]),
-        "policy": R(maximumPaths=C(variable_page), after=C(None), observePaths=C(methodology_observed_parameter_paths(methodology)))}
+        "policy": R(maximumPaths=C(variable_page), after=C(None), observePaths=C(methodology_observed_parameter_paths(methodology)),
+            observeParameters=C(methodology_observed_alignments(methodology)))}
     all_masks = Fold(Filter(V("spectra"), G(V("item"), "/allObserved")), C([]),
         Concat(V("acc"), G(V("item"), "/coupledMasks")))
     # Significant hyperedges from complete independently scoped channels give
@@ -1672,6 +1673,11 @@ def methodology_observed_parameter_paths(methodology):
     return sorted(set(paths))
 
 
+def methodology_observed_alignments(methodology):
+    return [parameter for parameter in methodology.get("archiveSearch",{}).get("mutations",{}).get("parameters",())
+            if parameter.get("semanticAlignment")]
+
+
 def compile_methodology_variable_discovery(methodology):
     integration = methodology["integration"]
     page = integration.get("variableDiscoveryPageSize", 128)
@@ -1682,6 +1688,7 @@ def compile_methodology_variable_discovery(methodology):
     return Program({"op": "intervention.discover", "rows": I("/counterfactuals"), "concepts": I("/requiredConcepts"),
         "declared": C(paths), "policy": R(maximumPaths=C(page), after=G(I("/cursor"), "/after", C(None)),
             observePaths=C(methodology_observed_parameter_paths(methodology)),
+            observeParameters=C(methodology_observed_alignments(methodology)),
             latticeDigest=G(I("/cursor"), "/latticeDigest", C(None)))})
 
 
