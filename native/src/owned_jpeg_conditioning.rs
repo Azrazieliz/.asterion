@@ -2,7 +2,7 @@
 //! strips, the shared destination projection and bounded entropy metadata
 //! are retained. The immutable compressed original is never replaced.
 //! Arithmetic and lossless coding processes are not advertised as supported.
-use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_orientation,ExactPngTile}};
+use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation,ExactPngTile}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -103,7 +103,7 @@ struct Scan{component:usize,dc:usize,ac:usize}
 struct Frame{
     width:usize,height:usize,orientation:u16,components:Vec<Component>,
     quant:[Option<[u16;64]>;4],dc:[Option<Huff>;4],ac:[Option<Huff>;4],
-    scan:Vec<Scan>,restart:usize,rgb:bool,progressive:bool,spectral:[u8;4],other_color_metadata:bool,
+    scan:Vec<Scan>,restart:usize,rgb:bool,progressive:bool,spectral:[u8;4],srgb_intent:Option<u8>,other_color_metadata:bool,
 }
 fn parse_huffman(data:&[u8],dc:&mut[Option<Huff>;4],ac:&mut[Option<Huff>;4])->Result<()>{
     let mut at=0;
@@ -161,7 +161,7 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
     let mut quant:[Option<[u16;64]>;4]=[None;4];
     let mut dc:[Option<Huff>;4]=std::array::from_fn(|_|None);
     let mut ac:[Option<Huff>;4]=std::array::from_fn(|_|None);
-    let mut exif=None;let mut adobe=None;let mut jfif=false;let mut restart=0usize;let mut progressive=false;let mut other_color_metadata=false;
+    let mut exif=None;let mut adobe=None;let mut jfif=false;let mut restart=0usize;let mut progressive=false;let mut srgb_intent=None;let mut other_color_metadata=false;
     loop{
         b.charge(1,c)?;let marker=reader.marker(b,c)?;
         if marker==1{continue;}
@@ -196,9 +196,9 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
             }
             0xe0 if data.starts_with(b"JFIF\0")=>{jfif=true;}
             0xe1 if data.starts_with(b"Exif\0\0")=>{
-                other_color_metadata=true;
                 if exif.is_some(){return Err("E_CONFLICT: actual JPEG orientation sources".into());}
-                exif=Some(exif_orientation(&mut SliceSource(&data),0,data.len(),b,c)?);
+                let(orientation,intent,unsupported)=exif_presentation(&mut SliceSource(&data),0,data.len(),b,c)?;
+                exif=Some(orientation);srgb_intent=intent;other_color_metadata|=unsupported;
             }
             0xe2 if data.starts_with(b"ICC_PROFILE\0")=>{other_color_metadata=true;}
             0xee if data.starts_with(b"Adobe")=>{
@@ -216,7 +216,7 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
                     None if rgb_ids&&!jfif=>true,None if jfif||ycc_ids=>false,
                     None=>return Err("E_CAPABILITY: ambiguous JPEG component color interpretation".into())
                 }};
-                return Ok(Frame{width,height,orientation:exif.unwrap_or(1),components,quant,dc,ac,scan,restart,rgb,progressive,spectral,other_color_metadata})
+                return Ok(Frame{width,height,orientation:exif.unwrap_or(1),components,quant,dc,ac,scan,restart,rgb,progressive,spectral,srgb_intent,other_color_metadata})
             }
             0xc0..=0xcf|0xdc|0xde|0xdf=>return Err("E_CAPABILITY: unsupported bounded JPEG coding process".into()),
             _=>{}
@@ -417,7 +417,7 @@ pub(crate) fn decode_jpeg_exact_tile(source:&mut impl ImageByteSource,maximum:us
             tile.push(rgba.map(|v|u16::from(v)*257));
         }}
         Ok(ExactPngTile{pixels:tile,extent:[extent.0,extent.1],depth:8,
-            digest:hash,srgb_intent:None,other_color_metadata:frame.other_color_metadata})
+            digest:hash,srgb_intent:frame.srgb_intent,other_color_metadata:frame.other_color_metadata})
     })();
     let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: JPEG exact tile bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: JPEG exact tile accounting")?);
