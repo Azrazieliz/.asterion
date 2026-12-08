@@ -11,6 +11,7 @@ public final class NativePackage implements Closeable {
     private final AtomicLong handle;
     private volatile NexusCanonicalActions canonicalActions;
     private volatile NexusAcquisition nexusAcquisition;
+    private volatile NexusResearch nexusResearch;
     private volatile NexusCorpusClient nexusLibrary;
     private volatile NexusLibraryPort nexusPort;
     public NativePackage(File file) throws IOException { this(file, "{}"); }
@@ -58,6 +59,10 @@ public final class NativePackage implements Closeable {
         }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: explicit embedded owner options",error);}
     }
     public String request(String json) throws IOException {
+        NexusResearch research=nexusResearch;
+        if(research!=null){try{org.json.JSONObject request=new org.json.JSONObject(json);
+            if("nativeResearch".equals(request.optString("method"))&&"advance".equals(request.optString("operation")))return research.advance(this,json);
+        }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: native research request envelope",error);}}
         NexusAcquisition acquisition=nexusAcquisition;
         if(acquisition!=null){try{org.json.JSONObject request=new org.json.JSONObject(json);
             if("nativeAcquisition".equals(request.optString("method"))&&"advance".equals(request.optString("operation")))return acquisition.advance(this,json);
@@ -104,6 +109,12 @@ public final class NativePackage implements Closeable {
      * native acquisition continuations enumerate metadata, renew exact grants
      * and bind the actual next originals automatically on this phone. */
     public void bindNexusAcquisition(NexusAcquisition acquisition){nexusAcquisition=acquisition;}
+    /** Bind only the explicit host grant supplied by NexusResearch.open. */
+    synchronized void bindNexusResearch(NexusResearch research)throws IOException{
+        NexusCorpusClient.require(handle.get()!=0&&research!=null&&nexusResearch==null&&nexusLibrary==null,
+            "E_AUTHORITY: one exact external research opening binding required");
+        nexusResearch=research;
+    }
     /** Persist only disposable compiled mechanisms after an authorized task;
      * invokes no model and never changes the Asterion revision. */
     public void retainCompiledMechanisms(){NativeAcceleration.saveWorkerCaches();}
@@ -171,6 +182,7 @@ public final class NativePackage implements Closeable {
     }
     public void cancel() {
         NexusAcquisition acquisition=nexusAcquisition;if(acquisition!=null)acquisition.cancel();
+        NexusResearch research=nexusResearch;if(research!=null)research.cancel();
         NexusLibraryPort port=nexusPort;if(port!=null)port.cancel();
         long value=handle.get();if(value!=0)cancel0(value);
     }
