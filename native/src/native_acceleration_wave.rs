@@ -22,7 +22,7 @@ pub(crate) fn execute_ready_wave(_: &[ForwardJob<'_>],_:&mut Budget,_:&AtomicBoo
 #[cfg(target_os="android")]
 mod android{
 use super::*;
-fn physical(backend:u32)->u32{if backend==0||backend==3{4}else{1<<backend}}
+fn physical(backend:u32)->u32{if backend==0||backend==3{8}else{1<<backend}}
 fn choose(state:&State,jobs:&[ForwardJob<'_>],counts:&[usize])->Result<Option<Vec<Route>>>{
     let mut choices=Vec::<Vec<(Route,u64)>>::new();
     for(job,count)in jobs.iter().zip(counts){

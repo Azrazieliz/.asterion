@@ -192,6 +192,35 @@ impl<'a> Parameters<'a>{
     fn paged_records(&self,names:&[&str],values:&Records,locals:&Rows,b:&mut Budget)->Result<Vec<Value>>{
         names.iter().map(|name|{let record=self.paged_record(name,values,locals)?;b.reserve(meta(record,b)?)?;Ok(record.clone())}).collect()
     }
+    fn try_ready_wave(&self,indices:&[usize],nodes:&[Value],values:&Records,locals:&Rows,catalog:&Rows,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<(String,Value)>>>{
+        if !cfg!(target_os="android")||indices.len()<2||!indices.iter().any(|i|nodes[*i]["op"].as_str().is_some_and(|op|b.acceleration.has_device_route(op,"forward"))){return Ok(None);}
+        let mut unique=BTreeSet::<&str>::new();let mut names=Vec::new();let mut need=0u64;
+        for idx in indices{
+            let node=&nodes[*idx];let ns=node["inputs"].as_array().ok_or("E_MODEL: ready edges")?.iter().map(|v|v.as_str().ok_or("E_MODEL: ready edge")).collect::<std::result::Result<Vec<_>,_>>()?;
+            for n in &ns{if unique.insert(*n){need=need.checked_add(bytes(extent(&self.edge_shape(n,values,locals)?)?,12)?).ok_or("E_LIMIT: ready operands")?;}}
+            let shape=integers(&node["shape"])?;need=need.checked_add(bytes(extent(&shape)?,16)?).ok_or("E_LIMIT: ready outputs")?;names.push(ns);
+        }
+        if need.checked_add(12<<20).is_none_or(|n|n>b.max_bytes.saturating_sub(b.live_bytes)/2){return Ok(None);}
+        b.with_live_scope(|b|{
+            let mut materialized=BTreeMap::new();for name in unique{materialized.insert(name,self.value(name,values,locals,catalog,source,b,c)?);}
+            let mut jobs=Vec::new();
+            for (idx,ns) in indices.iter().zip(names.iter()){
+                let node=&nodes[*idx];let op=field(node,"op")?;
+                let args=ns.iter().map(|n|materialized.get(n).ok_or("E_INVARIANT: ready input")).collect::<std::result::Result<Vec<_>,_>>()?;
+                if forward::primitive_shape(op,&args,&node["attrs"])?!=integers(&node["shape"])?{return Err("E_MODEL: ready acquisition typed shape".into());}
+                jobs.push(crate::native_acceleration::ForwardJob{op,args,attrs:&node["attrs"]});
+            }
+            let Some(outputs)=crate::native_acceleration::execute_ready_wave(&jobs,b,c)? else{return Ok(None);};
+            if outputs.len()!=indices.len(){return Err("E_INVARIANT: acquisition wave coverage".into());}
+            for t in &outputs{admit_tensor(t,b)?;}
+            let mut records=Vec::new();
+            for (idx,t) in indices.iter().zip(outputs.iter()){
+                let node=&nodes[*idx];if t.shape!=integers(&node["shape"])?{return Err("E_MODEL: acquisition ready output shape".into());}
+                let r=b.with_live_scope(|b|self.store.save_f32(t,b,c))?;b.reserve(meta(&r,b)?)?;records.push((field(node,"id")?.to_owned(),r));
+            }
+            Ok(Some(records))
+        })
+    }
     fn prune(&self,values:&Records,gradients:&Records,merged:&Records,b:&mut Budget,c:&AtomicBool)->Result<()>{
         let mut live=Vec::new();
         for row in self.rows.values(){for key in ["tensor","first","second"]{live.push(&row[key]);}}
@@ -216,8 +245,12 @@ impl<'a> Parameters<'a>{
                 })?;
                 put(&mut values,input.clone(),record,b)?;
             }
-            for node in nodes{
-                b.charge(1,c)?;let id=field(node,"id")?;
+            let mut ready=forward::ReadyGraph::new(nodes,signatures,locals,b,c)?;
+            loop{
+                let indices=ready.candidates();if indices.is_empty(){break;}
+                let mut wave=None;for width in (2..=indices.len()).rev(){if let Some(records)=self.try_ready_wave(&indices[..width],nodes,&values,locals,catalog,source,b,c)?{wave=Some((width,records));break;}}
+                if let Some((width,records))=wave{for(id,record)in records{put(&mut values,id,record,b)?;}for idx in &indices[..width]{ready.complete(*idx)?;}continue;}
+                let idx=indices[0];let node=&nodes[idx];b.charge(1,c)?;let id=field(node,"id")?;
                 if values.contains_key(id)||locals.contains_key(id)||signatures.contains_key(id){return Err("E_MODEL: duplicate acquisition edge identity".into());}
                 let names=node["inputs"].as_array().ok_or("E_MODEL: actual acquisition edges")?;
                 let input_names=names.iter().map(|name|name.as_str().ok_or("E_MODEL: edge identity")).collect::<std::result::Result<Vec<_>,_>>()?;
@@ -245,8 +278,9 @@ impl<'a> Parameters<'a>{
                         Ok(json!({"recompute":true,"op":op,"inputs":names,"attrs":node["attrs"],"shape":shape,"sha256":activation_digest(&t,b,c)?}))
                     }else{self.store.save_f32(&t,b,c)}
                 })?};
-                put(&mut values,id.to_owned(),record,b)?;
+                put(&mut values,id.to_owned(),record,b)?;ready.complete(idx)?;
             }
+            ready.finish()?;
             let mut loss=0.0;
             for spec in stage["objectives"].as_array().ok_or("E_MODEL: stage objectives")?{
                 let edge=graph["outputs"][field(spec,"output")?].as_str().ok_or("E_MODEL: objective output edge")?;
