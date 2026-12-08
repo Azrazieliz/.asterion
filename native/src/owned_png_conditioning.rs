@@ -48,37 +48,58 @@ fn crc_update(crc:&mut u32,bytes:&[u8]){
     for &byte in bytes{*crc^=u32::from(byte);for _ in 0..8{*crc=(*crc>>1)^(0xedb88320u32&0u32.wrapping_sub(*crc&1));}}
 }
 
-/// TIFF IFD0 orientation, read by bounded offsets. Large unrelated EXIF
-/// metadata is authenticated and discarded rather than retained.
-pub(super) fn exif_orientation(source:&mut impl ImageByteSource,start:usize,length:usize,b:&mut Budget,c:&AtomicBool)->Result<u16>{
+/// TIFF IFD0 and ExifIFD presentation metadata, read by bounded offsets.
+/// Only declared orientation and standard sRGB authority are interpreted;
+/// unsupported or conflicting colorimetric fields remain explicit blockers.
+pub(super) fn exif_presentation(source:&mut impl ImageByteSource,start:usize,length:usize,b:&mut Budget,c:&AtomicBool)->Result<(u16,Option<u8>,bool)>{
     let mut prefix=[0u8;6];
-    if length<8{return Err("E_TRUNCATED: PNG EXIF TIFF header".into());}
+    if length<8{return Err("E_TRUNCATED: EXIF TIFF header".into());}
     read_at(source,start,&mut prefix,b,c)?;
     let skip=if &prefix==b"Exif\0\0"{6}else{0};
     let base=checked_add(start,skip)?;let extent=length-skip;
     let mut head=[0u8;8];
-    if extent<8{return Err("E_TRUNCATED: PNG EXIF TIFF header".into());}
+    if extent<8{return Err("E_TRUNCATED: EXIF TIFF header".into());}
     read_at(source,base,&mut head,b,c)?;
     let little=match &head[..2]{b"II"=>true,b"MM"=>false,_=>return Err("E_TYPE: actual EXIF byte order".into())};
     let short=|a:&[u8]|->Result<u16>{let a:[u8;2]=a.try_into()?;Ok(if little{u16::from_le_bytes(a)}else{u16::from_be_bytes(a)})};
     let long=|a:&[u8]|->Result<u32>{let a:[u8;4]=a.try_into()?;Ok(if little{u32::from_le_bytes(a)}else{u32::from_be_bytes(a)})};
     if short(&head[2..4])?!=42{return Err("E_TYPE: actual EXIF TIFF identity".into());}
-    let offset=usize::try_from(long(&head[4..8])?)?;
-    if checked_add(offset,2)?>extent{return Err("E_TRUNCATED: EXIF entry count".into());}
-    let mut count=[0u8;2];read_at(source,checked_add(base,offset)?,&mut count,b,c)?;
-    let count=usize::from(short(&count)?);let first=checked_add(offset,2)?;
-    if checked_add(checked_add(first,amount(count,12)?)?,4)?>extent{return Err("E_TRUNCATED: EXIF entries".into());}
-    let mut result=None;
-    for i in 0..count{
-        let mut row=[0u8;12];read_at(source,checked_add(base,checked_add(first,amount(i,12)?)?)?,&mut row,b,c)?;
-        if short(&row[..2])?==0x112{
-            if result.is_some()||short(&row[2..4])?!=3||long(&row[4..8])?!=1{return Err("E_TYPE: unique actual EXIF orientation".into());}
-            let value=short(&row[8..10])?;
-            if !(1..=8).contains(&value){return Err("E_TYPE: actual EXIF orientation domain".into());}
-            result=Some(value);
+    let mut offset=usize::try_from(long(&head[4..8])?)?;
+    let mut orientation=None;let mut exif_ifd=None;let mut color=None;let mut unsupported=false;
+    for directory in 0..2{
+        if offset<8||checked_add(offset,2)?>extent{return Err("E_TRUNCATED: actual EXIF directory offset".into());}
+        let mut count=[0u8;2];read_at(source,checked_add(base,offset)?,&mut count,b,c)?;
+        let count=usize::from(short(&count)?);let first=checked_add(offset,2)?;
+        if checked_add(checked_add(first,amount(count,12)?)?,4)?>extent{return Err("E_TRUNCATED: EXIF entries".into());}
+        for i in 0..count{
+            let mut row=[0u8;12];read_at(source,checked_add(base,checked_add(first,amount(i,12)?)?)?,&mut row,b,c)?;
+            let tag=short(&row[..2])?;
+            if directory==0&&tag==0x112{
+                if orientation.is_some()||short(&row[2..4])?!=3||long(&row[4..8])?!=1{return Err("E_TYPE: unique actual EXIF orientation".into());}
+                let value=short(&row[8..10])?;
+                if !(1..=8).contains(&value){return Err("E_TYPE: actual EXIF orientation domain".into());}
+                orientation=Some(value);
+            }else if directory==0&&tag==0x8769{
+                if exif_ifd.is_some()||short(&row[2..4])?!=4||long(&row[4..8])?!=1{return Err("E_TYPE: unique actual ExifIFD pointer".into());}
+                exif_ifd=Some(usize::try_from(long(&row[8..12])?)?);
+            }else if tag==0xa001{
+                if color.is_some()||short(&row[2..4])?!=3||long(&row[4..8])?!=1{return Err("E_TYPE: unique actual EXIF color space".into());}
+                color=Some(short(&row[8..10])?);
+            }else if matches!(tag,0x12d|0x13e|0x13f|0x211|0x214|0x8773|0xa500){
+                // Transfer function, white point, primaries, YCbCr coefficients,
+                // reference levels, embedded ICC or a nonstandard gamma.
+                unsupported=true;
+            }
         }
+        if directory==0{if let Some(next)=exif_ifd{if next==offset{return Err("E_TYPE: cyclic EXIF directory".into());}offset=next;}else{break;}}
     }
-    Ok(result.unwrap_or(1))
+    let intent=if color==Some(1){Some(0)}else{None};
+    unsupported|=color.is_some_and(|v|v!=1);
+    Ok((orientation.unwrap_or(1),intent,unsupported))
+}
+
+pub(super) fn exif_orientation(source:&mut impl ImageByteSource,start:usize,length:usize,b:&mut Budget,c:&AtomicBool)->Result<u16>{
+    Ok(exif_presentation(source,start,length,b,c)?.0)
 }
 
 struct Header{width:usize,height:usize,depth:usize,color:u8,samples:usize,
@@ -92,6 +113,7 @@ impl Header{
         let(mut palette,mut transparency):(Option<Vec<u8>>,Option<Vec<u8>>)=(None,None);
         let(mut idat,mut closed,mut ended)=(false,false,false);
         let mut exif=None;let mut srgb_intent=None;let mut other_color_metadata=false;
+        let mut gamma=None;let mut chromaticities=None;
         let mut compressed=0u64;let mut pos=8usize;
         let mut dimensions=None;
         // The entire compressed source is authenticated, but only one
@@ -115,6 +137,8 @@ impl Header{
                 b"PLTE"=>{if n==0||n>768||n%3!=0{return Err("E_TYPE: PNG palette extent".into());}true},
                 b"tRNS"=>{if n==0||n>256{return Err("E_TYPE: PNG transparency extent".into());}true},
                 b"sRGB"=>{if n!=1||idat||palette.is_some()||srgb_intent.is_some(){return Err("E_TYPE: unique PNG sRGB intent".into());}true},
+                b"gAMA"=>{if n!=4||idat||palette.is_some()||gamma.is_some(){return Err("E_TYPE: unique PNG gamma".into());}true},
+                b"cHRM"=>{if n!=32||idat||palette.is_some()||chromaticities.is_some(){return Err("E_TYPE: unique PNG chromaticities".into());}true},
                 _=>false,
             };
             let mut retained=if keep{Vec::with_capacity(n)}else{Vec::new()};
@@ -169,10 +193,13 @@ impl Header{
                     transparency=Some(retained);
                 },
                 b"sRGB"=>{if retained[0]>3{return Err("E_TYPE: PNG sRGB rendering intent".into());}srgb_intent=Some(retained[0]);},
-                b"iCCP"|b"cICP"|b"gAMA"|b"cHRM"|b"sBIT"|b"mDCv"|b"cLLi"=>{other_color_metadata=true;},
+                b"gAMA"=>{let v=u32::from_be_bytes(retained[..].try_into()?);if v==0{return Err("E_TYPE: positive PNG gamma".into());}gamma=Some(v);},
+                b"cHRM"=>{let mut v=[0u32;8];for(i,word)in retained.chunks_exact(4).enumerate(){v[i]=u32::from_be_bytes(word.try_into()?);}chromaticities=Some(v);},
+                b"iCCP"|b"cICP"|b"sBIT"|b"mDCv"|b"cLLi"=>{other_color_metadata=true;},
                 b"eXIf"=>{
                     if exif.is_some(){return Err("E_CONFLICT: actual PNG orientation sources".into());}
-                    exif=Some(exif_orientation(source,start,n,b,c)?);
+                    let(orientation,_,unsupported)=exif_presentation(source,start,n,b,c)?;
+                    exif=Some(orientation);other_color_metadata|=unsupported;
                 },
                 b"IDAT"=>{
                     let(_,_,_,color,_,_)=dimensions.ok_or("E_TYPE: PNG header required")?;
@@ -193,6 +220,11 @@ impl Header{
         }
         if !ended||!idat||compressed==0{return Err("E_TRUNCATED: PNG has no complete compressed image stream".into());}
         let(width,height,depth,color,samples,interlaced)=dimensions.ok_or("E_TYPE: PNG header required")?;
+        // The PNG standard sRGB chunk is authoritative. Redundant standard
+        // gAMA/cHRM values do not make a compatible sRGB source unsupported.
+        const SRGB_CHRM:[u32;8]=[31270,32900,64000,33000,30000,60000,15000,6000];
+        other_color_metadata|=gamma.is_some_and(|v|srgb_intent.is_none()||v!=45455)||
+            chromaticities.is_some_and(|v|srgb_intent.is_none()||v!=SRGB_CHRM);
         Ok(Self{width,height,depth,color,samples,interlaced,orientation:exif.unwrap_or(1),palette,transparency,compressed,digest:format!("{:x}",hash.finalize()),srgb_intent,other_color_metadata})
     }
     fn display_extent(&self)->(usize,usize){
