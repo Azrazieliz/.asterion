@@ -1688,7 +1688,7 @@ function producerInputs(offer, task) {
   }
   return result;
 }
-async function durableTask(result, box, owner, expanded, automaticallyRun = true) {
+async function durableTask(result, box, owner, expanded, automaticallyRun = true, comparisonOriginal = null) {
   const id = result.task?.id; if (!id) throw new Error("The scheduler returned no actual task identity.");
   const section = el("section", null, "native-task"), heading = el("h3", "Retained production task"),
     stateText = el("p", null, "caption"), detail = el("p", null, "copy"), controls = el("div", null, "actions"), output = el("div", null, "operation-result"), pin = nativePin(owner);
@@ -1704,13 +1704,17 @@ async function durableTask(result, box, owner, expanded, automaticallyRun = true
     if (task.status === "completed" && renderedCheckpoint !== task.checkpoint) {
       const restored = await request("result"); if (!live) return; output.replaceChildren();
       const rendered = await operationOutputs(restored, output, owner, expanded); if (!rendered) output.append(valueView(restored));
+      if(comparisonOriginal&&restored.reinspection?.scope==="same-native-evidence-reinspection"){
+        const originals=(comparisonOriginal.outputs||[]).filter(row=>row.object),alternatives=(restored.outputs||[]).filter(row=>row.object);
+        for(const row of originals)output.append(button("Verify protected reinspection comparison",async()=>{const original=await resolveCard(row,owner);await protectedRecognitionReview(original,alternatives,0);}));
+      }
       if(restored.reinspection?.scope==="same-native-evidence-reinspection"&&restored.reinspection.task===id){
         const inquiry=el("textarea");inquiry.setAttribute("aria-label","Reinspection instruction");inquiry.placeholder="Describe the observation, ambiguity or identity evidence you want reconsidered";
         output.append(el("p","Reinspect the same captured originals and pinned Knowledge. This creates a separate evidence candidate; it does not assert protected-field equality or change canonical facts.","caption"),inquiry,
           button("Reinspect retained evidence",async node=>{const instruction=inquiry.value.trim();if(!instruction)throw new Error("Describe the evidence to reconsider.");
             node.disabled=true;try{const submitted=await request("reinspect",{instruction});
               if(submitted.protocol!=="asterion.action-task/1"||!submitted.task?.id)throw new Error("No actual reinspection task was admitted.");
-              await durableTask(submitted,box,owner,expanded,true);
+              await durableTask(submitted,box,owner,expanded,true,restored);
             }finally{if(live)node.disabled=false;}
           }));
       }
@@ -2061,6 +2065,60 @@ function recognitionPageBrowser(card, pagePath, title) {
     try { await open(); loaded = true; } catch (failure) { error(failure); } finally { loading = false; }
   }); return box;
 }
+// Only exact producer-retained handles and actual observed subjects enter
+// this comparison. Selecting a compatible alternative is not new inference.
+async function protectedRecognitionReview(card, candidates, initialReading=0) {
+  const pin=nativePin(card);
+  if(pin.hostView||pin.outputView)throw Error("Open the exact local Identification producer for protected comparison.");
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),note=el("p",null,"caption"),evidence=el("section",null,"native-evidence");
+  const baseline=el("select"),alternate=el("select"),otherReading=el("select"),subject=el("select"),kind=el("select"),family=el("select");
+  for(const [node,label] of [[baseline,"Original interpretation"],[alternate,"Actual alternative output"],[otherReading,"Alternative interpretation"],[subject,"Observed subject region"],[kind,"Protected correction scope"],[family,"Actual observation family"]])node.setAttribute("aria-label",label);
+  const option=(node,label,value)=>{const row=el("option",label);row.value=value;node.append(row);};
+  const available=[{object:card.id,namespace:pin.namespace,revision:pin.revision,title:card.title},...candidates.filter(row=>row.object!==card.id&&row.namespace===pin.namespace&&row.revision===pin.revision&&!row.outputView&&!row.hostView)];
+  const unique=[...new Map(available.map(row=>[row.object,row])).values()];
+  unique.forEach((row,i)=>option(alternate,row.title||"Retained output "+(i+1),i));
+  if(unique.length>1)alternate.value="1";
+  for(const [key,label] of [["hypothesis","Identity hypothesis"],["attribute","One observation family"],["region","One region's semantic observation"]])option(kind,label,key);
+  let rows=[],next=null,generation=0,controller=null,baseCount=0,compared=null;
+  const invalidate=()=>{compared=null;evidence.replaceChildren();};
+  const read=async(object,index,after,signal)=>{const reply=await rpc("nativeRecognitionCorrection",{...pin,operation:"prepare",object,reading:index,after,limit:24},signal);
+    if(reply.namespace!==pin.namespace||reply.revision!==pin.revision||reply.object!==object||reply.reading!==index||!Number.isSafeInteger(reply.readingCount)||!Array.isArray(reply.subjects))throw Error("Actual retained recognition scope changed.");return reply;};
+  const subjectFields=()=>{family.replaceChildren();const row=rows[Number(subject.value)];
+    for(const key of row?.families||[])option(family,words(key),key);
+    family.disabled=kind.value!=="attribute";invalidate();};
+  const readBase=async(after=0)=>{const g=++generation;controller?.abort();controller=new AbortController();invalidate();note.textContent="Reading exact retained subject page…";
+    try{const index=baseline.value===""?initialReading:Number(baseline.value),page=await read(card.id,index,after,controller.signal);if(g!==generation||!dialog.open)return;
+      if(baseCount!==page.readingCount){baseCount=page.readingCount;baseline.replaceChildren();for(let i=0;i<baseCount;i++)option(baseline,"Interpretation "+(i+1),i);baseline.value=String(index);}
+      rows=page.subjects;next=page.next;subject.replaceChildren();rows.forEach((row,i)=>option(subject,"Region "+(Number(row.region)+1)+" · "+row.subject,i));subjectFields();note.textContent="Original interpretation and subject scope loaded.";
+    }catch(problem){if(problem.name!=="AbortError"&&g===generation)note.textContent=problem.message;}
+  };
+  const readAlternate=async()=>{invalidate();const row=unique[Number(alternate.value)];if(!row)return;
+    const g=++generation;controller?.abort();controller=new AbortController();otherReading.replaceChildren();
+    try{const page=await read(row.object,0,0,controller.signal);if(g!==generation||!dialog.open)return;
+      for(let i=0;i<page.readingCount;i++)option(otherReading,"Interpretation "+(i+1),i);
+      if(row.object===card.id&&page.readingCount>1)otherReading.value=String(Number(baseline.value)===0?1:0);
+    }catch(problem){if(problem.name!=="AbortError"&&g===generation)note.textContent=problem.message;}
+  };
+  baseline.onchange=()=>readBase();alternate.onchange=readAlternate;subject.onchange=subjectFields;kind.onchange=subjectFields;family.onchange=invalidate;otherReading.onchange=invalidate;
+  const compare=button("Verify actual protected fields",async node=>{const row=rows[Number(subject.value)],target=unique[Number(alternate.value)];
+    invalidate();if(!row||!target||otherReading.value===""||kind.value==="attribute"&&!family.value||kind.value==="hypothesis"&&!row.hasDecision){note.textContent="Select an actual observation and another retained interpretation.";return;}
+    node.disabled=true;const g=++generation;controller?.abort();controller=new AbortController();note.textContent="Comparing actual source evidence and all unselected semantic fields…";
+    try{const proof=await rpc("nativeRecognitionCorrection",{...pin,operation:"compare",object:card.id,reading:Number(baseline.value),alternativeObject:target.object,
+      alternativeReading:Number(otherReading.value),subject:row.subject,kind:kind.value,...(kind.value==="attribute"?{family:family.value}:{})},controller.signal);
+      if(g!==generation||!dialog.open)return;
+      if(proof.schema!=="asterion.retained-recognition-correction/1"||proof.object!==card.id||proof.alternativeObject!==target.object||proof.subject!==row.subject||
+        proof.verification?.sourceEvidence!=="exact"||proof.verification?.unselectedSemanticFields!=="exact"||proof.verification?.canonicalPublication!==false||!(proof.verification?.actualSemanticChanges>0))throw Error("The native operation did not certify actual protected comparison.");
+      compared=proof;note.textContent="Compatible retained alternative. Independent acceptance remains pending.";
+      evidence.replaceChildren(el("h3","Actual original observation"),valueView(proof.before),el("h3","Actual alternative observation"),valueView(proof.after),el("h3","Protected comparison evidence"),valueView(proof.verification),
+        button("Inspect this exact retained alternative",async()=>{if(compared!==proof)return;const selected=await resolveCard(proof.selection,card);await selectFeature(selected,{nativePath:proof.selection.nativePath});close();}));
+    }catch(problem){if(problem.name!=="AbortError"&&g===generation)note.textContent=problem.message;}finally{node.disabled=false;}
+  },"primary");
+  const close=()=>{generation++;controller?.abort();dialog.close();dialog.remove();};
+  panel.append(el("h2","Protected Identification alternative review"),el("p","Choose actual retained interpretations. The native comparison rejects changed source evidence and unrelated fields. It neither edits canonical Knowledge nor performs new inference.","caption"),
+    el("label","Original interpretation"),baseline,subject,button("First subject page",()=>readBase()),button("Next subject page",()=>{if(next!=null)readBase(next);else note.textContent="End of subject pages.";}),
+    kind,family,alternate,otherReading,compare,note,evidence,button("Close",close));dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});document.body.append(dialog);dialog.showModal();
+  await readBase();await readAlternate();
+}
 function identificationView(card, expanded) {
   const v = card.native, box = el("div", null, "identification-result"), toolbar = el("div", null, "view-controls"),
     stateLabel = el("p", words(v.interpretationState || "unresolved interpretation"), "caption"),
@@ -2200,7 +2258,8 @@ function identificationView(card, expanded) {
     if (matches.length === 1) showSubject(matches[0]).catch(error);
     else if (matches.length > 1) { detail.replaceChildren(el("h3", "Overlapping subject evidence")); for (const index of matches) detail.append(button(subjects[index].label || `Subject ${index + 1}`, () => showSubject(index))); }
   };
-  toolbar.append(readingSelect, partitionPageSelect, partitionSelect); if (sourceObject && source?.namespace && source?.revision) toolbar.append(sourceButton({ ...source, object: sourceObject }, "Open source evidence", card));
+  toolbar.append(readingSelect, partitionPageSelect, partitionSelect);
+  if(!nativePin(card).hostView&&!nativePin(card).outputView&&interpretations.length>1)toolbar.append(button("Review protected alternatives",()=>protectedRecognitionReview(card,[],readingIndex))); if (sourceObject && source?.namespace && source?.revision) toolbar.append(sourceButton({ ...source, object: sourceObject }, "Open source evidence", card));
   const correction = el("details", null, "native-details"); correction.append(el("summary", "Correction and evidence search"), button("Inspect recorded corrections", () => selectPath("/correction"), "source-link"), valueView(v.correction, card));
   box.append(toolbar, stateLabel, layout, imageFacts, correction); imageExploration(stage, expanded, null, card.viewGroup, card.viewScope); update(); return box;
 }
