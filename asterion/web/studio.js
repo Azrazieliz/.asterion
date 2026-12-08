@@ -625,6 +625,7 @@ async function retainedAnimationCorrection(card, offer, box, expanded) {
     [firstLabel,first]=number("First affected frame",1,offer.frameCount,1),
     [lastLabel,last]=number("Last affected frame (inclusive)",1,offer.frameCount,1);
   const coordinates=[number("Left pixel boundary",0,offer.width-1,0),number("Top pixel boundary",0,offer.height-1,0),number("Right boundary (exclusive)",1,offer.width,offer.width),number("Bottom boundary (exclusive)",1,offer.height,offer.height)];
+  const targets=[],targetBox=el("section",null,"native-form"),targetList=el("div",null,"native-evidence");
   const producer=el("select"),instruction=el("textarea");producer.setAttribute("aria-label","Enrolled Animation producer");
   for(const [index,row] of offer.choices.entries()){const o=el("option",row.title||row.action);o.value=index;producer.append(o);}
   instruction.placeholder="Describe the precise change within these frames and this region";instruction.setAttribute("aria-label","Requested animation correction");
@@ -648,19 +649,54 @@ async function retainedAnimationCorrection(card, offer, box, expanded) {
       p.argb.forEach((v,i)=>{pixels[i*4]=(v>>>16)&255;pixels[i*4+1]=(v>>>8)&255;pixels[i*4+2]=v&255;pixels[i*4+3]=v>>>24;});
       preview=new ImageData(pixels,p.width,p.height);paint();note.textContent="Native sample preview, frame "+(index+1)+" of "+offer.frameCount+". Drag to select a region, or choose exact pixel boundaries.";
     }catch(e){if(e.name!=="AbortError"&&g===generation)note.textContent=e.message;}};
-  const close=()=>{generation++;controller?.abort();dialog.close();dialog.remove();};
+  let pointGeneration=0,pointController=null,pointRows=[],pointFrame=null,pointNext=null;
+  if(offer.kinematicSupported===true){
+    const select=el("select"),pointNote=el("p","Inspect actual solved point coordinates for a preview frame strictly inside your selected frame cuts.","caption");
+    select.setAttribute("aria-label","Actual native region and point");
+    const numeric=(label)=>{const row=el("label",label),input=el("input");input.type="number";input.step="any";row.append(input);return [row,input];};
+    const values=["Target x (px)","Target y (px)","Target velocity x (px/s)","Target velocity y (px/s)","Positive soft weight"].map(numeric);
+    const show=()=>{const p=pointRows[Number(select.value)];if(!p)return;
+      [...p.position,...p.velocity].forEach((value,i)=>values[i][1].value=value);values[4][1].value="";
+      pointNote.textContent="Actual point "+p.region+" / "+p.point+" at sample "+(p.frame+1)+". Exact authored numeric bounds are enforced by the native solver.";
+    };
+    select.onchange=show;
+    const load=async(after)=>{const index=Number(frame.value)-1;
+      if(!Number.isSafeInteger(index)||index<0||index>=offer.frameCount){pointNote.textContent="Choose an actual frame.";return;}
+      if(after!==0&&index!==pointFrame){pointNote.textContent="The frame changed. Read the first page again.";return;}
+      const g=++pointGeneration;pointController?.abort();pointController=new AbortController();pointRows=[];select.replaceChildren();pointNote.textContent="Reading actual solved Motion points…";
+      try{
+        const page=await rpc("nativeRetainedAnimationCorrection",{...nativePin(card),operation:"points",object:card.id,frame:index,after,limit:32},pointController.signal);
+        if(g!==pointGeneration||!dialog.open)return;
+        if(page.namespace!==offer.namespace||page.revision!==offer.revision||page.object!==offer.object||page.frame!==index||!Array.isArray(page.points))throw Error("Actual retained point authority changed.");
+        pointFrame=index;pointNext=page.next;pointRows=page.points.filter(p=>p.anchor!==true);
+        pointRows.forEach((p,i)=>{const option=el("option",p.region+" / point "+p.point);option.value=i;select.append(option);});
+        if(pointRows.length){show();}else pointNote.textContent="No selectable soft point in this page. Authored anchors remain protected.";
+      }catch(problem){if(problem.name!=="AbortError"&&g===pointGeneration)pointNote.textContent=problem.message;}
+    };
+    const refresh=()=>{targetList.replaceChildren(...targets.map((p,i)=>{const row=el("div",null,"actions");row.append(el("span",p.region+" / point "+p.point+" / frame "+(p.frame+1)+" → "+p.position.join(", ")),button("Remove",()=>{targets.splice(i,1);refresh();}));return row;}));};
+    const add=button("Add actual point target",()=>{const p=pointRows[Number(select.value)],a=Number(first.value)-1,z=Number(last.value);
+      const numbers=values.map(row=>Number(row[1].value));
+      if(!p||pointFrame!==Number(frame.value)-1||p.frame<=a||p.frame>=z||values.some(row=>!row[1].value.trim())||!numbers.every(Number.isFinite)||numbers[4]<=0||targets.length>=64){
+        pointNote.textContent="Inspect an actual non-anchor point strictly inside the frame cuts; enter all finite targets and a positive weight.";return;}
+      if(targets.some(row=>row.region===p.region&&row.point===p.point&&row.frame===p.frame)){pointNote.textContent="Remove the previous target for this exact point and frame first.";return;}
+      targets.push({region:p.region,point:p.point,frame:p.frame,position:numbers.slice(0,2),velocity:numbers.slice(2,4),weight:numbers[4]});refresh();
+    });
+    targetBox.append(el("h3","Optional native Motion point targets"),button("Read actual points",()=>load(0)),button("Next point page",()=>{if(pointNext!=null)load(pointNext);else pointNote.textContent="End of actual point pages.";}),select,...values.map(row=>row[0]),add,pointNote,targetList);
+  }
+  const close=()=>{generation++;pointGeneration++;controller?.abort();pointController?.abort();dialog.close();dialog.remove();};
   const apply=button("Correct selected frames",async node=>{const a=Number(first.value)-1,z=Number(last.value);
     if(busy||!preview||!selected||!valid()||!Number.isSafeInteger(a)||!Number.isSafeInteger(z)||a<0||a>=z||z>offer.frameCount||!instruction.value.trim()){
       note.textContent="Inspect a frame, select a region and an exact frame interval, and describe the change.";return;}
+    if(targets.some(p=>p.frame<=a||p.frame>=z)){note.textContent="All selected native point targets must remain strictly inside the frame cuts.";return;}
     busy=true;node.disabled=true;const choice=offer.choices[Number(producer.value)];
-    try{const result=await rpc("nativeRetainedAnimationCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,firstFrame:a,lastFrameExclusive:z,rect:rect(),instruction:instruction.value.trim()});
-      if(!result.correction||result.correction.source!==card.id)throw new Error("No actual scoped native correction returned.");
-      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected animation candidate"));box.append(comparison);await operationOutputs(result,comparison,card,expanded);
+    try{const result=await rpc("nativeRetainedAnimationCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,firstFrame:a,lastFrameExclusive:z,rect:rect(),instruction:instruction.value.trim(),kinematicTargets:targets});
+      if(!result.correction||result.correction.source!==card.id||!result.animationCorrectionEvidence)throw new Error("No actual scoped native correction and owned verification returned.");
+      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected animation candidate"),valueView(result.animationCorrectionEvidence));box.append(comparison);await operationOutputs(result,comparison,card,expanded);
     }catch(problem){busy=false;node.disabled=false;note.textContent=problem.message;}
   },"primary");
   controls.append(apply,button("Close",()=>{if(!busy)close();}));
-  panel.append(el("h2","Protected animation correction"),frameLabel,button("Inspect exact frame",previewFrame),stage,note,firstLabel,lastLabel,...coordinates.map(v=>v[0]),producer,instruction,
-    el("p","The owned producer constructs a proposal and splices only the admitted frame and region samples. Earlier protected samples remain protected. This is not an edit of Motion-bound structural state or a guarantee of accepted visual quality.","caption"),controls);
+  panel.append(el("h2","Protected animation correction"),frameLabel,button("Inspect exact frame",previewFrame),stage,note,firstLabel,lastLabel,...coordinates.map(v=>v[0]),targetBox,producer,instruction,
+    el("p",offer.motionBound===true?"The owned Motion solver preserves source authority and checks actual unaffected sample values, not a post-hoc splice. Optional point targets preserve the exact cut states and unselected motion regions.":"The owned producer splices only the admitted frame and region samples. Earlier protected samples remain protected. Visual quality is not yet empirically qualified.","caption"),controls);
   dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();await previewFrame();
 }
 
