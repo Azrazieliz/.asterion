@@ -203,12 +203,18 @@ final class NativeResearchPane implements AutoCloseable {
         }catch(Exception e){error(e);return;}
         busy=true;render();
         worker.execute(()->{try{
-            JSONObject captured=file.transferResearchCalibration(selected);
-            view.post(()->{busy=false;if(closed||dialog==null||!dialog.isShowing())return;render();
+            file.transferResearchCalibration(selected);
+            JSONObject actual=request(new JSONObject().put("run",selected.getString("run")).put("operation","inspect"));
+            view.post(()->{busy=false;if(closed||dialog==null||!dialog.isShowing())return;state=actual;render();
                 new AlertDialog.Builder(context()).setTitle("Independent review required")
                     .setMessage("The measured prediction and score-free review material were transferred to their separate authorized sinks. Calibration is not accepted and no canonical identity was changed.")
                     .setPositiveButton("Close",null).show();});
-        }catch(Exception e){view.post(()->{busy=false;if(closed)return;error(e);if(dialog!=null&&dialog.isShowing())render();});}});
+        }catch(Exception e){
+            JSONObject recovered=null;
+            try{recovered=request(new JSONObject().put("run",selected.getString("run")).put("operation","inspect"));}catch(Exception ignored){}
+            final JSONObject actual=recovered;
+            view.post(()->{busy=false;if(closed)return;if(actual!=null)state=actual;error(e);if(dialog!=null&&dialog.isShowing())render();});
+        }});
     }
 
     private void chooseIdentity(JSONObject candidate,JSONObject portrait){
