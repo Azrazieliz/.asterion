@@ -4220,7 +4220,8 @@ class KnowledgeProvider:
             for era in scopes:
                 if era not in artist["eras"]:
                     fail("unscoped_artist_era", "Aligned musical construction evidence has no actual era scope", era=era)
-                artist["eras"][era] = fit_artist_native_structure(observations, era, artist["eras"][era], budget=budget)
+                artist["eras"][era] = fit_artist_native_structure(observations, era, artist["eras"][era], budget=budget,
+                    selection=[row for row in artist["structureObservations"] if row["partition"] == "selection"])
         if artist.get("instrumentObservations"):
             from .knowledge_music import fit_native_articulations
             for era in {observation["era"] for observation in artist["instrumentObservations"]}:

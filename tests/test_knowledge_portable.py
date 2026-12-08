@@ -30,8 +30,9 @@ from asterion.knowledge_motion import period_functions, continuous_driver_functi
 from asterion.knowledge_methodology import compile_role_fitting
 from asterion.knowledge_motion_retarget import retarget_functions, receiver_state_functions, compile_motion_retarget
 from asterion.knowledge_motion_closure import closure_functions, compile_motion_cycle_verification, CATEGORIES as MOTION_CLOSURE_CATEGORIES
-from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate, compile_whole_form_search, fit_artist_native_structure
+from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate, compile_whole_form_search, fit_artist_native_structure, compile_arrangement
 from asterion.knowledge_music_form import fit_form_history
+from asterion.knowledge_music_orchestration import fit_performance_responses
 from asterion.knowledge_style import style_math, contour_functions
 from asterion.knowledge_style_acquisition import robust_regression, induce_rule_tree, acquire_style_rules
 
@@ -924,6 +925,54 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertFalse(result["arrangement"]["search"]["globalOptimumClaimed"])
         self.assertFalse(result["arrangement"]["signalChainsRealized"])
         self.assertEqual(result["arrangement"]["originality"]["perceptualOriginality"], "unverified")
+
+    def test_artist_learns_heldout_role_motion_and_velocity_into_actual_native_voicing(self):
+        era = authored_musical_factors()["eras"]["authored"]
+        arrangement = era["arrangement"]
+        arrangement["roles"]["bass"].update(minimum=36, maximumLeap=12, movementWeight=0.1)
+        arrangement["slots"]["bass"]["minimum"] = 36
+        arrangement["instruments"]["authored-instrument"]["minimum"] = 36
+        arrangement["separation"][0]["maximum"] = 16
+        harmony = era["construction"]["harmonyGrammars"]["authored"]["states"]
+        harmony["preparation"] = deepcopy(harmony["tonic"])
+        def alignment(name, partition, held_velocity):
+            events = [{"role": "bass", "pitch": pitch, "startTick": i * 4,
+                       "velocity": velocity, "articulation": "authored-held"}
+                      for i, (pitch, velocity) in enumerate(((48, 0.8), (36, held_velocity), (48, 0.8)))]
+            harmonic = [{"function": function, "startTick": 4 * i, "durationTicks": 4, "pitchClasses": [0, 4, 7]}
+                        for i, function in enumerate(("preparation", "tonic", "preparation"))]
+            return {"source": "signed-score-" + name, "audio": "original-audio-" + name, "sourceWork": name,
+                    "session": "original-session-" + name, "metre": era["metre"], "ticksPerBeat": 4,
+                    "posteriorWeight": 1, "partition": partition, "events": events,
+                    "sections": [{"function": "return", "phrases": [{"function": "phrase", "harmonies": harmonic}]}]}
+        fit = [alignment("work-a", "fit", 0.2), alignment("work-b", "fit", 0.4)]
+        heldout = [alignment("work-c", "selection", 0.3)]
+        estimator = lambda selection: fit_performance_responses(era, fit, selection, budget=Budget(1 << 20, 1_000_000, 1 << 20))
+        results = estimator(heldout)
+        self.assertEqual(estimator([]), {})
+        with self.assertRaisesRegex(Exception, "recording sessions"):
+            contaminated = deepcopy(heldout)
+            contaminated[0]["session"] = fit[0]["session"]
+            estimator(contaminated)
+        for role, rows in results.items():
+            arrangement["roles"][role]["performanceResponses"] = rows
+        functions = musical_math()
+        compile_arrangement(era, functions, "test-orchestration")
+        chord = {"state": "tonic", "startTick": 0, "durationTicks": 4, "native": {"pitchClasses": [0, 4, 7],
+                                                                                  "requiredPitchClasses": [0, 4, 7]}}
+        program = Program(R(voicings=Call("test-orchestration.voicing", C(chord),
+            C([{"role": "lead", "pitch": 60, "startTick": 0, "durationTicks": 4}]),
+            C({"bass": 48}), C("authored-phrase"), C(60), C(8), C(4))), functions)
+        actual = self.invoke(program, {}, ["voicings"])["voicings"][0]
+        self.assertEqual(actual["pitches"], {"bass": 36, "inner": 52, "upper": 55, "lead": 60})
+        bass = next(event for event in actual["events"] if event["role"] == "bass")
+        self.assertAlmostEqual(bass["velocity"], 0.3)
+        self.assertNotIn(bass["velocity"], (0.2, 0.4))  # learned response, never a copied input event
+        self.assertEqual(bass["performanceResponse"]["dimensions"], ["motion", "velocity"])
+        self.assertEqual(bass["performanceResponse"]["actualSignedMovement"], -12)
+        self.assertTrue(bass["performanceResponse"]["responsePin"])
+        accepted = next(row for row in results["bass"] if row["harmonicState"] == "tonic")
+        self.assertEqual(accepted["heldOut"]["motion"]["selectionWorks"], ["work-c"])
 
     def test_artist_develops_supplied_motif_on_a_different_clock_and_arranges_it(self):
         artist = authored_musical_factors()

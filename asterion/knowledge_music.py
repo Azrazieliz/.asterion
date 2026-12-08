@@ -411,6 +411,8 @@ def compile_arrangement(era, functions, prefix):
     """Actual integer instrument assignment and constrained polyphonic parts."""
     arrangement = era["arrangement"]
     roles, slots = keyed(arrangement["roles"]), keyed(arrangement["slots"])
+    from .knowledge_music_orchestration import compile_performance_functions
+    has_responses = compile_performance_functions(prefix, roles, functions)
     instruments = keyed(arrangement["instruments"])
     role_ids, slot_ids = sorted(roles), sorted(slots)
     if not role_ids or len(role_ids) > len(slot_ids):
@@ -481,16 +483,19 @@ def compile_arrangement(era, functions, prefix):
         Either(Q("eq", V("low"), C(None)), Q("eq", V("high"), C(None)), Both(
             Q("ge", A("sub", V("high"), V("low")), G(V("item"), "/minimum")),
             Q("le", A("sub", V("high"), V("low")), G(V("item"), "/maximum"))))))), C(len(arrangement["separation"])))
+    previous_pitch = optional_key(V("previous"), V("roleID"), G(V("role"), "/initialPitch"))
+    role_response = Call(prefix + ".response", V("role"), V("phraseFunction"), G(V("chord"), "/state"))
     role_pitch = L([("pitches", Merge(G(V("partial"), "/pitches"), Obj(List(List(V("roleID"), V("pitch")))))),
         ("prior", optional_key(V("previous"), V("roleID"), G(V("role"), "/initialPitch")))],
         T(Both(separation, Q("le", A("abs", A("sub", V("pitch"), V("prior"))), G(V("role"), "/maximumLeap"))),
             List(R(pitches=V("pitches"), factors=Concat(G(V("partial"), "/factors"), List(
                 A("mul", G(V("role"), "/movementWeight"), A("abs", A("sub", V("pitch"), V("prior")))),
-                A("mul", G(V("role"), "/centreWeight"), A("abs", A("sub", V("pitch"), G(V("role"), "/preferredPitch")))))))), C([])))
+                A("mul", G(V("role"), "/centreWeight"), A("abs", A("sub", V("pitch"), G(V("role"), "/preferredPitch")))),
+                *([Call(prefix + ".motion-cost", V("roleResponse"), Z("sub", V("pitch"), V("prior")))] if has_responses else []))))), C([])))
     role_candidates = Filter(Range(G(V("role"), "/minimum"), Z("add", G(V("role"), "/maximum"), C(1))),
         Q("in", Call("music.class", V("item"), V("tonic"), C(period)), Map(Filter(G(V("role"), "/chordToneIndices"), Q("lt", V("item"), Len(G(V("chord"), "/native/pitchClasses")))),
             At(G(V("chord"), "/native/pitchClasses"), V("item")))))
-    role_step = L([("role", At(C(roles), V("roleID")))], T(Q("in", V("phraseFunction"), G(V("role"), "/phraseFunctions")),
+    role_step = L([("role", At(C(roles), V("roleID")))] + ([("roleResponse", role_response)] if has_responses else []), T(Q("in", V("phraseFunction"), G(V("role"), "/phraseFunctions")),
         Call("music.rank", Fold(V("beam"), C([]), Concat(V("partials"), Fold(role_candidates, C([]), Concat(V("acc"), role_pitch), "pitch")), "partial", "partials"), V("capacity")), V("beam")))
     melody_at_chord = Filter(V("melody"), Both(Q("lt", G(V("item"), "/startTick"), Z("add", G(V("chord"), "/startTick"), G(V("chord"), "/durationTicks"))),
         Q("gt", Z("add", G(V("item"), "/startTick"), G(V("item"), "/durationTicks")), G(V("chord"), "/startTick"))))
@@ -515,12 +520,17 @@ def compile_arrangement(era, functions, prefix):
     valid = Both(coverage, passing_separation, Q("ge", Len(Entries(G(V("voicing"), "/pitches"))), C(arrangement["density"]["minimum"])),
         Q("le", Len(Entries(G(V("voicing"), "/pitches"))), C(arrangement["density"]["maximum"])),
         Q("eq", Len(Filter(V("parallel"), Both(G(V("item"), "/violation"), Q("eq", G(V("item"), "/rule/mode"), C("hard"))))), C(0)))
+    performed = R(
+        articulation=Call("weighted", G(V("role"), "/articulations"), R(seed=V("seed"), role=V("roleID"), chord=V("chord"), field=C("articulation"))),
+        velocity=Call("weighted", G(V("role"), "/velocities"), R(seed=V("seed"), role=V("roleID"), chord=V("chord"), field=C("velocity"))))
+    if has_responses:
+        performed = L([("response", role_response)], T(Q("eq", V("response"), C(None)), performed,
+            Call(prefix + ".perform", V("role"), V("response"), Z("sub", At(V("pair"), C(1)), previous_pitch),
+                R(seed=V("seed"), role=V("roleID"), chord=V("chord")))))
     events = Map(Filter(Entries(G(V("voicing"), "/pitches")), Q("in", At(V("item"), C(0)), C(harmonic))), L([
         ("roleID", At(V("pair"), C(0))), ("role", At(C(roles), V("roleID")))],
-        R(role=V("roleID"), pitch=At(V("pair"), C(1)), startTick=G(V("chord"), "/startTick"), durationTicks=G(V("chord"), "/durationTicks"),
-          harmony=G(V("chord"), "/state"), anchor=C(True),
-          articulation=Call("weighted", G(V("role"), "/articulations"), R(seed=V("seed"), role=V("roleID"), chord=V("chord"), field=C("articulation"))),
-          velocity=Call("weighted", G(V("role"), "/velocities"), R(seed=V("seed"), role=V("roleID"), chord=V("chord"), field=C("velocity"))))), "pair")
+        Merge(R(role=V("roleID"), pitch=At(V("pair"), C(1)), startTick=G(V("chord"), "/startTick"), durationTicks=G(V("chord"), "/durationTicks"),
+          harmony=G(V("chord"), "/state"), anchor=C(True)), performed)), "pair")
     functions[prefix + ".voicing"] = {"parameters": ["chord", "melody", "previous", "phraseFunction", "tonic", "seed", "capacity"],
         "body": Fold(voicings, C([]), Concat(V("acc"), L([("parallel", parallel)], T(valid, List(Merge(V("voicing"), R(events=events,
             parallelMotion=V("parallel"), factors=Concat(G(V("voicing"), "/factors"), Map(Filter(V("parallel"), G(V("item"), "/violation")), G(V("item"), "/rule/cost")))))), C([])))), "voicing")}
@@ -893,7 +903,7 @@ def compile_whole_form_search(era_id, era, functions, material_operation, *, aut
         ("initial", initial), ("loop", loop)], final)
 
 
-def fit_artist_native_structure(examples, era_id, era, *, budget):
+def fit_artist_native_structure(examples, era_id, era, *, budget, selection=()):
     """Fit actual phrase, harmony, motif and voice factors from aligned evidence.
 
     A source annotation is already a native acquired observation, with its own
@@ -1078,6 +1088,16 @@ def fit_artist_native_structure(examples, era_id, era, *, budget):
             for field in ("articulations", "velocities"):
                 roles[role_id][field] = [{"value": value, "weight": weight} for value, weight in sorted(counter[field].items())]
             roles[role_id]["observedMovement"] = [{"interval": value, "posteriorWeight": weight} for value, weight in counter["movement"]]
+    from .knowledge_music_orchestration import fit_performance_responses
+    heldout = [row for row in selection if row["era"] == era_id]
+    fitted = fit_performance_responses(result, [row for row in examples if row["era"] == era_id], heldout, budget=budget)
+    for role_id, role in roles.items():
+        if role_id in fitted:
+            role["performanceResponses"] = fitted[role_id]
+        elif heldout:
+            # A new held-out split supersedes stale unconfirmed performance
+            # dimensions, but it does not delete the authored role and controls.
+            role.pop("performanceResponses", None)
     result["arrangement"]["roles"] = roles
     construction["acquisitionLineage"] = lineage
     construction["acquisitionState"] = "fitted-native-aligned-factors"
