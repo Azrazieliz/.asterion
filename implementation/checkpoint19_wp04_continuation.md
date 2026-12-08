@@ -1115,6 +1115,14 @@ continuation. No other branch is merged or changed.
   narrows otherwise ambiguous contact and joint envelopes without dropping
   cells or weakening tolerances. Future boundedness fixtures not executed.
 
+- K01 now builds bounded material candidates across independently
+  evidenced semantic regions from calibrated controlled radiance. Actual
+  first-hit visibility and projected camera binding precede independent
+  shadow-ray checks. A fitted region separates pigment from a distinguishable
+  neutral directional lobe with independent original/capture/work holdout
+  on every contributing face. Wholly unobserved, transmitting, layered or
+  anisotropic cases remain unresolved. Future fixtures not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

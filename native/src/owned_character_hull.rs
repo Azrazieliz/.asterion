@@ -417,14 +417,19 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     let semantic_layer=&request["semanticLayer"];
     let infer_texture=request["inferTexture"]==true;
     let continue_texture=request["inferTextureCompletion"]==true;
+    let infer_reflectance=request["inferRegionalReflectance"]==true;
+    if infer_reflectance&&(semantic_layer.is_null()||policy["appearance"]["reflectance"].is_null()){
+        return Err("E_SCOPE: enrolled calibrated reflectance and signed semantic layer are required".into());
+    }
     if continue_texture&&(!infer_texture||semantic_layer.is_null()){
         return Err("E_SCOPE: actual texture and semantic enrollment is required for inferred chart continuation".into());
     }
-    let mut first_hit=if (infer_color||infer_texture||!semantic_layer.is_null())&&qualified_mesh{
-        appearance::infer(raw,&views,&vertices,&triangles,&policy["appearance"],component,near,infer_color,infer_texture,continue_texture,semantic_layer,b,c)?
+    let mut first_hit=if (infer_color||infer_texture||infer_reflectance||!semantic_layer.is_null())&&qualified_mesh{
+        appearance::infer(raw,&views,&vertices,&triangles,&policy["appearance"],component,near,infer_color,infer_texture,continue_texture,infer_reflectance,semantic_layer,b,c)?
     }else{Value::Null};
     let semantics=first_hit.get_mut("semanticRegions").map(Value::take).unwrap_or(Value::Null);
     let texture=first_hit.get_mut("texture").map(Value::take).unwrap_or(Value::Null);
+    let reflectance=first_hit.get_mut("reflectance").map(Value::take).unwrap_or(Value::Null);
     let preview=if request["texturePreviewSubdivisions"].is_null(){Value::Null}else{
         if !infer_texture||policy["appearance"]["texture"]["preview"].is_null(){
             return Err("E_SCOPE: actual calibrated native texture preview not enrolled".into());
@@ -447,7 +452,7 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             "vertices":qualified_mesh.then_some(vertices),"triangles":qualified_mesh.then_some(triangles),
             "cellMetres":cell,"origin":origin,"grid":grid,"possibleCells":occupied,
             "epistemic":"silhouette-constrained-outer-envelope; concavities and voxel occupancy are not observed",
-            "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,"appearance":diffuse,"semanticRegions":semantics,"texture":texture,"texturePreview":preview,
+            "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,"appearance":diffuse,"semanticRegions":semantics,"texture":texture,"texturePreview":preview,"regionalReflectance":reflectance,
             "shellVerification":{"state":if qualified_mesh{"closed-oriented-manifold-grid-shell"}else{"unresolved-nonmanifold-grid-shell"},
                 "firstCounterexample":defect,"scope":"directed edge pairs and connected simple vertex links"},
             "qualification":"heldout conservative projection, not material or physical-solid certification"}}))

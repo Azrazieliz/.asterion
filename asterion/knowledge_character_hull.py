@@ -101,6 +101,9 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
                 Q("ne",G(V("request"),"/semanticLayer",C(None)),C(None)),
                 C("completion" in policy.get("appearance",{}).get("texture",{}))),
             C(True)),C(True),"actual-enrolled-same-feature-hidden-texture-continuation")),
+        ("reflectancePolicy",Require(T(Q("eq",G(V("request"),"/inferRegionalReflectance",C(False)),C(True)),
+            Both(C("reflectance" in policy.get("appearance",{})),Q("ne",G(V("request"),"/semanticLayer",C(None)),C(None))),
+            C(True)),C(True),"actual-enrolled-controlled-photometry-and-exclusive-feature")),
         ("semanticsPolicy",Require(T(Q("eq",G(V("request"),"/semanticLayer",C(None)),C(None)),C(True),
             Q("in",G(V("request"),"/semanticLayer"),C(list(policy.get("appearance",{}).get("semanticRegions",{}).get("layers",{}))))),
             C(True),"actual-enrolled-K01-semantic-feature-layer")),
@@ -353,6 +356,34 @@ def install_silhouette_hull(assembly, character, authorized):
                 fail("invalid_character_hull","The registered semantic observation threshold must be within its confidence domain")
             result["minimumRegisteredConfidence"]=confidence
             color["semanticRegions"]=result
+        if appearance.get("reflectance") is not None:
+            measured=appearance["reflectance"]
+            schema="asterion.character-controlled-reflectance-policy/1"
+            if not isinstance(measured,dict) or measured.get("schema")!=schema or "semanticRegions" not in color:
+                fail("invalid_character_hull","A regional reflectance fit needs independent controlled-light and registered semantic policies")
+            alternatives=measured.get("exponents")
+            if (not isinstance(alternatives,list) or not 2<=len(alternatives)<=16
+                    or any(type(v) is not int or not 1<=v<=128 for v in alternatives) or alternatives!=sorted(set(alternatives))):
+                fail("invalid_character_hull","Retain multiple explicitly bounded ordered material lobe alternatives")
+            reflectance={"schema":schema,"exponents":alternatives}
+            for key,minimum,maximum in (("maximumRegionFaces",2,policy["maximumFaces"]),
+                    ("minimumPixelsPerFacePerView",3,color["maximumSamples"]),
+                    ("minimumFitViews",3,policy["maximumViews"]-1),("minimumHeldoutViews",1,policy["maximumViews"]-3)):
+                value=measured.get(key)
+                if type(value) is not int or not minimum<=value<=maximum:
+                    fail("invalid_character_hull","Reflectance scope and independent visibility support must be bounded")
+                reflectance[key]=value
+            if reflectance["minimumFitViews"]+reflectance["minimumHeldoutViews"]>policy["maximumViews"]:
+                fail("invalid_character_hull","Reflectance partitions exceed the source capture grant")
+            for key in ("maximumFitChannelError","maximumHeldoutChannelError","maximumCalibratedChannelUncertainty",
+                    "maximumCameraCenterResidualMetres","minimumRelativeDesignRank","minimumSupportedSpecularStrength","minimumFitRmsSeparation"):
+                value=finite(measured.get(key))
+                if not 0<value<1:
+                    fail("invalid_character_hull","Reflectance calibration and finite identifiability bounds are required",field=key)
+                reflectance[key]=value
+            if reflectance["maximumCalibratedChannelUncertainty"]>=min(reflectance["maximumFitChannelError"],reflectance["maximumHeldoutChannelError"]):
+                fail("invalid_character_hull","Independent reflectance bounds must exceed the uncertainty budget")
+            color["reflectance"]=reflectance
         if appearance.get("texture") is not None:
             texture=appearance["texture"]
             if not isinstance(texture,dict) or texture.get("schema")!="asterion.character-depth-diffuse-texture-policy/1":
