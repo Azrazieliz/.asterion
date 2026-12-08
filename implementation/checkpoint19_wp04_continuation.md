@@ -367,6 +367,16 @@ continuation. No other branch is merged or changed.
   retains evidence-pin and uncertainty receipts for measured edges. Ordinary
   supplied native coordinates remain a separate source path.
 
+- Native APNG playback and timeline inspection now read verified ranges.
+  The clock pass checks actual file controls, sequence/raster extents and
+  control CRCs while skipping unrelated compressed payloads; the playback
+  decoder reads the prefix needed to composite the actual selected frame
+  without holding the entire encoded movie. Frame delays and finite/infinite
+  repeats use an exact integer common denominator, not per-frame truncated
+  nanoseconds. Future fixtures cover fractional long-repeat drift, timing
+  readback and cancellation. This is native reader source, not a Nexus or
+  device change, and does not claim fast arbitrary seek through delta frames.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

@@ -147,12 +147,15 @@ fn image_in(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<ima
     if value["codec"]=="vp8"||value["media"]["codec"]=="vp8"{
         return video(grant,if value["codec"]=="vp8"{value}else{&value["media"]},time_ms,c);
     }
-    let id=resource_id(value)?;let raw=grant.all(id,64<<20,c)?;let _held=grant.hold(raw.capacity()as u64+64)?;
-    grant.charge((raw.len()as u64).checked_mul(16).ok_or("E_LIMIT: PNG inspection work")?)?;
-    if let Some(timeline)=png_timeline_bounded(&raw,grant.memory(),c)?{
-        let _timeline=grant.hold((timeline.durations.capacity()as u64).checked_mul(8).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: APNG clock memory")?)?;
-        return apng_bounded(&raw,&timeline,time_ms,c,grant.memory(),&|work|grant.charge(work));
+    let id=resource_id(value)?;
+    let source=Resource::with_grant(grant,id)?;let length=source.size;
+    if let Some(timeline)=png_timeline_read(source,length,grant.memory(),c,&|work|grant.charge(work))?{
+        let _timeline=grant.hold(timeline.memory()?)?;
+        let _reader=grant.hold(64<<10)?;
+        return apng_read(BufReader::with_capacity(32<<10,Resource::with_grant(grant,id)?),&timeline,
+            time_ms,c,grant.memory(),&|work|grant.charge(work));
     }
+    let raw=grant.all(id,64<<20,c)?;let _held=grant.hold(raw.capacity()as u64+64)?;
     decode_still_granted(grant,&raw,c)
 }
 fn still(grant:&Grant<'_>,value:&Value,c:&AtomicBool)->Result<image::RgbaImage>{
@@ -447,63 +450,149 @@ fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&V
     let mut paint=tiny_skia::PixmapPaint::default();paint.opacity=alpha as f32;paint.blend_mode=blend;
     canvas.draw_pixmap(0,0,group.as_ref(),&paint,transform,None);*live_bytes=live_bytes.saturating_sub(group_bytes);Ok(())
 }
-struct PngTimeline{durations:Vec<u64>,duration:u64,plays:u32}
+struct PngTimeline{delays:Vec<[u16;2]>,denominator:num_bigint::BigUint,duration:num_bigint::BigUint,plays:u32,extent:[u32;2]}
+fn small(value:&num_bigint::BigUint)->Result<u64>{
+    let mut digits=value.iter_u64_digits();
+    let result=digits.next().unwrap_or(0);
+    if digits.next().is_some(){return Err("E_LIMIT: APNG clock projection".into());}Ok(result)
+}
+impl PngTimeline{
+    fn memory(&self)->Result<u64>{
+        (self.delays.capacity()as u64).checked_mul(4).and_then(|n|n.checked_add(self.denominator.bits().div_ceil(8).checked_mul(16)?))
+            .and_then(|n|n.checked_add(8192)).ok_or_else(||"E_LIMIT: actual APNG exact clock memory".into())
+    }
+    fn duration_ms(&self)->Result<u64>{
+        small(&((&self.duration*1000u32+&self.denominator-1u32)/&self.denominator))
+    }
+    fn frame_at(&self,time_ms:u64,c:&AtomicBool,charge:&dyn Fn(u64)->Result<()>)->Result<usize>{
+        use num_bigint::BigUint;
+        let width=self.denominator.bits().div_ceil(8)+64;
+        charge(width.checked_mul(32).ok_or("E_LIMIT: exact APNG clock work")?)?;
+        // Represent the request and all source boundaries in comparable
+        // exact integer units with denominator 1000 * self.denominator.
+        let cycle=&self.duration*1000u32;
+        let elapsed=BigUint::from(time_ms)*&self.denominator;
+        if self.plays>0&&elapsed>=&cycle*self.plays{return Ok(self.delays.len()-1);}
+        let mut time=elapsed%cycle;
+        for (index,[n,d]) in self.delays.iter().copied().enumerate(){
+            check(c)?;charge(width)?;
+            let span=(&self.denominator/u32::from(d))*u32::from(n)*1000u32;
+            if time<span{return Ok(index);}
+            time-=span;
+        }
+        Err("E_INTEGRITY: exact APNG presentation interval not covered".into())
+    }
+}
+#[cfg(test)]
 fn png_timeline(raw:&[u8])->Result<Option<PngTimeline>>{
     png_timeline_bounded(raw,16<<20,&AtomicBool::new(false))
 }
+#[cfg(test)]
 fn png_timeline_bounded(raw:&[u8],maximum_memory:u64,c:&AtomicBool)->Result<Option<PngTimeline>>{
-    if !raw.starts_with(b"\x89PNG\r\n\x1a\n"){return Ok(None);}
-    let mut at=8usize;let mut control=None;let mut durations=Vec::new();let mut duration=0u64;let mut terminated=false;
-    while at<raw.len(){
-        check(c)?;
-        if at.checked_add(12).is_none_or(|end|end>raw.len()){return Err("E_ENCODING: PNG chunk header".into());}
-        let length=u32::from_be_bytes(raw[at..at+4].try_into()?) as usize;
-        let end=at.checked_add(12).and_then(|n|n.checked_add(length)).filter(|n|*n<=raw.len()).ok_or("E_ENCODING: PNG chunk extent")?;
-        let kind=&raw[at+4..at+8];let data=&raw[at+8..at+8+length];
-        // Even a timing-only projection is derived from the exact authored
-        // chunk. Do not mark a corrupt APNG clock playable before decoding.
-        let mut crc=!0u32;
-        for(index,byte)in raw[at+4..end-4].iter().enumerate(){if index%16384==0{check(c)?;}crc^=u32::from(*byte);
-            for _ in 0..8{crc=(crc>>1)^(0xedb8_8320u32.wrapping_mul(crc&1));}}
-        if !crc!=u32::from_be_bytes(raw[end-4..end].try_into()?){return Err("E_INTEGRITY: PNG chunk checksum".into());}
-        if kind==b"acTL"{
-            if length!=8||control.is_some(){return Err("E_ENCODING: APNG animation control".into());}
-            let frames=u32::from_be_bytes(data[..4].try_into()?);let plays=u32::from_be_bytes(data[4..].try_into()?);
-            if frames==0||frames>100_000{return Err("E_LIMIT: APNG frame count".into());}
-            if u64::from(frames).checked_mul(8).and_then(|n|n.checked_add(256)).is_none_or(|n|n>maximum_memory){return Err("E_RESOURCE_EXHAUSTED: retained APNG clock".into());}
-            durations=Vec::with_capacity(frames as usize);control=Some((frames,plays));
-        }else if kind==b"fcTL"{
-            if length!=26||control.is_none(){return Err("E_ENCODING: APNG frame control".into());}
-            let numerator=u64::from(u16::from_be_bytes(data[20..22].try_into()?));
-            let denominator=u64::from(u16::from_be_bytes(data[22..24].try_into()?));let denominator=if denominator==0{100}else{denominator};
-            let ns=numerator*1_000_000_000/denominator;
-            if control.is_none_or(|(frames,_)|durations.len()>=frames as usize){return Err("E_INTEGRITY: APNG frames exceed the declared extent".into());}
-            duration=duration.checked_add(ns).ok_or("E_LIMIT: APNG duration")?;durations.push(ns);
-            if durations.len()>100_000{return Err("E_LIMIT: APNG frames".into());}
-        }else if kind==b"IEND"{if length!=0||end!=raw.len(){return Err("E_ENCODING: PNG terminator".into());}terminated=true;break;}
+    png_timeline_read(Cursor::new(raw),raw.len()as u64,maximum_memory,c,&|_|Ok(()))
+}
+fn png_timeline_read(mut source:impl Read+Seek,size:u64,maximum_memory:u64,c:&AtomicBool,charge:&dyn Fn(u64)->Result<()>)->Result<Option<PngTimeline>>{
+    use num_bigint::BigUint;
+    check(c)?;
+    if size<8{return Ok(None);}
+    let mut prefix=[0u8;8];source.read_exact(&mut prefix)?;
+    if prefix!=*b"\x89PNG\r\n\x1a\n"{return Ok(None);}
+    let mut at=8u64;let mut control=None;let mut delays=Vec::new();let mut terminated=false;let mut extent=None;
+    let mut sequence=0u32;let mut active_frame=false;let mut active_frame_data=false;
+    let u32be=|v:&[u8]|->Result<u32>{Ok(u32::from_be_bytes(v.try_into()?))};
+    while at<size{
+        check(c)?;charge(64)?;
+        if at.checked_add(12).is_none_or(|end|end>size){return Err("E_ENCODING: PNG verified range header".into());}
+        source.seek(SeekFrom::Start(at))?;source.read_exact(&mut prefix)?;
+        let length=u64::from(u32be(&prefix[..4])?);let kind=&prefix[4..];
+        let end=at.checked_add(12).and_then(|n|n.checked_add(length)).filter(|n|*n<=size).ok_or("E_ENCODING: PNG verified range extent")?;
+        if kind==b"IDAT"&&control.is_none(){return Ok(None);}
+        if kind==b"IDAT"&&active_frame{active_frame_data|=length>0;}
+        if kind==b"fdAT"{
+            if length<4||!active_frame{return Err("E_INTEGRITY: APNG frame data without matching control".into());}
+            let mut observed=[0u8;4];source.read_exact(&mut observed)?;
+            if u32be(&observed)?!=sequence{return Err("E_INTEGRITY: APNG actual frame-data sequence".into());}
+            sequence=sequence.checked_add(1).ok_or("E_LIMIT: APNG frame-data sequence")?;
+            active_frame_data|=length>4;
+        }
+        // Scan only control data. The media reader checks/decodes compressed
+        // payloads needed for the requested composited frame, not unrelated
+        // later IDAT/fdAT bytes during clock indexing.
+        if matches!(kind,b"IHDR"|b"acTL"|b"fcTL"|b"IEND"){
+            let fixed=match kind{b"IHDR"=>13,b"acTL"=>8,b"fcTL"=>26,_=>0};
+            if length!=fixed as u64{return Err("E_ENCODING: APNG exact control extent".into());}
+            let mut payload=[0u8;26];source.read_exact(&mut payload[..fixed])?;
+            let mut stored=[0u8;4];source.read_exact(&mut stored)?;
+            let mut crc=!0u32;
+            for byte in kind.iter().chain(&payload[..fixed]){
+                crc^=u32::from(*byte);for _ in 0..8{crc=(crc>>1)^(0xedb8_8320u32.wrapping_mul(crc&1));}}
+            if !crc!=u32be(&stored)?{return Err("E_INTEGRITY: actual APNG control checksum".into());}
+            match kind{
+                b"IHDR" if at==8&&extent.is_none()=>{extent=Some([u32be(&payload[..4])?,u32be(&payload[4..8])?]);}
+                b"acTL" if control.is_none()=>{
+                    let frames=u32be(&payload[..4])?;let plays=u32be(&payload[4..8])?;
+                    if frames==0||frames>100_000{return Err("E_LIMIT: APNG frame count".into());}
+                    // Actual source delays are 16-bit. Their common exact
+                    // denominator cannot need more than sixteen bits per
+                    // distinct denominator and is accounted before allocation.
+                    let n=u64::from(frames);
+                    if n.checked_mul(4).and_then(|n|n.checked_add(u64::from(frames.min(65535))*32))
+                        .and_then(|n|n.checked_add(8192)).is_none_or(|n|n>maximum_memory){
+                        return Err("E_RESOURCE_EXHAUSTED: exact retained APNG clock".into());}
+                    delays.try_reserve_exact(usize::try_from(frames)?)?;control=Some((frames,plays));
+                }
+                b"fcTL" if control.is_some_and(|(count,_)|delays.len()<count as usize)=>{
+                    if u32be(&payload[..4])?!=sequence||active_frame&&!active_frame_data{
+                        return Err("E_INTEGRITY: APNG exact displayed frame sequence or missing data".into());}
+                    sequence=sequence.checked_add(1).ok_or("E_LIMIT: APNG frame control sequence")?;
+                    let n=u16::from_be_bytes(payload[20..22].try_into()?);let d=u16::from_be_bytes(payload[22..24].try_into()?);
+                    delays.push([n,if d==0{100}else{d}]);active_frame=true;active_frame_data=false;
+                }
+                b"IEND" if end==size=>{terminated=control.is_none()||active_frame_data;break;}
+                _=>return Err("E_INTEGRITY: unexpected APNG frame control".into()),
+            }
+        }
         at=end;
     }
     let Some((frames,plays))=control else{return Ok(None)};
-    if !terminated||durations.len()!=frames as usize||duration==0{return Err("E_INTEGRITY: APNG frame timing coverage".into());}
-    Ok(Some(PngTimeline{durations,duration,plays}))
+    let extent=extent.filter(|v|!v.contains(&0)).ok_or("E_INTEGRITY: actual PNG canvas")?;
+    if !terminated||delays.len()!=frames as usize{return Err("E_INTEGRITY: actual APNG clock coverage".into());}
+    let mut common=BigUint::from(1u8);
+    let mut seen=std::collections::BTreeSet::new();
+    for [_,d] in delays.iter().copied(){
+        check(c)?;
+        if !seen.insert(d){continue;}
+        charge(common.bits().div_ceil(8)+64)?;
+        let mut v=u64::from(d);let mut r=small(&(&common%u32::from(d)))?;
+        while r!=0{let next=v%r;v=r;r=next;}
+        common*=u32::from(d)/u32::try_from(v)?;
+    }
+    let mut duration=BigUint::from(0u8);
+    for [n,d] in delays.iter().copied(){
+        check(c)?;charge(common.bits().div_ceil(8)+64)?;
+        duration+=(&common/u32::from(d))*u32::from(n);
+    }
+    if duration.bits()==0{return Err("E_INTEGRITY: APNG has no positive presentation interval".into());}
+    let timeline=PngTimeline{delays,denominator:common,duration,plays,extent};
+    if timeline.memory()?>maximum_memory{return Err("E_RESOURCE_EXHAUSTED: actual exact APNG clock".into());}
+    Ok(Some(timeline))
 }
+#[cfg(test)]
 fn apng(raw:&[u8],timeline:&PngTimeline,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
-    let remaining=std::cell::Cell::new(1_000_000_000u64);apng_bounded(raw,timeline,time_ms,c,256<<20,&|work|{
+    let remaining=std::cell::Cell::new(1_000_000_000u64);apng_read(Cursor::new(raw),timeline,time_ms,c,256<<20,&|work|{
         remaining.set(remaining.get().checked_sub(work).ok_or("E_RESOURCE_EXHAUSTED: APNG work")?);Ok(())})
 }
-fn apng_bounded(raw:&[u8],timeline:&PngTimeline,time_ms:u64,c:&AtomicBool,maximum_memory:u64,charge:&dyn Fn(u64)->Result<()>)->Result<image::RgbaImage>{
+fn apng_read<R:io::BufRead+Seek>(source:R,timeline:&PngTimeline,time_ms:u64,c:&AtomicBool,
+    maximum_memory:u64,charge:&dyn Fn(u64)->Result<()>)->Result<image::RgbaImage>{
     check(c)?;
-    let elapsed=time_ms.checked_mul(1_000_000).ok_or("E_RANGE: APNG time")?;
-    let finite_end=u64::from(timeline.plays).checked_mul(timeline.duration);
-    let mut time=if timeline.plays>0&&finite_end.is_some_and(|end|elapsed>=end){timeline.duration-1}else{elapsed%timeline.duration};
-    let mut target=timeline.durations.len()-1;
-    for (index,duration)in timeline.durations.iter().enumerate(){if time<*duration{target=index;break;}time=time.saturating_sub(*duration);}
-    let(width,height)=image::ImageReader::with_format(Cursor::new(raw),image::ImageFormat::Png).into_dimensions()?;
+    let target=timeline.frame_at(time_ms,c,charge)?;
+    let [width,height]=timeline.extent;
     let pixels=u64::from(width).checked_mul(u64::from(height)).filter(|n|*n>0).ok_or("E_LIMIT: APNG canvas")?;
     let held=pixels.checked_mul(16).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: APNG compositing memory")?;
     let decode=maximum_memory.checked_sub(held).filter(|n|*n>=pixels*8).ok_or("E_RESOURCE_EXHAUSTED: APNG decoder, disposal and output buffers")?;
     let mut limits=image::Limits::default();limits.max_alloc=Some(decode);
-    let decoder=image::codecs::png::PngDecoder::with_limits(Cursor::new(raw),limits)?;
+    limits.max_image_width=Some(width);limits.max_image_height=Some(height);
+    let decoder=image::codecs::png::PngDecoder::with_limits(source,limits)?;
     if !decoder.is_apng()?{return Err("E_INTEGRITY: APNG decoder control disagreement".into());}
     let mut frames=decoder.apng()?.into_frames();
     for i in 0..=target{
@@ -798,8 +887,12 @@ pub(super) fn info_granted(grant:&Grant<'_>,snapshot:&Value,id:&str,c:&AtomicBoo
         let _info=grant.hold(crate::native_program::value_bytes(&info,grant.memory(),0)?)?;
         let mime=info["mime"].as_str().or_else(||value["mime"].as_str()).unwrap_or("");
         if matches!(mime,"image/png"|"image/apng"){
-            let raw=grant.all(resource,64<<20,c)?;let _raw=grant.hold(raw.capacity()as u64+64)?;grant.charge(raw.len()as u64*16)?;
-            if let Some(timeline)=png_timeline_bounded(&raw,grant.memory(),c)?{out["playable"]=json!(true);out["durationMs"]=json!((timeline.duration+999_999)/1_000_000);out["frames"]=json!(timeline.durations.len());out["medium"]=json!("animation");}
+            let source=Resource::with_grant(grant,resource)?;let length=source.size;
+            if let Some(timeline)=png_timeline_read(source,length,grant.memory(),c,&|work|grant.charge(work))?{
+                let _clock=grant.hold(timeline.memory()?)?;
+                grant.charge(timeline.denominator.bits().div_ceil(8)*16+64)?;
+                out["playable"]=json!(true);out["durationMs"]=json!(timeline.duration_ms()?);
+                out["frames"]=json!(timeline.delays.len());out["playCount"]=json!(timeline.plays);out["medium"]=json!("animation");}
         }else if matches!(mime,"audio/wav"|"audio/x-wav"|"audio/wave")||value["codec"]=="pcm"||value["audio"].is_object(){
             let audio=audio_in(&grant,snapshot,&json!({"object":id,"frames":0}),c)?;
             out["playable"]=json!(true);out["medium"]=json!("audio");
@@ -874,9 +967,21 @@ mod deferred_media_contracts{
     }
 
     #[test]
+    fn exact_fractional_apng_clock_does_not_accumulate_loop_drift(){
+        let cancel=AtomicBool::new(false);
+        let mut clock=PngTimeline{delays:vec![[1,3],[1,6]],denominator:6u32.into(),duration:3u32.into(),plays:0,extent:[1,1]};
+        assert_eq!(clock.duration_ms().unwrap(),500);
+        // Truncating each source frame to nanoseconds would put this request
+        // after the 1/3 s boundary by the 400000th repeat.
+        assert_eq!(clock.frame_at(400_000*500+333,&cancel,&|_|Ok(())).unwrap(),0);
+        assert_eq!(clock.frame_at(400_000*500+334,&cancel,&|_|Ok(())).unwrap(),1);
+        clock.plays=2;
+        assert_eq!(clock.frame_at(1000,&cancel,&|_|Ok(())).unwrap(),1);
+    }
+    #[test]
     fn apng_timing_and_pixels_are_decoded_from_native_bytes()->Result<()>{
         let png=two_frame_apng()?;let timeline=png_timeline(&png)?.ok_or("APNG")?;let cancel=AtomicBool::new(false);
-        assert_eq!(timeline.durations,vec![17_000_000,33_000_000]);assert_eq!(timeline.duration,50_000_000);
+        assert_eq!(timeline.delays,vec![[17,1000],[33,1000]]);assert_eq!(timeline.duration_ms()?,50);
         assert_eq!(apng(&png,&timeline,0,&cancel)?.get_pixel(0,0).0,[255,0,0,255]);
         assert_eq!(apng(&png,&timeline,16,&cancel)?.get_pixel(0,0).0,[255,0,0,255]);
         assert_eq!(apng(&png,&timeline,17,&cancel)?.get_pixel(0,0).0,[0,255,0,255]);
