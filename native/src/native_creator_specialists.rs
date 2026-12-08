@@ -272,7 +272,7 @@ impl NativeSession{
                     return Err("E_INTEGRITY: retained actual specialist result changed".into());
                 }
                 self.check_output_retention(&step["dependencies"],"export",cancel)?;
-                self.check_specialist_resources(step,b,cancel)?;
+                self.check_specialist_resources(work,step,b,cancel)?;
             }else if step["state"]!="not-applicable"{return Err("E_INTEGRITY: specialist continuation state".into());}
         }
         if cursor==routes.len(){return Ok(true);}
@@ -323,7 +323,7 @@ impl NativeSession{
             self.check_output_retention(&actual["dependencies"],"export",cancel)?;
             let raw=pointer(&actual["result"],operative::field(route,"resultPointer")?)?;
             let mut value=raw.clone();
-            let (resources,spans)=self.capture_specialist_resources(work,configuration,route,&mut value,b,cancel)?;
+            let (resources,spans)=self.capture_specialist_resources(work,configuration,route,&actual,&mut value,b,cancel)?;
             safe_native(&value,b,0)?;
             if actual["receipt"].is_null(){return Err("E_INTEGRITY: original specialist actual execution receipt absent".into());}
             let extent=crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?;
@@ -378,36 +378,75 @@ impl NativeSession{
         Ok(json!({"mime":operative::field(info,"mime")?,"size":bytes,"bytes":bytes,"sha256":info["sha256"],"chunks":refs}))
     }
 
-    fn capture_specialist_resources(&self,work:&Work,configuration:&Value,route:&Value,value:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
-        let bindings=resource_paths(route)?;let mut resources=Vec::new();let mut transfers=Vec::new();let mut admitted=serde_json::Map::new();let mut total=0u64;
+    fn capture_specialist_resources(&self,work:&Work,configuration:&Value,route:&Value,actual:&Value,value:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
+        let bindings=resource_paths(route)?;let mut resources=Vec::new();let mut transfers=Vec::new();let mut admitted=serde_json::Map::new();let mut spans=BTreeMap::<String,Value>::new();let mut total=0u64;
         let maximum=configuration["maximumEvidenceBytes"].as_u64().ok_or("E_RESOURCE: specialist byte grant")?;
         for(path,mime,cap)in bindings{
             b.branch()?;
-            let handle=value.pointer(&path).ok_or("E_EVIDENCE: specialist declared resource is absent")?.clone();
-            let descriptor=self.specialist_resource_info(&handle,b,cancel)?;
+            let selected=value.pointer(&path).ok_or("E_EVIDENCE: specialist declared resource is absent")?;
+            // Actual production providers return raw artifacts in their
+            // invocation envelope, not in the persistent resource index.
+            let observed=actual["result"]["artifacts"].as_array().into_iter().flatten().filter(|artifact|
+                *artifact==selected||selected.as_object().is_some_and(|m|m.len()==3)&&
+                selected["namespace"]==route["provider"]["namespace"]&&selected["revision"]==route["provider"]["revision"]&&
+                selected["object"].is_string()&&selected["object"]==artifact["id"]).collect::<Vec<_>>();
+            if observed.len()>1{return Err("E_INTEGRITY: ambiguous actual specialist artifact identity".into());}
+            let (handle,descriptor,origin,receipt)=if let Some(artifact)=observed.first(){
+                if actual["namespace"]!=route["provider"]["namespace"]||actual["revision"]!=route["provider"]["revision"]||
+                    actual["receipt"].is_null()||artifact["mime"]!=mime{
+                    return Err("E_INTEGRITY: specialist artifact production authority or MIME differs".into());
+                }
+                let object=SemanticId::from_str(operative::field(artifact,"id")?)?;
+                if object.namespace.to_string()!=operative::field(&route["provider"],"namespace")?{
+                    return Err("E_AUTHORITY: specialist artifact does not belong to actual producer".into());
+                }
+                let (descriptor,produced_spans)=self.stage_specialist_artifact(work,artifact,cap.min(maximum.saturating_sub(total)),b,cancel)?;
+                for span in produced_spans.as_array().ok_or("E_INVARIANT: actual specialist artifact spans")?{
+                    let pin=operative::field(&span["acquisitionCandidateSpan"],"nativeDigest")?.to_owned();
+                    if let Some(old)=spans.insert(pin,span.clone()){if old!=*span{return Err("E_INTEGRITY: conflicting specialist artifact span".into());}}
+                }
+                (json!({"namespace":route["provider"]["namespace"],"revision":route["provider"]["revision"],"object":object.to_string()}),
+                    descriptor,"observed-production",json!(operative::digest("native-specialist-production-receipt",&actual["receipt"])?))
+            }else{
+                let handle=selected.clone();
+                let descriptor=self.specialist_resource_info(&handle,b,cancel)?;
+                let name=format!("original-specialist/{}/{}",local_id(route,"id")?,resources.len());
+                let transfer=json!({"name":name,"resource":handle,"descriptor":descriptor,"origin":"original-specialist","state":"observed-resource",
+                    "lineage":{"provider":route["provider"],"resultPointer":route["resultPointer"],"resourcePointer":path}});
+                admitted.insert(name,transfer.clone());transfers.push(transfer);
+                (handle,descriptor,"persistent-resource",Value::Null)
+            };
             let size=descriptor["bytes"].as_u64().ok_or("E_RESOURCE: specialist resource size")?;
             total=total.checked_add(size).filter(|v|*v<=maximum).ok_or("E_RESOURCE_EXHAUSTED: specialist portable resource extent")?;
             if descriptor["mime"]!=mime||size>cap{return Err("E_SCOPE: specialist resource MIME or extent outside grant".into());}
-            let name=format!("original-specialist/{}/{}",local_id(route,"id")?,resources.len());
-            let transfer=json!({"name":name,"resource":handle,"descriptor":descriptor,"origin":"original-specialist","state":"observed-resource",
-                "lineage":{"provider":route["provider"],"resultPointer":route["resultPointer"],"resourcePointer":path}});
-            admitted.insert(name,transfer.clone());transfers.push(transfer);
             *value.pointer_mut(&path).ok_or("E_INVARIANT: specialist resource pointer")?=descriptor.clone();
-            resources.push(json!({"pointer":path,"handle":handle,"descriptor":descriptor}));
+            resources.push(json!({"pointer":path,"handle":handle,"descriptor":descriptor,"origin":origin,"receiptDigest":receipt}));
         }
-        if resources.is_empty(){return Ok((json!([]),json!([])));}
         let mut staging=json!({"assetTransfers":transfers,"chunks":[]});
         self.copy_corpus_assets(work,&mut staging,&Value::Object(admitted),b,cancel)?;
-        Ok((json!(resources),staging["chunks"].clone()))
+        for span in staging["chunks"].as_array().ok_or("E_INVARIANT: specialist persistent resource spans")?{
+            let pin=operative::field(&span["acquisitionCandidateSpan"],"nativeDigest")?.to_owned();
+            if let Some(old)=spans.insert(pin,span.clone()){if old!=*span{return Err("E_INTEGRITY: conflicting specialist resource span".into());}}
+        }
+        Ok((json!(resources),json!(spans.into_values().collect::<Vec<_>>())))
     }
 
-    fn check_specialist_resources(&self,step:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+    fn check_specialist_resources(&self,work:&Work,step:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         for resource in step["resources"].as_array().into_iter().flatten(){
             b.branch()?;
-            if step["value"].pointer(operative::field(resource,"pointer")?)!=Some(&resource["descriptor"])||
-                self.specialist_resource_info(&resource["handle"],b,cancel)?!=resource["descriptor"]{
+            if step["value"].pointer(operative::field(resource,"pointer")?)!=Some(&resource["descriptor"]){
+                return Err("E_INTEGRITY: specialist retained resource descriptor changed".into());
+            }
+            if resource["origin"]=="observed-production"{
+                if resource["handle"]["namespace"]!=step["provider"]["namespace"]||resource["handle"]["revision"]!=step["provider"]["revision"]||
+                    resource["receiptDigest"]!=operative::digest("native-specialist-production-receipt",&step["receipt"])?||
+                    self.source_at(operative::field(&step["provider"],"namespace")?,operative::field(&step["provider"],"revision")?)?.authority()!=AuthorityState::Authorized{
+                    return Err("E_AUTHORITY: actual specialist production receipt or owner changed".into());
+                }
+            }else if self.specialist_resource_info(&resource["handle"],b,cancel)?!=resource["descriptor"]{
                 return Err("E_STALE: specialist retained resource or export authority changed".into());
             }
+            self.verify_specialist_artifact(work,&resource["descriptor"],&step["spans"],b)?;
         }
         Ok(())
     }
@@ -415,12 +454,12 @@ impl NativeSession{
     /// Install only byte spans captured by the host from the actual specialist
     /// output, and only if the generated operative program references the
     /// same native resource. A provenance statement alone is insufficient.
-    pub(super) fn creator_install_specialist_resources(&self,state:&Value,native:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+    pub(super) fn creator_install_specialist_resources(&self,work:&Work,state:&Value,native:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let Some(steps)=state["originalSpecialistWork"]["steps"].as_object()else{return Ok(());};
         let mut spans=BTreeMap::<String,Value>::new();let mut refs=BTreeMap::<String,Value>::new();
         for(id,step)in steps{
             if step["state"]!="constructed"{continue;}
-            self.check_specialist_resources(step,b,cancel)?;
+            self.check_specialist_resources(work,step,b,cancel)?;
             let key=format!("original-specialist/{id}");
             for resource in step["resources"].as_array().into_iter().flatten(){
                 let descriptor=&resource["descriptor"];
@@ -476,7 +515,7 @@ impl NativeSession{
     /// operative binding mechanism. Preserve specialty results as separate
     /// construction (not empirical recovery), and demand actual use through
     /// the existing reachable-mechanism consumption check.
-    pub(super) fn creator_attach_specialists(&self,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+    pub(super) fn creator_attach_specialists(&self,work:&Work,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let progress=&state["originalSpecialistWork"];
         if progress.is_null(){return Ok(());}
         if progress["complete"]!=true{return Err("E_PENDING: original specialist work is not complete".into());}
@@ -485,7 +524,7 @@ impl NativeSession{
             if step["state"]!="constructed"{continue;}
             b.branch()?;
             self.check_output_retention(&step["dependencies"],"export",cancel)?;
-            self.check_specialist_resources(step,b,cancel)?;
+            self.check_specialist_resources(work,step,b,cancel)?;
             let key=format!("original-specialist/{id}");
             additions.insert(key,json!({"schema":"asterion.native-fitted-knowledge/1","derivative":"K01",
                 "kind":"original-specialist-construction","value":step["value"],"independentlyAccepted":false,
