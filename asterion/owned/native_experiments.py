@@ -36,8 +36,10 @@ INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "q
     "derivativeView", "sceneDescribe", "scenePick", "imagePick", "viewSection", "viewSelect", "viewOrbit", "viewMode",
     "viewIsolate", "viewImage", "viewScroll", "viewGraph", "viewVersion", "viewMenu", "mediaInfo", "mediaWaveform",
     "mediaSelect", "mediaSeek", "audio", "toggle", "tick", "textScale", "history", "compare", "nativeText",
-    "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial", "viewRecognitionEvidence"})
-EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeExport", "conversationResolve", "contextCommand"})
+    "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial", "viewRecognitionEvidence",
+    "resultPick", "resultPresentation", "nativeRecognitionCorrection"})
+EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeExport", "conversationResolve", "contextCommand",
+    "nativeRetainedAnimationCorrection", "nativeRetainedSpatialAnimationCorrection"})
 OWNER_EFFECTS = frozenset({"conversationCommit", "nativeStagePatch", "nativeCommitPatch", "clipIssue", "clipAttach", "clipRevoke", "clipDetach"})
 HOST_FIELDS = frozenset({"path", "journal", "directory", "outputPath", "signingKeyFile", "trustedKeys", "revokedKeys",
     "minimumEpochs", "dependencies", "publication", "inspectUntrusted", "compute", "edit", "construct"}) | SENSITIVE_FIELDS
@@ -581,6 +583,11 @@ class NativeExperimentSession:
                             owner.claim(result)
                         observation = {"operation": "independent_continuous_predicate_check", "sourceReferences": {name: step[name] for name in sorted(names)},
                             "implementation": "independent-directed-integer-dyadic-series/1", "geometryCompletenessObserved": False}
+                    elif kind == "interfaceEvidenceCount":
+                        from .wp08_interface_trials import interface_count_observation
+                        result = interface_count_observation(step, results, self.budget)
+                        observation = {"operation": "independent_interface_counts", "file": role,
+                                       "actualNativeResults": True}
                     elif kind == "captureFrame":
                         width, height = step.get("width"), step.get("height")
                         if type(width) is not int or type(height) is not int or min(width, height) <= 0 or width * height > 16_777_216:
