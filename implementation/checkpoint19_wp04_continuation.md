@@ -2692,3 +2692,19 @@ native key clocks with between-key probes. Non-binary32 source clocks
 presentation-clock displacement bound. The observer encloses the rounding
 error with directed arithmetic, records both actual clocks and rejects
 distinct samples that collapse to the same portable time.
+
+### Actual posed directional hard shadows
+
+An E04 view can now enroll `lighting.directionalShadow` to trace
+hard-light visibility on the actual decoded posed triangle domain in
+`scene_directional_shadow.rs`. The native renderer filters each light's
+physical surface contribution with the result. The exact ray route
+excludes the actual receiving face and reopens transformed base-texture
+and vertex alpha for MASK blockers at the declared level-zero footprint.
+Complementary transmission, soft shadows and indirect lighting are not
+claimed. The ray/grant, retained BVH, closest tests, preparation,
+cancellation and observed renderer work stay bounded. The optional GLB
+still preserves its actual portable direct-light state, but explicitly
+does not claim equivalent native hard shadows; a required portable
+raster gate abstains for this view. Source fixtures check a real posed
+blocker, an alpha opening and the ray budget. No builds or tests run.

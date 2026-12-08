@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::{Arc,atomic::AtomicBool}};
 #[path="scene_dynamic.rs"]mod dynamic;
 #[path="scene_native.rs"]mod native;
+#[path="scene_directional_shadow.rs"]mod directional_shadow;
 pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Value)>{
     native::Textures::portable_texture_parameters(value)
 }
@@ -602,14 +603,15 @@ impl Triangle<'_>{
         if let Some(colors)=&self.geometry.colors{std::array::from_fn(|c|(0..3).map(|i|colors[self.indices[i]][c]*weights[i]).sum())}else{[1.;4]}
     }
 }
-fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,lighting:&NativeLighting)->Option<[u8;4]>{
+fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,lighting:&NativeLighting,
+    mut sees_light:impl FnMut(V3,V3)->Result<bool>)->Result<Option<[u8;4]>>{
     let original=std::array::from_fn(|i|(0..3).map(|k|triangle.basis[k][i]*weights[k]).sum());
     let material=&asset.materials[triangle.material];let vertex=triangle.color(original);
     let mut base=std::array::from_fn::<_,4,_>(|c|material.base[c]*vertex[c]);
     let tex=|texture:&Texture,srgb:bool|sample(&asset.images[texture.image],texture,triangle.coord(texture.texcoord,weights,lambda),srgb);
     if let Some(texture)=&material.base_texture{let t=tex(texture,true);for c in 0..4{base[c]*=t[c];}}
-    if material.mask.is_some_and(|cutoff|base[3]<cutoff){return None;}
-    if material.blend&&base[3]<=0.{return None;}
+    if material.mask.is_some_and(|cutoff|base[3]<cutoff){return Ok(None);}
+    if material.blend&&base[3]<=0.{return Ok(None);}
     let mut normal=norm(std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].normal[c]*weights[i]).sum()));
     if !triangle.front{normal=mul(normal,-1.);}
     if let Some((texture,scale))=&material.normal_texture{
@@ -648,7 +650,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         let occlusion=material.occlusion_texture.as_ref().map_or(1.,|(texture,strength)|1.+strength*(tex(texture,false)[0]-1.));
         let mut light=std::array::from_fn::<_,3,_>(|c|(rgb[c]*(1.-metallic)+f0[c]*0.2)*(lighting.ambient[c]+lighting.hemisphere[c]*(normal[1]*0.5+0.5))*occlusion);
         for (direction,radiance) in &lighting.directional{
-            let l=*direction;let ndl=dot(normal,l).max(0.);if ndl==0.{continue;}
+            let l=*direction;let ndl=dot(normal,l).max(0.);if ndl==0.||!sees_light(world,l)?{continue;}
             let half=norm(add(view,l));let ndh=dot(normal,half).max(0.);let vdh=dot(view,half).max(0.);
             let a=roughness*roughness;let a2=a*a;let d=a2/(std::f32::consts::PI*(ndh*ndh*(a2-1.)+1.).powi(2)).max(1e-8);
             let k=(roughness+1.).powi(2)/8.;let g=(ndl/(ndl*(1.-k)+k))*(ndv/(ndv*(1.-k)+k));
@@ -659,8 +661,8 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         let mut emission=material.emissive;if let Some(texture)=&material.emissive_texture{let t=tex(texture,true);for c in 0..3{emission[c]*=t[c];}}
         for c in 0..3{let x=((f64::from(light[c])+f64::from(emission[c]))*f64::from(lighting.exposure)).max(0.);rgb[c]=if lighting.aces{((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.)as f32}else{x.clamp(0.,1.)as f32};}
     }
-    Some([(srgb_encode(rgb[0]).clamp(0.,1.)*255.).round()as u8,(srgb_encode(rgb[1]).clamp(0.,1.)*255.).round()as u8,
-        (srgb_encode(rgb[2]).clamp(0.,1.)*255.).round()as u8,if material.blend{(base[3].clamp(0.,1.)*255.).round()as u8}else{255}])
+    Ok(Some([(srgb_encode(rgb[0]).clamp(0.,1.)*255.).round()as u8,(srgb_encode(rgb[1]).clamp(0.,1.)*255.).round()as u8,
+        (srgb_encode(rgb[2]).clamp(0.,1.)*255.).round()as u8,if material.blend{(base[3].clamp(0.,1.)*255.).round()as u8}else{255}]))
 }
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
@@ -725,16 +727,17 @@ impl NativeCamera{
     }
 }
 #[derive(Clone,Debug)]
-pub struct NativeLighting{pub ambient:[f32;3],pub hemisphere:[f32;3],pub directional:Vec<([f32;3],[f32;3])>,pub exposure:f32,pub aces:bool}
-impl Default for NativeLighting{fn default()->Self{Self{ambient:[0.1;3],hemisphere:[0.12;3],directional:vec![(norm([0.45,0.8,0.65]),[3.1,2.95,2.8]),(norm([-0.7,0.2,0.3]),[0.65,0.85,1.15])],exposure:1.,aces:true}}}
+pub struct NativeLighting{pub ambient:[f32;3],pub hemisphere:[f32;3],pub directional:Vec<([f32;3],[f32;3])>,pub exposure:f32,pub aces:bool,shadow:Option<directional_shadow::Policy>}
+impl Default for NativeLighting{fn default()->Self{Self{ambient:[0.1;3],hemisphere:[0.12;3],directional:vec![(norm([0.45,0.8,0.65]),[3.1,2.95,2.8]),(norm([-0.7,0.2,0.3]),[0.65,0.85,1.15])],exposure:1.,aces:true,shadow:None}}}
 impl NativeLighting{
     fn from_value(v:&Value)->Result<Self>{
         if v["shadows"]==true||v.get("environmentMap").is_some()||v.get("globalIllumination").is_some_and(|x|*x!=false&& !x.is_null()){
-            return Err("E_CAPABILITY: this direct native raster has no shadows, environment convolution or global illumination".into());
+            return Err("E_CAPABILITY: untyped shadows, environment convolution and global illumination are not admitted by the native raster".into());
         }
         let mut out=Self{ambient:vector3(&v["ambient"])?,hemisphere:v.get("hemisphere").map(vector3).transpose()?.unwrap_or([0.;3]),directional:Vec::new(),
         exposure:v["exposure"].as_f64().filter(|n|n.is_finite()&&*n>0.&&*n<=1e6).ok_or("E_RANGE: explicit light exposure")?as f32,
-        aces:match v["toneMap"].as_str(){Some("aces")=>true,Some("linear")=>false,_=>return Err("E_TYPE: explicit tone mapping".into())}};
+        aces:match v["toneMap"].as_str(){Some("aces")=>true,Some("linear")=>false,_=>return Err("E_TYPE: explicit tone mapping".into())},
+        shadow:v.get("directionalShadow").filter(|v|!v.is_null()).map(directional_shadow::Policy::read).transpose()?};
         if out.ambient.iter().chain(out.hemisphere.iter()).any(|n|*n<0.||*n>1e6){return Err("E_RANGE: nonnegative bounded ambient radiance".into());}
         let lights=v["directional"].as_array().filter(|v|v.len()<=64).ok_or("E_RESOURCE_EXHAUSTED: bounded directional light array")?;
         for light in lights{let direction=vector3(&light["direction"])?;let radiance=vector3(&light["radiance"])?;
@@ -781,7 +784,13 @@ impl NativeLighting{
         }}
         Ok(lighting)
     }
-    fn value(&self)->Value{json!({"ambient":self.ambient,"hemisphere":self.hemisphere,"directional":self.directional.iter().map(|(direction,radiance)|json!({"direction":direction,"radiance":radiance})).collect::<Vec<_>>(),"exposure":self.exposure,"toneMap":if self.aces{"aces"}else{"linear"}})}
+    fn value(&self)->Value{
+        let mut result=json!({"ambient":self.ambient,"hemisphere":self.hemisphere,
+            "directional":self.directional.iter().map(|(direction,radiance)|json!({"direction":direction,"radiance":radiance})).collect::<Vec<_>>(),
+            "exposure":self.exposure,"toneMap":if self.aces{"aces"}else{"linear"}});
+        if let Some(shadow)=self.shadow{result["directionalShadow"]=shadow.value();}
+        result
+    }
 }
 #[derive(Clone,Debug)]
 pub struct NativeView{
@@ -960,11 +969,14 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
     let transformed=asset.instances.iter().map(|i|i.geometry.positions.len()).max().unwrap_or(0).checked_mul(std::mem::size_of::<Option<Screen>>()).ok_or("E_LIMIT: transformed vertex memory")?;
     let fixed=resident.checked_add(count.checked_mul(12).ok_or("E_LIMIT: raster buffers")?).and_then(|n|n.checked_add(transformed))
         .and_then(|n|n.checked_add(asset.instances.len()*std::mem::size_of::<(u32,usize)>())).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: aggregate native view memory")?;
+    let mut shadow=view.lighting.shadow.map(|policy|directional_shadow::Shadow::new(asset,view,policy,
+        budget.decoded_bytes-fixed,work,budget.fragment_work,c)).transpose()?;
+    let shadow_bytes=shadow.as_ref().map(directional_shadow::Shadow::bytes).transpose()?.unwrap_or(0);
     let mut rgba=vec![0u8;count*4];for y in 0..height{let t=y as f32/height as f32;
         for pixel in rgba[(y*width*4)as usize..((y+1)*width*4)as usize].chunks_exact_mut(4){pixel.copy_from_slice(&view.background.unwrap_or([(24.+t*9.)as u8,(31.+t*10.)as u8,(43.+t*14.)as u8,255]));}}
     let mut depth=vec![f32::INFINITY;count];let mut ids=vec![u32::MAX;count];let mut faces=vec![];let mut face_id=0u32;
     let mut transparent=Vec::<Transparent>::new();
-    let transparent_limit=(budget.decoded_bytes-fixed)/std::mem::size_of::<Transparent>();
+    let transparent_limit=(budget.decoded_bytes-fixed-shadow_bytes)/std::mem::size_of::<Transparent>();
     if view.mode==NativeMode::Uv&&!asset.instances.iter().any(|i|view.includes(i)&&i.geometry.uvs.contains_key(&view.uv_set)){
         return Err("E_UNAVAILABLE: requested UV set in selected surfaces".into());
     }
@@ -1007,7 +1019,8 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
             let derivative_y=[(b.xy[0]-d.xy[0])/area,(d.xy[0]-a.xy[0])/area,(a.xy[0]-b.xy[0])/area];
             let triangle=Triangle{screen,indices,geometry,instance,material,derivative_x,derivative_y,front,basis};
             for y in miny..maxy{if y%32==0{check(c)?;}for x in minx..maxx{
-                *work+=1; // prior rectangle admission bounds all visited fragments
+                *work=work.checked_add(1).filter(|n|*n<=budget.fragment_work)
+                    .ok_or("E_LIMIT: actual native visible raster work")?;
                 let p=[x as f32+0.5,y as f32+0.5];let lambda=[edge(b.xy,d.xy,p)/area,edge(d.xy,a.xy,p)/area,edge(a.xy,b.xy,p)/area];
                 if lambda.iter().any(|v|*v< -1e-6){continue;}
                 let inverse=(0..3).map(|i|lambda[i]*screen[i].inverse_depth).sum::<f32>();let z=if camera.orthographic{(0..3).map(|i|lambda[i]*screen[i].camera_depth).sum::<f32>()}else{1./inverse};let at=(y*width+x)as usize;
@@ -1017,7 +1030,10 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                     let cut=asset.bounds[0][view.section_axis]+view.section_position*(asset.bounds[1][view.section_axis]-asset.bounds[0][view.section_axis]);
                     if world[view.section_axis]>cut{continue;}
                 }
-                if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye,&view.lighting){
+                if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye,&view.lighting,|point,direction|{
+                    if let Some(shadow)=&mut shadow{shadow.visible(asset,current,point,direction,work,budget.fragment_work,c)}
+                    else{Ok(true)}
+                })?{
                     if color[3]==0{continue;}
                     let wire=(0..3).any(|i|lambda[i]/derivative_x[i].hypot(derivative_y[i]).max(1e-12)<0.8);
                     if matches!(view.mode,NativeMode::Topology|NativeMode::Uv)&&wire{color=[130,221,205,255];}
@@ -1555,7 +1571,12 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
     let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height, "view":view.value(),"cameraDollyObservation":camera_observation,"timedDirectLightingObservation":light_observation,"faces":faces,
         "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"sampledMaterialObservation":sampled_material,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
-        "faceIdUncovered":u32::MAX,"renderer":"direct GGX and explicit ambient; no shadows or global illumination","work":work,
+        "faceIdUncovered":u32::MAX,
+        "renderer":if view.lighting.shadow.is_some(){"direct GGX, explicit ambient and bounded posed directional hard visibility"}
+            else{"direct GGX and explicit ambient; no shadows or global illumination"},
+        "directionalShadowObservation":view.lighting.shadow.map(|policy|json!({"source":policy.value(),"actualPosedScene":true,
+            "maskSampling":"actual level-zero transformed UV and vertex alpha","globalIllumination":false})),
+        "work":work,
         "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});
     check(cancel)?;let Rendered{rgba,depth,ids,..}=frame.rendered;
     Ok(SceneRaster{width,height,rgba,depth,face_ids:ids,metadata,work})

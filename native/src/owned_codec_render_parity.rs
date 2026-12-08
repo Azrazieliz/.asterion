@@ -124,7 +124,7 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
     let dimension=|k:&str|cameras[k].as_u64().filter(|n|*n>0&&*n<=u64::from(u32::MAX));
     let valid_aspect=dimension("width").zip(dimension("height")).is_some_and(|(w,h)|w*u64::from(profile.height)==h*u64::from(profile.width));
     let zero=|lane:&Value|lane.as_array().is_some_and(|v|v.len()==3&&v.iter().all(|n|n.as_f64()==Some(0.)));
-    if !valid_aspect||!cameras["camera"].is_object()||!cameras["background"].is_array()||
+    if !valid_aspect||!cameras["camera"].is_object()||!cameras["background"].is_array()||!light["directionalShadow"].is_null()||
         !zero(&light["ambient"])||!light.get("hemisphere").is_none_or(zero)||light["toneMap"]!="linear"||
         light["exposure"].as_f64()!=Some(1.)||light["directional"].as_array().is_none_or(Vec::is_empty){
         return Ok(json!({"state":"not-portable-under-signed-sample-parity",

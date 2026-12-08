@@ -74,6 +74,11 @@ def mechanical_schema(limits):
     light_properties["orientationTrack"]=object_schema({
         "schema":{"const":"asterion.native-directional-orientation-track/1"},"times":arr(time,4096,2),
         "orientations":arr(vector(4),4096,2),"interpolation":{"enum":["step","linear"]}})
+    view["properties"]["lighting"]["properties"]["directionalShadow"]=object_schema({
+        "schema":{"const":"asterion.native-directional-hard-shadow/1"},
+        "maximumRays":{"type":"integer","minimum":1,"maximum":8000000,"maxDigits":7},
+        "maximumIntersectionsPerRay":{"type":"integer","minimum":1,"maximum":64,"maxDigits":2},
+        "surfaceBiasMetres":{**nonnegative,"maximum":0.001}})
     camera_path_fields={"times":arr(time,4096,2),"positions":arr(vector(3),4096,2),"interpolation":{"enum":["linear","step"]}}
     view["properties"]["cameraDolly"]={"oneOf":[
         object_schema({**camera_path_fields,**path,**optics})

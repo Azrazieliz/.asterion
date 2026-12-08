@@ -111,7 +111,8 @@ fn observe(source:&Value,base:&Value,encoded:&[u8],b:&mut Budget,c:&AtomicBool)-
     if observed!=*base{return Err("E_EXPORT: direct lighting alternate rewrote original scene, materials or animation".into());}
     Ok(json!({"state":"independently-reopened-active-directional-light-field","activeOwnedLights":plan.len(),
         "maximumDirectionErrorRadians":angular,"maximumSpectralRadianceError":radiance,
-        "viewerAmbientExposureAndToneMapEquivalence":false,"pixelEquivalence":false}))
+        "viewerAmbientExposureAndToneMapEquivalence":false,"pixelEquivalence":false,
+        "nativeHardShadowProfilePortable":false,"nativeHardShadowProfileWasAuthored":!source["directionalShadow"].is_null()}))
 }
 /// Native viewport playback for the same direct-only root-node subset.
 /// It observes actual standard light nodes and never uses generated
