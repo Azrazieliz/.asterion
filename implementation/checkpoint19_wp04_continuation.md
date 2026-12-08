@@ -426,17 +426,29 @@ continuation. No other branch is merged or changed.
   Initial planar mechanics are still admitted as a single bounded solve and
   temporal correction, authored looping and acquisition qualification remain open.
 
+- K01 plate fitting can now observe actual internal opaque pigment boundaries:
+  opt-in registered sRGB probes derive their own linear-light endmembers,
+  reject third colors, nonopaque cells, broad ramps and nonunique crossings,
+  and retain exact pinned source/method evidence for the existing independent
+  contour fit. This is measured local boundary geometry, not inferred semantic
+  part labels, global segmentation or reflectance reconstruction.
+
 ## Open entry points
 
-- ASRC-008 remains open: extend the independent sampled renderer binding to
-  all continuous receiver intervals and decoded export surfaces; derive required contact and joint observations rather
-  than trusting a producer's declared predicate. Start at
-  `native/src/scene_asset.rs`, `native/src/scene_dynamic.rs`,
-  `native/src/owned_surface_export.rs` and `asterion/owned/motion_native.py`.
-- K01 reconstruction and independent isolated appearance, E03 editable surface
-  correction, K06 acquisition/composition, and E04 independent 2D and 3D
-  temporal production, localized correction, recoverable exports and fixtures
-  still require connected-source reconciliation after this initial correction.
+- ASRC-008: connect continuous world/skin normals, animated material response
+  and independent decoded surfaces beyond checked key/raster samples. General
+  moving oblique/grazing contact, load-bearing manifolds and remaining joint
+  profiles are still open. Enter at `native/src/owned_mechanics_collision.rs`,
+  `native/src/scene_dynamic.rs` and `native/src/owned_surface_export.rs`.
+- K01 / ASRC-012: automatic semantic regions and hidden textured/material
+  completion beyond isolated charts/patches; continue from
+  `native/src/owned_plate_observation.rs` and K01 native surface completion.
+- E03/E04: scoped topology/material changes, Motion-bound planar kinematic
+  correction, independent long-loop synthesis, incremental global planar
+  solve, and checkpointing during generated spatial recovery/periodic shooting
+  remain. Continue from `asterion/owned/artwork_motion_native.py` and
+  `asterion/owned/spatial_animation_continuation_native.py`. Future WP04
+  cross-branch execution fixtures remain separately deferred.
 - WP03 and WP07/WP08 remain separately owned. Reuse shared resource and hardware
   mechanisms; do not merge parallel work during WP04.
 - Empirical qualification remains deferred. No compile, test, product execution,

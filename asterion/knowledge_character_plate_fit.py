@@ -36,6 +36,15 @@ def plate_policy(source, allowed):
         if not (0 < result["alphaThreshold"] < 255 and 0 < result["minimumAlphaContrast"] <= 255
                 and 0 < result["minimumSigmaPixels"]):
             fail("invalid_character_plate_fit", "Raster contour evidence needs calibrated alpha and uncertainty limits")
+    chromatic=("minimumChromaticContrast","maximumChromaticMixtureResidual","maximumChromaticTransitionPixels")
+    if any(key in source for key in chromatic):
+        if not all(key in result for key in raster):
+            fail("invalid_character_plate_fit", "Opaque chromatic observations require the registered raster policy")
+        for key in chromatic:
+            result[key]=finite(source[key])
+        if not (0 < result[chromatic[0]] <= 3**0.5 and 0 < result[chromatic[1]] < result[chromatic[0]]/2
+                and 0 < result[chromatic[2]]):
+            fail("invalid_character_plate_fit", "Opaque chromatic mixtures need calibrated linear RGB contrast and residual")
     pigment=("maximumPaintProbeRadius","minimumPaintAlpha","maximumPaintVariation","maximumPaintError")
     if any(key in source for key in pigment):
         if not all(key in result for key in raster):

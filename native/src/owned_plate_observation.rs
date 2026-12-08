@@ -17,20 +17,43 @@ fn point(value:&Value)->Result<[f64;2]>{
     Ok([finite(&rows[0])?,finite(&rows[1])?])
 }
 fn lerp(a:[f64;2],b:[f64;2],t:f64)->[f64;2]{[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t]}
-fn alpha(image:&RgbaImage,p:[f64;2])->f64{
+fn texels(image:&RgbaImage,p:[f64;2])->[([u8;4],f64);4]{
     let x=p[0].floor()as u32;let y=p[1].floor()as u32;
     let dx=p[0]-f64::from(x);let dy=p[1]-f64::from(y);
     let next_x=x.saturating_add(1).min(image.width()-1);let next_y=y.saturating_add(1).min(image.height()-1);
-    let value=|x,y|f64::from(image.get_pixel(x,y).0[3]);
-    (1.-dy)*((1.-dx)*value(x,y)+dx*value(next_x,y))+
-        dy*((1.-dx)*value(x,next_y)+dx*value(next_x,next_y))
+    [(image.get_pixel(x,y).0,(1.-dx)*(1.-dy)),(image.get_pixel(next_x,y).0,dx*(1.-dy)),
+        (image.get_pixel(x,next_y).0,(1.-dx)*dy),(image.get_pixel(next_x,next_y).0,dx*dy)]
+}
+fn alpha(image:&RgbaImage,p:[f64;2])->f64{
+    texels(image,p).iter().map(|(rgba,w)|f64::from(rgba[3])*w).sum()
+}
+fn linear_rgb(rgba:[u8;4])->[f64;3]{
+    std::array::from_fn(|i|{let v=f64::from(rgba[i])/255.;if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}})
+}
+fn ramp_rgb(image:&RgbaImage,p:[f64;2])->[f64;3]{
+    let mut result=[0.;3];
+    for (rgba,weight) in texels(image,p){
+        let rgb=linear_rgb(rgba);
+        for k in 0..3{result[k]+=weight*rgb[k];}
+    }
+    result
+}
+fn probe_mode(probe:&Value)->Result<&'static str>{
+    match probe.get("kind").and_then(Value::as_str){
+        None if probe.get("kind").is_none()=>Ok("single-evidenced-alpha-crossing"),
+        Some("alpha")=>Ok("single-evidenced-alpha-crossing"),
+        Some("opaque-chromatic")=>Ok("single-evidenced-linear-srgb-mixture-crossing"),
+        _=>Err("E_TYPE: actual plate probe signal".into())
+    }
 }
 
-fn observe(image:&RgbaImage,probe:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;2],f64)>>{
+fn observe(image:&RgbaImage,probe:&Value,policy:&Value,known_srgb:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;2],f64)>>{
     let from=point(&probe["from"])?;let to=point(&probe["to"])?;
     let inside=|[x,y]:[f64;2]|x>=0.&&y>=0.&&x<=f64::from(image.width()-1)&&y<=f64::from(image.height()-1);
     if !inside(from)||!inside(to){return Err("E_RANGE: contour probe exceeds the registered source raster".into());}
     let length=(to[0]-from[0]).hypot(to[1]-from[1]);
+    let chromatic=probe_mode(probe)?=="single-evidenced-linear-srgb-mixture-crossing";
+    if chromatic&&!known_srgb{return Ok(None);}
     // Use ordered pixel-grid intersections, not a coarse sampling density
     // supplied by the requester. Bilinear alpha is quadratic along each ray
     // segment; add every interior stationary point to expose double roots.
@@ -39,14 +62,28 @@ fn observe(image:&RgbaImage,probe:&Value,policy:&Value,b:&mut Budget,c:&AtomicBo
         .checked_add((to[1]-from[1]).abs().ceil() as usize).and_then(|n|n.checked_add(4)).ok_or("E_LIMIT: plate ray vertices")?;
     if crossings>count(policy,"maximumProbeCells")?{return Err("E_LIMIT: contour probe crosses too many cells".into());}
     let bytes=u64::try_from(crossings.checked_mul(16).ok_or("E_LIMIT: plate ray vertices")?)?;
-    b.reserve(bytes)?;b.charge(u64::try_from(crossings)?.checked_mul(64).ok_or("E_LIMIT: plate ray work")?,c)?;
+    b.reserve(bytes)?;
     let result=(||->Result<Option<([f64;2],f64)>>{
-        let threshold=finite(&policy["alphaThreshold"])?;
-        let contrast=finite(&policy["minimumAlphaContrast"])?;
+        b.charge(u64::try_from(crossings)?.checked_mul(if chromatic{384}else{64}).ok_or("E_LIMIT: plate ray work")?,c)?;
+        let (threshold,contrast)=if chromatic{(0.5,0.5)}else{(finite(&policy["alphaThreshold"])?,finite(&policy["minimumAlphaContrast"])?)};
         let tolerance=finite(&policy["minimumSigmaPixels"])?;
         if !(0.<threshold&&threshold<255.&&0.<contrast&&contrast<=255.&&tolerance>0.){
             return Err("E_RANGE: calibrated contour observation policy".into());
         }
+        let mut mixture=None;
+        if chromatic{
+            let floor=finite(&policy["minimumChromaticContrast"])?;
+            let residual=finite(&policy["maximumChromaticMixtureResidual"])?;
+            if !(0.<floor&&floor<=3_f64.sqrt()&&0.<residual&&residual<floor*0.5){
+                return Err("E_RANGE: calibrated opaque chromatic mixture bounds".into());
+            }
+            let a=ramp_rgb(image,from);let z=ramp_rgb(image,to);
+            let dir:[f64;3]=std::array::from_fn(|i|z[i]-a[i]);
+            let norm=dir.iter().map(|v|v*v).sum::<f64>();
+            if norm<floor*floor{return Ok(None);}
+            mixture=Some((a,dir,norm,residual));
+        }
+        let fraction=|rgb:[f64;3],a:[f64;3],dir:[f64;3],norm:f64|(0..3).map(|i|(rgb[i]-a[i])*dir[i]).sum::<f64>()/norm;
         let mut keys=Vec::new();keys.try_reserve_exact(crossings)?;keys.extend([0.,1.]);
         for axis in 0..2{
             let delta=to[axis]-from[axis];if delta==0.{continue;}
@@ -58,13 +95,26 @@ fn observe(image:&RgbaImage,probe:&Value,policy:&Value,b:&mut Budget,c:&AtomicBo
             }
         }
         keys.sort_unstable_by(f64::total_cmp);keys.dedup();
-        let value=|t|alpha(image,lerp(from,to,t))-threshold;
+        let value=|t|{
+            let p=lerp(from,to,t);
+            (match mixture{Some((a,dir,norm,_))=>fraction(ramp_rgb(image,p),a,dir,norm),None=>alpha(image,p)})-threshold
+        };
         let endpoints=[value(0.),value(1.)];
         if endpoints[0]*endpoints[1]>=0.||(endpoints[0]-endpoints[1]).abs()<contrast{return Ok(None);}
         let mut bracket=None;
         for pair in keys.windows(2){
             b.charge(64,c)?;
             let l=pair[0];let r=pair[1];let mid=(l+r)*0.5;
+            if let Some((a,dir,norm,residual))=mixture{
+                // Every corner of the traversed cell must support the same
+                // opaque two-endmember mixture. A third pigment or alpha
+                // change is ambiguous, not an observed internal boundary.
+                for (rgba,_) in texels(image,lerp(from,to,mid)){
+                    let rgb=linear_rgb(rgba);let f=fraction(rgb,a,dir,norm);
+                    let d=(0..3).map(|i|(rgb[i]-a[i]-f.clamp(0.,1.)*dir[i]).powi(2)).sum::<f64>();
+                    if rgba[3]!=255||d>residual*residual{return Ok(None);}
+                }
+            }
             let al=value(l);let am=value(mid);let ar=value(r);
             let quadratic=2.*(al+ar-2.*am);let linear=ar-al-quadratic;
             let vertex=if quadratic.abs()>1.0e-12{(-linear/(2.*quadratic)).clamp(0.,1.)}else{0.};
@@ -84,12 +134,21 @@ fn observe(image:&RgbaImage,probe:&Value,policy:&Value,b:&mut Budget,c:&AtomicBo
         let Some((mut left,mut right,sign))=bracket else{return Ok(None)};
         let support=(right-left)*length;
         for _ in 0..32{
-            b.charge(8,c)?;
+            b.charge(if chromatic{96}else{8},c)?;
             let t=(left+right)*0.5;let v=value(t);
             if v==0.{left=t;right=t;break;}
             if v.signum()==sign.signum(){left=t;}else{right=t;}
         }
-        Ok(Some((lerp(from,to,(left+right)*0.5),(support/12_f64.sqrt()).max(tolerance))))
+        let center=(left+right)*0.5;
+        if chromatic{
+            let width=finite(&policy["maximumChromaticTransitionPixels"])?;
+            if width<=0.{return Err("E_RANGE: calibrated chromatic transition width".into());}
+            let radius=0.5*width/length;
+            b.charge(192,c)?;
+            // Reject a smooth ramp wider than the acquired observation bound.
+            if value((center-radius).max(0.))> -0.4||value((center+radius).min(1.))<0.4{return Ok(None);}
+        }
+        Ok(Some((lerp(from,to,center),(support/12_f64.sqrt()).max(tolerance))))
     })();
     b.release(bytes);
     result
@@ -261,7 +320,7 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
         }
         if format!("{:x}",hash.finalize()).as_str()!=root.as_str(){return Err("E_HASH: actual plate raster evidence differs from its grant".into());}
         // Transparent, registered PNG plates are an explicitly supported input;
-        // no color-based segmentation is substituted for opaque originals.
+        // opaque internal edges require explicitly calibrated chromatic probes.
         if !bytes.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("E_CAPABILITY: registered contour acquisition requires original PNG evidence".into());}
         let mut at=8usize;
         let mut srgb=false;let mut custom_profile=false;
@@ -295,14 +354,15 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
                     if segment[pin].as_str()!=Some(root.as_str()){continue;}
                     let Some(probe)=segment.get(probe) else{continue};
                     matched=true;
-                    let measurement=observe(&image,probe,policy,b,c)?;
+                    let method=probe_mode(probe)?;
+                    let measurement=observe(&image,probe,policy,srgb&&!custom_profile,b,c)?;
                     if let Some((point,sigma))=measurement{
                         segment[coordinate]=json!(point);
                         segment[receipt]=json!({"state":"observed","source":root,"sigmaPixels":sigma,
-                            "frame":request["frame"],"method":"single-evidenced-alpha-crossing"});
+                            "frame":request["frame"],"method":method});
                     }else{
                         segment[receipt]=json!({"state":"unresolved","source":root,"frame":request["frame"],
-                            "method":"single-evidenced-alpha-crossing"});
+                            "method":method});
                     }
                 }
                 let samples=segment["samples"].as_array_mut().ok_or("E_TYPE: actual plate samples")?;
@@ -311,14 +371,15 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
                     if sample["evidence"].as_str()!=Some(root.as_str()){continue;}
                     let Some(probe)=sample.get("probe") else{continue};
                     matched=true;
-                    let measurement=observe(&image,probe,policy,b,c)?;
+                    let method=probe_mode(probe)?;
+                    let measurement=observe(&image,probe,policy,srgb&&!custom_profile,b,c)?;
                     if let Some((position,sigma))=measurement{
                         sample["visibility"]=json!("visible");sample["point"]=json!(position);sample["sigma"]=json!(sigma);
                     }else{
                         sample["visibility"]=json!("unresolved");
                         sample["point"]=Value::Null;sample["sigma"]=Value::Null;
                     }
-                    sample["observationMethod"]=json!("single-evidenced-alpha-crossing");
+                    sample["observationMethod"]=json!(method);
                     sample["frame"]=request["frame"].clone();
                 }
             }
@@ -342,13 +403,34 @@ mod tests{
         let policy=json!({"maximumProbeCells":12,"alphaThreshold":128.,"minimumAlphaContrast":25.,"minimumSigmaPixels":0.1});
         let scan=json!({"from":[0.,0.],"to":[3.,0.]});
         let image=|values:[u8;4]|RgbaImage::from_fn(4,1,|x,_|image::Rgba([1,2,3,values[x as usize]]));
-        let (p,sigma)=observe(&image([0,0,255,255]),&scan,&policy,&mut budget,&cancel).unwrap().unwrap();
+        let (p,sigma)=observe(&image([0,0,255,255]),&scan,&policy,true,&mut budget,&cancel).unwrap().unwrap();
         assert!((p[0]-(1.+128./255.)).abs()<1.0e-8);
         assert!(sigma>=0.1);
-        assert!(observe(&image([0,255,0,255]),&scan,&policy,&mut budget,&cancel).unwrap().is_none());
-        assert!(observe(&image([255,255,255,255]),&scan,&policy,&mut budget,&cancel).unwrap().is_none());
-        assert!(observe(&image([0,128,255,255]),&scan,&policy,&mut budget,&cancel).unwrap().is_none());
+        assert!(observe(&image([0,255,0,255]),&scan,&policy,true,&mut budget,&cancel).unwrap().is_none());
+        assert!(observe(&image([255,255,255,255]),&scan,&policy,true,&mut budget,&cancel).unwrap().is_none());
+        assert!(observe(&image([0,128,255,255]),&scan,&policy,true,&mut budget,&cancel).unwrap().is_none());
     }
+
+    #[test]
+    fn opaque_region_boundary_requires_calibrated_abrupt_two_endmember_evidence(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,1<<20);
+        let policy=json!({"maximumProbeCells":12,"minimumSigmaPixels":0.1,
+            "minimumChromaticContrast":0.25,"maximumChromaticMixtureResidual":0.01,
+            "maximumChromaticTransitionPixels":1.});
+        let scan=json!({"kind":"opaque-chromatic","from":[0.,0.],"to":[3.,0.]});
+        let image=|colors:[[u8;4];4]|RgbaImage::from_fn(4,1,|x,_|image::Rgba(colors[x as usize]));
+        let red=[255,0,0,255];let blue=[0,0,255,255];let green=[0,255,0,255];let clear=[255,0,0,1];
+        let source=image([red,red,blue,blue]);
+        let (p,_)=observe(&source,&scan,&policy,true,&mut budget,&cancel).unwrap().unwrap();
+        assert!((p[0]-1.5).abs()<1.0e-8);
+        assert!(observe(&source,&scan,&policy,false,&mut budget,&cancel).unwrap().is_none());
+        assert!(observe(&image([red,green,blue,blue]),&scan,&policy,true,&mut budget,&cancel).unwrap().is_none());
+        assert!(observe(&image([red,clear,blue,blue]),&scan,&policy,true,&mut budget,&cancel).unwrap().is_none());
+        let ramp=image([[0,0,0,255],[156,156,156,255],[213,213,213,255],[255,255,255,255]]);
+        assert!(observe(&ramp,&scan,&policy,true,&mut budget,&cancel).unwrap().is_none());
+    }
+
 }
 
 /// Check pigment observations against the actual editable cubic contour,
