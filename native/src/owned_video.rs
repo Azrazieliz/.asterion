@@ -1679,3 +1679,78 @@ pub(crate) fn movie_preview(mut source:impl Read+Seek,length:u64,requested:Optio
     }else{None};
     Ok((view,image))
 }
+
+/// Independently reopen actual private PNG-in-MOV track bytes. Sample hashes
+/// come from authenticated original frame artifacts, not the sample writer.
+pub(crate) fn observe_private_movie(writer:&mut crate::operative::tasks::TaskOutputWriter,
+    expected:&[[u8;32]],schedule:&Value,canvas:(u32,u32),frame_cap:usize,maximum_metadata:usize,
+    b:&mut crate::operative::Budget<'_>)->Result<Value>{
+    use sha2::{Digest,Sha256};
+    let length=writer.written_extent();
+    let mut where_at=0u64;let mut clock=None;let mut payload=Vec::new();
+    while where_at<length{
+        let mut header=[0u8;8];writer.observe_range(where_at,&mut header,b)?;
+        let marker=u32::from_be_bytes(header[..4].try_into()?);
+        let (size,start)=match marker{
+            0=>(length-where_at,8),1=>{let mut wide=[0u8;8];writer.observe_range(where_at+8,&mut wide,b)?;(u64::from_be_bytes(wide),16)},
+            _=>(u64::from(marker),8),
+        };
+        let end=where_at.checked_add(size).filter(|end|size>=start&&*end<=length).ok_or("E_EXPORT: independent MOV atom range")?;
+        match &header[4..]{
+            b"moov" if clock.is_none()&&size>start=>clock=Some((where_at+start,usize::try_from(size-start)?)),
+            b"mdat" if payload.is_empty()=>payload.push((usize::try_from(where_at+start)?,usize::try_from(end)?)),
+            b"ftyp" if where_at==0=>{},
+            _=>return Err("E_EXPORT: unexpected private MOV atom or repeated track metadata".into()),
+        }
+        where_at=end;
+    }
+    let (begin,size)=clock.filter(|(_,size)|*size<=maximum_metadata).ok_or("E_EXPORT: independently bounded MOV metadata")?;
+    if payload.len()!=1{return Err("E_EXPORT: exact single private MOV payload".into());}
+    let memory=b.limits.memory_bytes.checked_sub(u64::try_from(size)?).ok_or("E_RESOURCE_EXHAUSTED: private MOV metadata resident")?;
+    let old=b.limits.memory_bytes;
+    b.limits.memory_bytes=memory;
+    let observed=(||->Result<Value>{
+        let mut header=vec![0u8;size];
+        for (i,chunk) in header.chunks_mut(65536).enumerate(){writer.observe_range(begin+u64::try_from(i)?*65536,chunk,b)?;}
+        let mut numeric=crate::owned_inference::Budget::new(memory,b.limits.work.saturating_sub(b.work));
+        let parsed=movie_sample_table(&header,Atom{kind:*b"moov",start:0,end:header.len()},&payload,usize::try_from(length)?,
+            &json!({}),expected.len(),&mut numeric,b.cancellation());
+        b.charge(numeric.work,0)?;
+        let(packets,metadata)=parsed?;
+        if packets.len()!=expected.len()||metadata["sampleExtent"]!=json!([canvas.0,canvas.1]){
+            return Err("E_EXPORT: private MOV frame count or geometry changed".into());
+        }
+        let durations=schedule.as_array().filter(|v|v.len()==expected.len()).ok_or("E_TYPE: actual exact schedule")?;
+        let mut sequence=Time::new(0,1)?;
+        let scratch=memory.checked_sub(numeric.live_bytes).ok_or("E_RESOURCE_EXHAUSTED: simultaneous MOV sample and metadata")?;
+        let mut expected_offset=payload[0].0;
+        for ((packet,duration),hash) in packets.iter().zip(durations).zip(expected){
+            let(n,d)=crate::owned_codec::rational(duration)?;
+            let exact=Time::new(i128::from(n),u128::from(d))?;
+            if packet.time.sub(sequence)?.n!=0||packet.duration.map(|value|value.sub(exact)).transpose()?.is_none_or(|value|value.n!=0){
+                return Err("E_EXPORT: private MOV actual sample clock differs".into());
+            }
+            if packet.start!=expected_offset||packet.size==0||packet.size>frame_cap||
+                u64::try_from(packet.size)?.checked_mul(2).is_none_or(|cost|cost>scratch){
+                return Err("E_EXPORT: private MOV sample extent or order changes source coverage".into());
+            }
+            let mut raw=vec![0u8;packet.size];
+            for (i,chunk) in raw.chunks_mut(65536).enumerate(){
+                writer.observe_range(u64::try_from(packet.start)?+u64::try_from(i)?*65536,chunk,b)?;
+            }
+            b.charge(u64::try_from(raw.len())?.div_ceil(16)+1,0)?;
+            if <[u8;32]>::from(Sha256::digest(&raw))!=*hash{return Err("E_EXPORT: private MOV changed actual retained PNG samples".into());}
+            let pixels=(canvas.0 as usize).checked_mul(canvas.1 as usize).ok_or("E_LIMIT: actual MOV canvas")?;
+            let mut decoder=crate::owned_inference::Budget::new(scratch-u64::try_from(raw.len())?,b.limits.work.saturating_sub(b.work));
+            let image=decode_image(&raw,image::ImageFormat::Png,pixels,pixels,Some(canvas),&mut decoder,b.cancellation());
+            b.charge(decoder.work,0)?;
+            if image?.dimensions()!=canvas{return Err("E_EXPORT: decoded private MOV raster extent differs".into());}
+            expected_offset=expected_offset.checked_add(packet.size).ok_or("E_LIMIT: complete private movie coverage")?;
+            sequence=sequence.add(exact)?;
+        }
+        if expected_offset!=payload[0].1{return Err("E_EXPORT: unreferenced private MOV raster bytes".into());}
+        Ok(json!({"frames":packets.len(),"exactClock":true,"decodedRasterSamples":true,
+            "originalFrameDigestMatch":true,"geometry":metadata,"completePayloadCoverage":true}))
+    })();
+    b.limits.memory_bytes=old;observed
+}

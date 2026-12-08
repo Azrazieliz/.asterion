@@ -339,6 +339,14 @@ mod future_stream_regressions{
         let expected=[1.,-1.,-1.,-1.,1.,-1.,-1.,-1.,1.,1.,1.,1.];
         assert_eq!(decoded["frames"]["values"].as_array().unwrap().iter().map(|v|v.as_f64().unwrap()).collect::<Vec<_>>(),expected);
         assert_eq!(decoded["durations"],json!(vec![json!({"numerator":7,"denominator":100});3]));
+        let movie_frames=frames.iter().cloned().map(|mut row|{row["duration"]=json!({"numerator":1,"denominator":100003});row}).collect::<Vec<_>>();
+        let movie=crate::owned_animation_stream::encode(&json!({"format":"mov","maximumFrames":3,"maximumFramePixels":1,
+            "maximumEncodedFrameBytes":4096}),&json!({"media":{"schema":"asterion.native-animation-frames/1","width":1,"height":1,"plays":1,"frames":movie_frames}}),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        assert_eq!(movie["metadata"]["byteObservation"]["frames"],3);
+        assert_eq!(movie["metadata"]["byteObservation"]["exactClock"],true);
+        assert_eq!(movie["metadata"]["byteObservation"]["originalFrameDigestMatch"],true);
+        assert_eq!(movie["metadata"]["byteObservation"]["completePayloadCoverage"],true);
         Ok(())
     }
     #[test]

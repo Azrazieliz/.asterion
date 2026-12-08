@@ -23,7 +23,7 @@ def animation_window_policy(value, extent, factor):
 
 
 def window_program(namespace, plan, entries, functions):
-    required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window","export_animation_windows","artwork_cycle_stage"}
+    required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window","export_animation_windows","export_animation_windows_mov","artwork_cycle_stage"}
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Long planar animation needs learned temporal, reference retention and actual conventional codecs")
     ctx, state = V("taskContext"),V("state")
@@ -43,15 +43,18 @@ def window_program(namespace, plan, entries, functions):
         context=G(ctx,"/context"),pins=G(ctx,"/pins"),dependencies=G(ctx,"/dependencyFingerprints"),
         numericPolicy=G(ctx,"/numericPolicy"),policy=C(policy))}
     defer=V("captured")
+    mov=Q("eq",G(defer,"/outputFormat"),C("mov"))
+    clock_max=T(mov,C(2**32-1),C(65535))
     define("initialize",["captured"],L([
         ("total",Require(Both(Q("gt",G(defer,"/frameCount"),C(0)),Q("le",G(defer,"/frameCount"),C(policy["maximumFrames"])),
             Q("eq",G(defer,"/nativeAnimationCorrection",C(None)),C(None)),
-            Q("eq",G(defer,"/outputFormat"),C("apng")),Q("in",G(defer,"/playback",C("auto")),C(["auto","once","repeat"])),
-            T(Q("eq",G(defer,"/playback",C("auto")),C("repeat")),Q("gt",Len(G(defer,"/motionSources",C([]))),C(0)),C(True))),
-            G(defer,"/frameCount"),"image-native-bounded-APNG-and-explicit-repeat-requires-Motion-evidence")),
+            Q("in",G(defer,"/outputFormat"),C(["apng","mov"])),Q("in",G(defer,"/playback",C("auto")),C(["auto","once","repeat"])),
+            T(Q("eq",G(defer,"/playback",C("auto")),C("repeat")),Both(Q("eq",mov,C(False)),
+                Q("gt",Len(G(defer,"/motionSources",C([]))),C(0))),C(True))),
+            G(defer,"/frameCount"),"bounded-planar-export-and-explicit-repeat-requires-APNG-with-Motion-evidence")),
         ("delay",{"op":"rational","value":G(defer,"/duration"),"scale":R(numerator=C(1),denominator=V("total"))}),
-        ("time",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),Q("le",G(V("delay"),"/numerator"),C(65535)),
-            Q("le",G(V("delay"),"/denominator"),C(65535))),V("delay"),"exact-admitted-APNG-frame-interval")),
+        ("time",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),Q("le",G(V("delay"),"/numerator"),clock_max),
+            Q("le",G(V("delay"),"/denominator"),clock_max)),V("delay"),"exact-admitted-animation-frame-interval")),
         ("encoded",invoke("context",R(text=G(defer,"/instruction")))),
         ("sources",G(defer,"/nativeInputs/source",C([]))),
         ("artwork",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
@@ -165,7 +168,7 @@ def window_program(namespace, plan, entries, functions):
             originalArtwork=G(state,"/artwork/source",C(None)),motionConstruction=motion,motionVerification=V("verified"),
             nativeRasterInspection=V("inspection"),acquisition=C(plan["acquisition"]),conventionalEncoding=G(V("encoded"),"/metadata"),
             bounds=C(policy),temporalAcceptance=C("pending"),playback=V("loop")),
-        encoded=V("encoded"),format_="apng",medium="media:animation")
+        encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation")
     define("finish",["state","captured"],L([
         ("inspection",T(has_motion,R(start=G(state,"/initialInspection"),
             end=Call("artwork.render-terminal",G(motion,"/artwork"),G(motion,"/sampled"),G(motion,"/solved"),
@@ -187,9 +190,10 @@ def window_program(namespace, plan, entries, functions):
                  Q("eq",G(V("inspection"),"/end/protectedConflicts"),C(0)),
                  Q("eq",Map(G(V("inspection"),"/start/pixels"),G(V("item"),"/values")),
                      Map(G(V("inspection"),"/end/pixels"),G(V("item"),"/values"))))),C(False))),
-        ("loop",Call("animation.loop",G(defer,"/playback",C("auto")),V("closing"))),
-        ("encoded",invoke("export_animation_windows",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
-            frames=Map(G(state,"/journal"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1)))))),
+        ("loop",Call("animation.loop",T(mov,C("once"),G(defer,"/playback",C("auto"))),V("closing"))),
+        ("frameManifest",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
+            frames=Map(G(state,"/journal"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1))))),
+        ("encoded",T(mov,invoke("export_animation_windows_mov",V("frameManifest")),invoke("export_animation_windows",V("frameManifest")))),
         ("final",_request(result,defer)),
     ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
     next_state=G(V("step"),"/state")
@@ -217,7 +221,7 @@ def window_program(namespace, plan, entries, functions):
             completedShootingIterations=Len(G(next_state,"/shooting/trace",G(next_state,"/motion/solved/nativeMechanicalCycle/trace",C([])))),
             artifacts=Concat(prior_artifacts,G(V("step"),"/artifacts")),outputs=C([]),objects=C([]))))],
         R(protocol=C("asterion.continuation/1"),status=T(Q("ne",V("failure"),C(None)),C("failed"),T(V("done"),C("completed"),C("yielded"))),
-            phase=T(V("done"),C("assembled-planar-APNG"),T(first,C("retained-source-artwork-and-clock"),
+            phase=T(V("done"),T(mov,C("assembled-planar-MOV"),C("assembled-planar-APNG")),T(first,C("retained-source-artwork-and-clock"),
                 T(V("preflight"),T(Q("eq",G(next_state,"/pendingMotion"),C(None)),C("retained-planar-Motion-trajectory"),
                     T(V("physical"),T(Q("eq",G(next_state,"/shooting/replay",C(None)),C(None)),C("retained-native-planar-shooting-iterate"),
                         C("retained-native-planar-verified-interval")),C("retained-native-planar-motion-frame"))),

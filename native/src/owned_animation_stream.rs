@@ -33,8 +33,73 @@ fn png_span(bytes:&[u8],offset:usize)->Result<(&[u8],&[u8],usize)>{
     Ok((&header[4..8],&bytes[head..end],next))
 }
 
+fn encode_movie(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
+    let media=&inputs["media"];
+    if media["schema"]!="asterion.native-animation-frames/1"||media["plays"]!=1{
+        return Err("E_TYPE: conventional retained MOV has one pass, not an embedded repeat count".into());
+    }
+    let max_frames=count(&program["maximumFrames"])?;
+    let max_pixels=count(&program["maximumFramePixels"])?;
+    let frames=media["frames"].as_array().filter(|v|!v.is_empty()&&v.len()<=max_frames)
+        .ok_or("E_LIMIT: actual MOV frame records")?;
+    let width=count(&media["width"])?;let height=count(&media["height"])?;
+    let pixels=width.checked_mul(height).filter(|n|*n>0&&*n<=max_pixels)
+        .ok_or("E_LIMIT: actual MOV raster geometry")?;
+    let cap=count(&program["maximumEncodedFrameBytes"])?;
+    let metadata_grant=frames.len().checked_mul(64).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: MOV index extent")?;
+    let memory=b.limits.memory_bytes;
+    let live=u64::try_from(frames.len().checked_mul(512).and_then(|n|n.checked_add(metadata_grant.checked_mul(3)?))
+        .ok_or("E_LIMIT: coexistence of MOV table and authenticated frame rows")?)?;
+    b.limits.memory_bytes=memory.checked_sub(live).filter(|n|*n>=16<<20)
+        .ok_or("E_RESOURCE_EXHAUSTED: actual MOV writer and observation workspace")?;
+    let result=(||->Result<Value>{
+        b.charge(u64::try_from(frames.len())?.checked_mul(128).ok_or("E_LIMIT: exact MOV sample table work")?,0)?;
+        let schedule=Value::Array(frames.iter().map(|frame|->Result<Value>{
+            let(n,d)=crate::owned_codec::rational(&frame["duration"])?;
+            Ok(json!({"numerator":n,"denominator":d}))
+        }).collect::<Result<Vec<_>>>()?);
+        let (scale,ticks,duration)=crate::owned_codec::movie_clock(frames.len(),&schedule)?;
+        let ftyp=crate::owned_codec::movie_header()?;
+        let mut writer=binding.output_writer(namespace,revision,b)?;
+        writer.write(&ftyp,b)?;
+        let start=writer.written_extent();
+        writer.write(&[0,0,0,1,b'm',b'd',b'a',b't',0,0,0,0,0,0,0,0],b)?;
+        let mut offsets=Vec::new();let mut sizes=Vec::new();let mut digests=Vec::new();
+        for (index,frame) in frames.iter().enumerate(){
+            if count(&frame["index"])?!=index{return Err("E_INTEGRITY: ordered nonduplicated MOV frames".into());}
+            let handle=&frame["retained"];let actual=binding.actual_handle(handle)?;
+            if actual.media_type!="image/png"||actual.bytes==0||actual.bytes>u64::try_from(cap)?||
+                actual.bytes>b.limits.memory_bytes/2{
+                return Err("E_LIMIT: actual bounded MOV source picture".into());
+            }
+            let bytes=binding.read(field(handle,"artifact")?,0,actual.bytes,b)?;
+            b.charge(u64::try_from(bytes.len())?.div_ceil(16)+1,0)?;
+            let digest=Sha256::digest(&bytes);
+            if format!("{:x}",digest)!=actual.sha256{return Err("E_INTEGRITY: actual recovered MOV source frame hash".into());}
+            offsets.push(writer.written_extent());sizes.push(u32::try_from(bytes.len())?);
+            digests.push(<[u8;32]>::from(digest));
+            writer.write(&bytes,b)?;
+        }
+        let media_size=writer.written_extent().checked_sub(start).ok_or("E_LIMIT: actual 64-bit MOV media extent")?;
+        let table=crate::owned_codec::movie_table(width,height,scale,&ticks,duration,&offsets,&sizes)?;
+        if table.len()>metadata_grant{return Err("E_LIMIT: owned MOV sample table extent".into());}
+        writer.write(&table,b)?;
+        writer.write_at(start.checked_add(8).ok_or("E_LIMIT: actual MOV media size field")?,&media_size.to_be_bytes(),b)?;
+        drop(table);drop(sizes);drop(offsets);drop(ticks);
+        let receipt=crate::owned_video::observe_private_movie(&mut writer,&digests,&schedule,
+            (u32::try_from(width)?,u32::try_from(height)?),cap,metadata_grant,b)?;
+        let reference=writer.finish(b)?;
+        Ok(json!({"bytes":reference,"sha256":reference["sha256"],"mime":"video/quicktime","format":"mov",
+            "metadata":{"extent":[width,height],"frameCount":frames.len(),"plays":1,"exactRationalDelays":true,
+                "sourceFramesReopened":true,"losslessPngSamples":true,"byteObservation":receipt,
+                "admittedFramePixels":pixels,"artisticAcceptance":"pending"}}))
+    })();
+    b.limits.memory_bytes=memory;result
+}
+
 pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     b.charge(0,0)?;
+    if program["format"]=="mov"{return encode_movie(program,inputs,binding,namespace,revision,b);}
     let media=&inputs["media"];
     if media["schema"]!="asterion.native-animation-frames/1"||program["format"]!="apng"{
         return Err("E_TYPE: retained-frame APNG operation".into());

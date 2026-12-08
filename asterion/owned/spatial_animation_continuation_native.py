@@ -42,10 +42,13 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction,
     call = lambda name,*args: Call("spatialTask."+name,*args)
     rat = lambda value, numerator, denominator: {"op":"rational","value":value,
         "scale":R(numerator=numerator,denominator=denominator)}
+    mov=Q("eq",G(V("captured"),"/outputFormat"),C("mov"))
+    clock_max=T(mov,C(2**32-1),C(65535))
     define("frame-grant",["captured"],Require(Both(Q("gt",G(V("captured"),"/frameCount"),C(0)),
         Q("le",G(V("captured"),"/frameCount"),C(policy["maximumFrames"])),
-        Q("eq",G(V("captured"),"/outputFormat"),C("apng"))),G(V("captured"),"/frameCount"),
-        "actual-long-spatial-frame-and-export-grant"))
+        Q("in",G(V("captured"),"/outputFormat"),C(["apng","mov"])),
+        T(mov,Q("ne",G(V("captured"),"/playback",C("auto")),C("repeat")),C(True))),G(V("captured"),"/frameCount"),
+        "actual-long-spatial-frame-grant-and-MOV-does-not-embed-repeats"))
     define("render-state",["captured","prepared"],L([
         ("count",call("frame-grant",V("captured"))),
         ("solved",Require(G(V("prepared"),"/converged"),G(V("prepared"),"/solved"),
@@ -53,8 +56,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction,
         ("motion",G(V("prepared"),"/motion")),
         ("delay",rat(G(V("motion"),"/duration"),C(1),V("count"))),
         ("exactClock",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),
-            Q("le",G(V("delay"),"/numerator"),C(65535)),Q("le",G(V("delay"),"/denominator"),C(65535))),
-            V("delay"),"actual-long-APNG-with-exact-frame-clock")),
+            Q("le",G(V("delay"),"/numerator"),clock_max),Q("le",G(V("delay"),"/denominator"),clock_max)),
+            V("delay"),"actual-long-spatial-exact-frame-clock")),
         ("animated",Call("motion.timeline",G(V("prepared"),"/scene"),V("motion"),V("solved"),G(V("captured"),"/motionSources",C([])))),
     ],R(schema=C("asterion.spatial-render-state/1"),scene=G(V("prepared"),"/scene"),animated=V("animated"),motion=V("motion"),
         solved=V("solved"),observations=G(V("prepared"),"/observations"),view=G(V("prepared"),"/view"),
@@ -173,7 +176,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction,
         spatialRevision=R(schema=C("asterion.spatial-animation-native-state/1"),producer=C(operation),restScene=G(state,"/scene"),
             motionPins=Map(G(state,"/observations"),G(V("item"),"/pin")),correction=G(state,"/verifiedEdit")),
         empiricalAcceptance=C("pending"))
-    final=native_result("E04",namespace,plan,payload=payload,construction=construction,encoded=V("encoded"),format_="apng",medium="media:animation")
+    final=native_result("E04",namespace,plan,payload=payload,construction=construction,encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation")
     define("finish",["state","captured"],L([
         ("initial",call("render",state,C({"numerator":0,"denominator":1}))),
         ("initialPng",invoke("spatial_frame_png",R(media=R(width=C(width),height=C(height),frames=List(G(V("initial"),"/rgba")))))),
@@ -185,10 +188,11 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction,
             R(namespace=C(namespace),revision=G(V("captured"),"/revision"),operation=C(operation)))),
         ("allMotions",Require(Both(G(V("verified"),"/complete"),G(V("verified"),"/coherent")),C(True),
             "all-selected-Motion-obligations-over-the-actual-retained-spatial-path")),
-        ("loop",Call("animation.loop",G(V("captured"),"/playback",C("auto")),Both(G(state,"/motion/periodic"),
+        ("loop",Call("animation.loop",T(mov,C("once"),G(V("captured"),"/playback",C("auto"))),Both(G(state,"/motion/periodic"),
             Q("eq",G(V("initial"),"/rgba"),G(V("terminal"),"/rgba"))))),
-        ("encoded",invoke("spatial_frames_apng",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
-            frames=Map(G(state,"/frames"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1)))))),
+        ("frameManifest",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
+            frames=Map(G(state,"/frames"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1))))),
+        ("encoded",T(mov,invoke("spatial_frames_mov",V("frameManifest")),invoke("spatial_frames_apng",V("frameManifest")))),
         ("final",_request(final,V("captured"))),
     ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
     staged=Q("eq",G(state,"/schema"),solve_schema)

@@ -102,26 +102,23 @@ fn full_atom(kind:&[u8;4],version:u8,flags:u32,body:&[u8])->Result<Vec<u8>>{
 fn movie_matrix()->Vec<u8>{[0x0001_0000u32,0,0,0,0x0001_0000,0,0,0,0x4000_0000].iter().flat_map(|x|x.to_be_bytes()).collect()}
 fn gcd(mut a:u64,mut b:u64)->u64{while b!=0{let r=a%b;a=b;b=r;}a}
 
-/// A conventional QuickTime movie with lossless, independently decodable PNG
-/// samples. The native frame schedule is preserved as exact stts durations;
-/// there is no duplicated terminal frame, hidden frame-rate rounding, lossy
-/// chroma conversion, or dependency on an acquired video model.
-/// Atom and sample definitions: developer.apple.com/documentation/quicktime-file-format.
-fn movie(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
-    let schedule=durations.as_array().filter(|v|!v.is_empty()&&v.len()==frames.len()).ok_or("E_TYPE: exact video frame schedule")?;
+pub(crate) fn movie_clock(count:usize,durations:&Value)->Result<(u64,Vec<u32>,u64)>{
+    let schedule=durations.as_array().filter(|v|!v.is_empty()&&v.len()==count).ok_or("E_TYPE: exact video frame schedule")?;
     let times=schedule.iter().map(rational).collect::<Result<Vec<_>>>()?;
     let scale=times.iter().try_fold(1u64,|scale,(_,den)|scale.checked_div(gcd(scale,*den)).and_then(|n|n.checked_mul(*den)).filter(|n|*n<=u64::from(u32::MAX)).ok_or("E_RANGE: exact video time scale"))?;
     let ticks=times.iter().map(|(n,d)|n.checked_mul(scale/d).and_then(|n|u32::try_from(n).ok()).ok_or_else(||"E_RANGE: exact video sample duration".into())).collect::<Result<Vec<_>>>()?;
     let duration=ticks.iter().try_fold(0u64,|a,n|a.checked_add(u64::from(*n)).ok_or("E_LIMIT: movie duration"))?;
-    let sample_count=u32::try_from(frames.len())?;let w=u16::try_from(width).map_err(|_|"E_RANGE: QuickTime video width")?;let h=u16::try_from(height).map_err(|_|"E_RANGE: QuickTime video height")?;
-    let mut ftyp=b"qt  ".to_vec();ftyp.extend_from_slice(&0u32.to_be_bytes());ftyp.extend_from_slice(b"qt  ");let ftyp=atom(b"ftyp",&ftyp)?;
-    // The media data atom uses its 64-bit size form, so large outputs retain
-    // their correct offsets without a second encoding or a 4-GiB wraparound.
-    let mut mdat=Vec::new();let mut offsets=Vec::new();let mut sizes=Vec::new();
-    for frame in frames{b.charge(u64::try_from(frame.len())?,c)?;let sample=png(frame,width,height)?;b.reserve(u64::try_from(sample.len())?)?;
-        offsets.push(u64::try_from(ftyp.len())?.checked_add(16).and_then(|n|n.checked_add(mdat.len()as u64)).ok_or("E_LIMIT: movie sample offset")?);
-        sizes.push(u32::try_from(sample.len()).map_err(|_|"E_RANGE: video sample byte count")?);mdat.extend_from_slice(&sample);
-    }
+    Ok((scale,ticks,duration))
+}
+pub(crate) fn movie_header()->Result<Vec<u8>>{
+    let mut ftyp=b"qt  ".to_vec();ftyp.extend_from_slice(&0u32.to_be_bytes());ftyp.extend_from_slice(b"qt  ");
+    atom(b"ftyp",&ftyp)
+}
+pub(crate) fn movie_table(width:usize,height:usize,scale:u64,ticks:&[u32],duration:u64,offsets:&[u64],sizes:&[u32])->Result<Vec<u8>>{
+    let sample_count=u32::try_from(ticks.len())?;
+    if offsets.len()!=ticks.len()||sizes.len()!=ticks.len(){return Err("E_TYPE: complete movie tables".into());}
+    let w=u16::try_from(width).map_err(|_|"E_RANGE: QuickTime video width")?;
+    let h=u16::try_from(height).map_err(|_|"E_RANGE: QuickTime video height")?;
     let mut mvhd=Vec::new();mvhd.extend_from_slice(&[0;16]);mvhd.extend_from_slice(&(scale as u32).to_be_bytes());mvhd.extend_from_slice(&duration.to_be_bytes());
     mvhd.extend_from_slice(&0x0001_0000u32.to_be_bytes());mvhd.extend_from_slice(&0x0100u16.to_be_bytes());mvhd.extend_from_slice(&[0;10]);mvhd.extend(movie_matrix());mvhd.extend_from_slice(&[0;24]);mvhd.extend_from_slice(&2u32.to_be_bytes());
     let mut tkhd=Vec::new();tkhd.extend_from_slice(&[0;16]);tkhd.extend_from_slice(&1u32.to_be_bytes());tkhd.extend_from_slice(&[0;4]);tkhd.extend_from_slice(&duration.to_be_bytes());tkhd.extend_from_slice(&[0;16]);tkhd.extend(movie_matrix());tkhd.extend_from_slice(&(u32::from(w)<<16).to_be_bytes());tkhd.extend_from_slice(&(u32::from(h)<<16).to_be_bytes());
@@ -131,7 +128,7 @@ fn movie(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,b:&mut Budg
     sample.extend_from_slice(&0x0048_0000u32.to_be_bytes());sample.extend_from_slice(&0x0048_0000u32.to_be_bytes());sample.extend_from_slice(&[0;4]);sample.extend_from_slice(&1u16.to_be_bytes());
     let mut compressor=[0u8;32];compressor[0]=3;compressor[1..4].copy_from_slice(b"PNG");sample.extend_from_slice(&compressor);sample.extend_from_slice(&32u16.to_be_bytes());sample.extend_from_slice(&(-1i16).to_be_bytes());
     let mut stsd=1u32.to_be_bytes().to_vec();stsd.extend(atom(b"png ",&sample)?);
-    let mut runs=Vec::<(u32,u32)>::new();for delta in ticks{if let Some((count,last))=runs.last_mut(){if *last==delta&&*count<u32::MAX{*count+=1;continue;}}runs.push((1,delta));}
+    let mut runs=Vec::<(u32,u32)>::new();for &delta in ticks{if let Some((count,last))=runs.last_mut(){if *last==delta&&*count<u32::MAX{*count+=1;continue;}}runs.push((1,delta));}
     let mut stts=u32::try_from(runs.len())?.to_be_bytes().to_vec();for(count,delta)in runs{stts.extend_from_slice(&count.to_be_bytes());stts.extend_from_slice(&delta.to_be_bytes());}
     let stsc=[1u32,1,1,1].iter().flat_map(|v|v.to_be_bytes()).collect::<Vec<_>>();
     let mut stsz=0u32.to_be_bytes().to_vec();stsz.extend_from_slice(&sample_count.to_be_bytes());for size in sizes{stsz.extend_from_slice(&size.to_be_bytes());}
@@ -141,7 +138,23 @@ fn movie(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,b:&mut Budg
     let mut minf=full_atom(b"vmhd",0,1,&[0;8])?;minf.extend(atom(b"dinf",&full_atom(b"dref",0,0,&dref)?)?);minf.extend(atom(b"stbl",&table)?);
     let mut mdia=full_atom(b"mdhd",1,0,&mdhd)?;mdia.extend(full_atom(b"hdlr",0,0,&handler)?);mdia.extend(atom(b"minf",&minf)?);
     let mut track=full_atom(b"tkhd",1,7,&tkhd)?;track.extend(atom(b"mdia",&mdia)?);let mut moov=full_atom(b"mvhd",1,0,&mvhd)?;moov.extend(atom(b"trak",&track)?);
-    let mut output=ftyp;output.extend_from_slice(&1u32.to_be_bytes());output.extend_from_slice(b"mdat");output.extend_from_slice(&u64::try_from(mdat.len().checked_add(16).ok_or("E_LIMIT: video data extent")?)?.to_be_bytes());output.extend_from_slice(&mdat);output.extend(atom(b"moov",&moov)?);
+    atom(b"moov",&moov)
+}
+/// Conventional PNG-in-MOV with exact native sample timing.
+fn movie(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    let (scale,ticks,duration)=movie_clock(frames.len(),durations)?;
+    let ftyp=movie_header()?;
+    // The media data atom uses its 64-bit size form, so large outputs retain
+    // their correct offsets without a second encoding or a 4-GiB wraparound.
+    let mut mdat=Vec::new();let mut offsets=Vec::new();let mut sizes=Vec::new();
+    for frame in frames{b.charge(u64::try_from(frame.len())?,c)?;let sample=png(frame,width,height)?;b.reserve(u64::try_from(sample.len())?)?;
+        offsets.push(u64::try_from(ftyp.len())?.checked_add(16).and_then(|n|n.checked_add(mdat.len()as u64)).ok_or("E_LIMIT: movie sample offset")?);
+        sizes.push(u32::try_from(sample.len()).map_err(|_|"E_RANGE: video sample byte count")?);mdat.extend_from_slice(&sample);
+    }
+    let table=movie_table(width,height,scale,&ticks,duration,&offsets,&sizes)?;
+    let mut output=ftyp;output.extend_from_slice(&1u32.to_be_bytes());output.extend_from_slice(b"mdat");
+    output.extend_from_slice(&u64::try_from(mdat.len().checked_add(16).ok_or("E_LIMIT: video data extent")?)?.to_be_bytes());
+    output.extend_from_slice(&mdat);output.extend(table);
     b.release(u64::try_from(mdat.len())?);Ok(output)
 }
 /// Standard FLAC/WAVE speaker ordering for file-owned conventional profiles.

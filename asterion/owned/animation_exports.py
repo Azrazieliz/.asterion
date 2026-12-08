@@ -15,6 +15,11 @@ def format_control():
         "options": [{"value": name, "label": {"apng": "APNG", "gif": "GIF", "ugoira": "Ugoira", "mov": "Video (MOV)"}[name]} for name in FORMATS]}
 
 
+def stream_format_control():
+    control=format_control()
+    return {**control,"options":[option for option in control["options"] if option["value"] in ("apng","mov")]}
+
+
 def playback_control():
     return {"id": "playback", "label": "Playback", "type": "choice", "default": "auto",
         "options": [{"value": "auto", "label": "Repeat if verified"}, {"value": "once", "label": "Play once"},

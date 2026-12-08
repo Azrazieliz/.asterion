@@ -342,7 +342,7 @@ class ExecutableNativeConstructor:
                         from .motion_verification_native import related_verifier
                         gif=gif_policy(profile["gif"])
                         controls=[{"id":"duration","label":"Duration","type":"number","minimum":0.001,"units":"seconds","default":profile["duration"]},format_control()]
-                        from .animation_exports import playback_control
+                        from .animation_exports import playback_control, stream_format_control
                         controls.append(playback_control())
                         native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",playCountInput="plays",plays=1,gifPolicy=gif)
                         native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit")
@@ -363,6 +363,9 @@ class ExecutableNativeConstructor:
                                 "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation","nativeWindow"],
                                     nullable=["nativeTail","anchor","overlapObservation"])})
                             native_entries["export_animation_windows"]=codec(prefix+"complete-stream-planar-animation","apng",layout="animation-frames",
+                                maximumFrames=window_policy["maximumFrames"],maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2])
+                            native_entries["export_animation_windows_mov"]=codec(prefix+"complete-stream-planar-mov","mov",layout="animation-frames",
                                 maximumFrames=window_policy["maximumFrames"],maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
                                 maximumFramePixels=extent[1]*extent[2])
                             long_operation="produce/planar-animation-task/"+label
@@ -386,7 +389,7 @@ class ExecutableNativeConstructor:
                                     "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,
                                     "multiple":True,"required":False}],
                                 "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
-                                    "maximum":window_policy["maximumFrames"],"default":extent[0]},playback_control()],
+                                    "maximum":window_policy["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control()],
                                 "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         from .artwork_motion_native import artwork_schema
                         artwork=profile["artwork"]
@@ -477,6 +480,9 @@ class ExecutableNativeConstructor:
                             native_entries["spatial_frames_apng"]=codec(prefix+"complete-stream-spatial","apng",layout="animation-frames",
                                 maximumFrames=long_render["maximumFrames"],maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],
                                 maximumFramePixels=extent[1]*extent[2])
+                            native_entries["spatial_frames_mov"]=codec(prefix+"complete-stream-spatial-mov","mov",layout="animation-frames",
+                                maximumFrames=long_render["maximumFrames"],maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2])
                             staged="produce/spatial-render-task/"+label
                             long_defaults={**spatial_defaults,"frameCount":extent[0],"outputFormat":"apng"}
                             request_contract=contract(staged+"/request",["instruction","seed","revision",*long_defaults],
@@ -492,7 +498,7 @@ class ExecutableNativeConstructor:
                                 "actions":{"produce":spatial_action},"actionLabels":{"produce":"Render recoverable spatial animation"},
                                 "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,
                                 "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
-                                    "maximum":long_render["maximumFrames"],"default":extent[0]},playback_control()],
+                                    "maximum":long_render["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control()],
                                 "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         assembly.object("production/spatial/"+label,"owned:production-interface",{
                             "title":"Spatial animation","description":"Actual scene-specific construction, native motion equations and retained physical trajectory",

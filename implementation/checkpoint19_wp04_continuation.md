@@ -548,6 +548,13 @@ continuation. No other branch is merged or changed.
   task can invoke the public-stage kernel. Work inside a Newton iteration,
   a verification interval or a generated candidate still reruns on interruption.
 
+- Long planar and spatial E04 now offer both APNG and conventional
+  PNG-in-MOV. MOV copies the exact journal pictures through a bounded private
+  spool, reopens the actual track index, verifies every decoded PNG/digest,
+  exact rational sample time and complete payload coverage, then publishes.
+  Embedded repeat remains APNG-only. The deferred fixture includes a
+  fraction the APNG clock cannot represent.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
