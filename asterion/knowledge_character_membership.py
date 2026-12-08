@@ -148,6 +148,13 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
                 fail("invalid_character_membership", "Bound spatial separation work and strictly positive calibrated independent hidden-patch separation")
             spec.update(alternateFitPairs=alternates,maximumSupplementalPatchComparisons=comparisons,
                 minimumSupplementalSeparationMetres=gap)
+            triangle_pairs=counterpart.get("maximumSupplementalTrianglePairs")
+            if triangle_pairs is not None:
+                if type(triangle_pairs) is not int or not 1<=triangle_pairs<=4_194_304:
+                    fail("invalid_character_membership", "Bound independently compared triangle pairs for overlapping spatial envelopes")
+                spec["maximumSupplementalTrianglePairs"]=triangle_pairs
+        elif counterpart.get("maximumSupplementalTrianglePairs") is not None:
+            fail("unscoped_character_membership", "A supplemental triangle proof requires enrolled alternate originals")
         for name,lo,hi in (
             ("sampleStridePixels",2,32),("maximumWitnessRaysPerView",8,500_000),("maximumCandidateVertices",4,262_144),
             ("maximumCandidateFaces",2,524_288),("maximumIntersectionPairs",1,16_777_216),

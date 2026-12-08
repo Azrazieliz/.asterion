@@ -1985,6 +1985,22 @@ continuation. No other branch is merged or changed.
   tangent frames, discontinuity impulses and arbitrary changing contact
   networks remain outside this result. Future fixtures were not executed.
 
+- K01 bare-body reconstruction now accepts separately enrolled fit originals
+  as alternate editable charts and independently retraces every withheld
+  original before assembly. It selects only patches whose full uncertain
+  extents are separated from the primary and competing charts, preserving
+  both exact fit-pair and depth-content provenance. An optional separately
+  bounded exact triangle pass decides separation when broad boxes overlap:
+  the finite-radius comparison includes every source corner's calibrated
+  positional error and the signed positive gap. An exhausted proof installs
+  no supplemental charts; no overlapping hypotheses are merged.
+- Signed planar K06 soft-target fades now scale actual controller stiffness
+  and damping together using a C1 gain. The owner's position and velocity
+  targets stay fixed by the retimed source law. Independent ordinal
+  Bernstein bounds and actual solved state verify delivery per solver
+  step. Continuous coupled balance between those steps is not claimed.
+  These future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
@@ -2007,8 +2023,9 @@ continuation. No other branch is merged or changed.
   source-driven topology/acquisition remain.
 - K01 / ASRC-012: `native/src/owned_plate_observation.rs` and K01 native
   surface completion now isolate actual body/equipment, reconstruct some
-  independently evidenced hidden content and bind some measured alternate
-  poses to an actual reusable rig. Autonomous semantic regions, general
+  independently evidenced hidden content from multiple independently
+  checked views and bind some measured alternate poses to an actual reusable
+  rig. Autonomous semantic regions, general
   concave/hidden topology repair, broadly calibrated materials, and
   decomposition where the evidence does not isolate a body or item remain.
 - E04: `asterion/owned/artwork_motion_native.py` has scoped inverse planar

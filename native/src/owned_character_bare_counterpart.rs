@@ -3,12 +3,12 @@
 //! paired originals are re-observed against the emitted first-hit triangles.
 use super::{count,positive,size,BareRays,Pair};
 use super::super::{camera_sign,project,trace_with_uncertainty,Interval,Matrix,Pixel,Point};
-use crate::{native_geometry::{orientation_2d,Bvh},owned_inference::Budget,Result};
+use crate::{native_geometry::{exact_triangle_envelopes,orientation_2d,Bvh},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 pub(super) struct Settings{
-    primary:String,alternates:Vec<String>,supplemental_checks:usize,supplemental_gap:f64,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
+    primary:String,alternates:Vec<String>,supplemental_checks:usize,supplemental_triangles:usize,supplemental_gap:f64,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
     min_check_pixels:usize,min_check_pairs:usize,max_span:f64,max_edge:f64,max_vertex_error:f64,max_disagreement:f64,
 }
 impl Settings {
@@ -30,8 +30,9 @@ impl Settings {
         }
         let supplemental_checks=if alternates.is_empty(){0}else{size(&scope["maximumSupplementalPatchComparisons"])?};
         let supplemental_gap=if alternates.is_empty(){0.}else{positive(&scope["minimumSupplementalSeparationMetres"])?};
-        if supplemental_checks>1048576||supplemental_gap>0.1{return Err("E_LIMIT: admitted disjoint bare-body supplemental work and separation".into());}
-        let out=Self{primary:primary.into(),alternates,supplemental_checks,supplemental_gap,stride:size(&scope["sampleStridePixels"])?,max_rays:size(&scope["maximumWitnessRaysPerView"])?,
+        let supplemental_triangles=if scope["maximumSupplementalTrianglePairs"].is_null(){0}else{size(&scope["maximumSupplementalTrianglePairs"])?};
+        if supplemental_checks>1048576||supplemental_gap>0.1||supplemental_triangles>4194304||(alternates.is_empty()&&supplemental_triangles>0){return Err("E_LIMIT: admitted disjoint bare-body supplemental work and separation".into());}
+        let out=Self{primary:primary.into(),alternates,supplemental_checks,supplemental_triangles,supplemental_gap,stride:size(&scope["sampleStridePixels"])?,max_rays:size(&scope["maximumWitnessRaysPerView"])?,
             max_vertices:size(&scope["maximumCandidateVertices"])?,max_faces:size(&scope["maximumCandidateFaces"])?,
             max_pairs:size(&scope["maximumIntersectionPairs"])?,min_fit_pixels:size(&scope["minimumFitPixelsPerFace"])?,
             min_check_pixels:size(&scope["minimumHeldoutPixelsPerFace"])?,min_check_pairs:size(&scope["minimumHeldoutPairs"])?,
@@ -322,7 +323,7 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
                 b.reserve(256)?;
                 charts.push(chart);
             }
-            let supplemental=select_disjoint(&output["patches"],&charts,s.supplemental_checks,s.supplemental_gap,b,c)?;
+            let supplemental=select_disjoint(&output["patches"],&charts,s.supplemental_checks,s.supplemental_triangles,s.supplemental_gap,b,c)?;
             output["alternateFitCharts"]=Value::Array(charts);
             output["multiViewSupplement"]=supplemental;
             if output["multiViewSupplement"]["patches"].as_array().is_some_and(|v|!v.is_empty()){
@@ -402,12 +403,69 @@ fn measured_bounds(patch:&Value,b:&mut Budget,c:&AtomicBool)->Result<[Interval;3
     Ok(out)
 }
 
-fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,gap:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn separated_axis(a:[Interval;3],z:[Interval;3],gap:f64)->bool{
+    (0..3).any(|axis|Interval::exact(a[axis].lo).sub(Interval::exact(z[axis].hi)).lo>gap
+        ||Interval::exact(z[axis].lo).sub(Interval::exact(a[axis].hi)).lo>gap)
+}
+type MeasuredFace=([Point;3],f64,[Interval;3]);
+fn measured_triangles(patch:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<MeasuredFace>>{
+    let p=patch["geometry"]["vertices"].as_array().ok_or("E_INTEGRITY: measured supplemental triangle positions")?;
+    let rays=patch["actualSourceVertexRays"].as_array().filter(|v|v.len()==p.len())
+        .ok_or("E_INTEGRITY: every actual supplemental vertex must retain its uncertainty")?;
+    let faces=patch["geometry"]["triangles"].as_array().filter(|v|!v.is_empty())
+        .ok_or("E_INTEGRITY: actual measured supplemental triangle incidence")?;
+    b.reserve(u64::try_from(faces.len())?.checked_mul(192).ok_or("E_LIMIT: actual supplemental triangle proof workspace")?)?;
+    let mut result=Vec::new();result.try_reserve_exact(faces.len())?;
+    for row in faces{
+        b.charge(72,c)?;
+        let corners=row.as_array().filter(|v|v.len()==3).ok_or("E_INTEGRITY: measured three-corner face")?;
+        let mut points=[[0.;3];3];let mut error=0f64;
+        for i in 0..3{
+            let index=count(&corners[i])?;
+            points[i]=super::super::tuple::<3>(p.get(index).ok_or("E_INTEGRITY: measured native supplemental face index")?)?;
+            let uncertainty=rays[index]["worldCoordinateL1UncertaintyMetres"].as_f64().filter(|v|v.is_finite()&&*v>=0.)
+                .ok_or("E_INTEGRITY: admitted metric supplemental uncertainty")?;
+            error=error.max(uncertainty);
+        }
+        let bounds=std::array::from_fn(|axis|{
+            let lo=points.iter().map(|p|p[axis]).fold(f64::INFINITY,f64::min);
+            let hi=points.iter().map(|p|p[axis]).fold(f64::NEG_INFINITY,f64::max);
+            Interval::enclosing(lo,hi).add(Interval::enclosing(-error,error))
+        });
+        if bounds.iter().any(|v|!v.finite()){return Err("E_INTEGRITY: finite actual supplemental triangle envelope".into());}
+        result.push((points,error,bounds));
+    }
+    Ok(result)
+}
+enum Separation{Strict,Competing,Exhausted}
+fn triangle_separation(a:&Value,z:&Value,gap:f64,triangles:&mut usize,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Separation>{
+    b.with_live_scope(|b|{
+        let first=measured_triangles(a,b,c)?;
+        let second=measured_triangles(z,b,c)?;
+        for &(one,ra,ab) in &first{for &(two,rz,zb) in &second{
+            b.charge(24,c)?;
+            if *triangles==maximum{return Ok(Separation::Exhausted);}
+            *triangles+=1;
+            if separated_axis(ab,zb,gap){continue;}
+            // Barycentric deformation can move any point at most the
+            // maximum enrolled vertex uncertainty. Testing against the
+            // outward sum proves disjoint whole patches without aligning
+            // views, identifying a seam, or welding conflicting geometry.
+            let enlarged=Interval::exact(ra).add(Interval::exact(gap));
+            if !enlarged.finite(){return Ok(Separation::Competing);}
+            if exact_triangle_envelopes(one,two,[enlarged.hi,rz],None,None,b,c)?.thickness!=Ordering::Greater{
+                return Ok(Separation::Competing);
+            }
+        }}
+        Ok(Separation::Strict)
+    })
+}
+fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,maximum_triangles:usize,gap:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let mut candidates=Vec::new();
         let mut envelope=Vec::new();
         for patch in primary.as_array().ok_or("E_INTEGRITY: primary exact bare-body patches")?{
-            b.reserve(128)?;envelope.push(measured_bounds(patch,b,c)?);
+            b.reserve(128)?;envelope.push((patch,measured_bounds(patch,b,c)?));
         }
         let fixed=envelope.len();
         for (i,chart) in alternate.iter().enumerate(){
@@ -415,26 +473,30 @@ fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,gap:f64,b:&mu
             for (p,patch) in patches.iter().enumerate(){
                 b.reserve(256)?;
                 candidates.push((i,p));
-                envelope.push(measured_bounds(patch,b,c)?);
+                envelope.push((patch,measured_bounds(patch,b,c)?));
             }
         }
-        let mut retained=Vec::new();let mut rejected=Vec::new();let mut comparisons=0usize;
+        let mut retained=Vec::new();let mut rejected=Vec::new();let mut comparisons=0usize;let mut triangles=0usize;
+        let exhausted=|comparisons:usize,triangles:usize|json!({"state":"unresolved-incomplete-supplemental-spatial-verification",
+            "patches":[],"comparisons":comparisons,"trianglePairsInspected":triangles,
+            "allAlternateChartsRetained":true,"overlappingGeometryMerged":false});
         for (i,&(chart,patch)) in candidates.iter().enumerate(){
             let full=fixed+i;
             let mut witness=None;
-            for (other,z) in envelope.iter().enumerate(){
+            for (other,&(geometry,z)) in envelope.iter().enumerate(){
                 if full==other{continue;}
-                if comparisons==maximum{
-                    return Ok(json!({"state":"unresolved-incomplete-supplemental-spatial-verification",
-                        "patches":[],"comparisons":comparisons,"allAlternateChartsRetained":true,"overlappingGeometryMerged":false}));
-                }
+                if comparisons==maximum{return Ok(exhausted(comparisons,triangles));}
                 comparisons+=1;b.charge(64,c)?;
-                let a=envelope[full];
-                if !(0..3).any(|axis|Interval::exact(a[axis].lo).sub(Interval::exact(z[axis].hi)).lo>gap
-                    ||Interval::exact(z[axis].lo).sub(Interval::exact(a[axis].hi)).lo>gap){
-                    witness=Some(other);
-                    break;
+                let (candidate,a)=envelope[full];
+                if separated_axis(a,z,gap){continue;}
+                if maximum_triangles>0{
+                    match triangle_separation(candidate,geometry,gap,&mut triangles,maximum_triangles,b,c)?{
+                        Separation::Strict=>continue,
+                        Separation::Exhausted=>return Ok(exhausted(comparisons,triangles)),
+                        Separation::Competing=>{}
+                    }
                 }
+                witness=Some(other);break;
             }
             b.reserve(1536)?;
             let locator=json!({"chart":chart,"patch":patch,"sourceFitPair":alternate[chart]["sourceFitPair"],
@@ -449,7 +511,7 @@ fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,gap:f64,b:&mu
         let accepted=retained.len();
         Ok(json!({"state":if accepted>0{"independent-disjoint-supplemental-bare-body-available"}else{"unresolved-no-independently-separated-extra-patches"},
             "patches":retained,"overlappingAlternatives":rejected,"minimumSeparationMetres":gap,"comparisons":comparisons,
-            "allAlternateChartsRetained":true,"overlappingGeometryMerged":false}))
+            "trianglePairsInspected":triangles,"allAlternateChartsRetained":true,"overlappingGeometryMerged":false}))
     }).and_then(|result|{
         let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(bytes)?;Ok(result)
@@ -469,17 +531,37 @@ mod tests{
         let primary=json!([patch(0.)]);
         let charts=[json!({"sourceFitPair":"alternate-measured-native-view","sourceFitBareSha256":"a".repeat(64),
             "patches":[patch(0.5025),patch(2.)]})];
-        let result=select_disjoint(&primary,&charts,64,0.001,&mut Budget::new(1<<24,1<<18),&AtomicBool::new(false)).unwrap();
+        let result=select_disjoint(&primary,&charts,64,0,0.001,&mut Budget::new(1<<24,1<<18),&AtomicBool::new(false)).unwrap();
         assert_eq!(result["patches"][0]["patch"],1);
         assert_eq!(result["overlappingAlternatives"][0]["candidate"]["patch"],0);
         assert_eq!(result["overlappingAlternatives"][0]["competesWithinUncertaintyWith"]["primaryPatch"],0);
         assert_eq!(result["overlappingGeometryMerged"],false);
     }
     #[test]
+    fn exact_triangle_extent_separates_overlapping_broad_bounds_without_merging_charts(){
+        let patch=|vertices:[[f64;3];3],error:f64|json!({
+            "geometry":{"vertices":vertices,"triangles":[[0,1,2]]},
+            "actualSourceVertexRays":vec![json!({"worldCoordinateL1UncertaintyMetres":error});3]
+        });
+        let primary=json!([patch([[0.,0.,1.],[2.,0.,1.],[0.,2.,1.]],0.001)]);
+        let alternate=[[2.,2.,1.],[0.5,2.,1.],[2.,0.5,1.]];
+        let chart=|error|[json!({"sourceFitPair":"other-exact-camera", "patches":[patch(alternate,error)]})];
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let broad=select_disjoint(&primary,&chart(0.001),64,0,0.01,&mut b,&c).unwrap();
+        assert_eq!(broad["patches"],json!([]));
+        let exact=select_disjoint(&primary,&chart(0.001),64,1,0.01,&mut b,&c).unwrap();
+        assert_eq!(exact["patches"][0]["patch"],0);
+        assert_eq!(exact["trianglePairsInspected"],1);
+        assert_eq!(exact["overlappingGeometryMerged"],false);
+        let with_large_uncertainty=select_disjoint(&primary,&chart(0.4),64,1,0.01,&mut b,&c).unwrap();
+        assert_eq!(with_large_uncertainty["patches"],json!([]));
+    }
+
+    #[test]
     fn bounded_supplement_never_uses_an_incomplete_disjoint_proof(){
         let primary=json!([patch(0.)]);
         let charts=[json!({"sourceFitPair":"fresh","patches":[patch(2.),patch(4.)]})];
-        let result=select_disjoint(&primary,&charts,1,0.001,&mut Budget::new(1<<24,1<<18),&AtomicBool::new(false)).unwrap();
+        let result=select_disjoint(&primary,&charts,1,0,0.001,&mut Budget::new(1<<24,1<<18),&AtomicBool::new(false)).unwrap();
         assert_eq!(result["state"],"unresolved-incomplete-supplemental-spatial-verification");
         assert!(result["patches"].as_array().unwrap().is_empty());
     }
