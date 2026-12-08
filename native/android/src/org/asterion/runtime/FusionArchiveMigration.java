@@ -23,7 +23,6 @@ import org.json.JSONObject;
  * It admits source bytes only. No schema guessing, canonical mapping,
  * activation, network transfer or replacement of the original archive. */
 public final class FusionArchiveMigration {
-    private static final long MAX_MEMBER_BYTES=8L*1024*1024;
     private static final int BUFFER=64*1024;
     private FusionArchiveMigration(){}
 
@@ -98,8 +97,10 @@ public final class FusionArchiveMigration {
                 for(int n=0;index<order.size()&&n<maximumMembers;n++,index++){
                     check(signal);
                     String name=order.get(index);ZipEntry entry=zip.getEntry(name);long bytes=exactMembers.getJSONObject(name).getLong("bytes");
-                    NexusCorpusClient.require(entry!=null&&bytes>0&&bytes<=MAX_MEMBER_BYTES&&entry.getSize()==bytes,
-                        "E_RESOURCE: original JSON member needs its exact bounded admission");
+                    // Native retain-member meters the exact expanded extent,
+                    // chunk storage, parsing and per-record working set.
+                    NexusCorpusClient.require(entry!=null&&bytes>0&&entry.getSize()==bytes,
+                        "E_INTEGRITY: original JSON member differs from the exact declared extent");
                     JSONObject result=streamMember(runtime,zip,entry,source,head,bytes,signal);
                     head=result.getString("revision");receipts.put(result);
                     if("reopen-required".equals(result.optString("sessionState"))){index++;break;}

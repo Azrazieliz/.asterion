@@ -88,79 +88,53 @@ pub(super) fn complete(store:&Store<'_, '_, '_>,state:&Value)->Result<()>{
     }Ok(())
 }
 
+#[path="canonical_legacy_stream.rs"] mod stream;
+
 pub(super) fn retain(store: &mut Store<'_, '_, '_>, state: &mut Value, action: &Value) -> Result<Option<Digest>> {
-    let name = operative::field(action, "member")?;
-    let entry = state["legacyMembers"].get(name).ok_or("E_AUTHORITY: Fusion JSON member not in the owner-pinned manifest")?;
+    let name=operative::field(action,"member")?;
+    let entry=state["legacyMembers"].get(name).ok_or("E_AUTHORITY: Fusion JSON member not in the owner-pinned manifest")?.clone();
     let length=entry["bytes"].as_u64().ok_or("E_SCHEMA: exact original Fusion JSON extent")?;
-    if length==0||length>MAX_SOURCE_PAGE||length>store.budget.borrow().limits.memory_bytes/16{
-        return Err("E_RESOURCE_EXHAUSTED: bounded raw Fusion JSON member".into());
-    }
-    let bytes:std::borrow::Cow<'_,[u8]>=match (action.get("memberJson"),action.get("memberFd")){
+    if length==0{return Err("E_SCHEMA: empty original JSON member".into());}
+    let mut admitted=read_map(store,&state["legacySources"])?;
+    if state["nextOrdinal"]!=0{return Err("E_CONFLICT: raw population is frozen when projection begins".into());}
+    let previous=admitted.get(store,name.as_bytes())?;
+    let pending=read_map(store,&state["legacyPendingRows"])?;
+    let (root,pending,count)=match (action.get("memberJson"),action.get("memberFd")){
         (Some(text),None)=>{
-            let raw=text.as_str().ok_or("E_SCHEMA: original Fusion JSON bytes")?.as_bytes();
-            store.budget.borrow_mut().charge(length/8+1,raw.len() as u64)?;
-            std::borrow::Cow::Borrowed(raw)
+            let raw=text.as_str().ok_or("E_SCHEMA: exact original JSON bytes")?.as_bytes();
+            stream::retain(store,std::io::Cursor::new(raw),name,&entry,pending,previous.is_some())?
         },
         (None,Some(fd))=>{
             #[cfg(target_os="android")]
             {
-                use std::io::Read;
                 let fd=i32::try_from(fd.as_u64().ok_or("E_TYPE: actual host-granted original JSON descriptor")?)?;
                 if fd<3{return Err("E_AUTHORITY: migration requires an owned live host descriptor".into());}
-                let mut input=std::fs::File::open(format!("/proc/self/fd/{fd}"))?;
-                let mut raw=Vec::new();raw.try_reserve_exact(usize::try_from(length)?)?;
-                raw.resize(usize::try_from(length)?,0);
-                for block in raw.chunks_mut(64<<10){
-                    let size=block.len() as u64;
-                    store.budget.borrow_mut().charge(size/8+1,size)?;
-                    input.read_exact(block)?;
-                }
-                let mut tail=[0u8;1];store.budget.borrow_mut().charge(1,1)?;
-                if input.read(&mut tail)?!=0{return Err("E_INTEGRITY: original JSON descriptor exceeded exact member extent".into());}
-                std::borrow::Cow::Owned(raw)
+                let input=std::fs::File::open(format!("/proc/self/fd/{fd}"))?;
+                stream::retain(store,input,name,&entry,pending,previous.is_some())?
             }
             #[cfg(not(target_os="android"))]
             {let _=fd;return Err("E_PERMISSION: a live archive descriptor is only admitted by the Android host".into());}
         },
         _=>return Err("E_TYPE: exactly one original JSON source is required".into()),
     };
-    let bytes=bytes.as_ref();
-    if bytes.len() as u64!=length || entry["sha256"] != format!("{:x}", Sha256::digest(bytes)) {
-        return Err("E_INTEGRITY: original Fusion JSON member differs from the owner pin".into());
-    }
-    // Reject ambiguous duplicate JSON keys, not only malformed syntax. Retain
-    // the exact original bytes rather than a reserialized parsed value.
-    let document=parse(bytes)?;
-    let mut admitted = read_map(store, &state["legacySources"])?;
-    if admitted.get(store, name.as_bytes())?.is_some() { return Ok(None); }
-    if state["nextOrdinal"]!=0{return Err("E_CONFLICT: raw population is frozen when projection begins".into());}
-    let mut pending=read_map(store,&state["legacyPendingRows"])?;
-    let count=visit_population(&document,entry,|pointer,row,id_field|{
-        store.budget.borrow_mut().charge(1,0)?;
-        let key=origin_key(name,pointer);
-        if pending.get(store,&key)?.is_some(){return Err("E_CONFLICT: overlapping original JSON record declarations".into());}
-        let identity=operative::field(row,id_field)?;
-        let record=json!({"member":name,"pointer":pointer,"canonicalId":identity,"precedence":entry["precedence"]});
-        let hash=raw_put(store,&record)?;pending=pending.insert(store,&key,hash)?;Ok(())
-    })?;
-    let raw = store.put(ChunkKind::NATIVE, bytes)?;
+    if previous.is_some(){return Ok(None);}
+    let raw=root.ok_or("E_INTEGRITY: exact streamed source evidence root")?;
     state["legacyPendingRows"]=map_ref(store,pending)?;
     state["legacyRawRowCount"]=json!(state["legacyRawRowCount"].as_u64().ok_or("E_INTEGRITY: original row progress")?
         .checked_add(count).ok_or("E_LIMIT: original raw population")?);
-    admitted = admitted.insert(store, name.as_bytes(), raw)?;
-    state["legacySources"] = map_ref(store, admitted)?;
-    state["legacySourceCount"] = json!(state["legacySourceCount"].as_u64().ok_or("E_INTEGRITY: legacy evidence progress")?
+    admitted=admitted.insert(store,name.as_bytes(),raw)?;
+    state["legacySources"]=map_ref(store,admitted)?;
+    state["legacySourceCount"]=json!(state["legacySourceCount"].as_u64().ok_or("E_INTEGRITY: legacy evidence progress")?
         .checked_add(1).ok_or("E_LIMIT: legacy evidence count")?);
     Ok(Some(raw))
 }
 
 // serde_json::Value normally accepts repeated keys with last-write semantics;
 // an archive evidence locator cannot attest which such value was intended.
-pub(super) fn parse(bytes: &[u8]) -> Result<Value> {
-    use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-    use std::fmt;
-    struct Strict(Value);
-    impl<'de> Deserialize<'de> for Strict {
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use std::fmt;
+struct Strict(Value);
+impl<'de> Deserialize<'de> for Strict {
         fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
             struct V;
             impl<'de> Visitor<'de> for V {
@@ -189,6 +163,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Value> {
             d.deserialize_any(V)
         }
     }
+pub(super) fn parse(bytes: &[u8]) -> Result<Value> {
     let Strict(value) = serde_json::from_slice(bytes)?;
     Ok(value)
 }
@@ -209,19 +184,27 @@ pub(super) fn origins(store: &mut Store<'_, '_, '_>, state: &mut Value, entry: &
         if pointer.len() > 4096 || link.get("record").is_none() {
             return Err("E_SCHEMA: exact Fusion JSON record pointer and projection evidence".into());
         }
-        if cached.as_ref().is_none_or(|(member, _)| member != name) {
-            *cached = None;
-            let hash = admitted.get(store, name.as_bytes())?.ok_or("E_INCOMPLETE: retain the original or correction JSON before using its rows")?;
-            let document = store.get(hash)?;
-            store.budget.borrow_mut().charge(document.bytes.len() as u64 / 8 + 1, 0)?;
-            *cached = Some((name.into(), parse(&document.bytes)?));
-        }
-        if cached.as_ref().and_then(|(_, data)| data.pointer(pointer)) != link.get("record") {
-            return Err("E_INTEGRITY: admitted Fusion JSON differs from the cited raw record".into());
-        }
+        let raw_root=admitted.get(store,name.as_bytes())?.ok_or("E_INCOMPLETE: retain the exact original or correction member before using its rows")?;
         let key=origin_key(name,pointer);
         let hash=pending.get(store,&key)?.ok_or("E_CONFLICT: source record was not independently enumerated or was already consumed")?;
         let source=raw_json(store,hash)?;
+        if let Some(record)=source.get("record"){
+            // The streamed parser itself extracted and stored this exact
+            // record from the checked source, not a supplied projection.
+            if Some(record)!=link.get("record"){return Err("E_INTEGRITY: streamed raw record differs from cited evidence".into());}
+        }else{
+            // Read old, bounded staging history without changing its bytes.
+            if cached.as_ref().is_none_or(|(member,_)|member!=name){
+                *cached=None;
+                let document=store.get(raw_root)?;
+                if document.kind!=ChunkKind::NATIVE{return Err("E_INTEGRITY: streamed source lacks its indexed raw record".into());}
+                store.budget.borrow_mut().charge(document.bytes.len()as u64/8+1,0)?;
+                *cached=Some((name.into(),parse(&document.bytes)?));
+            }
+            if cached.as_ref().and_then(|(_,data)|data.pointer(pointer))!=link.get("record"){
+                return Err("E_INTEGRITY: admitted Fusion JSON differs from cited raw record".into());
+            }
+        }
         if source["member"]!=name||source["pointer"]!=pointer||source["canonicalId"]!=expected{
             return Err("E_IDENTITY: original source record cannot be renumbered, misattributed or assigned to another identity".into());
         }
