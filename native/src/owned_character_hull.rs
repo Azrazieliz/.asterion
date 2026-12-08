@@ -117,6 +117,48 @@ const SIDES:[[[usize;3];4];6]=[
     [[0,0,0],[1,0,0],[1,0,1],[0,0,1]],[[0,1,0],[0,1,1],[1,1,1],[1,1,0]],
     [[0,0,0],[0,1,0],[1,1,0],[1,0,0]],[[0,0,1],[1,0,1],[1,1,1],[0,1,1]],
 ];
+// This checks independently reconstructed incidence, not the producer's
+// assumption that every exposed grid face necessarily forms a closed mesh.
+fn manifold(triangles:&[[usize;3]],vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let bytes=u64::try_from(triangles.len())?.checked_mul(1536)
+        .and_then(|v|v.checked_add(u64::try_from(vertices).ok()?.checked_mul(128)?)).ok_or("E_LIMIT: actual hull incidence workspace")?;
+    b.reserve(bytes)?;
+    let result=(||->Result<Option<Value>>{
+        let mut edges=BTreeMap::<[usize;2],(usize,i32)>::new();
+        let mut links=vec![BTreeMap::<usize,Vec<usize>>::new();vertices];
+        for (face,&triangle) in triangles.iter().enumerate(){
+            b.charge(96,c)?;
+            if triangle.iter().any(|id|*id>=vertices)||triangle[0]==triangle[1]||triangle[1]==triangle[2]||triangle[2]==triangle[0]{
+                return Ok(Some(json!({"reason":"invalid-face-incidence","face":face})));
+            }
+            for i in 0..3{
+                let [a,z,w]=[triangle[i],triangle[(i+1)%3],triangle[(i+2)%3]];
+                let key=[a.min(z),a.max(z)];let edge=edges.entry(key).or_insert((0,0));edge.0+=1;
+                edge.1+=if a<z{1}else{-1};
+                if edge.0>2{return Ok(Some(json!({"reason":"nonmanifold-edge","edge":key})));}
+                links[a].entry(z).or_default().push(w);links[a].entry(w).or_default().push(z);
+            }
+        }
+        for (edge,(uses,orientation)) in edges{
+            b.charge(8,c)?;
+            if uses!=2||orientation!=0{return Ok(Some(json!({"reason":"open-or-inconsistently-oriented-edge","edge":edge})));}
+        }
+        for (vertex,link) in links.iter().enumerate(){
+            let Some(first)=link.keys().next().copied()else{return Ok(Some(json!({"reason":"unused-vertex","vertex":vertex})));};
+            let mut queue=vec![first];let mut visited=BTreeSet::from([first]);
+            while let Some(next)=queue.pop(){
+                b.charge(24,c)?;
+                let degree=link.get(&next).ok_or("E_INVARIANT: actual vertex link must be reciprocal")?;
+                if degree.len()!=2||degree[0]==degree[1]{return Ok(Some(json!({"reason":"nonsimple-vertex-link","vertex":vertex})));}
+                for &adjacent in degree{if visited.insert(adjacent){queue.push(adjacent);}}
+            }
+            if visited.len()!=link.len(){return Ok(Some(json!({"reason":"disconnected-vertex-link","vertex":vertex})));}
+        }
+        Ok(None)
+    })();
+    b.release(bytes);result
+}
+
 pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let raw=request["views"].as_array().filter(|v|v.len()>=3).ok_or("E_EVIDENCE: multi-view and heldout silhouette witnesses")?;
@@ -126,6 +168,15 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     let origin=tuple::<3>(&request["origin"])?;let cell=positive(&request["cellMetres"])?;
     let axes=values(&request["grid"],3)?;let grid=[count(&axes[0])?,count(&axes[1])?,count(&axes[2])?];
     let cells=product(grid)?;if cells==0||cells>count(&policy["maximumCells"])?{return Err("E_LIMIT: actual silhouette grid".into());}
+    for axis in 0..3{
+        // Reject extent at floating-point scales at which two distinct grid
+        // corners materialize to the same metric point.
+        let far=origin[axis]+grid[axis]as f64*cell;
+        if !far.is_finite()||origin[axis]+cell<=origin[axis]||far-cell>=far||
+            cell<=origin[axis].abs().max(far.abs())*(4.*f64::EPSILON){
+            return Err("E_NUMERIC: distinguishable grid corners across the exact metric domain".into());
+        }
+    }
     let near=positive(&policy["minimumDepth"])?;let margin=positive(&policy["projectionMarginPixels"])?;
     let smallest_angle=positive(&policy["minimumRaySeparationSine"])?;
     let minimum_coverage=positive(&policy["minimumHeldoutCoverage"])?;
@@ -237,13 +288,18 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             b.reserve(384)?;triangles.extend([[ids[0],ids[1],ids[2]],[ids[0],ids[2],ids[3]]]);
         }
     }
+    let defect=manifold(&triangles,vertices.len(),b,c)?;
+    let qualified_mesh=defect.is_none();
     b.reserve(4096)?;
     Ok(json!({"state":"inferred-supported-envelope","canonicalMutation":false,"heldout":checks,
-        "representation":{"frame":frame,"units":"m","component":component,"vertices":vertices,"triangles":triangles,
+        "representation":{"frame":frame,"units":"m","component":component,
+            "vertices":qualified_mesh.then_some(vertices),"triangles":qualified_mesh.then_some(triangles),
             "cellMetres":cell,"origin":origin,"grid":grid,"possibleCells":occupied,
             "epistemic":"silhouette-constrained-outer-envelope; concavities and voxel occupancy are not observed",
-            "sourceEvidence":roots,"editableMeshCandidate":true,
-            "qualification":"heldout conservative projection, not manifold, material, or physical-solid certification"}}))
+            "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,
+            "shellVerification":{"state":if qualified_mesh{"closed-oriented-manifold-grid-shell"}else{"unresolved-nonmanifold-grid-shell"},
+                "firstCounterexample":defect,"scope":"directed edge pairs and connected simple vertex links"},
+            "qualification":"heldout conservative projection, not material or physical-solid certification"}}))
 }
 
 #[cfg(test)]
@@ -267,7 +323,17 @@ mod tests{
         assert_eq!(result["state"],"inferred-supported-envelope");
         assert_eq!(result["representation"]["possibleCells"],json!([[3,3,3]]));
         assert_eq!(result["representation"]["triangles"].as_array().unwrap().len(),12);
+        assert_eq!(result["representation"]["shellVerification"]["state"],"closed-oriented-manifold-grid-shell");
         input["views"][2]["spans"]=json!([[1,1,2]]);
         assert_eq!(carve(&input,&policy,&mut b,&c).unwrap()["reason"],"independent-heldout-silhouette-does-not-support-hull");
     }
+
+    #[test]
+    fn separate_sheets_sharing_only_a_vertex_cannot_claim_a_manifold_shell(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let faces=[[0,2,1],[0,1,3],[0,3,2],[1,2,3],[0,5,4],[0,4,6],[0,6,5],[4,5,6]];
+        assert_eq!(manifold(&faces,7,&mut b,&c).unwrap().unwrap()["reason"],"disconnected-vertex-link");
+        assert!(manifold(&faces[..4],4,&mut b,&c).unwrap().is_none());
+    }
+
 }

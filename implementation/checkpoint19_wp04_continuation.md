@@ -505,7 +505,9 @@ continuation. No other branch is merged or changed.
   that merely clips the unknown volume, and verifies coverage and overfill
   against disjoint held-out views. It exposes a vertex/triangle outer
   envelope as an editable candidate, without claiming physical occupancy,
-  manifold topology, actual hidden concavity or a canonical update. The
+  actual hidden concavity or a canonical update. Independent directed-edge
+  pairing and simple vertex links gate the emitted editable shell; a failed
+  shell does not erase the supported outer-envelope cells. The
   operation needs exact signed `nativeSilhouetteHull.witnesses` referring to
   calibrated silhouette records, not arbitrary supplied camera masks.
 
