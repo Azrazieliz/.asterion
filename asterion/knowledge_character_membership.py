@@ -153,7 +153,21 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
                 if type(triangle_pairs) is not int or not 1<=triangle_pairs<=4_194_304:
                     fail("invalid_character_membership", "Bound independently compared triangle pairs for overlapping spatial envelopes")
                 spec["maximumSupplementalTrianglePairs"]=triangle_pairs
-        elif counterpart.get("maximumSupplementalTrianglePairs") is not None:
+        near=counterpart.get("crossViewNearSupport")
+        if near is not None:
+            if not alternates or not isinstance(near,dict):
+                fail("unscoped_character_membership", "Cross-view near support requires separately enrolled fit originals")
+            distance=finite(near.get("maximumMetricVertexDifferenceMetres"))
+            if not 0<distance<=0.01:
+                fail("invalid_character_membership", "Require a positive local correspondence limit inside independently measured depth uncertainty")
+            near_scope={"maximumMetricVertexDifferenceMetres":distance}
+            for name,hi in (("maximumPatchPairs",65536),("maximumVertexPairs",4_194_304)):
+                value=near.get(name)
+                if type(value) is not int or not 1<=value<=hi:
+                    fail("invalid_character_membership", "Bound exact reciprocal near-support pair and correspondence work",field=name)
+                near_scope[name]=value
+            spec["crossViewNearSupport"]=near_scope
+        if alternates is None and counterpart.get("maximumSupplementalTrianglePairs") is not None:
             fail("unscoped_character_membership", "A supplemental triangle proof requires enrolled alternate originals")
         for name,lo,hi in (
             ("sampleStridePixels",2,32),("maximumWitnessRaysPerView",8,500_000),("maximumCandidateVertices",4,262_144),

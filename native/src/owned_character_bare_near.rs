@@ -1,0 +1,222 @@
+//! Bounded reciprocal comparison of already heldout-checked bare patches
+//! against both original fitting views. No averaging, alignment or near weld.
+use super::{count,inverse_camera,observe,positive,size,unproject,BareRays,ExactPatch,Face,FitCheck,Interval,Mesh,Pair,Point,Settings};
+use crate::{native_geometry::orientation_2d,owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+pub(super) struct Limits{pub(super) patch_pairs:usize,vertex_pairs:usize,max:f64}
+impl Limits {
+    pub(super) fn read(scope:&Value)->Result<Self>{
+        let limits=Self{patch_pairs:size(&scope["maximumPatchPairs"])?,
+            vertex_pairs:size(&scope["maximumVertexPairs"])?,max:positive(&scope["maximumMetricVertexDifferenceMetres"])?};
+        if limits.patch_pairs>65536||limits.vertex_pairs>4194304||limits.max>0.01{
+            return Err("E_LIMIT: admitted reciprocal bare-body near support work and localization".into());
+        }
+        Ok(limits)
+    }
+}
+pub(super) struct Context<'a,'p>{
+    pub(super) limits:&'a Limits,pub(super) settings:&'a Settings,pub(super) pairs:&'a [Pair<'p>],
+    pub(super) clouds:&'a [BareRays],pub(super) regions:&'a [Option<usize>],pub(super) near:f64,pub(super) band:usize,
+}
+
+fn mesh(proof:&ExactPatch<'_>,patch:&Value,pair:&Pair<'_>,cloud:&BareRays,regions:&[Option<usize>],settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Mesh>>{
+    let Some(rows)=patch["actualSourceVertexRays"].as_array().filter(|v|v.len()==proof.positions.len())else{return Ok(None);};
+    b.reserve(u64::try_from(rows.len())?.checked_mul(192)
+        .and_then(|v|v.checked_add(u64::try_from(proof.oriented.len()).ok()?.checked_mul(192)?))
+        .ok_or("E_LIMIT: exact regional near support reopened native patch")?)?;
+    let Some(inverse)=inverse_camera(&pair.matrix)else{return Ok(None);};
+    let mut vertices=Vec::new();let mut index=BTreeMap::new();
+    for (&position,row) in proof.positions.iter().zip(rows){
+        b.charge(96,c)?;
+        let pixel=count(&row["pixelIndex"])?;
+        let uncertainty=positive(&row["worldCoordinateL1UncertaintyMetres"])?;
+        let Some(ray)=cloud.get(&pixel)else{return Ok(None);};
+        let depth=super::super::tuple::<2>(&row["bareFirstHitAxialMetres"])?;
+        if depth!=ray.bare||regions.get(ray.source_face).copied().flatten()!=Some(proof.region){return Ok(None);}
+        let Some(expected)=unproject(pair,&inverse,pixel,depth,settings.max_vertex_error)else{return Ok(None);};
+        if expected.xyz!=position.map(f64::from_bits)||expected.uncertainty!=uncertainty{return Ok(None);}
+        index.insert(position,vertices.len());
+        vertices.push(expected);
+    }
+    let mut faces=Vec::new();
+    for tri in &proof.oriented{
+        b.charge(48,c)?;
+        faces.push(Face{vertices:tri.map(|p|index[&p]),region:proof.region,complete_fit_cell_depth_bound:0.});
+    }
+    Ok(Some(Mesh{vertices,faces}))
+}
+
+enum Map {Absent,Exhausted,Exact(Vec<usize>,f64)}
+fn l1(a:Point,z:Point)->Interval{
+    (0..3).fold(Interval::exact(0.),|sum,k|{
+        let diff=Interval::exact(a[k]).sub(Interval::exact(z[k]));
+        sum.add(Interval::enclosing(if diff.lo<=0.&&diff.hi>=0.{0.}else{diff.lo.abs().min(diff.hi.abs())},diff.lo.abs().max(diff.hi.abs())))
+    })
+}
+fn matching(a:&Mesh,z:&Mesh,limits:&Limits,comparisons:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Map>{
+    if a.vertices.len()!=z.vertices.len()||a.faces.len()!=z.faces.len(){return Ok(Map::Absent);}
+    b.reserve(u64::try_from(a.vertices.len())?.checked_mul(128).ok_or("E_LIMIT: reciprocal uncertainty correspondence")?)?;
+    let mut map=Vec::new();let mut used=BTreeSet::new();let mut largest=0f64;
+    for x in &a.vertices{
+        let mut candidate=None;
+        for (i,y) in z.vertices.iter().enumerate(){
+            if *comparisons==limits.vertex_pairs{return Ok(Map::Exhausted);}
+            *comparisons+=1;b.charge(48,c)?;
+            let bound=Interval::exact(x.uncertainty).add(Interval::exact(y.uncertainty));
+            let distance=l1(x.xyz,y.xyz);
+            if distance.lo>bound.hi.min(limits.max){continue;}
+            if distance.hi>bound.lo.min(limits.max)||candidate.is_some(){return Ok(Map::Absent);}
+            candidate=Some((i,distance.hi));
+        }
+        let Some((i,distance))=candidate else{return Ok(Map::Absent);};
+        if !used.insert(i){return Ok(Map::Absent);}
+        largest=largest.max(distance);map.push(i);
+    }
+    Ok(Map::Exact(map,largest))
+}
+fn oriented_incidence(a:&Mesh,z:&Mesh,map:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Value>>>{
+    let rotation=|ids:[usize;3]|{
+        let k=if ids[0]<=ids[1]&&ids[0]<=ids[2]{0}else if ids[1]<=ids[2]{1}else{2};
+        [ids[k],ids[(k+1)%3],ids[(k+2)%3]]
+    };
+    b.reserve(u64::try_from(a.faces.len())?.checked_mul(384).ok_or("E_LIMIT: reciprocal face orientation and matching incidence")?)?;
+    let mut target=BTreeMap::new();let mut faces=Vec::new();let mut used=BTreeSet::new();
+    for (f,face) in z.faces.iter().enumerate(){
+        b.charge(48,c)?;
+        if target.insert(rotation(face.vertices),f).is_some(){return Ok(None);}
+    }
+    for source in &a.faces{
+        b.charge(48,c)?;
+        let mapped=source.vertices.map(|id|map[id]);
+        let Some(&j)=target.get(&rotation(mapped))else{return Ok(None);};
+        if !used.insert(j){return Ok(None);}
+        let target=z.faces[j].vertices;
+        let Some(k)=target.iter().position(|v|*v==mapped[0])else{return Ok(None);};
+        let source_points=source.vertices.map(|i|a.vertices[i].xyz);
+        let target_points=mapped.map(|i|z.vertices[i].xyz);
+        let mut established=false;
+        for axis in 0..3{
+            let project=|p:Point|[p[(axis+1)%3],p[(axis+2)%3]];
+            let first=orientation_2d(source_points.map(project),b,c)?;
+            let second=orientation_2d(target_points.map(project),b,c)?;
+            if first!=Ordering::Equal&&second!=Ordering::Equal{
+                if first!=second{return Ok(None);}
+                established=true;
+            }
+        }
+        if !established{return Ok(None);}
+        faces.push(json!({"representativeFace":j,"representativeCornerRotation":k}));
+    }
+    Ok(Some(faces))
+}
+
+pub(super) enum Proof {Unsupported,Exhausted,Verified(Value)}
+pub(super) fn compare(representative:&ExactPatch<'_>,representative_value:&Value,source:&ExactPatch<'_>,source_value:&Value,
+    context:&Context<'_,'_>,vertex_checks:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Proof>{
+    let result=b.with_live_scope(|b|->Result<Proof>{
+        if representative.region!=source.region||representative.frame!=source.frame||representative.root==source.root||representative.media==source.media
+            ||representative.positions==source.positions||representative.positions.len()!=source.positions.len()
+            ||representative.oriented.len()!=source.oriented.len(){return Ok(Proof::Unsupported);}
+        let find=|root:&str,media:&str|context.pairs.iter().position(|pair|!pair.heldout&&pair.root==root
+            &&pair.record["bare"]["nativeDepth"]["sha256"]==media);
+        let (Some(a),Some(z))=(find(representative.root,representative.media),find(source.root,source.media))else{return Ok(Proof::Unsupported);};
+        let Some(rep)=mesh(representative,representative_value,&context.pairs[a],&context.clouds[a],context.regions,context.settings,b,c)?else{return Ok(Proof::Unsupported);};
+        let Some(alt)=mesh(source,source_value,&context.pairs[z],&context.clouds[z],context.regions,context.settings,b,c)?else{return Ok(Proof::Unsupported);};
+        let (map,largest)=match matching(&alt,&rep,context.limits,vertex_checks,b,c)?{
+            Map::Exact(v,d)=>(v,d),Map::Absent=>return Ok(Proof::Unsupported),Map::Exhausted=>return Ok(Proof::Exhausted)
+        };
+        let Some(faces)=oriented_incidence(&alt,&rep,&map,b,c)?else{return Ok(Proof::Unsupported);};
+        let mut receipts=Vec::new();
+        for (actual,measurement) in [(&rep,z),(&alt,a)]{
+            b.reserve(u64::try_from(actual.faces.len())?.checked_mul(128).ok_or("E_LIMIT: independent reciprocal surface ray comparison")?)?;
+            let incidence=actual.faces.iter().map(|face|face.vertices).collect::<Vec<_>>();
+            let mut counts=(0..actual.faces.len()).map(|_|FitCheck::default()).collect::<Vec<_>>();
+            let receipt=observe(actual,&incidence,&context.pairs[measurement],&context.clouds[measurement],context.regions,&mut counts,
+                context.settings,context.near,context.band,true,b,c)?;
+            if count(&receipt["supportedFaces"]).ok()!=Some(actual.faces.len())||receipt["contradictedFaces"]!=0{
+                return Ok(Proof::Unsupported);
+            }
+            receipts.push(receipt);
+        }
+        Ok(Proof::Verified(json!({"sourceVertexToRepresentativeVertex":map,"sourceFaceToRepresentativeFace":faces,
+            "maximumVertexL1DifferenceUpperMetres":largest,"reciprocalMeasuredFirstHitVerification":receipts,
+            "allActualFacesIndependentlyChecked":true,"refitOrAveragingPerformed":false})))
+    })?;
+    if let Proof::Verified(v)=&result{
+        let bytes=crate::native_program::value_bytes(v,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(bytes)?;
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use super::super::{exact_patch,select_disjoint_observed};
+    use super::super::super::BareRay;
+
+    fn observed_patch(pair:&Pair<'_>,cloud:&BareRays) -> Value{
+        let inverse=inverse_camera(&pair.matrix).unwrap();
+        let pixels=[8+8*pair.width,8+40*pair.width,40+8*pair.width];
+        let vertices=pixels.map(|pixel|unproject(pair,&inverse,pixel,cloud[&pixel].bare,0.01).unwrap());
+        json!({"geometry":{"vertices":vertices.map(|v|v.xyz),"triangles":[[0,1,2]],"frame":"metric-reference","units":"m","closed":false},
+            "sourceFitPair":pair.root,"sourceFitBareSha256":pair.record["bare"]["nativeDepth"]["sha256"],"priorEquippedRegionSeedFace":5,
+            "actualSourceVertexRays":vertices.map(|v|json!({"pixelIndex":v.pixel,"bareFirstHitAxialMetres":v.depth,"worldCoordinateL1UncertaintyMetres":v.uncertainty})),
+            "actualFaceEvidence":[{"fitRayComparisons":20,"independentHeldoutPairs":1}]})
+    }
+    #[test]
+    fn unchanged_nonidentical_topology_replays_in_both_independent_original_depth_views(){
+        let records=[json!({"bare":{"nativeDepth":{"sha256":"a".repeat(64),"sourceRoot":"raw-first"}}}),
+            json!({"bare":{"nativeDepth":{"sha256":"b".repeat(64),"sourceRoot":"raw-second"}}})];
+        let pairs=[
+            Pair{record:&records[0],root:"fit-first",width:48,height:48,matrix:[[40.,0.,4.,0.],[0.,40.,4.,0.],[0.,0.,1.,0.]],radius:0.001,heldout:false},
+            Pair{record:&records[1],root:"fit-second",width:48,height:48,matrix:[[40.,0.,4.,0.0002],[0.,40.,4.,0.],[0.,0.,1.,0.]],radius:0.001,heldout:false}];
+        let clouds=|disagree:bool|std::array::from_fn::<_,2,_>(|view|{
+            let depth=if view==0{[0.9997,1.0003]}else{[0.99975,1.00035]};
+            (0..48*48).map(|p|{
+                let inside=p%48>=12&&p%48<35&&p/48>=12&&p/48<35;
+                (p,BareRay{source_face:0,bare:if disagree&&view==1&&inside{[0.989,0.99]}else{depth}})
+            }).collect::<BareRays>()
+        });
+        let s=Settings{primary:"fit-first".into(),alternates:vec!["fit-second".into()],near_support:None,
+            supplemental_checks:32,supplemental_triangles:32,supplemental_gap:0.0001,stride:4,max_rays:4000,max_vertices:128,max_faces:128,
+            max_pairs:256,min_fit_pixels:2,min_check_pixels:1,min_check_pairs:1,max_span:0.01,max_edge:1.,max_vertex_error:0.01,max_disagreement:0.002};
+        let limits=Limits{patch_pairs:8,vertex_pairs:64,max:0.002};
+        let mut b=Budget::new(1<<27,1<<25);let c=AtomicBool::new(false);
+        for disagree in [false,true]{
+            let sources=clouds(disagree);
+            let one=observed_patch(&pairs[0],&sources[0]);let second=observed_patch(&pairs[1],&sources[1]);
+            assert_ne!(one["geometry"]["vertices"],second["geometry"]["vertices"]);
+            let a=exact_patch(&one,&mut b,&c).unwrap().unwrap();let z=exact_patch(&second,&mut b,&c).unwrap().unwrap();
+            let context=Context{limits:&limits,settings:&s,pairs:&pairs,clouds:&sources,regions:&[Some(5)],near:0.001,band:8};
+            let mut work=0;
+            let evidence=compare(&a,&one,&z,&second,&context,&mut work,&mut b,&c).unwrap();
+            let resolved=select_disjoint_observed(&json!([one]),&[json!({"sourceFitPair":"fit-second","sourceFitBareSha256":"b".repeat(64),
+                "patches":[second]})],32,0,0.001,Some(&context),&mut b,&c).unwrap();
+            if disagree{
+                assert!(matches!(evidence,Proof::Unsupported));
+                assert_eq!(resolved["crossVerifiedNearSupportReconciliations"],json!([]));
+                assert_eq!(resolved["overlappingAlternatives"].as_array().unwrap().len(),1);
+            }
+            else{
+                let Proof::Verified(result)=evidence else{panic!("fully measured reciprocal surface should verify");};
+                assert_eq!(result["sourceVertexToRepresentativeVertex"],json!([0,1,2]));
+                assert_eq!(result["reciprocalMeasuredFirstHitVerification"].as_array().unwrap().len(),2);
+                assert_eq!(result["reciprocalMeasuredFirstHitVerification"][0]["requiredFourFaceSubcells"],true);
+                assert_eq!(resolved["crossVerifiedNearSupportReconciliations"].as_array().unwrap().len(),1);
+                assert!(resolved["patches"].as_array().unwrap().is_empty());
+            }
+        }
+    }
+    #[test]
+    fn near_vertex_candidates_require_unique_uncertainty_bijection_instead_of_a_nearest_guess(){
+        let p=|x|super::super::Backprojected{xyz:[x,0.,1.],uncertainty:0.0006,pixel:0,depth:[1.,1.]};
+        let a=Mesh{vertices:vec![p(0.),p(0.0004)],faces:vec![]};
+        let z=Mesh{vertices:vec![p(0.0001),p(0.0003)],faces:vec![]};
+        let limits=Limits{patch_pairs:8,vertex_pairs:8,max:0.002};
+        let mut work=0;
+        assert!(matches!(matching(&a,&z,&limits,&mut work,&mut Budget::new(1<<20,1<<20),&AtomicBool::new(false)).unwrap(),Map::Absent));
+    }
+}

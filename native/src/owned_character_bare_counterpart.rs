@@ -6,9 +6,10 @@ use super::super::{camera_sign,project,trace_with_uncertainty,Interval,Matrix,Pi
 use crate::{native_geometry::{exact_triangle_envelopes,orientation_2d,Bvh},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="owned_character_bare_near.rs"]mod near_support;
 
 pub(super) struct Settings{
-    primary:String,alternates:Vec<String>,supplemental_checks:usize,supplemental_triangles:usize,supplemental_gap:f64,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
+    primary:String,alternates:Vec<String>,near_support:Option<near_support::Limits>,supplemental_checks:usize,supplemental_triangles:usize,supplemental_gap:f64,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
     min_check_pixels:usize,min_check_pairs:usize,max_span:f64,max_edge:f64,max_vertex_error:f64,max_disagreement:f64,
 }
 impl Settings {
@@ -32,7 +33,11 @@ impl Settings {
         let supplemental_gap=if alternates.is_empty(){0.}else{positive(&scope["minimumSupplementalSeparationMetres"])?};
         let supplemental_triangles=if scope["maximumSupplementalTrianglePairs"].is_null(){0}else{size(&scope["maximumSupplementalTrianglePairs"])?};
         if supplemental_checks>1048576||supplemental_gap>0.1||supplemental_triangles>4194304||(alternates.is_empty()&&supplemental_triangles>0){return Err("E_LIMIT: admitted disjoint bare-body supplemental work and separation".into());}
-        let out=Self{primary:primary.into(),alternates,supplemental_checks,supplemental_triangles,supplemental_gap,stride:size(&scope["sampleStridePixels"])?,max_rays:size(&scope["maximumWitnessRaysPerView"])?,
+        let near_support=if scope["crossViewNearSupport"].is_null(){None}else{
+            if alternates.is_empty(){return Err("E_SCOPE: actual separate fit originals for cross-view near support".into());}
+            Some(near_support::Limits::read(&scope["crossViewNearSupport"])?)
+        };
+        let out=Self{primary:primary.into(),alternates,near_support,supplemental_checks,supplemental_triangles,supplemental_gap,stride:size(&scope["sampleStridePixels"])?,max_rays:size(&scope["maximumWitnessRaysPerView"])?,
             max_vertices:size(&scope["maximumCandidateVertices"])?,max_faces:size(&scope["maximumCandidateFaces"])?,
             max_pairs:size(&scope["maximumIntersectionPairs"])?,min_fit_pixels:size(&scope["minimumFitPixelsPerFace"])?,
             min_check_pixels:size(&scope["minimumHeldoutPixelsPerFace"])?,min_check_pairs:size(&scope["minimumHeldoutPairs"])?,
@@ -153,7 +158,7 @@ fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&[Option<usi
 #[derive(Default)]
 struct FitCheck{fit_count:usize,heldout_pairs:usize,contradicted:bool,max_fit:f64,max_check:f64}
 fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regions:&[Option<usize>],counts:&mut[FitCheck],
-    spec:&Settings,near:f64,band:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    spec:&Settings,near:f64,band:usize,distributed:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
         b.reserve(u64::try_from(mesh.vertices.len())?.checked_mul(96).and_then(|v|v.checked_add(u64::try_from(mesh.faces.len()).ok()?.checked_mul(64)?))
             .ok_or("E_LIMIT: actual bare reconstruction projection and face coverage")?)?;
@@ -166,6 +171,7 @@ fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regi
             projected.push(point);
         }
         let mut seen=vec![0usize;mesh.faces.len()];let mut residual=vec![0f64;mesh.faces.len()];let mut conflicts=vec![false;mesh.faces.len()];
+        let mut coverage=if distributed{vec![0u8;mesh.faces.len()]}else{Vec::new()};
         let pixel_bytes=u64::try_from(std::mem::size_of::<Pixel<'_>>())?.checked_mul(3).and_then(|v|v.checked_add(64))
             .ok_or("E_LIMIT: actual heldout paired-source ray bytes")?;
         let mut ray_count=0usize;
@@ -197,6 +203,13 @@ fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regi
                 // establish a match nor invent a contradiction.
                 if error<=spec.max_disagreement{
                     seen[hit.face]+=1;residual[hit.face]=residual[hit.face].max(error);ray_count+=1;
+                    if distributed{
+                        if let Some((weights,uncertainty))=super::super::barycentric_localization(hit){
+                            if let Some(cell)=super::super::coverage_cell(weights,uncertainty,2){
+                                coverage[hit.face]|=1u8<<cell;
+                            }
+                        }
+                    }
                 }else if difference.lo>spec.max_disagreement||difference.hi< -spec.max_disagreement{
                     conflicts[hit.face]=true;
                 }
@@ -208,7 +221,7 @@ fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regi
         for (face,data) in counts.iter_mut().enumerate(){
             b.charge(16,c)?;
             data.contradicted|=conflicts[face];contradicted+=usize::from(conflicts[face]);
-            if seen[face]>=minimum&&!conflicts[face]{
+            if seen[face]>=minimum&&!conflicts[face]&&(!distributed||coverage[face].count_ones()==4){
                 supported+=1;
                 if pair.heldout{data.heldout_pairs+=1;data.max_check=data.max_check.max(residual[face]);}
                 else{data.fit_count=seen[face];data.max_fit=data.max_fit.max(residual[face]);}
@@ -216,7 +229,7 @@ fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regi
         }
         Ok(json!({"root":pair.root,"partition":if pair.heldout{"heldout"}else{"fit"},
             "state":"actually-compared-bare-counterpart-first-hits","supportedFaces":supported,"contradictedFaces":contradicted,
-            "definiteMeasurementMatches":ray_count,"sourceBareRoot":pair.record["bare"]["nativeDepth"]["sourceRoot"],
+            "definiteMeasurementMatches":ray_count,"requiredFourFaceSubcells":distributed,"sourceBareRoot":pair.record["bare"]["nativeDepth"]["sourceRoot"],
             "sourceBareSha256":pair.record["bare"]["nativeDepth"]["sha256"]}))
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -323,7 +336,9 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
                 b.reserve(256)?;
                 charts.push(chart);
             }
-            let supplemental=select_disjoint(&output["patches"],&charts,s.supplemental_checks,s.supplemental_triangles,s.supplemental_gap,b,c)?;
+            let cross=s.near_support.as_ref().map(|limits|near_support::Context{limits,settings:s,pairs,clouds,regions:&mapping,near,band});
+            let supplemental=select_disjoint_observed(&output["patches"],&charts,s.supplemental_checks,s.supplemental_triangles,s.supplemental_gap,
+                cross.as_ref(),b,c)?;
             output["alternateFitCharts"]=Value::Array(charts);
             output["multiViewSupplement"]=supplemental;
             if output["multiViewSupplement"]["patches"].as_array().is_some_and(|v|!v.is_empty()){
@@ -356,7 +371,7 @@ fn construct_chart(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],primary:usiz
         let mut counts=(0..mesh.faces.len()).map(|_|FitCheck::default()).collect::<Vec<_>>();
         let mut independent=Vec::new();
         for (id,pair) in pairs.iter().enumerate().filter(|(i,p)|*i==primary||p.heldout){
-            let receipt=observe(&mesh,&incidence,pair,&clouds[id],mapping,&mut counts,s,near,band,b,c)?;
+            let receipt=observe(&mesh,&incidence,pair,&clouds[id],mapping,&mut counts,s,near,band,false,b,c)?;
             b.reserve(256)?;independent.push(receipt);
         }
         let mut patches=extract(&mesh,&counts,s,frame,b,c)?;
@@ -540,7 +555,12 @@ fn exact_support_correspondence(one:&ExactPatch<'_>,representative:&ExactPatch<'
     Ok(Some(json!({"sourceVertexToRepresentativeVertex":vertices,"sourceFaceToRepresentativeFace":faces})))
 }
 
+#[cfg(test)]
 fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,maximum_triangles:usize,gap:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    select_disjoint_observed(primary,alternate,maximum,maximum_triangles,gap,None,b,c)
+}
+fn select_disjoint_observed(primary:&Value,alternate:&[Value],maximum:usize,maximum_triangles:usize,gap:f64,
+    cross:Option<&near_support::Context<'_,'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let mut candidates=Vec::new();
         let mut envelope=Vec::new();
@@ -603,9 +623,48 @@ fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,maximum_trian
                     "geometryAveragedOrWelded":false,"actualMetricPositionsChanged":false}));
             }
         }
+        let mut near_reconciliations=Vec::new();let mut near_patch_checks=0usize;let mut near_vertex_checks=0usize;
+        let mut near_exhausted=false;
+        if let Some(context)=cross{
+            let mut candidates_near=Vec::new();
+            let mut matched=BTreeMap::<usize,usize>::new();
+            'near_groups:for a in 0..envelope.len(){
+                b.charge(16,c)?;
+                if representative[a]!=a||aliases.contains_key(&a){continue;}
+                let Some(proof)=&proofs[a]else{continue;};
+                for z in a.saturating_add(1).max(fixed)..envelope.len(){
+                    b.charge(24,c)?;
+                    if near_patch_checks==context.limits.patch_pairs{near_exhausted=true;break 'near_groups;}
+                    near_patch_checks+=1;
+                    if representative[z]!=z||aliases.contains_key(&z)||separated_axis(envelope[a].1,envelope[z].1,gap){continue;}
+                    let Some(other)=&proofs[z]else{continue;};
+                    match near_support::compare(proof,envelope[a].0,other,envelope[z].0,context,&mut near_vertex_checks,b,c)?{
+                        near_support::Proof::Unsupported=>{},
+                        near_support::Proof::Exhausted=>{near_exhausted=true;break 'near_groups;},
+                        near_support::Proof::Verified(proof)=>{
+                            b.reserve(1024)?;
+                            *matched.entry(a).or_default()+=1;*matched.entry(z).or_default()+=1;
+                            candidates_near.push((a,z,proof));
+                        }
+                    }
+                }
+            }
+            if !near_exhausted{
+                for (a,z,proof) in candidates_near{
+                    b.charge(24,c)?;
+                    if matched[&a]!=1||matched[&z]!=1{continue;}
+                    representative[z]=a;
+                    aliases.insert(a,vec![a,z]);
+                    near_reconciliations.push(json!({"scope":"nonidentical-complete-oriented-regional-support-reciprocally-observed",
+                        "representative":locator(a),"source":locator(z),"evidence":proof,
+                        "allFittingAndHeldoutOriginalObservationsRetained":true,"geometryAveragedOrWelded":false,"actualMetricPositionsChanged":false}));
+                }
+            }
+        }
         let mut retained=Vec::new();let mut rejected=Vec::new();let mut comparisons=0usize;let mut triangles=0usize;
         let exhausted=|comparisons:usize,triangles:usize|json!({"state":"unresolved-incomplete-supplemental-spatial-verification",
             "patches":[],"comparisons":comparisons,"trianglePairsInspected":triangles,"exactSupportReconciliations":exact_reconciliations,
+            "crossVerifiedNearSupportReconciliations":near_reconciliations,"crossNearPairEnumerationIncomplete":near_exhausted,
             "allAlternateChartsRetained":true,"overlappingGeometryMerged":false});
         for i in 0..candidates.len(){
             let full=fixed+i;
@@ -638,6 +697,8 @@ fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,maximum_trian
         Ok(json!({"state":if accepted>0{"independent-disjoint-supplemental-bare-body-available"}else{"unresolved-no-independently-separated-extra-patches"},
             "patches":retained,"overlappingAlternatives":rejected,"minimumSeparationMetres":gap,"comparisons":comparisons,
             "trianglePairsInspected":triangles,"exactSupportReconciliations":exact_reconciliations,
+            "crossVerifiedNearSupportReconciliations":near_reconciliations,"crossNearPairEnumerationIncomplete":near_exhausted,
+            "crossNearPatchPairsInspected":near_patch_checks,"crossNearVertexPairsInspected":near_vertex_checks,
             "allAlternateChartsRetained":true,"overlappingGeometryMerged":false}))
     }).and_then(|result|{
         let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;

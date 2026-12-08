@@ -102,6 +102,18 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&A
                 }
             }
         }
+        let mut cross_verified_ids=BTreeMap::new();
+        if let Some(groups)=bare["multiViewSupplement"]["crossVerifiedNearSupportReconciliations"].as_array(){
+            for (i,record) in groups.iter().enumerate(){
+                b.charge(32,c)?;b.reserve(128)?;
+                let rep=&record["representative"];
+                let key=if !rep["primaryPatch"].is_null(){(Some(count(&rep["primaryPatch"])?),None)}
+                    else{(None,Some((count(&rep["chart"])?,count(&rep["patch"])?)))};
+                if cross_verified_ids.insert(key,i).is_some(){
+                    return Err("E_INTEGRITY: exactly one reciprocal regional support proof per body surface representative".into());
+                }
+            }
+        }
         if bare["multiViewSupplement"]["state"]=="independent-disjoint-supplemental-bare-body-available"{
             let alternates=bare["alternateFitCharts"].as_array().ok_or("E_INTEGRITY: exact measured alternate fit charts")?;
             let locators=bare["multiViewSupplement"]["patches"].as_array().ok_or("E_INTEGRITY: actual independently separated alternate native patches")?;
@@ -129,7 +141,8 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&A
                 b.reserve(1024)?;
                 source.bare_patch_incidence=Some(json!({"primaryPatch":primary,"alternateChartAndPatch":alternate,
                     "sourceFitPair":patch["sourceFitPair"],"sourceFitBareSha256":patch["sourceFitBareSha256"],
-                    "exactSupportReconciliationInMeasuredBareCounterpart":reconciliation_ids.get(&(primary,alternate))}));
+                    "exactSupportReconciliationInMeasuredBareCounterpart":reconciliation_ids.get(&(primary,alternate)),
+                    "crossVerifiedNearSupportInMeasuredBareCounterpart":cross_verified_ids.get(&(primary,alternate))}));
             }
             out.push(source);
         }
