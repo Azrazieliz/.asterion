@@ -184,7 +184,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
-                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
+                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|
                     "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"=>{},
@@ -668,6 +668,46 @@ impl Machine<'_,'_,'_>{
                     "floor"=>libm::floor(unary()?),"ceil"=>libm::ceil(unary()?),
                     _=>return Err("E_UNSUPPORTED: arithmetic operator".into()),
                 };finite(answer)?
+            }
+            "image.tileSlice"=>{
+                // Generic deterministic NCHW incidence projection; no model,
+                // external authority, resampling, or implicit tensor reshape.
+                // Evaluate the source tree only once rather than copying the
+                // entire band for every destination scalar.
+                let tensor=self.eval(&e["tensor"],scope,depth+1)?;
+                let origin=self.eval(&e["origin"],scope,depth+1)?;
+                let extent=self.eval(&e["extent"],scope,depth+1)?;
+                let integer=|v:&Value|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: image tile unsigned coordinate")?)?)};
+                let shape=list(&tensor["shape"])?;
+                let origin=list(&origin)?;let extent=list(&extent)?;
+                if shape.len()!=4||shape[0]!=1||origin.len()!=2||extent.len()!=2{return Err("E_TYPE: actual NCHW image tile projection".into());}
+                let channels=integer(&shape[1])?;let h=integer(&shape[2])?;let w=integer(&shape[3])?;
+                let x=integer(&origin[0])?;let y=integer(&origin[1])?;let tw=integer(&extent[0])?;let th=integer(&extent[1])?;
+                if !matches!(channels,3|4)||w==0||h==0||tw==0||th==0||x.checked_add(tw).is_none_or(|z|z>w)||y.checked_add(th).is_none_or(|z|z>h){
+                    return Err("E_SCOPE: actual tile is outside bounded source band".into());
+                }
+                let plane=w.checked_mul(h).ok_or("E_LIMIT: source image plane")?;
+                let count=plane.checked_mul(channels).ok_or("E_LIMIT: source image tensor")?;
+                let values=list(&tensor["values"])?;if values.len()!=count{return Err("E_INTEGRITY: complete source image tensor".into());}
+                let elements=tw.checked_mul(th).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: destination image tile")?;
+                self.memory.reserve(u64::try_from(elements)?.checked_mul(VALUE_BYTES).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: tile projection memory")?)?;
+                self.account_memory_work()?;self.budget.charge(u64::try_from(elements)?.checked_mul(4).ok_or("E_LIMIT: tile projection work")?,0)?;
+                let mut out=Vec::new();out.try_reserve_exact(elements)?;
+                for channel in 0..channels{for row in y..y+th{
+                    self.budget.check()?;
+                    let start=channel*plane+row*w+x;
+                    for v in &values[start..start+tw]{
+                        if !v.is_number(){return Err("E_TYPE: numeric native image sample".into());}
+                        let value=numeric(v)?;
+                        if tensor["sampleFormat"]=="uint16-expanded-rgba"{
+                            if v.as_u64().is_none_or(|n|n>65535){return Err("E_TYPE: exact source code value".into());}
+                        }else if !(-1. ..=1.).contains(&value){return Err("E_TYPE: native conditioned image sample".into());}
+                        out.push(v.clone());
+                    }
+                }}
+                let mut result=json!({"shape":[1,channels,th,tw],"values":out});
+                if let Some(format)=tensor.get("sampleFormat"){result["sampleFormat"]=self.memory.copy(format)?;}
+                result
             }
             "linear.solve"=>{
                 let matrix=self.eval(&e["matrix"],scope,depth+1)?;let right=self.eval(&e["right"],scope,depth+1)?;
