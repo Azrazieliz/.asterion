@@ -192,6 +192,53 @@ fn verify_bound_geometry(law:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)
     Ok(true)
 }
 
+/// Rebind a fixed material frame to the actual normal and tangent
+/// equations. This is separate from the step solver's instantaneous frame
+/// test and does not authorize either triangle or a collision exemption.
+pub(super) fn fixed_affine_friction_frame<'a>(constraint:&'a Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<([&'a Value;2],f64,f64)>>{
+    use super::interval::Range;
+    let Some(law)=super::optional(constraint,"friction")else{return Ok(None);};
+    if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?!=0.
+        ||law["unit"]!="m"||law["basis"]!="orthonormal-material-displacement"||real(&law["compliance"])?!=0.
+        ||law.get("frame").is_none_or(|v|v.as_str().is_none_or(str::is_empty)&&v.as_object().is_none_or(serde_json::Map::is_empty)){
+        return Ok(None);
+    }
+    let mu=real(&law["coefficient"])?;
+    if mu<0.{return Err("E_TYPE: actual nonnegative physical friction coefficient".into());}
+    let Some(vectors)=law["basisVectors"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
+    let Some(t1)=vectors[0].as_array().filter(|v|v.len()==3)else{return Ok(None);};
+    let Some(t2)=vectors[1].as_array().filter(|v|v.len()==3)else{return Ok(None);};
+    let Some(n)=law["normalVector"].as_array().filter(|v|v.len()==3)else{return Ok(None);};
+    let Some(displacement)=law["relativeDisplacement"].as_array().filter(|v|v.len()==3)else{return Ok(None);};
+    let Some(equations)=law["expressions"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
+    let gap=operation(&constraint["expression"],"add",2)?;
+    if !dot_binding(&gap[0],n,displacement,b,c)?||!same(&gap[1],&law["normalOffset"],b,c)?
+        ||!dot_binding(&equations[0],t1,displacement,b,c)?||!dot_binding(&equations[1],t2,displacement,b,c)?{
+        return Err("E_BINDING: fixed continuous Coulomb proof does not bind the actual incremental material displacements".into());
+    }
+    let mut basis=[[Range::exact(0.);3];3];
+    for (r,terms) in [t1,t2,n].into_iter().enumerate(){for (i,term) in terms.iter().enumerate(){
+        b.charge(4,c)?;
+        let value=if term.is_number(){real(term)?}else if term["op"]=="constant"{real(&term["value"])?}else{return Ok(None);};
+        basis[r][i]=Range::exact(value);
+    }}
+    let tolerance=real(&program["frictionSolve"]["basisTolerance"])?;
+    if tolerance<0.||tolerance>=1.{return Err("E_TYPE: actual continuous material frame tolerance".into());}
+    let dot=|a:[Range;3],z:[Range;3]|a.into_iter().zip(z).fold(Range::exact(0.),|value,(x,y)|value.add(x.mul(y)));
+    let mut error=0f64;
+    let mut compare=|value:Range,reference:f64|{
+        if value.defined&&value.low==reference&&value.high==reference{return true;}
+        let margin=value.sub(Range::exact(reference));
+        if !margin.defined{return false;}
+        error=error.max(margin.low.abs()).max(margin.high.abs());error<=tolerance
+    };
+    for i in 0..3{for j in 0..=i{b.charge(48,c)?;if !compare(dot(basis[i],basis[j]),if i==j{1.}else{0.}){return Ok(None);}}}
+    let [x,y,z]=basis;
+    let cross=[x[1].mul(y[2]).sub(x[2].mul(y[1])),x[2].mul(y[0]).sub(x[0].mul(y[2])),x[0].mul(y[1]).sub(x[1].mul(y[0]))];
+    if !compare(dot(cross,z),1.){return Ok(None);}
+    Ok(Some(([&equations[0],&equations[1]],mu,error)))
+}
+
 pub(super) fn independently_admits_boundary(constraint:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let Some(law)=super::optional(constraint,"friction")else{return Ok(false);};
     if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?!=0.||

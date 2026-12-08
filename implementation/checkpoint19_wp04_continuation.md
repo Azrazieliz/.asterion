@@ -1539,6 +1539,14 @@ continuation. No other branch is merged or changed.
   general rotating or curved support laws. Future source fixtures
   were not executed.
 
+- The native continuous manifold observer now optionally resolves
+  fixed-frame Coulomb reactions on actual affine material displacements,
+  including oblique frames and coupled constant metrics. It independently
+  rebinds both tangents to the enrolled gap and derives stick or signed
+  slip from the retained path and force residuals rather than solver
+  multipliers. General rotating/compliant friction and nonunique loads
+  remain separate. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
