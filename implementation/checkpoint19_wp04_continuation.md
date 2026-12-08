@@ -57,7 +57,7 @@ continuation. No other branch is merged or changed.
 - The direct GLB codec now lowers local translation and positive scale
   from representable linear/cubic mechanical tracks to conventional channels,
   reconstructing untouched axes and retaining Hermite tangents. Unsupported
-  components, quaternion paths and unrepresentable clocks still fail closed.
+  components, ill-conditioned quaternion paths and unrepresentable clocks still fail closed.
   E04 now advertises this subset only after decoded-byte curve agreement. See `native/src/owned_codec_mechanical_glb.rs`.
 
 - Representable direct GLB motion is independently reopened from its
@@ -73,6 +73,12 @@ continuation. No other branch is merged or changed.
   topology/UV identities when extracting independent elements. Incidence
   mismatches no longer become silently untextured or unlabeled output.
   This preserves acquired appearance; it does not reconstruct occlusion.
+
+- Representable normalized linear and cubic joint rotations now emit actual
+  cubic glTF quaternion channels rather than changing normalized-linear
+  interpolation to slerp. The decoded-byte observer bounds normalized curve
+  difference over each segment. Unsupported normalization poles or unbounded
+  branches remain unavailable; the native result is preserved.
 
 ## Open entry points
 

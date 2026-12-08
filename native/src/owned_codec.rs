@@ -626,7 +626,7 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             Ok(bytes)=>{
                 b.charge(u64::try_from(bytes.len())?,c)?;
                 let hash=format!("{:x}",Sha256::digest(&bytes));
-                Ok(json!({"state":"available","status":{"motion":"decoded-linear-or-cubic-local-joint-curve-agreement"},
+                Ok(json!({"state":"available","status":{"motion":"decoded-local-joint-curve-agreement-including-admitted-rotations"},
                     "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
             }
             Err(error)=>{

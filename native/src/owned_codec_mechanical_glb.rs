@@ -1,6 +1,6 @@
 //! Lower representable local mechanical trajectories to ordinary glTF TRS
 //! channels. Retained generalized coordinates remain the source of truth.
-//! Unsupported surface/quaternion paths never become stationary exports.
+//! Unsupported surface paths and ill-conditioned rotations fail closed.
 use super::{byte_extent,number,Budget,Result,Value};
 use serde_json::json;
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
@@ -17,6 +17,23 @@ fn unsupported(why:&'static str)->Box<dyn std::error::Error>{Box::new(Unavailabl
 
 fn index(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: mechanical GLB index")?)?)}
 fn row(value:&Value)->Result<&[Value]>{value.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: mechanical GLB array".into())}
+
+fn quaternion_controls(a:[f64;4],z:[f64;4],outgoing:[f64;4],incoming:[f64;4],width:f64)->[[f64;4];4]{
+    [a,std::array::from_fn(|i|a[i]+width*outgoing[i]/3.),
+        std::array::from_fn(|i|z[i]-width*incoming[i]/3.),z]
+}
+fn normalization_floor(controls:&[[f64;4];4])->Option<f64>{
+    // Any axis with a constant strict sign across the convex hull proves
+    // this sufficient uniform lower bound on the quaternion norm. Failure
+    // to find such an axis is not proof of a pole: it is left unsupported.
+    if controls.iter().flatten().any(|v|!v.is_finite()){return None;}
+    let mut lower=0f64;
+    for axis in 0..4{for sign in [1.,-1.]{
+        let projected=controls.iter().map(|q|q[axis]*sign).fold(f64::INFINITY,f64::min);
+        lower=lower.max(projected);
+    }}
+    (lower.is_finite()&&lower>1e-4).then_some(lower)
+}
 
 pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let timeline=&mesh["timeline"];
@@ -90,62 +107,87 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
 
     let extent=u64::try_from(byte_extent(&[bindings.len(),192])?)?;
     b.reserve(extent)?;
-    let mut groups=BTreeMap::<(usize,&str),[Option<usize>;3]>::new();
+    let mut groups=BTreeMap::<(usize,&str),[Option<usize>;4]>::new();
     for (coordinate,bind) in bindings.iter().enumerate(){
         b.charge((joints.len()as u64).checked_mul(16).ok_or("E_LIMIT: mechanical GLB target lookup")?,c)?;
         let (property,units)=match (bind["kind"].as_str(),bind["path"].as_str()){
             (Some("joint"),Some("translation"))=>("translation","m"),
             (Some("joint"),Some("scale"))=>("scale","unit"),
-            _=>return Err(unsupported("surface or quaternion binding has no admitted conventional representation in this profile")),
+            (Some("joint"),Some("rotation"))=>("rotation","unit"),
+            _=>return Err(unsupported("world surface binding has no admitted conventional representation in this profile")),
         };
         let axis=index(&bind["axis"])?;
-        if axis>=3||bind["frame"]!="local"||bind["unit"]!=units{
+        if axis>=(if property=="rotation"{4}else{3})||bind["frame"]!="local"||bind["unit"]!=units{
             return Err("E_UNITS: mechanical GLB local joint coordinate".into());
         }
         let id=bind["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: mechanical GLB joint identity")?;
         let mut ids=joints.iter().enumerate().filter(|(_,joint)|joint["id"]==id);
         let (joint,_)=ids.next().ok_or("E_SCOPE: mechanical GLB joint does not exist")?;
         if ids.next().is_some(){return Err("E_SCOPE: ambiguous mechanical GLB joint identity".into());}
-        let axes=groups.entry((joint,property)).or_insert([None;3]);
+        let axes=groups.entry((joint,property)).or_insert([None;4]);
         if axes[axis].replace(coordinate).is_some(){return Err("E_CONFLICT: repeated mechanical GLB joint axis".into());}
     }
-    b.reserve(u64::try_from(byte_extent(&[groups.len(),states.len(),if cubic{768}else{256}])?)?)?;
+    b.reserve(u64::try_from(byte_extent(&[groups.len(),states.len(),1024])?)?)?;
     let mut channels=Vec::new();channels.try_reserve_exact(groups.len())?;
     for ((joint,property),axes) in groups{
-        let defaults=row(&joints[joint][property])?;
-        if defaults.len()!=3{return Err("E_TYPE: complete default mechanical joint components".into());}
+        let rotation=property=="rotation";
+        let width=if rotation{4}else{3};
+        let cubic_output=cubic||rotation;
+        let defaults=if rotation&&joints[joint]["rotation"].is_null(){None}else{Some(row(&joints[joint][property])?)};
+        let defaults=defaults.unwrap_or(&[]);
+        if (!rotation||!defaults.is_empty())&&defaults.len()!=width{return Err("E_TYPE: complete default mechanical joint components".into());}
         let mut values=Vec::new();let mut tangents=Vec::new();
         values.try_reserve_exact(states.len())?;tangents.try_reserve_exact(states.len())?;
         for state in states{
-            b.charge(64,c)?;
+            b.charge(96,c)?;
             let q=row(&state["coordinates"])?;let v=row(&state["velocity"])?;
             if q.len()!=bindings.len()||v.len()!=bindings.len(){return Err("E_SHAPE: mechanical GLB coordinate state width".into());}
-            let mut value=[0f32;3];let mut tangent=[0f32;3];
-            for axis in 0..3{
-                value[axis]=number(match axes[axis]{Some(i)=>&q[i],None=>&defaults[axis]})? as f32;
+            let mut value=[0f32;4];let mut tangent=[0f32;4];
+            for axis in 0..width{
+                value[axis]=if let Some(i)=axes[axis]{number(&q[i])? as f32}
+                    else if let Some(default)=defaults.get(axis){number(default)? as f32}
+                    else if rotation&&axis==3{1.}else{0.};
                 if let Some(i)=axes[axis]{tangent[axis]=number(&v[i])? as f32;}
                 if !value[axis].is_finite()||!tangent[axis].is_finite(){return Err(unsupported("coordinate or derivative is outside binary32"));}
                 if property=="scale"&&value[axis]<=0.{return Err(unsupported("GLB scale key must be positive"));}
             }
+            if rotation&&(value.iter().map(|v|f64::from(*v).powi(2)).sum::<f64>()-1.).abs()>1e-5{
+                return Err(unsupported("rotation keys need a common admitted unit-quaternion parameterization"));
+            }
             values.push(value);tangents.push(tangent);
         }
-        if cubic&&property=="scale"{
-            // Positivity of every Bernstein control guarantees that the
-            // encoded cubic cannot introduce a zero or reflected scale.
+        let(mut incoming,mut outgoing)=(tangents.clone(),tangents);
+        if rotation&&!cubic{
+            // The source is normalized linear in quaternion coordinates.
+            // glTF LINEAR uses slerp: use a cubic with one-sided secants to
+            // represent the original raw linear polynomial and normalize.
             for i in 0..times.len()-1{
-                b.charge(24,c)?;
-                let width=f64::from(times[i+1])-f64::from(times[i]);
-                for axis in 0..3{
-                    if f64::from(values[i][axis])+width*f64::from(tangents[i][axis])/3.<=0.
-                        ||f64::from(values[i+1][axis])-width*f64::from(tangents[i+1][axis])/3.<=0.{
-                        return Err(unsupported("strictly positive cubic scale could not be bounded"));
-                    }
+                b.charge(32,c)?;
+                let dt=f64::from(times[i+1])-f64::from(times[i]);
+                let slope=std::array::from_fn(|axis|((f64::from(values[i+1][axis])-f64::from(values[i][axis]))/dt)as f32);
+                if slope.iter().any(|v|!v.is_finite()){return Err(unsupported("linear rotation derivative cannot be encoded"));}
+                outgoing[i]=slope;incoming[i+1]=slope;
+            }
+        }
+        if cubic_output{
+            for i in 0..times.len()-1{
+                b.charge(48,c)?;
+                let dt=f64::from(times[i+1])-f64::from(times[i]);
+                let controls=quaternion_controls(values[i].map(f64::from),values[i+1].map(f64::from),
+                    outgoing[i].map(f64::from),incoming[i+1].map(f64::from),dt);
+                if rotation&&normalization_floor(&controls).is_none(){
+                    return Err(unsupported("rotation cannot be bounded away from a normalization pole"));
+                }
+                if property=="scale"&&controls.iter().any(|row|row[..3].iter().any(|v|*v<=0.)){
+                    return Err(unsupported("strictly positive cubic scale could not be bounded"));
                 }
             }
         }
-        let samples=if cubic{json!(values.into_iter().zip(tangents).map(|(value,tangent)|[tangent,value,tangent]).collect::<Vec<_>>())}else{json!(values)};
+        let samples=if cubic_output{json!((0..values.len()).map(|i|
+            [&incoming[i][..width],&values[i][..width],&outgoing[i][..width]]).collect::<Vec<_>>())}
+            else{json!(values.iter().map(|row|&row[..width]).collect::<Vec<_>>())};
         channels.push(json!({"target":{"kind":"joint","id":joints[joint]["id"]},"path":property,
-            "interpolation":if cubic{"CUBICSPLINE"}else{"LINEAR"},"samples":samples}));
+            "interpolation":if cubic_output{"CUBICSPLINE"}else{"LINEAR"},"samples":samples}));
     }
     Ok(Some(Value::Array(channels)))
 }
@@ -172,6 +214,20 @@ mod tests{
         mesh["materials"]=json!([]);
         mesh["inverse_bind_matrices"]=json!([[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]]);
         let encoded=super::super::glb(&mesh,&mut b,&c).unwrap();
+        let mut rotation=mesh.clone();
+        let track=&mut rotation["timeline"]["coordinatePath"];
+        track["interpolation"]=json!("linear");
+        track["bindings"]=json!([
+            {"kind":"joint","id":"wrist","path":"rotation","axis":2,"frame":"local","unit":"unit"},
+            {"kind":"joint","id":"wrist","path":"rotation","axis":3,"frame":"local","unit":"unit"}]);
+        track["states"]=json!([{"coordinates":[0.,1.],"velocity":[0.,0.]},{"coordinates":[0.6,0.8],"velocity":[0.,0.]}]);
+        let rot_bytes=super::super::glb(&rotation,&mut b,&c).unwrap();
+        assert!(verify_binary(&rotation,&rot_bytes,&mut b,&c).is_ok());
+        // Exactly opposite endpoint quaternions can describe the same
+        // physical orientation, but this source polynomial hits zero.
+        rotation["timeline"]["coordinatePath"]["states"][1]["coordinates"]=json!([0.,-1.]);
+        assert!(lower(&rotation,&mut b,&c).is_err());
+
         assert!(verify_binary(&mesh,&encoded,&mut b,&c).is_ok());
         // Same endpoint keys, different interior curve.
         let mut wrong=mesh.clone();
@@ -206,7 +262,6 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         let bindings=row(&track["bindings"])?;let states=row(&track["states"])?;
         let keys=row(&timeline["times"])?;let joints=row(&source["joints"])?;
         let cubic=track["interpolation"]=="cubic-hermite";
-        let span=if cubic{3}else{1};let centre=usize::from(cubic);
         let mut animations=decoded.animations();
         let animation=animations.next().ok_or("E_EXPORT: actual decoded mechanical GLB has no animation")?;
         if animations.next().is_some(){return Err("E_EXPORT: ambiguous mechanical GLB timeline".into());}
@@ -215,26 +270,31 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             b.charge(32,c)?;
             let target=channel.target();let node=target.node();
             let id=node.name().ok_or("E_EXPORT: decoded joint name")?;
-            let property=match target.property(){Property::Translation=>"translation",Property::Scale=>"scale",
+            let property=match target.property(){Property::Translation=>"translation",Property::Scale=>"scale",Property::Rotation=>"rotation",
                 _=>return Err("E_EXPORT: unexpected decoded mechanical animation property".into())};
             if !channel_ids.insert((id,property))||node.mesh().is_some(){return Err("E_EXPORT: duplicate or non-joint decoded animation target".into());}
             let mut matching=joints.iter().filter(|joint|joint["id"]==id);
             let joint=matching.next().ok_or("E_EXPORT: decoded channel does not target a retained joint")?;
             if matching.next().is_some(){return Err("E_EXPORT: decoded joint identity is ambiguous".into());}
-            let defaults=row(&joint[property])?;
-            if defaults.len()!=3{return Err("E_EXPORT: decoded joint needs its complete source defaults".into());}
-            let mut axes=[None;3];
+            let rotation=property=="rotation";
+            let width=if rotation{4}else{3};
+            let cubic_output=cubic||rotation;
+            let span=if cubic_output{3}else{1};let centre=usize::from(cubic_output);
+            let default_rotation=json!([0.,0.,0.,1.]);
+            let defaults=row(if rotation&&joint["rotation"].is_null(){&default_rotation}else{&joint[property]})?;
+            if defaults.len()!=width{return Err("E_EXPORT: decoded joint needs its complete source defaults".into());}
+            let mut axes=[None;4];
             for (coordinate,bind) in bindings.iter().enumerate(){
                 b.charge(8,c)?;
                 if bind["kind"]=="joint"&&bind["id"]==id&&bind["path"]==property{
                     let axis=index(&bind["axis"])?;
-                    if axis>=3||axes[axis].replace(coordinate).is_some()||!used.insert(coordinate){
+                    if axis>=width||axes[axis].replace(coordinate).is_some()||!used.insert(coordinate){
                         return Err("E_EXPORT: decoded mechanical channel changes joint axis authority".into());
                     }
                 }
             }
             if axes.iter().all(Option::is_none){return Err("E_EXPORT: an extra channel has no retained driven axis".into());}
-            if channel.sampler().interpolation()!=(if cubic{Interpolation::CubicSpline}else{Interpolation::Linear}){
+            if channel.sampler().interpolation()!=(if cubic_output{Interpolation::CubicSpline}else{Interpolation::Linear}){
                 return Err("E_EXPORT: decoded mechanical interpolation changed".into());
             }
             let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
@@ -247,8 +307,9 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
                 if f64::from(*time)!=n as f64/d as f64{return Err("E_EXPORT: decoded mechanical clock changed".into());}
             }
             let values=match (property,reader.read_outputs()){
-                ("translation",Some(ReadOutputs::Translations(values)))=>values.collect::<Vec<_>>(),
-                ("scale",Some(ReadOutputs::Scales(values)))=>values.collect::<Vec<_>>(),
+                ("translation",Some(ReadOutputs::Translations(values)))=>values.map(|[x,y,z]|[x,y,z,0.]).collect::<Vec<_>>(),
+                ("scale",Some(ReadOutputs::Scales(values)))=>values.map(|[x,y,z]|[x,y,z,0.]).collect::<Vec<_>>(),
+                ("rotation",Some(ReadOutputs::Rotations(values)))=>values.into_f32().collect::<Vec<_>>(),
                 _=>return Err("E_EXPORT: decoded mechanical accessor type differs".into()),
             };
             if values.len()!=byte_extent(&[states.len(),span])?{return Err("E_EXPORT: decoded mechanical key/derivative extent changed".into());}
@@ -270,15 +331,41 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             };
             for i in 0..states.len(){
                 b.charge(48,c)?;
-                for axis in 0..3{
+                for axis in 0..width{
                     let a=actual(i,centre,axis);
                     let x=expected(i,axis,"coordinates")?;
                     compare(a,x)?;
-                    if cubic&&i+1<states.len(){
+                    if cubic&&!rotation&&i+1<states.len(){
                         let width=f64::from(times[i+1])-f64::from(times[i]);
                         let z=actual(i+1,centre,axis);let y=expected(i+1,axis,"coordinates")?;
                         compare(a+width*actual(i,2,axis)/3.,x+width*expected(i,axis,"velocity")?/3.)?;
                         compare(z-width*actual(i+1,0,axis)/3.,y-width*expected(i+1,axis,"velocity")?/3.)?;
+                    }
+                }
+            }
+            if rotation{
+                for i in 0..states.len()-1{
+                    b.charge(96,c)?;
+                    let dt=f64::from(times[i+1])-f64::from(times[i]);
+                    let(mut a,mut z,mut before,mut after)=([0.;4],[0.;4],[0.;4],[0.;4]);
+                    for axis in 0..4{
+                        a[axis]=expected(i,axis,"coordinates")?;
+                        z[axis]=expected(i+1,axis,"coordinates")?;
+                        before[axis]=if cubic{expected(i,axis,"velocity")?}else{(z[axis]-a[axis])/dt};
+                        after[axis]=if cubic{expected(i+1,axis,"velocity")?}else{before[axis]};
+                    }
+                    let source_controls=quaternion_controls(a,z,before,after,dt);
+                    let actual_controls=quaternion_controls(values[i*3+1].map(f64::from),values[(i+1)*3+1].map(f64::from),
+                        values[i*3+2].map(f64::from),values[(i+1)*3].map(f64::from),dt);
+                    let lower=normalization_floor(&source_controls).zip(normalization_floor(&actual_controls))
+                        .map(|(a,z)|a.min(z)).ok_or_else(||unsupported("decoded and source quaternion norms are not uniformly bounded away from zero"))?;
+                    let maximum=source_controls.iter().zip(actual_controls).map(|(a,z)|
+                        a.iter().zip(z).map(|(a,z)|(*a-z).abs()).sum::<f64>()).fold(0.,f64::max);
+                    // ||normalize(a)-normalize(b)|| <= 2||a-b||/min(||a||,||b||).
+                    // Bernstein convexity bounds every raw coordinate polynomial;
+                    // a component cannot disappear while matching only endpoints.
+                    if !maximum.is_finite()||2.*maximum/lower>4e-5{
+                        return Err("E_EXPORT: decoded quaternion trajectory differs between retained keys".into());
                     }
                 }
             }
