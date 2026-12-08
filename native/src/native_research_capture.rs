@@ -182,6 +182,9 @@ impl NativeSession{
         let total_limit=positive(c,"maximumOriginalBytes",1<<34)?;
         let bytes=positive(pin,"originalBytes",total_limit)?;
         if plan["acceptedReceipt"].is_null(){
+            if array(s,"acquired",4096)?.len()as u64>=positive(c,"maximumSources",4096)?{
+                return Err("E_LIMIT: research original-source frontier exhausted before capture".into());
+            }
             let mut total=bytes;
             for row in array(s,"acquired",4096)?{
                 total=total.checked_add(positive(&row["source"],"bytes",total_limit)?).ok_or("E_LIMIT: cumulative original extent")?;
@@ -241,6 +244,8 @@ impl NativeSession{
         }
         entry["source"]=source.clone();
         entry["receipt"]=json!({"body":challenge["body"],"proof":q["proof"],"providerReceipt":q["sourceReceipt"]});
+        let required=self.research_capture_requirements(s,b)?;
+        s["sourceRecovery"]=json!(required.as_array().ok_or("E_INTEGRITY: source recovery frontier")?.iter().map(|row|row["key"].clone()).collect::<Vec<_>>());
         let result=json!({"protocol":"asterion.native-research-original/1","run":s["id"],"captureKey":key,"source":source,
             "retainedNativeBytes":actual["retainedNativeBytes"],"canonicalWrite":false,"identityVerified":false});
         Ok(result)
