@@ -697,6 +697,15 @@ continuation. No other branch is merged or changed.
   separately unsupported. See `asterion/owned/animation_continuation_native.py`
   and `native/src/owned_animation_windows.rs`; future fault fixture not run.
 
+- K01's same signed, depth-registered first-hit path now constructs native
+  face correspondences and connected regions from pre-enrolled Character
+  feature layers, without requiring RGB data. Work/capture-disjoint fit and
+  check must agree; unsupported face corners, conflicting labels and occluded
+  samples do not become recognized authority. Feature IDs and exact form are
+  retained, with native triangle locators for supported regions. See
+  `native/src/owned_character_semantic_regions.rs`. Autonomous raw-pixel
+  semantics, hidden regions, and canonical adoption remain distinct.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

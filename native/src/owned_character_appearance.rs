@@ -5,6 +5,8 @@ use super::{count,positive,tuple,values,Matrix,Point,View};
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="owned_character_semantic_regions.rs"]mod semantic_regions;
+use semantic_regions::{Collector,Observation,PixelVotes};
 
 #[derive(Clone,Copy)]
 struct Interval{lo:f64,hi:f64}
@@ -53,8 +55,8 @@ fn project(matrix:&Matrix,p:Point,near:f64)->Option<Projected>{
 
 #[derive(Clone,Copy)]
 struct Hit{face:usize,axial:Interval,outward:bool,coverage:u8}
-struct Pixel{x:usize,depth:[f64;2],rgb:Point,nearest:Option<Hit>,other_lower:f64}
-impl Pixel{
+struct Pixel<'a>{x:usize,depth:[f64;2],rgb:Option<Point>,semantic:Option<Observation<'a>>,nearest:Option<Hit>,other_lower:f64}
+impl Pixel<'_>{
     fn trace(&mut self,hit:Hit){
         let Some(old)=self.nearest else{self.nearest=Some(hit);return;};
         if hit.axial.hi<old.axial.lo{
@@ -90,20 +92,22 @@ fn digest_pin(v:&Value)->Result<&str>{
     v.as_str().filter(|s|s.len()==64&&s.bytes().all(|v|matches!(v,b'0'..=b'9'|b'a'..=b'f')))
         .ok_or_else(||"E_EVIDENCE: exact original calibrated appearance digest".into())
 }
-fn load_pixels(v:&Value,view:&View<'_>,settings:&Settings,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<usize,Vec<Pixel>>>{
+fn load_pixels<'a>(v:&Value,view:&View<'_>,settings:&Settings,semantic:Option<&semantic_regions::Settings<'a>>,
+    use_color:bool,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<usize,Vec<Pixel<'a>>>>{
     let samples=v["samples"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual calibrated depth and diffuse samples")?;
     *remaining=remaining.checked_sub(samples.len()).ok_or("E_LIMIT: aggregate Character appearance sample grant")?;
     b.reserve(u64::try_from(samples.len())?.checked_mul(192).ok_or("E_LIMIT: depth-fused appearance sample workspace")?)?;
-    let mut pixels=BTreeMap::<usize,Vec<Pixel>>::new();let mut last=None;
+    let mut pixels=BTreeMap::<usize,Vec<Pixel<'a>>>::new();let mut last=None;
     for sample in samples{
         b.charge(96,c)?;
         let pixel=values(&sample["pixel"],2)?;let x=count(&pixel[0])?;let y=count(&pixel[1])?;
         if x>=view.width||y>=view.height||!view.silhouette[y*view.width+x]||last.is_some_and(|p|p>=(y,x)){
             return Err("E_EVIDENCE: strictly ordered unique measured foreground appearance pixels".into());
         }
-        let rgb=tuple::<3>(&sample["linearRgb"])?;
+        let rgb=if use_color{Some(tuple::<3>(&sample["linearRgb"])?)}else{None};
+        let semantic=if let Some(settings)=semantic{settings.observation(sample)?}else{None};
         let mut depth=tuple::<2>(&sample["firstHitAxialDepthMetres"])?;
-        if rgb.iter().any(|v|!(0. ..=1.).contains(v))||depth[0]<=0.||depth[1]<depth[0]||
+        if rgb.is_some_and(|v|v.iter().any(|v|!(0. ..=1.).contains(v)))||depth[0]<=0.||depth[1]<depth[0]||
             Interval::exact(depth[1]).sub(Interval::exact(depth[0])).hi>settings.observation_width{
             return Err("E_EVIDENCE: narrow calibrated metric first-hit interval and bounded linear RGB".into());
         }
@@ -111,12 +115,12 @@ fn load_pixels(v:&Value,view:&View<'_>,settings:&Settings,remaining:&mut usize,b
             if depth[1]<lower{return Err("E_EVIDENCE: registered diffuse interval contradicts the same capture's lower depth bound".into());}
             depth[0]=depth[0].max(lower);
         }
-        pixels.entry(y).or_default().push(Pixel{x,depth,rgb,nearest:None,other_lower:f64::INFINITY});
+        pixels.entry(y).or_default().push(Pixel{x,depth,rgb,semantic,nearest:None,other_lower:f64::INFINITY});
         last=Some((y,x));
     }
     Ok(pixels)
 }
-fn trace(projected:&[Projected],triangles:&[[usize;3]],sign:i8,rows:&mut BTreeMap<usize,Vec<Pixel>>,view:&View<'_>,
+fn trace(projected:&[Projected],triangles:&[[usize;3]],sign:i8,rows:&mut BTreeMap<usize,Vec<Pixel<'_>>>,view:&View<'_>,
     b:&mut Budget,c:&AtomicBool)->Result<()>{
     for (face,ids) in triangles.iter().enumerate(){
         b.charge(128,c)?;
@@ -195,39 +199,61 @@ fn distinct_indices(views:&[&Support<'_>],b:&mut Budget,c:&AtomicBool)->Result<V
     drop(works);drop(captures);b.release(space);
     Ok(distinct)
 }
-pub(super) fn infer(raw:&[Value],views:&[View<'_>],vertices:&[Point],triangles:&[[usize;3]],policy:&Value,
-    component:&str,near:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],triangles:&[[usize;3]],policy:&'a Value,
+    component:&str,near:f64,infer_color:bool,semantic_layer:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let settings=Settings::read(policy)?;
     let mut remaining=settings.maximum_samples;
-    let memory=u64::try_from(triangles.len())?.checked_mul(4096)
+    let mut semantic=if semantic_layer.is_null(){None}else{
+        let checked=semantic_regions::Settings::read(&policy["semanticRegions"],semantic_layer)?;
+        Some(Collector::new(checked,triangles.len(),b)?)
+    };
+    let memory=u64::try_from(triangles.len())?.checked_mul(if infer_color{4096}else{96})
         .and_then(|v|v.checked_add(u64::try_from(vertices.len()).ok()?.checked_mul(96)?))
         .ok_or("E_LIMIT: bounded Character diffuse inference workspace")?;
     b.reserve(memory)?;
-    let mut support=(0..triangles.len()).map(|_|Vec::<Support<'_>>::new()).collect::<Vec<_>>();
+    let mut support=(0..if infer_color{triangles.len()}else{0}).map(|_|Vec::<Support<'_>>::new()).collect::<Vec<_>>();
     let mut digests=BTreeSet::new();let mut calibration=None;let mut diagnostics=Vec::new();
     for (source,view) in raw.iter().zip(views){
         b.charge(1,c)?;
         let v=&source["surfaceAppearance"];if v.is_null(){continue;}
-        if v["schema"]!="asterion.character-depth-diffuse-capture/1"||v["kind"]!="opaque-first-hit-diffuse-albedo"||
-            v["colorSpace"]!="linear-srgb"||v["sampleConvention"]!="top-left-pixel-centre"||
+        let use_color=infer_color&&v["kind"]=="opaque-first-hit-diffuse-albedo";
+        let use_semantic=semantic.is_some()&&!v["characterForm"].is_null();
+        let schema_matches=match v["kind"].as_str(){
+            Some("opaque-first-hit-diffuse-albedo")=>v["schema"]=="asterion.character-depth-diffuse-capture/1",
+            Some("opaque-first-hit-registered-semantics")=>v["schema"]=="asterion.character-depth-semantic-capture/1",
+            _=>false,
+        };
+        if !schema_matches||v["sampleConvention"]!="top-left-pixel-centre"||
             v["captureRoot"]!=source["evidenceRoot"]||v["frame"]!=source["frame"]||v["component"]!=source["component"]||
             v["extent"]!=source["extent"]||v["depthUnit"]!="m"||
             ((0..3).map(|k|view.matrix[2][k].powi(2)).sum::<f64>()-1.).abs()>1e-8{
             return Err("E_EVIDENCE: depth-diffuse samples must bind the exact signed opaque calibrated silhouette capture".into());
         }
-        let rgb_reference=digest_pin(&v["calibrationSha256"])?;
-        if calibration.is_some_and(|v|v!=rgb_reference){return Err("E_EVIDENCE: incompatible linear diffuse calibration reference".into());}
-        calibration=Some(rgb_reference);
+        if v["kind"]=="opaque-first-hit-registered-semantics"&&semantic.is_some()&&!use_semantic{
+            return Err("E_EVIDENCE: semantic first-hit records must name their signed Character form".into());
+        }
+        if !use_color&&!use_semantic{continue;}
+        if use_semantic{
+            semantic.as_ref().ok_or("E_INVARIANT: requested semantic collector")?.settings().validate_capture(v)?;
+        }
+        let uncertainty=if use_color{
+            if v["colorSpace"]!="linear-srgb"{return Err("E_EVIDENCE: actual calibrated linear diffuse samples required".into());}
+            let rgb_reference=digest_pin(&v["calibrationSha256"])?;
+            if calibration.is_some_and(|v|v!=rgb_reference){return Err("E_EVIDENCE: incompatible linear diffuse calibration reference".into());}
+            calibration=Some(rgb_reference);
+            let uncertainty=super::scalar(&v["calibratedChannelUncertainty"])?;
+            if !(0. ..=settings.maximum_uncertainty).contains(&uncertainty){
+                return Err("E_EVIDENCE: diffuse capture uncertainty exceeds the admitted calibration".into());
+            }
+            uncertainty
+        }else{0.};
         let original=digest_pin(&v["sourceMediaSha256"])?;
         if !digests.insert(original){return Err("E_EVIDENCE: repeated actual original appearance bytes".into());}
         b.reserve(256)?;
-        let uncertainty=super::scalar(&v["calibratedChannelUncertainty"])?;
-        if !(0. ..=settings.maximum_uncertainty).contains(&uncertainty){
-            return Err("E_EVIDENCE: diffuse capture uncertainty exceeds the admitted calibration".into());
-        }
         let rows_before=b.live_bytes;
-        let mut rows=load_pixels(v,view,&settings,&mut remaining,b,c)?;
+        let use_settings=if use_semantic{semantic.as_ref().map(Collector::settings)}else{None};
+        let mut rows=load_pixels(v,view,&settings,use_settings,use_color,&mut remaining,b,c)?;
         if view.width>(1usize<<30)||view.height>(1usize<<30){return Err("E_LIMIT: representable appearance raster coordinates".into());}
         let mut projected=Vec::with_capacity(vertices.len());
         let sign=camera_sign(&view.matrix);
@@ -241,6 +267,7 @@ pub(super) fn infer(raw:&[Value],views:&[View<'_>],vertices:&[Point],triangles:&
         }
         trace(&projected,triangles,sign,&mut rows,view,b,c)?;
         let mut contributing=BTreeMap::<usize,ColorStats>::new();
+        let mut votes=PixelVotes::new();
         let mut accepted=0usize;
         for pixel in rows.values().flat_map(|v|v.iter()){
             b.charge(32,c)?;
@@ -248,8 +275,11 @@ pub(super) fn infer(raw:&[Value],views:&[View<'_>],vertices:&[Point],triangles:&
             let measured=Interval::exact(pixel.depth[0]).sub(Interval::exact(settings.registration));
             let deepest=Interval::exact(pixel.depth[1]).add(Interval::exact(settings.registration));
             if !hit.outward||hit.axial.hi>=pixel.other_lower||hit.axial.lo<measured.hi||hit.axial.hi>deepest.lo{continue;}
-            if !contributing.contains_key(&hit.face){b.reserve(128)?;}
-            contributing.entry(hit.face).or_insert_with(ColorStats::new).add(pixel.rgb,hit.coverage);accepted+=1;
+            if let Some(rgb)=pixel.rgb{
+                if !contributing.contains_key(&hit.face){b.reserve(128)?;}
+                contributing.entry(hit.face).or_insert_with(ColorStats::new).add(rgb,hit.coverage);accepted+=1;
+            }
+            if let Some(observation)=pixel.semantic{votes.add(hit.face,observation,hit.coverage,b,c)?;}
         }
         let work=source["sourceWork"].as_str().ok_or("E_EVIDENCE: exact appearance source work")?;
         let source_lineage=source["captureLineage"].as_array().ok_or("E_EVIDENCE: exact appearance capture lineage")?;
@@ -264,13 +294,18 @@ pub(super) fn infer(raw:&[Value],views:&[View<'_>],vertices:&[Point],triangles:&
             lineage.push(original);
             support[face].push(Support{stats,root:view.source,work,lineage,uncertainty,heldout:view.heldout});
         }
+        if use_semantic{
+            let retained_votes=semantic.as_mut().ok_or("E_INVARIANT: requested semantic collector")?
+                .retain(source,view.source,original,view.heldout,votes,b,c)?;
+            retained=retained.checked_add(retained_votes).ok_or("E_LIMIT: retained first-hit evidence ledger")?;
+        }else{drop(votes);}
         drop(rows);drop(projected);b.live_bytes=rows_before.checked_add(retained).ok_or("E_LIMIT: retained appearance ledger")?;
         b.reserve(512)?;diagnostics.push(json!({"source":view.source,"partition":if view.heldout{"heldout"}else{"fit"},
             "state":"geometry-bound-first-hit-compared","admittedDepthAndColorPixels":accepted}));
     }
     let mut materials=Vec::new();let mut assignments=Vec::new();let mut face_observations=Vec::new();
     let mut flat_faces=Vec::new();let mut unlit=Vec::new();
-    for (face,rows) in support.iter().enumerate(){
+    for (face,rows) in support.iter().enumerate().filter(|_|infer_color){
         b.charge(u64::try_from(rows.len())?.checked_mul(192).and_then(|v|v.checked_add(128)).ok_or("E_LIMIT: bounded multiview diffuse fit")?,c)?;
         let (heldout,fit):(Vec<_>,Vec<_>)=rows.iter().partition(|row|row.heldout);
         let basis=distinct_indices(&fit,b,c)?;
@@ -313,7 +348,8 @@ pub(super) fn infer(raw:&[Value],views:&[View<'_>],vertices:&[Point],triangles:&
         json!({"viewPurpose":"unlit supported diffuse only; omitted faces have unknown appearance","materials":unlit,
             "components":[{"id":component,"vertices":vertices,"triangles":flat_faces,"material":0,"faceMaterials":faces}]})
     };
-    Ok(json!({"schema":"asterion.character-surface-diffuse-field/1","colorSpace":"linear-srgb",
+    let semantic=if let Some(regions)=semantic{regions.finish(triangles,b,c)?}else{Value::Null};
+    Ok(json!({"schema":"asterion.character-surface-diffuse-field/1","colorSpace":"linear-srgb","semanticRegions":semantic,
         "state":if supported==0{"unresolved"}else if supported==triangles.len(){"all-faces-supported"}else{"partially-supported"},
         "faceMaterials":assignments,"materials":materials,"faceObservations":face_observations,
         "calibrationSha256":calibration,"views":diagnostics,"diagnosticNativeMesh":diagnostic,
@@ -350,7 +386,7 @@ mod tests{
         let policy=json!({"maximumSamples":24,"minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
             "maximumRegistrationErrorMetres":0.01,"maximumDepthIntervalMetres":0.02,
             "maximumFitChannelError":0.025,"maximumHeldoutChannelError":0.025,"maximumCalibratedChannelUncertainty":0.01});
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(result["state"],"partially-supported");
         assert_eq!(result["faceMaterials"],json!([0,null]));
         assert!((result["materials"][0]["linearRgb"][0].as_f64().unwrap()-0.41).abs()<1e-12);
@@ -358,15 +394,48 @@ mod tests{
         assert_eq!(result["faceObservations"][0]["fitIndependentViews"],2);
         // Deliberately conflicting heldout appearance must not influence the estimate.
         for sample in sources[2]["surfaceAppearance"]["samples"].as_array_mut().unwrap(){sample["linearRgb"]=json!([0.6,0.2,0.1]);}
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(result["faceMaterials"],json!([null,null]));
         assert_eq!(result["faceObservations"][0]["state"],"unresolved-heldout-diffuse-disagreement");
         // Even a claimed deeper observation cannot be reused behind a candidate occluder.
         for sample in sources[2]["surfaceAppearance"]["samples"].as_array_mut().unwrap(){sample["firstHitAxialDepthMetres"]=json!([4.999,5.001]);}
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(result["faceMaterials"],json!([null,null]));
         // A second signed selector over identical originals is not held-out evidence.
         sources[2]["surfaceAppearance"]["sourceMediaSha256"]=sources[0]["surfaceAppearance"]["sourceMediaSha256"].clone();
-        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,&mut b,&c).is_err());
+        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,&Value::Null,&mut b,&c).is_err());
     }
+
+    #[test]
+    fn registered_visible_feature_can_be_inferred_without_color_and_never_through_an_occluder(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let (a,av)=raw("fit-a",'1',"fit",0.,[0.4,0.2,0.1],[3.999,4.001]);
+        let (z,zv)=raw("fit-z",'2',"fit",0.125,[0.4,0.2,0.1],[3.999,4.001]);
+        let (check,cv)=raw("check",'3',"heldout",-0.125,[0.4,0.2,0.1],[3.999,4.001]);
+        let mut sources=[a,z,check];let views=[av,zv,cv];
+        for source in &mut sources{
+            let field=&mut source["surfaceAppearance"];
+            field["kind"]=json!("opaque-first-hit-registered-semantics");field["characterForm"]=json!("form-a");
+            field["schema"]=json!("asterion.character-depth-semantic-capture/1");
+            field.as_object_mut().unwrap().remove("calibrationSha256");
+            for sample in field["samples"].as_array_mut().unwrap(){
+                sample.as_object_mut().unwrap().remove("linearRgb");
+                sample["semanticLayers"]=json!({"cloth":{"state":"registered-visible-feature","feature":"cloak","confidence":0.96}});
+            }
+        }
+        let vertices=[[-1.,-1.,4.],[-1.,1.,4.],[1.,-1.,4.],[-1.25,-1.25,5.],[-1.25,1.25,5.],[1.25,-1.25,5.]];
+        let faces=[[0,1,2],[3,4,5]];let layer=json!("cloth");
+        let policy=json!({"maximumSamples":24,"minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
+            "maximumRegistrationErrorMetres":0.01,"maximumDepthIntervalMetres":0.02,
+            "maximumFitChannelError":0.025,"maximumHeldoutChannelError":0.025,"maximumCalibratedChannelUncertainty":0.01,
+            "semanticRegions":{"characterForm":"form-a","minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
+                "minimumRegisteredConfidence":0.9,"layers":{"cloth":{"features":{"cloak":"char:feature-cloak"}}}}});
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,&layer,&mut b,&c).unwrap();
+        assert_eq!(result["semanticRegions"]["faceAssignments"][0]["feature"],"char:feature-cloak");
+        assert!(result["semanticRegions"]["faceAssignments"][1].is_null());
+        assert_eq!(result["faceMaterials"],json!([]));
+        sources[2]["surfaceAppearance"]["characterForm"]=json!("other");
+        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,&layer,&mut b,&c).is_err());
+    }
+
 }

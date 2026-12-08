@@ -1,0 +1,253 @@
+//! Typed semantic correspondence on the actual independent Character hull.
+//! Label authority comes from signed observations restricted to pre-existing
+//! Character features. This joins evidence; it does not invent feature names.
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+const MAX_LABEL:usize=256;
+fn label(value:&Value)->Result<&str>{
+    value.as_str().filter(|v|!v.is_empty()&&v.len()<=MAX_LABEL)
+        .ok_or_else(||"E_EVIDENCE: exact registered feature, semantic layer or Character form".into())
+}
+fn positive_size(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().filter(|v|*v>0).ok_or("E_LIMIT: actual positive semantic region support")?)?)}
+fn unit(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&(0. ..=1.).contains(v)).ok_or_else(||"E_EVIDENCE: calibrated semantic observation confidence".into())}
+
+#[derive(Clone,Copy)]pub(super) struct Observation<'a>{feature:&'a str,confidence:f64}
+pub(super) struct Settings<'a>{
+    layer:&'a str,form:&'a str,features:&'a serde_json::Map<String,Value>,
+    minimum_pixels:usize,minimum_confidence:f64,minimum_fit:usize,minimum_check:usize,
+}
+impl<'a> Settings<'a>{
+    pub(super) fn read(scope:&'a Value,layer:&'a Value)->Result<Self>{
+        let layer=label(layer)?;
+        let policy=scope["layers"].get(layer).ok_or("E_SCOPE: semantic surface layer not enrolled for this Character")?;
+        let features=policy["features"].as_object().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual existing Character features by semantic layer")?;
+        let result=Self{layer,form:label(&scope["characterForm"])?,features,
+            minimum_pixels:positive_size(&scope["minimumPixelsPerFacePerView"])?,
+            minimum_confidence:unit(&scope["minimumRegisteredConfidence"])?,
+            minimum_fit:positive_size(&scope["minimumFitViews"])?,
+            minimum_check:positive_size(&scope["minimumHeldoutViews"])?};
+        if result.minimum_pixels<3||result.minimum_fit<2||result.minimum_confidence<=0.{
+            return Err("E_EVIDENCE: semantic face classification requires spatial and independent original support".into());
+        }
+        Ok(result)
+    }
+    pub(super) fn validate_capture(&self,source:&Value)->Result<()>{
+        if source["characterForm"]!=self.form{
+            return Err("E_SCOPE: signed first-hit semantic evidence is not for this exact Character form".into());
+        }
+        Ok(())
+    }
+    pub(super) fn observation(&self,sample:&Value)->Result<Option<Observation<'a>>>{
+        let Some(observations)=sample.get("semanticLayers").filter(|row|!row.is_null())else{return Ok(None);};
+        let layers=observations.as_object().ok_or("E_EVIDENCE: typed signed per-pixel semantic layers")?;
+        let Some(row)=layers.get(self.layer).filter(|row|!row.is_null())else{return Ok(None);};
+        if row["state"]!="registered-visible-feature"{
+            return Err("E_EVIDENCE: cannot lower a predicted or hidden semantic label to observed face evidence".into());
+        }
+        let name=label(&row["feature"])?;
+        let feature=label(self.features.get(name).ok_or("E_SCOPE: unregistered Character feature in the chosen layer")?)?;
+        let confidence=unit(&row["confidence"])?;
+        Ok((confidence>=self.minimum_confidence).then_some(Observation{feature,confidence}))
+    }
+}
+
+#[derive(Clone,Copy)]struct LabelStats{pixels:usize,coverage:u8,min_confidence:f64}
+pub(super) struct PixelVotes<'a>{faces:BTreeMap<usize,BTreeMap<&'a str,LabelStats>>}
+impl<'a> PixelVotes<'a>{
+    pub(super) fn new()->Self{Self{faces:BTreeMap::new()}}
+    pub(super) fn add(&mut self,face:usize,observation:Observation<'a>,coverage:u8,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(32,c)?;
+        if !self.faces.contains_key(&face){b.reserve(128)?;}
+        let votes=self.faces.entry(face).or_default();
+        if !votes.contains_key(observation.feature){b.reserve(128)?;}
+        let field=votes.entry(observation.feature).or_insert(LabelStats{pixels:0,coverage:0,min_confidence:1.});
+        field.pixels=field.pixels.checked_add(1).ok_or("E_LIMIT: actual semantic pixel support")?;
+        field.coverage|=coverage;field.min_confidence=field.min_confidence.min(observation.confidence);
+        Ok(())
+    }
+}
+#[derive(Clone,Copy)]enum Vote<'a>{Supported(&'a str,LabelStats),Incomplete(&'a str,LabelStats),Mixed}
+struct Capture<'a>{root:&'a str,work:&'a str,heldout:bool,lineage:Vec<&'a str>}
+struct Record<'a>{capture:usize,vote:Vote<'a>}
+pub(super) struct Collector<'a>{
+    settings:Settings<'a>,views:Vec<Capture<'a>>,rows:Vec<Vec<Record<'a>>>,
+}
+impl<'a> Collector<'a>{
+    pub(super) fn new(settings:Settings<'a>,faces:usize,b:&mut Budget)->Result<Self>{
+        b.reserve(u64::try_from(faces)?.checked_mul(384).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: semantic face evidence domain")?)?;
+        Ok(Self{settings,views:Vec::new(),rows:(0..faces).map(|_|Vec::new()).collect()})
+    }
+    pub(super) fn settings(&self)->&Settings<'a>{&self.settings}
+    pub(super) fn retain(&mut self,source:&'a Value,root:&'a str,original:&'a str,heldout:bool,pixels:PixelVotes<'a>,
+        b:&mut Budget,c:&AtomicBool)->Result<u64>{
+        let lineage=source["captureLineage"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: original semantic capture lineage")?;
+        let mut reserved=u64::try_from(lineage.len())?.checked_add(1).and_then(|n|n.checked_mul(32))
+            .and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: retained semantic capture provenance")?;
+        b.reserve(reserved)?;
+        let mut pins=Vec::with_capacity(lineage.len()+1);
+        for pin in lineage{
+            b.charge(32,c)?;pins.push(label(pin)?);
+        }
+        pins.push(original);
+        let capture=self.views.len();
+        self.views.push(Capture{root,heldout,work:label(&source["sourceWork"])?,lineage:pins});
+        for (face,votes) in pixels.faces{
+            b.charge(64,c)?;
+            let vote=if votes.len()!=1{Vote::Mixed}else{
+                let (feature,stats)=votes.into_iter().next().ok_or("E_INVARIANT: retained semantic evidence")?;
+                if stats.pixels>=self.settings.minimum_pixels&&stats.coverage==0b111{Vote::Supported(feature,stats)}
+                else{Vote::Incomplete(feature,stats)}
+            };
+            b.reserve(128)?;reserved=reserved.checked_add(128).ok_or("E_LIMIT: retained semantic votes")?;
+            self.rows[face].push(Record{capture,vote});
+        }
+        Ok(reserved)
+    }
+
+    fn qualify(&self,row:&[Record<'a>],b:&mut Budget,c:&AtomicBool)->Result<(&'static str,Option<&'a str>,usize,usize)>{
+        let capture_extent=row.iter().try_fold(0u64,|acc,record|->Result<u64>{
+            b.charge(1,c)?;
+            let extra=u64::try_from(self.views[record.capture].lineage.len())?.checked_add(1).and_then(|n|n.checked_mul(128))
+                .ok_or("E_LIMIT: independent semantic support workspace")?;
+            Ok(acc.checked_add(extra).ok_or("E_LIMIT: independent semantic support workspace")?)
+        })?;
+        b.reserve(capture_extent)?;
+        let result=(||->Result<_>{
+            let mut selected=None;
+            let mut works=[BTreeSet::new(),BTreeSet::new()];let mut lineage=[BTreeSet::new(),BTreeSet::new()];
+            for phase in 0..2{
+                for record in row{
+                    let capture=&self.views[record.capture];
+                    b.charge(u64::try_from(capture.lineage.len())?.checked_mul(64).and_then(|n|n.checked_add(64))
+                        .ok_or("E_LIMIT: exact semantic provenance work")?,c)?;
+                    if capture.heldout!=(phase==1){continue;}
+                    let (feature,complete)=match record.vote{
+                        Vote::Mixed=>return Ok((if phase==0{"ambiguous-fit-features"}else{"conflicting-heldout-features"},
+                            None,works[0].len(),works[1].len())),
+                        Vote::Supported(id,_) => (id,true),
+                        Vote::Incomplete(id,_) => (id,false),
+                    };
+                    if selected.is_some_and(|id|id!=feature){
+                        return Ok((if phase==0{"ambiguous-fit-features"}else{"conflicting-heldout-features"},
+                            None,works[0].len(),works[1].len()));
+                    }
+                    // An independent check may veto; it never creates the feature candidate.
+                    if phase==0{selected=Some(feature);}else if selected.is_none(){continue;}
+                    if complete&&!works[phase].contains(capture.work)&&capture.lineage.iter().all(|pin|!lineage[phase].contains(pin)){
+                        works[phase].insert(capture.work);lineage[phase].extend(capture.lineage.iter().copied());
+                    }
+                }
+            }
+            let fit=works[0].len();let check=works[1].len();
+            if fit<self.settings.minimum_fit||check<self.settings.minimum_check{
+                Ok(("insufficient-independent-visible-semantic-support",None,fit,check))
+            }else{Ok(("inferred-heldout-supported-feature",selected,fit,check))}
+        })();
+        b.release(capture_extent);result
+    }
+
+    pub(super) fn finish(self,triangles:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let size=u64::try_from(triangles.len())?;
+        b.reserve(size.checked_mul(1280).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: semantic region native incidence")?)?;
+        let mut assignments=Vec::with_capacity(triangles.len());
+        let mut diagnostics=Vec::with_capacity(triangles.len());
+        for (face,rows) in self.rows.iter().enumerate(){
+            b.charge(64,c)?;
+            let (state,label,fit,check)=self.qualify(rows,b,c)?;
+            assignments.push(label);
+            b.reserve(u64::try_from(rows.len())?.checked_mul(640).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: retained semantic face diagnostics")?)?;
+            let actual=rows.iter().map(|record|{
+                let view=&self.views[record.capture];
+                let kind=match record.vote{
+                    Vote::Supported(id,stats)=>json!({"state":"full-corner-support","feature":id,
+                        "pixels":stats.pixels,"minimumRegisteredConfidence":stats.min_confidence}),
+                    Vote::Incomplete(id,stats)=>json!({"state":"partial-face-support","feature":id,
+                        "pixels":stats.pixels,"minimumRegisteredConfidence":stats.min_confidence}),
+                    Vote::Mixed=>json!({"state":"mixed-registered-features"}),
+                };
+                json!({"root":view.root,"partition":if view.heldout{"heldout"}else{"fit"},"observation":kind})
+            }).collect::<Vec<_>>();
+            diagnostics.push(json!({"face":face,"state":state,"fitIndependentViews":fit,"heldoutIndependentViews":check,"views":actual}));
+        }
+        // Only edge adjacency of the actual retained hull can connect two
+        // admitted faces. A hole and a vertex-only touch never merge regions.
+        let mut edges=BTreeMap::<[usize;2],usize>::new();let mut adjacency=vec![[None;3];triangles.len()];
+        for (face,ids) in triangles.iter().enumerate(){
+            b.charge(64,c)?;
+            for k in 0..3{
+                let mut edge=[ids[k],ids[(k+1)%3]];edge.sort_unstable();
+                if let Some(other)=edges.remove(&edge){
+                    let opposite=(0..3).find(|j|{
+                        let mut key=[triangles[other][*j],triangles[other][(*j+1)%3]];
+                        key.sort_unstable();key==edge
+                    }).ok_or("E_INVARIANT: actual semantic mesh shared edge")?;
+                    adjacency[face][k]=Some(other);adjacency[other][opposite]=Some(face);
+                }else{edges.insert(edge,face);}
+            }
+        }
+        let mut assigned_regions=vec![None;assignments.len()];let mut regions=Vec::new();
+        for seed in 0..assignments.len(){
+            b.charge(8,c)?;
+            let Some(label)=assignments[seed].filter(|_|assigned_regions[seed].is_none())else{continue;};
+            let region=seed;let mut pending=vec![seed];let mut faces=Vec::new();assigned_regions[seed]=Some(region);
+            while let Some(face)=pending.pop(){
+                b.charge(24,c)?;faces.push(face);
+                for neighbor in adjacency[face].into_iter().flatten(){
+                    if assignments[neighbor]==Some(label)&&assigned_regions[neighbor].is_none(){
+                        assigned_regions[neighbor]=Some(region);pending.push(neighbor);
+                    }
+                }
+            }
+            let extent=u64::try_from(faces.len())?;
+            b.charge(extent.checked_mul(u64::from(u64::BITS-extent.leading_zeros())+1).ok_or("E_LIMIT: connected semantic face ordering")?,c)?;
+            faces.sort_unstable();
+            regions.push(json!({"regionSeedFace":region,"feature":label,"faces":faces,
+                "correspondenceCandidate":{"feature":label,"locator":{"triangle":region,"barycentric":[1./3.,1./3.,1./3.]},
+                    "scope":"representative inside witnessed derived face; not a canonical feature anchor"} }));
+        }
+        let faces=(0..assignments.len()).map(|face|assignments[face].map(|feature|
+            json!({"face":face,"feature":feature,"regionSeedFace":assigned_regions[face]}))).collect::<Vec<_>>();
+        let supported=assigned_regions.iter().filter(|v|v.is_some()).count();
+        Ok(json!({"schema":"asterion.character-visible-surface-semantics/1","layer":self.settings.layer,"characterForm":self.settings.form,
+            "state":if supported==0{"unresolved"}else if supported==assignments.len(){"all-faces-supported"}else{"partially-supported"},
+            "faceAssignments":faces,"regions":regions,"faceObservations":diagnostics,"canonicalMutation":false,
+            "scope":"signed observed semantic supports reconciled by actual visibility over the inferred hull; unobserved classification remains unknown"}))
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn typed_regions_only_merge_shared_edges_and_keep_heldout_conflicts_unresolved(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let policy=json!({"characterForm":"exact-form-1","layers":{"surface":{"features":{"cloak":"char:feature-1","clasp":"char:feature-2"}}},
+            "minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,"minimumRegisteredConfidence":0.8});
+        let layer=json!("surface");let settings=Settings::read(&policy,&layer).unwrap();
+        let triangles=[[0,1,2],[2,1,3],[2,4,5],[3,1,6]];
+        let mut collector=Collector::new(settings,triangles.len(),&mut b).unwrap();
+        let sources=[json!({"sourceWork":"fit-a","captureLineage":["camera-a"]}),
+            json!({"sourceWork":"fit-b","captureLineage":["camera-b"]}),
+            json!({"sourceWork":"check","captureLineage":["camera-c"]})];
+        for i in 0..3{
+            let mut votes=PixelVotes::new();
+            for face in 0..4{
+                let feature=if i==2&&face==3{"clasp"}else{"cloak"};
+                let sample=json!({"semanticLayers":{"surface":{"state":"registered-visible-feature","feature":feature,"confidence":0.95}}});
+                let observation=collector.settings().observation(&sample).unwrap().unwrap();
+                for coverage in [1,2,4]{votes.add(face,observation,coverage,&mut b,&c).unwrap();}
+            }
+            collector.retain(&sources[i],["fit-a","fit-b","check"][i],["original-a","original-b","original-c"][i],i==2,votes,&mut b,&c).unwrap();
+        }
+        let result=collector.finish(&triangles,&mut b,&c).unwrap();
+        assert_eq!(result["state"],"partially-supported");
+        assert_eq!(result["regions"][0]["feature"],"char:feature-1");
+        assert_eq!(result["regions"][0]["faces"],json!([0,1]));
+        assert_eq!(result["regions"][1]["faces"],json!([2]));
+        assert!(result["faceAssignments"][3].is_null());
+        assert_eq!(result["faceObservations"][3]["state"],"conflicting-heldout-features");
+        assert_eq!(result["canonicalMutation"],false);
+    }
+}

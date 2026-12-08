@@ -30,6 +30,9 @@ def hull_program(policy, witnesses, *, population=False):
         ("views",Map(V("sources"),Call("hull.bind",V("item"),V("request")))),
         ("appearancePolicy",Require(T(Q("eq",G(V("request"),"/inferAppearance",C(False)),C(True)),
             C("appearance" in policy),C(True)),C(True),"actual-enrolled-K01-depth-diffuse-policy")),
+        ("semanticsPolicy",Require(T(Q("eq",G(V("request"),"/semanticLayer",C(None)),C(None)),C(True),
+            Q("in",G(V("request"),"/semanticLayer"),C(list(policy.get("appearance",{}).get("semanticRegions",{}).get("layers",{}))))),
+            C(True),"actual-enrolled-K01-semantic-feature-layer")),
     ],{"op":"geometry.infer-character-hull","request":Merge(V("request"),R(views=V("views"))),"policy":C(policy)})}
     if not population:
         field,face,requested=map(V,("field","face","requested"))
@@ -40,6 +43,13 @@ def hull_program(policy, witnesses, *, population=False):
         ],T(Q("eq",V("material"),C(None)),R(face=face,state=C("appearance-unresolved"),rgb=C(None)),
             R(face=face,state=C("inferred-heldout-supported-face-diffuse"),colorSpace=G(field,"/colorSpace"),
                 rgb=G(At(G(field,"/materials"),V("material")),"/linearRgb"))))}
+        functions["hull.sample-semantic"]={"parameters":["field","requested"],"body":L([
+            ("face",Require(Both(Q("ge",requested,C(0)),Q("lt",requested,Len(G(field,"/faceAssignments"))),
+                Q("eq",Z("rem",requested,C(1)),C(0))),requested,"actual-K01-semantic-hull-face-index")),
+            ("assignment",At(G(field,"/faceAssignments"),face)),
+        ],T(Q("eq",V("assignment"),C(None)),R(face=face,state=C("semantic-observation-unresolved"),
+            feature=C(None),diagnostics=At(G(field,"/faceObservations"),face)),
+            Merge(V("assignment"),R(state=C("inferred-heldout-supported-feature"),layer=G(field,"/layer")))))}
         return Program(L([("hull",Call("hull.solve",request)),
             ("field",G(V("hull"),"/representation/appearance",C(None))),
             ("requested",G(request,"/appearanceFaces",C([]))),
@@ -47,8 +57,15 @@ def hull_program(policy, witnesses, *, population=False):
                 Require(Q("le",Len(V("requested")),C(policy["maximumFaces"])),
                     Map(V("requested"),Call("hull.sample-diffuse",V("field"),V("item"))),
                     "bounded-K01-hull-diffuse-query"))),
+            ("semantic",G(V("hull"),"/representation/semanticRegions",C(None))),
+            ("semanticFaces",G(request,"/semanticFaces",C([]))),
+            ("semanticSamples",T(Q("eq",V("semantic"),C(None)),C([]),
+                Require(Q("le",Len(V("semanticFaces")),C(policy["maximumFaces"])),
+                    Map(V("semanticFaces"),Call("hull.sample-semantic",V("semantic"),V("item"))),
+                    "bounded-K01-hull-owned-semantic-query"))),
         ],R(state=G(V("hull"),"/state"),representation=G(V("hull"),"/representation"),
-            diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"))),canonicalMutation=C(False))),functions)
+            diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"))),
+            canonicalMutation=C(False))),functions)
     components=G(request,"/components")
     grid=G(request,"/grid")
     extent=Z("mul",Z("mul",Z("mul",At(grid,C(0)),At(grid,C(1))),At(grid,C(2))),Len(components))
@@ -119,6 +136,47 @@ def install_silhouette_hull(assembly, character, authorized):
                 fail("invalid_character_hull","Depth-diffuse inference needs finite calibrated depth and RGB tolerances")
         if color["maximumCalibratedChannelUncertainty"]>min(color["maximumFitChannelError"],color["maximumHeldoutChannelError"]):
             fail("invalid_character_hull","Diffuse certification cannot exceed the admitted channel calibration uncertainty")
+        if appearance.get("semanticRegions") is not None:
+            semantic=appearance["semanticRegions"]
+            if not isinstance(semantic,dict) or semantic.get("schema")!="asterion.character-depth-semantic-region-policy/1":
+                fail("invalid_character_hull","Semantic inference requires an exact owner-enrolled visible feature layer")
+            form=character.get("identity",{}).get("canonicalForm")
+            if not isinstance(form,str) or not 0<len(form)<=256:
+                fail("invalid_character_hull","Semantic evidence is scoped to the exact native Character form")
+            features=character.get("features",{})
+            known={}
+            for identity,row in features.items():
+                for label in (identity,row.get("canonicalLabel")):
+                    if isinstance(label,str) and 0<len(label)<=256:
+                        known.setdefault(label,set()).add(identity)
+            layers=semantic.get("layers")
+            if not isinstance(layers,dict) or not layers:
+                fail("invalid_character_hull","Semantic inference must select existing Character feature layers explicitly")
+            result={"characterForm":form,"layers":{}}
+            for layer,scope in layers.items():
+                if not isinstance(layer,str) or not 0<len(layer)<=256 or not isinstance(scope,dict) or scope.get("scope")!="exclusive-visible-surface":
+                    fail("invalid_character_hull","Choose exact mutually exclusive feature scope for each observed surface layer")
+                chosen=scope.get("features")
+                if not isinstance(chosen,list) or not chosen or any(not isinstance(value,str) or len(known.get(value,()))!=1 for value in chosen):
+                    fail("invalid_character_hull","Semantic regions may not introduce unknown or ambiguous Character features")
+                allowed={next(iter(known[value])) for value in chosen}
+                if len(allowed)!=len(chosen):
+                    fail("invalid_character_hull","Distinct semantic features must not be repeated through alternate names")
+                result["layers"][layer]={"features":{label:next(iter(ids)) for label,ids in known.items()
+                    if len(ids)==1 and next(iter(ids)) in allowed}}
+            for key,minimum in {"minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1}.items():
+                value=semantic.get(key)
+                if type(value) is not int or value<minimum:
+                    fail("invalid_character_hull","Retain actual multi-corner and work-disjoint semantic evidence")
+                result[key]=value
+            if (result["minimumPixelsPerFacePerView"]>color["maximumSamples"] or
+                result["minimumFitViews"]+result["minimumHeldoutViews"]>policy["maximumViews"]):
+                fail("invalid_character_hull","Semantic support requirements exceed enrolled capture scope")
+            confidence=finite(semantic.get("minimumRegisteredConfidence"))
+            if not 0<confidence<=1:
+                fail("invalid_character_hull","The registered semantic observation threshold must be within its confidence domain")
+            result["minimumRegisteredConfidence"]=confidence
+            color["semanticRegions"]=result
         policy["appearance"]=color
     maximum=source.get("maximumComponents",1)
     if type(maximum) is not int or maximum<=0:
