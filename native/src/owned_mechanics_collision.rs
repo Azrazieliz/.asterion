@@ -628,10 +628,11 @@ fn coplanar_contact(a:[Point;3],z:[Point;3],common:[bool;3],projected_axis:Optio
     }
     Ok(None)
 }
-// A plane-normal signed in-plane edge function is unchanged by
-// subtracting the normal component of the tested point. These strict
-// interior centroid enclosures prove overlap of the actual finite sheets,
-// not just overlap of their infinite support planes.
+// Once the enclosing source law independently establishes parallel
+// support planes with invariant normal gap, an in-plane signed edge
+// function ignores the other's perpendicular displacement. Strict open
+// overlap may be witnessed by a vertex, centroid, or proper edge crossing;
+// neither centroid needs to be inside the other finite triangle.
 fn opposed_projected_area(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<bool>{
     b.charge(896,c)?;
     let normal=|p:[Point;3]|cross(subtract(p[1],p[0]),subtract(p[2],p[0]));
@@ -639,14 +640,32 @@ fn opposed_projected_area(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->
     let opposing=dot(a_normal,z_normal);
     let toward_z=dot(a_normal,subtract(z[0],a[0]));
     if !opposing.defined||opposing.high>=0.||!toward_z.defined||toward_z.low<=0.{return Ok(false);}
-    let inside=|source:[Point;3],target:[Point;3],n:Point|{
-        let centroid=std::array::from_fn(|i|source[0][i].add(source[1][i]).add(source[2][i]).div(Range::exact(3.)));
+    let edge_side=|a:Point,z:Point,p:Point,n:Point|dot(n,cross(subtract(z,a),subtract(p,a)));
+    let inside=|p:Point,target:[Point;3],n:Point|{
         (0..3).all(|edge|{
-            let side=dot(n,cross(subtract(target[(edge+1)%3],target[edge]),subtract(centroid,target[edge])));
+            let side=edge_side(target[edge],target[(edge+1)%3],p,n);
             side.defined&&side.low>0.
         })
     };
-    Ok(inside(a,z,z_normal)||inside(z,a,a_normal))
+    for (source,target,n) in [(a,z,z_normal),(z,a,a_normal)]{
+        for p in source{
+            b.charge(192,c)?;
+            if inside(p,target,n){return Ok(true);}
+        }
+        let centroid=std::array::from_fn(|i|source[0][i].add(source[1][i]).add(source[2][i]).div(Range::exact(3.)));
+        b.charge(192,c)?;
+        if inside(centroid,target,n){return Ok(true);}
+    }
+    let opposite=|a:Range,z:Range|a.defined&&z.defined&&(a.low>0.&&z.high<0.||z.low>0.&&a.high<0.);
+    for i in 0..3{for j in 0..3{
+        b.charge(384,c)?;
+        let p=a[i];let q=a[(i+1)%3];let x=z[j];let y=z[(j+1)%3];
+        if opposite(edge_side(p,q,x,a_normal),edge_side(p,q,y,a_normal))
+            &&opposite(edge_side(x,y,p,z_normal),edge_side(x,y,q,z_normal)){
+            return Ok(true);
+        }
+    }}
+    Ok(false)
 }
 fn supported_edge_contact(a:[Point;3],z:[Point;3],i:usize,j:usize,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     b.charge(192,c)?;
@@ -2468,6 +2487,20 @@ mod translated_contact_tests{
         sources[3]["position"]=json!([0.,1.,0.]);
         let folded=pair_with_join(0,1,&triangles,&sources,&path,0.,&program,&policy,None,Some(0.25),&mut b,&c).unwrap();
         assert_ne!(folded["state"],"proved");
+    }
+
+    #[test]
+    fn moving_parallel_projected_edge_crossings_need_no_centroid_or_vertex_inclusion(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let a=[[-2.,0.,0.],[2.,0.,0.],[-2.,0.3,0.]];
+        let z=[[-0.1,-2.,0.25],[-0.1,2.,0.25],[0.2,-2.,0.25]];
+        let baseline=crate::native_geometry::parallel_envelope(a,z,[0.125,0.125],Some(0.3),&mut b,&c).unwrap().unwrap();
+        assert!(!baseline.projected_open_area); // the older exact centroid witness deliberately abstains
+        let a=a.map(|p|p.map(Range::exact));
+        let crossing=z.map(|[x,y,z]|[Range::interval(x-0.002,x+0.002),Range::exact(y),Range::exact(z)]);
+        assert!(opposed_projected_area(a,crossing,&mut b,&c).unwrap());
+        let disjoint=z.map(|[x,y,z]|[Range::interval(x+3.,x+3.01),Range::exact(y),Range::exact(z)]);
+        assert!(!opposed_projected_area(a,disjoint,&mut b,&c).unwrap());
     }
 
     #[test]

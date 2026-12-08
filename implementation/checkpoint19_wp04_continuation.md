@@ -2857,3 +2857,11 @@ reference triangles never overlapped. Losing the overlap removes the
 near claim, and unresolved parallel cases can use the strict whole-
 triangle swept-metric fallback. Future source exercises a genuinely
 sliding overlap and its removal.
+
+Positive overlap of invariant-gap moving parallel surfaces now admits a
+proper directed crossing of their projected finite edges, or strict
+projected vertex inclusion, as well as the prior centroid witness.
+This supports thin real surface contacts with neither centroid nor
+vertex inside the other triangle. Signed contact still requires the
+original material authority. An authored source fixture separates
+moving crossed footprints from a disjoint lateral shift.
