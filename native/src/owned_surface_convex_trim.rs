@@ -99,6 +99,9 @@ pub(in crate::owned_surface_edit) fn apply_convex(source:&Value,scope:&Value,req
             ||!cut["affectedFaces"].is_null(){
             return Err("E_SCOPE: convex planes need explicit cap semantics and use actual derived affected faces".into());
         }
+        if !cut["cap"]["interiorDeformationFit"].is_null(){
+            return Err("E_CAPABILITY: composite trim requires independent enrollment of each capped stage before fitting interiors".into());
+        }
         let label=cut["cap"]["faceLabel"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: retained convex cutter's new-face label")?;
         b.charge(u64::try_from(original_labels.len())?,c)?;
         if original_labels.iter().any(|v|v.as_str()==Some(label))||!cap_tags.insert(label){
@@ -133,7 +136,7 @@ pub(in crate::owned_surface_edit) fn apply_convex(source:&Value,scope:&Value,req
         cut["affectedFaces"]=json!(&affected);
         let scope=json!({"schema":"asterion.surface-correction/1","mode":"trim-halfspace","maximumInsertedVertices":maximum_total-inserted,
             "regions":[{"component":name,"faceLabels":&roles}],"halfspace":&cut});
-        let mut outcome=apply_internal(existing,&scope,current_requirements,current_rig,false,b,c)?;
+        let mut outcome=apply_internal(existing,&scope,current_requirements,current_rig,&Value::Null,false,b,c)?;
         let proposed_count=count(&outcome["insertedVertices"])?;
         inserted=inserted.checked_add(proposed_count).filter(|v|*v<=maximum_total).ok_or("E_LIMIT: retained convex trim total insertion count")?;
         let cap_row=outcome["topologyChanges"].as_array_mut().and_then(|v|v.pop()).ok_or("E_INVARIANT: actual convex plane edit receipt")?;

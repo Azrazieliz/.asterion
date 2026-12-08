@@ -47,7 +47,7 @@ def surface_program(namespace,plan,operations):
     edited=compare("ne",prior,const(None))
     scope=var("edit_scope")
     scope_operation=lambda proposal, point_support=None: {"op":"geometry.scope-surface-edit","request":record(source=get(prior,"/asset"),
-        scope=scope,proposal=proposal,surfaceRequirements=branch(compare("in",get(scope,"/mode",None),const(["retriangulate","simplify-patch","split-edge","weld-boundaries","trim-halfspace","trim-convex-solid","subtract-contained-solid","boolean-rectilinear-solid","boolean-planar-solid"])),get(prior,"/surfaceRequirements",None),const(None)),
+        scope=scope,proposal=proposal,ownedRigFitPolicy=const(rig_policy),surfaceRequirements=branch(compare("in",get(scope,"/mode",None),const(["retriangulate","simplify-patch","split-edge","weld-boundaries","trim-halfspace","trim-convex-solid","subtract-contained-solid","boolean-rectilinear-solid","boolean-planar-solid"])),get(prior,"/surfaceRequirements",None),const(None)),
         rigRequirements=branch(compare("in",get(scope,"/mode",None),const(["trim-halfspace","trim-convex-solid","subtract-contained-solid","boolean-rectilinear-solid","boolean-planar-solid"])),get(prior,"/rigRequirements",None),const(None)),pointSupport=const([]) if point_support is None else point_support)}
     values=[
         ("edit_scope",get(inputs,"/nativeSurfaceCorrection",None)),

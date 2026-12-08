@@ -8,6 +8,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 type Point=[f64;3];
 type Edge=[u64;2];
 #[path="owned_surface_plane_cap.rs"]mod plane_cap;
+#[path="owned_surface_cap_fit.rs"]mod cap_fit;
 #[path="owned_surface_convex_trim.rs"]mod convex_trim;
 pub(super) use convex_trim::{apply_convex,verify_reopened_convex};
 fn uid(v:&Value)->Result<u64>{v.as_u64().ok_or_else(||"E_TYPE: actual immutable surface index".into())}
@@ -261,10 +262,10 @@ fn ordered_paths(edges:&[[u64;2]],b:&mut Budget,c:&AtomicBool)->Result<Vec<Value
     Ok(out)
 }
 
-pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    apply_internal(source,scope,requirements,rig,true,b,c)
+pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,rig_fit_policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    apply_internal(source,scope,requirements,rig,rig_fit_policy,true,b,c)
 }
-fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,require_final_topology:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,rig_fit_policy:&Value,require_final_topology:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
     let cut=&scope["halfspace"];let name=id(cut,"component")?;
     let regions=rows(scope,"regions")?;
@@ -582,23 +583,59 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
             return Err("E_SCOPE: cap requires originally closed native solids; open source surfaces remain open".into());
         }
         let base=points.len();
-        let cap=plane_cap::construct(cap,&cut["cap"],part,plane,retained_side,&paths,&points,&topology_ids,&boundary_sources,
+        let mut cap=plane_cap::construct(cap,&cut["cap"],part,plane,retained_side,&paths,&points,&topology_ids,&boundary_sources,
             output_faces.len(),new_uv,max_new.saturating_sub(cut_vertices.len()),b,c)?;
+        let fit_request=&cut["cap"]["interiorDeformationFit"];
+        if !fit_request.is_null(){
+            if !require_final_topology{return Err("E_CAPABILITY: fitted interior requires one independently observed final trim stage".into());}
+            let binding=attachment.as_ref().ok_or("E_SCOPE: cap interior deformation fit requires retained articulated authority")?;
+            let pins=cap_fit::fit(fit_request,&cut["cap"],name,source,rig,rig_fit_policy,b,c)?;
+            if cap.vertices.len().checked_add(pins.len()).is_none_or(|n|n>max_new.saturating_sub(cut_vertices.len())){
+                return Err("E_LIMIT: fitted cap interior exceeds actual authorized insertion budget".into());
+            }
+            plane_cap::refine(&mut cap,pins,plane,retained_side,new_top,new_uv,b,c)?;
+        }
         cap_vertices=cap.vertices.len();
         for row in &cap.vertices{
             b.charge(24,c)?;
             let p=vector::<3>(&row["point"])?;let uv=vector::<2>(&row["uv"])?;
             let topo=uid(&row["topology"])?;let uv_id=uid(&row["uvId"])?;
-            let reference=count(&row["renderSource"])?;
-            let provenance=rows(&replacement,"sourceVertexWeights")?.get(reference)
-                .ok_or("E_BINDING: original cut-edge provenance for constructed cap vertex")?.clone();
-            if let Some(binding)=&attachment{
-                let live=b.live_bytes;
-                let skin=normalized_skin(&replacement,reference,joint_count,b,c)?;
-                if !binding.admit(&skin){return Err("E_SCOPE: actual new cap vertex has out-of-scope skin influences".into());}
-                let indices=json!(skin.keys().collect::<Vec<_>>());
-                let weights=json!(skin.values().collect::<Vec<_>>());
-                drop(skin);b.live_bytes=live;
+            let (provenance,skin)=if row["fitSkin"].is_null(){
+                let reference=count(&row["renderSource"])?;
+                let provenance=rows(&replacement,"sourceVertexWeights")?.get(reference)
+                    .ok_or("E_BINDING: original cut-edge provenance for constructed cap vertex")?.clone();
+                let skin=if let Some(binding)=&attachment{
+                    let live=b.live_bytes;
+                    let skin=normalized_skin(&replacement,reference,joint_count,b,c)?;
+                    if !binding.admit(&skin){return Err("E_SCOPE: actual new cap vertex has out-of-scope skin influences".into());}
+                    let pair=(json!(skin.keys().collect::<Vec<_>>()),json!(skin.values().collect::<Vec<_>>()));
+                    drop(skin);b.live_bytes=live;Some(pair)
+                }else{None};
+                (provenance,skin)
+            }else{
+                let refs=row["ancestrySources"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: fitted cap ancestry sources")?;
+                let weights=vector::<3>(&row["ancestryWeights"])?;
+                let origins=rows(&replacement,"sourceVertexWeights")?;
+                let mut coefficients=BTreeMap::<u64,[f64;3]>::new();
+                for (i,index) in refs.iter().enumerate(){
+                    let terms=origins.get(count(index)?).and_then(Value::as_array).ok_or("E_BINDING: original clipped boundary ancestry")?;
+                    for pair in terms{
+                        b.charge(16,c)?;b.reserve(96)?;
+                        let original=uid(&pair[0])?;
+                        coefficients.entry(original).or_default()[i]=finite(&pair[1])?;
+                    }
+                }
+                let mut provenance=Vec::new();
+                for (id,values) in coefficients{
+                    let weight=(0..3).map(|i|weights[i]*values[i]).sum();
+                    if !exact_barycentric_point([weight,0.,0.],values.map(|v|[v,0.,0.]),weights,b,c)?{
+                        return Err("E_UNIDENTIFIED: actual fitted cap ancestry cannot be represented exactly".into());
+                    }
+                    if weight>0.{provenance.push(json!([id,weight]));}
+                }
+                (json!(provenance),Some((row["fitSkin"]["jointIndices"].clone(),row["fitSkin"]["weights"].clone())))
+            };
+            if let Some((indices,weights))=skin{
                 replacement["joint_indices"].as_array_mut().ok_or("E_BINDING: editable cap joint vertices")?.push(indices);
                 replacement["weights"].as_array_mut().ok_or("E_BINDING: editable cap skin vertices")?.push(weights);
             }
@@ -1047,6 +1084,59 @@ mod tests{
         weights[duplicate]=vec![0.5,0.5];
         assert!(observe_decoded_cap_skin(&request["scope"]["halfspace"],mesh,positions,&ids,&weights,joint_catalog,&mut b,&c).is_err());
         request["rigRequirements"]["poses"][1]["evidence"][0]=json!("pose-original-1");
+        assert!(super::super::apply(&request,&mut b,&c).is_err());
+    }
+    #[test]
+    fn registered_fit_builds_one_real_independently_weighted_cap_vertex_without_reweighting_the_seam(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);let mut request=rigid_closed_cube();
+        let joint=|id:&str,dx:f64|json!({"id":id,"parent":null,"translation":[dx,0.,0.],
+            "rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]});
+        let identity=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        request["source"]["joints"]=json!([joint("root",0.),joint("interior",0.)]);
+        request["source"]["inverse_bind_matrices"]=json!([identity,identity]);
+        let vertices=rows(&request["source"]["components"][0],"vertices").unwrap().len();
+        request["source"]["components"][0]["joint_indices"]=json!(vec![[0usize];vertices]);
+        request["source"]["components"][0]["weights"]=json!(vec![[1.];vertices]);
+        request["rigRequirements"]["components"]=json!([{"component":"surface","mode":"articulated"}]);
+        request["rigRequirements"]["poses"]=json!([
+            {"id":"held-1","partition":"heldout","independent":true,"joints":[joint("root",0.),joint("interior",0.125)],"evidence":["held-original-1"]},
+            {"id":"held-2","partition":"heldout","independent":true,"joints":[joint("root",0.),joint("interior",0.25)],"evidence":["held-original-2"]}]);
+        let cap=&mut request["scope"]["halfspace"]["cap"];
+        cap["rigAttachment"]=json!({"schema":"asterion.native-measured-boundary-weighted-trim-cap/1",
+            "palette":[{"joint":"root","jointIndex":0},{"joint":"interior","jointIndex":1}]});
+        let ordinary=super::super::apply(&request,&mut b,&c).unwrap();
+        let old=&ordinary["asset"]["components"][0];
+        let first=ordinary["topologyChanges"][0]["constructedCap"]["firstFace"].as_u64().unwrap() as usize;
+        let face=vector::<3>(&old["triangles"][first]).unwrap().map(|n|n as usize);
+        let x=face.map(|i|vector::<3>(&old["vertices"][i]).unwrap());
+        let anchor:Point=std::array::from_fn(|i|0.5*x[0][i]+0.25*x[1][i]+0.25*x[2][i]);
+        request["ownedRigFitPolicy"]=json!({"maximumVertices":64,"maximumFaces":128,"maximumJoints":2,"maximumInfluences":2,
+            "maximumComponents":1,"maximumPoses":4,"maximumIterations":1,"maximumPairChecks":2048,"maximumPolarIterations":16,
+            "minimumEdgeLength":1e-8,"minimumDoubleArea":1e-8,"minimumScale":0.001,"maximumScale":100.,
+            "weightTolerance":1e-7,"quaternionTolerance":1e-7,"matrixTolerance":1e-7,"inverseTolerance":1e-10,
+            "polarTolerance":1e-8,"solverTolerance":1e-8,"minimumEdgeRatio":0.01,"maximumEdgeRatio":100.,
+            "minimumAreaRatio":0.01,"maximumAreaRatio":100.,"maximumDualLinearDifference":0.1});
+        let capture=|id:&str,digest:&str,dx:f64|json!({"id":id,"sourceSha256":digest.repeat(64),"partition":"fit","independent":true,
+            "registration":"independent-metric-observation","coordinateFrame":"component-local-metric","component":"surface",
+            "joints":[joint("root",0.),joint("interior",dx)],"observations":[{"id":"inside","bindPointMeters":anchor,
+                "measuredPointMeters":[anchor[0]+dx*0.25,anchor[1],anchor[2]],"registrationRadiusMeters":0.0001}]});
+        request["rigRequirements"]["capInteriorFitPoses"]=json!([capture("fit-1","a",0.25),capture("fit-2","b",0.5)]);
+        let cap=&mut request["scope"]["halfspace"]["cap"];
+        cap["requireHeldOutInteriorMeasurements"]=json!(true);
+        cap["interiorDeformationFit"]=json!({"schema":"asterion.native-trim-cap-interior-deformation-fit/1","anchors":[{"id":"inside",
+            "bindPointMeters":anchor,"jointIndices":[0,1],"maximumTotalFitErrorMeters":0.001}]});
+        let reply=super::super::apply(&request,&mut b,&c).unwrap();
+        let mesh=&reply["asset"]["components"][0];
+        let old_count=rows(old,"vertices").unwrap().len();
+        assert_eq!(rows(mesh,"vertices").unwrap().len(),old_count+1);
+        assert_eq!(mesh["vertices"][old_count],json!(anchor));
+        assert_eq!(mesh["joint_indices"][old_count],json!([0,1]));
+        assert_eq!(mesh["weights"][old_count],json!([0.75,0.25]));
+        assert!(rows(mesh,"weights").unwrap()[..old_count].iter().all(|w|*w==json!([1.])));
+        let indices=rows(mesh,"triangles").unwrap().iter().flat_map(|v|v.as_array().unwrap().iter().cloned()).collect::<Vec<_>>();
+        let output=verify_reopened(&request["scope"]["halfspace"],mesh,rows(mesh,"vertices").unwrap(),&indices,&mut b,&c).unwrap();
+        assert_eq!(output["capVerification"]["boundaryEdges"],8);
+        request["rigRequirements"]["capInteriorFitPoses"][1]["sourceSha256"]=json!("a".repeat(64));
         assert!(super::super::apply(&request,&mut b,&c).is_err());
     }
     #[test]

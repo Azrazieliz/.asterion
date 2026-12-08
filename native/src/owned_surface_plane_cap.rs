@@ -220,3 +220,75 @@ mod tests{
         assert!(triangulate(&[[0.,0.],[3.,3.],[0.,3.],[3.,0.]],&mut b,&c).is_err());
     }
 }
+
+/// Introduce actual material samples without changing source seam incidence
+/// or any original corner. Every child is an exact planar subdivision in
+/// both native and conventional geometric domains.
+pub(super) fn refine(cap:&mut Constructed,pins:Vec<super::cap_fit::Pin>,plane:Plane,side:Ordering,next_top:u64,next_uv:u64,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let original_vertices=cap.vertices.len();
+    let (normal,axis,sign)=outward(plane,side)?;
+    let grant=u64::try_from(cap.faces.len())?.checked_mul(384)
+        .and_then(|v|v.checked_add(u64::try_from(pins.len()).ok()?.checked_mul(12288)?))
+        .ok_or("E_LIMIT: actual fitted planar cap faces and portable ancestry")?;
+    b.reserve(grant)?;
+    let cap_triangles=cap.faces.iter().map(|f|Ok([
+        vector::<3>(&cap.vertices[f[0]]["point"])?,
+        vector::<3>(&cap.vertices[f[1]]["point"])?,
+        vector::<3>(&cap.vertices[f[2]]["point"])?,
+    ])).collect::<Result<Vec<_>>>()?;
+    let mut resolved=BTreeMap::new();
+    for pin in pins{
+        let mut hit=None;
+        for (face,&tri) in cap_triangles.iter().enumerate(){
+            b.charge(16,c)?;
+            if let Some(weights)=super::cap_fit::coordinates(&pin,tri,b,c)?{
+                if hit.replace((face,weights)).is_some(){return Err("E_BINDING: fitted cap point belongs to overlapping planar source faces".into());}
+            }
+        }
+        let (face,weights)=hit.ok_or("E_EVIDENCE: independently supported fit anchor not found in the actual section")?;
+        if resolved.insert(face,(pin,weights)).is_some(){
+            return Err("E_SCOPE: more than one fitted point in the same initial triangle needs independently authorized adaptive refinement".into());
+        }
+    }
+    let old_labels=std::mem::take(&mut cap.labels);
+    let old_sources=std::mem::take(&mut cap.provenance);
+    let mut witnesses=Vec::new();
+    for (face,old) in std::mem::take(&mut cap.faces).into_iter().enumerate(){
+        b.charge(16,c)?;
+        let first=cap.faces.len();
+        if let Some((pin,weights))=resolved.remove(&face){
+            let mut u=[[0.;2];3];let mut refs=[0usize;3];
+            for i in 0..3{u[i]=vector::<2>(&cap.vertices[old[i]]["uv"])?;refs[i]=count(&cap.vertices[old[i]]["renderSource"])?;}
+            let coordinate:[f64;2]=std::array::from_fn(|k|(0..3).map(|i|u[i][k]*weights[i]).sum());
+            let i=cap.vertices.len();let inserted=i.checked_sub(original_vertices).ok_or("E_INVARIANT: cap interior insertion count")?;
+            let topology=next_top.checked_add(u64::try_from(inserted)?).ok_or("E_LIMIT: exact new cap material topology identity")?;
+            let uv=next_uv.checked_add(u64::try_from(i)?).ok_or("E_LIMIT: new cap atlas identity")?;
+            cap.vertices.push(json!({"point":pin.point,"normal":normal,"uv":coordinate,"topology":topology,"uvId":uv,
+                "ancestrySources":refs,"ancestryWeights":weights,"fitSkin":{"jointIndices":pin.joints.keys().collect::<Vec<_>>(),
+                "weights":pin.joints.values().collect::<Vec<_>>()}}));
+            for j in 0..3{
+                let k=(j+1)%3;let triangle=[old[j],old[k],i];
+                let cast=|p:Flat|p.map(|v|f64::from(v as f32));
+                if orientation_2d([cap_triangles[face][j],cap_triangles[face][k],pin.point].map(|p|project(p,axis,sign)),b,c)?!=Ordering::Greater
+                    ||orientation_2d([u[j],u[k],coordinate],b,c)?!=Ordering::Greater
+                    ||orientation_2d([u[j],u[k],coordinate].map(cast),b,c)?!=Ordering::Greater{
+                    return Err("E_EXPORT: independent fit anchor would fold the actual native or portable cap chart".into());
+                }
+                cap.faces.push(triangle);
+            }
+            witnesses.push(json!({"anchor":pin.id,"fitObservation":pin.fit_observation,"newTopologyVertex":topology,
+                "exactMaterialPoint":pin.point,"originalBoundarySources":refs,"sourceFaceLocalIndex":face}));
+        }else{cap.faces.push(old);}
+        for _ in first..cap.faces.len(){
+            let amount=crate::native_program::value_bytes(&old_sources[face],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(amount.checked_add(256).ok_or("E_LIMIT: refined cap lineage retained storage")?)?;
+            cap.labels.push(old_labels[face].clone());cap.provenance.push(old_sources[face].clone());
+        }
+    }
+    if !resolved.is_empty(){return Err("E_INVARIANT: fitted cap anchor incidence not applied".into());}
+    cap.chart["sourceFaces"]=json!(&cap.provenance);cap.chart["faceCount"]=json!(cap.faces.len());
+    cap.receipt["faces"]=json!(cap.faces.len());cap.receipt["nativeAtlasVertices"]=json!(cap.vertices.len());
+    cap.receipt["independentlyFittedInteriorMaterialVertices"]=json!(witnesses);
+    Ok(())
+}

@@ -2213,6 +2213,20 @@ continuation. No other branch is merged or changed.
   and interior refinement vertices as one material point while continuing
   to reject true cap boundaries, unrelated roles or ambiguous overlapping faces.
 
+- E03 bounded independent cap fitting is wired to the native half-space
+  correction. `interiorDeformationFit` identifies finite exact material
+  anchors and an authorized 2–4-joint palette. The pinned original
+  `rigRequirements.capInteriorFitPoses` is separate from held-out poses
+  and supplies actual registered returns and complete retained joint
+  transforms. A rank-gated simplex fit estimates new interior weights and
+  checks each capture while preserving all seam weights and exact planar
+  ancestry. The final GLB omits no fitted anchor: each is independently
+  rebound to decoded topology and must meet measured error at every
+  required held-out pose. The current conservative specialization is one
+  fitted point per initial cap triangle; multiple corrective stages,
+  nonlinear interior laws and continuous pose-space verification remain
+  open.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

@@ -12,6 +12,7 @@ pub(super) fn observe(component:&Value,pose:&Value,source_faces:&[[Point;3]],pos
     let mut matched=BTreeSet::<(&str,&str)>::new();
     let mut materials=BTreeSet::<[u64;3]>::new();
     let mut measured_labels=BTreeSet::new();
+    let mut measured_anchors=BTreeSet::new();
     let mut reports=Vec::new();
     let mut maximum=0f64;
     let mut probes=0u64;
@@ -104,13 +105,27 @@ pub(super) fn observe(component:&Value,pose:&Value,source_faces:&[[Point;3]],pos
                 return Err("E_EXPORT: actual decoded cap interior misses a held-out registered posed sample".into());
             }
             maximum=maximum.max(total.high);measured_labels.insert(role);
+            measured_anchors.insert((role,bits));
             reports.push(json!({"id":id,"originalSha256":source,"faceLabel":role,"actualDecodedFace":face,
                 "bindPointMeters":bind,"materialSupportVertices":support_len,"actualIncidentCapFaces":bound_faces.len(),
                 "evaluatedPredictionBoundsMeters":prediction,"maximumResidualIncludingRegistrationMeters":total.high}));
         }
     }
-    if required.iter().any(|label|!label.as_str().is_some_and(|label|measured_labels.contains(label))){
-        return Err("E_EVIDENCE: missing required held-out interior measurements for a selected cap role".into());
+    for requirement in required{
+        let role=requirement.as_str().or_else(||requirement["role"].as_str())
+            .ok_or("E_BINDING: exact required held-out cap role")?;
+        if !measured_labels.contains(role){
+            return Err("E_EVIDENCE: missing required held-out interior measurements for a selected cap role".into());
+        }
+        if requirement.is_object(){
+            for point in array(&requirement["points"])?{
+                b.charge(16,c)?;
+                let bits=vector::<3>(point)?.map(|v|if v==0.{0}else{v.to_bits()});
+                if !measured_anchors.contains(&(role,bits)){
+                    return Err("E_EVIDENCE: each actual fitted cap material point must be present in every admitted independent pose".into());
+                }
+            }
+        }
     }
     if reports.is_empty(){return Ok(None);}
     Ok(Some(json!({"state":"independently-compared-measured-cap-interior","sampleCount":reports.len(),

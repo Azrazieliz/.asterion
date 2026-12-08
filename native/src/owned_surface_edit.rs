@@ -402,7 +402,7 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     }
     if scope["mode"]=="trim-halfspace"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: exact half-space trim cannot import replacement geometry".into());}
-        return halfspace_trim::apply(source,scope,&request["surfaceRequirements"],&request["rigRequirements"],b,c);
+        return halfspace_trim::apply(source,scope,&request["surfaceRequirements"],&request["rigRequirements"],&request["ownedRigFitPolicy"],b,c);
     }
     if scope["mode"]=="weld-boundaries"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: exact boundary welding cannot import replacement geometry".into());}

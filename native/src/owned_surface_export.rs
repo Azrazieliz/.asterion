@@ -412,7 +412,24 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                     if !required.is_null()&&required.as_bool().is_none(){
                         return Err("E_TYPE: explicit held-out cap interior evidence gate".into());
                     }
-                    if required==true{b.reserve(u64::try_from(role.len())?+128)?;required_measured_caps.push(json!(role));}
+                    if required==true{
+                        b.reserve(u64::try_from(role.len())?+128)?;
+                        let fit=&cut["cap"]["interiorDeformationFit"];
+                        if fit.is_null(){required_measured_caps.push(json!(role));}
+                        else{
+                            let anchors=array(&fit["anchors"])?;
+                            b.reserve(bytes(anchors.len(),512)?)?;
+                            let mut points=Vec::new();
+                            for anchor in anchors{
+                                b.charge(8,c)?;
+                                if anchor["bindPointMeters"].as_array().is_none_or(|v|v.len()!=3){
+                                    return Err("E_BINDING: exact retained fitted cap material coordinate".into());
+                                }
+                                points.push(&anchor["bindPointMeters"]);
+                            }
+                            required_measured_caps.push(json!({"role":role,"points":points}));
+                        }
+                    }
                     cap_labels.push(json!(role));
                 }else if !cut["cap"]["requireHeldOutInteriorMeasurements"].is_null(){
                     return Err("E_SCOPE: cap interior deformation observations require a retained articulated attachment".into());
