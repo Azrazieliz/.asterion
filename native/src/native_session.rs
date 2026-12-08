@@ -765,7 +765,7 @@ impl NativeSession {
                 match method.as_str(){
                     "nativeTask" if host["operation"]=="run"=>{
                         if !self.compute{return Err("E_PERMISSION: trusted native execution capability required for a task stage".into());}
-                        let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>,available:&Limits|self.task_stage(&host,call,live,available);
+                        let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>,available:&Limits,reads:Arc<operative::ReadMeter>|self.task_stage(&host,call,live,available,reads);
                         crate::native_tasks::run_next_metered(&host,cancel.clone(),&mut b,&mut execute)
                     }
                     "nativeTask"=>crate::native_tasks::request(&host,&cancel),

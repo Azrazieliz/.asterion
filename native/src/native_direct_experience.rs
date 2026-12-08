@@ -164,12 +164,13 @@ impl NativeSession{
         let stage_cancel=Arc::new(AtomicBool::new(cancel.load(Ordering::Acquire)));
         let clock=StageClock::start()?;
         let mut watchdog=Watchdog::start(PathBuf::from(operative::field(&host,"journal")?),&lease.call,cancel.clone(),stage_cancel.clone())?;
-        let returned=self.task_stage(&host,&lease.call,stage_cancel.clone(),&stage);
+        let reads=b.nested_read_meter(stage.read_bytes);
+        let returned=self.task_stage(&host,&lease.call,stage_cancel.clone(),&stage,reads.clone());
         let timing=clock.elapsed();
         let result=(||->Result<()> {
             let observed=match &returned{Ok(outcome)=>Some((outcome.work,outcome.read_bytes)),
                 Err(error)=>operative::sandbox::failed_work(error.as_ref())};
-            crate::native_tasks::settle_stage_work(b,&stage,observed)?;
+            crate::native_tasks::settle_stage_work(b,&stage,observed,Some(&reads))?;
             let outcome=returned?;
             let streamed=outcome.receipt["accounting"]["streamedOutputBytes"].as_u64().ok_or("E_EVIDENCE: actual ordinary streamed-output accounting")?;
             let content=outcome.outputs.iter().try_fold(0u64,|sum,output|->Result<u64>{sum.checked_add(output.extent()?).ok_or_else(||"E_LIMIT: direct output extent".into())})?;

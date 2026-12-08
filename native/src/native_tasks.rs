@@ -157,7 +157,7 @@ pub fn run_next(q:&Value,outer:Arc<AtomicBool>,execute:&mut dyn FnMut(&StageCall
     let mut budget=Budget::new(limits(q)?,&outer);
     // Older trusted adapters did not receive an attenuated budget. They
     // may run only when their entire declared callback slice is admitted.
-    run_next_metered(q,outer.clone(),&mut budget,&mut |call,live,available|{
+    run_next_outer(q,outer.clone(),&mut budget,false,&mut |call,live,available,_|{
         if call.resources.work>available.work||call.resources.read_bytes>available.read_bytes||
             call.resources.memory_bytes>available.memory_bytes||call.resources.output_bytes>available.output_bytes{
             return Err("E_RESOURCE_EXHAUSTED: task callback declares more than the remaining host slice".into());
@@ -165,11 +165,14 @@ pub fn run_next(q:&Value,outer:Arc<AtomicBool>,execute:&mut dyn FnMut(&StageCall
         execute(call,live)
     })
 }
-pub(crate) fn run_next_metered(q:&Value,outer:Arc<AtomicBool>,b:&mut Budget<'_>,
-    execute:&mut dyn FnMut(&StageCall,Arc<AtomicBool>,&Limits)->Result<StageOutcome>)->Result<Value>{
+type StageExecutor<'a>=dyn FnMut(&StageCall,Arc<AtomicBool>,&Limits,Arc<operative::ReadMeter>)->Result<StageOutcome>+'a;
+pub(crate) fn run_next_metered(q:&Value,outer:Arc<AtomicBool>,b:&mut Budget<'_>,execute:&mut StageExecutor<'_>)->Result<Value>{
+    run_next_outer(q,outer,b,true,execute)
+}
+fn run_next_outer(q:&Value,outer:Arc<AtomicBool>,b:&mut Budget<'_>,connected:bool,execute:&mut StageExecutor<'_>)->Result<Value>{
     mutation(q)?;if q["executionAuthorized"]!=true{return Err("E_PERMISSION: separately authorized execution phase required".into());}
     let saved=b.limits.clone();
-    let result=run_next_inner(q,outer,b,execute);
+    let result=run_next_inner(q,outer,b,connected,execute);
     b.limits=saved;
     result
 }
@@ -181,8 +184,7 @@ fn subtract_budget(remaining:&Limits,b:&Budget<'_>)->Result<Limits>{
     free.branches=free.branches.checked_sub(b.branches).ok_or("E_RESOURCE_EXHAUSTED: aggregate task branches")?;
     Ok(free)
 }
-fn run_next_inner(q:&Value,outer:Arc<AtomicBool>,b:&mut Budget<'_>,
-    execute:&mut dyn FnMut(&StageCall,Arc<AtomicBool>,&Limits)->Result<StageOutcome>)->Result<Value>{
+fn run_next_inner(q:&Value,outer:Arc<AtomicBool>,b:&mut Budget<'_>,connected:bool,execute:&mut StageExecutor<'_>)->Result<Value>{
     let allowance=limits(q)?;let mut total=b.limits.clone();
     total.work=total.work.min(b.work.saturating_add(allowance.work));
     total.read_bytes=total.read_bytes.min(b.read_bytes.saturating_add(allowance.read_bytes));
@@ -223,14 +225,16 @@ fn run_next_inner(q:&Value,outer:Arc<AtomicBool>,b:&mut Budget<'_>,
         b.check()?;
         let clock=tasks::StageClock::start()?;
         let mut watchdog=tasks::Watchdog::start(PathBuf::from(operative::field(q,"journal")?),&lease.call,outer.clone(),stage_cancel.clone())?;
-        let returned=execute(&lease.call,stage_cancel.clone(),&stage);
+        let reads=b.nested_read_meter(stage.read_bytes);
+        let returned=execute(&lease.call,stage_cancel.clone(),&stage,reads.clone());
+        let child=connected.then_some(reads.as_ref());
         let timing=clock.elapsed();
         observation.timing=timing.as_ref().ok().cloned();
         let response=match returned{
             Ok(outcome)=>{
                 observation.work=Some(outcome.work);observation.read_bytes=Some(outcome.read_bytes);
                 observation.complete_execution=true;
-                settle_stage_work(b,&stage,Some((outcome.work,outcome.read_bytes)))?;
+                settle_stage_work(b,&stage,Some((outcome.work,outcome.read_bytes)),child)?;
                 let (inline,streamed)=outcome.outputs.iter().try_fold((0u64,0u64),|(inline,streamed),artifact|->Result<_>{
                     let bytes=artifact.extent()?;
                     if artifact.stream.is_some(){Ok((inline,streamed.checked_add(bytes).ok_or("E_LIMIT: staged stream extent")?))}
@@ -246,10 +250,9 @@ fn run_next_inner(q:&Value,outer:Arc<AtomicBool>,b:&mut Budget<'_>,
             }
             Err(error)=>{
                 let measured=operative::sandbox::failed_work(error.as_ref());
-                if let Some((work,reads))=measured{
-                    observation.work=Some(work);observation.read_bytes=Some(reads);
-                }
-                settle_stage_work(b,&stage,measured)?;
+                if let Some((work,reads))=measured{observation.work=Some(work);observation.read_bytes=Some(reads);}
+                if let Some(child)=child{observation.read_bytes=Some(child.used());}
+                settle_stage_work(b,&stage,measured,child)?;
                 // The failed adapter has no authenticated output receipt.
                 // Its admitted spool+inline allowance is not recycled here.
                 b.output_bytes+=stage.output_bytes;
@@ -275,12 +278,16 @@ fn run_next_inner(q:&Value,outer:Arc<AtomicBool>,b:&mut Budget<'_>,
         }
     }
 }
-pub(crate) fn settle_stage_work(b:&mut Budget<'_>,stage:&Limits,observed:Option<(u64,u64)>)->Result<()>{
-    let (work,reads)=observed.unwrap_or((stage.work,stage.read_bytes));
-    // An ABI/adapter fault cannot restore spend by submitting an invalid
-    // receipt. Charge the admitted prefix and fail closed before persistence.
-    b.record_observed(work.min(stage.work),reads.min(stage.read_bytes),false)?;
-    if work>stage.work||reads>stage.read_bytes{return Err("E_INTEGRITY: task callback exceeded admitted work or reads".into());}
+pub(crate) fn settle_stage_work(b:&mut Budget<'_>,stage:&Limits,observed:Option<(u64,u64)>,child:Option<&operative::ReadMeter>)->Result<()>{
+    let (work,reported)=observed.unwrap_or((stage.work,stage.read_bytes));
+    let reads=child.map_or(reported,operative::ReadMeter::used);
+    // Sources debit the bounded child (and therefore the shared ancestor,
+    // when it exists) before doing I/O. Only mirror that debit locally here.
+    b.record_observed(work.min(stage.work),reads.min(stage.read_bytes),child.is_some()&&b.read_meter().is_some())?;
+    if work>stage.work||reads>stage.read_bytes||
+        (child.is_some()&&observed.is_some()&&reported!=reads){
+        return Err("E_INTEGRITY: task callback exceeded or misreported admitted work or reads".into());
+    }
     Ok(())
 }
 
@@ -292,12 +299,25 @@ mod future_aggregate_stage_fixtures{
         b.charge(111,13)?;
         let mut stage=Limits::default();stage.work=100;stage.read_bytes=200;
         cancel.store(true,Ordering::Release);
-        settle_stage_work(&mut b,&stage,Some((5,11)))?;
+        settle_stage_work(&mut b,&stage,Some((5,11)),None)?;
         assert_eq!((b.work,b.read_bytes),(116,24));
-        assert!(settle_stage_work(&mut b,&stage,Some((101,23))).is_err());
+        assert!(settle_stage_work(&mut b,&stage,Some((101,23)),None).is_err());
         assert_eq!((b.work,b.read_bytes),(216,47));
-        settle_stage_work(&mut b,&stage,None)?;
+        settle_stage_work(&mut b,&stage,None,None)?;
         assert_eq!((b.work,b.read_bytes),(316,247));
         Ok(())
     }
+    #[test]fn stage_read_grant_debits_the_live_ancestor_before_io_and_settles_once()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut limits=Limits::default();limits.read_bytes=20;
+        let shared=Arc::new(operative::ReadMeter::new(20));
+        let mut b=Budget::with_reads(limits.clone(),&cancel,shared.clone());
+        b.charge(0,7)?;
+        let child=b.nested_read_meter(15);child.reserve(11)?;
+        assert!(child.reserve(3).is_err());
+        assert_eq!((b.read_bytes,child.used(),shared.used()),(7,11,18));
+        settle_stage_work(&mut b,&limits,Some((4,11)),Some(&child))?;
+        assert_eq!((b.work,b.read_bytes,shared.used()),(4,18,18));
+        Ok(())
+    }
+
 }

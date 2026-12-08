@@ -131,7 +131,7 @@ impl Retention<'_,'_>{
 }
 
 impl NativeSession{
-    pub(super) fn task_stage(&self,host:&Value,call:&operative::tasks::StageCall,cancel:Arc<AtomicBool>,available:&Limits)->Result<operative::tasks::StageOutcome>{
+    pub(super) fn task_stage(&self,host:&Value,call:&operative::tasks::StageCall,cancel:Arc<AtomicBool>,available:&Limits,stage_reads:Arc<operative::ReadMeter>)->Result<operative::tasks::StageOutcome>{
         use operative::tasks::{StageStatus,StageOutcome,TaskReadBinding,Policy};
         let mut requested=call.resources.limits().intersection(available);requested.depth=requested.depth.min(self.host_limits.depth);requested.branches=requested.branches.min(self.host_limits.branches);
         let limits=self.limits_for(&json!({"budget":requested}))?;
@@ -143,7 +143,8 @@ impl NativeSession{
         let stream=if call.prior.streams.contains_key("entry"){"entry"}else{call.prior.streams.keys().next().ok_or("E_CONTEXT: recorded task seed stream")?};
         let direct=super::direct_experience::is_direct(&call.spec);
         let seed=match super::direct_experience::operation_seed(call)?{Some(seed)=>seed,None=>call.operation_seed(stream)?};
-        let mut calls=self.router(cancel.clone());calls.restrict(limits.clone());let mut restored_input_work=0;
+        let mut calls=self.router(cancel.clone());calls.restrict(limits.clone());calls.reads=stage_reads;
+        let mut restored_input_work=0;
         // Original media selected in the current host may be transient. The
         // authorized action submission captured its complete immutable bytes
         // in the actual task specification, so process restart never depends
@@ -293,7 +294,7 @@ impl NativeSession{
         let(returned,available)=prepared.map_err(|error|operative::sandbox::with_failed_work(error,work,read_bytes))?;
         let mut post_limits=limits.clone();post_limits.work=post_limits.work.checked_sub(work).ok_or("E_RESOURCE_EXHAUSTED: task native work accounting")?;post_limits.memory_bytes=available;
         post_limits.read_bytes=post_limits.read_bytes.checked_sub(read_bytes).ok_or("E_RESOURCE_EXHAUSTED: task read accounting")?;
-        let mut post=Budget::new(post_limits,&cancel);
+        let mut post=Budget::with_reads(post_limits,&cancel,calls.reads.clone());
         let outcome=(||->Result<StageOutcome>{
         post.charge(returned.div_ceil(16)+1,0)?;
         let mut result=invocation.as_object_mut().ok_or("E_INTERNAL: actual native invocation envelope")?.remove("result").ok_or("E_INCOMPLETE: actual native task result")?;
@@ -332,12 +333,12 @@ impl NativeSession{
         }else{status=StageStatus::Completed;native_state=result;continuation=Value::Null;phase="computed-unaccepted-native-result".into();retained_artifacts=BTreeSet::new();}
         invocation["mechanismContinuations"]=continuations.checkpoint(&mut post)?;
         let work=work.checked_add(post.work).ok_or("E_LIMIT: complete task work")?;
-        let read_bytes=read_bytes.checked_add(post.read_bytes).ok_or("E_LIMIT: task execution and retained provenance reads")?;
+        let read_bytes=calls.reads.used();
         invocation["accounting"]=json!({"work":work,"readBytes":read_bytes,"nativeExecutionWork":native_work,"cacheInspectionWork":lookup_work,
             "cacheStorageWork":store_work,"restoredInputWork":restored_input_work,"postprocessingWork":post.work,"streamedOutputBytes":binding.streamed_bytes(),"retention":"actual bytes with independent source authority"});
         Ok(StageOutcome{status,phase,native_state,continuation,streams:call.advanced_streams(stream)?,outputs,retained_artifacts,receipt:invocation,pure:true,work,read_bytes})
         })();
-        outcome.map_err(|error|operative::sandbox::with_failed_work(error,work.saturating_add(post.work),read_bytes.saturating_add(post.read_bytes)))
+        outcome.map_err(|error|operative::sandbox::with_failed_work(error,work.saturating_add(post.work),calls.reads.used()))
     }
 }
 

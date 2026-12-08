@@ -245,7 +245,7 @@ impl NativeSession{
             "recover"=>{journal.recover_task(id,&admission,b)?;progress(&journal,id,b)},
             "run"=>{
                 drop(journal);drop(spec);drop(admission);host["task"]=json!(id);host["operation"]=json!("run");host["budget"]=serde_json::to_value(remaining(b)?)?;
-                let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>,available:&Limits|self.task_stage(&host,call,live,available);
+                let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>,available:&Limits,reads:Arc<operative::ReadMeter>|self.task_stage(&host,call,live,available,reads);
                 crate::native_tasks::run_next_metered(&host,cancel,b,&mut execute)
             },
             "result"=>self.restore_action_task(&journal,&spec,q,b,&cancel),

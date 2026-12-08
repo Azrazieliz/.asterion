@@ -101,13 +101,22 @@ pub struct Budget<'a> {
 }
 /// One verified-byte grant shared by every nested call of a task. Metadata,
 /// parameter chunks and native ranges charge it before their actual read.
-pub struct ReadMeter{maximum:u64,used:AtomicU64}
+pub struct ReadMeter{maximum:u64,used:AtomicU64,parent:Option<Arc<ReadMeter>>}
 impl ReadMeter{
-    pub fn new(maximum:u64)->Self{Self{maximum,used:AtomicU64::new(0)}}
+    pub fn new(maximum:u64)->Self{Self{maximum,used:AtomicU64::new(0),parent:None}}
+    fn nested(maximum:u64,parent:Option<Arc<Self>>)->Self{Self{maximum,used:AtomicU64::new(0),parent}}
     pub fn used(&self)->u64{self.used.load(Ordering::Acquire)}
     pub fn reserve(&self,bytes:u64)->Result<()>{
         self.used.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|next|*next<=self.maximum))
-            .map_err(|_|"E_RESOURCE_EXHAUSTED: aggregate nested native read grant")?;Ok(())
+            .map_err(|_|"E_RESOURCE_EXHAUSTED: aggregate nested native read grant")?;
+        if let Some(parent)=&self.parent{
+            if let Err(denied)=parent.reserve(bytes){
+                // No I/O was authorized on this rejection. Only unwind this
+                // child's just-attempted authorization, not prior charges.
+                self.used.fetch_sub(bytes,Ordering::AcqRel);return Err(denied);
+            }
+        }
+        Ok(())
     }
 }
 impl<'a> Budget<'a> {
@@ -128,6 +137,9 @@ impl<'a> Budget<'a> {
         result
     }
     pub fn read_meter(&self)->Option<Arc<ReadMeter>>{self.reads.clone()}
+    pub(crate) fn nested_read_meter(&self,maximum:u64)->Arc<ReadMeter>{
+        Arc::new(ReadMeter::nested(maximum,self.reads.clone()))
+    }
     /// Actual parameter loaders precharge the shared meter before I/O while
     /// borrowing the numerical engine. This records their local receipt once.
     pub fn observed_precharged_reads(&mut self,bytes:u64)->Result<()>{

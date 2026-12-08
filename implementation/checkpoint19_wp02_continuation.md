@@ -217,3 +217,7 @@ The connected native task run and derivative action now share the caller's exist
 ### Compatibility metadata and codec workspace
 
 The existing v1/v2 readers now preflight metadata parse amplification and compare original canonical bytes without rebuilding a recursive JSON string. Their historical UTF-16 ordering and exact digest stay unchanged. Legacy index and object admission include the still-live manifest; the v2 SQLite schema walk and returned fields are bounded, mapped cache is disabled, and zlib uses an admitted exact output extent plus EOF verification. This meters the addressed compatibility readers, not every operation in an unconfigured v2 host. The canonical-order/denial fixture was authored only.
+
+### Nested reads spend the live ancestor before I/O
+
+The actual task stage, native imports, postprocessing and direct remembered operations now use a bounded child read meter linked to any already-live ancestor at admission time. A denied ancestor debit rolls back only the locally attempted reservation before I/O. Reported totals mirror the exact child debit without double charging. This closes the race where a stale remaining-read snapshot could let a parallel path perform I/O before the ancestor accepted its final subtotal. A future fixture checks denial and exact settlement.
