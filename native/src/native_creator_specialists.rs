@@ -175,6 +175,12 @@ impl NativeSession{
                 "valueDigest":operative::digest("native-original-specialist-value",value)?,
                 "epistemic":"native-specialist-construction-from-retained-original","independentlyAccepted":false})
         };
+        let accumulated=crate::native_program::value_bytes(&state["originalSpecialistWork"],b.limits.memory_bytes,0)?
+            .checked_add(crate::native_program::value_bytes(&next,b.limits.memory_bytes,0)?)
+            .ok_or("E_LIMIT: retained original specialist frontier")?;
+        if accumulated>configuration["maximumEvidenceBytes"].as_u64().unwrap_or(0)||accumulated>b.limits.memory_bytes/8{
+            return Err("E_RESOURCE_EXHAUSTED: aggregate original specialist result frontier".into());
+        }
         let progress=&mut state["originalSpecialistWork"];
         progress["steps"].as_object_mut().ok_or("E_INTEGRITY: actual specialist results")?.insert(id,next);
         progress["next"]=json!(cursor+1);progress["complete"]=json!(cursor+1==routes.len());
