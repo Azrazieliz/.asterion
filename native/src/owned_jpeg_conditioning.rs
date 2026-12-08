@@ -216,6 +216,7 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
                     None if rgb_ids&&!jfif=>true,None if jfif||ycc_ids=>false,
                     None=>return Err("E_CAPABILITY: ambiguous JPEG component color interpretation".into())
                 }};
+                if icc_present&&components.len()!=3{return Err("E_CAPABILITY: RGB ICC requires an actual three-component JPEG source".into());}
                 return Ok(Frame{width,height,orientation:exif.unwrap_or(1),components,quant,dc,ac,scan,restart,rgb,progressive,spectral,srgb_intent,icc_present,other_color_metadata})
             }
             0xc0..=0xcf|0xdc|0xde|0xdf=>return Err("E_CAPABILITY: unsupported bounded JPEG coding process".into()),
