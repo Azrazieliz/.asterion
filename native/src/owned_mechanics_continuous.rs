@@ -13,6 +13,39 @@ fn digest(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     b.reserve(scratch)?;let result=(||->Result<_>{b.charge(native.checked_add(encoded).ok_or("E_LIMIT: predicate digest work")?,c)?;let source=crate::operative::canonical(value)?;
         let mut hash=Sha256::new();hash.update(b"asterion-mechanical-expression-v1\0");hash.update(source);Ok(format!("{:x}",hash.finalize()))})();b.release(scratch);result
 }
+// Restricted Bernstein control hull on the closed admitted path cell.
+// For cubic paths this uses blossoms at the two *actual* cell boundaries;
+// it does not treat the same normalized time as unrelated t/t²/t³ terms.
+fn bernstein_blend(a:Range,z:Range,t:f64)->Range{
+    if t==0.{return a;}if t==1.{return z;}
+    if a.defined&&z.defined&&a.low==a.high&&z.low==z.high&&a.low==z.low{return a;}
+    let time=Range::exact(t);
+    a.mul(Range::exact(1.).sub(time)).add(z.mul(time))
+}
+fn bernstein_cell<const N:usize>(controls:[Range;N],u:Range)->Range{
+    if !u.defined||u.low<0.||u.high>1.{return Range::interval(f64::NEG_INFINITY,f64::INFINITY);}
+    let mut lower=f64::INFINITY;let mut upper=f64::NEG_INFINITY;
+    // The full-cell hull is just the original controls.
+    if u.low==0.&&u.high==1.{
+        for value in controls{
+            if !value.defined{return value;}
+            lower=lower.min(value.low);upper=upper.max(value.high);
+        }
+        return Range::interval(lower,upper);
+    }
+    for j in 0..N{
+        let mut values=controls;
+        for tier in 1..N{
+            let time=if tier<N-j{u.low}else{u.high};
+            for k in 0..N-tier{values[k]=bernstein_blend(values[k],values[k+1],time);}
+        }
+        let value=values[0];
+        if !value.defined{return value;}
+        lower=lower.min(value.low);upper=upper.max(value.high);
+        if u.low==u.high{break;}
+    }
+    Range::interval(lower,upper)
+}
 pub(super) struct Path<'a>{pub previous:&'a[f64],pub previous_velocity:&'a[f64],pub current:&'a[f64],pub current_velocity:&'a[f64],pub dt:f64,pub cubic:bool}
 impl Path<'_>{
     pub fn value(&self,index:usize,u:Range,velocity:bool)->Result<Range>{
@@ -21,22 +54,18 @@ impl Path<'_>{
         // not an approximate polynomial evaluation. Avoid widening an exact
         // endpoint through canceling Hermite coefficients.
         if !velocity&&u.defined&&u.low==u.high{if u.low==0.{return Ok(q0);}if u.low==1.{return Ok(q1);}}
-        let one=Range::exact(1.);let two=Range::exact(2.);let three=Range::exact(3.);let six=Range::exact(6.);let dt=Range::exact(self.dt);
-        if !self.cubic{return Ok(if velocity{q1.sub(q0).div(dt)}else{one.sub(u).mul(q0).add(u.mul(q1))});}
+        let dt=Range::exact(self.dt);
+        let offset=if q0.defined&&q1.defined&&q0.low==q1.low{Range::exact(0.)}else{q1.sub(q0)};
+        if !self.cubic{return Ok(if velocity{offset.div(dt)}else{bernstein_cell([q0,q1],u)});}
         let v0=Range::exact(*self.previous_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);let v1=Range::exact(*self.current_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);
         if velocity&&u.defined&&u.low==u.high{if u.low==0.{return Ok(v0);}if u.low==1.{return Ok(v1);}}
-        let u2=u.mul(u);let u3=u2.mul(u);
-        Ok(if velocity{
-            six.mul(u2).sub(six.mul(u)).mul(q0).div(dt)
-                .add(three.mul(u2).sub(Range::exact(4.).mul(u)).add(one).mul(v0))
-                .add(six.mul(u).sub(six.mul(u2)).mul(q1).div(dt))
-                .add(three.mul(u2).sub(two.mul(u)).mul(v1))
+        if velocity{
+            let middle=offset.mul(Range::exact(3.)).div(dt).sub(v0).sub(v1);
+            Ok(bernstein_cell([v0,middle,v1],u))
         }else{
-            two.mul(u3).sub(three.mul(u2)).add(one).mul(q0)
-                .add(u3.sub(two.mul(u2)).add(u).mul(dt).mul(v0))
-                .add(three.mul(u2).sub(two.mul(u3)).mul(q1))
-                .add(u3.sub(u2).mul(dt).mul(v1))
-        })
+            let third=dt.div(Range::exact(3.));
+            Ok(bernstein_cell([q0,q0.add(v0.mul(third)),q1.sub(v1.mul(third)),q1],u))
+        }
     }
     pub fn acceleration(&self,index:usize,u:Range)->Result<Range>{
         let q0=Range::exact(*self.previous.get(index).ok_or("E_TYPE: actual trajectory coordinate")?);
@@ -45,11 +74,11 @@ impl Path<'_>{
         let v0=Range::exact(*self.previous_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);
         let v1=Range::exact(*self.current_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);
         let dt=Range::exact(self.dt);
-        let six_u=Range::exact(6.).mul(u);
-        let offset=if q0.low==q1.low{Range::exact(0.)}else{q1.sub(q0)};
-        Ok(Range::exact(6.).sub(Range::exact(12.).mul(u)).mul(offset).div(dt.square())
-            .add(six_u.sub(Range::exact(4.)).mul(v0).div(dt))
-            .add(six_u.sub(Range::exact(2.)).mul(v1).div(dt)))
+        let offset=if q0.defined&&q1.defined&&q0.low==q1.low{Range::exact(0.)}else{q1.sub(q0)};
+        let base=offset.mul(Range::exact(6.)).div(dt);
+        let start=base.sub(Range::exact(4.).mul(v0)).sub(Range::exact(2.).mul(v1)).div(dt);
+        let end=base.neg().add(Range::exact(2.).mul(v0)).add(Range::exact(4.).mul(v1)).div(dt);
+        Ok(bernstein_cell([start,end],u))
     }
 }
 #[derive(Clone,Copy)]struct Segment{low:f64,high:f64,depth:usize}
@@ -117,7 +146,7 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let friction=if include_frames{super::friction::verify_frame_path(program,inputs,previous,previous_velocity,current,current_velocity,b,c)?}else{None};
     all_proved&=friction.as_ref().is_none_or(|value|value["state"]=="proved");any_violating|=friction.as_ref().is_some_and(|value|value["state"]=="violating");
     let units=copy(&inputs["coordinateUnits"],b,c)?;let source_clock=inputs.get("clock").map(|value|copy(value,b,c)).transpose()?;
-    let mut result=json!({"schema":"asterion.mechanical-continuous-verification/1","numericPolicy":"outward-interval-binary64-series-v1",
+    let mut result=json!({"schema":"asterion.mechanical-continuous-verification/1","numericPolicy":"outward-interval-binary64-series-v1","coordinateEnclosure":"retained curve with directed Bernstein subcell controls",
         "expressionSemantics":"real-functions-over-exact-binary64-literals","scope":"all-zero-compliance-input-constraints","geometryCoverage":if geometry.is_some(){"complete-bound-triangle-pairs; source-enumeration-check-required"}else{"requires-independent-complete-surface-and-contact-set-binding"},
         "path":{"kind":if cubic{"cubic-hermite-coordinate"}else{"linear-coordinate"},"parameter":[0.,1.],"startTime":start,"dt":dt,
             "startCoordinates":previous,"endCoordinates":current,"startVelocity":previous_velocity,"endVelocity":current_velocity,
@@ -127,4 +156,24 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     path.insert("coordinateUnits".into(),units);path.insert("sourceClock".into(),source_clock.unwrap_or(Value::Null));
     let output=result.as_object_mut().ok_or("E_INVARIANT: actual continuous certificate")?;output.insert("constraints".into(),Value::Array(constraints));
     output.insert("geometry".into(),geometry.unwrap_or(Value::Null));output.insert("frictionFrames".into(),friction.unwrap_or(Value::Null));output.insert("jointEnvelopes".into(),joints.unwrap_or(Value::Null));Ok(result)
+}
+
+#[cfg(test)]
+mod exact_cell_fixtures{
+    use super::*;
+    #[test]
+    fn retained_world_coordinates_and_rates_share_one_exact_subcell_basis(){
+        let a=[0.,12.];let z=[0.,12.];let v0=[3.,0.];let v1=[-3.,0.];
+        let path=Path{previous:&a,previous_velocity:&v0,current:&z,current_velocity:&v1,dt:1.,cubic:true};
+        let u=Range::interval(0.25,0.5);
+        let q=path.value(0,u,false).unwrap();
+        assert!(q.defined&&q.low<=0.5625&&q.high>=0.75&&q.high-q.low<0.188);
+        let v=path.value(0,u,true).unwrap();
+        assert!(v.defined&&v.low<=0.&&v.high>=1.5&&v.high-v.low<1.501);
+        let a=path.acceleration(0,u).unwrap();
+        assert!(a.defined&&a.low<=-6.&&a.high>=-6.&&a.high-a.low<1e-10);
+        let pinned=path.value(1,Range::interval(0.,1.),false).unwrap();
+        assert_eq!((pinned.low,pinned.high),(12.,12.));
+        assert_eq!(path.value(0,Range::exact(0.),true).unwrap().low,3.);
+    }
 }

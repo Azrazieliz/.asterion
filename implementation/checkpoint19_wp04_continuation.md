@@ -1108,6 +1108,13 @@ continuation. No other branch is merged or changed.
   partitioned observer and may remain unresolved. The storage difference
   is still measured independently. Future fixtures were not executed.
 
+- E04 can now independently enclose actual retained world coordinates,
+  velocity and acceleration using directed Bernstein controls on each
+  admitted subcell, rather than treating dependent time powers as unrelated.
+  The observer retains exact endpoint identities and stationary state. This
+  narrows otherwise ambiguous contact and joint envelopes without dropping
+  cells or weakening tolerances. Future boundedness fixtures not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

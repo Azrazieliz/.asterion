@@ -143,8 +143,8 @@ pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:
     fn walk(e:&Value,state:&State<'_>,depth:usize,nodes:&mut usize,max_depth:usize,max_nodes:usize,b:&mut Budget,c:&AtomicBool)->Result<Range>{
         b.charge(1,c)?;*nodes=nodes.checked_add(1).ok_or("E_LIMIT: interval expression extent")?;if depth>max_depth||*nodes>max_nodes{return Err("E_BUDGET: actual interval expression extent".into());}
         if e.is_number(){return Ok(Range::exact(real(e)?));}let op=e["op"].as_str().ok_or("E_TYPE: actual interval expression opcode")?;
-        match op{"constant"=>return Ok(Range::exact(real(&e["value"])?)),"coordinate"=>{b.charge(64,c)?;return (state.coordinate)(size(&e["index"])?);},
-            "velocity"=>{b.charge(64,c)?;return (state.velocity)(size(&e["index"])?);},"time"=>return state.time.ok_or_else(||"E_TYPE: continuous expression requires its actual source time".into()),_=>{}}
+        match op{"constant"=>return Ok(Range::exact(real(&e["value"])?)),"coordinate"=>{b.charge(144,c)?;return (state.coordinate)(size(&e["index"])?);},
+            "velocity"=>{b.charge(144,c)?;return (state.velocity)(size(&e["index"])?);},"time"=>return state.time.ok_or_else(||"E_TYPE: continuous expression requires its actual source time".into()),_=>{}}
         let source=e["args"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual interval operands")?;
         b.reserve(bytes(source.len(),std::mem::size_of::<Range>())?)?;let mut values=Vec::new();values.try_reserve_exact(source.len())?;for child in source{values.push(walk(child,state,depth+1,nodes,max_depth,max_nodes,b,c)?);}
         let one=||->Result<Range>{if values.len()!=1{Err("E_TYPE: interval unary arity".into())}else{Ok(values[0])}};

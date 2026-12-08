@@ -125,8 +125,8 @@ fn event_rate(expr:&Value,path:&Path<'_>,u:Range,depth:usize,maximum:usize,
     if expr.is_number()||expr["op"]=="constant"{return Ok(Some(Range::exact(0.)));}
     match expr["op"].as_str(){
         Some("time")=>Ok(Some(Range::exact(1.))),
-        Some("coordinate")=>Ok(Some(path.value(size(&expr["index"])?,u,true)?)),
-        Some("velocity")=>Ok(Some(path.acceleration(size(&expr["index"])?,u)?)),
+        Some("coordinate")=>{b.charge(144,c)?;Ok(Some(path.value(size(&expr["index"])?,u,true)?))},
+        Some("velocity")=>{b.charge(144,c)?;Ok(Some(path.acceleration(size(&expr["index"])?,u)?))},
         Some("add"|"sub"|"neg")=>{
             let Some(args)=expr["args"].as_array()else{return Ok(None);};
             let op=expr["op"].as_str().unwrap_or_default();
