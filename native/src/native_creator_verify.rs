@@ -215,7 +215,8 @@ impl NativeSession{
             "execution":{"plan":{"namespace":evaluator["namespace"],"revision":evaluator["revision"],"object":evaluator["planObject"]},
                 "observations":state["observations"],"closure":state["closure"],"inspections":state["inspection"],"candidateRevision":candidate["revision"],"candidateSha256":candidate["candidateSha256"]},
             "successor":state["successor"],"productionReceipt":state["productionReceipt"],"sourceEvidence":state["sourceEvidence"],
-            "reconstruction":state["fitting"],"reconstructionReceipt":state["fittingReceipt"]});
+            "reconstruction":state["fitting"],"reconstructionReceipt":state["fittingReceipt"],
+            "inductionRequirements":state["inductionRequirements"]});
         let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual independent observation context")?;
         let _request=self.reserve_external(extent)?;let mut inputs=serde_json::Map::new();inputs.insert(operative::field(evaluator,"requestRole")?.into(),request);
         let result=self.creator_call(&reviewer,&json!({"operation":evaluator["operation"],"revision":evaluator["revision"],"inputs":inputs,
