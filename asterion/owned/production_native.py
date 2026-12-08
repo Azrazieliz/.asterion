@@ -372,7 +372,8 @@ def visual_program(profile, namespace, plan, operations):
         *([("direct_admission",require({"op":"and","items":[compare("eq",get(var("visual_knowledge"),"/drawing"),const(None)),
             compare("eq",get(var("visual_knowledge"),"/physical"),const(None))]},const(True),
             "direct-native-drawing-or-physical-realization-requires-its-actual-dedicated-operation"))] if profile in ("E01","E02") else []),
-        ("reference_mode",get(inputs,"/nativeReferenceMode","reconstruction" if profile in ("E01","E02") else "selective-correction")),
+        ("reference_mode",get(inputs,"/nativeReferenceMode","reconstruction") if profile in ("E01","E02") else
+            branch(compare("gt",length(var("source")),const(0)),const("selective-correction"),const("reconstruction"))),
         ("reference_admission",require(compare("in",var("reference_mode"),const(["reconstruction","creative-reference","selective-correction"])),
             const(True),"actual-native-visual-reference-mode")),
         ("selective",{"op":"or","items":[compare("eq",var("reference_mode"),const("selective-correction")),
