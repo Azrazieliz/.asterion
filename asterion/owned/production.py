@@ -598,6 +598,8 @@ class ProductionSession:
                 "source_alignment": alignment, "source_transcription": source_transcription,
                 "score": planned["score"], "attributed_identity": vocal["identity"]})
         else:
+            if timeline is not None and any(note.get("pitch_control") for note in timeline["notes"]):
+                raise OwnedFault("unavailable_native_operator", "Explicit continuous note controls require a vocal realizer that consumes the continuous trajectory")
             # Unclipped identity is the actual acquired E06 native performance;
             # no external named-speaker assertion is made.
             identity = performance["acoustic"]

@@ -68,6 +68,58 @@ def _clock(value):
     return value
 
 
+def note_pitch_control(note, *, sample_rate, duration_samples):
+    """Validate opt-in visual/machine note controls on the real sample clock.
+
+    These are performance instructions, never assertions of speaker reach.
+    """
+    control = note.get("pitch_control", {})
+    if not isinstance(control, dict) or set(control) - {"vibratoRateHz", "vibratoDepthCents", "legatoSamples"}:
+        raise OwnedFault("invalid_performance", "Unknown sung pitch control")
+    rate = control.get("vibratoRateHz", 0)
+    depth = control.get("vibratoDepthCents", 0)
+    legato = control.get("legatoSamples", 0)
+    if (type(rate) not in (int, float) or type(depth) not in (int, float) or type(legato) is not int or
+            not 0 <= rate < sample_rate/8 or not 0 <= depth <= 1200 or (rate == 0) != (depth == 0) or
+            not 0 <= legato < duration_samples or note["frequency_hz"] * 2**(depth/1200) >= sample_rate/2):
+        raise OwnedFault("invalid_performance", "Sung pitch control is outside the actual score and waveform domain")
+    return {"vibratoRateHz": rate, "vibratoDepthCents": depth, "legatoSamples": legato}
+
+
+def sung_pitch_knots(timeline, hop):
+    """Independent literal note centers, rotations and same-nucleus legato."""
+    notes, by_note = timeline["notes"], {}
+    for i, part in enumerate(timeline["segments"]):
+        by_note.setdefault(part["note"], []).append((i, part))
+    result = []
+    for note in notes:
+        parts = by_note[note["id"]]
+        first, start = parts[0][0], parts[0][1]["start_sample"]
+        end = parts[-1][1]["end_sample"]
+        control = note_pitch_control(note, sample_rate=timeline["sample_rate"], duration_samples=end-start)
+        depth, rate, window = (control[k] for k in ("vibratoDepthCents", "vibratoRateHz", "legatoSamples"))
+        center = note["frequency_hz"]
+        previous = timeline["segments"][first-1] if first else None
+        lead = (window if previous and previous["end_sample"] == start and previous["phone_index"] == parts[0][1]["phone_index"]
+                and previous["register"] == note["register"] else 0)
+        origin = previous["frequency_hz"] if lead else center
+        # A step at most 1/8 vibrato period preserves its shape independent
+        # of the acoustic conditioner hop. Boundary samples are mandatory.
+        step = min(hop, max(1, int(timeline["sample_rate"]/(8*rate)))) if rate else hop
+        times = set(range(start, end, step)) | {start, end-1, start+lead}
+        times.update(part["start_sample"] for _, part in parts)
+        for sample in sorted(times):
+            elapsed = sample - start
+            x = min(1.0, elapsed/lead) if lead else 1.0
+            x = x*x*(3-2*x)
+            center_at_sample = origin * (center/origin)**x
+            position = elapsed / max(1,end-start-1)
+            envelope = min(1.0, 4*position, 4*(1-position))
+            cents = depth * envelope * math.sin(math.tau * rate * elapsed/timeline["sample_rate"])
+            result.append({"sample":sample, "valueHz":center_at_sample * 2**(cents/1200)})
+    return result
+
+
 def singing_timeline(score, mapping, pronunciation, text, *, sample_rate, maximum_samples):
     """Realize the owned alignment under exact note, phone and sample clocks.
 
@@ -90,6 +142,7 @@ def singing_timeline(score, mapping, pronunciation, text, *, sample_rate, maximu
             raise OwnedFault("invalid_performance", "Sung pitch is outside the actual sample domain")
         if (start * sample_rate).denominator != 1 or ((start + duration) * sample_rate).denominator != 1:
             raise OwnedFault("clock_incompatibility", "Note boundaries require an explicit supported sample clock")
+        note_pitch_control(note, sample_rate=sample_rate, duration_samples=int(duration*sample_rate))
         previous_end = start + duration
         by_id[note["id"]] = note
     if previous_end * sample_rate > maximum_samples:
@@ -137,13 +190,22 @@ def singing_timeline(score, mapping, pronunciation, text, *, sample_rate, maximu
 
 
 def plan_singing(model, tokenizer, text, pronunciation, native, *, assets, request, budget):
+    requested_mode = request.get("deliveryMode", "auto")
+    if requested_mode not in ("auto", "speech", "singing"):
+        raise OwnedFault("invalid_performance", "Voice has no such typed delivery mode")
+    score = request.get("score")
+    if requested_mode == "speech" and score is None:
+        return {"mode": "speech", "score":{"kind": "speech", "notes": []}}
+    if score is not None and requested_mode not in ("auto", score["kind"]):
+        raise OwnedFault("invalid_performance", "Requested delivery mode disagrees with the actual score")
     device = next(model.parameters()).device
     policy = request.get("performance_policy", assets.get("performance_policy"))
     if not policy:
         raise OwnedFault("unacquired", "Owned speech/singing planning policy is unavailable")
     policy = policy if isinstance(policy, DecodePolicy) else DecodePolicy(**policy)
-    score = request.get("score")
     capture = {"text": text, "instruction": request.get("brief", ""), "pronunciation": pronunciation, "source_score": score}
+    if requested_mode != "auto":
+        capture["deliveryMode"] = requested_mode
     tokens = tokenizer.encode(canonical(capture).decode("utf-8"), bos=True, eos=True)
     context = torch.cat((native, model.intent(torch.tensor([tokens], device=device, dtype=torch.long))), 1)
     if score is None:
@@ -151,6 +213,8 @@ def plan_singing(model, tokenizer, text, pronunciation, native, *, assets, reque
         if not decoded["complete"] or len(decoded["values"]) != 1:
             raise OwnedFault("ambiguous_performance", "Owned vocal plan needs a supported interpretation", alternatives=decoded)
         score = decoded["values"][0]["value"]
+    if requested_mode not in ("auto", score["kind"]):
+        raise OwnedFault("invalid_performance", "Owned planner did not produce the requested scored delivery mode")
     if score["kind"] == "speech":
         if score["notes"]:
             raise OwnedFault("invalid_performance", "Speech plan contains unbound sung notes")

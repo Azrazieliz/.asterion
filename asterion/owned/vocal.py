@@ -45,15 +45,22 @@ def performance_record(pronunciation, performance, *, sample_rate, sample_count,
     for index, segment in enumerate(segments):
         unit = pronunciation["units"][segment["phone_index"]]
         phoneme = inventory[str(unit["phone"])]
-        units.append({"symbol": phoneme["symbol"], "phone": unit["phone"], "features": phoneme["features"],
+        typed_unit = {"symbol": phoneme["symbol"], "phone": unit["phone"], "phonologicalUnit": segment["phone_index"], "features": phoneme["features"],
             "language": phoneme["language"], "startSample": segment["start_sample"], "endSample": segment["end_sample"],
-            "literalSpan": [unit["start"], unit["end"]], "boundary": unit["boundary"], "stress": unit["stress"]})
+            "literalSpan": [unit["start"], unit["end"]], "boundary": unit["boundary"], "stress": unit["stress"]}
+        if units and units[-1]["phonologicalUnit"] == segment["phone_index"] and units[-1]["endSample"] == segment["start_sample"]:
+            units[-1]["endSample"] = segment["end_sample"]
+        else:
+            units.append(typed_unit)
         pitch.append({"sample": segment["start_sample"], "valueHz": float(hz[index])})
         voicing.append({"sample": segment["start_sample"], "value": float(voiced_values[index])})
         effort.append({"sample": segment["start_sample"], "value": segment["effort"]})
         register.append({"sample": segment["start_sample"], "value": segment["register"]})
     if not units or units[-1]["endSample"] > sample_count:
         raise OwnedFault("invalid_performance", "Typed vocal intervals do not fit their retained clock")
+    if mode == "singing":
+        from .phonology import sung_pitch_knots
+        pitch = sung_pitch_knots(timeline, hop)
     return {"sampleRate": sample_rate, "sampleCount": sample_count, "units": units, "pitch": pitch,
             "voicing": voicing, "effort": effort, "register": register, "mode": mode, "acousticHopSamples": hop,
             "clock": {"timeUnit": "s", "sampleRate": sample_rate, "origin": {"numerator": 0, "denominator": 1}},

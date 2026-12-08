@@ -113,12 +113,28 @@ def singing_functions(plan):
     functions = {}
     score, pronunciation = var("score"), var("pronunciation")
     notes, units = get(score, "/notes"), get(pronunciation, "/units")
+    rate = const(plan["sample_rate"])
+    defined_control = get(var("note"), "/pitch_control", {})
+    vibrato_rate = get(var("control"), "/vibratoRateHz", 0.0)
+    depth = get(var("control"), "/vibratoDepthCents", 0.0)
+    legato = get(var("control"), "/legatoSamples", 0)
+    center = get(var("note"), "/frequency_hz")
+    functions["voice.note-pitch-control"] = function(["note", "span"], bind([
+        ("control", require(kind_is(defined_control, "object"), defined_control, "typed-note-pitch-control")),
+    ], require(and_(all_(keys(var("control")), "field", compare("in", var("field"),
+        const(["vibratoRateHz", "vibratoDepthCents", "legatoSamples"]))),
+        compare("ge", vibrato_rate, const(0)), compare("lt", vibrato_rate, arithmetic("div", rate, const(8))),
+        compare("ge", depth, const(0)), compare("le", depth, const(1200)), compare("eq", compare("eq", depth, const(0)), compare("eq", vibrato_rate, const(0))),
+        kind_is(legato, "integer"), compare("ge", legato, const(0)), compare("lt", legato, var("span")),
+        compare("lt", arithmetic("mul", center, arithmetic("pow", const(2), arithmetic("div", depth, const(1200)))), arithmetic("div", rate, const(2)))),
+        record(vibratoRateHz=vibrato_rate, vibratoDepthCents=depth, legatoSamples=legato), "sung-pitch-control-domain")))
     functions["voice.validate-score"] = function(["score", "text"], bind([
         ("ids", map_(notes, "note", get(var("note"), "/id"))),
         ("unique", require(compare("eq", length(var("ids")), length({"op": "unique", "value": var("ids")})), const(True), "unique-vocal-note-identities")),
         ("end", fold(notes, "note", const(0), bind([
             ("start", call("voice.sample", get(var("note"), "/start"))),
             ("end", call("voice.sample", add_time(get(var("note"), "/start"), get(var("note"), "/duration")))),
+            ("control", call("voice.note-pitch-control", var("note"), integer("sub", var("end"), var("start")))),
         ], require(and_(compare("ge", var("start"), var("acc")), compare("gt", var("end"), var("start")),
             compare("le", var("end"), const(plan["samples"])), compare("ge", get(var("note"), "/text_start"), const(0)),
             compare("lt", get(var("note"), "/text_start"), get(var("note"), "/text_end")),
@@ -164,6 +180,49 @@ def singing_functions(plan):
         ("last_phone", fold(var("rows"), "row", const(-1), require(compare("ge", get(var("row"), "/phone_index"), var("acc")), get(var("row"), "/phone_index"), "monotone-sung-literal-order"))),
     ], record(segments=var("rows"), sampleRate=const(plan["sample_rate"]), samples=get(at(var("rows"), integer("sub", length(var("rows")), const(1))), "/end_sample"),
               score=score, mapping=var("mapping"), exactNoteBoundaries=const(True))))
+    # Keep one literal score pitch center per note, even when a phone spans
+    # multiple notes. Portamento is local to a contiguous phone and register.
+    # A guard and taper preserve the unmodified end anchor.
+    elapsed = integer("sub", var("sample"), var("start"))
+    position = arithmetic("div", elapsed, arithmetic("max", const(1), integer("sub", var("span"), const(1))))
+    envelope = arithmetic("min", const(1.0), arithmetic("mul", const(4.0), position),
+        arithmetic("mul", const(4.0), arithmetic("sub", const(1.0), position)))
+    x = var("ramp")
+    smooth = arithmetic("mul", x, x, arithmetic("sub", const(3), arithmetic("mul", const(2), x)))
+    hz_at_sample = bind([
+        ("ramp", branch(compare("gt", var("lead"), const(0)), arithmetic("min", const(1.0), arithmetic("div", elapsed, var("lead"))), const(1.0))),
+        ("sin", arithmetic("sin", arithmetic("div", arithmetic("mul", const(math.tau), vibrato_rate, elapsed), rate))),
+        ("bend", arithmetic("div", arithmetic("mul", depth, envelope, var("sin")), const(1200))),
+        ("base", arithmetic("mul", var("origin"), arithmetic("pow", arithmetic("div", center, var("origin")), smooth))),
+    ], record(sample=var("sample"), valueHz=arithmetic("mul", var("base"), arithmetic("pow", const(2), var("bend")))))
+    parts = filter_(range_(length(var("segments"))), "part", compare("eq",
+        get(at(var("segments"), var("part")), "/note"), get(var("note"), "/id")))
+    requested_hop = const(plan["acoustic_hop_samples"])
+    vibrato_stride = arithmetic("floor", arithmetic("div", rate, arithmetic("mul", const(8), vibrato_rate)))
+    admitted_stride = get(clock(arithmetic("max", const(1), arithmetic("min", requested_hop, vibrato_stride))), "/numerator")
+    gap = integer("sub", var("span"), const(1))
+    knot_count = integer("add", const(1), integer("div", gap, var("step")))
+    regular = map_(range_(knot_count), "knot", integer("add", var("start"), integer("mul", var("knot"), var("step"))))
+    times = {"op":"sort", "order":"numeric", "value":{"op":"unique", "value":concat(regular,
+        array(var("start"), integer("add", var("start"), var("lead")), integer("sub", var("end"), const(1))),
+        map_(var("parts"), "part", get(at(var("segments"), var("part")), "/start_sample")))}}
+    pitch_knots = map_(get(var("timeline"), "/score/notes"), "note", bind([
+        ("parts", require(compare("gt", length(parts), const(0)), parts, "sung-note-with-actual-phonetic-support")),
+        ("firstIndex", at(var("parts"), const(0))),
+        ("first", at(var("segments"), var("firstIndex"))),
+        ("last", at(var("segments"), at(var("parts"), integer("sub", length(var("parts")), const(1))))),
+        ("prior", branch(compare("gt", var("firstIndex"), const(0)), at(var("segments"), integer("sub", var("firstIndex"), const(1))), const(None))),
+        ("start", get(var("first"), "/start_sample")), ("end", get(var("last"), "/end_sample")),
+        ("span", integer("sub", var("end"), var("start"))),
+        ("control", call("voice.note-pitch-control", var("note"), var("span"))),
+        ("lead", branch(and_(compare("ne", var("prior"), const(None)), compare("eq", get(var("prior"), "/end_sample", None), var("start")),
+            compare("eq", get(var("prior"), "/phone_index", None), get(var("first"), "/phone_index")),
+            compare("eq", get(var("prior"), "/register", None), get(var("first"), "/register"))), legato, const(0))),
+        ("origin", branch(compare("gt", var("lead"), const(0)), get(var("prior"), "/frequency_hz"), center)),
+        ("step", branch(compare("gt", vibrato_rate, const(0)), admitted_stride, requested_hop)),
+        ("times", times),
+    ], map_(var("times"), "sample", hz_at_sample)))
+    functions["voice.sung-pitch-knots"] = function(["timeline", "segments"], flat(pitch_knots))
     return functions
 
 
@@ -254,13 +313,24 @@ def performance_functions(plan):
         ("inventory", at(require(compare("eq", length(filter_(const(list(plan["inventory"].values())), "entry",
             compare("eq", get(var("entry"), "/id"), get(var("unit"), "/phone")))), const(1)),
             filter_(const(list(plan["inventory"].values())), "entry", compare("eq", get(var("entry"), "/id"), get(var("unit"), "/phone"))), "actual-owned-phoneme-inventory"), const(0))),
-    ], record(symbol=get(var("inventory"), "/symbol"), phone=get(var("unit"), "/phone"), language=get(var("inventory"), "/language"), features=get(var("inventory"), "/features"),
+    ], record(symbol=get(var("inventory"), "/symbol"), phone=get(var("unit"), "/phone"), phonologicalUnit=get(var("segment"), "/phone_index"),
+        language=get(var("inventory"), "/language"), features=get(var("inventory"), "/features"),
         startSample=get(var("segment"), "/start_sample"), endSample=get(var("segment"), "/end_sample"), literalSpan=array(get(var("unit"), "/start"), get(var("unit"), "/end")),
         boundary=get(var("unit"), "/boundary"), stress=get(var("unit"), "/stress"))))
+    count_prior = length(var("acc"))
+    prior_index = integer("sub", count_prior, const(1))
+    prior_units = map_(range_(prior_index), "i", at(var("acc"), var("i")))
+    joined_unit = merge(var("prior"), record(endSample=get(var("unit"), "/endSample")))
+    gestures = fold(unit_records, "unit", const([]), bind([
+        ("prior", branch(compare("gt", count_prior, const(0)), at(var("acc"), prior_index), const(None))),
+    ], branch(and_(compare("ne", var("prior"), const(None)), compare("eq", get(var("prior"), "/endSample", None), get(var("unit"), "/startSample")),
+        compare("eq", get(var("prior"), "/phonologicalUnit", None), get(var("unit"), "/phonologicalUnit"))),
+        concat(prior_units, array(joined_unit)), concat(var("acc"), array(var("unit"))))))
     functions["voice.typed-performance"] = function(["timeline", "pronunciation", "performance", "mode"], bind([
         ("segments", get(var("timeline"), "/segments")),
-    ], record(sampleRate=const(plan["sample_rate"]), sampleCount=get(var("timeline"), "/samples"), units=unit_records,
-        pitch=map_(var("segments"), "segment", record(sample=get(var("segment"), "/start_sample"), valueHz=at(get(var("performance"), "/hz/values"), var("index")))),
+    ], record(sampleRate=const(plan["sample_rate"]), sampleCount=get(var("timeline"), "/samples"), units=gestures,
+        pitch=branch(compare("eq", var("mode"), const("singing")), call("voice.sung-pitch-knots", var("timeline"), var("segments")),
+            map_(var("segments"), "segment", record(sample=get(var("segment"), "/start_sample"), valueHz=at(get(var("performance"), "/hz/values"), var("index"))))),
         voicing=map_(var("segments"), "segment", record(sample=get(var("segment"), "/start_sample"), value=at(get(var("performance"), "/voiced/values"), var("index")))),
         effort=map_(var("segments"), "segment", record(sample=get(var("segment"), "/start_sample"), value=get(var("segment"), "/effort"))),
         register=map_(var("segments"), "segment", record(sample=get(var("segment"), "/start_sample"), value=get(var("segment"), "/register"))),
@@ -344,6 +414,9 @@ def voice_program(namespace, plan, operations):
     start = vector(map_(get(var("timeline"), "/segments"), "segment", arithmetic("div", get(var("segment"), "/start_sample"), const(hop))), capacity)
     end = vector(map_(get(var("timeline"), "/segments"), "segment", arithmetic("div", get(var("segment"), "/end_sample"), const(hop))), capacity)
     values = [
+        ("deliveryMode", get(inputs, "/deliveryMode", "auto")),
+        ("deliveryMode", require(compare("in", var("deliveryMode"), const(["auto", "speech", "singing"])),
+            var("deliveryMode"), "typed-E06-delivery-mode")),
         ("source_handles", get(inputs, "/nativeInputs/source", [])),
         ("source", branch(compare("eq", length(var("source_handles")), const(0)), const(None), source_audio)),
         ("source_transcription", branch(and_(compare("ne", var("source"), const(None)), compare("eq", get(inputs, "/transcript", None), const(None))), transcription, const(None))),
@@ -356,9 +429,14 @@ def voice_program(namespace, plan, operations):
         ("phonology_order", monotone),
         ("coverage", require(covered, const(True), "complete-literal-pronunciation-coverage")),
         ("score", branch(compare("eq", get(inputs, "/score", None), const(None)),
-            get(call("choose", get(native_invocation(namespace, entries["score"], record(captured_context=record(transcript=var("text"), instruction=get(inputs, "/instruction"), pronunciation=var("pronunciation")))), "/result"),
-                get(inputs, "/seed"), get(inputs, "/deterministic")), "/value"), get(inputs, "/score"))),
+            branch(compare("eq", var("deliveryMode"), const("speech")), const({"kind":"speech","notes":[]}),
+                get(call("choose", get(native_invocation(namespace, entries["score"], record(captured_context=merge(
+                    record(transcript=var("text"), instruction=get(inputs, "/instruction"), pronunciation=var("pronunciation")),
+                    branch(compare("eq", var("deliveryMode"), const("auto")), const({}), record(deliveryMode=var("deliveryMode")))))), "/result"),
+                    get(inputs, "/seed"), get(inputs, "/deterministic")), "/value")), get(inputs, "/score"))),
         ("score", call("voice.validate-score", var("score"), var("text"))),
+        ("score", require(or_(compare("eq", var("deliveryMode"), const("auto")), compare("eq", var("deliveryMode"), get(var("score"), "/kind"))),
+            var("score"), "requested-delivery-mode-must-match-the-actual-validated-score")),
         ("timeline", branch(compare("eq", get(var("score"), "/kind"), const("singing")), sung, const(None))),
         ("phone_values", branch(compare("eq", var("timeline"), const(None)), map_(units, "unit", get(var("unit"), "/phone")),
             map_(get(var("timeline"), "/segments"), "segment", get(var("segment"), "/phone")))),
@@ -384,6 +462,9 @@ def voice_program(namespace, plan, operations):
         branch(compare("lt", var("i"), length(var("phone_values"))), const(1), const(0))))
     flow_inputs = record(state=var("initial"), native=get(var("condition"), "/context"), native_mask=get(var("condition"), "/mask"), time=const({"shape": [1], "values": [0]}))
     standalone = bind([
+        ("render_controls", require(all_(get(var("score"), "/notes"), "note", compare("eq",
+            length(keys(get(var("note"), "/pitch_control", {}))), const(0))), const(True),
+            "explicit-continuous-note-controls-require-a-vocal-realizer-that-consumes-the-continuous-trajectory")),
         ("condition", get(native_invocation(namespace, entries["performance_context"], merge(var("performance"), record(
             native=get(var("encoded"), "/context"), native_mask=get(var("encoded"), "/mask"), identity=get(var("performance"), "/acoustic"), phone_mask=mask))), "/result/outputs")),
         ("initial", {"op": "random", "seed": get(inputs, "/seed"), "stream": "owned-vocal-waveform", "shape": const(plan["latent_shape"]), "distribution": "normal"}),
@@ -398,7 +479,7 @@ def voice_program(namespace, plan, operations):
         ("encoded_output", get(native_invocation(namespace, entries["export"], record(media=get(var("realized"), "/signal"))), "/result")),
         ("encoded_flac", get(native_invocation(namespace, entries["export_flac"], record(media=get(var("realized"), "/signal"))), "/result")),
     ])
-    retained = record(transcript=var("text"), pronunciation=var("pronunciation"), score=var("score"), timeline=var("timeline"),
+    retained = record(transcript=var("text"), pronunciation=var("pronunciation"), deliveryMode=var("deliveryMode"), score=var("score"), timeline=var("timeline"),
         performance=var("typed_performance"), acousticPerformance=var("performance"), realization=var("realized"), source=var("source"),
         seed=get(inputs, "/seed"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
     body = bind(values, native_result("E06", namespace, plan, payload=record(sampleRate=const(plan["sample_rate"]), samples=get(var("timeline"), "/samples"),
