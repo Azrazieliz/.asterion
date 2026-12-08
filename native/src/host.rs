@@ -670,7 +670,13 @@ fn range_owned_locked(host:&Host,state:&State,name:&str,start:u64,end:u64,foreig
     if size.checked_add(foreign_scratch).is_none_or(|n|n>available){return Err("E_RESOURCE_EXHAUSTED: resource range and FFI output transfer".into());}
     let transfer=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(foreign_scratch)?),HostSession::Legacy(_)=>None};
     let bytes=match &state.session{
-        HostSession::Legacy(session)=>session.resource(name,start,end)?,
+        HostSession::Legacy(session)=>{
+            let mut limits=crate::operative::Limits::default();
+            limits.memory_bytes=available.checked_sub(foreign_scratch).ok_or("E_RESOURCE_EXHAUSTED: compatibility resource transfer")?;
+            let mut budget=crate::operative::Budget::new(limits,&host.cancel);
+            budget.charge(foreign_scratch.div_ceil(16),0)?;
+            session.resource_bounded(name,start,end,&mut budget)?
+        },
         HostSession::Native(session)=>{
             let mut limits=session.host_limits.clone();limits.memory_bytes=parse_limits(state)?.memory_bytes;
             let mut budget=crate::operative::Budget::new(limits,&host.cancel);

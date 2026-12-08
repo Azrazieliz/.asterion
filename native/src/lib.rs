@@ -171,29 +171,30 @@ impl Package {
                 r.get(0)
             })?)
     }
-    pub fn manifest(&self, rev: &str) -> Result<Value> {
-        if let Some(l) = &self.1 {
-            if rev == l.id {
-                return Ok(l.manifest.clone());
-            }
-            return Err("E_INTEGRITY: historical pin".into());
+    pub fn manifest(&self,rev:&str)->Result<Value>{
+        self.manifest_bounded(rev,crate::operative::Limits::default().memory_bytes)
+    }
+    fn manifest_bounded(&self,rev:&str,maximum:u64)->Result<Value>{
+        if let Some(l)=&self.1{
+            if rev!=l.id{return Err("E_INTEGRITY: historical pin".into());}
+            let extent=crate::native_program::value_bytes(&l.manifest,maximum,0)?;
+            if extent.checked_mul(2).is_none_or(|peak|peak>maximum){return Err("E_RESOURCE_EXHAUSTED: cloned historical manifest".into());}
+            return Ok(l.manifest.clone());
         }
-        let raw: Vec<u8> = self.0.query_row(
-            "SELECT manifest FROM snapshots WHERE hash=? AND length(manifest)<=33554432",
-            [rev],
-            |r| r.get(0),
-        )?;
-        let m = Self::json(rev, &raw)?;
+        let limit=(maximum/2).min(META as u64);
+        let raw:Vec<u8>=self.0.query_row(
+            "SELECT manifest FROM snapshots WHERE hash=?1 AND length(manifest)<=?2",
+            rusqlite::params![rev,limit],|r|r.get(0))?;
+        let m=legacy_metadata::parse(&raw,Some(rev),maximum)?;
         schema::manifest(&m)?;
         Ok(m)
     }
-    fn json(key:&str,data:&[u8])->Result<Value>{
-        legacy_metadata::parse(data,Some(key),crate::operative::Limits::default().memory_bytes)
-    }
-    fn block(&self, key: &str, max: usize) -> Result<Vec<u8>> {
+    fn block(&self,key:&str,max:usize)->Result<Vec<u8>>{self.block_with_extent(key,max,None)}
+    fn block_with_extent(&self,key:&str,max:usize,extent:Option<(u64,u64)>)->Result<Vec<u8>>{
         let (codec,size,data):(String,usize,Vec<u8>)=self.0.query_row(
-            "SELECT codec,size,payload FROM blocks WHERE hash=?1 AND size BETWEEN 0 AND ?2 AND length(payload)<=?2",
-            rusqlite::params![key,max],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            "SELECT codec,size,payload FROM blocks WHERE hash=?1 AND size BETWEEN 0 AND ?2 AND length(payload)<=?2
+             AND (?3 IS NULL OR (size=?3 AND length(payload)=?4))",
+            rusqlite::params![key,max,extent.map(|pair|pair.0),extent.map(|pair|pair.1)],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         let raw = match codec.as_str() {
             "raw" => data,
             "zlib" => {
@@ -235,40 +236,49 @@ impl Package {
         schema::object(&obj)?;
         Ok(obj)
     }
-    pub fn range(
-        &self,
-        rev: &str,
-        id: &str,
-        start: u64,
-        end: u64,
-        mut sink: impl Write,
-    ) -> Result<()> {
-        let m = self.manifest(rev)?;
-        if let Some(l) = &self.1 {
-            return l.range(id, start, end, sink);
+    pub fn range(&self,rev:&str,id:&str,start:u64,end:u64,sink:impl Write)->Result<()>{
+        let selected=end.checked_sub(start).ok_or("E_RANGE: reversed resource interval")?;
+        let mut limits=operative::Limits::default();
+        limits.work=1<<34;limits.read_bytes=1<<34;
+        limits.output_bytes=selected.checked_mul(2).ok_or("E_LIMIT: legacy range output allowance")?;
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        self.range_bounded(rev,id,start,end,sink,&mut operative::Budget::new(limits,&cancel))
+    }
+    pub(crate) fn range_bounded(&self,rev:&str,id:&str,start:u64,end:u64,mut sink:impl Write,b:&mut operative::Budget<'_>)->Result<()>{
+        if let Some(l)=&self.1{
+            if rev!=l.id{return Err("E_INTEGRITY: historical pin".into());}
+            return l.range_bounded(id,start,end,sink,b);
         }
-        let r = &m["resources"][id];
-        let size = r["size"].as_u64().ok_or("E_DEP")?;
-        if start > end || end > size {
-            return Err("E_RANGE".into());
-        }
-        let mut at = start;
-        while at < end {
-            let i = at / CHUNK as u64;
-            let block = self.block(
-                r["chunks"][usize::try_from(i)?].as_str().ok_or("E_INDEX")?,
-                CHUNK,
-            )?;
-            if block.len() as u64 != (size - i * CHUNK as u64).min(CHUNK as u64) {
-                return Err("E_INTEGRITY".into());
-            }
-            let offset = (at % CHUNK as u64) as usize;
-            let length = (end - at).min((block.len() - offset) as u64) as usize;
-            sink.write_all(&block[offset..offset + length])?;
-            at += length as u64;
+        b.charge(1,0)?;
+        let raw:u64=self.0.query_row("SELECT length(manifest) FROM snapshots WHERE hash=? AND length(manifest)<=33554432",[rev],|r|r.get(0))?;
+        // Never materialize an entire compatibility manifest under a grant
+        // meant only for a tiny caller-provided byte slice.
+        b.charge(raw.div_ceil(8)+1,raw)?;
+        let m=self.manifest_bounded(rev,b.limits.memory_bytes)?;
+        let manifest_memory=crate::native_program::value_bytes(&m,b.limits.memory_bytes,0)?;
+        let r=&m["resources"][id];let size=r["size"].as_u64().ok_or("E_DEP")?;
+        if start>end||end>size{return Err("E_RANGE".into());}
+        let mut at=start;
+        while at<end{
+            let i=at/CHUNK as u64;
+            let key=r["chunks"][usize::try_from(i)?].as_str().ok_or("E_INDEX")?;
+            b.charge(1,0)?;
+            let (raw,stored):(u64,u64)=self.0.query_row(
+                "SELECT size,length(payload) FROM blocks WHERE hash=?1 AND size BETWEEN 0 AND ?2 AND length(payload)<=?2",
+                rusqlite::params![key,CHUNK],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            let peak=manifest_memory.checked_add(raw).and_then(|n|n.checked_add(stored)).and_then(|n|n.checked_add(128<<10))
+                .ok_or("E_LIMIT: compatibility chunk and codec workspace")?;
+            if peak>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: compatibility resource retained workspace".into());}
+            b.charge((raw+stored).div_ceil(8)+1,stored)?;
+            let block=self.block_with_extent(key,CHUNK,Some((raw,stored)))?;
+            if block.len()as u64!=raw||raw!=(size-i*CHUNK as u64).min(CHUNK as u64){return Err("E_INTEGRITY: compatibility block extent".into());}
+            let offset=(at%CHUNK as u64)as usize;let length=(end-at).min((block.len()-offset)as u64)as usize;
+            crate::native_storage::retain(b,length as u64)?;
+            sink.write_all(&block[offset..offset+length])?;at+=length as u64;
         }
         Ok(())
     }
+
 }
 mod android;
 pub mod evolution;

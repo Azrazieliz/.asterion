@@ -253,3 +253,7 @@ The shared constrained decoder now admits token/context projection, grammar stat
 ### Aggregate Android document/original stage storage
 
 The existing nonseekable native-document route and explicit selected-original spool use one private owned staging pool. Its local filesystem writer lock binds inventory, aggregate capacity, bounded input windows, actual file length and atomic publication. Existing complete spools remain charged while their users or failed cleanup retain them; an interrupted unpublished `.pending` is eligible only when its originating OS lock is gone. EOF is checked with a one-byte sentinel, and cancellation cannot authorize additional bytes. The arithmetic fault fixture was authored only; no provider was accessed.
+
+### Compatibility resource slices and exact staged read debits
+
+A selected range from the original monolithic format cannot read or promote even one byte until its required whole-resource authentication and simultaneous spool/output are admitted. The v2 compatibility reader bounds SQLite payload selection, retained manifest, compressed/decoded overlap and the actual resource projection. Modern native staged closure reads debit physical attempts and codec work through the actual writer reader rather than a synthetic combined tariff. A future independent fixture pins a tiny v1 slice, denied grant, and exact read/output debit, without executing the fixture.

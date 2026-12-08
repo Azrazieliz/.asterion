@@ -62,9 +62,8 @@ impl ChunkRead for Store<'_,'_,'_>{
     }
     fn get_bounded(&self,digest:Digest,memory:u64,cancel:&AtomicBool)->Result<Chunk>{
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native staged read".into());}
-        let reference=self.writer.reference(digest)?;let mut budget=self.budget.borrow_mut();
-        budget.charge(reference.raw_bytes.div_ceil(16)+1,self.writer.read_reservation(digest)?)?;
-        self.writer.get_bounded(digest,memory.min(budget.limits.memory_bytes/8),budget.cancellation())
+        let available=memory.min(self.budget.borrow().limits.memory_bytes/8);
+        self.writer.get_metered(digest,available,cancel,&|work,bytes|self.budget.borrow_mut().charge(work,bytes))
     }
 }
 impl ChunkWrite for Store<'_,'_,'_>{

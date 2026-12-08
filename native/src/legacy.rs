@@ -151,36 +151,81 @@ impl Legacy {
         }
         Ok(o)
     }
-    pub fn range(&self, id: &str, start: u64, end: u64, mut out: impl Write) -> Result<()> {
-        let key = self.manifest["resources"][id]["hash"]
-            .as_str()
-            .ok_or("E_DEP: legacy resource")?;
-        let (off, n) = self.extents[key];
-        if start > end || end > n {
-            return Err("E_RANGE".into());
+    pub fn range_bounded(&self,id:&str,start:u64,end:u64,mut out:impl Write,b:&mut crate::operative::Budget<'_>)->Result<()>{
+        let key=self.manifest["resources"][id]["hash"].as_str().ok_or("E_DEP: legacy resource")?;
+        let (off,n)=self.extents[key];
+        if start>end||end>n{return Err("E_RANGE".into());}
+        if start==end{return b.check();}
+        let selected=end-start;
+        let retained=crate::native_program::value_bytes(&self.manifest,b.limits.memory_bytes,0)?;
+        let directory=(self.extents.len() as u64).checked_add(self.types.len()as u64).and_then(|n|n.checked_mul(512))
+            .ok_or("E_LIMIT: legacy resource directory")?;
+        let spool_limit=selected.min(1<<20);
+        let live=retained.checked_add(directory).and_then(|bytes|bytes.checked_add(64<<10))
+            .and_then(|bytes|bytes.checked_add(2*spool_limit)).ok_or("E_LIMIT: legacy resource and verification spool")?;
+        if live>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: legacy retained resource and verification spool".into());}
+        if b.output_bytes.checked_add(selected.checked_mul(2).ok_or("E_LIMIT: verification and returned range extents")?)
+            .is_none_or(|bytes|bytes>b.limits.output_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: verified legacy spool and output extent".into());
         }
-        let mut f = self.file.try_clone()?;
+        let physical=n.checked_add(selected).ok_or("E_LIMIT: legacy resource verification read")?;
+        if b.read_bytes.checked_add(physical).is_none_or(|bytes|bytes>b.limits.read_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: the v1 source requires a whole-resource hash before selecting bytes".into());
+        }
+        b.charge(1,0)?;
+        let mut f=self.file.try_clone()?;
         f.seek(SeekFrom::Start(off))?;
-        let mut tmp = tempfile::spooled_tempfile(1 << 20);
-        let mut hash = Sha256::new();
-        let mut buf = [0; 65536];
-        let mut pos = 0;
-        while pos < n {
-            let next = (n - pos).min(buf.len() as u64) as usize;
+        let mut tmp=tempfile::spooled_tempfile(usize::try_from(spool_limit)?);
+        let mut hash=Sha256::new();
+        let mut buf=[0;65536];let mut pos=0;
+        while pos<n{
+            let next=(n-pos).min(buf.len()as u64)as usize;
+            b.charge((next as u64).div_ceil(8)+1,next as u64)?;
             f.read_exact(&mut buf[..next])?;
             hash.update(&buf[..next]);
-            let a = start.max(pos);
-            let b = end.min(pos + next as u64);
-            if a < b {
-                tmp.write_all(&buf[(a - pos) as usize..(b - pos) as usize])?
+            let (a,z)=(start.max(pos),end.min(pos+next as u64));
+            if a<z{
+                crate::native_storage::retain(b,z-a)?;
+                tmp.write_all(&buf[(a-pos)as usize..(z-pos)as usize])?;
             }
-            pos += next as u64
+            pos+=next as u64;
         }
-        if format!("{:x}", hash.finalize()) != key {
-            return Err("E_INTEGRITY: legacy resource".into());
+        if format!("{:x}",hash.finalize())!=key{return Err("E_INTEGRITY: legacy resource".into());}
+        b.check()?;tmp.rewind()?;
+        let mut left=selected;
+        while left>0{
+            let next=usize::try_from(left.min(buf.len()as u64))?;
+            b.charge((next as u64).div_ceil(16)+1,next as u64)?;
+            tmp.read_exact(&mut buf[..next])?;
+            crate::native_storage::retain(b,next as u64)?;
+            out.write_all(&buf[..next])?;
+            left-=next as u64;
         }
-        tmp.rewind()?;
-        std::io::copy(&mut tmp, &mut out)?;
+        Ok(())
+    }
+
+}
+
+#[cfg(test)]
+mod future_range_meter{
+    use super::*;
+    use crate::operative::{Budget,Limits};
+    #[test]fn a_tiny_historical_range_cannot_skip_the_whole_resource_debit()->Result<()>{
+        let bytes=b"exact authoritative resource";
+        let digest=format!("{:x}",Sha256::digest(bytes));
+        let mut file=tempfile::tempfile()?;file.write_all(bytes)?;file.rewind()?;
+        let reader=Legacy{file,id:"unit".into(),manifest:json!({"resources":{"image":{"hash":digest}}}),
+            extents:BTreeMap::from([(digest,(0,bytes.len()as u64))]),types:BTreeMap::new()};
+        let mut limits=Limits::default();limits.read_bytes=1;
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(limits,&cancel);let mut output=Vec::new();
+        assert!(reader.range_bounded("image",1,2,&mut output,&mut b).is_err());
+        assert!(output.is_empty());assert_eq!(b.read_bytes,0);
+        b.limits.read_bytes=bytes.len()as u64+1;
+        reader.range_bounded("image",1,2,&mut output,&mut b)?;
+        assert_eq!(output,&bytes[1..2]);
+        assert_eq!(b.read_bytes,bytes.len()as u64+1);
+        assert_eq!(b.output_bytes,2);
         Ok(())
     }
 }

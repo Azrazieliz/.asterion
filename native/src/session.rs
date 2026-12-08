@@ -738,12 +738,19 @@ impl Session {
             _ => Ok(Value::Null),
         }
     }
-    pub fn resource(&self, id: &str, start: u64, end: u64) -> Result<Vec<u8>> {
-        if end.checked_sub(start).ok_or("E_RANGE")? > 4 << 20 {
-            return Err("E_LIMIT: SDK range window".into());
-        }
-        let mut b = vec![];
-        self.package.range(&self.revision, id, start, end, &mut b)?;
-        Ok(b)
+    pub fn resource(&self,id:&str,start:u64,end:u64)->Result<Vec<u8>>{
+        let cancel=AtomicBool::new(false);
+        self.resource_bounded(id,start,end,&mut crate::operative::Budget::new(crate::operative::Limits::default(),&cancel))
     }
+    pub(crate) fn resource_bounded(&self,id:&str,start:u64,end:u64,b:&mut crate::operative::Budget<'_>)->Result<Vec<u8>>{
+        let length=end.checked_sub(start).filter(|bytes|*bytes<=4<<20).ok_or("E_LIMIT: SDK range window")?;
+        let retained=crate::native_program::value_bytes(&self.manifest,b.limits.memory_bytes,0)?;
+        let scratch=b.limits.memory_bytes.checked_sub(retained).and_then(|bytes|bytes.checked_sub(length))
+            .ok_or("E_RESOURCE_EXHAUSTED: legacy session, range output and decoder workspace")?;
+        let mut output=Vec::new();output.try_reserve_exact(usize::try_from(length)?)?;
+        if output.capacity()as u64>length{return Err("E_LIMIT: compatibility range capacity".into());}
+        b.with_memory_cap(scratch,|b|self.package.range_bounded(&self.revision,id,start,end,&mut output,b))?;
+        Ok(output)
+    }
+
 }
