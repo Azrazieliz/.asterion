@@ -320,7 +320,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "9ec0876573e9102d33d3ef5a9dc1c2685f725057",
+    "sourceCheckpointParent": "a4ff030bbd3407122b74c2675bfd2b1bb68a7d80",
+    "physicalWriteTariffs": "Bound each submitted record and footer write without billing unreached phases.",
     "remoteHistoricalCompletion": "An explicit signed historical decision resolves retained vectors without claiming current state.",
     "remotePrepareAttestations": "Every remote prepare vote now binds its exact participant owner and durable journal.",
     "remoteDecisionDelivery": "Exact addressed remote commit evidence can be staged and replayed through the real journal.",

@@ -237,3 +237,87 @@ fn unknown_selected_codec_is_not_digest_corruption_or_an_older_head(){
     assert!(matches!(corrupt,Err(error) if error.to_string()=="E_INTEGRITY: native payload digest"));
     assert_eq!(reserved.get(),RECORD_BYTES+location.length);
 }
+
+#[test]
+fn record_write_denial_preserves_exact_prefix_debit_and_unpublished_head(){
+    let fixture=fixture().unwrap();let cancel=AtomicBool::new(false);
+    let mut writer=Writer::append(&fixture.path,ReadLimits::default(),fixture.last,|signed|fixture.trust.authorize(signed)).unwrap();
+    let before=writer.physical_bytes();let payload=b"only the granted prefix can become physical";
+    let debit=|_,_|->Result<()>{panic!("absolute extent rejection must precede every write debit")};
+    let short=StorageGrant::new(before+RECORD_BYTES+payload.len()as u64-1,&cancel,&debit);
+    assert!(matches!(writer.put_chunk_metered(ChunkKind::NATIVE,payload,Codec::Raw,&short),
+        Err(error) if error.to_string().starts_with("E_RESOURCE_EXHAUSTED: native publication file extent")));
+    assert_eq!(writer.actual_physical_bytes().unwrap(),before);
+
+    let allow_payload=Cell::new(false);let accepted=Cell::new(0u64);
+    let debit=|part,bytes|->Result<()>{
+        if part==StoragePart::RecordPayload&&!allow_payload.get(){
+            return Err("E_RESOURCE_EXHAUSTED: authored payload write denial".into());
+        }
+        accepted.set(accepted.get()+bytes);Ok(())
+    };
+    let grant=StorageGrant::new(u64::MAX,&cancel,&debit);
+    let digest=Digest::chunk(ChunkKind::NATIVE,payload);
+    assert!(matches!(writer.put_chunk_metered(ChunkKind::NATIVE,payload,Codec::Raw,&grant),
+        Err(error) if error.to_string().contains("authored payload write denial")));
+    assert_eq!(accepted.get(),RECORD_BYTES);
+    assert_eq!(writer.actual_physical_bytes().unwrap(),before+RECORD_BYTES);
+    assert_eq!(writer.physical_bytes(),before);assert!(writer.reference(digest).is_err());
+    assert_eq!(writer.head().unwrap().manifest.digest().unwrap(),fixture.last);
+    assert!(!writer.publication_uncertain);
+    assert!(writer.put_chunk_metered(ChunkKind::NATIVE,payload,Codec::Raw,&grant).is_err());
+    assert_eq!(accepted.get(),RECORD_BYTES); // no new I/O: torn record was not reused
+    writer.discard_staged().unwrap();
+    assert_eq!(writer.actual_physical_bytes().unwrap(),before);
+    allow_payload.set(true);
+    assert_eq!(writer.put_chunk_metered(ChunkKind::NATIVE,payload,Codec::Raw,&grant).unwrap().digest,digest);
+    assert_eq!(accepted.get(),2*RECORD_BYTES+payload.len()as u64);
+    assert_eq!(writer.put_chunk_metered(ChunkKind::NATIVE,payload,Codec::Raw,&grant).unwrap().digest,digest);
+    assert_eq!(accepted.get(),2*RECORD_BYTES+payload.len()as u64); // a duplicate never writes again
+}
+
+#[test]
+fn denying_footer_before_syscall_allows_same_candidate_to_retry(){
+    let fixture=fixture().unwrap();let cancel=AtomicBool::new(false);
+    let before=Reader::open(&fixture.path,ReadLimits::default(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let mut child=before.manifest().manifest.clone();child.parents=vec![before.revision()];
+    let expected=child.digest().unwrap();let key=SigningKey::from_bytes(&[7;32]);
+    let signed=SignedManifest::sign(child,AuthorityScope::publication(before.manifest().manifest.namespace,0),&key).unwrap();
+    let mut writer=Writer::append(&fixture.path,ReadLimits::default(),fixture.last,|signed|fixture.trust.authorize(signed)).unwrap();
+    let initial=writer.physical_bytes();let footer_allowed=Cell::new(false);let accepted=Cell::new(0u64);
+    let debit=|part,bytes|->Result<()>{
+        if part==StoragePart::CommitFooter&&!footer_allowed.get() {return Err("E_RESOURCE_EXHAUSTED: authored footer debit denial".into());}
+        accepted.set(accepted.get()+bytes);Ok(())
+    };
+    let grant=StorageGrant::new(u64::MAX,&cancel,&debit);
+    let result=writer.commit_metered_with_storage(signed.clone(),1<<20,|m|fixture.trust.authorize(m),&cancel,|_,_|Ok(1<<20),&|_|Ok(()),&grant);
+    assert!(matches!(result,Err(error) if error.to_string().contains("authored footer debit denial")));
+    assert!(!writer.publication_uncertain);
+    assert_eq!(writer.head().unwrap().manifest.digest().unwrap(),fixture.last);
+    let retained=writer.actual_physical_bytes().unwrap();
+    assert!(retained>initial);assert_eq!(accepted.get(),retained-initial);
+    assert_eq!(Reader::open(&fixture.path,ReadLimits::default(),|m|fixture.trust.authorize(m)).unwrap().revision(),fixture.last);
+    footer_allowed.set(true);
+    let committed=writer.commit_metered_with_storage(signed,1<<20,|m|fixture.trust.authorize(m),&cancel,|_,_|Ok(1<<20),&|_|Ok(()),&grant).unwrap();
+    assert_eq!(accepted.get(),committed.committed_end-initial);
+    assert_eq!(writer.head().unwrap().manifest.digest().unwrap(),expected);
+    drop(writer);
+    assert_eq!(Reader::open(&fixture.path,ReadLimits::default(),|m|fixture.trust.authorize(m)).unwrap().revision(),expected);
+}
+
+#[test]
+fn a_short_footer_then_failed_syscall_keeps_both_attempts_and_uncertainty(){
+    struct ShortThenFail{calls:usize}
+    impl Write for ShortThenFail{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+            self.calls+=1;if self.calls==1{Ok(bytes.len().min(7))}
+            else{Err(std::io::Error::other("authored storage failure"))}
+        }
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    let mut file=ShortThenFail{calls:0};let cancel=AtomicBool::new(false);let reserved=Cell::new(0u64);
+    let debit=|part,bytes|->Result<()>{assert_eq!(part,StoragePart::CommitFooter);reserved.set(reserved.get()+bytes);Ok(())};
+    let grant=StorageGrant::new(u64::MAX,&cancel,&debit);let mut started=false;
+    assert!(write_physical(&mut file,&[0;TRAILER_BYTES as usize],StoragePart::CommitFooter,&grant,Some(&mut started)).is_err());
+    assert!(started);assert_eq!(file.calls,2);assert_eq!(reserved.get(),2*TRAILER_BYTES-7);
+}

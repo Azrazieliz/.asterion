@@ -181,6 +181,49 @@ impl Read for MeteredPhysicalRead<'_>{fn read(&mut self,bytes:&mut[u8])->std::io
     let n=self.file.read(&mut bytes[..n])?;self.read+=n as u64;Ok(n)
 }}
 impl Seek for MeteredPhysicalRead<'_>{fn seek(&mut self,position:SeekFrom)->std::io::Result<u64>{self.file.seek(position)}}
+/// Exact physical staging positions. A footer debit is deliberately distinct
+/// from its actual first write attempt: refusal leaves a known-unpublished
+/// candidate, while an attempted footer followed by an error is ambiguous.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub(crate) enum StoragePart{RecordPrefix,RecordPayload,CommitFooter}
+pub(crate) struct StorageGrant<'a>{
+    maximum_end:u64,cancel:&'a AtomicBool,debit:&'a dyn Fn(StoragePart,u64)->Result<()>,
+}
+impl<'a> StorageGrant<'a>{
+    pub(crate) fn new(maximum_end:u64,cancel:&'a AtomicBool,debit:&'a dyn Fn(StoragePart,u64)->Result<()>)->Self{
+        Self{maximum_end,cancel,debit}
+    }
+    fn check(&self)->Result<()>{
+        if self.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native physical write".into());}Ok(())
+    }
+    fn extent(&self,start:u64,bytes:u64)->Result<u64>{
+        start.checked_add(bytes).filter(|end|*end<=self.maximum_end)
+            .ok_or_else(||"E_RESOURCE_EXHAUSTED: native publication file extent".into())
+    }
+    fn reserve(&self,part:StoragePart,bytes:u64)->Result<()>{
+        self.check()?;(self.debit)(part,bytes)?;self.check()
+    }
+}
+/// Charge the exact submitted physical span before each bounded syscall.
+/// A short or failed syscall never refunds the accepted reservation. A failed
+/// later phase neither consumes a debit for unsubmitted bytes nor implies that
+/// an already attempted footer did not reach physical storage.
+fn write_physical(file:&mut impl Write,mut data:&[u8],part:StoragePart,grant:&StorageGrant<'_>,mut started:Option<&mut bool>)->Result<()>{
+    while !data.is_empty(){
+        let size=data.len().min(64<<10);
+        grant.reserve(part,size as u64)?;
+        if let Some(flag)=started.as_deref_mut(){*flag=true;}
+        match file.write(&data[..size]){
+            Ok(0)=>return Err(std::io::Error::new(std::io::ErrorKind::WriteZero,"E_IO: native staged write accepted no bytes").into()),
+            Ok(n) if n<=size=>data=&data[n..],
+            Ok(_)=>return Err("E_INVARIANT: native storage write exceeded submitted extent".into()),
+            Err(error) if error.kind()==std::io::ErrorKind::Interrupted=>continue,
+            Err(error)=>return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 fn read_at(file: &mut (impl Read+Seek), offset: u64, bytes: &mut [u8]) -> Result<()> {
     file.seek(SeekFrom::Start(offset))?; file.read_exact(bytes)?; Ok(())
 }
@@ -849,8 +892,16 @@ impl Writer {
     }
     pub fn staged_bytes(&self) -> u64 { self.end - self.stage_start }
     pub fn head(&self) -> Option<&SignedManifest> { self.head.as_ref() }
-    fn write_record(&mut self, kind: ChunkKind, bytes: &[u8], codec: Codec, is_locator: bool) -> Result<(Digest, Location)> {
+    #[cfg(test)]
+    fn write_record(&mut self,kind:ChunkKind,bytes:&[u8],codec:Codec,is_locator:bool)->Result<(Digest,Location)>{
+        let cancel=AtomicBool::new(false);
+        self.write_record_with_storage(kind,bytes,codec,is_locator,&StorageGrant::new(u64::MAX,&cancel,&|_,_|Ok(())))
+    }
+    fn write_record_with_storage(&mut self,kind:ChunkKind,bytes:&[u8],codec:Codec,is_locator:bool,
+        storage:&StorageGrant<'_>)->Result<(Digest,Location)>{
         if self.publication_uncertain { return Err("E_RECOVERY: reopen the writer after an interrupted publication".into()); }
+        storage.check()?;
+        storage.extent(self.end,RECORD_BYTES)?;
         let raw_limit = if is_locator { self.limits.directory_bytes } else { self.limits.raw_record_bytes };
         if bytes.len() as u64 > raw_limit { return Err("E_LIMIT: native raw record bytes".into()); }
         if is_locator && codec != Codec::Raw { return Err("E_CONTAINER: locator must use raw codec".into()); }
@@ -873,17 +924,27 @@ impl Writer {
         let stored = compressed.as_deref().unwrap_or(bytes);
         if stored.len() as u64 > stored_limit { return Err("E_LIMIT: native stored record bytes".into()); }
         let length = RECORD_BYTES.checked_add(stored.len() as u64).ok_or("E_LIMIT: native record extent")?;
-        let end = self.end.checked_add(length).ok_or("E_LIMIT: native file extent")?;
+        let end=storage.extent(self.end,length)?;
         let mut prefix = [0; RECORD_BYTES as usize];
         prefix[..2].copy_from_slice(&kind.0.to_le_bytes()); prefix[2..4].copy_from_slice(&codec.code().to_le_bytes());
         prefix[8..16].copy_from_slice(&(bytes.len() as u64).to_le_bytes()); prefix[16..24].copy_from_slice(&(stored.len() as u64).to_le_bytes()); prefix[24..].copy_from_slice(&digest.0);
         let mut file = self.file.lock().map_err(|_| "E_INTERNAL: native writer mutex")?;
         if file.len()? != self.end { return Err("E_CONFLICT: native physical tail changed under writer".into()); }
-        file.seek(SeekFrom::Start(self.end))?; file.write_all(&prefix)?; file.write_all(stored)?;
+        file.seek(SeekFrom::Start(self.end))?;
+        write_physical(&mut *file,&prefix,StoragePart::RecordPrefix,storage,None)?;
+        write_physical(&mut *file,stored,StoragePart::RecordPayload,storage,None)?;
         let location = Location { offset: self.end, length, kind, raw_bytes: bytes.len() as u64 }; self.end = end;
         Ok((digest, location))
     }
-    pub fn put_chunk(&mut self, kind: ChunkKind, bytes: &[u8], codec: Codec) -> Result<ChunkRef> {
+    pub fn put_chunk(&mut self,kind:ChunkKind,bytes:&[u8],codec:Codec)->Result<ChunkRef>{
+        let cancel=AtomicBool::new(false);
+        self.put_chunk_metered(kind,bytes,codec,&StorageGrant::new(u64::MAX,&cancel,&|_,_|Ok(())))
+    }
+    /// Preserve duplicate verification, but spend storage only on actual
+    /// attempts. Existing chunks do not buy a second physical allocation.
+    pub(crate) fn put_chunk_metered(&mut self,kind:ChunkKind,bytes:&[u8],codec:Codec,storage:&StorageGrant<'_>)->Result<ChunkRef>{
+        if self.publication_uncertain { return Err("E_RECOVERY: reopen the writer after an interrupted publication".into()); }
+        storage.check()?;
         if kind == ChunkKind::LOCATOR { return Err("E_SCOPE: locator is private physical metadata".into()); }
         let digest = Digest::chunk(kind, bytes);
         if let Some(location) = self.directory.get(&digest) {
@@ -891,10 +952,11 @@ impl Writer {
             // Existing bytes are verified before they are reused by a new commit.
             let existing = self.get(digest)?;
             if existing.bytes != bytes { return Err("E_INTEGRITY: digest collision".into()); }
+            storage.check()?;
             return Ok(ChunkRef { digest, kind, raw_bytes: bytes.len() as u64 });
         }
         if self.directory.len() >= self.limits.directory_entries { return Err("E_LIMIT: native chunk directory".into()); }
-        let (_, location) = self.write_record(kind, bytes, codec, false)?;
+        let (_, location) = self.write_record_with_storage(kind,bytes,codec,false,storage)?;
         self.directory.insert(digest, location);
         Ok(ChunkRef { digest, kind, raw_bytes: bytes.len() as u64 })
     }
@@ -921,7 +983,12 @@ impl Writer {
         let location=self.directory.get(&digest).ok_or("E_UNAVAILABLE: staged native chunk")?;
         Ok(location.raw_bytes.max(location.length))
     }
+    /// End of fully staged records. A short failed write may have left
+    /// a non-record suffix, which is deliberately not indexed or reused.
     pub fn physical_bytes(&self)->u64{self.end}
+    pub(crate) fn actual_physical_bytes(&self)->Result<u64>{
+        Ok(self.file.lock().map_err(|_|"E_INTERNAL: native writer mutex")?.len()?)
+    }
     pub fn commit(&mut self, manifest: SignedManifest, authorize: impl Fn(&SignedManifest) -> Result<()>, cancel: &AtomicBool) -> Result<Commit> {
         let memory=self.limits.live_decode_bytes;
         self.commit_checked(manifest,authorize,cancel,|_|Ok(memory))
@@ -944,8 +1011,19 @@ impl Writer {
     pub(crate) fn commit_metered_with_scratch(&mut self,manifest:SignedManifest,scratch:u64,
         authorize:impl Fn(&SignedManifest)->Result<()>,cancel:&AtomicBool,
         charge:impl FnMut(ChunkRef,u64)->Result<u64>,work:&dyn Fn(u64)->Result<()>)->Result<Commit>{
+        self.commit_metered_with_storage(manifest,scratch,authorize,cancel,charge,work,
+            &StorageGrant::new(u64::MAX,cancel,&|_,_|Ok(())))
+    }
+    /// Meter attempted payload/locator/footer writes independently of the
+    /// read/work and scratch grants. Successful durable publication still
+    /// means the exact footer was written and synced, never merely charged.
+    pub(crate) fn commit_metered_with_storage(&mut self,manifest:SignedManifest,scratch:u64,
+        authorize:impl Fn(&SignedManifest)->Result<()>,cancel:&AtomicBool,
+        charge:impl FnMut(ChunkRef,u64)->Result<u64>,work:&dyn Fn(u64)->Result<()>,storage:&StorageGrant<'_>)->Result<Commit>{
         if self.publication_uncertain { return Err("E_RECOVERY: reopen the writer after an interrupted publication".into()); }
-        if cancel.load(Ordering::Acquire) { return Err("E_CANCELLED: native publication".into()); }
+        let debit=|part,bytes|storage.reserve(part,bytes);
+        let promotion=StorageGrant::new(storage.maximum_end,cancel,&debit);
+        promotion.check()?;storage.check()?;
         let directory_memory=self.directory_resident_bytes()?;
         let total_memory=self.limits.live_decode_bytes.min(directory_memory.saturating_add(scratch));
         let (old_memory,manifest_memory)={
@@ -1023,18 +1101,18 @@ impl Writer {
                 (signed_bytes.capacity()as u64).checked_add(256).is_none_or(|n|n>index_memory){
                 return Err("E_RESOURCE_EXHAUSTED: publication manifest locator growth".into());
             }
-            let (_,location)=self.write_record(ChunkKind::MANIFEST,&signed_bytes,Codec::Raw,false)?;
+            let (_,location)=self.write_record_with_storage(ChunkKind::MANIFEST,&signed_bytes,Codec::Raw,false,&promotion)?;
             self.directory.insert(manifest_digest,location);
         }
         drop(signed_bytes);
         let mut locator_limits=self.limits;locator_limits.live_decode_bytes=total_memory.checked_sub(typed_manifests)
             .and_then(|n|n.checked_sub(4096)).ok_or("E_RESOURCE_EXHAUSTED: publication locator encoding workspace")?;
         let locator_bytes=locator_bytes(&self.directory,locator_limits)?;
-        let (locator_digest,location)=self.write_record(ChunkKind::LOCATOR,&locator_bytes,Codec::Raw,true)?;
+        let (locator_digest,location)=self.write_record_with_storage(ChunkKind::LOCATOR,&locator_bytes,Codec::Raw,true,&promotion)?;
         drop(locator_bytes);
         let commit = Commit { trailer_offset: self.end, locator_offset: location.offset, locator_length: location.length, locator_digest,
             manifest_digest, previous_trailer: self.previous.as_ref().map(|c| c.trailer_offset),
-            committed_end: self.end.checked_add(TRAILER_BYTES).ok_or("E_LIMIT: native commit extent")? };
+            committed_end: promotion.extent(self.end,TRAILER_BYTES)? };
         let mut file = self.file.lock().map_err(|_| "E_INTERNAL: native writer mutex")?;
         if file.len()? != self.end { return Err("E_CONFLICT: native staged tail changed".into()); }
         file.sync_all()?;
@@ -1043,8 +1121,8 @@ impl Writer {
         // publication grant cannot be promoted just because it was once valid.
         authorize(&manifest)?;
         file.seek(SeekFrom::Start(commit.trailer_offset))?;
-        self.publication_uncertain = true;
-        file.write_all(&footer_bytes(&commit))?; file.sync_all()?;
+        write_physical(&mut *file,&footer_bytes(&commit),StoragePart::CommitFooter,&promotion,Some(&mut self.publication_uncertain))?;
+        file.sync_all()?;
         self.end = commit.committed_end; self.stage_start = self.end; self.previous = Some(commit.clone()); self.head = Some(manifest);self.logical_parent=None;
         self.publication_uncertain = false;
         self.admitted_indexes=admitted;

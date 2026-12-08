@@ -103,3 +103,7 @@ The native transaction API creates and retains the actual independently owner-si
 ## ASRC-011: exact historical common reads
 
 The historical common reader pins the exact signed decision and verifies each participant's actual retained completion vector, prepared proposal and materialized dependencies. After a scope changes, historical reads stay distinct from current coherence. A future cross-owner rollback fixture checks both paths and preservation of the live head.
+
+## ASRC-010/011: attempted neutral physical writes
+
+The neutral writer charges prefix, payload and footer write attempts separately under the absolute storage extent, keeps accepted debits under short writes and cancellation, and distinguishes denied promotion from an interrupted footer attempt whose outcome needs inspection. Future exact-prefix, retry and torn-footer fixtures were not executed.
