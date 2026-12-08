@@ -334,6 +334,7 @@ impl NativeSession {
         else{let mut limits=Limits::default();limits.work=100_000_000;Ok(limits)}
     }
     pub fn open(path:&Path,options:&Value)->Result<Self>{
+        crate::host::admit_independent_rust_open()?;
         let cancelled=AtomicBool::new(false);let mut opening=Budget::new(Self::opening_limits(options)?,&cancelled);
         Self::open_metered(path,options,&mut opening)
     }

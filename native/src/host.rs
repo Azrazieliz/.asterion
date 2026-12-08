@@ -87,11 +87,19 @@ impl ProcessGate{
         self.capacity=Some(Arc::new(ProcessCapacity{maximum,held:AtomicU64::new(0)}));Ok(())
     }
     fn start(&mut self)->Option<Arc<ProcessCapacity>>{self.started=true;self.capacity.clone()}
+    fn start_independent_rust_open(&mut self)->Result<()>{
+        if self.start().is_some(){return Err("E_PERMISSION: configured native process memory requires the registered host opening path".into());}
+        Ok(())
+    }
+
 }
 static PROCESS_GATE:OnceLock<Mutex<ProcessGate>>=OnceLock::new();
 fn process_gate()->&'static Mutex<ProcessGate>{PROCESS_GATE.get_or_init(Default::default)}
 pub(crate) fn configure_process_memory(maximum:u64)->Result<()>{
     process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.configure(maximum)
+}
+pub(crate) fn admit_independent_rust_open()->Result<()>{
+    process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.start_independent_rust_open()
 }
 pub(crate) struct AbiAdmission(Option<ProcessReservation>);
 impl AbiAdmission{
@@ -110,7 +118,19 @@ impl Drop for WireHandle{
     fn drop(&mut self){if !self.delivered{close(self.id);}}
 }
 pub fn open(path: &str, options: &Value) -> Result<u64> {
-    open_scoped(path,options,None,None)
+    // The Rust host registry is the same owner of native handles as the C
+    // and JNI registries. A typed option value does not bypass shared
+    // admission; nested native opens still spend their parent's Budget.
+    let mut admission=begin_abi_admission()?;
+    let Some(lease)=&mut admission.0 else{return open_scoped(path,options,None,None);};
+    let limits=crate::native_session::NativeSession::opening_limits(options)?;
+    let memory=limits.memory_bytes;
+    let extent=crate::native_program::value_bytes(options,lease.bytes.min(memory),0)?;
+    lease.resize(memory.checked_add(PROCESS_CONTROL_BYTES).ok_or("E_LIMIT: Rust native host process registry")?)?;
+    let cancel=AtomicBool::new(false);
+    let mut budget=crate::operative::Budget::new(limits,&cancel);
+    budget.charge(extent.div_ceil(16)+1,0)?;
+    open_scoped(path,options,Some((&mut budget,memory)),admission.0.map(Arc::new))
 }
 fn open_scoped(path:&str,options:&Value,mut opening:Option<(&mut crate::operative::Budget<'_>,u64)>,
     process_memory:Option<Arc<ProcessReservation>>)->Result<u64>{
@@ -1170,6 +1190,16 @@ mod deferred_control_admission_tests{
         let refused=open_wire(Some("unopened-fixture-path"),&bad,4096,7,AbiAdmission(None)).err().ok_or("expected opening refusal")?;
         assert!(refused.to_string().contains("E_RESOURCE_EXHAUSTED"));
         Ok(())
+    }
+
+    #[test]fn configured_process_cannot_be_bypassed_by_independent_rust_session_open(){
+        let mut standalone=ProcessGate::default();
+        assert!(standalone.start_independent_rust_open().is_ok());
+        assert!(standalone.configure(32<<20).is_err());
+        let mut configured=ProcessGate::default();
+        configured.configure(32<<20).unwrap();
+        assert!(configured.start_independent_rust_open().is_err());
+        assert!(configured.start().is_some());
     }
 
 }
