@@ -53,8 +53,18 @@ impl Local{
             Ok(parts.map(|value|value.div(length)))
         };
         let q0=normalize(raw0,b)?;
-        let q1=if raw0==raw1{q0}else{normalize(raw1,b)?};
-        let axis=if raw0==raw1{None}else{
+        let same_rotation=if raw0==raw1{true}else{
+            let pivot=(0..4).find(|&k|raw0[k]!=0.).ok_or("E_BINDING: nonzero decoded source quaternion representative")?;
+            let mut same=raw1[pivot]!=0.;
+            for k in 0..4{
+                let cross=crate::native_geometry::exact_affine_enclosure(
+                    &[raw0[pivot],-raw1[pivot]],&[raw1[k],raw0[k]],0.,b,c)?;
+                same&=cross==[0.;2];
+            }
+            same
+        };
+        let q1=if same_rotation{q0}else{normalize(raw1,b)?};
+        let axis=if same_rotation{None}else{
             let d=qmul([q0[0].neg(),q0[1].neg(),q0[2].neg(),q0[3]],q1);
             let imaginary=[d[0],d[1],d[2]];
             let length=norm(imaginary,b,c)?;
@@ -237,5 +247,12 @@ mod qualification_source{
         let m=a.at(half,&mut b,&c).unwrap();
         let composed=m4(m,m);
         assert!(encloses(&[composed[0][0],composed[1][0],composed[2][0]],[0.,1.,0.],1e-8));
+        let mut proportional=first[0].clone();
+        proportional["rotation"][3]=json!(1.+f64::EPSILON);
+        proportional["translation"][0]=json!(1.);
+        let same=Local::read(&first[0],&proportional,None,&rig["inverse_bind_matrices"][0],&p,&mut b,&c).unwrap();
+        assert!(same.axis.is_none());
+        let m=same.at(half,&mut b,&c).unwrap();
+        assert!(encloses(&[m[0][0],m[1][0],m[0][3]],[1.,0.,0.5],1e-8));
     }
 }

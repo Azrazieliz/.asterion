@@ -4,6 +4,43 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
+## Current source continuation (2026-12-08 22:57 UTC)
+
+WP04 remains source-open. Last independently preserved checkpoint before
+this update: `bf308fe462cc4f029e4e88bd08a3ceb67639ce85`.
+Checkpoint 19 Final SHA-256:
+`42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
+The chronological evidence below contains earlier states subsequently improved;
+use the current coverage/defect registers and actual source for closure.
+
+- K01: exact chart joins now include bounded folded common refinements,
+  independent held-out semantic/equipment coverage and source-preserving
+  seam rechecks. Next: unsupported non-dyadic or inconsistent seams,
+  independently evidenced hidden semantic topology/appearance and body/item
+  decomposition when separate original observations actually support it.
+  Entry: `owned_character_bare_overlay.rs`, `owned_character_equipment_membership.rs`
+  and `owned_character_semantic_regions.rs`. No fabricated originals or labels.
+- E03: finite solid/triangle checks and directed decoded hierarchical TRS
+  cap sweeps are connected. Next: more general protected retessellation and
+  measured nonlinear interior deformation beyond the admitted decoded
+  surface and skin law. Entry: `owned_surface_plane_boolean.rs` and
+  `owned_skin_cap_direct.rs`.
+- K06/E04: exact authored polynomial/rational impact discovery,
+  time-affine cubic flights, terminal impulses and bounded cyclic replay
+  are connected. Next: general state-dependent mechanism/force discovery,
+  moving-frame friction under arbitrary contact-feature changes, nonsmooth
+  periodic shooting and physically sound nonrepresentable event clocks.
+  Entry: `owned_mechanics_affine_impact.rs`, `owned_mechanics_affine_time.rs`,
+  `owned_mechanics_cycle.rs` and `owned_mechanics_collision.rs`.
+- E04 appearance: reopened sampled GLB parity and native posed angular
+  directional shadows are connected under explicit scoped profiles.
+  Next: broader dynamic material/optical scene equivalence beyond those
+  samples and general volumetric/indirect transport. Entry:
+  `owned_codec_render_parity.rs` and `scene_directional_shadow.rs`.
+- ASRC-008 and the assigned portions of ASRC-012 remain open; WP09 and
+  other branches were not modified. Source fixtures are authored only.
+  No builds, tests, training, product, migration or device operation.
+
 ## Preserved source and current correction
 
 - Reused the existing bounded swept BVH, directed expression enclosures, and
@@ -2791,3 +2828,10 @@ declarations. Source capability and dependency failures are recorded as
 unavailable parity, with the signed gate still deciding alternate
 availability. Cancellation, exhausted work, malformed sources and genuine
 binding failures remain errors rather than invisible fallback.
+
+The directed original TRS path now recognizes exactly proportional
+decoded quaternion representatives as a constant rotation even when
+their original signed lengths differ within the admitted calibration.
+Exact cross-products establish that identity; no angular epsilon
+discards a real change. Folded-chart seam ordering also charges its
+actual sort work under the aggregate composition grant.

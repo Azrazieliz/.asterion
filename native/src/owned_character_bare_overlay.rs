@@ -127,6 +127,9 @@ fn conform(polygon:&[usize],points:&[[f64;3]],grant:&mut Grant,b:&mut Budget,c:&
                 if offset==2{b.reserve(64)?;interior.push(candidate);}
             }
         }
+        let n=u64::try_from(interior.len())?;
+        b.charge(n.checked_mul(u64::from(u64::BITS-n.leading_zeros())+1)
+            .ok_or("E_LIMIT: retained exact conformed boundary sort work")?,c)?;
         interior.sort_unstable_by(|&i,&j|{let order=points[i][axis].total_cmp(&points[j][axis]);
             if points[a][axis]<points[z][axis]{order}else{order.reverse()}});
         b.reserve(64)?;output.push(a);output.extend(interior);
