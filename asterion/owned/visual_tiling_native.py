@@ -45,7 +45,7 @@ def tiled_program(profile,namespace,plan,operations):
     height,width=plan["extent"];factor=plan["codec_factor"];overlap=p["overlapPixels"];sx,sy=width-overlap,height-overlap
     latent=plan["latent_shape"];channels,lh,lw=latent[1:];context=V("taskContext");captured=I("/request")
     # A compatible clipped or imported source is read through the existing
-    # immutable resource grant. PNG/JPEG/lossless WebP conditioning transfers only the bounded
+    # immutable resource grant. PNG/JPEG/WebP conditioning transfers only the bounded
     # tensor and original digest, not a JSON tree of the compressed original.
     source_handle=V("handle")
     def resource(operation,**fields):
@@ -106,16 +106,14 @@ def tiled_program(profile,namespace,plan,operations):
             ("sourceSize",Require(Q("le",G(V("info"),"/size"),C(plan["maximum_source_bytes"])),G(V("info"),"/size"),"exact-high-resolution-original-source-grant")),
             ("decoded",T(Q("eq",G(V("info"),"/mime"),C("image/png")),condition("png",C(None)),
                 T(Q("eq",G(V("info"),"/mime"),C("image/jpeg")),condition("jpeg",C(None)),
-                    T(Q("eq",G(V("info"),"/mime"),C("image/webp")),L([
-                        ("boundedWebP",condition("webp",C(None)))],
-                        T(Q("eq",G(V("boundedWebP"),"/status",C(None)),C("unsupported-bounded-process")),legacy,V("boundedWebP"))),legacy)))),
+                    T(Q("eq",G(V("info"),"/mime"),C("image/webp")),condition("webp",C(None)),legacy)))),
             ("sourceLatent",G(invoke("source_codec",R(media=G(V("decoded"),"/pixels"))),"/outputs/latent"))],
             R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),native=G(V("decoded"),"/native"),latent=V("sourceLatent"))))),
         ("editSourceAdmission",T(Q("eq",V("edit"),C(None)),C(True),
             Require(Both(Q("eq",Len(V("sources")),C(1)),Either(Q("eq",G(V("source"),"/native/mime"),C("image/png")),
-                    Q("eq",G(V("source"),"/native/conditioning/implementation",C(None)),C("authenticated-range-webp-lossless-scanlines"))),
+                    Q("eq",G(V("source"),"/native/conditioning/implementation",C(None)),C("authenticated-range-webp-rolling-scanlines"))),
                 Q("eq",G(V("source"),"/native/width"),V("width")),Q("eq",G(V("source"),"/native/height"),V("height"))),
-                C(True),"exact-correction-needs-original-lossless-source-and-original-oriented-extent"))),
+                C(True),"exact-correction-needs-supported-native-decoded-source-and-original-oriented-extent"))),
         ("flowInputs",R(state=V("noise"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),
         ("overview",G(T(Q("eq",V("source"),C(None)),invoke("flow",V("flowInputs")),
             invoke("flow_source",Merge(V("flowInputs"),R(source=G(V("source"),"/latent"))))),"/outputs/state"))],
