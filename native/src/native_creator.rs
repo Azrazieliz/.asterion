@@ -7,6 +7,7 @@ use super::learning_cycle::Work;
 #[path="native_creator_store.rs"]pub(super) mod store;
 #[path="native_creator_source.rs"]mod evidence;
 #[path="native_creator_verify.rs"]mod verify;
+#[path="native_creator_correspondence.rs"]mod correspondence;
 #[path="native_creator_successor.rs"]mod successor;
 #[path="native_creator_action.rs"]mod action;
 #[path="native_creator_retained.rs"]mod retained;
