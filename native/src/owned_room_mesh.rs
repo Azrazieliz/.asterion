@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Copy)]
 struct Point([f64; 3]);
+pub(super) fn coordinate(value: &Value) -> Result<[f64;3]> { Ok(Point::read(value)?.0) }
 impl Point {
     fn read(value: &Value) -> Result<Self> {
         let v = value.as_array().filter(|v| v.len() == 3).ok_or("E_SHAPE: room coordinate")?;
@@ -264,6 +265,7 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
     }
     let mut diffuse_paths = 0u64;
     let mut escaped = 0u64;
+    let mut diffuse_output=if v["lateField"].is_null() { None } else { Some(Signal::zeros(receivers.len(), samples, b)?) };
     let mut rng = Random(seed);
     for _ in 0..rays {
         b.charge(35, c)?;
@@ -296,7 +298,7 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
                     // carry signed pressure with the sampled path energy; never
                     // add a full specular-amplitude copy for the diffuse share.
                     let gain = sign*(scattered*cosine/PI).sqrt()*libm::exp(-air*d)/d;
-                    painter.add(channel, (distance+d)*rate as f64/speed, gain, &mut output, b, c)?;
+                    painter.add(channel, (distance+d)*rate as f64/speed, gain, diffuse_output.as_mut().unwrap_or(&mut output), b, c)?;
                     diffuse_paths = diffuse_paths.checked_add(1).ok_or("E_LIMIT: retained acoustic scattering count")?;
                 }
                 if rng.unit() < face.scattering { direction = rng.hemisphere(normal)?; }
@@ -307,7 +309,9 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
     }
     b.release(scratch);
     if !painter.absolute_loss.is_finite() { return Err("E_NUMERIC: acoustic finite-window truncation bound".into()); }
-    Ok((output, json!({"method":"finite-facet-image-source-and-seeded-lambertian-transport","paths":paths,
+    let tail=super::room_fdn::add_tail(program, v, &mut output, diffuse_output.as_mut(), rate, support, b, c)?;
+    if let Some(temporary)=diffuse_output { temporary.release(b); }
+    Ok((output, json!({"method":"finite-facet-image-source-and-seeded-lambertian-transport","paths":paths,"lateField":tail,
         "diffuseReceiverConnections":diffuse_paths,"diffuseRays":rays,"escapedRays":escaped,"seed":seed,
         "maximumReflectionOrder":order,"maximumDiffuseBounces":depth,"algorithmicLatencySamples":support,
         "omittedOutsideDeclaredTimeWindow":painter.outside,"clippedFractionalFilterPaths":painter.clipped,

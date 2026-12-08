@@ -18,8 +18,13 @@ def acoustic_policy(value):
     if "generalRoom" in value:
         mesh=value["generalRoom"]
         keys=("maximumFacets","maximumDiffuseRays","maximumDiffuseBounces")
-        if not isinstance(mesh,dict) or set(mesh)!=set(keys) or any(type(mesh[k]) is not int or mesh[k]<=0 for k in keys):
+        if not isinstance(mesh,dict) or set(mesh) not in (set(keys),set(keys)|{"lateField"}) or any(type(mesh[k]) is not int or mesh[k]<=0 for k in keys):
             raise OwnedFault("invalid_resource_profile","General acoustic reconstruction needs explicit finite facet and ray-frontier bounds")
+        if "lateField" in mesh:
+            late=mesh["lateField"]
+            keys=("maximumLines","maximumBands","maximumLineDelaySamples")
+            if not isinstance(late,dict) or set(late)!=set(keys) or any(type(late[k]) is not int or late[k]<=0 for k in keys) or late["maximumLines"]<2:
+                raise OwnedFault("invalid_resource_profile","Room decay requires bounded strictly delayed feedback lines and bands")
     return deepcopy(value)
 
 
@@ -40,11 +45,22 @@ def acoustic_schema(policy,text_bytes):
         mesh=p["generalRoom"]
         facet=object_schema({"vertices":arr(vector,3,3),"pressureReflection":{**real,"minimum":-1,"maximum":1},
             "scatteringEnergy":{**positive,"maximum":1}})
-        rooms.append(object_schema({**clock,"schema":{"const":"asterion.acoustic-room-facets/1"},
+        fields={**clock,"schema":{"const":"asterion.acoustic-room-facets/1"},
             "facets":arr(facet,mesh["maximumFacets"],1),"geometricToleranceM":strict,
             "diffuseRays":{**count,"maximum":mesh["maximumDiffuseRays"]},
             "diffuseBounces":{**count,"maximum":mesh["maximumDiffuseBounces"]},
-            "seed":{**count,"maximum":2**64-1}}))
+            "seed":{**count,"maximum":2**64-1}}
+        room_mesh=object_schema(fields)
+        if "lateField" in mesh:
+            late=mesh["lateField"]
+            mix=arr({**real,"minimum":-1,"maximum":1},late["maximumLines"],2)
+            room_mesh["properties"]["lateField"]=object_schema({
+                "delaySamples":arr({**count,"minimum":1,"maximum":late["maximumLineDelaySamples"]},late["maximumLines"],2),
+                "startSample":{**count,"maximum":p["maximumImpulseSamples"]-1},
+                "fadeInSamples":{**count,"maximum":p["maximumImpulseSamples"]-1},
+                "splitHz":arr(strict,late["maximumBands"]-1),"decaySeconds":arr(strict,late["maximumBands"],1),
+                "sourceMix":mix,"receiverMix":arr(mix,p["maximumChannels"],1)})
+        rooms.append(room_mesh)
     return object_schema({"excitationChannel":{**count,"maximum":p["maximumChannels"]-1},"forceScale":real,"observationGain":real,
         "sourceUnit":label,"outputUnit":label,"modes":arr(mode,p["maximumModes"]),"room":{"oneOf":rooms},
         "tailSamples":{**count,"maximum":p["maximumTailSamples"]}})

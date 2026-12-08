@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_signal_graph.rs"]mod causal_graph;
 #[path="owned_acoustics.rs"]mod acoustics;
 #[path="owned_room_mesh.rs"]mod room_mesh;
+#[path="owned_room_fdn.rs"]mod room_fdn;
 #[path="owned_audio_blocks.rs"]pub(crate) mod blocks;
 #[path="owned_audio_stream.rs"]pub(crate) mod stream;
 
