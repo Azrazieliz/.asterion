@@ -1030,6 +1030,16 @@ class ExecutableNativeConstructor:
         if item.derivative in ("E06","E09"):
             assembly.data["gestureAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-gesture-acquisition"]
         if item.derivative == "E09":
+            from .series_research_native import research_policy, reasoning_program, reconciliation_program
+            investigation = research_policy(assets.get("series_research"))
+            reasoning = "creator.research.reason"
+            reconciliation = "creator.research.reconcile"
+            assembly.program(reasoning, reasoning_program(investigation),
+                contract("research-reason", ["request"], ["plan"]))
+            assembly.program(reconciliation, reconciliation_program(),
+                contract("research-reconcile", ["provider","request"], ["reconciliation","receipt"]))
+            assembly.data["researchOperations"] = {"reason":reasoning,"reconcile":reconciliation}
+            assembly.data["researchPolicy"] = investigation
             assembly.data["portableProviderOperations"] = {derivative:[plan["operation"] for plan in plans
                 if plan.get("kind") == "native-neutral-file" and plan["derivative"] == derivative] for derivative in DERIVATIVES}
             assembly.data["architectureProviderOperations"] = {derivative:[plan["operation"] for plan in plans
