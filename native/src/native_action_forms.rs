@@ -177,7 +177,7 @@ impl NativeSession{
         let _retained=self.reserve_external(extent)?;
         let (profile,pointer)=match role{
             "asterion:character/feature"=>(Profile::Knowledge(1),"/payload/data/character/features"),
-            "asterion:theme/version"=>(Profile::Knowledge(5),"/payload/data/theme/versions"),
+            "asterion:theme/version"=>(Profile::Knowledge(3),"/payload/data/theme/versions"),
             _=>return Err("E_TYPE: actual visual Knowledge selection role".into())
         };
         if source.reader.manifest().manifest.profile!=Some(profile){return Err("E_TYPE: selected visual Knowledge derivative".into());}
