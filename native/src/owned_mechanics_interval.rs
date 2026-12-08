@@ -163,3 +163,98 @@ pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:
     }
     let mut nodes=0;walk(e,state,0,&mut nodes,size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?,b,c)
 }
+
+// Native time-directional AD with independent outward enclosures. Existing
+// pure value observation remains authoritative on branches that do not
+// require a derivative; unsupported/singular derivatives stay undefined.
+pub(super) fn evaluate_with_rate(e:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
+    fn sinc_squared_rate(x:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        if !x.defined||x.low<0.||x.high>16.{return Ok(Range::unknown());}
+        // d sinc(sqrt(s))/ds = sum (-1)^k k s^(k-1)/(2k+1)!.
+        // On this domain terms decrease after k=24. The first omitted
+        // term bounds the tail of the actual alternating real series.
+        let mut term=Range::exact(-1.).div(Range::exact(6.));let mut total=term;
+        for k in 1..=24usize{
+            b.charge(16,c)?;
+            let n=2*k+2;
+            let coefficient=Range::exact((k+1)as f64).div(Range::exact((k*n*(n+1))as f64));
+            term=term.mul(x).mul(coefficient).neg();
+            if k<24{total=total.add(term);}
+        }
+        if !term.defined{return Ok(Range::unknown());}
+        let remainder=term.low.abs().max(term.high.abs());
+        Ok(total.add(Range::interval(-remainder,remainder)))
+    }
+    fn walk(e:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,depth:usize,nodes:&mut usize,
+        limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
+        b.charge(8,c)?;
+        *nodes=nodes.checked_add(1).ok_or("E_LIMIT: actual derivative source size")?;
+        if depth>limits[0]||*nodes>limits[1]{return Err("E_BUDGET: actual derivative expression extent".into());}
+        let zero=Range::exact(0.);
+        if e.is_number(){return Ok((Range::exact(real(e)?),zero));}
+        let op=e["op"].as_str().ok_or("E_TYPE: actual derivative opcode")?;
+        match op{
+            "constant"=>return Ok((Range::exact(real(&e["value"])?),zero)),
+            "coordinate"=>{b.charge(288,c)?;let i=size(&e["index"])?;return Ok(((state.coordinate)(i)?,(state.velocity)(i)?));}
+            "velocity"=>{b.charge(288,c)?;let i=size(&e["index"])?;return Ok(((state.velocity)(i)?,acceleration(i)?));}
+            "time"=>return Ok((state.time.ok_or("E_TYPE: actual time-dependent derivative needs its exact clock")?,Range::exact(1.))),
+            _=>{}
+        }
+        let source=e["args"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual derivative operands")?;
+        let storage=bytes(source.len(),std::mem::size_of::<(Range,Range)>()+32)?;
+        b.reserve(storage)?;
+        let result=(||->Result<_>{
+            let mut rows=Vec::new();rows.try_reserve_exact(source.len())?;
+            for child in source{rows.push(walk(child,state,acceleration,depth+1,nodes,limits,b,c)?);}
+            let one=||->Result<(Range,Range)>{if let [value]=rows.as_slice(){Ok(*value)}else{Err("E_TYPE: actual unary derivative arity".into())}};
+            let two=||->Result<((Range,Range),(Range,Range))>{if let [a,z]=rows.as_slice(){Ok((*a,*z))}else{Err("E_TYPE: actual binary derivative arity".into())}};
+            Ok(match op{
+                "add"=>rows.iter().copied().fold((zero,zero),|(x,dx),(z,dz)|(x.add(z),dx.add(dz))),
+                "mul"=>{
+                    if rows.len()==2{b.charge(u64::try_from(*nodes)?,c)?;}
+                    if rows.len()==2&&source[0]==source[1]{
+                        let(v,rate)=rows[0];(v.square(),v.mul(rate).mul(Range::exact(2.)))
+                    }else{
+                        rows.iter().copied().fold((Range::exact(1.),zero),|(x,dx),(z,dz)|(x.mul(z),dx.mul(z).add(x.mul(dz))))
+                    }
+                }
+                "sub"=>{let((a,da),(z,dz))=two()?;(a.sub(z),da.sub(dz))}
+                "div"=>{let((a,da),(z,dz))=two()?;(a.div(z),da.mul(z).sub(a.mul(dz)).div(z.square()))}
+                "min"|"max"=>{
+                    let((a,da),(z,dz))=two()?;
+                    let order=if a.defined&&z.defined&&a.high<z.low{Some(true)}
+                        else if a.defined&&z.defined&&z.high<a.low{Some(false)}else{None};
+                    let rate=order.map_or_else(Range::unknown,|first|if first==(op=="min"){da}else{dz});
+                    (if op=="min"{a.min(z)}else{a.max(z)},rate)
+                }
+                "atan2"=>{
+                    let((y,dy),(x,dx))=two()?;let value=atan2_range(y,x,b,c)?;
+                    let rate=if !value.defined||x.low<=0.&&y.low<=0.&&y.high>=0.{Range::unknown()}
+                        else{x.mul(dy).sub(y.mul(dx)).div(x.square().add(y.square()))};
+                    (value,rate)
+                }
+                _=>{
+                    let(v,rate)=one()?;
+                    let value=unary(op,v,b,c)?;
+                    let one=Range::exact(1.);
+                    let factor=match op{
+                        "neg"=>Range::exact(-1.),
+                        "sqrt"=>one.div(value.mul(Range::exact(2.))),
+                        "sin"=>unary("cos",v,b,c)?,
+                        "cos"=>unary("sin",v,b,c)?.neg(),
+                        "exp"=>value,
+                        "log"=>one.div(v),
+                        "cos-sqrt"=>squared_angle(v,false,b,c)?.mul(Range::exact(-0.5)),
+                        "sinc-sqrt"=>sinc_squared_rate(v,b,c)?,
+                        _=>Range::unknown(),
+                    };
+                    (value,factor.mul(rate))
+                }
+            })
+        })();
+        b.release(storage);result
+    }
+    let mut nodes=0;
+    walk(e,state,acceleration,0,&mut nodes,[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?],b,c)
+}

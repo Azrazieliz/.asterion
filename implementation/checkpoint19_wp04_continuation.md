@@ -1316,6 +1316,14 @@ continuation. No other branch is merged or changed.
   derivatives. Unsupported conventional GLB interpolation and multi-chart
   crossings remain unavailable. Future fixtures not executed.
 
+- E04 typed spatial events can now independently evaluate supported
+  continuously transformed face anchors, including actual nonlinear
+  joint/skin world expressions from the exact certified trajectory.
+  Directed value/rate differentiation and interval splitting establish
+  supported approach, release and held distance bands without a fake
+  cubic proxy. Singular or unsupported branches remain unresolved.
+  Future transformed-anchor fixtures not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

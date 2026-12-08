@@ -1,6 +1,6 @@
 //! E04 event obligations on actual certified mechanical surface trajectories.
 //! A distance event is not a grasp, support exchange or load witness.
-use super::{bytes,clock_projection,interval::{evaluate,Range,State},pose_binding,real,size,Budget,Result,Value};
+use super::{bytes,clock_projection,continuous::Path,interval::{evaluate,evaluate_with_rate,Range,State},pose_binding,real,size,Budget,Result,Value};
 use serde_json::json;
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
@@ -10,8 +10,8 @@ type Curve = [[Range;3];4];
 const ZERO:Range=Range{low:0.,high:0.,defined:true};
 
 #[derive(Clone,Copy)]
-enum Axis{Static(Range),World(usize)}
-struct Anchor{axes:[[Axis;3];3],weights:[Range;3]}
+enum Axis<'a>{Static(Range),World(usize),Expression(&'a Value)}
+struct Anchor<'a>{axes:[[Axis<'a>;3];3],weights:[Range;3]}
 
 fn shape(value:&Value,keys:&[&str])->bool{
     value.as_object().is_some_and(|v|v.len()==keys.len()&&keys.iter().all(|k|v.contains_key(*k)))
@@ -34,7 +34,7 @@ fn boundary(times:&[Value],value:&Value,b:&mut Budget,c:&AtomicBool)->Result<usi
     }
     Err("E_CLOCK: event boundary is not an actual retained solver clock".into())
 }
-fn anchor(value:&Value,geometry:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Anchor>{
+fn anchor<'a>(value:&Value,geometry:&'a Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Anchor<'a>>{
     if !shape(value,&["component","triangle","weights","denominator"])||
         value["component"].as_str().is_none_or(str::is_empty)||!value["triangle"].is_u64(){
         return Err("E_TYPE: typed spatial event surface anchor".into());
@@ -57,7 +57,16 @@ fn anchor(value:&Value,geometry:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool
     let incidence=face["vertices"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual event triangle incidence")?;
     let vertices=geometry["vertices"].as_array().ok_or("E_BINDING: certified world vertices")?;
     let bindings=geometry["sourceBindings"].as_array().ok_or("E_BINDING: certified mechanical bindings")?;
-    let unusable=|_|Err("E_UNSUPPORTED: this event observer requires direct world positions or stationary expressions".into());
+    fn dynamic(term:&Value,depth:usize,max:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        b.charge(1,c)?;
+        if depth>max{return Err("E_BUDGET: actual event anchor expression depth".into());}
+        if matches!(term["op"].as_str(),Some("coordinate"|"velocity"|"time")){return Ok(true);}
+        if let Some(args)=term["args"].as_array(){
+            for value in args{if dynamic(value,depth+1,max,b,c)?{return Ok(true);}}
+        }
+        Ok(false)
+    }
+    let unusable=|_|Err("E_UNSUPPORTED: actual stationary event expression has a dynamic dependency".into());
     let stationary=State{coordinate:&unusable,velocity:&unusable,time:None};
     let mut axes=[[Axis::Static(ZERO);3];3];
     for corner in 0..3{
@@ -75,6 +84,10 @@ fn anchor(value:&Value,geometry:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool
                     return Err("E_BINDING: event requires exact direct world coordinate of its own face".into());
                 }
                 Axis::World(index)
+            }else if dynamic(term,0,size(&policy["maximumExpressionDepth"])?,b,c)?{
+                // Prior exact trajectory binding verifies this immutable
+                // world-position expression came from the actual surface.
+                Axis::Expression(term)
             }else{
                 let live=b.live_bytes;
                 let actual=evaluate(term,&stationary,policy,b,c);
@@ -92,7 +105,7 @@ fn coordinate(state:&Value,key:&str,index:usize)->Result<Range>{
     let item=state[key].as_array().and_then(|v|v.get(index)).ok_or("E_BINDING: event anchor coordinate absent from retained state")?;
     Ok(Range::exact(real(item)?))
 }
-fn controls(anchor:&Anchor,left:&Value,right:&Value,dt:f64,cubic:bool)->Result<Curve>{
+fn controls(anchor:&Anchor<'_>,left:&Value,right:&Value,dt:f64,cubic:bool)->Result<Curve>{
     let mut output=[[ZERO;3];4];
     let third=Range::exact(1.).div(Range::exact(3.));
     let dt_third=Range::exact(dt).mul(third);
@@ -100,6 +113,7 @@ fn controls(anchor:&Anchor,left:&Value,right:&Value,dt:f64,cubic:bool)->Result<C
         for axis in 0..3{
             let points=match anchor.axes[corner][axis]{
                 Axis::Static(value)=>[value;4],
+                Axis::Expression(_)=>return Err("E_INVARIANT: actual nonlinear event path cannot be treated as a cubic polynomial".into()),
                 Axis::World(index)=>{
                     let a=coordinate(left,"coordinates",index)?;let z=coordinate(right,"coordinates",index)?;
                     if cubic{
@@ -178,6 +192,84 @@ fn prove(curve:&Curve,gate:Gate,bounds:&Bounds,b:&mut Budget,c:&AtomicBool)->Res
     b.live_bytes=original;result
 }
 
+fn nonlinear(anchor:&Anchor<'_>)->bool{anchor.axes.iter().flatten().any(|a|matches!(a,Axis::Expression(_)))}
+fn on_path(anchor:&Anchor<'_>,path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<([Range;3],[Range;3])>{
+    let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+    let acceleration=|i|path.acceleration(i,u);
+    let state=State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+    let mut position=[ZERO;3];let mut rate=[ZERO;3];
+    for corner in 0..3{for axis in 0..3{
+        if anchor.weights[corner].high==0.{continue;}
+        b.charge(32,c)?;
+        let (p,v)=match anchor.axes[corner][axis]{
+            Axis::Static(v)=>(v,ZERO),
+            Axis::World(i)=>{b.charge(288,c)?;(coordinate(i)?,velocity(i)?)}
+            Axis::Expression(expression)=>evaluate_with_rate(expression,&state,&acceleration,program,b,c)?,
+        };
+        position[axis]=position[axis].add(p.mul(anchor.weights[corner]));
+        rate[axis]=rate[axis].add(v.mul(anchor.weights[corner]));
+    }}
+    Ok((position,rate))
+}
+fn actual_enclosure(actor:&Anchor<'_>,other:&Anchor<'_>,path:&Path<'_>,time:f64,u:Range,program:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
+    let (a,av)=on_path(actor,path,time,u,program,b,c)?;
+    let (z,zv)=on_path(other,path,time,u,program,b,c)?;
+    let delta=std::array::from_fn(|i|a[i].sub(z[i]));
+    let slope=(0..3).fold(ZERO,|sum,i|sum.add(delta[i].mul(av[i].sub(zv[i]))));
+    Ok((norm2(delta),slope))
+}
+
+fn prove_actual(actor:&Anchor<'_>,other:&Anchor<'_>,path:&Path<'_>,time:f64,gate:Gate,bounds:&Bounds,program:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<(bool,usize)>{
+    let original=b.live_bytes;
+    b.reserve(bytes(bounds.max_depth as usize+2,64)?)?;
+    let result=(||->Result<(bool,usize)>{
+        let mut stack=Vec::new();stack.try_reserve_exact(bounds.max_depth as usize+2)?;
+        stack.push((0.,1.,0u32));let mut used=0;
+        while let Some((lo,hi,depth))=stack.pop(){
+            if used>=bounds.max_nodes{return Ok((false,used));}
+            b.charge(256,c)?;used+=1;
+            let (distance,slope)=actual_enclosure(actor,other,path,time,Range::interval(lo,hi),program,b,c)?;
+            let settled=distance.defined&&match gate{
+                Gate::Hold=>distance.high<bounds.near.low,
+                Gate::Closing=>distance.high<bounds.near.low||distance.low>bounds.far.high||slope.defined&&slope.high<0.,
+                Gate::Opening=>distance.high<bounds.near.low||distance.low>bounds.far.high||slope.defined&&slope.low>0.,
+            };
+            if settled{continue;}
+            if matches!(gate,Gate::Hold)&&distance.defined&&distance.low>=bounds.near.high{return Ok((false,used));}
+            if depth>=bounds.max_depth||hi-lo<=bounds.min_width{return Ok((false,used));}
+            let mid=lo+(hi-lo)*0.5;
+            if lo>=mid||mid>=hi{return Ok((false,used));}
+            stack.push((mid,hi,depth+1));stack.push((lo,mid,depth+1));
+        }
+        Ok((true,used))
+    })();
+    b.live_bytes=original;result
+}
+
+fn observe_transformed_segment(actor:&Anchor<'_>,other:&Anchor<'_>,left:&Value,right:&Value,time:f64,dt:f64,cubic:bool,
+    gate:Gate,band:&Bounds,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range,bool,usize)>{
+    let original=b.live_bytes;
+    let result=(||->Result<_>{
+        let row=|state:&Value,key:&str,b:&mut Budget|->Result<Vec<f64>>{
+            let source=state[key].as_array().ok_or("E_BINDING: exact transformed spatial path coordinates")?;
+            b.reserve(bytes(source.len(),16)?)?;
+            let mut output=Vec::new();output.try_reserve_exact(source.len())?;
+            for item in source{b.charge(1,c)?;output.push(real(item)?);}
+            Ok(output)
+        };
+        let(a,z,av,zv)=(row(left,"coordinates",b)?,row(right,"coordinates",b)?,row(left,"velocity",b)?,row(right,"velocity",b)?);
+        if a.len()!=z.len()||a.len()!=av.len()||a.len()!=zv.len(){return Err("E_BINDING: exact transformed anchor phase-space shape".into());}
+        let path=Path{previous:&a,current:&z,previous_velocity:&av,current_velocity:&zv,dt,cubic};
+        let(first,_)=actual_enclosure(actor,other,&path,time,Range::exact(0.),program,b,c)?;
+        let(last,_)=actual_enclosure(actor,other,&path,time,Range::exact(1.),program,b,c)?;
+        let (proved,visited)=prove_actual(actor,other,&path,time,gate,band,program,b,c)?;
+        Ok((first,last,proved,visited))
+    })();
+    b.live_bytes=original;result
+}
+
 fn threshold(near:&Value,far:&Value,max_depth:u32,min_width:f64,max_nodes:usize)->Result<Bounds>{
     let (near,far)=(real(near)?,real(far)?);
     if !(near>0.&&far>near){return Err("E_RANGE: spatial event far/near thresholds in metres".into());}
@@ -251,11 +343,16 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
             let mut first=ZERO;let mut last=ZERO;let mut covered=true;let mut cells=0usize;
             for step in start..end{
                 b.charge(512,c)?;
-                let (_,dt)=clock_projection(&times[step],&times[step+1])?;
-                let curve=relative(controls(&actor,&states[step],&states[step+1],dt,cubic)?,
-                    controls(other,&states[step],&states[step+1],dt,cubic)?);
-                if step==start{first=norm2(curve[0]);}last=norm2(curve[3]);
-                let (proved,visited)=prove(&curve,gate,band,b,c)?;
+                let (time,dt)=clock_projection(&times[step],&times[step+1])?;
+                let (at_start,at_end,proved,visited)=if nonlinear(&actor)||nonlinear(other){
+                    observe_transformed_segment(&actor,other,&states[step],&states[step+1],time,dt,cubic,gate,band,program,b,c)?
+                }else{
+                    let curve=relative(controls(&actor,&states[step],&states[step+1],dt,cubic)?,
+                        controls(other,&states[step],&states[step+1],dt,cubic)?);
+                    let(proved,visited)=prove(&curve,gate,band,b,c)?;
+                    (norm2(curve[0]),norm2(curve[3]),proved,visited)
+                };
+                if step==start{first=at_start;}last=at_end;
                 cells=cells.checked_add(visited).ok_or("E_LIMIT: actual spatial event subdivision count")?;
                 covered&=proved;
             }
@@ -317,6 +414,22 @@ mod tests{
         observe(&json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12,
             "continuous":{"maximumIntervals":2048,"maximumDepth":16,"minimumParameterWidth":0.00001}}),
             request,&mut Budget::new(1<<24,1<<25),&AtomicBool::new(false))
+    }
+    #[test]
+    fn actual_certified_transformed_face_drives_nonlinear_spatial_event_relation(){
+        let mut actual=input(0.);
+        let q=json!({"op":"coordinate","index":0});
+        for face_corner in 0..3{
+            actual["geometry"]["vertices"][face_corner]["position"][0]=json!({"op":"mul","args":[q,q]});
+            actual["geometry"]["vertices"][face_corner+6]["position"][0]=json!(64.);
+        }
+        let geometry=actual["geometry"].clone();
+        for row in actual["certified"].as_array_mut().unwrap(){
+            row["continuousVerification"]["geometry"]["geometry"]=geometry.clone();
+        }
+        assert_eq!(check(&actual).unwrap()["complete"],true);
+        actual["geometry"]["vertices"][0]["position"][0]=json!(0.0);
+        assert!(check(&actual).is_err());
     }
     #[test]
     fn exact_target_and_recovery_with_distinct_clock_windows_are_observed(){
