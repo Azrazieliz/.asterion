@@ -23,7 +23,10 @@ def animation_window_policy(value, extent, factor):
 
 
 def window_program(namespace, plan, entries, functions):
+    phased=plan.get("phase_candidate") is not None
     required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window","export_animation_windows","export_animation_windows_mov","artwork_cycle_stage","animation_latent_decode","animation_sample_decode"}
+    if phased:
+        required.update(("phase_window","phase_bands"))
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Long planar animation needs learned temporal, reference retention and actual conventional codecs")
     ctx, state = V("taskContext"),V("state")
@@ -36,6 +39,18 @@ def window_program(namespace, plan, entries, functions):
     channels=plan["artwork_profile"]["channels"]
     area=width*height
     latent=plan["latent_shape"];overlap=policy["overlapFrames"]
+    phase_plan=plan.get("phase_candidate",{})
+    terminal_lead=phase_plan.get("terminalLead",0)
+    if phased and (terminal_lead==overlap or terminal_lead<factor or terminal_lead+factor>frames
+                   or terminal_lead%factor or frames-overlap<factor):
+        raise OwnedFault("invalid_planar_phase_task","Two distinct exact-context boundary probe windows must both cover one real latent cell")
+    state_schema=C("asterion.planar-phase-window-state/1" if phased else "asterion.planar-window-state/7")
+    # One fallback lead is sufficient: only one exact time can reproduce
+    # the last emitted window's context, and the initial context is already
+    # excluded by construction. Avoid falsely treating that same invocation
+    # at a different unwrapped origin as an independent boundary witness.
+    lead_candidates=sorted({n for n in (terminal_lead,overlap-factor,overlap+factor,overlap-2*factor,overlap+2*factor)
+        if n!=overlap and factor<=n<=frames-factor},key=lambda n:(abs(n-overlap),n)) if phased else []
     invoke=lambda name,values:G(native_invocation(namespace,entries[name],values),"/result")
     define=lambda name,args,body:functions.update({"planarTask."+name:{"parameters":args,"body":body}})
     call=lambda name,*args:Call("planarTask."+name,*args)
@@ -202,16 +217,76 @@ def window_program(namespace, plan, entries, functions):
             Q("gt",Z("add",G(V("item"),"/firstFrame"),G(V("item"),"/frameCount")),V("origin")))))],
     Map(V("windows"),call("replay-sample-group",parent,window,V("origin"),V("end")),"window")))
 
+    phase_request=invoke("phase_window",R(instruction=G(defer,"/instruction"),seed=G(defer,"/seed"),
+        periodFrames=G(state,"/total"),originFrame=V("origin"),nativeConstruction=G(defer,"/nativeConstruction",C(None)))) if phased else C(None)
+    define("phase-run-window",["state","captured","origin"],L([
+        ("produced",phase_request),
+    ],Require(Both(Q("eq",G(V("produced"),"/schema"),C("asterion.planar-phase-conditioned-window/1")),
+        Q("eq",G(V("produced"),"/state"),C("unaccepted-phase-conditioned-candidate")),
+        G(V("produced"),"/operatorEvidenceAcquired"),Q("eq",G(V("produced"),"/productionRepeatAuthorized"),C(False)),
+        Q("eq",G(V("produced"),"/phase/periodFrames"),G(state,"/total")),
+        Q("eq",G(V("produced"),"/phase/strideFrames"),C(factor)),
+        Q("eq",G(V("produced"),"/latent/shape"),C(latent)),
+        Q("eq",G(V("produced"),"/media/shape"),C([1,channels,frames,height,width]))),
+        R(latent=G(V("produced"),"/latent"),media=G(V("produced"),"/media"),
+            phase=G(V("produced"),"/phase"),authority=R(baseModelRevision=G(V("produced"),"/nativeModelRevision"),
+                lift=G(V("produced"),"/liftPin"),calibration=G(V("produced"),"/calibrationPin"))),
+        "actual-sealed-phase-lift-produces-a-compatible-native-window")))
+    phase_bands=lambda request:invoke("phase_bands",R(request=request)) if phased else C(None)
+    define("phase-band",["media","start"],G(phase_bands(R(action=C("extract"),media=V("media"),start=V("start"))),"/band"))
+    define("observe-phase-cut",["state","captured"],L([
+        ("native",G(state,"/nativeWindows")),
+        ("last",At(V("native"),Z("sub",Len(V("native")),C(1)))),
+        ("lead",G(state,"/phaseWitnessLead")),
+        ("origin",Z("sub",G(state,"/total"),V("lead"))),
+        ("sample",call("phase-run-window",state,defer,V("origin"))),
+        ("authority",Require(Both(Q("eq",G(V("sample"),"/authority"),G(state,"/phaseAuthority")),
+            Q("ne",G(V("sample"),"/phase/frameResidues"),G(state,"/phaseFirstResidues")),
+            Q("ne",V("origin"),G(V("last"),"/latentClock/originFrame")),
+            Q("eq",At(G(V("sample"),"/phase/frameResidues"),Z("div",V("lead"),C(factor))),C(0))),
+            C(True),"same-signed-phase-operator-and-actually-different-boundary-context")),
+        ("measurement",phase_bands(R(action=C("compare-cut"),media=G(V("sample"),"/media"),start=V("lead"),
+            entry=G(state,"/phaseEntry"),exit=G(state,"/phaseExit")))),
+        ("before",G(V("measurement"),"/preTerminal")),
+        ("after",G(V("measurement"),"/postTerminal")),
+        ("receipt",R(schema=C("asterion.planar-sampled-cyclic-cut-observation/1"),
+            terminalOrigin=V("origin"),terminalContextResidues=G(V("sample"),"/phase/frameResidues"),firstContextResidues=G(state,"/phaseFirstResidues"),
+            exitContextOrigin=G(V("last"),"/latentClock/originFrame"),
+            terminalFrameIsEmitted=C(False),sampledMetricScope=C("actual-unquantized-native-raster-compare-on-both-sides-of-period"),
+            phaseAuthority=G(state,"/phaseAuthority"),sampleFramesPerSide=C(factor),
+            terminalTime={"op":"rational","value":G(state,"/delay"),"scale":G(state,"/total")},
+            entryWindow=G(At(V("native"),C(0)),"/sampleDigest"),
+            exitWindow=G(V("last"),"/sampleDigest"),
+            preTerminalComparison=V("before"),postTerminalComparison=V("after"),continuousDecodedVisibleStateProved=C(False),
+            productionRepeatAuthorized=C(False))),
+    ],Merge(state,R(phaseSeam=V("receipt"),phaseEntry=C(None),phaseExit=C(None),
+        mechanicalFailure=T(Both(G(V("before"),"/passed"),G(V("after"),"/passed")),C(None),
+            R(state=C("unresolved-sampled-planar-cyclic-cut"),observation=V("receipt"),published=C(False)))))))
+
     define("initialize",["captured"],L([
+        ("phaseAdmission",T(C(phased),Require(Both(
+            Q("ge",G(defer,"/frameCount"),C(phase_plan.get("minimumFrames",0))),
+            Q("le",G(defer,"/frameCount"),C(phase_plan.get("maximumFrames",0))),
+            Q("eq",Z("rem",G(defer,"/frameCount"),C(factor)),C(0)),
+            Q("eq",Len(G(defer,"/nativeInputs/source",C([]))),C(0)),Q("eq",Len(G(defer,"/motionSources",C([]))),C(0)),
+            Q("eq",G(defer,"/nativeArtwork",C(None)),C(None)),Q("eq",G(defer,"/nativeProtection",C(None)),C(None)),
+            Q("eq",G(defer,"/nativeAnimationCorrection",C(None)),C(None)),
+            Q("ne",G(defer,"/playback",C("once")),C("repeat"))),C(True),
+            "standalone-phase-candidate-requires-an-exact-owned-clock-and-nonrepeating-playback"),C(True))),
         ("total",Require(Both(Q("gt",G(defer,"/frameCount"),C(0)),Q("le",G(defer,"/frameCount"),C(policy["maximumFrames"])),
             Q("in",G(defer,"/outputFormat"),C(["apng","mov"])),Q("in",G(defer,"/playback",C("auto")),C(["auto","once","repeat"])),
             T(Q("eq",G(defer,"/playback",C("auto")),C("repeat")),Both(Q("eq",mov,C(False)),
                 Q("gt",Len(G(defer,"/motionSources",C([]))),C(0))),C(True))),
             G(defer,"/frameCount"),"bounded-planar-export-and-explicit-repeat-requires-APNG-with-Motion-evidence")),
+        ("phaseWitnessLead",T(C(phased),L([
+            ("lastOrigin",Z("sub",Z("mul",Z("div",Z("sub",V("total"),C(1)),C(frames-overlap)),C(frames-overlap)),C(overlap))),
+            ("leads",Filter(C(lead_candidates),Q("ne",Z("sub",V("total"),V("item")),V("lastOrigin")))),
+        ],At(Require(Q("gt",Len(V("leads")),C(0)),V("leads"),
+            "a-distinct-actual-terminal-context-must-fit-this-phase-lattice"),C(0))),C(None))),
         ("delay",{"op":"rational","value":G(defer,"/duration"),"scale":R(numerator=C(1),denominator=V("total"))}),
         ("time",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),Q("le",G(V("delay"),"/numerator"),clock_max),
             Q("le",G(V("delay"),"/denominator"),clock_max)),V("delay"),"exact-admitted-animation-frame-interval")),
-        ("encoded",invoke("context",R(text=G(defer,"/instruction")))),
+        ("encoded",T(C(phased),C(None),invoke("context",R(text=G(defer,"/instruction"))))),
         ("sources",G(defer,"/nativeInputs/source",C([]))),
         ("artwork",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
             ("handle",At(Require(Q("eq",Len(V("sources")),C(1)),V("sources"),"one-original-planar-animation-source"),C(0))),
@@ -253,12 +328,13 @@ def window_program(namespace, plan, entries, functions):
         ("physicalPlan",T(Both(V("physical"),Q("eq",V("inverse"),C(None))),
             Call("artwork.dynamic-plan-with-loads",G(V("pendingMotion"),"/artwork"),G(V("pendingMotion"),"/sampled"),
                 G(V("pendingMotion"),"/receiver"),C(None)),C(None))),
-    ],R(schema=C("asterion.planar-window-state/7"),total=V("total"),offset=C(0),delay=V("time"),
+    ],R(schema=state_schema,total=V("total"),offset=C(0),delay=V("time"),
         encoded=V("encoded"),artwork=V("artwork"),motion=C(None),basisEditable=V("basisEditable"),currentEditable=V("currentEditable"),
         predecessor=parent,edit=V("edit"),targets=V("targets"),
         pendingMotion=V("pendingMotion"),physicalPlan=V("physicalPlan"),inverse=V("inverse"),shooting=C(None),
         solveFrames=C([]),mechanicalFailure=C(None),
-        initialCompletion=C(None),initialInspection=C(None),
+        initialCompletion=C(None),initialInspection=C(None),phaseAuthority=C(None),phaseFirstResidues=C(None),
+        phaseEntry=C(None),phaseExit=C(None),phaseSeam=C(None),phaseWitnessLead=V("phaseWitnessLead"),
         anchor=C(None),nativeTail=C(None),journal=C([]),nativeWindows=C([]),overlaps=C([]),corrections=C([]))))
     def commit_planar_solve(solved):
         pending=G(state,"/pendingMotion")
@@ -357,7 +433,11 @@ def window_program(namespace, plan, entries, functions):
         At(G(V("covered"),"/values"),Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames*area)),Z("rem",V("item"),C(area))))))
     define("step",["state","captured","scope"],L([
         ("first",Q("eq",G(state,"/offset"),C(0))),
-        ("origin",T(V("first"),C(0),Z("sub",G(state,"/offset"),C(overlap)))),
+        ("origin",T(Both(V("first"),C(not phased)),C(0),Z("sub",G(state,"/offset"),C(overlap)))),
+        ("phaseCandidate",T(C(phased),call("phase-run-window",state,defer,V("origin")),C(None))),
+        ("phaseAuthority",T(C(phased),Require(T(V("first"),C(True),
+            Q("eq",G(state,"/phaseAuthority"),G(V("phaseCandidate"),"/authority"))),
+            G(V("phaseCandidate"),"/authority"),"same-sealed-model-and-phase-lift-throughout-all-retained-windows"),C(None))),
         ("predecessor",G(state,"/predecessor")),
         ("correcting",Q("ne",parent,C(None))),
         ("parentWindow",T(V("correcting"),L([
@@ -378,7 +458,7 @@ def window_program(namespace, plan, entries, functions):
             values=Map(Range(C(0),C(channels*area)),
                 At(G(V("priorCoverage"),"/values"),Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames*area)),Z("rem",V("item"),C(area)))))),C(None))),
         ("newInferenceRequired",T(V("correcting"),Both(V("appearanceEdit"),V("editIntersectsProposal")),C(True))),
-        ("latent",T(V("newInferenceRequired"),L([
+        ("latent",T(C(phased),G(V("phaseCandidate"),"/latent"),T(V("newInferenceRequired"),L([
             ("condition",Call("construction.context",Merge(R(nativeConstruction=G(defer,"/nativeConstruction",C(None)),
                 temporalWindow=R(origin=V("origin"),total=G(state,"/total"),window=C(frames),overlap=C(overlap),
                     delay=G(state,"/delay"),first=V("first"),source=G(state,"/artwork/sha256",C(None)),
@@ -397,10 +477,11 @@ def window_program(namespace, plan, entries, functions):
             ("flow",R(state=V("noise"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),
             ("generated",T(Q("eq",V("reference"),C(None)),invoke("flow",V("flow")),
                 invoke("flow_source",Merge(V("flow"),R(source=G(invoke("source_codec",R(media=V("reference"))),"/outputs/latent")))))),
-        ],G(V("generated"),"/outputs/state")),V("priorLatent"))),
-        ("covered",T(Both(Q("ne",V("priorCoverage"),C(None)),Q("eq",V("newInferenceRequired"),C(False))),V("priorCoverage"),L([
+        ],G(V("generated"),"/outputs/state")),V("priorLatent")))),
+        ("covered",T(C(phased),G(V("phaseCandidate"),"/media"),
+            T(Both(Q("ne",V("priorCoverage"),C(None)),Q("eq",V("newInferenceRequired"),C(False))),V("priorCoverage"),L([
             ("decoded",G(invoke("codec",R(latent=V("latent"))),"/outputs/media"))],
-            T(Q("eq",V("renderSource"),C(None)),V("decoded"),Call("visual.preserve",V("decoded"),V("renderSource")))))),
+            T(Q("eq",V("renderSource"),C(None)),V("decoded"),Call("visual.preserve",V("decoded"),V("renderSource"))))))),
         ("olderRaster",T(V("correcting"),T(V("appearanceEdit"),R(media=V("priorCoverage")),
             Call("artwork.render-window",G(motion,"/artwork"),G(motion,"/sampled"),
                 G(parent,"/oldSolved"),V("renderSource"),V("covered"),V("origin"))),C(None))),
@@ -415,6 +496,10 @@ def window_program(namespace, plan, entries, functions):
             priorSampleDigest=G(V("parentWindow"),"/sampleDigest")),C(None))),
         ("retained",invoke("retain_animation_window",R(media=R(proposal=T(has_motion,G(V("rendered"),"/media"),V("covered")),priorTail=G(state,"/nativeTail"),
             offset=G(state,"/offset"),totalFrames=G(state,"/total"),latent=V("latent"),correction=V("correction"))))),
+        ("phaseExit",T(Both(C(phased),Q("eq",G(V("retained"),"/nextIndex"),G(state,"/total"))),
+            Require(Q("ge",G(V("retained"),"/nativeWindow/frameCount"),C(factor)),
+                call("phase-band",V("covered"),Z("sub",Z("sub",G(state,"/total"),V("origin")),C(factor))),
+                "last-real-native-window-covers-the-exact-emitted-preterminal-band"),G(state,"/phaseExit"))),
         ("construction",Call("identity",C(namespace),G(defer,"/seed"),R(role=C("construction"),
             scope=R(operation=C(plan["operation"]),revision=G(defer,"/revision"),input=defer)))),
         ("outputs",Map(G(V("retained"),"/retained"),L([
@@ -434,6 +519,9 @@ def window_program(namespace, plan, entries, functions):
     ],R(state=Merge(state,R(offset=G(V("retained"),"/nextIndex"),nativeTail=G(V("retained"),"/nativeTail"),
         initialCompletion=T(Both(has_motion,V("first")),first_completion,G(state,"/initialCompletion")),
         initialInspection=T(Both(has_motion,V("first")),G(V("rendered"),"/inspection"),G(state,"/initialInspection")),
+        phaseAuthority=V("phaseAuthority"),phaseExit=V("phaseExit"),
+        phaseEntry=T(Both(C(phased),V("first")),call("phase-band",V("covered"),C(overlap)),G(state,"/phaseEntry")),
+        phaseFirstResidues=T(Both(C(phased),V("first")),G(V("phaseCandidate"),"/phase/frameResidues"),G(state,"/phaseFirstResidues")),
         anchor=G(V("retained"),"/anchor"),journal=Concat(G(state,"/journal"),Map(V("outputs"),
             R(index=G(V("item"),"/index"),name=G(V("item"),"/name"),sha256=G(V("item"),"/sha256"),duration=G(state,"/delay")))),
         nativeWindows=Concat(G(state,"/nativeWindows"),List(R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
@@ -457,6 +545,9 @@ def window_program(namespace, plan, entries, functions):
             extent=C([width,height]),delay=G(state,"/delay"),
             originalArtwork=G(state,"/artwork/source",C(None)),motionConstruction=motion,motionVerification=V("verified"),
             nativeRasterInspection=V("inspection"),acquisition=C(plan["acquisition"]),conventionalEncoding=G(V("encoded"),"/metadata"),
+            standalonePhaseCandidate=T(C(phased),R(authority=G(state,"/phaseAuthority"),
+                sampledCyclicCut=G(state,"/phaseSeam"),repeatingOutput=C(False),
+                continuousDecodedVisibleState=C("not-independently-bound")),C(None)),
             animationSourceState=R(schema=C("asterion.native-planar-animation-source/1"),operation=C(plan["operation"]),motionBound=has_motion,
                 frameCount=G(state,"/total"),delay=G(state,"/delay"),extent=shape,sourceSha256=G(state,"/artwork/sourceSha256",C(None)),
                 originalResourcePin=G(state,"/artwork/resourcePin",C(None)),
@@ -500,7 +591,10 @@ def window_program(namespace, plan, entries, functions):
                  Q("eq",G(V("inspection"),"/end/protectedConflicts"),C(0)),
                  Q("eq",Map(G(V("inspection"),"/start/pixels"),G(V("item"),"/values")),
                      Map(G(V("inspection"),"/end/pixels"),G(V("item"),"/values"))))),C(False))),
-        ("loop",Call("animation.loop",T(mov,C("once"),G(defer,"/playback",C("auto"))),V("closing"))),
+        ("phaseRelease",T(C(phased),Require(Both(Q("ne",G(state,"/phaseSeam"),C(None)),
+            G(state,"/phaseSeam/preTerminalComparison/passed"),G(state,"/phaseSeam/postTerminalComparison/passed")),
+            C(True),"standalone-phase-candidate-must-pass-its-actual-two-sided-sampled-cut-before-assembly"),C(True))),
+        ("loop",Call("animation.loop",T(C(phased),C("once"),T(mov,C("once"),G(defer,"/playback",C("auto")))),V("closing"))),
         ("frameManifest",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
             frames=Map(G(state,"/journal"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1))))),
         ("encoded",T(mov,invoke("export_animation_windows_mov",V("frameManifest")),invoke("export_animation_windows",V("frameManifest")))),
@@ -509,36 +603,42 @@ def window_program(namespace, plan, entries, functions):
     next_state=G(V("step"),"/state")
     stage=L([("scope",scope),("captured",request),
         ("state",T(first,call("initialize",defer),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.planar-animation-continuation/1")),
-            Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),C("asterion.planar-window-state/7")),
+            Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),state_schema),
             Q("eq",G(prior,"/planar/offset"),Len(G(prior,"/planar/journal"))),
             T(Q("eq",G(prior,"/planar/pendingMotion"),C(None)),Q("eq",Len(G(prior,"/planar/solveFrames")),C(0)),
                 Both(Q("eq",G(prior,"/planar/offset"),C(0)),
                     Q("le",Len(G(prior,"/planar/solveFrames")),Len(G(prior,"/planar/pendingMotion/sampled/times")))))),
             G(prior,"/planar"),"actual-authenticated-planar-animation-lineage"))),
         ("done",Q("eq",G(state,"/offset"),G(state,"/total"))),
+        ("phaseCutPending",Both(C(phased),V("done"),Q("eq",G(state,"/phaseSeam"),C(None)))),
+        ("publishReady",Both(V("done"),Q("eq",V("phaseCutPending"),C(False)))),
         ("preflight",Q("ne",G(state,"/pendingMotion"),C(None))),
         ("physical",G(state,"/pendingMotion/physical",C(False))),
-        ("step",T(first,R(state=state,artifacts=C([])),T(V("done"),R(state=state,artifacts=C([])),
+        ("step",T(first,R(state=state,artifacts=C([])),T(V("phaseCutPending"),
+            R(state=call("observe-phase-cut",state,defer),artifacts=C([])),T(V("publishReady"),R(state=state,artifacts=C([])),
             T(V("preflight"),R(state=T(V("physical"),call("prepare-next-physical-stage",state,defer),
                 call("prepare-next-motion-frame",state,defer)),artifacts=C([])),
-                call("step",state,defer,V("scope")))))),
+                call("step",state,defer,V("scope"))))))),
         ("failure",G(next_state,"/mechanicalFailure")),
-        ("result",T(V("done"),call("finish",state,defer),R(
-            state=T(Q("eq",V("failure"),C(None)),C("planar-animation-in-progress"),C("planar-motion-unresolved")),
+        ("result",T(V("publishReady"),call("finish",state,defer),R(
+            state=T(Q("eq",V("failure"),C(None)),C("planar-animation-in-progress"),
+                T(C(phased),C("planar-phase-candidate-unresolved"),C("planar-motion-unresolved"))),
             mechanicalFailure=V("failure"),completedFrames=G(next_state,"/offset"),totalFrames=G(state,"/total"),
+            sampledPhaseCut=G(next_state,"/phaseSeam"),
             completedMotionFrames=T(Q("eq",G(next_state,"/pendingMotion"),C(None)),Len(G(next_state,"/motion/solved/frames",C([]))),
                 Len(G(next_state,"/shooting/replay/frames",G(next_state,"/solveFrames")))),
             completedShootingIterations=Len(G(next_state,"/shooting/trace",G(next_state,"/motion/solved/nativeMechanicalCycle/trace",C([])))),
             completedInverseTrials=Len(G(next_state,"/inverse/history",G(next_state,"/motion/solved/physicalCorrection/inverseSearch/completedTrials",C([])))),
             artifacts=Concat(prior_artifacts,G(V("step"),"/artifacts")),outputs=C([]),objects=C([]))))],
-        R(protocol=C("asterion.continuation/1"),status=T(Q("ne",V("failure"),C(None)),C("failed"),T(V("done"),C("completed"),C("yielded"))),
-            phase=T(V("done"),T(mov,C("assembled-planar-MOV"),C("assembled-planar-APNG")),T(first,C("retained-source-artwork-and-clock"),
+        R(protocol=C("asterion.continuation/1"),status=T(Q("ne",V("failure"),C(None)),C("failed"),T(V("publishReady"),C("completed"),C("yielded"))),
+            phase=T(V("publishReady"),T(mov,C("assembled-planar-MOV"),C("assembled-planar-APNG")),T(first,C("retained-source-artwork-and-clock"),
+                T(V("phaseCutPending"),C("observed-distinct-sampled-cyclic-cut"),
                 T(V("preflight"),T(Q("eq",G(next_state,"/pendingMotion"),C(None)),C("retained-planar-Motion-trajectory"),
                     T(V("physical"),T(Q("eq",G(next_state,"/physicalPlan"),C(None)),C("retained-native-planar-inverse-decision"),
                         T(Q("eq",G(next_state,"/shooting/replay",C(None)),C(None)),C("retained-native-planar-shooting-iterate"),
                             C("retained-native-planar-verified-interval"))),C("retained-native-planar-motion-frame"))),
-                    C("retained-native-temporal-window")))),
-            nativeState=V("result"),continuation=T(Both(Q("eq",V("failure"),C(None)),Q("eq",V("done"),C(False))),
+                    C("retained-native-temporal-window"))))),
+            nativeState=V("result"),continuation=T(Both(Q("eq",V("failure"),C(None)),Q("eq",V("publishReady"),C(False))),
                 R(schema=C("asterion.planar-animation-continuation/1"),scope=V("scope"),planar=next_state),C(None)),
             retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))
     authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),Q("eq",G(ctx,"/protocol"),C("asterion.task-context/1")),

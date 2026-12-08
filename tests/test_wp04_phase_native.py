@@ -110,3 +110,55 @@ def test_frozen_independently_adjudicated_phase_lift_reaches_owned_flow_and_code
         assert any(len({source["values"][(ch*frames+frame)*height*width] for frame in range(frames)})>1 for ch in range(channels))
         assert first["latent"]["shape"] == source["shape"]
         assert any(sample != first["media"]["values"][0] for sample in first["media"]["values"])
+
+
+def test_frozen_long_phase_clip_reopens_exact_emitted_clock_and_one_pass_apng():
+    from fractions import Fraction
+    import struct
+    from test_wp04_planar_correction_qualification import _resource, _value, _window, read_apng_clock
+
+    location = os.environ.get("ASTERION_LONG_PHASE_QUALIFICATION_CASE")
+    if not location:
+        raise OwnedFault("unacquired_acceptance_case", "Exact signed long phase candidate and independently reopened conventional export required")
+    case = json.loads(Path(location).read_text("utf-8"))
+    if case.get("schema") != "asterion.e04-long-phase-qualification/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied", "Actual learned phase execution requires the separately authorized phase")
+    source = case["candidate"]
+    library = NativeLibrary(case["nativeLibrary"])
+    with library.open(source["package"], **source["openOptions"]) as session:
+        phase = _value(session, source, "/payload/standalonePhaseCandidate")
+        timeline = _value(session, source, "/payload/animationSourceState")
+        journal = _value(session, source, "/payload/frameJournal")
+        lay = phase["sampledCyclicCut"]
+        rows = timeline["nativeWindows"]
+        duration = Fraction(timeline["delay"]["numerator"], timeline["delay"]["denominator"])
+        total = timeline["frameCount"]
+        assert timeline["operation"].startswith("produce/planar-phase-conditioned-animation-task/")
+        assert [row["index"] for row in journal] == list(range(total))
+        assert timeline["motionBound"] is False
+        assert all(row["duration"] == timeline["delay"] for row in journal)
+        assert phase["authority"] == case["expectedAuthority"] == lay["phaseAuthority"]
+        assert lay["preTerminalComparison"]["passed"] and lay["postTerminalComparison"]["passed"]
+        assert lay["entryWindow"] == rows[0]["sampleDigest"] and lay["exitWindow"] == rows[-1]["sampleDigest"]
+        assert lay["firstContextResidues"] != lay["terminalContextResidues"]
+        assert lay["exitContextOrigin"] != lay["terminalOrigin"]
+        assert lay["terminalFrameIsEmitted"] is False
+        assert lay["continuousDecodedVisibleStateProved"] is False and lay["productionRepeatAuthorized"] is False
+        assert phase["repeatingOutput"] is False
+        assert Fraction(lay["terminalTime"]["numerator"], lay["terminalTime"]["denominator"]) == total*duration
+        first, prep = _window(session, source, rows[0], case["maximumWindowBytes"])
+        last, final = _window(session, source, rows[-1], case["maximumWindowBytes"])
+        assert first["firstFrame"] == 0 and prep["originFrame"] < 0
+        assert last["firstFrame"] + last["shape"][2] == total
+        assert final["originFrame"] == lay["exitContextOrigin"]
+        playable = _resource(session, source, source["playableResource"], source["playableSha256"], case["maximumPlayableBytes"])
+    assert read_apng_clock(playable) == [duration]*total
+    cursor = 8
+    animation_chunks = []
+    while cursor < len(playable):
+        size = struct.unpack_from(">I", playable, cursor)[0]
+        assert cursor + 12 + size <= len(playable)
+        if playable[cursor+4:cursor+8] == b"acTL":
+            animation_chunks.append(struct.unpack_from(">II", playable, cursor+8))
+        cursor += size+12
+    assert cursor == len(playable) and animation_chunks == [(total,1)]

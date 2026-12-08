@@ -28,8 +28,75 @@ fn validate_overlap(proposal:&[Value],previous:&[Value],channels:usize,frames:us
     Ok((rms,max))
 }
 
-struct Latent<'a>{shape:[usize;5],values:&'a[Value],origin_frame:usize,factor:usize}
-fn owned_latent<'a>(program:&Value,media:&'a Value,origin_frame:usize,frames:usize,b:&mut Budget<'_>)->Result<Option<Latent<'a>>>{
+// Phase bands remain actual unquantized samples from the same NCTHW proposal
+// that the authenticated window stage emits. Select contiguous channel
+// blocks once; the symbolic VM must not clone the full decoder tensor for
+// every scalar in a potentially large band.
+pub(crate) fn phase_bands(program:&Value,inputs:&Value,b:&mut Budget<'_>)->Result<Value>{
+    b.charge(1,0)?;
+    if program["schema"]!="asterion.codec/1"||program["layout"]!="animation-phase-bands"{
+        return Err("E_TYPE: actual task-scoped planar phase-band operator".into());
+    }
+    let request=&inputs["request"];let media=&request["media"];
+    let channels=count(&program["channels"])?;let frames=count(&program["windowFrames"])?;
+    let height=count(&program["height"])?;let width=count(&program["width"])?;let probe=count(&program["probeFrames"])?;
+    let start=count(&request["start"])?;
+    if !matches!(channels,1|3|4)||width==0||height==0||probe==0||
+        media["shape"]!=json!([1,channels,frames,height,width])||
+        start.checked_add(probe).is_none_or(|end|end>frames){
+        return Err("E_TYPE: actual planar phase-band clock, shape and channel admission".into());
+    }
+    let plane=product(&[height,width])?;let samples=product(&[channels,probe,plane])?;
+    let full=product(&[channels,frames,plane])?;
+    let values=media["values"].as_array().filter(|v|v.len()==full).ok_or("E_TYPE: complete actual decoded phase raster")?;
+    match request["action"].as_str(){
+        Some("extract")=>{
+            let amount=u64::try_from(samples)?.checked_mul(64).and_then(|n|n.checked_add(8192))
+                .ok_or("E_LIMIT: actual phase-band retained extent")?;
+            if amount>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: actual retained phase-band workspace".into());}
+            let mut retained=Vec::new();retained.try_reserve_exact(samples)?;
+            for channel in 0..channels{
+                let offset=(channel*frames+start)*plane;
+                for block in values[offset..offset+probe*plane].chunks(4096){
+                    b.charge(u64::try_from(block.len())?.checked_mul(8).ok_or("E_LIMIT: phase-band projection work")?,0)?;
+                    for value in block{finite(value)?;retained.push(value.clone());}
+                }
+            }
+            let mut output=json!({"band":null,"preTerminal":null,"postTerminal":null});
+            output["band"]=Value::Array(retained);Ok(output)
+        },
+        Some("compare-cut")=>{
+            if b.limits.memory_bytes<8192{return Err("E_RESOURCE_EXHAUSTED: actual compact phase-cut comparison receipt".into());}
+            let maximum_rms=finite(&program["maximumOverlapRms"])?;let maximum_sample=finite(&program["maximumOverlapAbsolute"])?;
+            if !(0. ..=2.).contains(&maximum_rms)||!(0. ..=2.).contains(&maximum_sample){
+                return Err("E_TYPE: actual calibrated native phase-cut numerical limits".into());
+            }
+            let previous=start.checked_sub(probe).ok_or("E_SCOPE: separately decoded native pre-terminal band")?;
+            let compare=|reference:&Value,first:usize,b:&mut Budget<'_>|->Result<Value>{
+                let prior=reference.as_array().filter(|v|v.len()==samples).ok_or("E_TYPE: full retained actual cut band")?;
+                let mut squared=0.0;let mut max=0.0f64;
+                for channel in 0..channels{
+                    let original=channel*probe*plane;let decoded=(channel*frames+first)*plane;
+                    for (i,(a,z)) in prior[original..original+probe*plane].iter().zip(&values[decoded..decoded+probe*plane]).enumerate(){
+                        if i%4096==0{b.charge(u64::try_from((probe*plane-i).min(4096))?.checked_mul(16)
+                            .ok_or("E_LIMIT: actual phase-cut comparison work")?,0)?;}
+                        let error=(finite(a)?-finite(z)?).abs();squared+=error*error;max=max.max(error);
+                    }
+                }
+                let rms=(squared/samples as f64).sqrt();
+                if !rms.is_finite()||!max.is_finite(){return Err("E_NUMERIC: finite actual phase-cut difference".into());}
+                Ok(json!({"sampleCount":samples,"rms":rms,"maximum":max,
+                    "passed":rms<=maximum_rms&&max<=maximum_sample}))
+            };
+            Ok(json!({"band":null,"preTerminal":compare(&request["exit"],previous,b)?,
+                "postTerminal":compare(&request["entry"],start,b)?}))
+        },
+        _=>Err("E_TYPE: supported actual phase-band observation action".into()),
+    }
+}
+
+struct Latent<'a>{shape:[usize;5],values:&'a[Value],origin_frame:i64,factor:usize}
+fn owned_latent<'a>(program:&Value,media:&'a Value,origin_frame:i64,frames:usize,b:&mut Budget<'_>)->Result<Option<Latent<'a>>>{
     let Some(expected)=program.get("latentShape")else{
         if !media["latent"].is_null(){return Err("E_TYPE: construction latent requires the enrolled codec shape".into());}
         return Ok(None);
@@ -39,7 +106,7 @@ fn owned_latent<'a>(program:&Value,media:&'a Value,origin_frame:usize,frames:usi
     let mut shape=[0usize;5];
     for(i,v)in accepted.iter().enumerate(){shape[i]=count(v)?;}
     let factor=count(&program["codecFactor"])?;
-    if shape[0]!=1||shape[2].checked_mul(factor)!=Some(frames)||origin_frame%factor!=0||
+    if shape[0]!=1||factor==0||shape[2].checked_mul(factor)!=Some(frames)||origin_frame%i64::try_from(factor)?!=0||
         actual["shape"]!=*expected{
         return Err("E_SCOPE: actual global temporal latent clock and owned model shape differ".into());
     }
@@ -301,21 +368,25 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         return Err("E_TYPE: animation window does not bind the actual enrolled model extent".into());
     }
     let offset=count(&input["offset"])?;let total=count(&input["totalFrames"])?;
-    if total==0||total>count(&program["maximumFrames"])?||offset>=total||offset!=0&&offset<overlap{
+    let phase=program["cyclicFirstWindow"]==true;
+    if total==0||total>count(&program["maximumFrames"])?||offset>=total||!phase&&offset!=0&&offset<overlap
+        ||phase&&!input["correction"].is_null(){
         return Err("E_SCOPE: actual global animation window extent".into());
     }
     let plane=product(&[width,height])?;let value_count=product(&[channels,frames,plane])?;
     let proposal=input["proposal"]["values"].as_array().filter(|v|v.len()==value_count).ok_or("E_TYPE: complete actual animation window samples")?;
     let previous=&input["priorTail"];
     let skip=if offset==0{
-        if !previous.is_null(){return Err("E_SCOPE: first window cannot invent prior state".into());}0
+        if !previous.is_null(){return Err("E_SCOPE: first window cannot invent prior state".into());}
+        if phase{overlap}else{0}
     }else{
         if previous["shape"]!=json!([1,channels,overlap,height,width]){return Err("E_TYPE: complete exact retained overlap extent".into());}
         overlap
     };
     let append=(frames-skip).min(total-offset);
     let next=offset+append;
-    let latent=owned_latent(program,input,offset-skip,frames,b)?;
+    let origin=i64::try_from(offset)?.checked_sub(i64::try_from(skip)?).ok_or("E_LIMIT: actual signed temporal latent origin")?;
+    let latent=owned_latent(program,input,origin,frames,b)?;
     let retain_count=if next==total{0}else{product(&[channels,overlap,plane])?};
     let per_frame=product(&[plane,16])?.checked_add(1<<20).ok_or("E_LIMIT: live temporal frame codec space")?;
     let anchor_count=if retain_count==0{0}else{product(&[channels,plane])?};
@@ -340,9 +411,11 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous animation frame, native overlap and journal")?;
     let result=(||->Result<Value>{
     let replay=if prior_blocks.is_null(){None}else{
-        Some(reopen_prior_blocks(prior_blocks,channels,frames,width,height,offset-skip,total,b)?)
+        Some(reopen_prior_blocks(prior_blocks,channels,frames,width,height,usize::try_from(origin)?,total,b)?)
     };
-    let composed=compose_appearance(input,proposal,replay.as_deref(),channels,frames,width,height,offset-skip,total,b)?;
+    let composed=if input["correction"].is_null(){None}else{
+        compose_appearance(input,proposal,replay.as_deref(),channels,frames,width,height,usize::try_from(origin)?,total,b)?
+    };
     let proposal=composed.as_deref().unwrap_or(proposal);
     let checked=if offset==0{Value::Null}else{
         let prior=previous["values"].as_array().filter(|v|v.len()==channels*overlap*plane).ok_or("E_TYPE: actual retained overlap samples")?;
@@ -515,6 +588,35 @@ pub(crate) fn observe_original_loop(decoded:&Value,inputs:&Value,policy:&Value,
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn signed_phase_origin_and_two_actual_cut_bands_are_independent(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let mut program=json!({"schema":"asterion.codec/1","layout":"animation-phase-bands",
+            "channels":3,"windowFrames":5,"height":1,"width":1,"probeFrames":2,
+            "maximumOverlapRms":0.0,"maximumOverlapAbsolute":0.0});
+        let media=json!({"shape":[1,3,5,1,1],"values":[0.,0.1,0.2,0.3,0.4,
+            -0.5,-0.4,-0.3,-0.2,-0.1,0.5,0.6,0.7,0.8,0.9]});
+        let raw=|start|json!({"request":{"action":"extract","start":start,"media":media}});
+        let exit=phase_bands(&program,&raw(0),&mut b).unwrap();
+        let entry=phase_bands(&program,&raw(2),&mut b).unwrap();
+        assert_eq!(exit["band"],json!([0.,0.1,-0.5,-0.4,0.5,0.6]));
+        assert_eq!(entry["band"],json!([0.2,0.3,-0.3,-0.2,0.7,0.8]));
+        let mut cut=json!({"request":{"action":"compare-cut","start":2,"media":media,
+            "exit":exit["band"],"entry":entry["band"]}});
+        let actual=phase_bands(&program,&cut,&mut b).unwrap();
+        assert_eq!(actual["preTerminal"]["passed"],true);
+        assert_eq!(actual["postTerminal"]["passed"],true);
+        cut["request"]["media"]["values"][7]=json!(-0.25);
+        let wrong=phase_bands(&program,&cut,&mut b).unwrap();
+        assert_eq!(wrong["preTerminal"]["passed"],true);
+        assert_eq!(wrong["postTerminal"]["passed"],false);
+        program["latentShape"]=json!([1,1,5,1,1]);program["codecFactor"]=json!(1);
+        let native=json!({"latent":{"shape":[1,1,5,1,1],"values":[0.,1.,2.,3.,4.]}});
+        assert_eq!(owned_latent(&program,&native,-2,5,&mut b).unwrap().unwrap().origin_frame,-2);
+    }
+
     #[test]
     fn original_loop_observer_distinguishes_same_picture_from_opposed_one_sided_velocity(){
         let c=AtomicBool::new(false);let mut b=crate::owned_inference::Budget::new(1<<24,1<<24);

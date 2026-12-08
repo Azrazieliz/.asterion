@@ -347,6 +347,7 @@ class ExecutableNativeConstructor:
                         native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",playCountInput="plays",plays=1,gifPolicy=gif)
                         native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit")
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
+                        phase_long=None
                         if "long_animation" in profile:
                             from .animation_continuation_native import animation_window_policy
                             factor=2**len(spec.codec_widths)
@@ -356,12 +357,13 @@ class ExecutableNativeConstructor:
                                 raise OwnedFault("unacquired_temporal_continuation","Long E04 windows need actual authorized model and overlap calibration evidence")
                             window_operation=prefix+"retain-animation-window"
                             native_entries["retain_animation_window"]=window_operation
-                            codecs.append({"operation":window_operation,"program":{"schema":"asterion.codec/1","format":"png","input":"media",
+                            window_codec={"operation":window_operation,"program":{"schema":"asterion.codec/1","format":"png","input":"media",
                                 "layout":"animation-window","windowFrames":extent[0],"height":extent[1],"width":extent[2],
                                 "latentShape":profile["latent_shape"],"codecFactor":factor,**window_policy},
                                 "kernel":"media.encode","max_input_bytes":maximum_input,
                                 "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation","nativeWindow","correctionObservation"],
-                                    nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])})
+                                    nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])}
+                            codecs.append(window_codec)
                             native_entries["animation_latent_decode"]=codec(prefix+"reopen-planar-window-latent","json",kernel="media.decode",
                                 maximumBytes=math.prod(profile["latent_shape"])*32+512)
                             planar_blocks=spec.input_channels*extent[0]*((extent[1]*extent[2]+4095)//4096)
@@ -409,6 +411,29 @@ class ExecutableNativeConstructor:
                                         "input_defaults":{"nativeConstruction":None},
                                         "contract":contract(phase_window,["instruction","seed","periodFrames","originFrame","nativeConstruction"],
                                             WINDOW_OUTPUTS,nullable=["nativeConstruction"])})
+                                    overlap=window_policy["overlapFrames"]
+                                    terminal_lead=overlap-factor if overlap>=2*factor else overlap+factor
+                                    minimum=max(extent[0],(2*lift["harmonics"]+1)*factor)
+                                    maximum=phase["policy"]["maximumPeriodFrames"]//factor*factor
+                                    # Degenerate window profiles may still produce an enrolled
+                                    # single candidate, but cannot independently straddle both
+                                    # sides of the actual cut from a different temporal context.
+                                    if minimum<=maximum and terminal_lead+factor<=extent[0] and extent[0]-overlap>=factor:
+                                        phase_retainer=prefix+"retain-phase-animation-window"
+                                        codecs.append({**window_codec,"operation":phase_retainer,
+                                            "program":{**window_codec["program"],"cyclicFirstWindow":True},
+                                            "contract":contract(phase_retainer,["media"],["nextIndex","nativeTail","anchor","retained",
+                                                "overlapObservation","nativeWindow","correctionObservation"],
+                                                nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])})
+                                        phase_bands=prefix+"observe-planar-phase-bands"
+                                        codecs.append({"operation":phase_bands,"program":{"schema":"asterion.codec/1","format":"png","input":"request",
+                                            "layout":"animation-phase-bands","channels":spec.input_channels,"windowFrames":extent[0],
+                                            "height":extent[1],"width":extent[2],"probeFrames":factor,**window_policy},
+                                            "kernel":"media.encode","max_input_bytes":maximum_input,
+                                            "contract":contract(phase_bands,["request"],["band","preTerminal","postTerminal"],
+                                                nullable=["band","preTerminal","postTerminal"])})
+                                        phase_long={"window":phase_window,"retainer":phase_retainer,"terminalLead":terminal_lead,
+                                            "bands":phase_bands,"minimumFrames":minimum,"maximumFrames":maximum}
                             # Original seam acquisition has a separate signed
                             # policy/evidence contract. Temporal overlap's
                             # quality policy cannot silently authorize repeat.
@@ -479,6 +504,18 @@ class ExecutableNativeConstructor:
                         if "long_animation" in profile:
                             long_plan.update(artwork_profile={**plan["artwork_profile"],"maximumFrames":window_policy["maximumFrames"]},
                                 artwork_context_count=artwork_context_count)
+                            if phase_long is not None:
+                                phase_task="produce/planar-phase-conditioned-animation-task/"+label
+                                phase_defaults={**long_defaults,"playback":"once","frameCount":phase_long["minimumFrames"]}
+                                plans.append({**long_plan,"operation":phase_task,"request_defaults":phase_defaults,
+                                    "entries":{**native_entries,"phase_window":phase_long["window"],
+                                        "retain_animation_window":phase_long["retainer"],"phase_bands":phase_long["bands"]},
+                                    "phase_candidate":phase_long,
+                                    "request_contract":contract(phase_task+"/request",["instruction","seed","revision",*phase_defaults],
+                                        ["artifacts","objects","outputs","construction","state"],nullable=phase_defaults),
+                                    "contract":contract(phase_task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                        ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],
+                                        nullable=["nativeState","continuation"])})
                         from .motion_native import mechanical_schema
                         spatial=profile["spatial"]
                         native_entries["spatial_scene"]=decoder(prefix+"spatial-scene",spatial_schema(spatial["surface_limits"]),"spatial_scene",

@@ -141,6 +141,13 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         budget.limits.memory_bytes=memory;
         return result;
     }
+    if q["kernel"]=="media.encode"&&program["layout"]=="animation-phase-bands"{
+        task.ok_or("E_PERMISSION: phase cut comparison requires the captured authenticated animation task")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_animation_windows::phase_bands(program,&q["inputs"],budget);
+        budget.limits.memory_bytes=memory;
+        return result;
+    }
     if q["kernel"]=="media.encode"&&program["layout"]=="animation-frames"{
         let task=task.ok_or("E_PERMISSION: streaming animation requires the captured authenticated task frames")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;

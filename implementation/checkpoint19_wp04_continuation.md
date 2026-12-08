@@ -1130,6 +1130,14 @@ continuation. No other branch is merged or changed.
   digests and decoded canvas before any archive publishes. Classic ZIP
   bounds and nonrepresentable clocks are explicit. Source fixture not run.
 
+- E04 now has a distinct sealed standalone phase task that synthesizes
+  all long candidate windows, with negative wrap preroll and exact cyclic
+  latent inputs. It journals actual rendered windows and frame artifacts,
+  then independently synthesizes a terminal boundary and checks both
+  temporal bands against retained output. The independently reopened
+  conventional animation is intentionally one pass: sampled equality
+  is not continuous visible closure. Future fixtures not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -1141,7 +1149,7 @@ continuation. No other branch is merged or changed.
   completion beyond isolated charts/patches and silhouette envelopes; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
 - E03/E04: arbitrary scoped topology replacement, more general and short-path inverse physical planar correction,
-  independent standalone long-loop synthesis, within-stage force-based planar
+  continuous visible standalone loop closure and general phase-trained synthesis, within-stage force-based planar
   recovery, and checkpointing within individual generated spatial candidates
   or individual periodic verification intervals remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04
