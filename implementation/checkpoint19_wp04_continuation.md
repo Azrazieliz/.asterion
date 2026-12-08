@@ -1138,6 +1138,13 @@ continuation. No other branch is merged or changed.
   conventional animation is intentionally one pass: sampled equality
   is not continuous visible closure. Future fixtures not executed.
 
+- The actual planar, phase-candidate and spatial long task paths now
+  invoke streamed Ugoira for the selected output and retain their existing
+  exact artifact journals. Integer-millisecond and archive frame admission
+  precede render work. Ugoira carries timing but no embedded repeat contract;
+  it cannot satisfy a require-repeat request. Existing task codecs remain
+  separate. Future exact-clock fixture not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

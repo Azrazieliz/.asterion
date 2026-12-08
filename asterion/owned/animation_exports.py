@@ -17,7 +17,13 @@ def format_control():
 
 def stream_format_control():
     control=format_control()
-    return {**control,"options":[option for option in control["options"] if option["value"] in ("apng","mov")]}
+    return {**control,"options":[option for option in control["options"] if option["value"] in ("apng","ugoira","mov")]}
+
+
+def exact_ugoira_clock(delay):
+    from ..knowledge_providers import C, G, Q
+    milliseconds = {"op": "rational", "value": delay, "scale": C(1000)}
+    return Q("eq", G(milliseconds, "/denominator"), C(1))
 
 
 def playback_control():

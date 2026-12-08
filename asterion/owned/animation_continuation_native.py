@@ -23,8 +23,9 @@ def animation_window_policy(value, extent, factor):
 
 
 def window_program(namespace, plan, entries, functions):
+    from .animation_exports import exact_ugoira_clock
     phased=plan.get("phase_candidate") is not None
-    required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window","export_animation_windows","export_animation_windows_mov","artwork_cycle_stage","animation_latent_decode","animation_sample_decode"}
+    required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window","export_animation_windows","export_animation_windows_mov","export_animation_windows_ugoira","artwork_cycle_stage","animation_latent_decode","animation_sample_decode"}
     if phased:
         required.update(("phase_window","phase_bands"))
     if not required<=entries.keys():
@@ -59,6 +60,8 @@ def window_program(namespace, plan, entries, functions):
         numericPolicy=G(ctx,"/numericPolicy"),policy=C(policy))}
     defer=V("captured")
     mov=Q("eq",G(defer,"/outputFormat"),C("mov"))
+    ugoira=Q("eq",G(defer,"/outputFormat"),C("ugoira"))
+    single_pass=Q("ne",G(defer,"/outputFormat"),C("apng"))
     clock_max=T(mov,C(2**32-1),C(65535))
     shape=C([height,width])
     maximum_latent_bytes=math.prod(latent)*32+512
@@ -274,8 +277,10 @@ def window_program(namespace, plan, entries, functions):
             Q("ne",G(defer,"/playback",C("once")),C("repeat"))),C(True),
             "standalone-phase-candidate-requires-an-exact-owned-clock-and-nonrepeating-playback"),C(True))),
         ("total",Require(Both(Q("gt",G(defer,"/frameCount"),C(0)),Q("le",G(defer,"/frameCount"),C(policy["maximumFrames"])),
-            Q("in",G(defer,"/outputFormat"),C(["apng","mov"])),Q("in",G(defer,"/playback",C("auto")),C(["auto","once","repeat"])),
-            T(Q("eq",G(defer,"/playback",C("auto")),C("repeat")),Both(Q("eq",mov,C(False)),
+            Q("in",G(defer,"/outputFormat"),C(["apng","ugoira","mov"])),
+            T(ugoira,Q("le",G(defer,"/frameCount"),C(65533)),C(True)),
+            Q("in",G(defer,"/playback",C("auto")),C(["auto","once","repeat"])),
+            T(Q("eq",G(defer,"/playback",C("auto")),C("repeat")),Both(Q("eq",single_pass,C(False)),
                 Q("gt",Len(G(defer,"/motionSources",C([]))),C(0))),C(True))),
             G(defer,"/frameCount"),"bounded-planar-export-and-explicit-repeat-requires-APNG-with-Motion-evidence")),
         ("phaseWitnessLead",T(C(phased),L([
@@ -284,8 +289,9 @@ def window_program(namespace, plan, entries, functions):
         ],At(Require(Q("gt",Len(V("leads")),C(0)),V("leads"),
             "a-distinct-actual-terminal-context-must-fit-this-phase-lattice"),C(0))),C(None))),
         ("delay",{"op":"rational","value":G(defer,"/duration"),"scale":R(numerator=C(1),denominator=V("total"))}),
-        ("time",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),Q("le",G(V("delay"),"/numerator"),clock_max),
-            Q("le",G(V("delay"),"/denominator"),clock_max)),V("delay"),"exact-admitted-animation-frame-interval")),
+        ("time",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),
+            T(ugoira,exact_ugoira_clock(V("delay")),Both(Q("le",G(V("delay"),"/numerator"),clock_max),
+                Q("le",G(V("delay"),"/denominator"),clock_max)))),V("delay"),"exact-admitted-animation-frame-interval")),
         ("encoded",T(C(phased),C(None),invoke("context",R(text=G(defer,"/instruction"))))),
         ("sources",G(defer,"/nativeInputs/source",C([]))),
         ("artwork",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
@@ -594,10 +600,11 @@ def window_program(namespace, plan, entries, functions):
         ("phaseRelease",T(C(phased),Require(Both(Q("ne",G(state,"/phaseSeam"),C(None)),
             G(state,"/phaseSeam/preTerminalComparison/passed"),G(state,"/phaseSeam/postTerminalComparison/passed")),
             C(True),"standalone-phase-candidate-must-pass-its-actual-two-sided-sampled-cut-before-assembly"),C(True))),
-        ("loop",Call("animation.loop",T(C(phased),C("once"),T(mov,C("once"),G(defer,"/playback",C("auto")))),V("closing"))),
+        ("loop",Call("animation.loop",T(C(phased),C("once"),T(single_pass,C("once"),G(defer,"/playback",C("auto")))),V("closing"))),
         ("frameManifest",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
             frames=Map(G(state,"/journal"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1))))),
-        ("encoded",T(mov,invoke("export_animation_windows_mov",V("frameManifest")),invoke("export_animation_windows",V("frameManifest")))),
+        ("encoded",T(mov,invoke("export_animation_windows_mov",V("frameManifest")),
+            T(ugoira,invoke("export_animation_windows_ugoira",V("frameManifest")),invoke("export_animation_windows",V("frameManifest"))))),
         ("final",_request(result,defer)),
     ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
     next_state=G(V("step"),"/state")
@@ -631,7 +638,7 @@ def window_program(namespace, plan, entries, functions):
             completedInverseTrials=Len(G(next_state,"/inverse/history",G(next_state,"/motion/solved/physicalCorrection/inverseSearch/completedTrials",C([])))),
             artifacts=Concat(prior_artifacts,G(V("step"),"/artifacts")),outputs=C([]),objects=C([]))))],
         R(protocol=C("asterion.continuation/1"),status=T(Q("ne",V("failure"),C(None)),C("failed"),T(V("publishReady"),C("completed"),C("yielded"))),
-            phase=T(V("publishReady"),T(mov,C("assembled-planar-MOV"),C("assembled-planar-APNG")),T(first,C("retained-source-artwork-and-clock"),
+            phase=T(V("publishReady"),T(mov,C("assembled-planar-MOV"),T(ugoira,C("assembled-planar-Ugoira"),C("assembled-planar-APNG"))),T(first,C("retained-source-artwork-and-clock"),
                 T(V("phaseCutPending"),C("observed-distinct-sampled-cyclic-cut"),
                 T(V("preflight"),T(Q("eq",G(next_state,"/pendingMotion"),C(None)),C("retained-planar-Motion-trajectory"),
                     T(V("physical"),T(Q("eq",G(next_state,"/physicalPlan"),C(None)),C("retained-native-planar-inverse-decision"),

@@ -375,6 +375,9 @@ class ExecutableNativeConstructor:
                             native_entries["export_animation_windows_mov"]=codec(prefix+"complete-stream-planar-mov","mov",layout="animation-frames",
                                 maximumFrames=window_policy["maximumFrames"],maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
                                 maximumFramePixels=extent[1]*extent[2])
+                            native_entries["export_animation_windows_ugoira"]=codec(prefix+"complete-stream-planar-ugoira","ugoira",layout="animation-frames",
+                                maximumFrames=min(window_policy["maximumFrames"],65533),maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2])
                             long_operation="produce/planar-animation-task/"+label
                             long_defaults={**defaults,"frameCount":extent[0],"outputFormat":"apng"}
                             request_contract=contract(long_operation+"/request",["instruction","seed","revision",*long_defaults],
@@ -576,6 +579,9 @@ class ExecutableNativeConstructor:
                                 maximumFramePixels=extent[1]*extent[2])
                             native_entries["spatial_frames_mov"]=codec(prefix+"complete-stream-spatial-mov","mov",layout="animation-frames",
                                 maximumFrames=long_render["maximumFrames"],maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2])
+                            native_entries["spatial_frames_ugoira"]=codec(prefix+"complete-stream-spatial-ugoira","ugoira",layout="animation-frames",
+                                maximumFrames=min(long_render["maximumFrames"],65533),maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],
                                 maximumFramePixels=extent[1]*extent[2])
                             staged="produce/spatial-render-task/"+label
                             long_defaults={**spatial_defaults,"frameCount":extent[0],"outputFormat":"apng"}
