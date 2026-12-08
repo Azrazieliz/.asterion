@@ -884,10 +884,10 @@ class ExecutableNativeConstructor:
                     decoder(name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
                     operation = "construct/file/" + derivative + "/" + label
                     plans.append({**plan,"operation":operation,"kind":"native-neutral-file","derivative":derivative,
-                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{},"retainedVocalKnowledge":{}},
+                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{},"retainedVocalKnowledge":{},"inductionCheckpoints":{}},
                         "mechanism_max_input_bytes":profile["maximum_constructed_input_bytes"],
-                        "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge"],
-                            ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge"))})
+                        "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge","inductionCheckpoints"],
+                            ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge","inductionCheckpoints"))})
                 plan=None
             if plan is not None:
                 plans.append(plan)
@@ -1043,6 +1043,17 @@ class ExecutableNativeConstructor:
                 contract("research-reconcile", ["provider","request"], ["reconciliation","receipt"]))
             assembly.data["researchOperations"] = {"reason":reasoning,"reconcile":reconciliation}
             assembly.data["researchPolicy"] = investigation
+            # This owned pure export advances one measured output role.
+            # The native Creator work journal retains its actual receipts;
+            # closure construction subsequently replays the complete frontier.
+            discovery = "creator.mechanism.discover"
+            field = lambda key: {"op":"input","path":"/request/"+key}
+            assembly.program(discovery,{"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},
+                "body":{"op":"record","fields":{"discovery":{"op":"mechanism.induce",
+                    "evidence":field("evidence"),"mechanism":field("mechanism"),"derivative":field("derivative"),
+                    "contract":field("contract"),"search":field("search")}}}},
+                contract("mechanism-discovery",["request"],["discovery"]))
+            assembly.data["mechanismDiscoveryOperation"] = discovery
             assembly.data["portableProviderOperations"] = {derivative:[plan["operation"] for plan in plans
                 if plan.get("kind") == "native-neutral-file" and plan["derivative"] == derivative] for derivative in DERIVATIVES}
             assembly.data["architectureProviderOperations"] = {derivative:[plan["operation"] for plan in plans
