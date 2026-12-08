@@ -440,7 +440,9 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
                   resolve("failure-final-b", "theme-failure", version_b),
                   {"id": "reopen-old", "kind": "reopen", "file": "historical"},
                   resolve("historic-a", "historical", version_a), resolve("historic-b", "historical", version_b)])
-    return {"fixture": "D27", "request": {"experiments": {"candidate": recipe(steps, ["theme-failure", "historical"])}},
+    experiment = recipe(steps, ["theme-failure", "historical"])
+    experiment["publicationRecovery"] = {"schema": "asterion.theme-publication-recovery/1", "role": "theme"}
+    return {"fixture": "D27", "request": {"experiments": {"candidate": experiment}},
             "truth": {"worked": {"D27": numerical_references("D27")}}}
 
 

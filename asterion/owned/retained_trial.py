@@ -170,6 +170,79 @@ class RetainedTrialStore:
             os.unlink(temporary)
         return evidence["retainedDigest"]
 
+    def _checkpoint_pointer(self, binding, index):
+        key = binding.get("key") if isinstance(binding, dict) else None
+        if not isinstance(key, str) or len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+            fail("invalid_observation", "Publication checkpoint needs the independently bound trial identity")
+        if type(index) is not int or index <= 0:
+            fail("invalid_observation", "Publication checkpoint needs its exact completed step index")
+        return self.root() / ("publication-" + key + "-" + str(index) + ".json")
+
+    def _read_checkpoint_pointer(self, target, budget):
+        try:
+            fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_size > 8192:
+                fail("invalid_observation", "Publication checkpoint pointer is not a bounded ordinary record")
+            with reserved(budget, before.st_size * 64 + 65536):
+                raw = stream.read(before.st_size + 1)
+                after = os.fstat(stream.fileno())
+                if (len(raw) != before.st_size or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                        != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                    fail("stale_receipt", "Publication checkpoint pointer changed during observation")
+                return strict_json(raw, budget)
+
+    def publication_checkpoint(self, binding, experiment, maximum, budget, owner):
+        """Read the exact contiguous append-only observation frontier.
+
+        Only the independently allocated recipe determines the finite number
+        of checkpoint names. No candidate can substitute another journal.
+        """
+        latest = None
+        previous = None
+        gap = False
+        for index in range(1, maximum + 1):
+            budget.charge(work=1)
+            row = self._read_checkpoint_pointer(self._checkpoint_pointer(binding, index), budget)
+            if row is None:
+                gap = True
+                continue
+            if (gap or not isinstance(row, dict) or set(row) != {"schema", "submission", "index", "prefix", "previous"}
+                    or row["schema"] != "asterion.publication-trial-checkpoint/1" or row["submission"] != binding
+                    or row["index"] != index or row["previous"] != previous):
+                fail("stale_receipt", "Publication trial checkpoint order or authority changed")
+            latest, previous = row, row["prefix"]
+        if latest is None:
+            return None, None
+        return latest, self.restore_prefix(latest["prefix"], experiment, budget, owner)
+
+    def save_publication_checkpoint(self, binding, index, previous, outcome, experiment, budget):
+        prefix = self.capture_prefix(outcome, experiment, budget)
+        row = {"schema": "asterion.publication-trial-checkpoint/1", "submission": binding,
+               "index": index, "prefix": prefix, "previous": previous}
+        target = self._checkpoint_pointer(binding, index)
+        fd, temporary = tempfile.mkstemp(prefix=".publication-", dir=target.parent)
+        os.close(fd)
+        try:
+            save_evaluation_record(temporary, row, budget)
+            try:
+                os.link(temporary, target)
+            except FileExistsError:
+                if self._read_checkpoint_pointer(target, budget) != row:
+                    fail("stale_receipt", "Concurrent publication trial produced another observation frontier")
+            if hasattr(os, "O_DIRECTORY"):
+                directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+        finally:
+            os.unlink(temporary)
+        return row
+
     def restore_prefix(self, identity, experiment, budget, owner):
         if not isinstance(identity, str) or len(identity) != 64 or any(c not in "0123456789abcdef" for c in identity):
             fail("stale_receipt", "Actual submission has no valid retained prefix identity")

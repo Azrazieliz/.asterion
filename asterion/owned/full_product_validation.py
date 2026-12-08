@@ -180,7 +180,7 @@ class FullProductValidation:
                                             session.close()
                                         fail("incompatible_host", "Full-product trial requires the actual native host under its aggregate resource grant")
                                     actual_execution.enter_context(session)
-                                    if experiment.get("recovery") is None:
+                                    if experiment.get("recovery") is None and experiment.get("publicationRecovery") is None:
                                         observed = actual_execution.enter_context(session.run(experiment))
                                     else:
                                         submission = recovery_submission(experiment, self.plan.identity, identity, side)

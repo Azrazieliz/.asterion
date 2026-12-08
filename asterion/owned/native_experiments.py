@@ -592,6 +592,8 @@ class NativeExperimentSession:
     def _recovery_plan(self, experiment, steps, store, binding):
         recovery = experiment.get("recovery")
         if recovery is None:
+            if experiment.get("publicationRecovery") is not None:
+                return None
             if store is not None or binding is not None:
                 fail("invalid_experiment", "Unallocated native trial recovery")
             return None
@@ -813,6 +815,99 @@ class NativeExperimentSession:
         live = TrialArtifactSources(ActualArtifacts(roots=self.artifact_roots), readers)
         return CombinedSources(retained, live)
 
+    def _publication_plan(self, experiment, steps, store, binding):
+        policy = experiment.get("publicationRecovery")
+        if policy is None:
+            return None
+        if (experiment.get("recovery") is not None or not isinstance(policy, dict)
+                or set(policy) != {"schema", "role"}
+                or policy["schema"] != "asterion.theme-publication-recovery/1"
+                or not isinstance(store, RetainedTrialStore) or not isinstance(binding, dict)
+                or binding.get("recipeDigest") != digest(experiment)):
+            fail("invalid_experiment", "Publication recovery requires its own frozen standalone trial")
+        role = policy["role"]
+        if role not in self.files or self.files[role].profile != "K03" or self.options[role].get("publication") is not None:
+            fail("invalid_experiment", "Theme publication trial must use an independently allocated standalone writable fixture")
+        if not {"nativeStagePatch", "nativeCommitPatch"} <= self.files[role].allowed_effects:
+            fail("permission_denied", "Theme trial lacks its actual stage/publication grants")
+        for index, step in enumerate(steps):
+            method = step.get("request", {}).get("method")
+            selected = step.get("file", self.primary)
+            if step.get("kind", "request") not in {"request", "reopen", "closure"}:
+                fail("invalid_experiment", "Theme publication recovery cannot replay an unrelated effectful trial")
+            if method == "nativeCommitPatch":
+                if (selected != role or index == 0 or index + 1 >= len(steps)
+                        or steps[index - 1].get("request", {}).get("method") != "nativeStagePatch"
+                        or steps[index - 1].get("file", self.primary) != role
+                        or step["request"].get("patchId") != {"observedStep": steps[index - 1]["id"], "pointer": "/patchId"}
+                        or steps[index + 1].get("kind") != "reopen"
+                        or steps[index + 1].get("file", self.primary) != role):
+                    fail("invalid_experiment", "Each actual Theme publication must follow its staged witness and precede a reopen")
+            elif method is not None and method not in INSPECTION | {"nativeInvoke", "derivativeInvoke", "nativeStagePatch"}:
+                fail("invalid_experiment", "Theme trial cannot resume another effectful native operation")
+        return policy
+
+    def _actual_publication_head(self, role):
+        """Independent signed physical head, not the session's pinned revision."""
+        file = self.files[role]
+        limits = ReaderLimits(read_bytes=self.grant.read_bytes, closure_bytes=self.grant.read_bytes)
+        with self.paths[role].open("rb") as source, IndependentPackageReader(source, self.budget, limits=limits,
+                trusted_keys=file.options["trustedKeys"], revoked_keys=file.options.get("revokedKeys", ()),
+                minimum_epoch=file.options.get("minimumEpochs", {})) as reader:
+            report = reader.report()
+            if report["namespace"] != file.namespace or report["profile"] != file.profile or report["authority"] != "authorized-for-observation":
+                fail("stale_receipt", "Actual Theme fixture head has another owner/profile")
+            report["parents"] = [value.hex() for value in reader.selected.info["parents"]]
+            reader.unchanged_source()
+            return report
+
+    def _staged_publication(self, staged, role):
+        if not isinstance(staged, dict) or staged.get("status") != "staged" or staged.get("published") is not False:
+            fail("invalid_publication", "Theme trial has no actual retained unpublished staged candidate")
+        admission = staged.get("snapshot", {}).get("stagedBehaviorAdmission", {})
+        parent, candidate = admission.get("baseline"), admission.get("candidate")
+        if (admission.get("protocol") != "asterion.staged-coherence/1" or admission.get("localCoherence") is not True
+                or parent != self.revisions[role] or staged.get("patch", {}).get("expected_revision") != parent
+                or not isinstance(candidate, str) or len(candidate) != 64 or any(c not in "0123456789abcdef" for c in candidate)
+                or candidate == parent or not isinstance(staged.get("patchId"), str)):
+            fail("invalid_publication", "Actual staged Theme admission has no exact candidate/parent binding")
+        return parent, candidate
+
+    def _resume_publication(self, role, request, staged, stage_step, results, deadline, owner):
+        parent, candidate = self._staged_publication(staged, role)
+        if request.get("patchId") != staged["patchId"]:
+            fail("invalid_publication", "Publication request differs from the exact retained stage")
+        head = self._actual_publication_head(role)
+        if head["revision"] == candidate:
+            # A completed standalone commit may have lost its C-ABI response.
+            # The exact staged signed revision and its logical parent are
+            # independently observed, never a manufactured native receipt.
+            if head["parents"] != [parent]:
+                fail("stale_receipt", "Recovered Theme candidate does not descend from its exact staged parent")
+            self.revisions[role] = candidate
+            self.options[role]["revision"] = candidate
+            self._reopen_required.add(role)
+            result = {"status": "committed", "namespace": head["namespace"], "revision": candidate,
+                      "published": True, "patchId": staged["patchId"], "recoveredPublication": True,
+                      "independentHead": head}
+            observation = {"operation": "independent_publication_recovery", "previousRevision": parent,
+                "publishedRevision": candidate, "requestDigest": digest(request),
+                "resultDigest": digest(result), "nativeReceiptRecovered": False, "newExecution": False}
+            owner.claim([result, observation])
+            return result, observation
+        if head["revision"] != parent:
+            fail("stale_receipt", "Actual Theme head matches neither the retained stage parent nor its exact candidate")
+        # A previous stage is session-local. Re-stage only the original
+        # exact proposal, checking the same signed candidate before writing.
+        repeated, witness = self._invoke(role, stage_step, deadline, owner)
+        if self._staged_publication(repeated, role) != (parent, candidate) or repeated.get("patchId") != staged["patchId"]:
+            fail("stale_receipt", "Repeated private staging changed the exact admitted Theme candidate")
+        result, observation = self._invoke(role, request, deadline, owner)
+        if result.get("revision") != candidate or result.get("published") is not True:
+            fail("invalid_publication", "Actual committed Theme revision differs from its pre-admitted candidate")
+        observation["restagingWitness"] = witness
+        return result, observation
+
     def _file_pins(self):
         return {role: {"namespace": file.namespace, "revision": self.revisions[role], "profile": file.profile}
                 for role, file in self.files.items()}
@@ -832,7 +927,10 @@ class NativeExperimentSession:
         # Each completion step consumes at most maximumStages runs plus one
         # retained result request, not merely one nominal outer recipe step.
         recovery = self._recovery_plan(experiment, steps, retained_store, submission_binding)
+        publication = self._publication_plan(experiment, steps, retained_store, submission_binding)
         call_bound = 0 if recovery is None else 3 + 2 * recovery["maximumEventPages"]
+        if publication is not None:
+            call_bound += sum(s.get("request", {}).get("method") == "nativeCommitPatch" for s in steps)
         for step in steps:
             if step.get("kind") == "completeDerivativeTask":
                 maximum = step.get("maximumStages")
@@ -854,7 +952,50 @@ class NativeExperimentSession:
             before = {role: self.closure_observation(role) for role in sorted(fixed)}
             owner.claim(before)
             retained_prefix = None
+            initial_pins = self._file_pins()
+            checkpoint = None
             skip = set()
+            if publication is not None:
+                checkpoint, prefix = retained_store.publication_checkpoint(submission_binding, experiment, len(steps), self.budget, owner)
+                role = publication["role"]
+                head = self._actual_publication_head(role)
+                if prefix is not None:
+                    order = ids[:checkpoint["index"]]
+                    state = prefix.native_state
+                    if (state.get("initialFiles") != initial_pins or state.get("receiversBefore") != before
+                            or state.get("stepOrder") != order or set(state.get("steps", {})) != set(order)
+                            or prefix.profile != self.files[self.primary].profile
+                            or set(state.get("files", {})) != set(initial_pins)):
+                        fail("stale_receipt", "Recovered Theme observations differ from the frozen initial source allocation")
+                    pins = state["files"]
+                    for selected, pin in pins.items():
+                        original = initial_pins[selected]
+                        if (not isinstance(pin, dict) or pin.get("namespace") != original["namespace"]
+                                or pin.get("profile") != original["profile"] or selected != role and pin != original):
+                            fail("stale_receipt", "Recovered Theme observation changed a nonpublication file")
+                    expected = pins[role]["revision"]
+                    if head["revision"] != expected:
+                        next_index = checkpoint["index"]
+                        if (next_index >= len(steps) or steps[next_index].get("request", {}).get("method") != "nativeCommitPatch"
+                                or next_index == 0):
+                            fail("stale_receipt", "Theme head changed beyond its retained observation frontier")
+                        staged = state["steps"][steps[next_index - 1]["id"]]["result"]
+                        admission = staged.get("snapshot", {}).get("stagedBehaviorAdmission", {})
+                        if admission.get("baseline") != expected or admission.get("candidate") != head["revision"]:
+                            fail("stale_receipt", "Unrecorded Theme head is not the next exact staged candidate")
+                    if expected != self.revisions[role]:
+                        self._close_file(role)
+                        self.revisions[role] = expected
+                        self.options[role]["revision"] = expected
+                        self._open(role)
+                    results.update(state["steps"])
+                    receipts.extend(prefix.receipts)
+                    artifacts.update(prefix.outputs)
+                    retained_prefix = prefix.sources
+                    skip.update(order)
+                    owner.claim([results, receipts, artifacts])
+                elif head["revision"] != initial_pins[role]["revision"]:
+                    fail("stale_receipt", "Theme fixture already changed before any retained trial observation")
             if recovery is not None:
                 lookup, observation = self._invoke(recovery["role"], {"method": "derivativeTask",
                     "operation": "lookupSubmission", "hostBinding": recovery["lookupBinding"],
@@ -879,7 +1020,7 @@ class NativeExperimentSession:
                     owner.claim(results)
                     owner.claim(receipts)
                     owner.claim(artifacts)
-            for step in steps:
+            for index, step in enumerate(steps):
                 if step["id"] in skip:
                     continue
                 self.budget.charge(work=1)
@@ -906,6 +1047,12 @@ class NativeExperimentSession:
                                 if (result.get("submission") != submission_binding or result.get("found") is not True
                                         or result.get("prefixDigest") != prefix_digest):
                                     fail("invalid_receipt", "Actual native submission did not bind the exact retained prefix")
+                            elif publication is not None and request.get("method") == "nativeCommitPatch":
+                                previous_step = steps[index - 1]
+                                stage_request = resolve_observed(previous_step["request"], results, self.budget)
+                                transient.claim([request, stage_request])
+                                result, observation = self._resume_publication(role, request, results[previous_step["id"]]["result"],
+                                    stage_request, results, deadline, owner)
                             else:
                                 result, observation = self._invoke(role, request, deadline, owner)
                             request = None
@@ -999,6 +1146,17 @@ class NativeExperimentSession:
                         resource=handle["resource"], grant={key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView", "outputView") if key in handle})
                     artifacts[identity] = artifact
                     owner.claim(artifacts)
+                if publication is not None:
+                    # Preserve every actual observation and resource before
+                    # the next step can close a session or change its head.
+                    prefix = RetainedTrial(self.files[self.primary].profile,
+                        {"experiment": digest(experiment), "initialFiles": initial_pins, "files": self._file_pins(),
+                         "steps": results, "stepOrder": ids[:index + 1], "receiversBefore": before},
+                        artifacts, receipts, self._artifact_sources(artifacts, steps, deadline, retained=retained_prefix))
+                    checkpoint = retained_store.save_publication_checkpoint(submission_binding, index + 1,
+                        None if checkpoint is None else checkpoint["prefix"], prefix, experiment, self.budget)
+                    from .retained_trial import RetainedSources
+                    retained_prefix = RetainedSources(retained_store.root(), dict(artifacts))
             after = {role: self.closure_observation(role) for role in sorted(fixed)}
             if before != after:
                 fail("receiver_adaptation", "Native experiment changed an actual immutable receiver closure")
