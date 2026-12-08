@@ -70,37 +70,15 @@ def calibration_program(namespace,plan,operations):
         R(values=V("values"),source=V("handle"),metadata=V("metadata"),
           extent=List(G(V("decoded"),"/native/width"),G(V("decoded"),"/native/height")))))
 
-    # Repeated, registered exposures: average temporal differences rather than
-    # estimating noise from spatial texture in a single image.
+    # The existing generic evaluator visits exact source arrays once. The
+    # acquisition program owns the registration, partition and fit policy;
+    # no spatial noise estimate or learned receiver proxy substitutes for it.
     channel=V("channel")
-    pixel=V("pixel")
     count=V("count")
-    left=G(V("left"),"/values")
-    right=G(V("right"),"/values")
-    index=Z("add",Z("mul",channel,count),pixel)
-    alpha=Z("add",Z("mul",C(3),count),pixel)
     policy=V("policy")
     low=G(policy,"/clippedLow")
     high=G(policy,"/clippedHigh")
     acc=V("acc")
-    sample=L([
-        ("a",A("div",At(left,index),C(65535.))),
-        ("b",A("div",At(right,index),C(65535.))),
-        ("valid",Both(At(V("mask"),pixel),Q("eq",At(left,alpha),C(65535)),
-            Q("eq",At(right,alpha),C(65535)),Q("gt",V("a"),low),Q("lt",V("a"),high),
-            Q("gt",V("b"),low),Q("lt",V("b"),high)))],
-        T(V("valid"),L([
-            ("a",call("linear",V("a"),V("encoding"))),
-            ("b",call("linear",V("b"),V("encoding"))),
-            ("difference",A("sub",V("a"),V("b")))],
-            R(n=Z("add",G(acc,"/n"),C(1)),
-              mean=A("add",G(acc,"/mean"),A("mul",C(.5),A("add",V("a"),V("b")))),
-              variance=A("add",G(acc,"/variance"),A("mul",C(.5),A("mul",V("difference"),V("difference")))))),
-            acc))
-    define("statistics",["left","right","mask","count","channel","encoding","policy"],L([
-        ("stats",Fold(Range(C(0),count),C({"n":0,"mean":0.,"variance":0.}),sample,"pixel")),
-        ("n",Require(Q("ge",G(V("stats"),"/n"),G(policy,"/minimumValidPixels")),G(V("stats"),"/n"),"calibration-insufficient-unclipped-opaque-measurements"))],
-        R(mean=A("div",G(V("stats"),"/mean"),V("n")),variance=A("div",G(V("stats"),"/variance"),V("n")),count=V("n"))))
 
     spectral=V("spectral")
     bands=Range(C(0),C(len(transport["wavelengthsNm"])))
@@ -128,7 +106,7 @@ def calibration_program(namespace,plan,operations):
         ("right",call("capture",V("resources"),At(G(group,"/captures"),C(1)),group)),
         ("matched",Require(Both(Q("eq",G(V("left"),"/extent"),G(V("right"),"/extent")),
             Q("eq",G(V("left"),"/metadata"),G(V("right"),"/metadata"))),C(True),"calibration-repeat-capture-geometry-or-color-mismatch")),
-        ("statistics",Map(C([0,1,2]),call("statistics",V("left"),V("right"),V("mask"),count,channel,V("encoding"),policy),"channel"))],
+        ("statistics",{"op":"image.pairedStatistics","left":V("left"),"right":V("right"),"mask":V("mask"),"encoding":V("encoding"),"policy":policy})],
         R(x=Concat(C([1.]),sensor),means=Map(V("statistics"),G(V("item"),"/mean")),
           variances=Map(V("statistics"),G(V("item"),"/variance")),counts=Map(V("statistics"),G(V("item"),"/count")),
           partition=G(group,"/partition"),sourceWork=G(group,"/sourceWork"),
