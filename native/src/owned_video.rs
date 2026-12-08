@@ -449,6 +449,14 @@ pub(crate) fn decode_image(raw:&[u8],format:image::ImageFormat,maximum_frame:usi
     b.release((storage-amount(pixels,4)?)as u64);Ok(image)
 }
 
+
+// PNG conditioning is a separate bounded scanline route. Unlike the
+// general frame decoder above it never allocates the decoded source canvas.
+// The requested window is expressed in EXIF-oriented source coordinates.
+#[path="owned_png_conditioning.rs"]
+mod png_conditioning;
+pub(crate) use png_conditioning::decode_png_conditioning;
+
 fn schedule_json(raw:&[u8],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use serde::Deserialize;
     use crate::owned_json::StrictValue;
