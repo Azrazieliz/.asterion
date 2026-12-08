@@ -659,7 +659,8 @@ class ExecutableNativeConstructor:
                     plan["speech_context_capacity"]=speech_frames
                     native_entries["resample"]=signal(prefix+"resample","resample",["signal","sourceRate","sampleRate"],support=profile["reconstruction_support"])
                     native_entries["source_mix"]=signal(prefix+"source-mix","mix",["stems","sampleRate","samples","channels"])
-                    native_entries["waveguide"]=signal(prefix+"waveguide","waveguide",["sampleRate","samples","delaysSamples","frames","noise","state"],solveTolerance=profile["waveguide_solve_tolerance"])
+                    native_entries["waveguide"]=signal(prefix+"waveguide","waveguide",["sampleRate","samples","delaysSamples","frames","noise","state","nasalBranch"],
+                        nullable=("state","nasalBranch"),solveTolerance=profile["waveguide_solve_tolerance"])
                     native_entries["export"]=codec(prefix+"wav","wav",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,bitDepth=24)
                     native_entries["export_flac"]=codec(prefix+"flac","flac",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,
                         bitDepth=24,blockSize=profile["flac_block_size"],predictorOrder=profile["flac_predictor_order"])

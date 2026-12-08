@@ -352,8 +352,8 @@ fn signal_graph(inputs:&Value,program:&Value,budget:&mut Budget,cancel:&AtomicBo
 }
 
 struct WaveFrame{sample:usize,areas:Vec<f64>,retention:Vec<f64>,reflection:[f64;2],frequency:f64,gain:f64,
-    harmonics:Vec<f64>,spectral_exponent:f64,noise_gain:f64,noise_index:usize}
-fn wave_frame(value:&Value,sections:usize,rate:usize,budget:&mut Budget)->Result<WaveFrame>{
+    harmonics:Vec<f64>,spectral_exponent:f64,noise_gain:f64,noise_index:usize,nasal_reflection:Option<f64>}
+fn wave_frame(value:&Value,sections:usize,rate:usize,nasal:bool,budget:&mut Budget)->Result<WaveFrame>{
     let vector=|value:&Value,length:Option<usize>,budget:&mut Budget|->Result<Vec<f64>>{
         let raw=value.as_array().filter(|v|!v.is_empty()&&length.is_none_or(|n|n==v.len())).ok_or("E_TYPE: actual waveguide control vector")?;
         budget.reserve(amount(raw.len(),8)?)?;raw.iter().map(number).collect()
@@ -362,12 +362,50 @@ fn wave_frame(value:&Value,sections:usize,rate:usize,budget:&mut Budget)->Result
     let reflection=[number(&value["reflection"][0])?,number(&value["reflection"][1])?];
     let frequency=number(&value["frequency"])?;let gain=number(&value["gain"])?;let noise_gain=number(&value["noiseGain"])?;
     let noise_index=size(&value["noiseIndex"])?;let harmonics=vector(&value["harmonics"],None,budget)?;
+    let nasal_reflection=value.get("nasalReflection").filter(|v|!v.is_null()).map(number).transpose()?;
     if areas.iter().any(|a|*a<=0.)||retention.iter().any(|a|*a<0.||*a>1.)||reflection.iter().any(|a|a.abs()>=1.)
-        ||frequency<=0.||frequency>=rate as f64/2.||gain<0.||noise_gain<0.||noise_index>=sections{
+        ||frequency<=0.||frequency>=rate as f64/2.||gain<0.||noise_gain<0.||noise_index>=sections
+        ||nasal_reflection.is_some()!=nasal||nasal_reflection.is_some_and(|r|r.abs()>=1.){
         return Err("E_NUMERIC: waveguide area, passivity, oscillator or injection domain".into());
     }
     Ok(WaveFrame{sample:size(&value["sample"] )?,areas,retention,reflection,frequency,gain,harmonics,
-        spectral_exponent:number(&value["spectralExponent"] )?,noise_gain,noise_index})
+        spectral_exponent:number(&value["spectralExponent"] )?,noise_gain,noise_index,nasal_reflection})
+}
+
+// For each incoming pressure wave p_i, the common junction pressure is
+// 2*sum(A_i*p_i)/sum(A_i). The reflected wave is common pressure minus
+// p_i. Positive area ratios conserve weighted travelling-wave power.
+// Normalize before summing so that even very large positive areas do not
+// overflow while forming exact two- or three-port scattering coefficients.
+fn pressure_junction(areas:&[f64], incoming:&[usize], outgoing:&[usize],mut emit:impl FnMut(usize,usize,f64)){
+    let scale=areas.iter().copied().fold(0.,f64::max);
+    let norm=areas.iter().map(|area|area/scale).sum::<f64>();
+    for (column,&source) in incoming.iter().enumerate(){
+        let weight=2.*(areas[column]/scale)/norm;
+        for (row,&destination) in outgoing.iter().enumerate(){emit(destination,source,weight-if row==column{1.}else{0.});}
+    }
+}
+
+fn tract_links(area:&[f64],reflection:[f64;2],nasal:Option<(usize,usize,f64)>,mut emit:impl FnMut(usize,usize,f64)){
+    let sections=area.len();
+    let oral=nasal.map_or(sections,|layout|layout.0);
+    emit(0,sections,reflection[0]);emit(sections+oral-1,oral-1,reflection[1]);
+    if let Some((_,_,r))=nasal{emit(2*sections-1,sections-1,r);}
+    for section in 0..sections-1{
+        // The last oral section terminates at the lips, not at the first
+        // nasal tube, which is independently connected at the velum.
+        if section+1==oral{continue;}
+        if nasal.is_some_and(|layout|layout.1==section){
+            pressure_junction(&[area[section],area[section+1],area[oral]],
+                &[section,sections+section+1,sections+oral],
+                &[sections+section,section+1,oral],&mut emit);
+        }else{
+            let a=area[section];let b=area[section+1];
+            let r=if (a+b).is_finite(){(a-b)/(a+b)}else{(a/2.-b/2.)/(a/2.+b/2.)};
+            emit(sections+section,section,r);emit(sections+section,sections+section+1,1.-r);
+            emit(section+1,section,1.+r);emit(section+1,sections+section+1,-r);
+        }
+    }
 }
 fn dense_solve(matrix:&mut[f64],right:&mut[f64],count:usize,tolerance:f64,budget:&mut Budget,cancel:&AtomicBool)->Result<()>{
     for column in 0..count{
@@ -389,6 +427,12 @@ fn waveguide(inputs:&Value,program:&Value,budget:&mut Budget,cancel:&AtomicBool)
     let rate=size(&inputs["sampleRate"] )?;let samples=size(&inputs["samples"] )?;
     let raw=inputs["delaysSamples"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual propagation delays")?;
     let sections=raw.len();let count=sections.checked_mul(2).ok_or("E_LIMIT: waveguide states")?;
+    let nasal_layout=inputs.get("nasalBranch").filter(|layout|!layout.is_null()).map(|layout|->Result<(usize,usize)>{
+        let oral=size(&layout["oralSectionCount"])?;let split=size(&layout["afterOralSection"])?;
+        if oral<2||oral>=sections||split>=oral-1{return Err("E_TYPE: branched vocal tract needs connected oral and nasal tubes".into());}
+        Ok((oral,split))
+    }).transpose()?;
+    let oral=nasal_layout.map_or(sections,|layout|layout.0);
     budget.reserve(amount(sections,96)?)?;
     let delays=raw.iter().map(number).collect::<Result<Vec<_>>>()?;
     if samples==0||rate==0||delays.iter().any(|v|*v<=0.||*v>usize::MAX as f64){return Err("E_TYPE: physical propagation domain".into());}
@@ -406,6 +450,11 @@ fn waveguide(inputs:&Value,program:&Value,budget:&mut Budget,cancel:&AtomicBool)
     let mut phase=0.;let mut radiation_prior=0.;
     if let Some(state)=inputs.get("state").filter(|value|!value.is_null()){
         phase=number(&state["phase"])?;radiation_prior=number(&state["radiation"])?;
+        if !(0. ..1.).contains(&phase)||state.get("nasalBranch").unwrap_or(&Value::Null)!=inputs.get("nasalBranch").unwrap_or(&Value::Null){
+            return Err("E_TYPE: retained waveguide state phase or branch topology differs".into());}
+        if (state.get("delaysSamples").is_some()||nasal_layout.is_some()) &&
+            (state["delaysSamples"]!=inputs["delaysSamples"]||state["sampleRate"]!=inputs["sampleRate"]){
+            return Err("E_TYPE: retained waveguide propagation clock or delays differ".into());}
         for index in 0..count{
             let row=state["buffers"][index].as_array().filter(|v|v.len()==integers[index%sections]).ok_or("E_TYPE: retained delay-line extent")?;
             for(destination,source)in buffers[index].iter_mut().zip(row){*destination=number(source)?;}
@@ -415,7 +464,8 @@ fn waveguide(inputs:&Value,program:&Value,budget:&mut Budget,cancel:&AtomicBool)
         }
     }
     let frames=inputs["frames"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual waveguide trajectories")?;
-    let frames=frames.iter().map(|value|wave_frame(value,sections,rate,budget)).collect::<Result<Vec<_>>>()?;
+    budget.reserve(amount(frames.len(),std::mem::size_of::<WaveFrame>())?)?;
+    let frames=frames.iter().map(|value|wave_frame(value,sections,rate,nasal_layout.is_some(),budget)).collect::<Result<Vec<_>>>()?;
     if frames[0].sample!=0||frames.last().ok_or("E_TYPE: waveguide frame")?.sample!=samples-1
         ||frames.windows(2).any(|p|p[0].sample>=p[1].sample||p[0].harmonics.len()!=p[1].harmonics.len()){
         return Err("E_TYPE: complete monotone waveguide control clock/harmonic extent".into());
@@ -428,9 +478,9 @@ fn waveguide(inputs:&Value,program:&Value,budget:&mut Budget,cancel:&AtomicBool)
     let mut travelling=vec![0.;count];let mut retention=vec![0.;sections];let mut area=vec![0.;sections];
     let mut scattering=if instantaneous{vec![0.;matrix_count]}else{Vec::new()};let mut matrix=if instantaneous{vec![0.;matrix_count]}else{Vec::new()};
     for sample in 0..samples{
-        budget.charge(u64::try_from(count.checked_mul(32).ok_or("E_LIMIT: waveguide step work")?)?,cancel)?;
         while selected+1<frames.len()&&frames[selected+1].sample<=sample{selected+=1;}
         let left=&frames[selected];let right=&frames[(selected+1).min(frames.len()-1)];
+        budget.charge(u64::try_from(count.checked_mul(48).and_then(|n|n.checked_add(left.harmonics.len().checked_mul(64)?)).ok_or("E_LIMIT: waveguide step work")?)?,cancel)?;
         let t=if left.sample==right.sample{0.}else{(sample-left.sample)as f64/(right.sample-left.sample)as f64};
         let interpolate=|a:f64,b:f64|a*(1.-t)+b*t;
         for section in 0..sections{area[section]=interpolate(left.areas[section],right.areas[section]);retention[section]=interpolate(left.retention[section],right.retention[section]);}
@@ -443,6 +493,7 @@ fn waveguide(inputs:&Value,program:&Value,budget:&mut Budget,cancel:&AtomicBool)
         excitation*=interpolate(left.gain,right.gain);
         let turbulence=interpolate(left.noise_gain,right.noise_gain)*noise.value(0,sample);
         let reflection=[interpolate(left.reflection[0],right.reflection[0]),interpolate(left.reflection[1],right.reflection[1])];
+        let nasal=nasal_layout.map(|(oral,split)|(oral,split,interpolate(left.nasal_reflection.unwrap_or(0.),right.nasal_reflection.unwrap_or(0.))));
         for index in 0..count{
             let section=index%sections;direct[index]=0.;
             if integers[section]==0{direct[index]=coefficient[section];known[index]=prior_input[index]-coefficient[section]*prior_output[index];}
@@ -451,10 +502,7 @@ fn waveguide(inputs:&Value,program:&Value,budget:&mut Budget,cancel:&AtomicBool)
                 prior_input[index]=delayed;prior_output[index]=known[index];}
         }
         if instantaneous{
-            scattering.fill(0.);scattering[sections]=reflection[0];scattering[(count-1)*count+sections-1]=reflection[1];
-            for section in 0..sections-1{let r=(area[section]-area[section+1])/(area[section]+area[section+1]);
-                scattering[(sections+section)*count+section]=r;scattering[(sections+section)*count+sections+section+1]=1.-r;
-                scattering[(section+1)*count+section]=1.+r;scattering[(section+1)*count+sections+section+1]=-r;}
+            scattering.fill(0.);tract_links(&area,reflection,nasal,|row,col,gain|scattering[row*count+col]=gain);
             for row in 0..count{let loss=retention[row%sections];incoming[row]=0.;
                 for column in 0..count{let value=scattering[row*count+column]*loss;incoming[row]+=value*known[column];matrix[row*count+column]=(if row==column{1.}else{0.})-value*direct[column];}}
             incoming[0]+=excitation*retention[0];incoming[left.noise_index]+=turbulence*retention[left.noise_index];
@@ -462,23 +510,68 @@ fn waveguide(inputs:&Value,program:&Value,budget:&mut Budget,cancel:&AtomicBool)
             dense_solve(&mut matrix,&mut incoming,count,tolerance,budget,cancel)?;
             for index in 0..count{travelling[index]=known[index]+direct[index]*incoming[index];}
         }else{
-            travelling.copy_from_slice(&known);incoming[0]=excitation+reflection[0]*travelling[sections];incoming[count-1]=reflection[1]*travelling[sections-1];
-            for section in 0..sections-1{let r=(area[section]-area[section+1])/(area[section]+area[section+1]);
-                incoming[sections+section]=r*travelling[section]+(1.-r)*travelling[sections+section+1];
-                incoming[section+1]=(1.+r)*travelling[section]-r*travelling[sections+section+1];}
+            travelling.copy_from_slice(&known);incoming.fill(0.);
+            tract_links(&area,reflection,nasal,|row,col,gain|incoming[row]+=gain*travelling[col]);incoming[0]+=excitation;
             incoming[left.noise_index]+=turbulence;incoming[sections+left.noise_index]-=turbulence;
             for index in 0..count{incoming[index]*=retention[index%sections];}
         }
-        let radiation=(1.+reflection[1])*travelling[sections-1];output.values[sample]=radiation-radiation_prior;radiation_prior=radiation;
+        let radiation=(1.+reflection[1])*travelling[oral-1]+
+            nasal.map_or(0.,|(_,_,r)|(1.+r)*travelling[sections-1]);
+        let radiated=radiation-radiation_prior;
+        if !radiated.is_finite(){return Err("E_NUMERIC: nonfinite vocal radiation".into());}
+        output.values[sample]=radiated;radiation_prior=radiation;
         for index in 0..count{let section=index%sections;if !incoming[index].is_finite(){return Err("E_NUMERIC: nonfinite waveguide state".into());}
             if integers[section]==0{prior_input[index]=incoming[index];prior_output[index]=travelling[index];}
             else{buffers[index][cursor[index]]=incoming[index];cursor[index]=(cursor[index]+1)%integers[section];}}
     }
     noise.release(budget);
-    let state=json!({"phase":phase,"radiation":radiation_prior,"buffers":buffers,"cursor":cursor,"allpassInput":prior_input,"allpassOutput":prior_output});
+    let state=json!({"phase":phase,"radiation":radiation_prior,"buffers":buffers,"cursor":cursor,"allpassInput":prior_input,
+        "allpassOutput":prior_output,"nasalBranch":inputs["nasalBranch"],"delaysSamples":inputs["delaysSamples"],"sampleRate":rate});
     let measurement=json!({"method":"variable-area-travelling-wave-network","fractionalDelay":"first-order-Thiran",
-        "instantaneousConstraintsSolved":instantaneous,"bandlimitedExcitation":true,"canonicalIdentityModelInKernel":false});
+        "instantaneousConstraintsSolved":instantaneous,"bandlimitedExcitation":true,"canonicalIdentityModelInKernel":false,
+        "junctionLaw":"specific-acoustic-impedance/weighted-pressure-continuity","oralNasalCoupling":nasal_layout.is_some()});
     Ok((output,state,measurement))
+}
+
+#[cfg(test)]
+mod future_vocal_passivity{
+    use super::*;
+
+    #[test]
+    fn three_port_airway_is_pressure_continuous_and_preserves_area_weighted_power(){
+        let areas=[3.,1.5,0.5];
+        let incident=[0.35,-0.27,0.98];
+        let mut outgoing=[0.;3];
+        pressure_junction(&areas,&[0,1,2],&[0,1,2],|row,col,gain|outgoing[row]+=gain*incident[col]);
+        let pressure=2.*(3.*0.35+1.5*(-0.27)+0.5*0.98)/5.;
+        let old_energy=(0..3).map(|i|areas[i]*incident[i]*incident[i]).sum::<f64>();
+        let new_energy=(0..3).map(|i|areas[i]*outgoing[i]*outgoing[i]).sum::<f64>();
+        assert!((old_energy-new_energy).abs()<1e-14);
+        for i in 0..3{assert!((incident[i]+outgoing[i]-pressure).abs()<1e-14);}
+    }
+
+    #[test]
+    fn oral_and_nasal_radiation_arrive_on_independently_predicted_samples(){
+        let n=12;
+        // A unit excitation from the glottis reaches the branch at sample
+        // two. The weighted pressure there is 2*2/(2+1+1)=1. The lip
+        // and nostril share that pressure and have delays three and five.
+        // The glottis and both terminations absorb their incident waves.
+        let drive=|sample,gain|json!({"sample":sample,"areas":[2.,1.,1.],"retention":[1.,1.,1.],
+            "reflection":[0.,0.],"nasalReflection":0.,"frequency":1000.,"gain":gain,
+            "harmonics":[1.],"spectralExponent":0.,"noiseGain":0.,"noiseIndex":0});
+        let inputs=json!({"sampleRate":4000,"samples":n,"delaysSamples":[2.,3.,5.],
+            "nasalBranch":{"oralSectionCount":2,"afterOralSection":0},
+            "frames":[drive(0,1.),drive(1,0.),drive(n-1,0.)],
+            "noise":{"shape":[1,1,n],"values":vec![0.;n]}});
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1_000_000,1_000_000);
+        let(signal,retained,report)=waveguide(&inputs,&json!({"solveTolerance":1e-12}),&mut b,&cancel).unwrap();
+        let expected=[0.,0.,0.,0.,0.,1.,-1.,1.,-1.,0.,0.,0.];
+        for (observed,expected)in signal.values.iter().zip(expected){assert!((*observed-expected).abs()<1e-13);}
+        assert_eq!(report["oralNasalCoupling"],json!(true));
+        let mut changed=inputs;changed["nasalBranch"]["afterOralSection"]=json!(1);changed["state"]=retained;
+        assert!(waveguide(&changed,&json!({"solveTolerance":1e-12}),&mut b,&cancel).is_err());
+    }
 }
 
 pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{

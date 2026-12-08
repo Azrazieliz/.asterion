@@ -189,7 +189,8 @@ def identity_functions(namespace, plan, entries):
     mathematical = record(sample=get(frame, "/sample"), areas=get(frame, "/areas"), retention=get(frame, "/loss"),
         reflection=array(get(frame, "/glottalReflection"), get(frame, "/lipReflection")), frequency=get(frame, "/frequencyHz"),
         gain=arithmetic("mul", get(frame, "/glottal/amplitude"), get(frame, "/voiced")), harmonics=get(frame, "/glottal/pulseShape"),
-        spectralExponent=get(frame, "/glottal/spectralTilt"), noiseGain=get(frame, "/noise/amplitude"), noiseIndex=get(frame, "/noise/location"))
+        spectralExponent=get(frame, "/glottal/spectralTilt"), noiseGain=get(frame, "/noise/amplitude"), noiseIndex=get(frame, "/noise/location"),
+        nasalReflection=get(frame, "/nasalReflection", None))
     functions["voice.character-filter"] = function(["vocal", "seed"], bind([
         ("units", require(and_(compare("eq", get(state, "/sectionLengthUnit"), const("m")),
             compare("in", get(state, "/areaUnit"), const(["m2", "cm2"])), compare("gt", get(state, "/propagationSpeed"), const(0))), const(True), "explicit-Character-physical-units")),
@@ -198,7 +199,8 @@ def identity_functions(namespace, plan, entries):
             arithmetic("mul", arithmetic("sub", arithmetic("mul", var("sample"), const(2.0)), const(1.0)), const(math.sqrt(3.0)))))),
     ], get(native_invocation(namespace, entries["waveguide"], record(sampleRate=rate, samples=samples,
         delaysSamples=map_(get(state, "/sectionLengths"), "length", arithmetic("div", arithmetic("mul", var("length"), rate), get(state, "/propagationSpeed"))),
-        frames=map_(get(state, "/frames"), "frame", mathematical), noise=var("noise"), state=get(state, "/continuation", None))), "/result")))
+        frames=map_(get(state, "/frames"), "frame", mathematical), noise=var("noise"), state=get(state, "/continuation", None),
+        nasalBranch=get(state, "/nasalBranch", None))), "/result")))
     result = branch(compare("eq", get(state, "/mode"), const("waveform")), record(signal=call("voice.character-waveform", state), state=const(None), measurement=const(None)),
         require(compare("eq", get(state, "/mode"), const("articulatory-source-filter")), call("voice.character-filter", state, var("seed")), "actual-Character-vocal-realization-mode"))
     functions["voice.character"] = function(["binding", "performance", "seed"], bind([

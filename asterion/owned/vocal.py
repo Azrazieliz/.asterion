@@ -91,6 +91,12 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
         raise OwnedFault("invalid_vocal_state", "Character tract needs actual positive lengths and propagation speed")
     if state.get("sectionLengthUnit") != "m" or state.get("areaUnit") not in ("m2", "cm2"):
         raise OwnedFault("semantic_incompatibility", "Character tract units are not explicitly bound")
+    branch = state.get("nasalBranch")
+    oral, split = sections, None
+    if branch is not None:
+        oral, split = branch.get("oralSectionCount"), branch.get("afterOralSection")
+        if type(oral) is not int or type(split) is not int or not 2 <= oral < sections or not 0 <= split < oral - 1:
+            raise OwnedFault("invalid_vocal_state", "Character branch needs connected native oral and nasal tubes")
     if not frames or frames[0]["sample"] != 0 or frames[-1]["sample"] != count - 1:
         raise OwnedFault("invalid_vocal_state", "Character trajectories must cover the complete sample interval")
     previous = -1
@@ -108,6 +114,9 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
             raise OwnedFault("invalid_vocal_state", "Character source pitch/voicing/open quotient domain")
         if any(abs(x) >= 1 for x in controls[-2:]) or (loss < 0).any() or (loss > 1).any() or controls[2] < 0 or controls[5] < 0:
             raise OwnedFault("invalid_vocal_state", "Character waveguide passivity/source amplitude constraint")
+        nasal = frame.get("nasalReflection")
+        if (branch is None) != (nasal is None) or (nasal is not None and (not math.isfinite(nasal) or abs(nasal) >= 1)):
+            raise OwnedFault("invalid_vocal_state", "Character nasal termination must be scoped and passive")
         if type(frame["noise"]["location"]) is not int or not 0 <= frame["noise"]["location"] < sections:
             raise OwnedFault("invalid_vocal_state", "Character turbulence location is outside the actual tract")
         pulse_shape = frame["glottal"]["pulseShape"]
@@ -136,6 +145,10 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
     previous_lip = 0.0
     if state.get("continuation") is not None:
         retained = state["continuation"]
+        if retained.get("nasalBranch") != branch or (("sectionLengths" in retained or branch is not None) and (
+                retained.get("sectionLengths") != state["sectionLengths"] or retained.get("sampleRate") != rate or
+                retained.get("propagationSpeed") != speed_of_sound)):
+            raise OwnedFault("invalid_continuation", "Retained vocal tract topology or propagation changed")
         phase, previous_lip = float(retained["phase"]), float(retained["radiation"])
         if not math.isfinite(phase) or not math.isfinite(previous_lip) or not 0 <= phase < 1:
             raise OwnedFault("invalid_continuation", "Retained vocal oscillator is outside its actual numerical domain")
@@ -164,6 +177,7 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
             noise_amplitude, _ = _interpolated(frames, sample, left, ("noise", "amplitude"))
             lip, _ = _interpolated(frames, sample, left, ("lipReflection",))
             glottis, _ = _interpolated(frames, sample, left, ("glottalReflection",))
+            nasal, _ = _interpolated(frames, sample, left, ("nasalReflection",)) if branch is not None else (0.0, left)
             phase = (phase + float(frequency) / rate) % 1.0
             native = frames[left]
             if native["glottal"]["pulseShape"] == "rosenberg":
@@ -193,8 +207,18 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
                     known[direction, section] = current
             scattering = np.zeros((network_size, network_size), dtype=np.float64)
             scattering[0, sections] = float(glottis)
-            scattering[-1, sections - 1] = float(lip)
+            scattering[sections + oral - 1, oral - 1] = float(lip)
+            if branch is not None:
+                scattering[-1, sections - 1] = float(nasal)
             for section in range(sections - 1):
+                if section == oral - 1:
+                    continue
+                if section == split:
+                    incoming_areas = areas[[section, section + 1, oral]]
+                    weights = incoming_areas / incoming_areas.max()
+                    weights *= 2 / weights.sum()
+                    scattering[np.ix_([sections + section, section + 1, oral], [section, sections + section + 1, sections + oral])] = weights[None, :] - np.eye(3)
+                    continue
                 reflection = (areas[section] - areas[section + 1]) / (areas[section] + areas[section + 1])
                 scattering[sections + section, section] = reflection
                 scattering[sections + section, sections + section + 1] = 1 - reflection
@@ -222,7 +246,9 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
                 incoming = right_hand
             travelling = known + direct * incoming.reshape(2, sections)
             incoming = incoming.reshape(2, sections)
-            radiation = (1 + float(lip)) * travelling[0, -1]
+            radiation = (1 + float(lip)) * travelling[0, oral - 1]
+            if branch is not None:
+                radiation += (1 + float(nasal)) * travelling[0, -1]
             output[sample, 0] = radiation - previous_lip
             previous_lip = radiation
             if not np.isfinite(incoming).all() or not math.isfinite(float(output[sample, 0])):
@@ -238,7 +264,8 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
         return {"samples": output.astype(np.float32), "sample_rate": rate, "vocalState": state,
                 "continuation": {"phase": phase, "buffers": [[row.tolist() for row in direction] for direction in buffers],
                     "positions": positions.tolist(), "allpass_input": previous_input.tolist(), "allpass_output": previous_output.tolist(),
-                    "radiation": previous_lip, "random_state": generator.bit_generator.state},
+                    "radiation": previous_lip, "random_state": generator.bit_generator.state, "nasalBranch": branch,
+                    "sectionLengths": state["sectionLengths"], "sampleRate": rate, "propagationSpeed": speed_of_sound},
                 "identity": state["identity"], "coverage": state["coverage"], "uncertainty": state["uncertainty"]}
     finally:
         budget.release(memory)
