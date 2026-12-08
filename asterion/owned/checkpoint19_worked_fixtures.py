@@ -204,7 +204,7 @@ def compile_worked_fixture(identity, *, selectors, tolerances, export_policy, ma
     for name in sorted(reference):
         selected = selectors[name]
         pointer(selected)
-        if not selected.startswith(("/native_state/steps/", "/conventional/")):
+        if not selected.startswith(("/native_state/steps/", "/conventional/", "/independentVisual/")):
             fail("Worked numerical truth must be compared with actual executed native or independently decoded state", observable=name)
         if selected.startswith("/native_state/steps/") and (len(selected.split("/"))<5 or selected.split("/")[4]!="result"):
             fail("A worked native selector must read an actual step result", observable=name)
