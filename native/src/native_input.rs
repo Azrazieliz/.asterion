@@ -32,13 +32,25 @@ pub(super) fn immutable_nexus_receipt(receipt:&Value)->Result<Value>{
     }}Ok(Value::Object(pin))
 }
 pub(super) fn immutable_web_receipt(receipt:&Value)->Result<Value>{
-    if receipt["contract"]!="asterion.web-original/1"||receipt["sourceKind"]!="HTTPS-MEDIAWIKI"||receipt["claimsCanonicalTruth"]!=false{return Err("E_AUTHORITY: exact authorized web original receipt".into());}
+    if receipt["contract"]!="asterion.web-original/1"||!matches!(receipt["sourceKind"].as_str(),Some("HTTPS-MEDIAWIKI"|"HTTPS-PINNED"))||receipt["claimsCanonicalTruth"]!=false{return Err("E_AUTHORITY: exact authorized web original receipt".into());}
     let mut pin=serde_json::Map::new();
-    for field in ["contract","sourceKind","providerId","api","assetId","assetRevision","remoteSha1","originalBytes","mime","locator","sourceGroups","metadata","claimsCanonicalTruth","originalSha256"]{
+    for field in ["contract","sourceKind","providerId","api","assetId","assetRevision","originalBytes","mime","locator","sourceGroups","metadata","claimsCanonicalTruth","originalSha256"]{
         pin.insert(field.to_owned(),receipt.get(field).ok_or_else(||format!("E_INTEGRITY: web original provenance missing {field}"))?.clone());
     }
+    let field=if receipt["sourceKind"]=="HTTPS-PINNED"{
+        decode_hex::<32>(operative::field(receipt,"remoteSha256")?)?;"remoteSha256"
+    }else{
+        decode_hex::<20>(operative::field(receipt,"remoteSha1")?)?;"remoteSha1"
+    };
+    pin.insert(field.to_owned(),receipt[field].clone());
     decode_hex::<32>(operative::field(receipt,"originalSha256")?)?;
     Ok(Value::Object(pin))
+}
+/// Exact textual bytes. These representations are consumed as their original
+/// UTF-8 scalar stream, never stripped, normalized or converted into invented
+/// source offsets. More elaborate binary document decoders remain distinct.
+pub(super) fn research_text_mime(mime:&str)->bool{
+    matches!(mime,"text/plain"|"text/markdown"|"text/csv"|"text/tab-separated-values"|"application/json"|"application/x-ndjson"|"text/html"|"application/xhtml+xml"|"application/xml"|"text/xml")
 }
 pub(super) fn immutable_original_receipt(receipt:&Value)->Result<Value>{
     if receipt["contract"]=="asterion.web-original/1"{immutable_web_receipt(receipt)}else{immutable_nexus_receipt(receipt)}
@@ -60,6 +72,7 @@ fn original_receipt(q:&Value,bytes:u64,mime:&str)->Result<Option<Value>>{
     let Some(receipt)=q.get("sourceReceipt")else{return Ok(None)};
     if receipt["contract"]=="asterion.web-original/1"{
         immutable_web_receipt(receipt)?;
+        if receipt["sourceKind"]=="HTTPS-PINNED"&&receipt["remoteSha256"]!=receipt["originalSha256"]{return Err("E_INTEGRITY: actual independently pinned HTTPS digest differs".into());}
         if receipt["originalBytes"]!=bytes||receipt["mime"]!=mime||receipt["originalSha256"]!=q["expectedSha256"]||receipt["purpose"]!="research"||
             receipt["sourceGroups"].as_array().is_none_or(Vec::is_empty)||!receipt["metadata"].is_object(){return Err("E_INTEGRITY: exact acquired web original bytes, provenance and research rights required".into());}
         original_live(Some(receipt))?;return Ok(Some(receipt.clone()));
@@ -277,7 +290,7 @@ impl NativeSession{
         let admitted=["image/png","image/apng","image/jpeg","image/webp","image/gif","image/tiff","model/gltf-binary",
             "audio/wav","audio/flac","audio/ogg","audio/mpeg","video/mp4","video/webm","application/zip","text/plain",
             "application/pdf","application/octet-stream","application/vnd.openxmlformats-officedocument.wordprocessingml.document"];
-        if !admitted.contains(&mime){return Err("E_TYPE: conventional input media type".into());}
+        if !admitted.contains(&mime)&&!research_text_mime(mime){return Err("E_TYPE: conventional input media type".into());}
         budget.charge(1,0)?;
         #[cfg(target_os="android")]
         let mut input=android_original_pipe::open(path)?;
