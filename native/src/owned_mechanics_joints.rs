@@ -76,6 +76,81 @@ fn swing_twist(profile:&Value,q:[Range;4],b:&mut Budget,c:&AtomicBool)->Result<V
     Ok(swing.add(inside(twist,limits[0],limits[1])))
 }
 
+fn cross(first:[Range;3],second:[Range;3])->[Range;3]{
+    std::array::from_fn(|i|first[(i+1)%3].mul(second[(i+2)%3]).sub(first[(i+2)%3].mul(second[(i+1)%3])))
+}
+fn unit(vector:[Range;3],b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;3]>>{
+    let norm=super::interval::sqrt_range(norm_sq(vector),b,c)?;
+    Ok((norm.defined&&norm.low>0.).then(||vector.map(|v|v.div(norm))))
+}
+fn conjugate_product(q:[Range;4],z:[Range;4])->([Range;3],Range){
+    let p=[q[0],q[1],q[2]];let v=[z[0],z[1],z[2]];let cross=cross(p,v);
+    (std::array::from_fn(|k|q[3].mul(v[k]).sub(z[3].mul(p[k])).sub(cross[k])),
+        q[3].mul(z[3]).add(dot(p,v)))
+}
+fn elliptical_swing(profile:&Value,q:[Range;4],b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
+    b.charge(192,c)?;
+    let reference=array::<4>(&profile["referenceQuaternion"])?.map(Range::exact);
+    let primary=array::<3>(&profile["axisInReferenceFrame"])?.map(Range::exact);
+    let preferred=array::<3>(&profile["majorDirectionInReferenceFrame"])?.map(Range::exact);
+    let [major_limit,minor_limit]=array::<2>(&profile["maximumSwingTangents"])?;
+    if major_limit<=0.||minor_limit<=0.||norm_sq(reference).low<=1e-24{
+        return Err("E_TYPE: actual directional joint cone reference and nonzero tangents".into());
+    }
+    let primary=unit(primary,b,c)?.ok_or("E_TYPE: actual nonzero joint primary direction")?;
+    let projection=dot(preferred,primary);
+    let tangent=std::array::from_fn(|i|preferred[i].sub(projection.mul(primary[i])));
+    let major=unit(tangent,b,c)?.ok_or("E_TYPE: independent authored directional joint tangent")?;
+    let minor=cross(primary,major);
+    let (v,w)=conjugate_product(reference,q);
+    // Rotate the authored axis by the relative quaternion without dividing
+    // by its norm. A homogeneous signed cone detects excursions in the
+    // actual anisotropic orientation, independent of quaternion sign.
+    let a=w.square().sub(norm_sq(v));let scale=dot(v,primary).mul(Range::exact(2.));
+    let k=cross(v,primary);
+    let rotated=std::array::from_fn(|i|a.mul(primary[i]).add(scale.mul(v[i])).add(w.mul(k[i]).mul(Range::exact(2.))));
+    let forward=dot(rotated,primary);
+    let x=dot(rotated,major).div(Range::exact(major_limit));
+    let y=dot(rotated,minor).div(Range::exact(minor_limit));
+    Ok(inside(forward,f64::MIN_POSITIVE,f64::INFINITY).add(inside(x.square().add(y.square()).sub(forward.square()),f64::NEG_INFINITY,0.)))
+}
+fn source_derivatives<const N:usize>(expressions:&Value,state:&State<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;N]>>{
+    let rows=expressions.as_array().filter(|v|v.len()==N).ok_or("E_TYPE: actual joint derivative expression extent")?;
+    let mut result=[Range::exact(0.);N];
+    for (i,term) in rows.iter().enumerate(){
+        b.charge(8,c)?;
+        if term.is_number()||term["op"]=="constant"{continue;}
+        if term["op"]!="coordinate"{return Ok(None);}
+        result[i]=(state.velocity)(size(&term["index"])?)?;
+    }
+    Ok(Some(result))
+}
+fn velocity_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'_>,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
+    let mut verdict=Verdict::Proved;
+    if !envelope["maximumAngularSpeedRadiansPerSecond"].is_null(){
+        let limit=real(&envelope["maximumAngularSpeedRadiansPerSecond"])?;
+        if limit<=0.{return Err("E_TYPE: positive authored angular joint rate".into());}
+        let result=if let Some(dq)=source_derivatives::<4>(&joint["rawRotation"],state,b,c)?{
+            let (spin,_)=conjugate_product(q,dq);
+            let scaled=norm_sq(spin).mul(Range::exact(4.));
+            // Normalization derivative removes the radial quaternion
+            // component. The physical speed is 2 ||Im(q* dq)|| / ||q||².
+            let bound=Range::exact(limit).square().mul(norm_sq(q).square());
+            inside(scaled.sub(bound),f64::NEG_INFINITY,0.)
+        }else{Verdict::Unresolved};
+        verdict=verdict.add(result);
+    }
+    if !envelope["maximumTranslationSpeedMetresPerSecond"].is_null(){
+        let limit=real(&envelope["maximumTranslationSpeedMetresPerSecond"])?;
+        if limit<=0.{return Err("E_TYPE: positive authored translation joint rate".into());}
+        let result=if let Some(velocity)=source_derivatives::<3>(&joint["translation"],state,b,c)?{
+            inside(norm_sq(velocity).sub(Range::exact(limit).square()),f64::NEG_INFINITY,0.)
+        }else{Verdict::Unresolved};
+        verdict=verdict.add(result);
+    }
+    Ok(verdict)
+}
+
 fn evaluate_joint(joint:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
     let quaternion=expression::<4>(&joint["rawRotation"],state,program,b,c)?;
     let scale=expression::<3>(&joint["scale"],state,program,b,c)?;
@@ -103,6 +178,8 @@ fn evaluate_joint(joint:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:&
             result=result.add(inside(margin,0.,f64::INFINITY));
         }
         if !envelope["swingTwist"].is_null(){result=result.add(swing_twist(&envelope["swingTwist"],quaternion,b,c)?);}
+        if !envelope["ellipticalSwing"].is_null(){result=result.add(elliptical_swing(&envelope["ellipticalSwing"],quaternion,b,c)?);}
+        result=result.add(velocity_envelope(envelope,joint,quaternion,state,b,c)?);
     }
     if !joint["hingeLimits"].is_null(){
         // Signed hinge limits are not interchangeable with a quaternion cone.
@@ -212,5 +289,35 @@ mod anatomical_envelope_tests{
         assert_eq!(observe([-0.02,0.,-0.03,-1.]).text(),"proved");
         assert_eq!(observe([0.25,0.,0.,1.]).text(),"violating");
         assert_eq!(observe([0.,0.,0.25,1.]).text(),"violating");
+    }
+}
+
+#[cfg(test)]
+mod wp04_directional_joint_source_tests{
+    use super::*;
+    #[test]
+    fn anisotropic_native_joint_envelope_distinguishes_swing_directions(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let profile=json!({"referenceQuaternion":[0,0,0,1],"axisInReferenceFrame":[0,0,1],
+            "majorDirectionInReferenceFrame":[1,0,0],"maximumSwingTangents":[0.5,0.1]});
+        let a=[0.,0.15,0.,1.].map(Range::exact);let z=[0.15,0.,0.,1.].map(Range::exact);
+        assert!(elliptical_swing(&profile,a,&mut b,&c).unwrap()==Verdict::Proved);
+        assert!(elliptical_swing(&profile,a.map(Range::neg),&mut b,&c).unwrap()==Verdict::Proved);
+        assert!(elliptical_swing(&profile,z,&mut b,&c).unwrap()==Verdict::Violating);
+    }
+
+    #[test]
+    fn joint_angular_speed_is_not_computed_from_radial_quaternion_derivative(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let coordinate=|i:usize|Ok(Range::exact([0.,0.,0.,1.,0.][i]));
+        let velocity=|i:usize|Ok(Range::exact([0.,0.,1.,100.,3.][i]));
+        let state=State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(0.))};
+        let joint=json!({"rawRotation":(0..4).map(|i|json!({"op":"coordinate","index":i})).collect::<Vec<_>>(),
+            "translation":[{"op":"coordinate","index":4},0,0]});
+        let q=[0.,0.,0.,1.].map(Range::exact);
+        let mut envelope=json!({"maximumAngularSpeedRadiansPerSecond":2.01,"maximumTranslationSpeedMetresPerSecond":3.01});
+        assert!(velocity_envelope(&envelope,&joint,q,&state,&mut b,&c).unwrap()==Verdict::Proved);
+        envelope["maximumAngularSpeedRadiansPerSecond"]=json!(1.99);
+        assert!(velocity_envelope(&envelope,&joint,q,&state,&mut b,&c).unwrap()==Verdict::Violating);
     }
 }

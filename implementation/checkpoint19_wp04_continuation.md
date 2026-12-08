@@ -868,6 +868,14 @@ continuation. No other branch is merged or changed.
   Signed independent coverage/mismatch bounds gate the editable candidate.
   See `native/src/owned_character_depth_observation.rs`; fixture not run.
 
+- E04 now independently proves directional joint envelopes: an authored
+  anisotropic swing cone in an actual reference basis and optional
+  translation/angular rates over full directed solver cells. Quaternion
+  angular speed removes radial normalization motion; unsupported derivative
+  expression paths abstain. Different swing directions and quaternion sign
+  invariance are covered by source fixtures. No general anatomy profile is
+  inferred or run. See `native/src/owned_mechanics_joints.rs`.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
