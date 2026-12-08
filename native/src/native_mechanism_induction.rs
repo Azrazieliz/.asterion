@@ -541,11 +541,16 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
         }
     }
     let(temporal,temporal_attempted)=temporal_laws(out,ins,samples,budget)?;
+    // Keep stateless explanations as alternatives, but record separately
+    // which hypotheses actually exercise a discovered transition.
+    let temporal_terms=temporal.clone();
     for term in temporal{if !hypotheses.contains(&term){hypotheses.push(term);}}
-    let mut candidates=Vec::new();let mut rejected=Vec::new();let mut trajectory_replays=Vec::new();
+    let mut candidates=Vec::new();let mut rejected=Vec::new();let mut trajectory_replays=Vec::new();let mut recurrent_survivors=Vec::new();
+    let witness_cap=budget.limits.memory_bytes/4;let mut witness_extent=0u64;
     for expr in hypotheses{
         budget.branch()?;
         let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":expr});
+        let recurrent=temporal_terms.contains(&expr);
         let mut counterexamples=Vec::new();let mut residuals=Vec::new();
         let cap=budget.limits.memory_bytes/4;
         for (sample,expected) in samples.iter().zip(&target){
@@ -558,19 +563,31 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
                     }
                     if !measured_match(out,expected,&v,1.0,budget)?{counterexamples.push(json!({"observation":sample.id,"root":sample.root,"partition":if sample.selection{"selection"}else{"fit"},"reason":"nonmatching-output"}));}
                 },
-                Err(e)if e.to_string().starts_with("E_PATH")||e.to_string().starts_with("E_TYPE")=>counterexamples.push(json!({"observation":sample.id,"root":sample.root,"partition":if sample.selection{"selection"}else{"fit"},"reason":"unsupported-row-domain"})),
+                Err(e)if ["E_PATH","E_TYPE","E_NUMERIC","E_RANGE"].iter().any(|prefix|e.to_string().starts_with(prefix))=>counterexamples.push(json!({"observation":sample.id,"root":sample.root,"partition":if sample.selection{"selection"}else{"fit"},"reason":"unsupported-row-domain"})),
                 Err(e)=>return Err(e)
             }
         }
-        if counterexamples.is_empty(){
-            if out.temporal.is_some(){trajectory_replays.push(json!({"body":expr,"residuals":residuals}));}
+        let accepted=counterexamples.is_empty();
+        let witness=json!({"body":expr,"counterexamples":counterexamples,"trajectoryResiduals":residuals,"transitionHypothesis":recurrent});
+        // Account the retained expression, diagnostic and duplicated
+        // alternative/recurrent views before extending the frontier.
+        let extent=value_bytes(&witness,witness_cap,0)?.checked_mul(3).ok_or("E_LIMIT: induction witness extent")?;
+        witness_extent=witness_extent.checked_add(extent).filter(|n|*n<=witness_cap).ok_or("E_RESOURCE_EXHAUSTED: induction witness frontier")?;
+        budget.charge(extent.div_ceil(32)+1,0)?;
+        if accepted{
+            if out.temporal.is_some(){trajectory_replays.push(witness);}
+            if recurrent{recurrent_survivors.push(expr.clone());}
             candidates.push(expr);
-        }else{rejected.push(json!({"body":expr,"counterexamples":counterexamples,"trajectoryResiduals":residuals}));}
+        }else{rejected.push(witness);}
     }
-    let best=candidates.first().ok_or("E_UNIDENTIFIED: no typed structural mapping explains every observed fragment")?.clone();
+    let best=if out.temporal.is_some(){recurrent_survivors.first().or_else(||candidates.first())}else{candidates.first()}
+        .ok_or("E_UNIDENTIFIED: no typed structural mapping explains every observed fragment")?.clone();
+    let transition_supported=!recurrent_survivors.is_empty();
+    let stateless_alternative=candidates.iter().any(|term|!recurrent_survivors.contains(term));
     Ok((best,json!({"path":out.path,"kind":"structural","alternatives":candidates,"rejected":rejected,
         "joinAttempts":join_attempted,"joinFrontierCapped":join_capped,"temporalAttempts":temporal_attempted,
-        "trajectoryReplays":trajectory_replays,"temporalScope":out.temporal.as_ref().map(|t|json!({"initial":t.initial,"schedule":t.schedule,"state":t.state,"scheduleTime":t.time,"tolerance":t.tolerance,"causalIdentification":false})),
+        "trajectoryReplays":trajectory_replays,"temporalScope":out.temporal.as_ref().map(|t|json!({"initial":t.initial,"schedule":t.schedule,"state":t.state,"scheduleTime":t.time,"tolerance":t.tolerance,"causalIdentification":false,
+            "transitionSupported":transition_supported,"statelessAlternativeSurvives":stateless_alternative,"recurrenceIdentified":false})),
         "searchComplete":false,
         "uncertainty":if variable{"observationally-equivalent-structural-mappings"}else{"invariant-observed-fragment"}}),variable))
 }
