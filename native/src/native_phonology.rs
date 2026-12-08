@@ -5,6 +5,8 @@ use crate::{owned_inference::Budget, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
+#[path="native_phonology_fit.rs"]mod fit;
+pub(super) use fit::fit as acquire;
 
 fn text(value: &Value) -> Result<&str> {
     value.as_str().filter(|s| !s.is_empty()).ok_or_else(|| "E_TYPE: nonempty phonological identifier or literal".into())

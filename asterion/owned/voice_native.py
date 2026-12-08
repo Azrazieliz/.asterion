@@ -472,17 +472,22 @@ def voice_program(namespace, plan, operations):
     start = vector(map_(get(var("timeline"), "/segments"), "segment", arithmetic("div", get(var("segment"), "/start_sample"), const(hop))), capacity)
     end = vector(map_(get(var("timeline"), "/segments"), "segment", arithmetic("div", get(var("segment"), "/end_sample"), const(hop))), capacity)
     lattice = plan.get("pronunciation_lattice")
+    lattices = plan.get("pronunciation_lattices")
+    if lattice:
+        lattices = {"defaultLocale":lattice["model"]["locale"],"locales":{lattice["model"]["locale"]:lattice}}
     learned_pronunciation = get(native_invocation(namespace, entries["phonology"], record(
         context_tensor=get(var("encoded"), "/context"), context_mask=get(var("encoded"), "/mask"))), "/result")
     pronunciation_decode = learned_pronunciation
-    if lattice:
-        selected_locale = get(inputs, "/locale", lattice["model"]["locale"])
-        lexical_decode = {"op": "text.resolve-pronunciation", "model": const(lattice["model"]), "policy": const(lattice["policy"]),
-            "request": record(text=var("text"), locale=selected_locale, context=get(inputs, "/pronunciationContext", []))}
-        pronunciation_decode = branch(compare("eq", selected_locale, const(lattice["model"]["locale"])), bind([
-            ("lexicalCandidates", lexical_decode)],
+    requested_locale=get(inputs,"/locale",None)
+    if lattices:
+        selected_locale=branch(compare("eq",requested_locale,const(None)),const(lattices["defaultLocale"]),requested_locale)
+        lexical_decode={"op":"text.resolve-pronunciation","model":get(var("localeProfile"),"/model"),"policy":get(var("localeProfile"),"/policy"),
+            "request":record(text=var("text"),locale=selected_locale,context=get(inputs,"/pronunciationContext",[]))}
+        pronunciation_decode=branch(compare("in",selected_locale,const(list(lattices["locales"]))),bind([
+            ("localeProfile",at(const(lattices["locales"]),selected_locale)),("lexicalCandidates",lexical_decode)],
             branch(and_(get(var("lexicalCandidates"), "/complete"), compare("eq", length(get(var("lexicalCandidates"), "/values")), const(0))),
                 learned_pronunciation, var("lexicalCandidates"))), learned_pronunciation)
+    capture=record(transcript=var("text"),instruction=get(inputs,"/instruction"),sourceScore=get(inputs,"/score",None))
     values = [
         ("deliveryMode", get(inputs, "/deliveryMode", "auto")),
         ("deliveryMode", require(compare("in", var("deliveryMode"), const(["auto", "speech", "singing"])),
@@ -493,7 +498,8 @@ def voice_program(namespace, plan, operations):
         ("text", branch(compare("eq", get(inputs, "/transcript", None), const(None)),
             branch(compare("eq", var("source_transcription"), const(None)), get(inputs, "/instruction"), get(var("source_transcription"), "/text")), get(inputs, "/transcript"))),
         ("text", require(and_(compare("gt", length(var("text")), const(0)), compare("le", length(var("text")), const(plan["maximum_transcript_characters"]))), var("text"), "complete-vocal-transcript-resource-profile")),
-        ("encoded", get(native_invocation(namespace, entries["context"], record(captured_context=record(transcript=var("text"), instruction=get(inputs, "/instruction"), sourceScore=get(inputs, "/score", None)))), "/result")),
+        ("encoded", get(native_invocation(namespace, entries["context"], record(captured_context=branch(compare("eq",requested_locale,const(None)),
+            capture,merge(capture,record(locale=requested_locale))))), "/result")),
         ("decoded", pronunciation_decode),
         ("pronunciation", get(call("choose", var("decoded"), get(inputs, "/seed"), const(True)), "/value")),
         ("phonology_order", monotone),

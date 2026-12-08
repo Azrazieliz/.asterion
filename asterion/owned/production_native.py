@@ -424,6 +424,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-room-decay-acquisition":
         from .room_decay_native import compile_room_decay
         return compile_room_decay(namespace,plan,operations)
+    if plan.get("kind") == "native-pronunciation-acquisition":
+        from .pronunciation_acquisition_native import compile_pronunciation_acquisition
+        return compile_pronunciation_acquisition(namespace,plan,operations)
     if plan.get("kind") == "native-recognition-calibration":
         from .recognition_calibration_native import compile_recognition_calibration
         return compile_recognition_calibration(namespace,plan,operations)

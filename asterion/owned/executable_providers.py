@@ -211,7 +211,7 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E05":
                 defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto")
             elif item.derivative=="E06":
-                defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True,deliveryMode="auto")
+                defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True,deliveryMode="auto",locale=None,pronunciationContext=[])
             elif item.derivative=="E07":
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
                                 memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],
@@ -635,6 +635,24 @@ class ExecutableNativeConstructor:
                         from .phonology import lexicon_profile
                         plan["pronunciation_lattice"]=lexicon_profile(assets["pronunciation_lattice"],inventory,actual,
                             maximum_scalars=plan["maximum_transcript_characters"])
+                    if "pronunciation_lattices" in assets:
+                        from .phonology import lexicon_profiles
+                        if "pronunciation_lattice" in assets:
+                            raise OwnedFault("invalid_profile","Voice pronunciation has two incompatible defaults")
+                        plan["pronunciation_lattices"]=lexicon_profiles(assets["pronunciation_lattices"],inventory,actual,
+                            maximum_scalars=plan["maximum_transcript_characters"])
+                        controls.append({"id":"locale","label":"Pronunciation language","type":"choice",
+                            "default":plan["pronunciation_lattices"]["defaultLocale"],"options":[{"value":locale,"label":locale}
+                                for locale in sorted(plan["pronunciation_lattices"]["locales"])]})
+                    if "pronunciation_acquisition" in profile:
+                        from .pronunciation_acquisition_native import policy as pronunciation_policy
+                        fit=pronunciation_policy(profile["pronunciation_acquisition"],plan["maximum_transcript_characters"])
+                        decode_text=codec(prefix+"pronunciation-original","text",kernel="media.decode",maximumBytes=fit["maximumSourceBytes"])
+                        fit_operation="acquire/native/E06-pronunciation/"+label
+                        plans.append({**plan,"operation":fit_operation,"kind":"native-pronunciation-acquisition","mode":"deterministic",
+                            "entries":{"text_decode":decode_text},"input_defaults":{},"pronunciation_fit_policy":fit,"pronunciation_inventory":sorted(inventory),
+                            "contract":contract(fit_operation,["evidence","locale"],["state","pronunciationLattice","scope","measurement","independentlyAccepted"],
+                                nullable=("pronunciationLattice",))})
                     from .gesture_native import gesture_policy,gesture_model
                     plan["gesture_policy"]=gesture_policy(assets["gesture_acquisition"])
                     plan["gesture_model"]=gesture_model(assets["gesture_model"],actual)
@@ -1059,6 +1077,8 @@ class ExecutableNativeConstructor:
             assembly.data["recognitionCalibrationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-recognition-calibration"]
         if item.derivative in ("E06","E09"):
             assembly.data["gestureAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-gesture-acquisition"]
+        if item.derivative=="E06":
+            assembly.data["pronunciationAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-pronunciation-acquisition"]
         if item.derivative == "E09":
             assembly.data["portableProviderOperations"] = {derivative:[plan["operation"] for plan in plans
                 if plan.get("kind") == "native-neutral-file" and plan["derivative"] == derivative] for derivative in DERIVATIVES}

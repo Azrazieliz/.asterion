@@ -58,6 +58,21 @@ def lexicon_profile(value, inventory, evidence, *, maximum_scalars):
     return {"model": model, "policy": policy}
 
 
+def lexicon_profiles(values, inventory, evidence, *, maximum_scalars):
+    """Keep distinct acquired locale authorities, not a joined default lexicon."""
+    if not isinstance(values, dict) or set(values) != {"defaultLocale", "locales"}:
+        raise OwnedFault("invalid_profile", "Multilingual pronunciation needs an explicit default and locale map")
+    locale_map = values["locales"]
+    if (not isinstance(locale_map, dict) or not locale_map or not isinstance(values["defaultLocale"],str) or
+            values["defaultLocale"] not in locale_map or any(not isinstance(locale,str) or not locale or
+                not isinstance(entry,dict) or not isinstance(entry.get("model"),dict) or locale!=entry["model"].get("locale")
+                for locale,entry in locale_map.items())):
+        raise OwnedFault("invalid_profile", "Each lexical scope must match its actual acquired locale")
+    return {"defaultLocale": values["defaultLocale"], "locales": {
+        locale: lexicon_profile(entry, inventory, evidence, maximum_scalars=maximum_scalars)
+        for locale, entry in locale_map.items()}}
+
+
 def score_schema(*, maximum_notes, maximum_text, label_bytes):
     integer = {"type": "integer", "minimum": 0, "maxDigits": 20}
     clock = object_schema({"numerator": integer, "denominator": {**integer, "minimum": 1}})
