@@ -86,9 +86,14 @@ fn check_pin(c:&Value,action:&Value,hit:&Value,pin:&Value)->Result<()>{
         if action["media"]=="image"&&!provider["imageOrigins"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str().is_some_and(|origin|locator.strip_prefix(origin).is_some_and(|tail|tail.starts_with('/'))))){
             return Err("E_PERMISSION: image is outside owner-approved HTTPS original origins".into());
         }
-        if action["media"]=="text"&&!locator.starts_with(&format!("{}?",operative::field(provider,"api")?)){return Err("E_PERMISSION: text revision locator is outside exact authorized API".into());}
+        if action["media"]=="text"&&!locator.starts_with(format!("{}?",operative::field(provider,"api")?).as_str()){return Err("E_PERMISSION: text revision locator is outside exact authorized API".into());}
         positive(pin,"originalBytes",positive(c,"maximumOriginalBytes",1<<34)?)?;
-        if !groups(pin)?.contains(&label(hit,"sourceGroup",512)?){return Err("E_EVIDENCE: exact original web lineage required".into());}
+        let group=label(hit,"sourceGroup",512)?;
+        let approved=label(provider,"lineageGroup",512)?;
+        let lineage=groups(pin)?;
+        if group!=approved||!lineage.contains(&approved)||!lineage.contains(&format!("content-sha1:{sha}")){
+            return Err("E_EVIDENCE: exact approved web lineage and remote original hash required".into());
+        }
         let mime=label(pin,"mime",256)?;
         if (action["media"]=="image"&&!mime.starts_with("image/"))||(action["media"]=="text"&&mime!="text/plain"){return Err("E_TYPE: actual web research modality".into());}
         return Ok(());
@@ -184,7 +189,10 @@ impl NativeSession{
                 let accepted=!plan["acceptedReceipt"].is_null();
                 if !pending&&!restoring(s,plan){continue;}
                 let source=&plan["source"];let handle=&source["resource"];
-                let live=source["expires"].as_u64().is_some_and(|v|v>now)&&handle["namespace"].as_str().zip(handle["revision"].as_str())
+                let configuration=self.task_runtime.as_ref().and_then(|v|v.get("research"));
+                let construction_needed=configuration.is_some_and(|c|construction_allowed(c,&plan["pin"]))&&
+                    source["constructionGrantExpires"].as_u64().is_none_or(|n|n<=now);
+                let live=!construction_needed&&source["expires"].as_u64().is_some_and(|v|v>now)&&handle["namespace"].as_str().zip(handle["revision"].as_str())
                     .is_some_and(|(namespace,revision)|self.source_at(namespace,revision).is_ok());
                 if !live{required.push(json!({"key":key,"pin":plan["pin"],"action":plan["action"],"restore":accepted,
                     "nativeIdentity":plan["identity"],"previousResource":handle}));}
