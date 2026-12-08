@@ -328,6 +328,13 @@ continuation. No other branch is merged or changed.
   Local topology-changing correction and material appearance updates are
   separate remaining obligations.
 
+- Independent E04 solid classification now evaluates every declared shell
+  against other admissible solid domains over the directed complete solver
+  interval first, and checks both entry and terminal poses if a full-interval
+  ray is unresolved. Terminal containment cannot be hidden behind a clear
+  entry. Full solid admission still requires independent continuous boundary
+  separation; this does not authorize contact or replace deformation checks.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

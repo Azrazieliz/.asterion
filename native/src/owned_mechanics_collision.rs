@@ -422,7 +422,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     let mut pending=Vec::new();pending.try_reserve_exact(hierarchy.nodes.len().checked_mul(4).ok_or("E_LIMIT: actual pair traversal capacity")?)?;if !hierarchy.nodes.is_empty(){pending.push((0usize,0usize));}
     let possible_pairs=triangles.len().checked_mul(triangles.len().saturating_sub(1)).ok_or("E_LIMIT: actual unordered primitive pair extent")?/2;
     let admitted_pairs=pairs.min(possible_pairs);b.reserve(bytes(admitted_pairs,std::mem::size_of::<Value>())?)?;
-    let mut cells=Vec::new();cells.try_reserve_exact(maximum_cells)?;let mut pair_results=Vec::new();pair_results.try_reserve_exact(admitted_pairs)?;let mut tested=0usize;let mut pruned=0usize;let mut complete=primitives_complete&&solid["state"]=="proved-initially-outside";
+    let mut cells=Vec::new();cells.try_reserve_exact(maximum_cells)?;let mut pair_results=Vec::new();pair_results.try_reserve_exact(admitted_pairs)?;let mut tested=0usize;let mut pruned=0usize;let mut complete=primitives_complete&&matches!(solid["state"].as_str(),Some("proved-outside-throughout-cell"|"proved-endpoints-outside"));
     let mut violating=solid["state"]=="interpenetrating";
     while let Some((first,second))=pending.pop(){b.charge(1,c)?;let a=&hierarchy.nodes[first];let z=&hierarchy.nodes[second];
         if first!=second{if let Some(axis)=a.bounds.separated_by(z.bounds,contact.unwrap_or(0.)){if cells.len()>=maximum_cells{return Err("E_BUDGET: complete swept collision coverage record extent".into());}let represented=(a.end-a.start).checked_mul(z.end-z.start).ok_or("E_LIMIT: separated pair cell extent")?;

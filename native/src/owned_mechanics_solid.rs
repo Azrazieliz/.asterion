@@ -1,4 +1,4 @@
-//! Initial containment over the actual declared solid domains. A successful
+//! Swept-cell and endpoint containment over actual declared solid domains. A successful
 //! ray is transverse to every possible source triangle in its directed
 //! endpoint enclosure; ambiguous edge/plane cases stay unresolved. Pairwise
 //! continuous boundary separation is still required by the parent verifier.
@@ -96,27 +96,85 @@ pub(super) fn verify(source:&Value,triangles:&[Triangle],hierarchy:&Hierarchy,ve
             "solidRule":if domain.solid{Some(if domain.nonzero{"nonzero"}else{"even-odd"})}else{None}});
         record.as_object_mut().ok_or("E_INVARIANT: actual topology record")?.insert("physicalSource".into(),copy(domain.physical,b,c)?);topology.push(record);
     }
-    let has_solids=domains.values().any(|domain|domain.solid);let mut classifications=Vec::new();let mut retained_directions=Vec::new();let mut all_outside=true;let mut overlap=false;
+    let has_solids=domains.values().any(|domain|domain.solid);let mut classifications=Vec::new();let mut retained_directions=Vec::new();let mut all_outside=true;let mut cell_outside=true;let mut overlap=false;
     if has_solids&&all_topology{
         let direction_source=policy["containmentDirections"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: explicit bounded solid-containment directions")?;
         let maximum=size(&policy["maximumContainmentTests"])?;if maximum==0{return Err("E_TYPE: positive solid containment admission".into());}
         b.reserve(bytes(direction_source.len(),24)?.checked_add(bytes(vertices.len(),std::mem::size_of::<Point>())?).ok_or("E_LIMIT: actual initial solid geometry")?)?;
         retained_directions.try_reserve_exact(direction_source.len())?;for direction in direction_source{b.charge(1,c)?;let v=direction.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: solid containment direction extent")?;
             let direction=[real(&v[0])?,real(&v[1])?,real(&v[2])?];if direction==[0.;3]{return Err("E_TYPE: nonzero solid containment ray".into());}retained_directions.push(direction);}
-        let mut start=Vec::new();start.try_reserve_exact(vertices.len())?;for vertex in vertices{start.push(point(vertex,path,time,Range::exact(0.),program,b,c)?);}
+        let mut evaluated=Vec::new();evaluated.try_reserve_exact(vertices.len())?;
         let count=domains.values().try_fold(0usize,|sum,domain|sum.checked_add(domain.shells.len()).ok_or("E_LIMIT: actual connected source shells"))?
             .checked_mul(domains.values().filter(|domain|domain.solid).count()).ok_or("E_LIMIT: actual solid containment pair bound")?;
-        if count>maximum{return Err("E_BUDGET: actual connected-domain containment exceeds its declared proof admission".into());}b.reserve(bytes(count,std::mem::size_of::<Value>())?)?;classifications.try_reserve_exact(count)?;
-        for domain in domains.values(){for(shell,faces)in domain.shells.iter().enumerate(){let sample=triangles[*faces.first().ok_or("E_INVARIANT: actual connected surface shell")?].vertices[0];
-            for target in domains.values().filter(|target|target.solid&&target.name!=domain.name){let mut result=classify(target,sample,triangles,&start,hierarchy,&retained_directions,b,c)?;
-                overlap|=result["state"]=="inside";all_outside&=result["state"]=="outside";b.reserve(1024+domain.name.len()as u64*2)?;
-                let record=result.as_object_mut().ok_or("E_INVARIANT: actual solid containment result")?;record.insert("source".into(),json!(domain.name));record.insert("sourceShell".into(),json!(shell));classifications.push(result);
-            }
-        }}
+        if count>maximum{return Err("E_BUDGET: actual connected-domain containment exceeds its declared per-probe proof admission".into());}
+        let records=count.checked_mul(3).ok_or("E_LIMIT: actual endpoint and swept containment receipts")?;
+        b.reserve(bytes(records,std::mem::size_of::<Value>())?)?;classifications.try_reserve_exact(records)?;
+        // First try to prove containment throughout the enclosing path cell.
+        // On an unresolved necessary relation, observe both actual endpoints.
+        // Looking only at the start misses end-of-step containment, especially
+        // at the terminal pose before a subsequent solver step exists.
+        for (u,label) in [(Range::interval(0.,1.),"full-cell"),(Range::exact(0.),"entry"),(Range::exact(1.),"exit")]{
+            if label!="full-cell"&&(cell_outside||overlap){break;}
+            evaluated.clear();
+            for vertex in vertices{evaluated.push(point(vertex,path,time,u,program,b,c)?);}
+            let mut probe_outside=true;
+            for domain in domains.values(){for(shell,faces)in domain.shells.iter().enumerate(){
+                let sample=triangles[*faces.first().ok_or("E_INVARIANT: actual connected surface shell")?].vertices[0];
+                for target in domains.values().filter(|target|target.solid&&target.name!=domain.name){
+                    let mut result=classify(target,sample,triangles,&evaluated,hierarchy,&retained_directions,b,c)?;
+                    overlap|=result["state"]=="inside";probe_outside&=result["state"]=="outside";b.reserve(2048+domain.name.len()as u64*2)?;
+                    let record=result.as_object_mut().ok_or("E_INVARIANT: actual solid containment result")?;
+                    record.insert("source".into(),json!(domain.name));record.insert("sourceShell".into(),json!(shell));
+                    record.insert("temporalProbe".into(),json!(label));record.insert("parameterEnclosure".into(),json!([u.low,u.high]));
+                    classifications.push(result);
+                }
+            }}
+            if label=="full-cell"{cell_outside=probe_outside;}
+            else{all_outside&=probe_outside;}
+        }
+
     }
     b.reserve(bytes(retained_directions.len(),256)?.checked_add(8192).ok_or("E_LIMIT: actual solid certificate header")?)?;
-    let mut result=json!({"schema":"asterion.mechanical-solid-verification/1","state":if !all_topology{"invalid-topology"}else if overlap{"interpenetrating"}else if all_outside{"proved-initially-outside"}else{"unresolved"},
-        "scope":"every-connected-bound-surface-shell-against-every-other-declared-solid","initialParameter":0.,"directions":retained_directions,
+    let mut result=json!({"schema":"asterion.mechanical-solid-verification/1","state":if !all_topology{"invalid-topology"}else if overlap{"interpenetrating"}else if cell_outside{"proved-outside-throughout-cell"}else if all_outside{"proved-endpoints-outside"}else{"unresolved"},
+        "scope":"every-connected-bound-surface-shell-against-every-other-declared-solid",
+        "temporalPolicy":"full-cell rays first; entry and exit on unresolved; continuous boundary separation remains independent",
+        "directions":retained_directions,
         "requiresContinuousBoundarySeparation":true,"compositeWelds":"independent-component-identities-are-not-implicitly-welded","empiricalAcceptance":"pending"});
     let output=result.as_object_mut().ok_or("E_INVARIANT: actual solid verification")?;output.insert("topology".into(),Value::Array(topology));output.insert("containment".into(),Value::Array(classifications));Ok(result)
+}
+
+#[cfg(test)]
+mod endpoint_tests{
+    use super::*;
+    #[test]
+    fn terminal_shell_inside_a_solid_is_not_hidden_by_outside_entry(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<23);
+        let fixed=[[0.,0.,0.],[4.,0.,0.],[0.,4.,0.],[0.,0.,4.]];
+        let mut vertices=fixed.into_iter().map(|p|json!({"source":{"component":"solid"},
+            "position":p.map(|v|json!({"op":"constant","value":v}))})).collect::<Vec<_>>();
+        let source_cross=[(0.5,0.5),(0.7,0.5),(0.5,0.7)];
+        vertices.extend(source_cross.into_iter().enumerate().map(|(i,(y,z))|json!({"source":{"component":"moving"},
+            "position":[{"op":"coordinate","index":i},{"op":"constant","value":y},{"op":"constant","value":z}]})));
+        let faces=[[0usize,2,1],[0,1,3],[0,3,2],[1,2,3],[4,5,6]];
+        let mut triangles=Vec::new();
+        for indices in faces{
+            let mut bounds=super::super::Bounds::empty();
+            for index in indices{
+                if index<4{bounds.include(fixed[index].map(Range::exact),0.);}
+                else{let(y,z)=source_cross[index-4];bounds.include([Range::interval(0.5,6.2),Range::exact(y),Range::exact(z)],0.);}
+            }
+            triangles.push(Triangle{vertices:indices,radius:0.,bounds});
+        }
+        let source=json!({"surfacePhysics":{"solid":{"domain":"solid","solidRule":"even-odd"},"moving":{"domain":"surface"}},
+            "triangles":faces.iter().enumerate().map(|(i,_)|json!({"source":{"component":if i<4{"solid"}else{"moving"}}})).collect::<Vec<_>>()});
+        let previous=[6.,6.1,6.2];let current=[0.5,0.55,0.6];let velocity=[0.;3];
+        let path=Path{previous:&previous,previous_velocity:&velocity,current:&current,current_velocity:&velocity,dt:1.,cubic:false};
+        let hierarchy=Hierarchy::build(&triangles,2,&mut b,&cancel).unwrap();
+        let program=json!({"maximumExpressionNodes":32,"maximumExpressionDepth":8});
+        let policy=json!({"containmentDirections":[[1.,0.,0.]],"maximumContainmentTests":16});
+        let observed=verify(&source,&triangles,&hierarchy,&vertices,&path,0.,&program,&policy,&mut b,&cancel).unwrap();
+        assert_eq!(observed["state"],"interpenetrating");
+        assert!(observed["containment"].as_array().unwrap().iter().any(|row|row["temporalProbe"]=="exit"&&row["state"]=="inside"));
+    }
 }
