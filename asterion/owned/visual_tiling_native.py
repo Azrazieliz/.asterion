@@ -54,8 +54,8 @@ def tiled_program(profile,namespace,plan,operations):
         return resource("conditionImage",codec=C(codec),maximumSourceBytes=C(plan["maximum_source_bytes"]),
             maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]),
             conditioningChannels=C(plan["source_conditioning_channels"]),window=window)
-    def exact_tile(origin):
-        return resource("conditionImage",codec=C("png"),mode=C("exact-source-tile"),
+    def exact_tile(codec,origin):
+        return resource("conditionImage",codec=codec,mode=C("exact-source-tile"),
             maximumSourceBytes=C(plan["maximum_source_bytes"]),maximumPixels=C(p["maximumPixels"]),
             conditioningExtent=C([width,height]),conditioningChannels=C(plan["source_conditioning_channels"]),
             window=C(None),origin=origin)
@@ -112,9 +112,10 @@ def tiled_program(profile,namespace,plan,operations):
             ("sourceLatent",G(invoke("source_codec",R(media=G(V("decoded"),"/pixels"))),"/outputs/latent"))],
             R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),native=G(V("decoded"),"/native"),latent=V("sourceLatent"))))),
         ("editSourceAdmission",T(Q("eq",V("edit"),C(None)),C(True),
-            Require(Both(Q("eq",Len(V("sources")),C(1)),Q("eq",G(V("source"),"/native/mime"),C("image/png")),
+            Require(Both(Q("eq",Len(V("sources")),C(1)),Either(Q("eq",G(V("source"),"/native/mime"),C("image/png")),
+                    Q("eq",G(V("source"),"/native/conditioning/implementation",C(None)),C("authenticated-range-webp-lossless-scanlines"))),
                 Q("eq",G(V("source"),"/native/width"),V("width")),Q("eq",G(V("source"),"/native/height"),V("height"))),
-                C(True),"exact-correction-needs-original-PNG-and-original-oriented-extent"))),
+                C(True),"exact-correction-needs-original-lossless-source-and-original-oriented-extent"))),
         ("flowInputs",R(state=V("noise"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),
         ("overview",G(T(Q("eq",V("source"),C(None)),invoke("flow",V("flowInputs")),
             invoke("flow_source",Merge(V("flowInputs"),R(source=G(V("source"),"/latent"))))),"/outputs/state"))],
@@ -141,7 +142,7 @@ def tiled_program(profile,namespace,plan,operations):
     # retained-source operation, independent of the model's locality claims.
     edit=G(state,"/edit",C(None))
     exact=L([("handle",G(state,"/source/handle")),
-        ("original",exact_tile(List(V("x"),V("y"))))],
+        ("original",exact_tile(T(Q("eq",G(state,"/source/native/mime"),C("image/png")),C("png"),C("webp")),List(V("x"),V("y"))))],
         Require(Both(Q("eq",G(V("original"),"/sourceSha256"),G(state,"/source/sha256")),
             Q("eq",G(V("original"),"/native/width"),G(state,"/width")),
             Q("eq",G(V("original"),"/native/height"),G(state,"/height")),
