@@ -490,7 +490,7 @@ def freeze_conventional_comparison(*, profile, file, actions, exports, observati
                "derivativeTask", "viewSelect", "mediaSelect", "mediaSeek", "audio",
                "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial",
                "viewRecognitionEvidence", "nativeRetainedAnimationCorrection",
-               "nativeRetainedSpatialAnimationCorrection", "nativeRecognitionCorrection"}
+               "nativeRetainedSpatialAnimationCorrection", "nativeRetainedSurfaceCorrection", "nativeRecognitionCorrection"}
     steps, names = [], set()
     for row in actions:
         if not isinstance(row, dict) or set(row) != {"id", "request"} or not isinstance(row["request"], dict):
@@ -506,10 +506,10 @@ def freeze_conventional_comparison(*, profile, file, actions, exports, observati
     readers, artifact_ids, checks, truth = {}, set(), [], {}
     required_types = {
         "K01": {"image/png", "model/gltf-binary", "audio/wav", "audio/flac"},
-        "K04": {"image/png"}, "K05": {"audio/wav", "audio/flac", "audio/mpeg"},
-        "K06": {"image/png", "application/x-ugoira", "application/zip"},
+        "K03": {"image/png", "model/gltf-binary", "application/x-ugoira", "video/quicktime"}, "K04": {"image/png"}, "K05": {"audio/wav", "audio/flac", "audio/mpeg"},
+        "K06": {"image/png", "image/apng", "application/x-ugoira", "application/zip", "video/quicktime"},
         "E01": {"image/png"}, "E02": {"image/png"},
-        "E03": {"model/gltf-binary"}, "E04": {"image/png", "application/x-ugoira", "application/zip", "video/mp4"},
+        "E03": {"model/gltf-binary"}, "E04": {"image/png", "image/apng", "application/x-ugoira", "application/zip", "video/mp4", "video/quicktime"},
         "E05": {"audio/wav", "audio/flac", "audio/mpeg"}, "E06": {"audio/wav", "audio/flac", "audio/mpeg"},
         "E07": {"text/plain", "text/markdown", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
         "E08": {"application/json"}, "E09": {"application/x-asterion", "application/vnd.asterion"},

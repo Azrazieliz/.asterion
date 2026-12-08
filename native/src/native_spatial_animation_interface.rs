@@ -83,7 +83,7 @@ impl NativeSession{
         let exports=native["exports"].as_array().ok_or("E_INTEGRITY: actual spatial export")?;
         let mut selected=exports.iter().filter(|row|row["resource"]==resource);
         let format=operative::field(selected.next().ok_or("E_INTEGRITY: exact spatial artifact export")?,"format")?;
-        if selected.next().is_some()||!matches!(format,"apng"|"gif"|"ugoira"|"mov")||durable&&format!="apng"{
+        if selected.next().is_some()||!matches!(format,"apng"|"gif"|"ugoira"|"mov")||durable&&!matches!(format,"apng"|"mov"){
             return Err("E_INTEGRITY: unsupported or ambiguous retained spatial export".into());
         }
         Ok(Some(Scope{native,construction,resource,retained,operation,steps,frames,durable,format}))

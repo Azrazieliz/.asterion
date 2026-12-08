@@ -716,7 +716,7 @@ final class NativeResultPane {
                         for(Uri uri:uris){String mime=context.getContentResolver().getType(uri);boolean admitted=types.length==0;for(String type:types)if(type.equals(mime)||(type.endsWith("/*")&&mime!=null&&mime.startsWith(type.substring(0,type.length()-1))))admitted=true;
                             if(!admitted)throw new IOException("Original does not match the actual reference slot.");actual.put(new JSONObject(file.importGrantedUri(context,uri,maximum)));}
                         ui.post(()->{if(open&&edit.isShowing()&&g==generation[0]){sources[0]=actual;importing[0]=false;pick.setEnabled(true);producer.setEnabled(true);imported.setText(actual.length()+" retained original reference view(s).");}});
-                    }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()&&g==generation[0]){importing[0]=false;pick.setEnabled(geometry);producer.setEnabled(true);mode.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
+                    }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()&&g==generation[0]){importing[0]=false;pick.setEnabled(mode.getSelectedItemPosition()>=0&&"geometry".equals(modes.get(mode.getSelectedItemPosition())));producer.setEnabled(true);mode.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
                 });
             });
             edit.setOnDismissListener(d->generation[0]++);
@@ -742,7 +742,7 @@ final class NativeResultPane {
                 edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);pick.setEnabled(false);producer.setEnabled(false);mode.setEnabled(false);edit.setCancelable(false);
                 worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));if(result.optJSONObject("correction")==null||!handle.getString("object").equals(result.getJSONObject("correction").optString("source")))throw new IOException("No actual scoped native surface correction returned.");if(!selectedMode.equals(result.getJSONObject("correction").optString("mode"))||result.optJSONObject("surfaceCorrectionEvidence")==null)throw new IOException("The actual enrolled producer did not verify this correction mode.");
                     JSONObject comparison=new JSONObject().put("previousResult",original).put("currentResult",result);ui.post(()->{edit.dismiss();if(open){close();openCorrection.accept(comparison);}});
-                }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.setCancelable(true);edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);pick.setEnabled(true);producer.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
+                }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.setCancelable(true);edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);pick.setEnabled(geometry);producer.setEnabled(true);mode.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
             }catch(Exception e){failure.report(e);}}));edit.show();
         }
         void reviewRecognition(){
