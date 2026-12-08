@@ -29,6 +29,36 @@ fn incidence(faces:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Incidence>{
     }
     Ok(result)
 }
+fn topology_numbers(edges:&Incidence,faces:usize,b:&mut Budget,c:&AtomicBool)->Result<([usize;3],i128)>{
+    fn connect(graph:&mut BTreeMap<u64,Vec<u64>>,[a,z]:Edge){
+        graph.entry(a).or_default().push(z);graph.entry(z).or_default().push(a);
+    }
+    fn count_components(graph:&BTreeMap<u64,Vec<u64>>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+        let mut visited=BTreeSet::new();let mut count=0usize;
+        for &root in graph.keys(){
+            b.charge(4,c)?;
+            if !visited.insert(root){continue;}
+            count+=1;let mut pending=vec![root];
+            while let Some(node)=pending.pop(){
+                b.charge(16,c)?;
+                for &neighbor in &graph[&node]{if visited.insert(neighbor){pending.push(neighbor);}}
+            }
+        }
+        Ok(count)
+    }
+    let(mut surface,mut boundary)=(BTreeMap::new(),BTreeMap::new());
+    for (edge,inc) in edges{
+        b.charge(24,c)?;connect(&mut surface,*edge);
+        if inc.len()==1{connect(&mut boundary,*edge);}
+    }
+    if boundary.values().any(|e|e.len()!=2){return Err("E_TOPOLOGY: actual boundary graph does not consist of complete closed loops".into());}
+    let components=count_components(&surface,b,c)?;
+    let loops=count_components(&boundary,b,c)?;
+    let chi=surface.len()as i128-edges.len()as i128+faces as i128;
+    let double_genus=components as i128*2-loops as i128-chi;
+    if double_genus<0||double_genus%2!=0{return Err("E_TOPOLOGY: actual orientable Euler topology does not identify a genus".into());}
+    Ok(([components,loops,usize::try_from(double_genus/2)?],chi))
+}
 fn authored_map(part:&Value,v:usize,joints:usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<u64,f64>>{
     let weights=part["weights"][v].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual retained weld skin weights")?;
     let ids=part["joint_indices"][v].as_array().filter(|v|v.len()==weights.len()).ok_or("E_EVIDENCE: actual retained weld joint palette")?;
@@ -225,6 +255,33 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
         }
     }
     prove_links(&updated,&retained,b,c)?;
+    let (prior_topology,prior_euler)=topology_numbers(&before,original.len(),b,c)?;
+    let (revised_topology,revised_euler)=topology_numbers(&after,updated.len(),b,c)?;
+    if revised_euler!=prior_euler||revised_topology[1].checked_add(2)!=Some(prior_topology[1]){
+        return Err("E_TOPOLOGY: actual weld must close exactly the selected two boundary rings and preserve Euler characteristic".into());
+    }
+    let fields=["connectedComponents","boundaryLoops","genusSum"];
+    let result_topology=&weld["expectedResultTopology"];
+    for (key,value) in fields.into_iter().zip(revised_topology){
+        if result_topology[key].as_u64()!=Some(u64::try_from(value)?){
+            return Err("E_SCOPE: weld output topology differs from the explicitly authorized result".into());
+        }
+    }
+    let mut retained_requirements=requirements.clone();
+    let mut record=None;
+    for row in retained_requirements["components"].as_array_mut().ok_or("E_SCOPE: exact prior surface topology obligations")?{
+        b.charge(16,c)?;
+        if row["component"]==name&&record.replace(row).is_some(){
+            return Err("E_INTEGRITY: duplicate prior topology authority for selected component".into());
+        }
+    }
+    let record=record.ok_or("E_SCOPE: retained topology requirements for the actual welded component")?;
+    for (i,key) in fields.into_iter().enumerate(){
+        if (!record[key].is_null()||i==0)&&record[key].as_u64()!=Some(u64::try_from(prior_topology[i])?){
+            return Err("E_INTEGRITY: actual prior boundary topology violates the immutable source requirement".into());
+        }
+        record[key]=json!(revised_topology[i]);
+    }
     let mut output=source.clone();
     output["components"][index]["topologyVertices"]=json!(ids.into_iter().map(replacement).collect::<Vec<_>>());
     output["components"][index]["topologyFaces"]=json!(updated);
@@ -232,9 +289,10 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     output["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":
         rows(&output,"components")?.iter().map(|p|json!({"id":p["id"],"topologyVertices":p["topologyVertices"],"uvVertices":p["uvVertices"],
             "sourceVertexWeights":p["sourceVertexWeights"],"sourceFaces":p["sourceFaces"],"charts":p["uvCharts"]})).collect::<Vec<_>>()});
-    Ok(json!({"asset":output,"changedVertices":0,"insertedVertices":0,"topologyChanges":[
+    Ok(json!({"asset":output,"surfaceRequirements":retained_requirements,"changedVertices":0,"insertedVertices":0,"topologyChanges":[
         {"component":name,"operation":"exact-coincident-closed-boundary-weld","retiredToRetainedTopology":remap,
-         "seamIncidence":joined,"changedTopologyFaces":touched,"weldedVertexLinks":"independently checked closed simple cycles"}],
+         "seamIncidence":joined,"changedTopologyFaces":touched,"originalTopology":prior_topology,"revisedTopology":revised_topology,
+         "unchangedEulerCharacteristic":i64::try_from(revised_euler)?,"weldedVertexLinks":"independently checked closed simple cycles"}],
         "untargetedState":"exact render and UV vertices, every source face, unchanged charts, materials, rig and original provenance",
         "authority":"pinned-prior-native-surface"}))
 }
@@ -259,8 +317,10 @@ mod tests{
             "joints":[],"materials":[{"id":"outer"},{"id":"lining"}],"extras":{}},
             "scope":{"schema":"asterion.surface-correction/1","mode":"weld-boundaries","maximumWeldedVertices":4,
                 "regions":[{"component":"shell","faceLabels":["upper","lower"]}],"boundaryWeld":{"component":"shell",
-                    "firstTopologyLoop":[10,11,12,13],"secondTopologyLoop":[20,21,22,23]}},
-            "proposal":null,"surfaceRequirements":{"components":[{"component":"shell","featureEdges":[]}]}})
+                    "firstTopologyLoop":[10,11,12,13],"secondTopologyLoop":[20,21,22,23],
+                    "expectedResultTopology":{"connectedComponents":1,"boundaryLoops":0,"genusSum":0}}},
+            "proposal":null,"surfaceRequirements":{"components":[{"component":"shell","featureEdges":[],
+                "connectedComponents":2,"boundaryLoops":2,"genusSum":0,"targetEdgeLength":0.5,"unrelatedGate":"retained"}]}})
     }
     #[test]
     fn exact_boundary_pair_creates_two_wound_edges_and_closed_cones_without_welding_render_uv_domains(){
@@ -276,6 +336,9 @@ mod tests{
         assert_eq!(after["topologyFaces"][4],json!([11,10,24]));
         assert_eq!(reply["topologyChanges"][0]["seamIncidence"].as_array().unwrap().len(),4);
         assert_eq!(reply["topologyChanges"][0]["changedTopologyFaces"],json!([4,5,6,7]));
+        assert_eq!(reply["surfaceRequirements"]["components"][0]["connectedComponents"],1);
+        assert_eq!(reply["surfaceRequirements"]["components"][0]["boundaryLoops"],0);
+        assert_eq!(reply["surfaceRequirements"]["components"][0]["unrelatedGate"],"retained");
         let output=after["topologyFaces"].as_array().unwrap().iter().map(|t|
             [t[0].as_u64().unwrap(),t[1].as_u64().unwrap(),t[2].as_u64().unwrap()]).collect::<Vec<_>>();
         let mut independent=BTreeMap::new();
@@ -293,6 +356,9 @@ mod tests{
         let mut partial=request();
         partial["scope"]["regions"][0]["faceLabels"]=json!(["upper"]);
         assert!(super::super::apply(&partial,&mut b,&c).is_err());
+        let mut wrong_destination=request();
+        wrong_destination["scope"]["boundaryWeld"]["expectedResultTopology"]["boundaryLoops"]=json!(2);
+        assert!(super::super::apply(&wrong_destination,&mut b,&c).is_err());
         let mut protected=request();
         protected["surfaceRequirements"]["components"][0]["featureEdges"]=json!([{"vertices":[100,101]}]);
         assert!(super::super::apply(&protected,&mut b,&c).is_err());

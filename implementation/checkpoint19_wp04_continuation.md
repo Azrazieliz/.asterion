@@ -1200,6 +1200,12 @@ continuation. No other branch is merged or changed.
   Closed Poisson remains independent. Layered or wholly hidden thin
   geometry and old texture transfer are not inferred. Fixtures not run.
 
+- E03 verified boundary welds now rebind only the expected component,
+  boundary-loop and genus counts to the independently observed result.
+  The actual decoded GLB must satisfy that authorized change while still
+  meeting the unchanged feature, skin and material obligations. Fixture
+  source includes wrong expected topology and was not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
