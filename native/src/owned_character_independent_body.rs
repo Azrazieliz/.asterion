@@ -85,7 +85,28 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&A
             Some(&region["sourceVertexIndices"]),indices,frame,&mut vertices,&mut faces,b,c)?);
     }
     if bare["state"]=="independently-supported-editable-open-bare-body-counterpart"{
-        for (i,patch) in bare["patches"].as_array().ok_or("E_INTEGRITY: actual measured bare body patches")?.iter().enumerate(){
+        let primary=bare["patches"].as_array().ok_or("E_INTEGRITY: actual measured bare body patches")?;
+        let mut patches=Vec::new();
+        b.reserve(u64::try_from(primary.len())?.checked_mul(24).ok_or("E_LIMIT: actual measured native bare body primary references")?)?;
+        patches.extend(primary);
+        if bare["multiViewSupplement"]["state"]=="independent-disjoint-supplemental-bare-body-available"{
+            let alternates=bare["alternateFitCharts"].as_array().ok_or("E_INTEGRITY: exact measured alternate fit charts")?;
+            let locators=bare["multiViewSupplement"]["patches"].as_array().ok_or("E_INTEGRITY: actual independently separated alternate native patches")?;
+            b.reserve(u64::try_from(locators.len())?.checked_mul(96).ok_or("E_LIMIT: actual measured supplemental native geometry references")?)?;
+            let mut seen=BTreeSet::new();
+            for entry in locators{
+                b.charge(32,c)?;
+                let chart=count(&entry["chart"])?;let patch=count(&entry["patch"])?;
+                let record=alternates.get(chart).and_then(|v|v["patches"].as_array()).and_then(|v|v.get(patch))
+                    .ok_or("E_INTEGRITY: exact separately measured supplemental source geometry")?;
+                if !seen.insert((chart,patch))||entry["sourceFitPair"]!=record["sourceFitPair"]||entry["sourceFitBareSha256"]!=record["sourceFitBareSha256"]
+                    ||entry["sourceFitPair"].is_null()||entry["sourceFitBareSha256"].is_null(){
+                    return Err("E_INTEGRITY: preserve exact distinct supplemental first-hit fit provenance".into());
+                }
+                patches.push(record);
+            }
+        }
+        for (i,patch) in patches.into_iter().enumerate(){
             if out.len()>=s.parts{return Err("E_LIMIT: actual independent body source regions".into());}
             b.reserve(512)?;
             let indices=source_face_indices(&patch["actualFaceEvidence"],Some("sourceCandidateFace"),b,c)?;
@@ -481,6 +502,22 @@ mod tests{
         assert_eq!(stitched["nativeBody"]["components"][0]["vertices"][1],json!(z));
         assert_eq!(stitched["glbVerification"]["state"],"unavailable-body-glb-coordinate-shift");
         assert!(stitched["glb"].is_null());
+    }
+    #[test]
+    fn exact_supplemental_locator_contributes_native_source_pinned_geometry_to_body_assembly(){
+        let source=json!([visible(2,[[0.,0.,1.],[0.5,0.,1.],[0.,0.5,1.]])]);
+        let mut patched=bare(6,[[2.,0.,1.],[2.5,0.,1.],[2.,0.5,1.]]);
+        let mut second=bare(8,[[4.,0.,1.],[4.5,0.,1.],[4.,0.5,1.]]);
+        second["patches"][0]["sourceFitPair"]=json!("alternate-measured-root");
+        second["patches"][0]["sourceFitBareSha256"]=json!("a".repeat(64));
+        patched["alternateFitCharts"]=json!([second]);
+        patched["multiViewSupplement"]=json!({"state":"independent-disjoint-supplemental-bare-body-available","patches":[
+            {"chart":0,"patch":0,"sourceFitPair":"alternate-measured-root","sourceFitBareSha256":"a".repeat(64)}]});
+        let result=apply(&source,&patched,&json!({"frame":"world"})).unwrap();
+        assert_eq!(result["nativeBody"]["components"].as_array().unwrap().len(),3);
+        assert!(result["partSourceEvidence"].as_array().unwrap().iter().any(|row|row["sourceFaceIndices"]==json!([8])));
+        patched["multiViewSupplement"]["patches"][0]["sourceFitPair"]=json!("not-the-actual-original");
+        assert!(apply(&source,&patched,&json!({"frame":"world"})).is_err());
     }
     #[test]
     fn conventional_binary32_loss_never_mutates_or_invalidates_the_exact_editable_source_body(){

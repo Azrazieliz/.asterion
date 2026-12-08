@@ -136,6 +136,18 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
         if not isinstance(primary,str) or pins.get(primary,{}).get("partition")!="fit":
             fail("unscoped_character_membership", "Only the enrolled fit capture may seed actual bare-body topology")
         spec={"schema":counterpart["schema"], "primaryFitPair":primary}
+        alternates=counterpart.get("alternateFitPairs")
+        if alternates is not None:
+            if (not isinstance(alternates,list) or not 1<=len(alternates)<=4
+                    or any(not isinstance(root,str) or root==primary or pins.get(root,{}).get("partition")!="fit"
+                        for root in alternates) or len(set(alternates))!=len(alternates)):
+                fail("unscoped_character_membership", "Alternate hidden geometry may use only distinct separately enrolled fit originals")
+            comparisons=counterpart.get("maximumSupplementalPatchComparisons")
+            gap=finite(counterpart.get("minimumSupplementalSeparationMetres"))
+            if type(comparisons) is not int or not 1<=comparisons<=1_048_576 or not 0<gap<=0.1:
+                fail("invalid_character_membership", "Bound spatial separation work and strictly positive calibrated independent hidden-patch separation")
+            spec.update(alternateFitPairs=alternates,maximumSupplementalPatchComparisons=comparisons,
+                minimumSupplementalSeparationMetres=gap)
         for name,lo,hi in (
             ("sampleStridePixels",2,32),("maximumWitnessRaysPerView",8,500_000),("maximumCandidateVertices",4,262_144),
             ("maximumCandidateFaces",2,524_288),("maximumIntersectionPairs",1,16_777_216),

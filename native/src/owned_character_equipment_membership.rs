@@ -598,6 +598,34 @@ mod tests{
         }
     }
     #[test]
+    fn actual_second_fit_original_builds_its_own_chart_without_using_first_fit_or_heldout_for_construction(){
+        let (mut request,mut policy,shell)=operation(false);
+        enable_bare_counterpart(&mut request,&mut policy);
+        let mut alternate=pair(2,false,0.);
+        alternate["partition"]=json!("fit");
+        let resource=|role:&str|json!({"sourceRoot":alternate[role]["nativeDepth"]["sourceRoot"],
+            "captureRoot":alternate[role]["evidenceRoot"],"sha256":alternate[role]["nativeDepth"]["sha256"],
+            "encodedBytes":alternate[role]["nativeDepth"]["encodedBytes"]});
+        policy["pairPins"]["paired-study-2"]=json!({"partition":"fit","bare":resource("bare"),"equipped":resource("equipped")});
+        policy["maximumAggregatePairPixels"]=json!(11520);
+        policy["bareCounterpart"]["alternateFitPairs"]=json!(["paired-study-2"]);
+        policy["bareCounterpart"]["maximumSupplementalPatchComparisons"]=json!(65536);
+        policy["bareCounterpart"]["minimumSupplementalSeparationMetres"]=json!(0.001);
+        let alternate_pin=alternate["bare"]["nativeDepth"]["sha256"].clone();
+        request["membershipPairs"].as_array_mut().unwrap().push(alternate);
+        let output=classify_fixture(&request,&policy,&shell).unwrap();
+        let body=&output["observedBareBodyCounterpart"];
+        assert_eq!(body["sourceFitPair"],"paired-study-0");
+        let chart=&body["alternateFitCharts"][0];
+        assert_eq!(chart["sourceFitPair"],"paired-study-2");
+        assert_eq!(chart["sourceFitBareSha256"],alternate_pin);
+        let checked=chart["observations"].as_array().unwrap();
+        assert_eq!(checked.len(),2);
+        assert!(checked.iter().any(|row|row["root"]=="paired-study-1"&&row["partition"]=="heldout"));
+        assert!(!checked.iter().any(|row|row["root"]=="paired-study-0"));
+        assert_eq!(body["multiViewSupplement"]["overlappingGeometryMerged"],false);
+    }
+    #[test]
     fn displaced_heldout_bare_body_vetoes_reconstruction_but_does_not_change_equipment_membership(){
         let (mut request,mut policy,shell)=operation_with_bare_offset(false,0.08);
         enable_bare_counterpart(&mut request,&mut policy);

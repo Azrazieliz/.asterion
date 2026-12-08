@@ -8,7 +8,7 @@ use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 pub(super) struct Settings{
-    primary:String,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
+    primary:String,alternates:Vec<String>,supplemental_checks:usize,supplemental_gap:f64,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
     min_check_pixels:usize,min_check_pairs:usize,max_span:f64,max_edge:f64,max_vertex_error:f64,max_disagreement:f64,
 }
 impl Settings {
@@ -18,7 +18,20 @@ impl Settings {
         }
         let primary=scope["primaryFitPair"].as_str().filter(|v|pairs.iter().any(|pair|pair.root==*v&&!pair.heldout))
             .ok_or("E_EVIDENCE: exact primary fit original must not be a heldout pair")?;
-        let out=Self{primary:primary.into(),stride:size(&scope["sampleStridePixels"])?,max_rays:size(&scope["maximumWitnessRaysPerView"])?,
+        let mut alternates=Vec::new();
+        if let Some(rows)=scope.get("alternateFitPairs"){
+            let rows=rows.as_array().filter(|v|(1..=4).contains(&v.len())).ok_or("E_LIMIT: admitted alternate bare-body fit source count")?;
+            for row in rows{
+                let root=row.as_str().filter(|v|*v!=primary&&pairs.iter().any(|pair|pair.root==*v&&!pair.heldout))
+                    .ok_or("E_EVIDENCE: exact alternate bare-body source must be a different fit original")?;
+                if alternates.iter().any(|v|v==root){return Err("E_EVIDENCE: do not repeat alternate bare-body fit originals".into());}
+                alternates.push(root.to_string());
+            }
+        }
+        let supplemental_checks=if alternates.is_empty(){0}else{size(&scope["maximumSupplementalPatchComparisons"])?};
+        let supplemental_gap=if alternates.is_empty(){0.}else{positive(&scope["minimumSupplementalSeparationMetres"])?};
+        if supplemental_checks>1048576||supplemental_gap>0.1{return Err("E_LIMIT: admitted disjoint bare-body supplemental work and separation".into());}
+        let out=Self{primary:primary.into(),alternates,supplemental_checks,supplemental_gap,stride:size(&scope["sampleStridePixels"])?,max_rays:size(&scope["maximumWitnessRaysPerView"])?,
             max_vertices:size(&scope["maximumCandidateVertices"])?,max_faces:size(&scope["maximumCandidateFaces"])?,
             max_pairs:size(&scope["maximumIntersectionPairs"])?,min_fit_pixels:size(&scope["minimumFitPixelsPerFace"])?,
             min_check_pixels:size(&scope["minimumHeldoutPixelsPerFace"])?,min_check_pairs:size(&scope["minimumHeldoutPairs"])?,
@@ -34,7 +47,7 @@ impl Settings {
         Ok(out)
     }
     pub(super) fn retention_for(&self,pair:&Pair<'_>)->Option<usize>{
-        (pair.heldout||pair.root==self.primary).then_some(self.max_rays)
+        (pair.heldout||pair.root==self.primary||self.alternates.iter().any(|root|root.as_str()==pair.root)).then_some(self.max_rays)
     }
 }
 #[derive(Clone,Copy)]
@@ -299,9 +312,35 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
                 if slot.replace(key).is_some(){return Err("E_INTEGRITY: conflicting actual classified equipment regions".into());}
             }
         }
-        let fit=&pairs[primary];let mesh=candidates(s,fit,&clouds[primary],&mapping,b,c)?;
+        let mut output=construct_chart(s,pairs,clouds,primary,&mapping,near,band,frame,b,c)?;
+        if !s.alternates.is_empty(){
+            let mut charts=Vec::new();
+            for root in &s.alternates{
+                b.charge(0,c)?;
+                let i=pairs.iter().position(|v|!v.heldout&&v.root==root.as_str()).ok_or("E_EVIDENCE: exact alternate bare-body fit pair")?;
+                let chart=construct_chart(s,pairs,clouds,i,&mapping,near,band,frame,b,c)?;
+                b.reserve(256)?;
+                charts.push(chart);
+            }
+            let supplemental=select_disjoint(&output["patches"],&charts,s.supplemental_checks,s.supplemental_gap,b,c)?;
+            output["alternateFitCharts"]=Value::Array(charts);
+            output["multiViewSupplement"]=supplemental;
+            if output["multiViewSupplement"]["patches"].as_array().is_some_and(|v|!v.is_empty()){
+                output["state"]=json!("independently-supported-editable-open-bare-body-counterpart");
+            }
+        }
+        Ok(output)
+    })?;
+    let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(retained)?;Ok(result)
+}
+
+fn construct_chart(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],primary:usize,mapping:&[Option<usize>],near:f64,band:usize,frame:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let result=b.with_live_scope(|b|->Result<Value>{
+        let fit=&pairs[primary];let mesh=candidates(s,fit,&clouds[primary],mapping,b,c)?;
         if mesh.faces.is_empty(){
-            return Ok(json!({"state":"unresolved-no-observed-continuous-bare-counterpart-cells","patches":[],
+            return Ok(json!({"state":"unresolved-no-observed-continuous-bare-counterpart-cells","patches":[],"sourceFitPair":fit.root,
                 "canonicalMutation":false,"filledUnknownRegions":false}));
         }
         b.reserve(u64::try_from(mesh.faces.len())?.checked_mul(128).ok_or("E_LIMIT: actual bare candidate mesh and comparison incidence")?)?;
@@ -310,16 +349,21 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
         let (tested,overlap)=tree.surface_intersections(&incidence,s.max_pairs,1,b,c)?;
         let resident=tree.resident_bytes();drop(tree);b.release(resident);
         if !overlap.is_empty(){
-            return Ok(json!({"state":"unresolved-actual-bare-counterpart-self-intersection","patches":[],
+            return Ok(json!({"state":"unresolved-actual-bare-counterpart-self-intersection","patches":[],"sourceFitPair":fit.root,
                 "surfacePair":overlap[0],"canonicalMutation":false,"filledUnknownRegions":false}));
         }
         let mut counts=(0..mesh.faces.len()).map(|_|FitCheck::default()).collect::<Vec<_>>();
         let mut independent=Vec::new();
         for (id,pair) in pairs.iter().enumerate().filter(|(i,p)|*i==primary||p.heldout){
-            let receipt=observe(&mesh,&incidence,pair,&clouds[id],&mapping,&mut counts,s,near,band,b,c)?;
+            let receipt=observe(&mesh,&incidence,pair,&clouds[id],mapping,&mut counts,s,near,band,b,c)?;
             b.reserve(256)?;independent.push(receipt);
         }
-        let patches=extract(&mesh,&counts,s,frame,b,c)?;
+        let mut patches=extract(&mesh,&counts,s,frame,b,c)?;
+        for patch in patches.as_array_mut().ok_or("E_INTEGRITY: actual independently checked bare-body patches")?{
+            b.charge(24,c)?;b.reserve(768)?;
+            patch["sourceFitPair"]=json!(fit.root);
+            patch["sourceFitBareSha256"]=fit.record["bare"]["nativeDepth"]["sha256"].clone();
+        }
         let mut receipt=json!({"schema":"asterion.character-measured-bare-body-counterpart/1",
             "state":if patches.as_array().is_some_and(|p|!p.is_empty()){"independently-supported-editable-open-bare-body-counterpart"}else{"unresolved-insufficient-independent-bare-first-hits-or-open-topology"},
             "actualCandidateFaces":mesh.faces.len(),"actualSelfIntersectionPairsChecked":tested,"sourceFitPair":fit.root,
@@ -332,4 +376,111 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(retained)?;Ok(result)
+}
+
+/// Conservative whole-patch spatial separation includes every measured
+/// vertex's signed-camera/RGB-D reconstruction uncertainty. No surface
+/// matching or selected winner is inferred from spatially conflicting charts.
+fn measured_bounds(patch:&Value,b:&mut Budget,c:&AtomicBool)->Result<[Interval;3]>{
+    let positions=patch["geometry"]["vertices"].as_array().filter(|v|!v.is_empty())
+        .ok_or("E_INTEGRITY: actual independently measured supplemental positions")?;
+    let rays=patch["actualSourceVertexRays"].as_array().filter(|v|v.len()==positions.len())
+        .ok_or("E_INTEGRITY: measured positional uncertainty for every supplemental vertex")?;
+    let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
+    for (p,ray) in positions.iter().zip(rays){
+        b.charge(42,c)?;
+        let p=super::super::tuple::<3>(p)?;
+        let error=ray["worldCoordinateL1UncertaintyMetres"].as_f64().filter(|v|v.is_finite()&&*v>=0.)
+            .ok_or("E_INTEGRITY: actual measured positional uncertainty")?;
+        for i in 0..3{
+            lo[i]=lo[i].min(Interval::exact(p[i]).sub(Interval::exact(error)).lo);
+            hi[i]=hi[i].max(Interval::exact(p[i]).add(Interval::exact(error)).hi);
+        }
+    }
+    let out=std::array::from_fn(|i|Interval::enclosing(lo[i],hi[i]));
+    if out.iter().any(|v|!v.finite()){return Err("E_INTEGRITY: finite reconstructed position enclosures".into());}
+    Ok(out)
+}
+
+fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,gap:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let mut candidates=Vec::new();
+        let mut envelope=Vec::new();
+        for patch in primary.as_array().ok_or("E_INTEGRITY: primary exact bare-body patches")?{
+            b.reserve(128)?;envelope.push(measured_bounds(patch,b,c)?);
+        }
+        let fixed=envelope.len();
+        for (i,chart) in alternate.iter().enumerate(){
+            let patches=chart["patches"].as_array().ok_or("E_INTEGRITY: alternate measured fit chart patches")?;
+            for (p,patch) in patches.iter().enumerate(){
+                b.reserve(256)?;
+                candidates.push((i,p));
+                envelope.push(measured_bounds(patch,b,c)?);
+            }
+        }
+        let mut retained=Vec::new();let mut rejected=Vec::new();let mut comparisons=0usize;
+        for (i,&(chart,patch)) in candidates.iter().enumerate(){
+            let full=fixed+i;
+            let mut witness=None;
+            for (other,z) in envelope.iter().enumerate(){
+                if full==other{continue;}
+                if comparisons==maximum{
+                    return Ok(json!({"state":"unresolved-incomplete-supplemental-spatial-verification",
+                        "patches":[],"comparisons":comparisons,"allAlternateChartsRetained":true,"overlappingGeometryMerged":false}));
+                }
+                comparisons+=1;b.charge(64,c)?;
+                let a=envelope[full];
+                if !(0..3).any(|axis|Interval::exact(a[axis].lo).sub(Interval::exact(z[axis].hi)).lo>gap
+                    ||Interval::exact(z[axis].lo).sub(Interval::exact(a[axis].hi)).lo>gap){
+                    witness=Some(other);
+                    break;
+                }
+            }
+            b.reserve(1536)?;
+            let locator=json!({"chart":chart,"patch":patch,"sourceFitPair":alternate[chart]["sourceFitPair"],
+                "sourceFitBareSha256":alternate[chart]["sourceFitBareSha256"]});
+            if let Some(other)=witness{
+                let competing=if other<fixed{json!({"primaryPatch":other})}else{
+                    let (chart,patch)=candidates[other-fixed];json!({"chart":chart,"patch":patch})
+                };
+                rejected.push(json!({"candidate":locator,"competesWithinUncertaintyWith":competing}));
+            }else{retained.push(locator);}
+        }
+        let accepted=retained.len();
+        Ok(json!({"state":if accepted>0{"independent-disjoint-supplemental-bare-body-available"}else{"unresolved-no-independently-separated-extra-patches"},
+            "patches":retained,"overlappingAlternatives":rejected,"minimumSeparationMetres":gap,"comparisons":comparisons,
+            "allAlternateChartsRetained":true,"overlappingGeometryMerged":false}))
+    }).and_then(|result|{
+        let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(bytes)?;Ok(result)
+    })
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn patch(x:f64)->Value{
+        json!({"geometry":{"vertices":[[x,0.,1.],[x+0.5,0.,1.],[x,1.,1.]]},
+            "actualSourceVertexRays":[{"worldCoordinateL1UncertaintyMetres":0.001},
+                {"worldCoordinateL1UncertaintyMetres":0.001},{"worldCoordinateL1UncertaintyMetres":0.001}]})
+    }
+    #[test]
+    fn supplemental_adds_only_disjoint_measured_extent_and_preserves_a_near_alternative(){
+        let primary=json!([patch(0.)]);
+        let charts=[json!({"sourceFitPair":"alternate-measured-native-view","sourceFitBareSha256":"a".repeat(64),
+            "patches":[patch(0.5025),patch(2.)]})];
+        let result=select_disjoint(&primary,&charts,64,0.001,&mut Budget::new(1<<24,1<<18),&AtomicBool::new(false)).unwrap();
+        assert_eq!(result["patches"][0]["patch"],1);
+        assert_eq!(result["overlappingAlternatives"][0]["candidate"]["patch"],0);
+        assert_eq!(result["overlappingAlternatives"][0]["competesWithinUncertaintyWith"]["primaryPatch"],0);
+        assert_eq!(result["overlappingGeometryMerged"],false);
+    }
+    #[test]
+    fn bounded_supplement_never_uses_an_incomplete_disjoint_proof(){
+        let primary=json!([patch(0.)]);
+        let charts=[json!({"sourceFitPair":"fresh","patches":[patch(2.),patch(4.)]})];
+        let result=select_disjoint(&primary,&charts,1,0.001,&mut Budget::new(1<<24,1<<18),&AtomicBool::new(false)).unwrap();
+        assert_eq!(result["state"],"unresolved-incomplete-supplemental-spatial-verification");
+        assert!(result["patches"].as_array().unwrap().is_empty());
+    }
 }
