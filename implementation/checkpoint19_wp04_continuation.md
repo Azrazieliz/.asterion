@@ -1287,6 +1287,12 @@ continuation. No other branch is merged or changed.
   or unavailable workspace; storage and flux stay separately observed.
   Future nonlinear flux fixture not run.
 
+- K06/E04 continuous event observation now also derives a verified
+  strictly monotone derivative hull for supported nonlinear polynomial
+  predicates from the actual receiving trajectory. A unique timed
+  crossing still requires opposed measured endpoint classifications
+  and a sufficiently small independent bracket. Future fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

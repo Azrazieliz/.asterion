@@ -248,6 +248,38 @@ fn event_rate(expr:&Value,path:&Path<'_>,u:Range,depth:usize,maximum:usize,
         _=>Ok(None),
     }
 }
+fn choose(n:usize,k:usize)->usize{
+    (0..k).fold(1,|acc,i|acc*(n-i)/(i+1))
+}
+fn polynomial_rate(expr:&Value,path:&Path<'_>,time:f64,limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
+    let max_depth=limits[0].min(64);
+    let allocation=bytes(max_depth+1,2048)?;
+    if allocation>b.max_bytes.saturating_sub(b.live_bytes){return Ok(None);}
+    b.reserve(allocation)?;
+    let result=(||->Result<Option<Range>>{
+        let mut visited=0;
+        let Some(form)=flux_polynomial(expr,path,time,0,[max_depth,limits[1]],&mut visited,b,c)?else{return Ok(None);};
+        let Some(degree)=form.degree.checked_sub(1)else{return Ok(Some(ZERO));};
+        let dt=Range::exact(path.dt);
+        let mut low=f64::INFINITY;let mut high=f64::NEG_INFINITY;
+        // Express the derivative in Bernstein form over the full retained
+        // physical interval. The convex hull of these outward controls is
+        // a real enclosure, not a sampled derivative sign check.
+        for j in 0..=degree{
+            let mut coefficient=ZERO;
+            for k in 0..=j{
+                b.charge(16,c)?;
+                let weight=Range::exact(choose(j,k)as f64).div(Range::exact(choose(degree,k)as f64));
+                let power=form.terms[k+1].mul(Range::exact((k+1)as f64)).div(dt);
+                coefficient=coefficient.add(power.mul(weight));
+            }
+            if !coefficient.defined{return Ok(None);}
+            low=low.min(coefficient.low);high=high.max(coefficient.high);
+        }
+        Ok(Some(Range::interval(low,high)))
+    })();
+    b.release(allocation);result
+}
 fn monotone_transition(row:&Value,path:&Path<'_>,start:f64,ends:[Option<bool>;2],threshold:f64,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(width)=row.get("maximumTransitionParameterWidth").map(real).transpose()?else{return Ok(None);};
@@ -257,8 +289,13 @@ fn monotone_transition(row:&Value,path:&Path<'_>,start:f64,ends:[Option<bool>;2]
     let depth=size(&program["continuous"]["maximumDepth"])?;
     if depth==0||depth>53{return Err("E_TYPE: actual monotone event enclosure depth".into());}
     let maximum=size(&program["maximumExpressionDepth"])?;
-    let Some(rate)=event_rate(&row["expression"],path,Range::interval(0.,1.),0,maximum,b,c)?else{return Ok(None);};
-    if !rate.defined||!(if before{rate.low>0.}else{rate.high<0.}){return Ok(None);}
+    let strict=|rate:Range|rate.defined&&(if before{rate.low>0.}else{rate.high<0.});
+    let simple=event_rate(&row["expression"],path,Range::interval(0.,1.),0,maximum.min(64),b,c)?;
+    let polynomial=match simple{
+        Some(value) if strict(value)=>Some(value),
+        _=>polynomial_rate(&row["expression"],path,start,[maximum,size(&program["maximumExpressionNodes"])?],b,c)?,
+    };
+    let Some(rate)=polynomial.filter(|value|strict(*value))else{return Ok(None);};
     let (mut lo,mut hi)=(0.,1.);
     for _ in 0..depth{
         b.charge(8,c)?;
@@ -374,6 +411,20 @@ pub(super) fn step(program:&Value,inputs:&Value,previous:&[f64],previous_velocit
         let actual=integrate(&nonlinear,&path,0.,1e-10,&p,&mut b,&c).unwrap();
         assert!(actual.complete&&actual.range.low<=286./15.&&actual.range.high>=286./15.);
         assert_eq!(actual.method,"analytic-outward-actual-native-polynomial");
+    }
+    #[test]fn actual_nonlinear_polynomial_predicate_can_have_a_unique_verified_exit(){
+        let q0=[1.];let q1=[3.];let v=[2.];let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1_000_000);
+        let path=Path{previous:&q0,previous_velocity:&v,current:&q1,current_velocity:&v,dt:1.,cubic:false};
+        let clock=json!({"start":{"numerator":0,"denominator":1},"end":{"numerator":1,"denominator":1}});
+        let term=json!({"op":"coordinate","index":0});
+        let plan=json!({"eventUnits":"event","eventFrame":"world","events":[{
+            "id":"distance-squared-limit","kind":"exit","activeAtOrBelow":4.,"maximumTransitionParameterWidth":0.001,
+            "expression":{"op":"mul","args":[term,term]}}]});
+        let actual=events(&plan,&path,0.,&clock,&json!([1,1]),&program(),&mut b,&c).unwrap();
+        let crossing=&actual["timeline"]["events"][0]["certifiedTransition"];
+        assert_eq!(crossing["transition"],"exit");
+        assert!(crossing["parameter"][0].as_f64().unwrap()<=0.5);
+        assert!(crossing["parameter"][1].as_f64().unwrap()>=0.5);
     }
     #[test]fn a_strict_actual_event_crossing_has_one_certified_time_but_sampled_or_nonmonotone_evidence_does_not(){
         let q0=[0.];let q1=[3.];let v=[3.];let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1_000_000);
