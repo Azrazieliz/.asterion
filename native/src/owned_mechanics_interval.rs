@@ -21,7 +21,7 @@ impl Range{
         let products=[self.low*z.low,self.low*z.high,self.high*z.low,self.high*z.high];if products.iter().any(|v|!v.is_finite()){return Self::unknown();}
         Self::interval(down(products.iter().copied().fold(f64::INFINITY,f64::min)),up(products.iter().copied().fold(f64::NEG_INFINITY,f64::max)))}
     pub fn div(self,z:Self)->Self{if !self.defined||!z.defined||z.low<=0.&&z.high>=0.{return Self::unknown();}self.mul(Self::interval(down(1./z.high),up(1./z.low)))}
-    pub(super) fn square(self)->Self{if !self.defined{return Self::unknown();}if self.low==0.&&self.high==0.{return self;}let minimum=if self.low<=0.&&self.high>=0.{0.}else{self.low.abs().min(self.high.abs())};let maximum=self.low.abs().max(self.high.abs());Self::interval(if minimum==0.{0.}else{down(minimum*minimum).max(0.)},up(maximum*maximum))}
+    pub(crate) fn square(self)->Self{if !self.defined{return Self::unknown();}if self.low==0.&&self.high==0.{return self;}let minimum=if self.low<=0.&&self.high>=0.{0.}else{self.low.abs().min(self.high.abs())};let maximum=self.low.abs().max(self.high.abs());Self::interval(if minimum==0.{0.}else{down(minimum*minimum).max(0.)},up(maximum*maximum))}
     fn power(self,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{let mut result=Self::exact(1.);for _ in 0..n{b.charge(1,c)?;result=result.mul(self);}Ok(result)}
     fn min(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.min(z.low),self.high.min(z.high))}}
     fn max(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.max(z.low),self.high.max(z.high))}}
@@ -136,7 +136,7 @@ pub(crate) fn rotation_increment_enclosure(value:[Range;3],b:&mut Budget,c:&Atom
     Ok([half[0].mul(sin),half[1].mul(sin),half[2].mul(sin),cos])
 }
 
-pub(super) fn atan2_range(y:Range,x:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+pub(crate) fn atan2_range(y:Range,x:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if !x.defined||!y.defined||x.low<=0.&&x.high>=0.&&y.low<=0.&&y.high>=0.{return Ok(Range::unknown());}
     if x.low<0.&&y.low<=0.&&y.high>=0.{return Ok(Range::interval(-pi().high,pi().high));}
     let mut low=f64::INFINITY;let mut high=f64::NEG_INFINITY;let mut valid=true;

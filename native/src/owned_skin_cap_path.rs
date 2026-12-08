@@ -118,6 +118,26 @@ pub(super) fn observe_curve(base:&[[Point;3]],faces:&[[usize;3]],caps:&[usize],p
     }
     Ok((checks,leaves))
 }
+/// Check geometric ratios against the original triangle for an independently
+/// supplied box around each actual decoded vertex on one full time cell.
+pub(super) fn cap_cell_bounds(points:&[Vec3],base:&[[Point;3]],faces:&[[usize;3]],caps:&[usize],p:&Policy,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    for &face in caps{
+        b.charge(256,c)?;
+        let ids=*faces.get(face).ok_or("E_BINDING: actual directed cap face index")?;
+        let original=base.get(face).ok_or("E_BINDING: actual directed cap original face")?.map(exact);
+        let locate=|i:usize|points.get(i).copied().ok_or("E_BINDING: actual directed cap vertex index");
+        let actual=[locate(ids[0])?,locate(ids[1])?,locate(ids[2])?];
+        for i in 0..3{
+            let j=(i+1)%3;
+            if !allowed(norm(sub(actual[j],actual[i]),b,c)?,norm(sub(original[j],original[i]),b,c)?,
+                [p.minimum_edge_ratio,p.maximum_edge_ratio],p.minimum_edge){return Ok(false);}
+        }
+        let area=|triangle:[Vec3;3],b:&mut Budget|norm(cross(sub(triangle[1],triangle[0]),sub(triangle[2],triangle[0])),b,c);
+        if !allowed(area(actual,b)?,area(original,b)?,[p.minimum_area_ratio,p.maximum_area_ratio],p.minimum_area){return Ok(false);}
+    }
+    Ok(true)
+}
 pub(super) fn observe(first:&[Point],last:&[Point],base:&[[Point;3]],faces:&[[usize;3]],caps:&[usize],
     limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let admission=proof_limits(limits,p)?;

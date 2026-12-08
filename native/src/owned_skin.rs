@@ -13,6 +13,7 @@ use std::{collections::{BTreeMap, BTreeSet}, sync::atomic::AtomicBool};
 #[path = "owned_skin_cap_path.rs"] mod cap_path;
 #[path = "owned_skin_cap_arc.rs"] mod cap_arc;
 #[path = "owned_skin_cap_nested.rs"] mod cap_nested;
+#[path = "owned_skin_cap_direct.rs"] mod cap_direct;
 use math::*;
 
 type Point = [f64; 3];
@@ -292,8 +293,9 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
         if let Some(trajectory)=trajectory{
             if !matches!(trajectory["schema"].as_str(),Some("asterion.native-decoded-cap-affine-path-proof/1"|
                 "asterion.native-decoded-cap-affine-or-common-rigid-path-proof/1"|"asterion.native-decoded-cap-local-arc-path-proof/1"|
-                "asterion.native-decoded-cap-relative-rig-path-proof/1"|"asterion.native-decoded-cap-relative-trs-path-proof/1"))||trajectory.as_object().is_none_or(|v|v.len()!=5)||poses.len()<2{
-                return Err("E_SCOPE: signed exact affine cap path with adjacent independently measured poses".into());
+                "asterion.native-decoded-cap-relative-rig-path-proof/1"|"asterion.native-decoded-cap-relative-trs-path-proof/1"|
+                "asterion.native-decoded-cap-directed-trs-path-proof/1"))||trajectory.as_object().is_none_or(|v|v.len()!=5)||poses.len()<2{
+                return Err("E_SCOPE: signed decoded cap path with adjacent independently measured poses".into());
             }
         }
         let mut previous=None::<Vec<Point>>;
@@ -375,10 +377,14 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                     let local_a=array(&poses[ordinal-1]["joints"])?;let local_z=array(&pose["joints"])?;
                     let affine=local_a.len()==local_z.len()&&local_a.iter().zip(local_z).all(|(a,z)|a["rotation"]==z["rotation"]&&a["scale"]==z["scale"])&&
                         cap_path::same_linear_transform(&bank[ordinal-1],matrices,b,c)?;
-                    let common=if config["schema"]!="asterion.native-decoded-cap-affine-path-proof/1"{
+                    let common=if config["schema"]!="asterion.native-decoded-cap-affine-path-proof/1"
+                        &&config["schema"]!="asterion.native-decoded-cap-directed-trs-path-proof/1"{
                         cap_path::common_rigid_action(rig,local_a,local_z,weights,b,c)?
                     }else{None};
-                    path=if let Some(proved)=common{proved}
+                    path=if config["schema"]=="asterion.native-decoded-cap-directed-trs-path-proof/1"{
+                        cap_direct::observe(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
+                            &source_faces,&cap_faces,config,&p,b,c)?
+                    }else if let Some(proved)=common{proved}
                         else if affine{cap_path::observe(first,&positions,&source_faces,&mesh.faces,&cap_faces,config,&p,b,c)?}
                         else if config["schema"]=="asterion.native-decoded-cap-local-arc-path-proof/1"{
                             cap_arc::observe(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,

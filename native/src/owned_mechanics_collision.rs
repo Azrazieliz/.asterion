@@ -412,6 +412,49 @@ fn separating_axis(a:[Point;3],z:[Point;3],first_mid:[[f64;3];3],second_mid:[[f6
     }Ok(None)
 }
 
+/// Independent narrow phase for a complete shell whose vertex enclosures
+/// were computed from another directed native path, not from sampled
+/// positions or the geometry producer's expression coefficients.
+pub(super) fn directed_shell_cell(points:&[[Range;3]],faces:&[[usize;3]],narrow_remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.with_live_scope(|b|{
+        b.reserve(bytes(faces.len(),std::mem::size_of::<Triangle>())?)?;
+        let mut triangles=Vec::new();triangles.try_reserve_exact(faces.len())?;
+        for &vertices in faces{
+            b.charge(128,c)?;
+            let mut bounds=Bounds::empty();
+            let mut a=[[Range::exact(0.);3];3];
+            for (i,vertex) in vertices.into_iter().enumerate(){
+                a[i]=*points.get(vertex).ok_or("E_BINDING: actual directed shell triangle vertex")?;
+                bounds.include(a[i],0.);
+            }
+            if !bounds.valid||!cross(subtract(a[1],a[0]),subtract(a[2],a[0]))
+                .iter().any(|v|v.defined&&(v.low>0.||v.high<0.)){return Ok(false);}
+            triangles.push(Triangle{vertices,radius:0.,bounds});
+        }
+        for (i,a) in triangles.iter().enumerate(){
+            for z in &triangles[i+1..]{
+                b.charge(24,c)?;
+                if a.bounds.separated(z.bounds).is_some(){continue;}
+                *narrow_remaining=narrow_remaining.checked_sub(1)
+                    .ok_or("E_LIMIT: independently decoded swept shell narrow-phase cell grant")?;
+                let left=a.vertices.map(|vertex|points[vertex]);
+                let right=z.vertices.map(|vertex|points[vertex]);
+                let mut shared=None;let mut incidence=0;
+                for ai in 0..3{for zi in 0..3{
+                    if a.vertices[ai]==z.vertices[zi]{incidence+=1;shared=Some((ai,zi));}
+                }}
+                if shared_separation(a,z,left,right,b,c)?.is_some(){continue;}
+                if let (Some(am),Some(zm))=(midpoint(left),midpoint(right)){
+                    if separating_axis(left,right,am,zm,0.,shared.filter(|_|incidence==1),b,c)?.is_some(){continue;}
+                }
+                if incidence==0&&swept_metric(left,right,b,c)?.is_some_and(|m|m.distance.low>0.){continue;}
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })
+}
+
 // Distinct authoring vertices may meet at an isolated, persistent point.
 // Neither identity equality nor agreement at the endpoints is assumed.
 // For each signed cell the exact point must be present in both triangles,

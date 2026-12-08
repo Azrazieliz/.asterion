@@ -2641,3 +2641,20 @@ cells never count. The emitted regions continue through native element
 isolation and the measured bare-body composition. The receipt retains
 the actual pair/subcell incidence. Authored source cases cover genuinely
 complementary, incomplete and conflicting support. No product or tests run.
+
+### Independent directed between-pose E03 cap and shell verification
+
+`owned_skin_cap_direct.rs` now implements the signed
+`asterion.native-decoded-cap-directed-trs-path-proof/1` profile. It
+normalizes decoded original quaternions in directed intervals, composes
+actual hierarchy, bind matrices, weight incidence, shortest arcs,
+positive scale and translation, and independently rebinds posed
+endpoints. Each admitted temporal cell must retain every cap's geometric
+ratios and exclude all additional whole-shell triangle intersections
+except exact native adjacency. This verifier does not rely on a rounded
+producer curve or matching endpoints alone. It abstains on unresolved
+cells or insufficient complete-pair budget. The existing certificate
+paths remain available. Also corrected interval helper visibility
+required by the native cap and spatial verifier call sites. Authored
+future source includes nested arcs, complete cap sweep and changed
+endpoint rejection. No builds or tests run.

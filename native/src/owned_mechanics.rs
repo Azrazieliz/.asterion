@@ -83,6 +83,10 @@ pub(crate) fn verify_reopened_affine_shell(first:&[[f64;3]],last:&[[f64;3]],tria
     Ok(result)
 }
 
+pub(crate) fn verify_directed_shell_cell(points:&[[interval::Range;3]],faces:&[[usize;3]],remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    collision::directed_shell_cell(points,faces,remaining,b,c)
+}
+
 pub(crate) fn verify_reopened_analytic_shell(geometry:&Value,maximum_pairs:usize,
     maximum_cells:usize,maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let vertices=geometry["vertices"].as_array().ok_or("E_SHAPE: actual analytic cap vertices")?.len();
