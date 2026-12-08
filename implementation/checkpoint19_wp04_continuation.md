@@ -2128,6 +2128,15 @@ continuation. No other branch is merged or changed.
   where another RGBA law shares one portable accessor, the conventional
   alternate defers rather than blending a hard visibility event.
 
+- E04 moving-Coulomb proof can now also operate on a separately owner-
+  declared configuration-dependent material-coordinate chart. It
+  independently checks full-cell basis validity and differentiates the
+  actual transported displacement and complete coordinate Jacobian
+  rather than silently freezing a moving generalized basis. This applies
+  to a determinate compliant normal load and a witnessed sliding
+  regime; arbitrary sticking, friction impulses, and ungranted
+  frame semantics remain unresolved.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

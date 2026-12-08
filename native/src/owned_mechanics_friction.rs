@@ -239,13 +239,14 @@ pub(super) fn fixed_affine_friction_frame<'a>(constraint:&'a Value,program:&Valu
     Ok(Some(([&equations[0],&equations[1]],mu,error)))
 }
 
-/// Independent moving-frame path for two authored tangent laws. A
-/// prescribed time-dependent frame has no hidden configuration Jacobian;
-/// coordinate-dependent bases need a separate non-inertial force model.
-pub(super) struct PrescribedFrame<'a>{
+/// Independently bind material-frame tangent coordinates. A frame that
+/// depends on configuration must explicitly own that virtual-work chart;
+/// do not reinterpret an ordinary moving basis as a holonomic force.
+pub(super) struct MovingMaterialFrame<'a>{
     pub basis:[&'a [Value];3],pub displacement:[&'a Value;2],pub coefficient:f64,pub basis_tolerance:f64,
+    pub configuration_dependent:bool,
 }
-pub(super) fn prescribed_tangent_frame<'a>(constraint:&'a Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<PrescribedFrame<'a>>>{
+pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingMaterialFrame<'a>>>{
     let Some(law)=super::optional(constraint,"friction")else{return Ok(None);};
     if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?<=0.
         ||law["unit"]!="m"||law["basis"]!="orthonormal-material-displacement"||real(&law["compliance"])?!=0.
@@ -258,32 +259,42 @@ pub(super) fn prescribed_tangent_frame<'a>(constraint:&'a Value,program:&Value,b
     let Some(displacement)=law["relativeDisplacement"].as_array().filter(|v|v.len()==3)else{return Ok(None);};
     let Some(equations)=law["expressions"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
     let basis=[a.as_slice(),z.as_slice(),n.as_slice()];
-    fn walk(e:&Value,limits:[usize;2],depth:usize,nodes:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Option<bool>>{
+    fn walk(e:&Value,limits:[usize;2],depth:usize,nodes:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Option<u8>>{
         b.charge(4,c)?;
         *nodes=nodes.checked_add(1).ok_or("E_LIMIT: actual time-prescribed frame expression extent")?;
         if depth>limits[0]||*nodes>limits[1]{return Err("E_BUDGET: actual prescribed material frame expression".into());}
         match e["op"].as_str(){
-            Some("coordinate"|"velocity")=>return Ok(None),
-            Some("time")=>return Ok(Some(true)),
+            Some("velocity")=>return Ok(None),
+            Some("coordinate")=>return Ok(Some(2)),
+            Some("time")=>return Ok(Some(1)),
             _=>{}
         }
-        let mut time=false;
+        let mut dependencies=0u8;
         if let Some(args)=e["args"].as_array(){
             for value in args{
                 let Some(term)=walk(value,limits,depth+1,nodes,b,c)?else{return Ok(None);};
-                time|=term;
+                dependencies|=term;
             }
         }
-        Ok(Some(time))
+        Ok(Some(dependencies))
     }
     let limits=[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?];
-    let mut time=false;
+    let mut dependencies=0u8;
     for entry in basis.into_iter().flatten(){
         let mut nodes=0;
         let Some(term)=walk(entry,limits,0,&mut nodes,b,c)?else{return Ok(None);};
-        time|=term;
+        dependencies|=term;
     }
-    if !time{return Ok(None);}
+    if dependencies==0{return Ok(None);}
+    let configuration_dependent=dependencies&2!=0;
+    if configuration_dependent{
+        let frame=&law["frame"];
+        if frame["schema"]!="asterion.native-material-virtual-work-frame/1"||
+            frame["transport"]!="differentiate-signed-material-coordinates"||
+            frame["id"].as_str().is_none_or(str::is_empty){
+            return Ok(None);
+        }
+    }
     let gap=operation(&constraint["expression"],"add",2)?;
     if !dot_binding(&gap[0],n,displacement,b,c)?||!same(&gap[1],&law["normalOffset"],b,c)?
         ||!dot_binding(&equations[0],a,displacement,b,c)?||!dot_binding(&equations[1],z,displacement,b,c)?{
@@ -294,7 +305,7 @@ pub(super) fn prescribed_tangent_frame<'a>(constraint:&'a Value,program:&Value,b
     if coefficient<0.||basis_tolerance<0.||basis_tolerance>=1.{
         return Err("E_TYPE: actual prescribed material friction units and basis tolerance".into());
     }
-    Ok(Some(PrescribedFrame{basis,displacement:[&equations[0],&equations[1]],coefficient,basis_tolerance}))
+    Ok(Some(MovingMaterialFrame{basis,displacement:[&equations[0],&equations[1]],coefficient,basis_tolerance,configuration_dependent}))
 }
 
 pub(super) fn independently_admits_boundary(constraint:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{

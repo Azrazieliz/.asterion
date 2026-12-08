@@ -124,7 +124,7 @@ pub(in crate::owned_mechanics) fn predicate(value:&Value,path:&Path<'_>,start:f6
     Ok(Some(move|u|form.range(u)))
 }
 struct Tangent{affine:[Affine;2],path:[AffinePath;2],coefficient:f64,basis_error:f64}
-struct MovingTangent<'a>{frame:super::super::friction::PrescribedFrame<'a>,support:[Vec<usize>;2]}
+struct MovingTangent<'a>{frame:super::super::friction::MovingMaterialFrame<'a>,support:[Vec<usize>;2]}
 enum Normal<'a>{Affine(Affine,AffinePath),Nonlinear{expression:&'a Value,coordinates:Vec<usize>}}
 struct ForceLaw<'a>{id:&'a str,normal:Normal<'a>,compliance:f64,unilateral:bool,tangent:Option<Tangent>,moving_tangent:Option<MovingTangent<'a>>}
 impl ForceLaw<'_>{
@@ -325,13 +325,19 @@ fn verify_moving_coulomb(model:&MovingTangent<'_>,state:&State<'_>,normal_load:R
     let [x,y,z]=basis;
     let cross=[x[1].mul(y[2]).sub(x[2].mul(y[1])),x[2].mul(y[0]).sub(x[0].mul(y[2])),x[0].mul(y[1]).sub(x[1].mul(y[0]))];
     if residual(dot(cross,z).sub(exact(1.)),model.frame.basis_tolerance)!=Status::Bound{return Ok(None);}
-    // In a signed time-prescribed frame, d(T.r)/dt is the actual
-    // declared material-slip velocity, including the transport term.
-    // The configuration derivative of T vanishes, but the derivative of
-    // the actual generated displacement need not be affine or sparse-free.
+    // In a signed material-coordinate frame, d(T.r)/dt is the
+    // declared slip including transport. The generalized traction
+    // differentiates the whole owned scalar (including T when it is a
+    // configuration-dependent virtual-work chart). Never assume the
+    // frame derivative cancels just because a sampled basis is unit.
     let mut velocities=[exact(0.);2];
     for (i,row) in model.frame.displacement.iter().enumerate(){
         velocities[i]=evaluate_with_rate(row,state,&|_|Ok(exact(0.)),program,b,c)?.1;
+    }
+    if velocities.into_iter().all(zero){
+        // A zero traction is an admissible static-cone candidate. The
+        // full actual residual still needs to pass independently below.
+        return Ok(Some(([exact(0.);2],"zero-slip-zero-tangential-load")));
     }
     let norm=sqrt_range(velocities[0].square().add(velocities[1].square()),b,c)?;
     if !norm.defined||norm.low<=0.{return Ok(None);}
@@ -342,7 +348,8 @@ fn verify_moving_coulomb(model:&MovingTangent<'_>,state:&State<'_>,normal_load:R
         if !gradient.defined{return Ok(None);}
         remaining[slot]=remaining[slot].sub(traction[i].mul(gradient));
     }}
-    Ok(Some((traction,"slide-in-prescribed-moving-material-frame")))
+    Ok(Some((traction,if model.frame.configuration_dependent{"slide-in-signed-holonomic-material-chart"}
+        else{"slide-in-prescribed-moving-material-frame"})))
 }
 impl Problem<'_,'_>{
     fn evaluate(&self,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Local>{
@@ -532,13 +539,13 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
                     };
                     let curves=[a.path(path,time,b,c)?,z.path(path,time,b,c)?];
                     tangent=Some(Tangent{affine:[a,z],path:curves,coefficient,basis_error});
-                }else if let Some(frame)=super::super::friction::prescribed_tangent_frame(source,program,b,c)?{
+                }else if let Some(frame)=super::super::friction::moving_tangent_frame(source,program,b,c)?{
                     let (Some(a),Some(z))=(compliant_support(frame.displacement[0],n,program,b,c)?,
                         compliant_support(frame.displacement[1],n,program,b,c)?)else{
                         return unresolved("actual-moving-friction-displacement-needs-owned-velocity-independent-coordinate-support",b);
                     };
                     moving_tangent=Some(MovingTangent{frame,support:[a,z]});
-                }else{return unresolved("actual-friction-frame-not-independently-fixed-or-time-prescribed",b);}
+                }else{return unresolved("actual-friction-frame-not-independently-fixed-time-prescribed-or-signed-holonomic",b);}
             }
             let law=laws.len();
             let rigid_active=compliance==0.&&matches!(&normal,Normal::Affine(_,gap) if gap.always_zero());
@@ -563,9 +570,11 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             .collect::<Vec<_>>();
         let frames=problem.laws.iter().filter_map(|r|r.tangent.as_ref().map(|frame|
             json!({"constraint":r.id,"coefficient":frame.coefficient,"directedBasisErrorUpper":frame.basis_error}))).collect::<Vec<_>>();
-        let prescribed_frames=problem.laws.iter().filter_map(|r|r.moving_tangent.as_ref().map(|model|
+        let moving_frames=|configuration|problem.laws.iter().filter_map(|r|r.moving_tangent.as_ref()
+            .filter(|model|model.frame.configuration_dependent==configuration).map(|model|
             json!({"constraint":r.id,"coefficient":model.frame.coefficient,"basisTolerance":model.frame.basis_tolerance})))
             .collect::<Vec<_>>();
+        let prescribed_frames=moving_frames(false);let holonomic_frames=moving_frames(true);
         while let Some((left,right,level))=queue.pop(){
             b.charge(12,c)?;
             let live=b.live_bytes;
@@ -600,6 +609,8 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             "frictionFrames":frames,"fixedAffineCoulombProved":overall==Status::Bound&&!frames.is_empty(),
             "timePrescribedFrictionFrames":prescribed_frames,
             "timePrescribedCoulombProved":overall==Status::Bound&&!prescribed_frames.is_empty(),
+            "holonomicMaterialFrictionFrames":holonomic_frames,
+            "holonomicMaterialCoulombProved":overall==Status::Bound&&!holonomic_frames.is_empty(),
             "compliantLoadProved":overall==Status::Bound&&!compliant_rows.is_empty(),"compliantRows":compliant_rows})))
     })();
     b.live_bytes=baseline;
@@ -731,6 +742,24 @@ mod tests{
         assert_eq!(fact["intervals"][0]["frictionState"],json!(["slide-in-prescribed-moving-material-frame"]));
         inputs["forces"][1]=json!(-1.);
         assert_ne!(run(&inputs,&mut b)["state"],"proved");
+
+        fn use_chart_coordinate(e:&mut Value){
+            if e["op"]=="time"{*e=json!({"op":"coordinate","index":1});return;}
+            if let Some(rows)=e.as_array_mut(){for v in rows{use_chart_coordinate(v);}}
+            else if let Some(map)=e.as_object_mut(){for v in map.values_mut(){use_chart_coordinate(v);}}
+        }
+        inputs["forces"][1]=json!(1.);
+        use_chart_coordinate(&mut inputs["constraints"][0]["friction"]);
+        assert_ne!(run(&inputs,&mut b)["state"],"proved");
+        inputs["constraints"][0]["friction"]["frame"]=json!({
+            "schema":"asterion.native-material-virtual-work-frame/1","id":"signed-config-dependent-chart",
+            "transport":"differentiate-signed-material-coordinates"});
+        let chart=run(&inputs,&mut b);
+        assert_eq!(chart["state"],"proved");
+        let chart=&chart["continuousManifoldForceBalance"];
+        assert_eq!(chart["holonomicMaterialCoulombProved"],true);
+        assert_eq!(chart["timePrescribedCoulombProved"],false);
+        assert_eq!(chart["intervals"][0]["frictionState"],json!(["slide-in-signed-holonomic-material-chart"]));
     }
 
     #[test]
