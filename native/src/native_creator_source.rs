@@ -449,6 +449,7 @@ impl NativeSession{
                 let(observed,media)=self.creator_evidence(configuration,&request,&profile,b,cancel)?;
                 if state["plan"]["originalPreservation"]["selector"].is_null(){
                     if let Some(original)=observed.as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction"){
+                        super::verify::check_original_exercise_inputs(&state["plan"],&original["native"],b)?;
                         state["originalSourceCoverage"]=super::verify::original_source_coverage(&original["native"],&state["plan"],b)?;
                     }
                 }
