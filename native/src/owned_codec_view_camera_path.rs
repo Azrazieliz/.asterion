@@ -2,7 +2,7 @@
 //! Animate a translation-only parent, preserving the child camera's exact
 //! admitted static orientation and optical model without proprietary extras.
 use super::{document,index,relative,row,section,View,NAME,Budget,Result,Value};
-use crate::scene_camera_dolly::{Dolly,Interpolation,Key,MAX_KEYS};
+use crate::scene_camera_dolly::{camera_basis,normalized,Dolly,Interpolation,Key,MAX_KEYS};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool,Ordering};
 
@@ -52,7 +52,7 @@ fn accessor<'a>(doc:&Value,bin:&'a[u8],i:usize,kind:&str,width:usize)->Result<(u
     Ok((count,start,bin.get(start..start.checked_add(length).ok_or("E_LIMIT: packed camera view range")?)
         .ok_or("E_EXPORT: complete actual conventional camera path bytes")?))
 }
-struct Observed{view:View,dolly:Dolly,root:usize,child:usize,projection:usize,channel:usize,sampler:usize,input:usize,output:usize,keys_at:usize,positions_at:usize}
+struct Observed{view:View,dolly:Dolly,root:usize,child:usize,projection:usize,channel:usize,sampler:usize,input:usize,output:usize,keys_at:usize,positions_at:usize,rotation:Option<[usize;4]>}
 fn reopen(doc:&Value,raw:&[u8],scene:usize,c:&AtomicBool)->Result<Option<Observed>>{
     let Some(nodes)=doc["nodes"].as_array()else{return Ok(None);};
     let mut root=None;
@@ -66,7 +66,10 @@ fn reopen(doc:&Value,raw:&[u8],scene:usize,c:&AtomicBool)->Result<Option<Observe
     let roots=row(&selected["nodes"])?;
     let parent=&nodes[root];
     let child_id=row(&parent["children"])?;
-    if child_id.len()!=1||parent.as_object().is_none_or(|v|v.len()!=3){return Err("E_EXPORT: camera dolly is an independent translation parent".into());}
+    let rotates=parent.get("rotation").is_some();
+    if child_id.len()!=1||parent.as_object().is_none_or(|v|v.len()!=if rotates{4}else{3}){
+        return Err("E_EXPORT: camera track is an independent authored TRS parent".into());
+    }
     let child=index(&child_id[0])?;
     if child==root||roots.iter().any(|id|id.as_u64()==Some(child as u64)){
         return Err("E_EXPORT: camera dolly child is duplicated or recursively parented".into());
@@ -85,7 +88,7 @@ fn reopen(doc:&Value,raw:&[u8],scene:usize,c:&AtomicBool)->Result<Option<Observe
     let camera=row(&doc["cameras"])?.get(projection).ok_or("E_EXPORT: actual dolly child frustum")?;
     let mut view=View::from_glb(child_node,camera)?;
     if view.eye!=[0.;3]{return Err("E_EXPORT: dolly optical child must have no independent translation".into());}
-    let mut channel=None;
+    let mut channel=None;let mut rotation=None;
     let animations=row(&doc["animations"])?;
     for (a,animation) in animations.iter().enumerate(){
         for (i,channel_row) in row(&animation["channels"])?.iter().enumerate(){
@@ -93,8 +96,13 @@ fn reopen(doc:&Value,raw:&[u8],scene:usize,c:&AtomicBool)->Result<Option<Observe
             let target=&channel_row["target"];
             if target["node"].as_u64()==Some(child as u64){return Err("E_EXPORT: unexpected changing optical child basis".into());}
             if target["node"].as_u64()==Some(root as u64){
-                if a!=0||target["path"]!="translation"||channel.replace(i).is_some(){
-                    return Err("E_EXPORT: one actual translation channel in the primary motion timeline".into());
+                let field=match target["path"].as_str(){
+                    Some("translation")=>&mut channel,
+                    Some("rotation") if rotates=>&mut rotation,
+                    _=>return Err("E_EXPORT: unauthorized conventional production camera path".into()),
+                };
+                if a!=0||field.replace(i).is_some(){
+                    return Err("E_EXPORT: single primary standard channel per camera transform property".into());
                 }
             }
         }
@@ -112,6 +120,19 @@ fn reopen(doc:&Value,raw:&[u8],scene:usize,c:&AtomicBool)->Result<Option<Observe
     let (n,keys_at,keys)=accessor(doc,buffer,input,"SCALAR",1)?;
     let (m,positions_at,positions)=accessor(doc,buffer,output,"VEC3",3)?;
     if n!=m{return Err("E_EXPORT: paired actual camera key and translation cardinality".into());}
+    let raw_rotation=if rotates{
+        let at=rotation.ok_or("E_EXPORT: conventional camera lost actual orientation channel")?;
+        let key=&row(&animations[0]["channels"])?[at];
+        let registered=index(&key["sampler"])?;
+        let channel=row(&animations[0]["samplers"])?.get(registered).ok_or("E_EXPORT: actual camera orientation sampler")?;
+        if index(&channel["input"])?!=input||channel["interpolation"]!=sampler_row["interpolation"]{
+            return Err("E_CLOCK: camera orientation and eye moved to different real clocks or interpolation".into());
+        }
+        let output=index(&channel["output"])?;
+        let (actual,offset,values)=accessor(doc,buffer,output,"VEC4",4)?;
+        if actual!=n{return Err("E_EXPORT: exact orientation key coverage".into());}
+        Some(([at,registered,output,offset],values))
+    }else{None};
     let mut decoded=Vec::new();decoded.try_reserve_exact(n)?;
     for i in 0..n{
         if c.load(Ordering::Relaxed){return Err("E_CANCELLED: actual camera channel sampling".into());}
@@ -120,11 +141,30 @@ fn reopen(doc:&Value,raw:&[u8],scene:usize,c:&AtomicBool)->Result<Option<Observe
             return Err("E_CLOCK: actual decoded production camera keys must start at zero and increase".into());
         }
         let eye=[f32_at(positions,3*i)?,f32_at(positions,3*i+1)?,f32_at(positions,3*i+2)?];
-        decoded.push(Key{rational:ratio(time)?,time:f64::from(time),eye});
+        let orientation=if let Some((_,raw))=raw_rotation{
+            let value=[f32_at(raw,4*i)?,f32_at(raw,4*i+1)?,f32_at(raw,4*i+2)?,f32_at(raw,4*i+3)?];
+            normalized(value)?;Some(value)
+        }else{None};
+        decoded.push(Key{rational:ratio(time)?,time:f64::from(time),eye,orientation});
     }
     view.eye=super::tuple::<3>(&parent["translation"])?.map(super::float);
     if view.eye!=decoded[0].eye.map(f64::from){return Err("E_EXPORT: base camera translation differs from its first actual channel sample".into());}
-    Ok(Some(Observed{view,dolly:Dolly{keys:decoded,interpolation},root,child,projection,channel,sampler,input,output,keys_at,positions_at}))
+    if rotates{
+        let q=super::tuple::<4>(&parent["rotation"])?.map(|v|v as f32);
+        if decoded[0].orientation!=Some(q){
+            return Err("E_EXPORT: base camera orientation differs from sampled orientation at zero".into());
+        }
+        for i in 0..3{
+            for j in 0..3{
+                if view.axes[i][j]!=(if i==j{1.}else{0.}){
+                    return Err("E_EXPORT: rotating camera acquires a competing optical child basis".into());
+                }
+            }
+        }
+        view.axes=camera_basis(normalized(q)?);
+    }
+    Ok(Some(Observed{view,dolly:Dolly{keys:decoded,interpolation},root,child,projection,channel,sampler,input,output,keys_at,positions_at,
+        rotation:raw_rotation.map(|v|v.0)}))
 }
 pub(super) fn read_scene(doc:&Value,raw:&[u8],scene:usize,c:&AtomicBool)->Result<Option<Value>>{
     reopen(doc,raw,scene,c)?.map(|observed|Ok(json!({"camera":observed.view.native()?,"aspectRatio":observed.view.aspect,
@@ -152,7 +192,10 @@ fn verify(expected:&View,track:&Dolly,original:&Value,base:&[u8],out:&[u8],scene
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(u64::try_from(base.len())?,c)?;
     let received=binary(out)?;
-    if !received.starts_with(base)||received.len()!=base.len().checked_add(track.keys.len()*16).ok_or("E_LIMIT: decoded camera append extent")?{
+    let rotates=track.has_orientation();
+    let extra=usize::from(rotates);
+    let sample_bytes=if rotates{32}else{16};
+    if !received.starts_with(base)||received.len()!=base.len().checked_add(track.keys.len()*sample_bytes).ok_or("E_LIMIT: decoded camera append extent")?{
         return Err("E_EXPORT: camera track changed the actual verified base scene binary".into());
     }
     let mut doc=document(out,b,c)?;
@@ -166,8 +209,9 @@ fn verify(expected:&View,track:&Dolly,original:&Value,base:&[u8],out:&[u8],scene
         ||observed.input!=accessors||observed.output!=accessors+1||observed.keys_at!=base.len()
         ||observed.positions_at!=base.len()+track.keys.len()*4||row(&doc["nodes"])?.len()!=nodes+2
         ||row(&doc["cameras"])?.len()!=1||row(&doc["scenes"][scene]["nodes"])?.len()!=original_roots+1
-        ||row(&doc["animations"][0]["channels"])?.len()!=channels+1||row(&doc["animations"][0]["samplers"])?.len()!=samplers+1
-        ||row(&doc["bufferViews"])?.len()!=views+2||row(&doc["accessors"])?.len()!=accessors+2||bytelength(&doc)?!=received.len()
+        ||row(&doc["animations"][0]["channels"])?.len()!=channels+1+extra||row(&doc["animations"][0]["samplers"])?.len()!=samplers+1+extra
+        ||row(&doc["bufferViews"])?.len()!=views+2+extra||row(&doc["accessors"])?.len()!=accessors+2+extra||bytelength(&doc)?!=received.len()
+        ||observed.rotation!=rotates.then_some([channels+1,samplers+1,accessors+2,base.len()+track.keys.len()*16])
         ||observed.dolly.interpolation!=track.interpolation||observed.dolly.keys.len()!=track.keys.len(){
         return Err("E_EXPORT: complete independently decoded source camera incidence".into());
     }
@@ -180,7 +224,7 @@ fn verify(expected:&View,track:&Dolly,original:&Value,base:&[u8],out:&[u8],scene
     for (old,new) in track.keys.iter().zip(&observed.dolly.keys){
         b.charge(96,c)?;
         let source_key=json!({"numerator":old.rational[0],"denominator":old.rational[1]});
-        if !crate::owned_codec::mechanical_glb::exact_clock_key(&source_key,new.time as f32,b,c)?||old.eye!=new.eye{
+        if !crate::owned_codec::mechanical_glb::exact_clock_key(&source_key,new.time as f32,b,c)?||old.eye!=new.eye||old.orientation!=new.orientation{
             return Err("E_EXPORT: actual conventional camera path changed its exact authored clock or eye coordinates".into());
         }
     }
@@ -195,7 +239,10 @@ fn verify(expected:&View,track:&Dolly,original:&Value,base:&[u8],out:&[u8],scene
     if doc!=*original{return Err("E_EXPORT: production camera track modified another original scene authority".into());}
     Ok(json!({"state":"independently-reopened-standard-camera-dolly","exactClockAndEyeSamples":true,
         "actualKeys":track.keys.len(),"maximumDecodedBasisVectorError":axes,"maximumRelativeFrustumError":extent,
-        "sameAnalyticLawBetweenKeys":true,"pixelEquivalence":false,"viewerAutomaticallySelectsCamera":false}))
+        "sameAnalyticLawBetweenKeys":true,"actualStandardRotationChannel":rotates,
+        "rotationEquivalenceScope":if rotates&&track.interpolation==Interpolation::Linear{Some("native-and-conventional-shortest-slerp-playback")}else{None::<&str>},
+        "rotationInterpolation":if rotates&&track.interpolation==Interpolation::Linear{Some("shortest-arc-normalized-quaternion-slerp")}else{None::<&str>},
+        "pixelEquivalence":false,"viewerAutomaticallySelectsCamera":false}))
 }
 pub(super) fn extend(source:&Value,timeline:&Value,base:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let baseline=b.live_bytes;
@@ -208,8 +255,21 @@ pub(super) fn extend(source:&Value,timeline:&Value,base:&[u8],b:&mut Budget,c:&A
         track.validate_extent(scene_times.first().ok_or("E_CLOCK: source scene start")?,scene_times.last().ok_or("E_CLOCK: source scene end")?)?;
         let camera=View::from_source(source)?;
         if camera.eye!=track.keys[0].eye.map(f64::from){return Err("E_BINDING: original fixed camera eye differs from the dolly at zero".into());}
-        let mut keys=Vec::new();let mut positions=Vec::new();
+        let rotates=track.has_orientation();
+        if rotates&&track.interpolation==Interpolation::Linear{
+            for pair in track.keys.windows(2){
+                let a=pair[0].orientation.ok_or("E_BINDING: source camera quaternion start")?.map(f64::from);
+                let z=pair[1].orientation.ok_or("E_BINDING: source camera quaternion end")?.map(f64::from);
+                let dot=crate::native_geometry::exact_affine_enclosure(&a,&z,0.,b,c)?;
+                let margin=8.*f64::from(f32::EPSILON);
+                if dot[0]<=margin&&dot[1]>=-margin{
+                    return Err(crate::owned_codec::mechanical_glb::Unavailable("authored half-turn camera sign is not independently stable across conventional viewers").into());
+                }
+            }
+        }
+        let mut keys=Vec::new();let mut positions=Vec::new();let mut orientations=Vec::new();
         keys.try_reserve_exact(count)?;positions.try_reserve_exact(count*3)?;
+        if rotates{orientations.try_reserve_exact(count*4)?;}
         for key in &track.keys{
             let time=key.time as f32;
             let source_key=json!({"numerator":key.rational[0],"denominator":key.rational[1]});
@@ -217,6 +277,7 @@ pub(super) fn extend(source:&Value,timeline:&Value,base:&[u8],b:&mut Budget,c:&A
                 return Err(crate::owned_codec::mechanical_glb::Unavailable("authored fixed-basis camera clock is not exactly portable binary32").into());
             }
             keys.push(time);positions.extend(key.eye);
+            if let Some(q)=key.orientation{orientations.extend(q);}
         }
         let original=document(base,b,c)?;
         if original.get("cameras").is_some()||row(&original["animations"])?.len()!=1{
@@ -228,9 +289,11 @@ pub(super) fn extend(source:&Value,timeline:&Value,base:&[u8],b:&mut Budget,c:&A
         if bytelength(&original)?!=data.len()||data.len()%4!=0{return Err("E_EXPORT: exact camera append base extent".into());}
         let scene=index(&doc["scene"])?;
         let root=row(&doc["nodes"])?.len();let child=root.checked_add(1).ok_or("E_LIMIT: camera dolly node")?;
-        let [a,u,z]=camera.axes;
+        let [a,u,z]=if rotates{[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]]}else{camera.axes};
         let matrix=[a[0],a[1],a[2],0.,u[0],u[1],u[2],0.,z[0],z[1],z[2],0.,0.,0.,0.,1.];
-        array(&mut doc["nodes"])?.push(json!({"name":ROOT,"translation":camera.eye,"children":[child]}));
+        let mut parent=json!({"name":ROOT,"translation":camera.eye,"children":[child]});
+        if let Some(q)=track.keys[0].orientation{parent["rotation"]=json!(q);}
+        array(&mut doc["nodes"])?.push(parent);
         array(&mut doc["nodes"])?.push(json!({"name":NAME,"matrix":matrix,"camera":0}));
         array(&mut doc["scenes"][scene]["nodes"])?.push(json!(root));
         doc["cameras"]=json!([if camera.ortho{
@@ -238,13 +301,20 @@ pub(super) fn extend(source:&Value,timeline:&Value,base:&[u8],b:&mut Budget,c:&A
         }else{
             json!({"type":"perspective","perspective":{"yfov":camera.extent,"aspectRatio":camera.aspect,"znear":camera.near,"zfar":camera.far}})
         }]);
-        let mut tail=Vec::new();tail.try_reserve_exact(count*16)?;
+        let mut tail=Vec::new();tail.try_reserve_exact(count*(if rotates{32}else{16}))?;
         let input=append(&mut doc,&mut tail,data.len(),&keys,"SCALAR",1)?;
         let output=append(&mut doc,&mut tail,data.len(),&positions,"VEC3",3)?;
         let samplers=array(&mut doc["animations"][0]["samplers"])?;let sampler=samplers.len();
         samplers.push(json!({"input":input,"output":output,"interpolation":match track.interpolation{
             Interpolation::Linear=>"LINEAR",Interpolation::Step=>"STEP"}}));
         array(&mut doc["animations"][0]["channels"])?.push(json!({"sampler":sampler,"target":{"node":root,"path":"translation"}}));
+        if rotates{
+            let output=append(&mut doc,&mut tail,data.len(),&orientations,"VEC4",4)?;
+            let samplers=array(&mut doc["animations"][0]["samplers"])?;let sampler=samplers.len();
+            samplers.push(json!({"input":input,"output":output,"interpolation":match track.interpolation{
+                Interpolation::Linear=>"LINEAR",Interpolation::Step=>"STEP"}}));
+            array(&mut doc["animations"][0]["channels"])?.push(json!({"sampler":sampler,"target":{"node":root,"path":"rotation"}}));
+        }
         let size=data.len().checked_add(tail.len()).ok_or("E_LIMIT: actual production dolly BIN")?;
         doc["buffers"][0]["byteLength"]=json!(size);
         let (_,extent)=crate::native_program::canonical_extent(&doc,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -302,5 +372,22 @@ mod fixtures{
         let mut inexact=source.clone();inexact["dolly"]["times"][1]=time(1,3);
         assert!(extend(&inexact,&timeline,&raw(&input,&[1,2,3,4]),&mut b,&c).unwrap_err()
             .is::<crate::owned_codec::mechanical_glb::Unavailable>());
+
+        let mut rotated=source.clone();
+        let half=std::f64::consts::FRAC_1_SQRT_2;
+        rotated["dolly"]["schema"]=json!("asterion.native-camera-transform-track/1");
+        rotated["dolly"]["orientations"]=json!([[0.,0.,0.,1.],[0.,0.,0.,1.],[0.,half,0.,half]]);
+        let (rotation,proof)=extend(&rotated,&timeline,&raw(&input,&[1,2,3,4]),&mut b,&c).unwrap();
+        assert_eq!(proof["actualStandardRotationChannel"],true);
+        let reopened:Value=serde_json::from_slice(section(&rotation).unwrap().0).unwrap();
+        let restored=reopen(&reopened,&rotation,0,&c).unwrap().unwrap();
+        assert!(restored.rotation.is_some());
+        let basis=restored.dolly.sample_basis(0.75,None).unwrap().unwrap();
+        assert!((basis[2][0]-half).abs()<1e-6&&(basis[2][2]-half).abs()<1e-6);
+        rotated["dolly"]["orientations"][2]=json!([0.,1.,0.,0.]);
+        assert!(extend(&rotated,&timeline,&raw(&input,&[1,2,3,4]),&mut b,&c).unwrap_err()
+            .is::<crate::owned_codec::mechanical_glb::Unavailable>());
+        rotated["dolly"]["interpolation"]=json!("step");
+        assert!(extend(&rotated,&timeline,&raw(&input,&[1,2,3,4]),&mut b,&c).is_ok());
     }
 }

@@ -67,10 +67,11 @@ def mechanical_schema(limits):
         "lighting":object_schema({"ambient":vector(3),"directional":arr(object_schema({"direction":vector(3),"radiance":vector(3)}),limits["lights"]),
             "exposure":positive,"toneMap":{"enum":["linear","aces"]}}),
         "background":arr({"type":"integer","minimum":0,"maximum":255,"maxDigits":3},4,4)})
-    view["properties"]["cameraDolly"]=object_schema({
-        "schema":{"const":"asterion.native-fixed-basis-camera-dolly/1"},
-        "times":arr(time,4096,2),"positions":arr(vector(3),4096,2),
-        "interpolation":{"enum":["linear","step"]}})
+    camera_path_fields={"times":arr(time,4096,2),"positions":arr(vector(3),4096,2),"interpolation":{"enum":["linear","step"]}}
+    view["properties"]["cameraDolly"]={"oneOf":[
+        object_schema({**camera_path_fields,"schema":{"const":"asterion.native-fixed-basis-camera-dolly/1"}}),
+        object_schema({**camera_path_fields,"schema":{"const":"asterion.native-camera-transform-track/1"},"orientations":arr(vector(4),4096,2)}),
+    ]}
     step=object_schema({"time":time,"forces":arr(number,limits["coordinates"],1),"forceRoots":{"oneOf":[{"type":"null"},arr(node,limits["coordinates"],1)]},"damping":nonnegative})
     return object_schema({"bindings":arr(binding,limits["coordinates"],1),"initialCoordinates":arr(number,limits["coordinates"],1),
         "initialVelocity":arr(number,limits["coordinates"],1),"inverseMass":{"oneOf":[{"type":"null"},arr(nonnegative,limits["coordinates"],1),

@@ -2255,8 +2255,14 @@ continuation. No other branch is merged or changed.
   the optional alternate abstains. Signed geometric visibility bounds the
   actual translating eye over linear intervals and checks both camera and
   material STEP state on exact enrolled endpoints. Native STEP raster
-  samples use the same rational clock. Changing orientation/lens and
-  rendered-pixel visibility remain distinct obligations.
+  samples use the same rational clock. Optional authored quaternion
+  rotations now use the same active clip, with independently reopened
+  conventional rotation keys and
+  [shortest-arc glTF interpolation](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#spherical-linear-interpolation).
+  Exact STEP visibility also checks the changed optical basis together
+  with the material endpoint. Continuous rotating-camera visibility,
+  time-varying optics, third-party viewer behavior and rendered-pixel
+  equivalence remain distinct obligations.
 
 - E04 independent manifold force reactions now cover signed
   configuration/time-dependent symmetric positive kinetic metrics and

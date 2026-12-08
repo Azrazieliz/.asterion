@@ -9,9 +9,22 @@ pub(crate) const MAX_KEYS:usize=4096;
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub(crate) enum Interpolation{Linear,Step}
 #[derive(Clone,Copy,Debug)]
-pub(crate) struct Key{pub rational:[u64;2],pub time:f64,pub eye:[f32;3]}
+pub(crate) struct Key{pub rational:[u64;2],pub time:f64,pub eye:[f32;3],pub orientation:Option<[f32;4]>}
 #[derive(Clone,Debug)]
 pub(crate) struct Dolly{pub keys:Vec<Key>,pub interpolation:Interpolation}
+pub(crate) fn normalized(q:[f32;4])->Result<[f64;4]>{
+    let q=q.map(f64::from);
+    let len=q.iter().fold(0f64,|sum,v|sum.hypot(*v));
+    if !len.is_finite()||(len-1.).abs()>2e-6{return Err("E_TYPE: camera orientation needs an actual unit quaternion".into());}
+    Ok(q.map(|v|v/len))
+}
+pub(crate) fn camera_basis(q:[f64;4])->[[f64;3];3]{
+    let [x,y,z,w]=q;
+    // Columns map camera local +X/+Y/+Z into the registered world.
+    [[1.-2.*(y*y+z*z),2.*(x*y+w*z),2.*(x*z-w*y)],
+        [2.*(x*y-w*z),1.-2.*(x*x+z*z),2.*(y*z+w*x)],
+        [2.*(x*z+w*y),2.*(y*z-w*x),1.-2.*(x*x+y*y)]]
+}
 fn compare(a:[u64;2],z:[u64;2])->std::cmp::Ordering{
     (u128::from(a[0])*u128::from(z[1])).cmp(&(u128::from(z[0])*u128::from(a[1])))
 }
@@ -23,12 +36,16 @@ pub(crate) fn exact_time(value:&Value)->Result<[u64;2]>{
 }
 impl Dolly{
     pub(crate) fn count(value:&Value)->Result<usize>{
-        if value["schema"]!="asterion.native-fixed-basis-camera-dolly/1"||value.as_object().is_none_or(|fields|fields.len()!=4){
+        if value["schema"]!="asterion.native-fixed-basis-camera-dolly/1"&&value["schema"]!="asterion.native-camera-transform-track/1"
+            ||value.as_object().is_none_or(|fields|fields.len()!=if value["schema"]=="asterion.native-camera-transform-track/1"{5}else{4}){
             return Err("E_TYPE: exact native authored camera translation timeline".into());
         }
         let count=value["times"].as_array().filter(|v|(2..=MAX_KEYS).contains(&v.len())).map(Vec::len)
             .ok_or("E_LIMIT: admitted authored camera keys")?;
         if value["positions"].as_array().is_none_or(|v|v.len()!=count){return Err("E_BINDING: complete camera eye key clock incidence".into());}
+        if value["schema"]=="asterion.native-camera-transform-track/1"&&value["orientations"].as_array().is_none_or(|v|v.len()!=count){
+            return Err("E_BINDING: complete camera orientation key clock incidence".into());
+        }
         Ok(count)
     }
     pub(crate) fn read(value:&Value,c:&AtomicBool)->Result<Self>{
@@ -51,7 +68,15 @@ impl Dolly{
                 compare(last.rational,rational)!=std::cmp::Ordering::Less||last.time>=time){
                 return Err("E_CLOCK: increasing exact and native camera key clocks starting at zero".into());
             }
-            keys.push(Key{rational,time,eye});
+            let orientation=if value["schema"]=="asterion.native-camera-transform-track/1"{
+                let row=value["orientations"][i].as_array().filter(|v|v.len()==4).ok_or("E_SHAPE: actual camera quaternion key extent")?;
+                let mut q=[0.;4];
+                for (p,value) in q.iter_mut().zip(row){
+                    *p=value.as_f64().filter(|v|v.is_finite()&&v.abs()<=1.).ok_or("E_TYPE: finite actual camera orientation key")? as f32;
+                }
+                normalized(q)?;Some(q)
+            }else{None};
+            keys.push(Key{rational,time,eye,orientation});
         }
         Ok(Self{keys,interpolation})
     }
@@ -73,6 +98,33 @@ impl Dolly{
             else{((1.-mix)*f64::from(first.eye[i])+mix*f64::from(last.eye[i]))as f32});
         if position.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite interpolated camera eye".into());}
         Ok(position)
+    }
+    pub(crate) fn has_orientation(&self)->bool{self.keys[0].orientation.is_some()}
+    pub(crate) fn sample_basis(&self,time:f64,exact_step:Option<[u64;2]>)->Result<Option<[[f64;3];3]>>{
+        if !self.has_orientation(){return Ok(None);}
+        let after=if let Some(rational)=exact_step.filter(|_|self.interpolation==Interpolation::Step){
+            self.keys.partition_point(|key|compare(key.rational,rational)!=std::cmp::Ordering::Greater)
+        }else{self.keys.partition_point(|key|key.time<=time)};
+        let a=self.keys[after.saturating_sub(1)];
+        let Some(q)=a.orientation else{return Err("E_INTEGRITY: missing bound camera orientation".into());};
+        let q=normalized(q)?;
+        if after==0||after==self.keys.len()||self.interpolation==Interpolation::Step||a.time==time{
+            return Ok(Some(camera_basis(q)));
+        }
+        let z=self.keys[after];
+        let mut p=normalized(z.orientation.ok_or("E_INTEGRITY: actual camera orientation key")?)?;
+        let mut cosine=q.into_iter().zip(p).map(|(a,z)|a*z).sum::<f64>();
+        if cosine<0.{p=p.map(|v|-v);cosine=-cosine;}
+        let u=((time-a.time)/(z.time-a.time)).clamp(0.,1.);
+        let cosine=cosine.clamp(0.,1.);
+        let (one,two)=if cosine>=1.-8.*f64::EPSILON{(1.-u,u)}else{
+            let angle=libm::acos(cosine);let sine=libm::sin(angle);
+            (libm::sin((1.-u)*angle)/sine,libm::sin(u*angle)/sine)
+        };
+        let q: [f64;4]=std::array::from_fn(|i|one*q[i]+two*p[i]);
+        let length=q.iter().fold(0f64,|sum,v|sum.hypot(*v));
+        if !length.is_finite()||length==0.{return Err("E_NUMERIC: actual interpolated camera orientation is undefined".into());}
+        Ok(Some(camera_basis(q.map(|v|v/length))))
     }
     pub(crate) fn step_eye(&self,time:[u64;2])->[f32;3]{
         let at=self.keys.partition_point(|key|compare(key.rational,time)!=std::cmp::Ordering::Greater);
@@ -122,9 +174,12 @@ impl Dolly{
         Ok(std::array::from_fn(|i|Range::interval(low[i],high[i])))
     }
     pub(crate) fn value(&self)->Value{
-        json!({"schema":"asterion.native-fixed-basis-camera-dolly/1",
+        let mut record=json!({"schema":if self.has_orientation(){"asterion.native-camera-transform-track/1"}
+                else{"asterion.native-fixed-basis-camera-dolly/1"},
             "times":self.keys.iter().map(|k|json!({"numerator":k.rational[0],"denominator":k.rational[1]})).collect::<Vec<_>>(),
             "positions":self.keys.iter().map(|k|k.eye).collect::<Vec<_>>(),
-            "interpolation":match self.interpolation{Interpolation::Linear=>"linear",Interpolation::Step=>"step"}})
+            "interpolation":match self.interpolation{Interpolation::Linear=>"linear",Interpolation::Step=>"step"}});
+        if self.has_orientation(){record["orientations"]=json!(self.keys.iter().map(|k|k.orientation).collect::<Vec<_>>());}
+        record
     }
 }

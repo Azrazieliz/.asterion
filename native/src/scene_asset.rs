@@ -667,6 +667,13 @@ impl NativeCamera{
         self.fixed_look_direction=Some(self.fixed_look_direction.unwrap_or_else(||sub(self.target,self.position)));
         self.position=eye;
     }
+    fn with_track_sample(&mut self,eye:[f32;3],basis:Option<[[f64;3];3]>){
+        self.with_dolly_eye(eye);
+        if let Some([_,up,back])=basis{
+            self.up=up.map(|axis|axis as f32);
+            self.fixed_look_direction=Some(back.map(|axis|(-axis) as f32));
+        }
+    }
 }
 #[derive(Clone,Debug)]
 pub struct NativeLighting{pub ambient:[f32;3],pub hemisphere:[f32;3],pub directional:Vec<([f32;3],[f32;3])>,pub exposure:f32,pub aces:bool}
@@ -798,6 +805,11 @@ impl Camera{
             triangles.push(([a,b,c],points.map(|v|v.2)));
         }Ok(triangles)
     }
+}
+pub(crate) fn production_rotating_axes([_,up,back]:[[f64;3];3])->[[f64;3];3]{
+    let forward=norm(back.map(|x|(-x)as f32));
+    let right=norm(cross(forward,up.map(|x|x as f32)));
+    [right,cross(right,forward),forward].map(|v|v.map(f64::from))
 }
 pub(crate) fn production_camera_basis(value:&Value)->Result<[[f32;3];3]>{
     let camera=NativeCamera::from_value(value)?;
@@ -1154,7 +1166,7 @@ impl NativeAsset{
                     view_budget.fragment_work=budget.fragment_work.checked_sub(camera_work).ok_or("E_RESOURCE_EXHAUSTED: native portable camera curve work")?;
                     *work=camera_work;
                     let track=crate::scene_camera_dolly::Dolly::read(&camera_source["cameraDolly"],c)?;
-                    camera.with_dolly_eye(track.sample(view.time)?);
+                    camera.with_track_sample(track.sample(view.time)?,track.sample_basis(view.time,None)?);
                 }
                 effective.camera=Some(camera);
             }
@@ -1347,9 +1359,19 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         let eye=if dolly.interpolation==crate::scene_camera_dolly::Interpolation::Step{
             dolly.step_eye(source_clock)
         }else{dolly.sample(view.time)?};
-        camera.with_dolly_eye(eye);
-        camera_observation=json!({"state":"exact-authored-clock-fixed-basis-camera-sampled","actualEye":eye,"keyCount":count,
-            "interpolation":authored["interpolation"],"sourceClockBound":true});
+        if let Some(source)=dolly.sample_basis(0.,Some([0,1]))?{
+            let original=camera.fixed_look_direction.unwrap_or_else(||sub(camera.target,camera.position));
+            let original=norm(original);let right=norm(cross(original,camera.up));let up=cross(right,original);
+            let back=original.map(|a|-a);
+            if [right,up,back].into_iter().zip(source).any(|(axis,source)|
+                axis.iter().zip(source).any(|(&a,b)|(f64::from(a)-b).abs()>3e-6)){
+                return Err("E_BINDING: initial authored orientation differs from the actual original production camera".into());
+            }
+        }
+        let basis=dolly.sample_basis(view.time,Some(source_clock))?;
+        camera.with_track_sample(eye,basis);
+        camera_observation=json!({"state":"exact-authored-clock-camera-transform-sampled","actualEye":eye,"keyCount":count,
+            "interpolation":authored["interpolation"],"actualSampledOrientation":basis,"sourceClockBound":true});
     }
     if collision.is_some()&&(view.animation!=Some(0)||view.loop_animation||!native["timeline"]["coordinatePath"].is_object()){
         return Err("E_BINDING: a collision-bound render must sample the retained native mechanics timeline".into());

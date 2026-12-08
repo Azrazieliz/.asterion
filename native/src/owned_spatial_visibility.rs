@@ -2,11 +2,13 @@
 //! No sample is allowed to stand for continuous path coverage, and a
 //! material can still make a geometrically visible point transparent.
 use super::{bytes,clock_projection,evaluate,real,shape,size,Anchor,Budget,Path,Range,Result,State,Value,ZERO};
-use crate::scene_asset::{event_perspective,EventPerspective};
+use crate::scene_asset::{event_perspective,production_rotating_axes,EventPerspective};
 use crate::scene_camera_dolly::{exact_time,Dolly,Interpolation};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 type Point=[Range;3];
+#[derive(Clone,Copy,PartialEq)]
+struct CameraStep{eye:[f32;3],axes:Option<[[f64;3];3]>}
 fn exact(p:[f64;3])->Point{p.map(Range::exact)}
 fn sub(a:Point,z:Point)->Point{std::array::from_fn(|i|a[i].sub(z[i]))}
 fn dot(a:Point,z:Point)->Range{a.into_iter().zip(z).fold(ZERO,|sum,(a,z)|sum.add(a.mul(z)))}
@@ -54,6 +56,16 @@ impl<'a> Scope<'a>{
             let count=Dolly::count(&view["cameraDolly"])?;
             b.reserve(bytes(count,192)?)?;b.charge(u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: moving camera evidence admission")?,c)?;
             let track=Dolly::read(&view["cameraDolly"],c)?;
+            if track.has_orientation()&&track.interpolation==Interpolation::Linear{
+                return Err("E_CAPABILITY: continuous rotating-camera visibility needs verified rotating optical-axis intervals".into());
+            }
+            if let Some(basis)=track.sample_basis(0.,Some([0,1]))?{
+                let [right,up,forward]=production_rotating_axes(basis);
+                if [right,up,forward].into_iter().flatten().zip([camera.right,camera.up,camera.forward].into_iter().flatten())
+                    .any(|(a,z)|(a-z).abs()>3e-6){
+                    return Err("E_BINDING: initial stepped moving view differs from the original production basis".into());
+                }
+            }
             if track.keys[0].eye.map(f64::from)!=camera.eye{
                 return Err("E_BINDING: actual moving visibility eye starts outside the authored view basis".into());
             }
@@ -192,7 +204,7 @@ fn cell(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:Range,progr
     cell_with_masks(scope,vertices,path,time,u,program,None,None,b,c)
 }
 fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:Range,program:&Value,masks:Option<(&MaskTimeline<'_>,usize)>,
-    step_eye:Option<[f32;3]>,b:&mut Budget,c:&AtomicBool)->Result<ResultCell>{
+    step_view:Option<CameraStep>,b:&mut Budget,c:&AtomicBool)->Result<ResultCell>{
     let live=b.live_bytes;
     let result=(||->Result<ResultCell>{
         let coordinates=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
@@ -207,21 +219,22 @@ fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:
         let [a,z,q]=scope.triangles[scope.target].map(|i|world[i]);
         let weights=scope.chosen.weights;
         let p=std::array::from_fn(|i|a[i].mul(weights[0]).add(z[i].mul(weights[1])).add(q[i].mul(weights[2])));
-        let eye=if let Some(value)=step_eye{exact(value.map(f64::from))}
+        let eye=if let Some(value)=step_view{exact(value.eye.map(f64::from))}
             else if let Some(track)=&scope.dolly{
                 let clock=state.time.ok_or("E_CLOCK: continuous actual camera/geometry time binding")?;
                 track.linear_eye_range(clock,b,c)?
             }else{exact(scope.camera.eye)};
         if eye.iter().any(|axis|!axis.defined){return Ok(ResultCell::Unknown);}
+        let [right,up,forward]=step_view.and_then(|v|v.axes).unwrap_or([scope.camera.right,scope.camera.up,scope.camera.forward]);
         let offset=sub(p,eye);
-        let depth=dot(offset,exact(scope.camera.forward));
+        let depth=dot(offset,exact(forward));
         let axis=dot(cross(sub(z,a),sub(q,a)),sub(eye,a));
         if !depth.defined||depth.low<=scope.camera.near||depth.high>=scope.camera.far||!axis.defined||axis.low<=0.{
             return Ok(ResultCell::Unknown);
         }
         let scale=Range::exact(scope.camera.scale);
-        let x=Range::exact(scope.camera.width*0.5).add(scale.mul(dot(offset,exact(scope.camera.right))).div(depth));
-        let y=Range::exact(scope.camera.height*0.5).sub(scale.mul(dot(offset,exact(scope.camera.up))).div(depth));
+        let x=Range::exact(scope.camera.width*0.5).add(scale.mul(dot(offset,exact(right))).div(depth));
+        let y=Range::exact(scope.camera.height*0.5).sub(scale.mul(dot(offset,exact(up))).div(depth));
         if !x.defined||!y.defined||x.low<=scope.margin||x.high>=scope.camera.width-scope.margin
             ||y.low<=scope.margin||y.high>=scope.camera.height-scope.margin{return Ok(ResultCell::Unknown);}
         let mut complete=true;
@@ -263,8 +276,13 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
                 for v in values{b.charge(4,c)?;out.push(real(v)?);}Ok(out)
             };
             let (time,dt)=clock_projection(&times[step],&times[step+1])?;
-            let (left_eye,right_eye)=if let Some(track)=scope.dolly.as_ref().filter(|v|v.interpolation==Interpolation::Step){
-                (Some(track.step_eye(exact_time(&times[step])?)),Some(track.step_eye(exact_time(&times[step+1])?)))
+            let (left_view,right_view)=if let Some(track)=scope.dolly.as_ref().filter(|v|v.interpolation==Interpolation::Step){
+                let sampled=|clock:&Value|->Result<CameraStep>{
+                    let source=exact_time(clock)?;
+                    let basis=track.sample_basis(0.,Some(source))?.map(production_rotating_axes);
+                    Ok(CameraStep{eye:track.step_eye(source),axes:basis})
+                };
+                (Some(sampled(&times[step])?),Some(sampled(&times[step+1])?))
             }else{(None,None)};
             let (a,z,av,zv)=(load(&states[step],"coordinates",b)?,load(&states[step+1],"coordinates",b)?,
                 load(&states[step],"velocity",b)?,load(&states[step+1],"velocity",b)?);
@@ -274,7 +292,7 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
             let (mut verified,mut obstruction,mut count,mut cursor)=(true,false,0usize,0.);
             while let Some((a,z,level))=work.pop(){
                 b.charge(12,c)?;
-                let proof=if count<maximum{count+=1;cell_with_masks(scope,vertices,&path,time,Range::interval(a,z),program,masks.map(|m|(m,step)),left_eye,b,c)?}
+                let proof=if count<maximum{count+=1;cell_with_masks(scope,vertices,&path,time,Range::interval(a,z),program,masks.map(|m|(m,step)),left_view,b,c)?}
                     else{ResultCell::Unknown};
                 if proof==ResultCell::Unknown&&count<maximum&&level<depth&&z-a>min{
                     let mid=a+(z-a)*0.5;
@@ -285,13 +303,13 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
             }
             if cursor!=1.{return Err("E_INVARIANT: geometric visibility did not cover an actual solver interval".into());}
             let changed=masks.is_some_and(|m|m.changes[step+1]);
-            let camera_changed=left_eye!=right_eye;
+            let camera_changed=left_view!=right_view;
             let true_end_checked=if changed||camera_changed{
                 // Sample both independent authored STEP authorities at
                 // the same exact right endpoint, not their left limits.
                 if count<maximum{
                     count+=1;
-                    let proof=cell_with_masks(scope,vertices,&path,time,Range::exact(1.),program,masks.map(|m|(m,step+1)),right_eye,b,c)?;
+                    let proof=cell_with_masks(scope,vertices,&path,time,Range::exact(1.),program,masks.map(|m|(m,step+1)),right_view,b,c)?;
                     verified&=proof==ResultCell::Clear;obstruction|=proof==ResultCell::Obstructed;true
                 }else{verified=false;false}
             }else{false};
@@ -373,6 +391,13 @@ mod tests{
         moving["cameraDolly"]["positions"][1]=json!([20.,0.,2.]);
         let cut=Scope::read(&rule,&request,&a,&a,&a,&first,&moving,&extent,&mut b,&c).unwrap();
         let endpoint=observe(&cut,&first,&times,&states,0,1,false,&program,3,0.001,16,None,&mut b,&c).unwrap();
+        assert_eq!(endpoint["complete"],false);
+        assert_eq!(endpoint["intervals"][0]["rightEndpointCameraStateChecked"],true);
+        moving["cameraDolly"]["schema"]=json!("asterion.native-camera-transform-track/1");
+        moving["cameraDolly"]["positions"][1]=json!([0.,0.,2.]);
+        moving["cameraDolly"]["orientations"]=json!([[0.,0.,0.,1.],[0.,1.,0.,0.]]);
+        let rotation=Scope::read(&rule,&request,&a,&a,&a,&first,&moving,&extent,&mut b,&c).unwrap();
+        let endpoint=observe(&rotation,&first,&times,&states,0,1,false,&program,3,0.001,16,None,&mut b,&c).unwrap();
         assert_eq!(endpoint["complete"],false);
         assert_eq!(endpoint["intervals"][0]["rightEndpointCameraStateChecked"],true);
         let mut isolated=view;isolated["isolation"]=json!([0]);
