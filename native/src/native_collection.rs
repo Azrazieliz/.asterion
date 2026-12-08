@@ -77,6 +77,17 @@ impl NativeSession{
         options["compute"]=json!(true);options["edit"]=json!(write);options["observedTime"]=json!(self.now);options["caller"]=json!("asterion-native-collection");
         if let Some(revision)=revision{options["revision"]=json!(revision);}
         if write{options["signingKeyFile"]=taxonomy["signingKeyFile"].clone();}
+        // A collection or research job must not create an external grant.
+        // Forward only the already trusted opening host's canonical capability
+        // to the exact K07 mirror opened for this authorized write.
+        if write&&self.embedded_library.is_none(){
+            if let Some(runtime)=self.task_runtime.as_ref(){
+                if let Some(authority)=runtime.get("canonicalAuthority").filter(|v|!v.is_null()){
+                    options["taskRuntime"]=json!({"journal":runtime["journal"],"worker":runtime["worker"],
+                        "resources":runtime["resources"],"canonicalAuthority":authority});
+                }
+            }
+        }
         let memory=self.available_memory()?.min(b.limits.memory_bytes)/3;let _reserved=self.reserve_external(memory)?;
         let mut limits=b.limits.clone();limits.memory_bytes=memory;options["budget"]=serde_json::to_value(limits)?;
         let saved=b.limits.memory_bytes;b.limits.memory_bytes=memory;let opened=NativeSession::open_metered(Path::new(operative::field(taxonomy,"path")?),&options,b);b.limits.memory_bytes=saved;
