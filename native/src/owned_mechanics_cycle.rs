@@ -150,7 +150,7 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
     let steps=inputs["steps"].as_array().filter(|steps|!steps.is_empty()).ok_or("E_TYPE: actual complete cycle schedule")?;
     for step in steps{
         b.charge(4,c)?;
-        if super::optional(step,"initialContactImpact").is_some(){
+        if super::optional(step,"initialContactImpact").is_some()||super::optional(step,"discoverContactImpact").is_some(){
             return Err("E_SCOPE: one-shot normal impulses cannot enter repeating native shooting".into());
         }
     }

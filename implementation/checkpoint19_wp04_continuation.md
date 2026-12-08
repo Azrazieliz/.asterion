@@ -2327,7 +2327,7 @@ continuation. No other branch is merged or changed.
   The emitted cubic weight chooses the incoming basis before the knot and
   the outgoing basis after it. The independent decoder checks both rate
   accessors and weights, then bounds orientation against both retained
-  native and independently reopened world triangles over each interval. Automatic collision-time insertion, frictional
+  native and independently reopened world triangles over each interval. General collision-time insertion, frictional
   discontinuities and periodic impact behavior remain open.
 
 - K01 groups the complete bounded spatially competing measured envelope before
@@ -2342,6 +2342,19 @@ continuation. No other branch is merged or changed.
   replaced original face, including alternate-chart parents. General non-exact
   overlap, incomplete coverage and intersecting non-nested triangulations are
   not resolved.
+
+- E04 can now derive, rather than author a time for, a signed single
+  frictionless impact in an admitted unforced Cartesian affine step.
+  `native/src/owned_mechanics_affine_impact.rs` analyzes the actual owned
+  gap expression with exact dyadic affine arithmetic, solves the first
+  strictly interior rational zero, and runs the existing independent finite
+  contact, approaching-cell, restitution and outgoing-cell machinery. It
+  does not treat the algebraic zero as collision proof. Both actual motion
+  cells travel into the native renderer/GLB clock and keep one-sided rates.
+  A long-render continuation saves the two cells together at its original
+  step boundary under the same budget; partial cells are not committed.
+  Non-affine, forced and simultaneous event discovery, frictional jumps,
+  exact terminal knots and periodic impacts remain separate source limits.
 
 ## Open entry points
 

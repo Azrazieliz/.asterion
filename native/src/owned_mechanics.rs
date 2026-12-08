@@ -20,6 +20,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_spatial_events.rs"]mod spatial_events;
 #[path="owned_mechanics_force_window.rs"]mod force_window;
 #[path="owned_mechanics_initial_impact.rs"]mod initial_impact;
+#[path="owned_mechanics_affine_impact.rs"]mod affine_impact;
 
 fn real(value:&Value)->Result<f64>{let number=value.as_f64().filter(|x|x.is_finite()).ok_or("E_TYPE: finite actual mechanical scalar")?;
     if value.as_i64().is_some_and(|i|number as i128!=i as i128)||value.as_u64().is_some_and(|i|number as i128!=i as i128){return Err("E_NUMERIC: mechanical integer is not exactly representable in binary64".into());}Ok(number)}
@@ -47,8 +48,14 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     if program["schema"]!="asterion.mechanics/1"||program["numericPolicy"]!="strict-reference-v1"{return Err("E_TYPE: actual owned mechanical integration program".into());}
     let baseline=budget.live_bytes;
     let result=(||->Result<Value>{match program["operation"].as_str(){
-        Some("constrained-step")=>integration::step(program,inputs,budget,cancel),
-        Some("constrained-step-stage")=>integration::stage(program,inputs,budget,cancel),
+        Some("constrained-step")=>affine_impact::solve(program,inputs,budget,cancel),
+        Some("constrained-step-stage")=>if optional(inputs,"discoverContactImpact").is_some(){
+            // The two free-flight cells are one bounded atomic stage; never
+            // publish a partial discovered event or reuse another frontier.
+            let solution=affine_impact::solve(program,inputs,budget,cancel)?;
+            budget.reserve(1024)?;
+            Ok(json!({"state":"completed","frontier":null,"solution":solution}))
+        }else{integration::stage(program,inputs,budget,cancel)},
         Some("periodic-cycle")=>cycle::solve(program,inputs,budget,cancel),
         Some("periodic-cycle-stage")=>cycle::stage(program,inputs,budget,cancel),
         Some("observe-spatial-events")=>spatial_events::observe(program,inputs,budget,cancel),

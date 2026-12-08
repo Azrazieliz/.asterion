@@ -234,9 +234,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
 #[cfg(test)]
 mod fixtures{
     use super::*;
-    #[test]
-    fn exact_original_triangle_contact_resolves_actual_restitution_and_rejects_receding_motion(){
-        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+    fn restitution_fixture()->(Value,Value){
         let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let constant=|v:f64|json!({"op":"constant","value":v});
         let a=[[0.,0.,1.],[2.,0.,1.],[0.,2.,1.]].map(|p|[constant(p[0]),constant(p[1]),json!({"op":"coordinate","index":0})]);
@@ -267,7 +265,32 @@ mod fixtures{
             "clock":{"start":{"numerator":0,"denominator":1},"end":{"numerator":1,"denominator":1},"units":"s"},
             "initialContactImpact":{"schema":"asterion.native-initial-frictionless-contact-impact/1","constraint":"impact-boundary",
                 "restitution":0.5,"maximumMomentumResidualNewtonSeconds":1e-8,"maximumNormalSpeedResidualMetresPerSecond":1e-8}});
-        let program=json!({"maximumExpressionNodes":2048,"maximumExpressionDepth":32,"collision":{"allowBoundSurfaceContact":true}});
+        let tangent=[[constant(1.),constant(0.),constant(0.)],[constant(0.),constant(1.),constant(0.)]];
+        let equations=tangent.iter().map(|direction|expr("add",(0..3).map(|i|
+            expr("mul",vec![direction[i].clone(),inputs["constraints"][0]["friction"]["relativeDisplacement"][i].clone()])).collect())).collect::<Vec<_>>();
+        let law=&mut inputs["constraints"][0]["friction"];
+        law["basisVectors"]=json!(tangent);law["expressions"]=json!(equations);
+        for (key,value) in [("basis",json!("orthonormal-material-displacement")),("unit",json!("m")),
+            ("compliance",json!(0.)),("residualScale",json!(1.)),("multiplierScale",json!(1.))]{law[key]=value;}
+        inputs["constraints"][0]["residualScale"]=json!(1.);
+        for (index,vertex) in inputs["collisionGeometry"]["vertices"].as_array_mut().unwrap().iter_mut().enumerate(){
+            vertex["id"]=json!(format!("vertex-{index}"));
+        }
+        for (index,triangle) in inputs["collisionGeometry"]["triangles"].as_array_mut().unwrap().iter_mut().enumerate(){
+            triangle["id"]=json!(format!("triangle-{index}"));
+        }
+        let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"constrained-step",
+            "maximumExpressionNodes":2048,"maximumExpressionDepth":32,"maximumIterations":8,"residualTolerance":1e-8,"warmStart":false,
+            "frictionSolve":{"basisTolerance":1e-8,"pivotTolerance":1e-9,"maximumIterations":16,"multiplierTolerance":1e-9},
+            "continuous":{"maximumIntervals":128,"maximumDepth":12,"minimumParameterWidth":0.0001,"scaledTolerance":1e-8},
+            "collision":{"allowBoundSurfaceContact":true,"maximumIntervals":128,"maximumDepth":12,"minimumParameterWidth":0.0001,
+                "maximumVertices":16,"maximumTriangles":8,"leafTriangles":2,"maximumPairs":32,"maximumCoverageCells":64}});
+        (inputs,program)
+    }
+    #[test]
+    fn exact_original_triangle_contact_resolves_actual_restitution_and_rejects_receding_motion(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let (mut inputs,program)=restitution_fixture();
         let (after,proof)=apply(&inputs,&program,&[1.],&[-2.],&mut b,&c).unwrap().unwrap();
         assert_eq!(after,vec![1.]);
         assert_eq!(proof["impulseNewtonSeconds"],6.);
@@ -278,4 +301,26 @@ mod fixtures{
         let (after,_)=apply(&inputs,&program,&[1.],&[-2.],&mut b,&c).unwrap().unwrap();
         assert_eq!(after,vec![0.]);
     }
+    #[test]
+    fn automatic_law_inserts_actual_exact_contact_inside_one_source_step(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (mut inputs,program)=restitution_fixture();
+        let law=inputs.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
+        inputs["discoverContactImpact"]=law;
+        inputs["state"]=json!({"coordinates":[2.],"velocity":[-2.],"multipliers":[]});
+        inputs["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        inputs["dt"]=json!(1.);inputs["damping"]=json!(0.);inputs["forces"]=json!([0.]);
+        let result=super::super::execute(&program,&inputs,&mut b,&c).unwrap();
+        let segments=result["segmentFrames"].as_array().unwrap();
+        let impact=json!({"numerator":1,"denominator":2});
+        assert_eq!(segments.len(),2);
+        assert_eq!(segments[0]["integration"]["sourceClock"]["end"],impact);
+        assert_eq!(segments[0]["state"]["velocity"],json!([-2.]));
+        assert_eq!(segments[1]["integration"]["initialContactImpact"]["actualPostImpactVelocity"],json!([1.]));
+        assert_eq!(segments[1]["state"]["coordinates"],json!([1.5]));
+        assert!(segments.iter().all(|f|f["continuousVerification"]["state"]=="proved"));
+        inputs["forces"][0]=json!(0.125);
+        assert!(super::super::execute(&program,&inputs,&mut b,&c).is_err());
+    }
+
 }

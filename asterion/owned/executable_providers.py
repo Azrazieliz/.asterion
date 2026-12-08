@@ -699,15 +699,18 @@ class ExecutableNativeConstructor:
                             {**profile,"decode_policy":spatial["decode_policy"]},native_capacity)
                         for operation_kind,key,inputs_,outputs_ in (
                             ("constrained-step","mechanical_step",["state","time","dt","damping","forces","forceExpressions","potentialExpression","coordinateUnits",
-                                "inverseMass","massMatrix","stateScale","forceScale","constraints","controlReceipts","trajectory","collisionGeometry","clock"],
-                                ["state","coordinateUnits","converged","residuals","trace","constraintVelocityChange","constraintGeneralizedImpulse","forceVerification","continuousVerification","integration"]),
+                                "inverseMass","massMatrix","stateScale","forceScale","forceUnits","constraints","controlReceipts","trajectory","collisionGeometry","clock",
+                                "initialContactImpact","contactImpactBoundary","discoverContactImpact"],
+                                ["state","coordinateUnits","converged","residuals","trace","constraintVelocityChange","constraintGeneralizedImpulse",
+                                "forceVerification","continuousVerification","integration","segmentFrames"]),
                             ("periodic-cycle","mechanical_cycle",["initial","stateScale","fixed","steps"],
                                 ["initial","final","converged","maximumScaledClosureResidual","scaledClosureResidual","maximumScaledShootingResidual","scaledShootingResidual","trace","frames","forceVerification","continuousVerification","method","endpointBlending","empiricalAcceptance"])):
                             native_entries[key]=prefix+key
                             codecs.append({"operation":native_entries[key],"program":{**spatial["mechanics"],"schema":"asterion.mechanics/1",
                                 "numericPolicy":"strict-reference-v1","operation":operation_kind,"warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
                                 "contract":contract(native_entries[key],inputs_,outputs_,
-                                    nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix"] if operation_kind=="constrained-step" else [])})
+                                    nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix","forceUnits","initialContactImpact",
+                                        "contactImpactBoundary","discoverContactImpact","segmentFrames"] if operation_kind=="constrained-step" else [])})
                         native_entries["spatial_events"]=prefix+"observe-spatial-anchor-events"
                         codecs.append({"operation":native_entries["spatial_events"],"program":{
                             **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
@@ -760,13 +763,13 @@ class ExecutableNativeConstructor:
                                 native_entries["mechanical_step_stage"]=prefix+"journal-coupled-force-iteration"
                                 step_inputs=["state","time","dt","damping","forces","forceExpressions","potentialExpression","coordinateUnits",
                                     "inverseMass","massMatrix","stateScale","forceScale","forceUnits","constraints","controlReceipts",
-                                    "trajectory","collisionGeometry","clock","frontier"]
+                                    "trajectory","collisionGeometry","clock","initialContactImpact","contactImpactBoundary","discoverContactImpact","frontier"]
                                 codecs.append({"operation":native_entries["mechanical_step_stage"],"program":{
                                     **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
                                     "operation":"constrained-step-stage","warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
                                     "contract":contract(native_entries["mechanical_step_stage"],step_inputs,
                                         ["state","frontier","solution"],nullable=["forceExpressions","potentialExpression","inverseMass",
-                                            "massMatrix","forceUnits","frontier","solution"])})
+                                            "massMatrix","forceUnits","initialContactImpact","contactImpactBoundary","discoverContactImpact","frontier","solution"])})
                             native_entries["spatial_frame_png"]=codec(prefix+"journal-spatial-frame","png",layout="RGBA8")
                             native_entries["spatial_frames_apng"]=codec(prefix+"complete-stream-spatial","apng",layout="animation-frames",
                                 maximumFrames=long_render["maximumFrames"],maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],

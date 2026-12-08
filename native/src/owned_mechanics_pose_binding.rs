@@ -242,6 +242,27 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
         if source_impulse!=&segment["contactImpulse"]{
             return Err("E_BINDING: exact signed contact impulse cannot be lost by the retained solver interval".into());
         }
+        let integration=&certified[index]["integration"];
+        if segment["discoveredContactClock"]!=integration["discoveredImpactClock"]||
+            segment["originalDiscoveryWindow"]!=integration["discoveredImpactSourceClock"]{
+            return Err("E_BINDING: actual discovered impact clock or original window changed".into());
+        }
+        if !integration["discoveredImpactClock"].is_null(){
+            let before=index.checked_sub(1).and_then(|i|certified.get(i))
+                .ok_or("E_BINDING: discovered contact has no actual approaching segment")?;
+            let original=&before["integration"]["discoveredImpactSourceClock"];
+            if !same_rational(&integration["discoveredImpactClock"],&times[index])?||
+                !same_rational(&original["start"],&times[index-1])?||
+                !same_rational(&original["end"],&times[index+1])?||original["units"]!="s"||source_impulse.is_null(){
+                return Err("E_BINDING: discovered impact does not partition the actual admitted source window".into());
+            }
+        }
+        if !integration["discoveredImpactSourceClock"].is_null(){
+            let after=certified.get(index+1).ok_or("E_BINDING: discovered impact window lost the outgoing motion cell")?;
+            if !same_rational(&after["integration"]["discoveredImpactClock"],&times[index+1])?{
+                return Err("E_BINDING: discovered impact window lost its exact material contact event".into());
+            }
+        }
         let outgoing=states[index].get("outgoingVelocity");
         if index>0{
             if let Some(outgoing)=outgoing{

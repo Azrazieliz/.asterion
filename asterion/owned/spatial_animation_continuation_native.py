@@ -224,7 +224,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         view=V("view"),verifiedEdit=V("edit"),eventRequirements=G(V("setup"),"/eventRequirements",C(None)),
         materialChannels=G(V("setup"),"/materialChannels",C(None)),converged=C(True))))
     def shared_solution(initial,frames,definitions,solution):
-        return R(initial=initial,frames=frames,definitions=definitions,solution=solution,
+        return R(initial=initial,frames=Call("motion.flatten-solver-frames",frames),definitions=definitions,solution=solution,
             collisionGeometry=G(state,"/planned/collisionGeometry"),receiverState=G(state,"/planned/receiverState"),timeUnit=C("s"),
             converged=C(True))
     define("prepared-after-solve",["state","captured"],call("prepared-spatial",state,V("captured"),
@@ -246,7 +246,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("frames",T(V("periodic"),G(V("actual"),"/frames"),G(work,"/frames"))),
         ("definitions",T(V("periodic"),G(work,"/planned/definitions"),
             Map(G(work,"/definitions"),Merge(V("item"),R(collisionGeometry=G(work,"/planned/collisionGeometry")))))),
-        ("solved",R(initial=V("initial"),frames=V("frames"),definitions=V("definitions"),solution=V("actual"),
+        ("solved",R(initial=V("initial"),frames=Call("motion.flatten-solver-frames",V("frames")),definitions=V("definitions"),solution=V("actual"),
             collisionGeometry=G(work,"/planned/collisionGeometry"),receiverState=G(work,"/planned/receiverState"),timeUnit=C("s"),
             failed=G(work,"/failed"),converged=V("converged"))),
     ],call("retain-generated-assessment",state,G(nested,"/choice"),
