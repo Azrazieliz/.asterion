@@ -2459,7 +2459,11 @@ continuation. No other branch is merged or changed.
   clock, with independent total liquid/tracer and periodic seam checks.
   Its height samples drive an explicitly bound native XYZ surface and
   pass the real independent swept-geometry gate before native or GLB
-  rendering. This covers an owned uniform reflecting/periodic shallow
+  rendering. An explicitly enrolled periodic warm solve now reuses
+  the actual prior cycle's wet state under one aggregate substep budget,
+  retaining original volume and tracer and independently checking both
+  visible surface height and the opening/closing geometric slope. This
+  covers an owned uniform reflecting/periodic shallow
   channel, not dry-bed evolution, arbitrary fluid-solid dynamics, or
   general three-dimensional liquids. An optional owned material map now
   shows the same transported tracer in actual native linear RGB channels

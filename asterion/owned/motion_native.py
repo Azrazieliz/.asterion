@@ -107,6 +107,7 @@ def mechanical_schema(limits):
         "accelerationMetresPerSecondSquared":arr(number,limits["steps"],1),
         "coordinateTargets":arr(object_schema({"cell":integer_,"coordinate":integer_,"bedLevelMetres":number}),limits["coordinates"],1)})
     liquid_palette=arr({**nonnegative,"maximum":1},3,3)
+    schema["properties"]["liquidChannel"]["properties"]["maximumWarmCycles"]={**integer_,"maximum":64}
     schema["properties"]["liquidChannel"]["properties"]["dyeMaterialTargets"]=arr(object_schema({
         "cell":integer_,"material":integer_,"clearLinearRGB":liquid_palette,"fullLinearRGB":liquid_palette}),limits["coordinates"])
     impact_contact={"constraint":label,"restitution":{**nonnegative,"maximum":1}}

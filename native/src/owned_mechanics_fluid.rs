@@ -46,11 +46,10 @@ fn check_conserved(initial:[interval::Range;2],current:[interval::Range;2],bound
     }
     Ok(maximum)
 }
-fn integrate(initial:&[State],clock:&[Value],program:&Value,config:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Value>,Vec<State>,[f64;2],usize)>{
+fn integrate(initial:&[State],clock:&[Value],max_steps:usize,config:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Value>,Vec<State>,[f64;2],usize)>{
     let mut water=initial.to_vec();
     let cells=water.len();
     let mut stepped=0usize;
-    let max_steps=size(&program["fluid"]["maximumSubsteps"])?;
     let depth_floor=real(&config["minimumDepthMetres"])?;
     let dx=real(&config["cellLengthMetres"])?;
     let area=dx*real(&config["channelWidthMetres"])?;
@@ -156,21 +155,42 @@ pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         .ok_or("E_BINDING: actual liquid-to-visible coordinate map")?;
     let mut seen=std::collections::BTreeSet::new();
     b.reserve(bytes(cells.len(),512)?.checked_add(bytes(channels.len(),1024)?).ok_or("E_LIMIT: retained liquid grid and coordinate binding")?)?;
-    let initial=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
+    let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
     let periodic=input["periodic"]==true;
-    let (mut frames,after,residual,steps)=integrate(&initial,clock,program,config,b,c)?;
+    let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
+    if maximum_warm>64||!periodic&&maximum_warm!=0{return Err("E_SCOPE: bounded warm starts belong to a signed periodic liquid request".into());}
     let tolerance=[real(&config["maximumPeriodicDepthDifferenceMetres"])?,real(&config["maximumPeriodicDischargeDifference"])?,real(&config["maximumPeriodicDyeDifference"])?];
     if tolerance.iter().any(|v|*v<=0.){return Err("E_RANGE: independently declared positive liquid closure tolerances".into());}
-    let mut error=[0f64;3];
-    for (a,z) in initial.iter().zip(&after){for i in 0..3{
-        b.charge(12,c)?;
-        let delta=interval::Range::exact(a[i]).sub(interval::Range::exact(z[i]));
-        if !delta.defined{return Err("E_NUMERIC: actual liquid seam residual".into());}
-        error[i]=error[i].max(delta.low.abs().max(delta.high.abs()));
-    }}
-    if periodic&&(0..3).any(|i|error[i]>tolerance[i]){
-        return Err("E_UNIDENTIFIED: actual liquid phase did not close in depth, momentum and advected material".into());
-    }
+    let max_substeps=size(&program["fluid"]["maximumSubsteps"])?;
+    let area=real(&config["cellLengthMetres"])?*real(&config["channelWidthMetres"])?;
+    let ledger_tolerance=[real(&config["maximumVolumeResidualCubicMetres"])?,real(&config["maximumTracerResidualCubicMetres"])?];
+    let original_total=ledger(&original,area,b,c)?;
+    let mut initial=original;
+    let mut cycles=0usize;let mut total_steps=0usize;
+    let (mut frames,error,residual)=loop{
+        let remaining=max_substeps.checked_sub(total_steps).ok_or("E_LIMIT: actual aggregate liquid warm work")?;
+        let (frames,after,residual,steps,error)=b.with_live_scope(|b|->Result<_>{
+            let (frames,after,residual,steps)=integrate(&initial,clock,remaining,config,b,c)?;
+            let mut error=[0f64;3];
+            for (a,z) in initial.iter().zip(&after){for i in 0..3{
+                b.charge(12,c)?;
+                let delta=interval::Range::exact(a[i]).sub(interval::Range::exact(z[i]));
+                if !delta.defined{return Err("E_NUMERIC: actual liquid seam residual".into());}
+                error[i]=error[i].max(delta.low.abs().max(delta.high.abs()));
+            }}
+            check_conserved(original_total,ledger(&after,area,b,c)?,ledger_tolerance)?;
+            Ok((frames,after,residual,steps,error))
+        })?;
+        total_steps=total_steps.checked_add(steps).ok_or("E_LIMIT: actual aggregate advanced liquid work")?;
+        if !periodic||(0..3).all(|i|error[i]<=tolerance[i]){
+            for frame in &frames{let retained=super::held(frame,b,c)?;b.reserve(retained)?;}
+            break (frames,error,residual);
+        }
+        if cycles==maximum_warm{
+            return Err("E_UNIDENTIFIED: actual liquid phase did not close in depth, momentum and advected material".into());
+        }
+        cycles+=1;drop(frames);initial=after;
+    };
     let n=size(&input["coordinates"])?;
     let mut mapping=Vec::new();let mut used_cells=std::collections::BTreeSet::new();
     for row in channels{
@@ -201,7 +221,7 @@ pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     Ok(json!({"state":"native-conserved-channel-dynamics","initialState":initial_state,"dyeMaterialChannels":dye,
         "initialTargets":initial_targets,"frames":frames,"exactSourceClock":clock,
         "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":error,
-        "closureRequired":periodic,"verifiedSubsteps":steps,"wetOnly":true,"geometryMutated":false}))
+        "closureRequired":periodic,"warmCycles":cycles,"verifiedSubsteps":total_steps,"wetOnly":true,"geometryMutated":false}))
 }
 
 pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -251,10 +271,22 @@ pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         }
         Ok(values)
     };
-    if coordinates(&water["initialTargets"],b)?!=original_coordinates{
+    let first=coordinates(&water["initialTargets"],b)?;
+    let warmed=water["warmCycles"].as_u64().unwrap_or(0)>0;
+    if first!=original_coordinates&&!warmed{
         return Err("E_BINDING: initial native surface does not equal the actual original liquid depth datum".into());
     }
-    let mut previous=original_coordinates.clone();let mut previous_velocity=original_velocity.clone();
+    let mut velocity_at_start=original_velocity;
+    if warmed{
+        let a=if source.len()==1{first.clone()}else{coordinates(&source[source.len()-2]["targets"],b)?};
+        let z=coordinates(&source[source.len()-1]["targets"],b)?;
+        let (_,dt)=cycle::clock_projection(&times[times.len()-2],&times[times.len()-1])?;
+        for i in 0..dimension{velocity_at_start[i]=(z[i]-a[i])/dt;}
+    }
+    let resolved_initial=json!({"coordinates":first,"velocity":velocity_at_start,"multipliers":[]});
+    let mut previous=first.clone();let mut previous_velocity=velocity_at_start.clone();
+    let mut start_slope=None;
+
     let mut frames=Vec::new();
     for (i,frame) in source.iter().enumerate(){
         let (time,dt)=cycle::clock_projection(&times[i],&times[i+1])?;
@@ -262,6 +294,7 @@ pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         b.reserve(bytes(dimension,128)?.checked_add(4096).ok_or("E_LIMIT: independently posed liquid workset")?)?;
         let velocity=end.iter().zip(&previous).map(|(a,z)|(a-z)/dt).collect::<Vec<_>>();
         if velocity.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual liquid free-surface rates".into());}
+        if i==0{b.reserve(bytes(dimension,8)?)?;start_slope=Some(velocity.clone());}
         let geometry=super::copy(&input["collisionGeometry"],b,c)?;
         let settings=json!({"state":{"coordinates":previous,"velocity":previous_velocity},
             "trajectory":{"interpolation":"linear"},"constraints":[],"time":time,"dt":dt,"coordinateUnits":vec!["m";dimension],
@@ -280,15 +313,14 @@ pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     let motion_state=super::copy(&terminal["state"],b,c)?;
     if input["periodic"]==true{
         let tolerated=real(&input["channel"]["maximumPeriodicDepthDifferenceMetres"])?;
-        let original=super::vector(&input["initial"]["coordinates"],dimension,b)?;
-        let speed=super::vector(&input["initial"]["velocity"],dimension,b)?;
+        let first_slope=start_slope.ok_or("E_BINDING: actual opening liquid surface derivative")?;
         let drift=real(&input["channel"]["maximumPeriodicSurfaceSpeedDifferenceMetresPerSecond"])?;
-        if drift<=0.||previous.iter().zip(original).any(|(x,y)|(x-y).abs()>tolerated)||
-            previous_velocity.iter().zip(speed).any(|(x,y)|(x-y).abs()>drift){
+        if drift<=0.||previous.iter().zip(first).any(|(x,y)|(x-y).abs()>tolerated)||
+            previous_velocity.iter().zip(&velocity_at_start).zip(first_slope).any(|((x,y),z)|(x-y).abs()>drift||(x-z).abs()>drift){
             return Err("E_UNIDENTIFIED: original visible liquid coordinate or derivative seam does not close".into());
         }
     }
-    Ok(json!({"state":motion_state,"initial":input["initial"],"frames":frames,"converged":true,"conservation":water}))
+    Ok(json!({"state":motion_state,"initial":resolved_initial,"frames":frames,"converged":true,"conservation":water}))
 }
 
 fn array(value:&Value)->Result<&[Value]>{
@@ -307,8 +339,7 @@ mod future_liquid_source_fixtures{
             "maximumTracerResidualCubicMetres":1e-8,"courantLimit":0.4,"accelerationMetresPerSecondSquared":[0.]});
         let before=[[0.2,0.,0.1],[0.16,0.,0.05],[0.1,0.,0.]];
         let clock=[a,z];
-        let (frames,after,residual,steps)=integrate(&before,&clock,&json!({"fluid":{"maximumSubsteps":32}}),
-            &config,&mut b,&c).unwrap();
+        let (frames,after,residual,steps)=integrate(&before,&clock,32,&config,&mut b,&c).unwrap();
         assert!(steps>0&&after[0][0]<before[0][0]&&after[2][2]>0.);
         assert!(residual.into_iter().all(|v|v<1e-8));
         let palette=json!({"component":"water","dyeMaterialTargets":[{"cell":2,"material":0,

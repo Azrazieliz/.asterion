@@ -140,7 +140,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                     Call("motion.prepare-receiver",G(base,"/scene"),V("admitted"),G(base,"/observations"))))],
               T(Q("ne",G(V("admitted"),"/liquidChannel",C(None)),C(None)),
                 L([("liquidSolved",Call("motion.solve",G(base,"/scene"),V("admitted"),G(base,"/observations")))],
-                    R(schema=solve_schema,setup=setup_fields,planned=V("ready"),frames=G(V("liquidSolved"),"/frames"),
+                    R(schema=solve_schema,setup=setup_fields,planned=Merge(V("ready"),R(initial=G(V("liquidSolved"),"/initial"))),frames=G(V("liquidSolved"),"/frames"),
                         definitions=Map(G(V("liquidSolved"),"/definitions"),Merge(V("item"),R(collisionGeometry=C(None)))),
                         clock=G(V("admitted"),"/duration"),current=G(V("liquidSolved"),"/solution/state"),
                         liquidConservation=G(V("liquidSolved"),"/solution/conservation"),failed=C(None))),
