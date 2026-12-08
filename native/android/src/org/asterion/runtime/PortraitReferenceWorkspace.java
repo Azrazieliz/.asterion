@@ -120,13 +120,13 @@ public final class PortraitReferenceWorkspace {
             "E_EVIDENCE: current score-free independent original-pair presentation required");
         return result;
     }
-    private JSONObject publish(NativePackage file,JSONObject prepared,String decision,String rationale,AtomicBoolean cancelled)throws Exception {
+    private JSONObject publish(NativePackage file,JSONObject prepared,String decision,String rationale,boolean nativeInspected,AtomicBoolean cancelled)throws Exception {
         requireActive(cancelled);
         JSONObject presentation=prepared.getJSONObject("presentation");
         String plan=presentation.getString("plan"),digest=prepared.getString("presentationDigest");
         NexusCorpusClient.require(prepared.getLong("expires")>now(),"E_REVOKED: review rights expired; reopen exact plan");
         JSONObject inspection=new JSONObject().put("presentationDigest",digest)
-            .put("originalsInspected",true).put("regionsInspected",true);
+            .put("originalsInspected",true).put("regionsInspected",true).put("nativeResolutionInspected",nativeInspected);
         JSONObject request=new JSONObject().put("operation","preflight").put("plan",plan)
             .put("decision",decision).put("rationale",rationale).put("previewInspection",inspection);
         JSONObject challenge=call(file,request),body=challenge.getJSONObject("body");
@@ -290,7 +290,8 @@ public final class PortraitReferenceWorkspace {
     final class Pane implements AutoCloseable {
         private final View view;private final NativePackage file;
         private final ExecutorService worker;private final Consumer<Exception> errors;
-        private AlertDialog dialog,detailDialog;
+        private AlertDialog dialog,detailDialog,confirmation;
+        private final android.os.Handler main=new android.os.Handler(android.os.Looper.getMainLooper());
         private final ArrayList<OriginalImage> originals=new ArrayList<>();
         private final ArrayList<Bitmap> images=new ArrayList<>();
         private Runnable expiryAction;
@@ -306,7 +307,8 @@ public final class PortraitReferenceWorkspace {
             sources.clear();masks.clear();
         }
         private void clear(){
-            if(expiryAction!=null){view.removeCallbacks(expiryAction);expiryAction=null;}
+            if(expiryAction!=null){main.removeCallbacks(expiryAction);expiryAction=null;}
+            if(confirmation!=null){confirmation.dismiss();confirmation=null;}
             if(detailDialog!=null){detailDialog.dismiss();detailDialog=null;}
             discard(originals,images);
         }
@@ -353,15 +355,15 @@ public final class PortraitReferenceWorkspace {
                         Bitmap value=null;
                         try{
                             value=source.tile(bounds);final Bitmap ready=value;value=null;
-                            view.post(()->{busy=false;if(closed||dismissed.get()||token!=generation||now()>=source.expires){ready.recycle();return;}
+                            main.post(()->{busy=false;if(closed||dismissed.get()||token!=generation||now()>=source.expires){ready.recycle();return;}
                                 if(shown[0]!=null){tile.setImageDrawable(null);shown[0].recycle();}
-                                shown[0]=ready;tile.setImageBitmap(ready);
+                                shown[0]=ready;ready.setDensity(Bitmap.DENSITY_NONE);tile.setImageBitmap(ready);
                                 tile.setLayoutParams(new android.widget.FrameLayout.LayoutParams(ready.getWidth(),ready.getHeight()));
                                 source.nativeSeen=true;
                                 coordinates.setText("Tile "+col+"/"+columns+", "+row+"/"+rows+" · pixels "+bounds.left+", "+bounds.top+" to "+bounds.right+", "+bounds.bottom+" (1:1)");
                                 horizontal.scrollTo(0,0);vertical.scrollTo(0,0);show.setEnabled(true);
                             });
-                        }catch(Exception e){if(value!=null)value.recycle();view.post(()->{busy=false;if(!closed&&!dismissed.get()&&token==generation){show.setEnabled(true);errors.accept(e);}});}
+                        }catch(Exception e){if(value!=null)value.recycle();main.post(()->{busy=false;if(!closed&&!dismissed.get()&&token==generation){show.setEnabled(true);errors.accept(e);}});}
                     });
                 }catch(NumberFormatException e){coordinates.setText("Enter the original tile column and row.");}
             };
@@ -393,15 +395,22 @@ public final class PortraitReferenceWorkspace {
                 ArrayList<OriginalImage> ready=new ArrayList<>();ArrayList<Bitmap> masks=new ArrayList<>();
                 try{
                     JSONObject p=prepare(file,plan);
+                    JSONArray bindings=p.getJSONObject("presentation").getJSONArray("originalBindings");
+                    long left=bindings.getJSONObject(0).getLong("bytes"),right=bindings.getJSONObject(1).getLong("bytes");
+                    NexusCorpusClient.require(left>0&&right>0&&left<=maximumPreviewBytes&&right<=maximumPreviewBytes-left,
+                        "E_RESOURCE: aggregate original pair exceeds review storage grant");
+                    long pixels=Math.multiplyExact((long)maximumDisplaySide,maximumDisplaySide);
+                    NexusCorpusClient.require(Math.multiplyExact(pixels,24L)<=Runtime.getRuntime().maxMemory()/2,
+                        "E_RESOURCE: review bitmap and decoder staging exceed host heap bound");
                     for(int i=0;i<2;i++){requireActive(cancelled);ready.add(original(context,file,p,i,cancelled));requireActive(cancelled);masks.add(mask(p,i));}
                     requireActive(cancelled);
-                    view.post(()->{busy=false;if(closed||token!=generation){discard(ready,masks);return;}
+                    main.post(()->{busy=false;if(closed||token!=generation){discard(ready,masks);return;}
                         if(dialog!=null)dialog.dismiss();show(p,ready,masks);});
                 }catch(Exception e){
                     // These descriptors have not been exposed to any UI.
                     for(OriginalImage source:ready)try{source.close();}catch(IOException cleanup){e.addSuppressed(cleanup);}
                     for(Bitmap b:masks)if(!b.isRecycled())b.recycle();
-                    view.post(()->{busy=false;if(closed||token!=generation)return;if(dialog!=null)dialog.dismiss();errors.accept(e);});
+                    main.post(()->{busy=false;if(closed||token!=generation)return;if(dialog!=null)dialog.dismiss();errors.accept(e);});
                 }
             });
         }
@@ -434,7 +443,7 @@ public final class PortraitReferenceWorkspace {
                 dialog.setOnDismissListener(d->clear());dialog.show();
                 long lifetime=prepared.getLong("expires")-now();final AlertDialog review=dialog;
                 expiryAction=()->{if(!closed&&dialog==review){interrupt();review.dismiss();errors.accept(new IOException("E_REVOKED: independent original review expired"));}};
-                view.postDelayed(expiryAction,lifetime<=0?0:Math.min(lifetime,Long.MAX_VALUE/1000)*1000);
+                main.postDelayed(expiryAction,lifetime<=0?0:Math.min(lifetime,Long.MAX_VALUE/1000)*1000);
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                     if(busy||closed)return;
                     RadioButton selected=choices.findViewById(choices.getCheckedRadioButtonId());
@@ -447,14 +456,15 @@ public final class PortraitReferenceWorkspace {
                     if(!"unresolved".equals(value)&&(!ready.get(0).nativeSeen||!ready.get(1).nativeSeen)){
                         rationale.setError("Inspect native-resolution regions of both original images, or select unresolved.");return;
                     }
-                    new AlertDialog.Builder(c).setTitle("Authorize independent adjudication")
+                    final boolean nativeInspected=ready.get(0).nativeSeen&&ready.get(1).nativeSeen;
+                    confirmation=new AlertDialog.Builder(c).setTitle("Authorize independent adjudication")
                         .setMessage("Sign this exact pair and decision. This does not change canonical identities or accept calibration.")
-                        .setPositiveButton("Sign",(d,w)->submit(prepared,value,text))
+                        .setPositiveButton("Sign",(d,w)->{if(!closed&&review.isShowing()&&dialog==review&&prepared.optLong("expires")>now())submit(prepared,value,text,nativeInspected);})
                         .setNegativeButton("Cancel",null).show();
                 });
             }catch(Exception e){clear();errors.accept(e);}
         }
-        private void submit(JSONObject prepared,String decision,String rationale){
+        private void submit(JSONObject prepared,String decision,String rationale,boolean nativeInspected){
             if(closed||busy)return;busy=true;final int token=++generation;
             final AtomicBoolean cancelled=new AtomicBoolean();active=cancelled;
             if(dialog!=null)dialog.dismiss();
@@ -462,13 +472,13 @@ public final class PortraitReferenceWorkspace {
                 .setMessage("Rechecking original rights and exact native adjudication.")
                 .setNegativeButton("Interrupt",(d,w)->interrupt()).create();dialog.setOnCancelListener(d->interrupt());dialog.show();
             worker.execute(()->{try{
-                JSONObject result=publish(file,prepared,decision,rationale,cancelled);
-                view.post(()->{busy=false;if(closed||token!=generation)return;if(dialog!=null)dialog.dismiss();
+                JSONObject result=publish(file,prepared,decision,rationale,nativeInspected,cancelled);
+                main.post(()->{busy=false;if(closed||token!=generation)return;if(dialog!=null)dialog.dismiss();
                     new AlertDialog.Builder(view.getContext()).setTitle("Independent review retained")
                         .setMessage("unresolved".equals(result.optString("state"))?"Unresolved decision retained; no calibration label supplied.":
                             "Signed native reference retained for separately authorized calibration enrollment.")
                         .setPositiveButton("Close",null).show();});
-            }catch(Exception e){view.post(()->{busy=false;if(closed||token!=generation)return;if(dialog!=null)dialog.dismiss();errors.accept(e);});}});
+            }catch(Exception e){main.post(()->{busy=false;if(closed||token!=generation)return;if(dialog!=null)dialog.dismiss();errors.accept(e);});}});
         }
         @Override public void close(){closed=true;interrupt();if(dialog!=null)dialog.dismiss();clear();}
     }
