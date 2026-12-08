@@ -1,6 +1,6 @@
 //! Finite-facet geometric acoustics and deterministic Lambertian scattering.
 //! This is an owned numerical solver, not a room, preset, or evidence source.
-use super::{amount, number, size, Signal};
+use super::{amount, number, size, room_spectral::Spectrum, Signal};
 use crate::{owned_inference::Budget, Result};
 use serde_json::{json, Value};
 use std::f64::consts::PI;
@@ -29,7 +29,7 @@ impl Point {
     }
 }
 #[derive(Clone, Copy)]
-struct Face { points: [Point; 3], normal: Point, specular: f64, diffuse_energy: f64 }
+struct Face { points: [Point; 3], normal: Point, specular: f64, diffuse_energy: f64, spectral:bool }
 impl Face {
     fn read(value: &Value, tolerance: f64) -> Result<Self> {
         let v = value["vertices"].as_array().filter(|v| v.len() == 3).ok_or("E_SHAPE: acoustic triangular facet")?;
@@ -49,7 +49,7 @@ impl Face {
         if specular.abs()>1.||specular.powi(2)+diffuse_energy>1.+16.*f64::EPSILON{
             return Err("E_STABILITY: fitted specular response plus retained diffuse energy must remain passive".into());
         }
-        Ok(Self { points, normal, specular, diffuse_energy })
+        Ok(Self { points, normal, specular, diffuse_energy,spectral:!value["spectralSpecularPressure"].is_null() })
     }
     fn contains(self, point: Point, tolerance: f64) -> bool {
         (0..3).all(|i| {
@@ -94,7 +94,7 @@ pub(crate) fn calibration_paths(v:&Value, rate:usize, maximum_faces:usize, maxim
     let faces=rows.iter().map(|f| {
         b.charge(80,c)?;
         let mut face=Face::read(f,tolerance)?;
-        face.specular=1.;face.diffuse_energy=0.;
+        face.specular=1.;face.diffuse_energy=0.;face.spectral=false;
         Ok(face)
     }).collect::<Result<Vec<_>>>()?;
     let mesh=Mesh{faces,tolerance};
@@ -188,7 +188,7 @@ impl Mesh {
             if distance <= self.tolerance || distance >= image_distance - self.tolerance
                 || !self.owns(surface, bounce, b, c)? || !self.visible(bounce, next, b, c)? { return Ok(None); }
             length += distance;
-            reflection *= face.specular;
+            if !face.spectral {reflection *= face.specular;}
             if reflection == 0. { return Ok(None); }
             next = bounce;
         }
@@ -200,6 +200,10 @@ impl Mesh {
 struct Painter { support: usize, kernel: Vec<f64>, outside: u64, clipped: u64, absolute_loss: f64 }
 impl Painter {
     fn add(&mut self, channel: usize, clock: f64, gain: f64, output: &mut Signal, b: &mut Budget, c: &AtomicBool) -> Result<()> {
+        self.add_filtered(channel,clock,gain,&[1.],output,b,c)
+    }
+    fn add_filtered(&mut self, channel: usize, clock: f64, gain: f64, transfer:&[f64], output: &mut Signal,
+        b: &mut Budget, c: &AtomicBool) -> Result<()> {
         if !clock.is_finite() || clock < 0. || !gain.is_finite() {
             return Err("E_NUMERIC: finite geometric acoustic path".into());
         }
@@ -222,17 +226,22 @@ impl Painter {
         if !sum.is_finite() || sum.abs() <= 1e-14 { return Err("E_NUMERIC: fractional acoustic kernel".into()); }
         if floor >= output.samples as f64 {
             self.outside = self.outside.checked_add(1).ok_or("E_LIMIT: acoustic omitted paths")?;
-            self.absolute_loss += gain.abs()*abs_sum/sum.abs();
+            b.charge(amount(transfer.len(),3)?,c)?;
+            self.absolute_loss += gain.abs()*abs_sum/sum.abs()*transfer.iter().map(|x|x.abs()).sum::<f64>();
             return Ok(());
         }
         // The symmetric fractional kernel's added latency makes every tap causal.
         let base = floor as usize;
         let mut clipped = false;
         for (i, tap) in self.kernel.iter().enumerate() {
-            b.charge(4, c)?;
             let value = gain*tap/sum;
-            if i < output.samples-base { output.values[channel*output.samples + base+i] += value; }
-            else if value != 0. { clipped = true; self.absolute_loss += value.abs(); }
+            for (j,&coefficient) in transfer.iter().enumerate(){
+                b.charge(6, c)?;
+                let filtered=value*coefficient;
+                let t=i.checked_add(j).ok_or("E_LIMIT: materialized room propagation delay")?;
+                if t < output.samples-base { output.values[channel*output.samples + base+t] += filtered; }
+                else if filtered != 0. { clipped = true; self.absolute_loss += filtered.abs(); }
+            }
         }
         if clipped { self.clipped = self.clipped.checked_add(1).ok_or("E_LIMIT: clipped acoustic paths")?; }
         Ok(())
@@ -291,11 +300,15 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
         amount(receivers.len(), std::mem::size_of::<Point>())?, amount(order, std::mem::size_of::<usize>()+std::mem::size_of::<Point>())?]
         .into_iter().try_fold(0u64, |sum, n| sum.checked_add(n).ok_or("E_LIMIT: geometric acoustic scratch"))?;
     b.reserve(scratch)?;
-    let faces = faces.iter().map(|face| { b.charge(80, c)?; Face::read(face, tolerance) }).collect::<Result<Vec<_>>>()?;
+    let geometry = faces.iter().map(|face| { b.charge(80, c)?; Face::read(face, tolerance) }).collect::<Result<Vec<_>>>()?;
+    let mut spectral=Spectrum::read(v,faces,|i|geometry[i].diffuse_energy,order,samples,policy,b,c)?;
+    let spectral_pad=spectral.as_ref().map_or(0,|s|s.delay);
+    let common_latency=support.checked_add(spectral_pad).ok_or("E_LIMIT: actual room filtering latency")?;
+    if spectral.is_some()&&common_latency>=samples {return Err("E_SCOPE: spectral material support fits admitted response window".into());}
     let receivers = receivers.iter().map(|value| {
         b.charge(12, c)?; let p = Point::read(value)?; source.sub(p).unit(tolerance)?; Ok(p)
     }).collect::<Result<Vec<_>>>()?;
-    let mesh = Mesh { faces, tolerance };
+    let mesh = Mesh { faces:geometry, tolerance };
     let mut output = Signal::zeros(receivers.len(), samples, b)?;
     let mut painter = Painter { support, kernel: vec![0.; taps], outside: 0, clipped: 0, absolute_loss: 0. };
     let mut sequence = Vec::with_capacity(order);
@@ -309,11 +322,17 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
                 if let Some((distance, reflection)) = mesh.image_path(source, receiver, &sequence, &images, b, c)? {
                     let clock = distance*rate as f64/speed;
                     let gain = reflection*libm::exp(-air*distance)/(4.*PI*distance);
-                    painter.add(channel, clock, gain, &mut output, b, c)?;
-                    if clock < samples as f64 {
+                    let (transfer,material_delay)=if let Some(s)=spectral.as_mut(){s.path(&sequence,b,c)?}else{(&[1.][..],0)};
+                    let offset=spectral_pad.checked_sub(material_delay).ok_or("E_LIMIT: negative specular material filter alignment")?;
+                    painter.add_filtered(channel, clock+offset as f64, gain, transfer, &mut output, b, c)?;
+                    if clock+ (offset as f64) < samples as f64 {
                         if paths.len() >= max_paths { return Err("E_BUDGET: complete retained specular path frontier".into()); }
-                        b.reserve(amount(sequence.len(), 64)?.checked_add(1024).ok_or("E_LIMIT: specular receipt")?)?;
-                        paths.push(json!({"facetsInSourceOrder":sequence,"receiver":channel,"distanceM":distance,"physicalDelaySamples":clock,"gain":gain}));
+                        b.reserve(amount(sequence.len(), 64)?.checked_add(1536).ok_or("E_LIMIT: specular receipt")?)?;
+                        b.charge(amount(transfer.len(),2)?,c)?;
+                        let dc=gain*transfer.iter().sum::<f64>();
+                        if !dc.is_finite(){return Err("E_NUMERIC: room specular material gain".into());}
+                        paths.push(json!({"facetsInSourceOrder":sequence,"receiver":channel,"distanceM":distance,"physicalDelaySamples":clock,
+                            "gain":dc,"materialFilterGroupDelaySamples":material_delay,"commonImpulseGroupDelaySamples":common_latency}));
                     }
                 }
             }
@@ -325,7 +344,7 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
             let i = cursor;
             cursor += 1;
             let face = mesh.faces[i];
-            if sequence.last() == Some(&i) || face.specular == 0. { continue; }
+            if sequence.last() == Some(&i) || (face.specular == 0.&&!face.spectral) { continue; }
             let image = face.reflect(*images.last().unwrap_or(&source));
             images.push(image);
             sequence.push(i);
@@ -373,7 +392,8 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
                     // carry signed pressure with the sampled path energy; never
                     // add a full specular-amplitude copy for the diffuse share.
                     let gain = sign*(scattered*cosine/PI).sqrt()*libm::exp(-air*d)/d;
-                    painter.add(channel, (distance+d)*rate as f64/speed, gain, diffuse_output.as_mut().unwrap_or(&mut output), b, c)?;
+                    painter.add(channel, (distance+d)*rate as f64/speed+spectral_pad as f64, gain,
+                        diffuse_output.as_mut().unwrap_or(&mut output), b, c)?;
                     diffuse_paths = diffuse_paths.checked_add(1).ok_or("E_LIMIT: retained acoustic scattering count")?;
                 }
                 if rng.unit() < scattering { direction = rng.hemisphere(normal)?; }
@@ -384,17 +404,21 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
     }
     let (outside,clipped,loss)=(painter.outside,painter.clipped,painter.absolute_loss);
     if !loss.is_finite() { return Err("E_NUMERIC: acoustic finite-window truncation bound".into()); }
+    b.reserve(1536)?;
+    let spectral_receipt=spectral.as_ref().map_or(Value::Null,|s|s.receipt());
+    if let Some(s)=spectral{s.release(b);}
     drop((mesh,receivers,painter,sequence,images));
     b.release(scratch);
-    let tail=super::room_fdn::add_tail(program, v, &mut output, diffuse_output.as_mut(), rate, support, b, c)?;
+    let tail=super::room_fdn::add_tail(program, v, &mut output, diffuse_output.as_mut(), rate, common_latency, b, c)?;
     if let Some(temporary)=diffuse_output { temporary.release(b); }
     b.reserve(3072)?;
     Ok((output, json!({"method":"finite-facet-image-source-and-seeded-lambertian-transport","paths":paths,"lateField":tail,
+        "spectralReflection":spectral_receipt,
         "diffuseReceiverConnections":diffuse_paths,"diffuseRays":rays,"escapedRays":escaped,"seed":seed,
-        "maximumReflectionOrder":order,"maximumDiffuseBounces":depth,"algorithmicLatencySamples":support,
+        "maximumReflectionOrder":order,"maximumDiffuseBounces":depth,"algorithmicLatencySamples":common_latency,
         "omittedOutsideDeclaredTimeWindow":outside,"clippedFractionalFilterPaths":clipped,
         "discardedAbsoluteGainBound":loss,"sourceUnit":v["sourceUnit"],"outputUnit":v["outputUnit"],
-        "limits":["geometric-acoustics","opaque-triangular-boundaries","frequency-independent-facet-coefficients",
+        "limits":["geometric-acoustics","opaque-triangular-boundaries","frequency-independent-diffuse-scattering-coefficients",
             "finite-reflection-frontier","incoherent-diffuse-pressure-realization","no-diffraction-model"],
         "independentAcousticAcceptance":"required"})))
 }
@@ -458,6 +482,28 @@ mod future_acceptance {
         let (baseline, _) = room(&policy(), &dry, &mut b, &c)?;
         assert_eq!(first.values[..2], baseline.values[..2]);
         assert_ne!(first.values, baseline.values);
+        Ok(())
+    }
+    #[test]
+    fn spectral_material_changes_actual_room_impulse_and_preserves_a_common_clock() -> Result<()> {
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1_000_000_000,1_000_000_000);
+        let mut p=policy();
+        p["generalRoom"]["maximumSpectralDegree"]=json!(8);
+        p["generalRoom"]["maximumSpectralDelaySamples"]=json!(32);
+        let mut input=scene(json!([{"vertices":[[0.,-50.,-50.],[0.,50.,-50.],[0.,0.,50.]],"pressureReflection":0.0,
+            "scatteringEnergy":0.,"spectralSpecularPressure":[0.,1.]}]),json!([[3.,0.,0.]]),1,0,0);
+        input["room"]["spectralReflectionDegree"]=json!(1);
+        let (actual,receipt)=room(&p,&input,&mut b,&c)?;
+        assert_eq!(receipt["algorithmicLatencySamples"],5);
+        // Independent expected taps: the direct distance is 2 m, the reflected
+        // distance is 4 m. A degree-one 0→1 high-pass is [-1/4,1/2,-1/4].
+        let expected=[(7,1./(4.*PI*2.)),(8,-0.25/(4.*PI*4.)),(9,0.5/(4.*PI*4.)),(10,-0.25/(4.*PI*4.))];
+        for (i,&sample) in actual.values.iter().enumerate() {
+            let reference=expected.iter().find(|(t,_)|*t==i).map_or(0.,|(_,x)|*x);
+            assert!((sample-reference).abs()<1e-12);
+        }
+        assert_eq!(receipt["paths"][1]["materialFilterGroupDelaySamples"],1);
         Ok(())
     }
 }

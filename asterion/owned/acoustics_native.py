@@ -19,8 +19,12 @@ def acoustic_policy(value):
     if "generalRoom" in value:
         mesh=value["generalRoom"]
         keys=("maximumFacets","maximumDiffuseRays","maximumDiffuseBounces")
-        if not isinstance(mesh,dict) or set(mesh) not in (set(keys),set(keys)|{"lateField"}) or any(type(mesh[k]) is not int or mesh[k]<=0 for k in keys):
+        spectral={"maximumSpectralDegree","maximumSpectralDelaySamples"}
+        if not isinstance(mesh,dict) or not set(keys)<=mesh.keys() or set(mesh)-set(keys)-spectral-{"lateField"} or any(type(mesh[k]) is not int or mesh[k]<=0 for k in keys):
             raise OwnedFault("invalid_resource_profile","General acoustic reconstruction needs explicit finite facet and ray-frontier bounds")
+        if set(mesh)&spectral and (not spectral<=mesh.keys() or any(type(mesh[k]) is not int or mesh[k]<=0 for k in spectral)
+                or mesh["maximumSpectralDegree"]>24 or mesh["maximumSpectralDelaySamples"]>=value["maximumImpulseSamples"]):
+            raise OwnedFault("invalid_resource_profile","Acoustic spectral filters need finite precision and frame-delay bounds")
         if "lateField" in mesh:
             late=mesh["lateField"]
             keys=("maximumLines","maximumBands","maximumLineDelaySamples")
@@ -56,6 +60,10 @@ def acoustic_schema(policy,text_bytes):
             "diffuseBounces":{**count,"maximum":mesh["maximumDiffuseBounces"]},
             "seed":{**count,"maximum":2**64-1}}
         room_mesh=object_schema(fields)
+        if "maximumSpectralDegree" in mesh:
+            order=mesh["maximumSpectralDegree"]
+            facet["properties"]["spectralSpecularPressure"]=arr({**real,"minimum":-1,"maximum":1},order+1,2)
+            room_mesh["properties"]["spectralReflectionDegree"]={**count,"minimum":1,"maximum":order}
         if "lateField" in mesh:
             late=mesh["lateField"]
             mix=arr({**real,"minimum":-1,"maximum":1},late["maximumLines"],2)
@@ -126,6 +134,7 @@ def acoustic_functions(namespace,plan,entries):
                 sourceUnit=get(construction,"/sourceUnit"),outputUnit=get(construction,"/outputUnit"),forceScale=get(construction,"/forceScale"),observationGain=get(construction,"/observationGain"),
                 declaredTailSamples=get(construction,"/tailSamples"),remainingMechanicalEnergyJ=get(var("modal"),"/measurement/finalMechanicalEnergyJ",None),
                 modalResidualRetained=compare("ne",get(var("modal"),"/state"),const(None)),
-                algorithmicLatencySamples=branch(compare("eq",var("room"),const(None)),const(0),const(p["fractionalSupport"])),
+                algorithmicLatencySamples=branch(compare("eq",var("room"),const(None)),const(0),
+                    get(var("room"),"/measurement/algorithmicLatencySamples",p["fractionalSupport"])),
                 independentAcousticAcceptance=const("required"))))))
     return f

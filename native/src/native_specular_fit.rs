@@ -125,6 +125,10 @@ fn fit_scoped(config:&Value, obs:&[Value], rate:usize, channels:usize, policy:&V
     let mut projected=Vec::with_capacity(obs.len());
     let mut validated=0usize;
     for (facet,state) in state.iter().enumerate(){
+        if !room["facets"][facet]["spectralSpecularPressure"].is_null(){
+            results.push(json!({"facet":facet,"state":"unresolved","reason":"scalar-measurement-does-not-identify-spectral-response"}));
+            continue;
+        }
         b.charge(bytes(obs.len(),9)?,c)?;
         projected.clear();
         for (value,row) in state.per_work.iter().zip(obs) {
