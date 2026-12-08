@@ -9,7 +9,8 @@ separate through the ordinary native reconstruction envelope.
 from __future__ import annotations
 
 from .knowledge_providers import C,V,I,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Require,Range,Obj,fail
-from .owned.knowledge_reconstruction_native import G,All,Sum,Unique
+from .owned.knowledge_reconstruction_native import G,All,Flat,Sum,Unique
+from .owned.construction_native import kind_is
 from .owned.production_native import resource_functions,native_invocation
 
 
@@ -137,6 +138,26 @@ def motion_source_functions(namespace,plan,operations):
             "inferred-Motion-targets-require-actual-original-source-extraction"))
     from .knowledge_motion_native_observer import native_observer_functions
     f.update(native_observer_functions(namespace,plan,operations))
-    define("prepare",["rows"],Call("motion.source.observe-rows",Map(V("rows"),
+    # Partition by the byte and capture lineage exposed by the actual
+    # authorized evidence descriptors, not just by caller-defined work names.
+    root=V("root")
+    optional_keys=List(G(V("source"),"/sha256",None),G(V("source"),"/source_hash",None),
+        G(V("source"),"/provenance/originalSha256",None))
+    nonempty=lambda value:T(kind_is(value,"string"),Q("gt",Len(value),C(0)),C(False))
+    define("capture-keys",["root"],L([
+        ("matches",Filter(I("/evidence"),Q("eq",G(V("item"),"/root"),root))),
+        ("source",Require(Q("eq",Len(V("matches")),C(1)),At(V("matches"),C(0)),"actual-pinned-Motion-capture-descriptor")),
+        ("lineage",G(V("source"),"/provenance/captureLineage",[]))],
+        Concat(List(R(kind=C("root"),value=root)),
+            Map(Filter(optional_keys,nonempty(V("item"))),R(kind=C("original-byte-identity"),value=V("item"))),
+            Map(Filter(V("lineage"),nonempty(V("item"))),R(kind=C("capture-lineage"),value=V("item"))))))
+    capture_roots=List(G(V("row"),"/originalMotion/sourceRoot",G(V("row"),"/sourceMeasurementRoot",None)))
+    links=Flat(Map(V("rows"),Map(Flat(Map(capture_roots,call("capture-keys",V("item")))),
+        R(key=V("item"),partition=G(V("row"),"/partition"))),"row"))
+    keys=Map(V("links"),G(V("item"),"/key"))
+    define("disjoint-captures",["rows"],L([("links",links)],
+        Require(Q("eq",Len(Unique(V("links"))),Len(Unique(keys))),V("rows"),
+            "one-original-capture-cannot-cross-Motion-acquisition-partitions")))
+    define("prepare",["rows"],Call("motion.source.observe-rows",Map(call("disjoint-captures",V("rows")),
         T(Q("eq",G(V("row"),"/originalMotion",None),C(None)),direct,prepare),"row")))
     return f

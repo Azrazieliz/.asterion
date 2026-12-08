@@ -18,6 +18,20 @@ from .knowledge_providers import finite, fail, canonical, digest
 from .owned.contracts import OwnedFault
 
 
+def _capture_partition_keys(identity, source):
+    """Only original evidence metadata, never a learned measurement row."""
+    keys = {("root", identity)}
+    provenance = source.get("provenance")
+    provenance = provenance if isinstance(provenance, dict) else {}
+    for value in (source.get("sha256"), source.get("source_hash"), provenance.get("originalSha256")):
+        if isinstance(value, str) and value:
+            keys.add(("original-byte-identity", value))
+    for value in provenance.get("captureLineage", ()) or ():
+        if isinstance(value, str) and value:
+            keys.add(("capture-lineage", value))
+    return keys
+
+
 def grounded_motion_evidence(records, evidence, *, schema, context, budget):
     """Resolve proposed measurements against their actual pinned native source."""
     roots = {}
@@ -28,7 +42,7 @@ def grounded_motion_evidence(records, evidence, *, schema, context, budget):
                 if identity in roots and roots[identity] != source:
                     fail("ambiguous_motion_evidence", "One evidence identity addresses different actual sources", identity=identity)
                 roots[identity] = source
-    partitions, identities, grounded, untouched = {}, set(), [], []
+    partitions, capture_partitions, identities, grounded, untouched = {}, {}, set(), [], []
     for record in records:
         budget.charge(work=1)
         identity, work, partition = record.get("id"), record.get("sourceWork"), record.get("partition")
@@ -40,12 +54,21 @@ def grounded_motion_evidence(records, evidence, *, schema, context, budget):
         admitted_roots = record.get("evidence", ())
         if not admitted_roots or any(not isinstance(root, str) or root not in roots for root in admitted_roots):
             fail("unavailable_motion_evidence", "Motion acquisition cannot treat proposed values as authorized observations", observation=identity)
+        provenance = record.get("measurementProvenance", {})
+        consumed_roots = admitted_roots if partition == "test" else [provenance.get("sourceRoot")]
+        for root in consumed_roots:
+            if root not in admitted_roots:
+                continue  # The exact observed-record gate below rejects it.
+            for key in _capture_partition_keys(root, roots[root]):
+                budget.charge(work=1)
+                if capture_partitions.setdefault(key, partition) != partition:
+                    fail("motion_source_leakage", "One original capture cannot cross independently observed Motion partitions",
+                        evidence=root, identity=key[0])
         if partition == "test":
             if set(record) != {"id", "sourceWork", "partition", "evidence"}:
                 fail("motion_source_leakage", "Untouched test works expose only actual fixed manifest identities during acquisition")
             untouched.append(deepcopy(record))
             continue
-        provenance = record.get("measurementProvenance", {})
         if provenance.get("sourceRoot") not in admitted_roots or not provenance.get("nativeObject") or not provenance.get("extractorRevision"):
             fail("unscoped_motion_measurement", "Native Motion measurement requires its actual source Object and extraction revision")
         observed = roots[provenance["sourceRoot"]].get("nativeMeasurements", {}).get(provenance["nativeObject"])

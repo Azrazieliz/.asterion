@@ -1715,5 +1715,20 @@ class MotionAcquisitionSourceTests(unittest.TestCase):
             grounded_motion_evidence([record], evidence, schema="asterion.motion-observation/1", context=None, budget=Budget(1 << 20, 1000, 1 << 20))
 
 
+    def test_motion_partitions_cannot_label_one_captured_original_as_two_works(self):
+        from asterion.knowledge_motion_acquisition import grounded_motion_evidence
+        record = {"id":"region","sourceWork":"fit-work","partition":"fit","evidence":["fit-alias"],"value":[1.],
+            "measurementProvenance":{"sourceRoot":"fit-alias","nativeObject":"record","extractorRevision":"observer"}}
+        observation = {key:value for key,value in record.items() if key not in ("partition","measurementProvenance")}
+        evidence = [{"id":"fit-alias","sha256":"same-actual-original","nativeMeasurements":{"record":{
+            "schema":"asterion.motion-observation/1","sourceWork":"fit-work","extractorRevision":"observer",
+            "sourceRoots":["fit-alias"],"observation":observation}}},
+            {"id":"test-alias","sha256":"same-actual-original"}]
+        test = {"id":"heldout","sourceWork":"claimed-different-work","partition":"test","evidence":["test-alias"]}
+        with self.assertRaisesRegex(Exception, "One original capture cannot cross"):
+            grounded_motion_evidence([record,test], evidence, schema="asterion.motion-observation/1",
+                                     context=None, budget=Budget(1 << 20, 1000, 1 << 20))
+
+
 if __name__ == "__main__":
     unittest.main()

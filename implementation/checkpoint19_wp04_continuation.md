@@ -590,6 +590,12 @@ continuation. No other branch is merged or changed.
   the candidate. A resulting observation can be independently enrolled as
   a patch witness; no canonical point is changed automatically.
 
+- K06 original-motion acquisition now checks verified byte identity and
+  recorded capture lineage across fit/selection/test partitions, not just
+  work names. Reused aliases cannot become independent held-out evidence.
+  Shared ancillary calibration can still be cited; it is not misidentified
+  as the consumed capture.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
