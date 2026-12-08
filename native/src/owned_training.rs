@@ -10,7 +10,7 @@ use sha2::{Digest as HashDigest,Sha256};
 #[path="owned_training_streamed.rs"]
 mod streamed;
 #[path="owned_training_paged.rs"]
-mod paged;
+pub(crate) mod paged;
 #[path="owned_training_paged_objective.rs"]
 mod paged_objective;
 

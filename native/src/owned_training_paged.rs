@@ -269,7 +269,7 @@ fn split_matrix_forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut P
     })
 }
 
-pub(super) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],expected:&[usize],attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],expected:&[usize],attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let s=shape_list(records)?;let shapes=s.iter().map(Vec::as_slice).collect::<Vec<_>>();
     if forward::primitive_shape_only(op,&shapes,attrs)?!=expected{return Err("E_MODEL: paged forward topology".into());}
     if op=="reshape"&&!b.acceleration.requires_device(op,"forward"){

@@ -60,7 +60,11 @@ impl Budget {
 
 /// A capability-mediated immutable parameter reader. Implementations verify the
 /// descriptor digest, pinned owner/revision, shape and dtype before returning.
+#[path="owned_inference_paged.rs"]mod paged;
 pub trait ParameterSource {
+    /// An attenuated host-owned invocation scratch capability. The file's
+    /// program, inputs and parameter declarations cannot supply this object.
+    fn inference_storage(&self)->Option<&dyn crate::owned_training::CheckpointStorage>{None}
     fn load(&self, name: &str, descriptor: &Value, budget: &mut Budget, cancelled: &AtomicBool) -> Result<Tensor>;
     /// Native owners override this with authenticated bounded chunk access.
     /// The reference-only default must admit the actual whole tensor.
@@ -525,6 +529,14 @@ fn graph_wave(indices:&[usize],nodes:&[Value],values:&mut BTreeMap<String,Tensor
     crate::native_acceleration::execute_ready_wave(&jobs,b,c)
 }
 pub fn execute(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,budget:&mut Budget,cancelled:&AtomicBool)->Result<BTreeMap<String,Tensor>>{
+    if let Some(storage)=source.inference_storage(){
+        if paged::needs_spill(program,budget,cancelled)?{
+            return paged::execute(storage,program,inputs,source,budget,cancelled);
+        }
+    }
+    execute_resident(program,inputs,source,budget,cancelled)
+}
+pub(crate) fn execute_resident(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,budget:&mut Budget,cancelled:&AtomicBool)->Result<BTreeMap<String,Tensor>>{
     if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: unowned or unsupported program".into());}
     let nodes=program["nodes"].as_array().ok_or("E_MODEL: program nodes")?;
     let parameters=program["parameters"].as_object().ok_or("E_MODEL: program parameters")?;
