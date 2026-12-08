@@ -37,7 +37,7 @@ def dynamics_schema(limits):
 
 
 
-def functions(namespace, operation, policy, observe_force_window=None):
+def functions(namespace, operation, policy, observe_force_window=None, observe_feedback_curve=None):
     from .artwork_motion_native import _all, _flat
     result = {}
     define = lambda name, parameters, body: result.update({"artwork." + name: {"parameters": parameters, "body": body}})
@@ -305,11 +305,12 @@ def functions(namespace, operation, policy, observe_force_window=None):
         ("prepared",call("dynamic-plan",V("artwork"),V("sampled"),V("receiver"))),
         ("cycle",G(native_invocation(namespace,operation,G(V("prepared"),"/cycleInput")),"/result"))],
         call("dynamic-realize",V("artwork"),V("sampled"),G(V("prepared"),"/constraints"),V("cycle"),
-            G(V("prepared"),"/loads"),G(V("prepared"),"/externalForceWindow",C(None)))))
+            G(V("prepared"),"/loads"),G(V("prepared"),"/externalForceWindow",C(None)),
+            G(V("prepared"),"/cycleInput/steps/0/forceExpressions"))))
     soft_placement=G(V("sampled"),"/softTrajectoryPlacement",C(False))
     external_placement=G(V("sampled"),"/externalForcePlacement",C(False))
     mixed_placement=Both(external_placement,soft_placement)
-    define("dynamic-realize",["artwork","sampled","constraints","cycle","loads","forceWindow"],L([("states",states),
+    define("dynamic-realize",["artwork","sampled","constraints","cycle","loads","forceWindow","sourceLaws"],L([("states",states),
         ("placedForceObservation",T(Both(G(V("cycle"),"/converged"),Either(
             external_placement,soft_placement)),
             Call("artwork.placeForce.verify-cycle",V("sampled"),V("cycle"),Z("mul",G(V("artwork"),"/pointCount"),C(2)),
@@ -325,5 +326,14 @@ def functions(namespace, operation, policy, observe_force_window=None):
             endpointIsObservation=C(True), empiricalAcceptance=C("required")),
             T(mixed_placement,R(mixedPhysicalPlacementObservation=T(Q("eq",V("placedForceObservation"),C(None)),C(None),
                 Merge(V("placedForceObservation"),R(continuousExternalContributionWindow=V("forceWindow"))))),
-                T(soft_placement,R(softTrajectoryPlacementObservation=V("placedForceObservation")),R())))))
+                T(soft_placement,R(softTrajectoryPlacementObservation=V("placedForceObservation")),R())),
+            T(soft_placement,R(physicalSourceLaws=V("sourceLaws")),R()))))
+    # Do this only for the selected converged result. Inverse trial candidates
+    # retain the actual source-law vector but do not pay for interval evidence.
+    define("attach-feedback-envelope",["sampled","solved"],
+        T(Both(soft_placement,G(V("solved"),"/converged")),Merge(V("solved"),
+            R(continuousPhysicalSourceLawEnvelope=G(native_invocation(namespace,observe_feedback_curve,
+                Call("artwork.placeForce.feedback-curve-input",V("sampled"),G(V("solved"),"/physicalSourceLaws"),
+                    G(V("solved"),"/nativeMechanicalCycle"))),"/result/observation"))),V("solved"))
+        if observe_feedback_curve else V("solved"))
     return result

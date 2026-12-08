@@ -202,7 +202,8 @@ def artwork_functions(namespace, plan, entries):
     _appearance_functions(functions, define, call)
     _raster_functions(functions, define, call, plan, numerical)
     from .artwork_motion_dynamics import functions as dynamic_functions
-    functions.update(dynamic_functions(namespace, entries["artwork_cycle"], numerical, entries.get("artwork_force_window")))
+    functions.update(dynamic_functions(namespace, entries["artwork_cycle"], numerical, entries.get("artwork_force_window"),
+        entries.get("artwork_feedback_curve")))
     from .artwork_motion_inverse_native import short_inverse_functions
     functions.update(short_inverse_functions(namespace, entries["artwork_cycle"]))
     define("finish-setup",["prepared","solved","nativeConstruction","encoded"],L([
@@ -231,8 +232,9 @@ def artwork_functions(namespace, plan, entries):
         call("verify-physical-correction",V("artwork"),V("targets"),
             call("replay-physical-loads",prepared,signed_loads),signed_loads))))
     define("solve-prepared",["prepared"],T(G(prepared,"/physical"),
-        T(Either(has_new,has_previous),call("solve-short-physical-correction",prepared),
-            call("dynamic-solve",G(prepared,"/artwork"),G(prepared,"/sampled"),G(prepared,"/receiver"))),
+        call("attach-feedback-envelope",G(prepared,"/sampled"),
+            T(Either(has_new,has_previous),call("solve-short-physical-correction",prepared),
+                call("dynamic-solve",G(prepared,"/artwork"),G(prepared,"/sampled"),G(prepared,"/receiver")))),
         call("solve-with-targets",G(prepared,"/artwork"),G(prepared,"/sampled"),
             active_controls,G(prepared,"/edit"),earlier_controls)))
     if "artwork_observe" in entries:

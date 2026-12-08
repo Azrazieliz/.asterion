@@ -376,7 +376,8 @@ def window_program(namespace, plan, entries, functions):
     def commit_planar_solve(solved):
         pending=G(state,"/pendingMotion")
         return T(G(solved,"/converged"),L([
-            ("nextMotion",Call("artwork.finish-setup",pending,solved,G(defer,"/nativeConstruction",C(None)),G(state,"/encoded"))),
+            ("qualified",Call("artwork.attach-feedback-envelope",G(pending,"/sampled"),solved)),
+            ("nextMotion",Call("artwork.finish-setup",pending,V("qualified"),G(defer,"/nativeConstruction",C(None)),G(state,"/encoded"))),
             ("boundary",T(Q("eq",G(state,"/predecessor"),C(None)),C(True),
                 Call("animation.check-kinematic",Call("animation.motion-boundary",V("nextMotion"),G(state,"/artwork/sourceSha256")),
                     G(state,"/predecessor/oldBoundary"),G(state,"/edit")))),
@@ -450,7 +451,7 @@ def window_program(namespace, plan, entries, functions):
             T(Q("eq",G(V("trial"),"/state"),C("completed")),L([
                 ("actual",Call("artwork.dynamic-realize",G(pending,"/artwork"),G(pending,"/sampled"),
                     G(V("setup"),"/constraints"),G(V("trial"),"/solution"),G(V("setup"),"/loads"),
-                    G(V("setup"),"/externalForceWindow",C(None)))),
+                    G(V("setup"),"/externalForceWindow",C(None)),G(V("setup"),"/cycleInput/steps/0/forceExpressions"))),
             ],T(Q("eq",inverse,C(None)),commit_planar_solve(V("actual")),call("finish-inverse-trial",state,defer,V("actual")))),
             Merge(state,R(shooting=G(V("trial"),"/frontier")))))))
     define("prepare-next-motion-frame",["state","captured"],L([

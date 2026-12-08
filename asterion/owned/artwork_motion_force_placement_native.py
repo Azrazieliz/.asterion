@@ -4,7 +4,7 @@ from __future__ import annotations
 from ..knowledge_motion import _rational
 from ..knowledge_motion_force_envelope import PORT as FORCE_ENVELOPE
 from ..knowledge_providers import (
-    A, At, Both, C, Call, Either, Filter, Fold, G, L, Len, List, Map, Merge, Q, R, Range, Require, T, V, Z,
+    A, At, Both, C, Call, Concat, Either, Filter, Fold, G, L, Len, List, Map, Merge, Q, R, Range, Require, T, V, Z,
 )
 
 from .artwork_motion_soft_placement_native import MIXED, soft_target
@@ -182,6 +182,29 @@ def force_placement_functions():
             stop=project_seconds("stopSeconds"),fadeIn=project_seconds("fadeInSeconds"),fadeOut=project_seconds("fadeOutSeconds"),
             gain=G(force_placement,"/strength")),C(None))),
         T(soft,R(solverOrdinals=solver_ordinals),R()))),"lawIndex")))
+    curve_source=V("curveSource")
+    curve_soft=G(V("field"),"/effect")
+    curve_soft=Q("eq",curve_soft,C("soft-trajectory"))
+    curve_window=T(curve_soft,G(force_placement,"/windowedSoft",C(False)),G(force_placement,"/windowedForce",C(False)))
+    curve_driver=G(curve_source,"/nativeDriver")
+    read_state=lambda state:R(coordinates=G(state,"/coordinates"),velocity=G(state,"/velocity"))
+    define("feedback-curve-input",["sampled","coupledForces","cycle"],L([
+        ("owners",owners),
+    ],R(times=times,coupledForces=V("coupledForces"),
+        stepClocks=Map(G(cycle,"/frames"),G(V("item"),"/integration/sourceClock")),
+        states=Concat(List(read_state(G(cycle,"/initial"))),
+            Map(G(cycle,"/frames"),read_state(G(V("item"),"/state")))),
+        laws=Map(Range(C(0),Len(fields)),L([
+            ("field",At(fields,law_index)),("curveSource",At(V("owners"),law_index)),
+        ],R(kind=T(curve_soft,C("soft"),C("external")),indices=G(curve_source,"/coordinateBinding/indices"),
+            source=T(curve_soft,Map(G(curve_source,"/phaseExpressions"),G(V("item"),"/value")),G(curve_source,"/forceExpressions")),
+            sourceRates=T(curve_soft,Map(G(curve_source,"/phaseExpressions"),G(V("item"),"/derivative")),C(None)),
+            stiffness=T(curve_soft,G(curve_driver,"/stiffness"),C(None)),damping=T(curve_soft,G(curve_driver,"/damping"),C(None)),
+            shift=T(Q("eq",force_placement,C(None)),C(0.0),project_seconds("sourceTimeShift")),
+            identityClock=Q("eq",force_placement,C(None)),
+            window=T(curve_window,R(start=project_seconds("startSeconds"),stop=project_seconds("stopSeconds"),
+                fadeIn=project_seconds("fadeInSeconds"),fadeOut=project_seconds("fadeOutSeconds"),gain=G(force_placement,"/strength")),C(None)))),
+            "lawIndex"))))
     driver_channels=G(At(fields,V("fieldIndex")),"/coordinateBinding/indices")
     bindings=Fold(Range(C(0),Len(fields)),C([]),L([
         ("own",driver_channels),

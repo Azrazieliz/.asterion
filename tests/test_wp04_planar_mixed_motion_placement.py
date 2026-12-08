@@ -109,6 +109,9 @@ def test_frozen_mixed_additive_laws_share_actual_solved_coordinates_with_distinc
     assert continuous["state"]=="proved" and continuous["unexaminedCoupledAddendCount"]>0
     assert "excludes-soft-feedback" in continuous["scope"]
     assert continuous["continuousPhysicalIntegrationProved"] is False
+    combined_envelope = solved["continuousPhysicalSourceLawEnvelope"]
+    assert combined_envelope["state"]=="proved" and combined_envelope["scope"]=="external-and-soft-source-law-resultant"
+    assert combined_envelope["dynamicalBalanceProved"] is False and combined_envelope["discreteActuatorLoadsIncluded"] is False
     clocks = list(map(_time,sampled["times"]))
     overlap = set()
     ramp_checked = {"force":False,"soft-trajectory":False}
@@ -149,24 +152,46 @@ def test_frozen_mixed_additive_laws_share_actual_solved_coordinates_with_distinc
     assert overlap and overlap.issubset(report["sharedGeneralizedCoordinates"])
     assert all(ramp_checked.values())
     delay = clocks[1]-clocks[0]
+    native = solved["nativeMechanicalCycle"]
+    retained = [native["initial"]]+[row["state"] for row in native["frames"]]
     for i in range(len(clocks)-1):
         for fraction in (Fraction(3,8),Fraction(4,7)):
             ordinal = i+fraction
             actual = clocks[0]+ordinal*delay
             force = [[] for _ in continuous["channels"]]
             rate = [[] for _ in continuous["channels"]]
+            feedback = [[] for _ in combined_envelope["channels"]]
+            u,dt = float(fraction),float(clocks[i+1]-clocks[i])
+            q,v = [],[]
+            for a,a_dot,z,z_dot in zip(retained[i]["coordinates"],retained[i]["velocity"],
+                                      retained[i+1]["coordinates"],retained[i+1]["velocity"],strict=True):
+                # Independent Hermite power form; not the native Bernstein path machinery.
+                m0,m1 = a_dot*dt,z_dot*dt
+                c2,c3 = 3*(z-a)-2*m0-m1,2*(a-z)+m0+m1
+                q.append(a+u*(m0+u*(c2+u*c3)))
+                v.append((m0+u*(2*c2+3*u*c3))/dt)
             for call in sampled["calls"]:
                 placement = call["placement"] or {}
                 gain,dgain = _gate(ordinal,placement,delay) if placement.get("windowedForce") else (1.,0.)
                 shift = _time(placement["sourceTimeShift"]) if placement else Fraction(0)
                 for raw in call["invocation"]["result"]["fields"]:
-                    if raw["effect"]!="force":continue
-                    values,rates = _field_value(raw["nativeDriver"],actual+shift)
-                    for k,f,df in zip(raw["coordinateBinding"]["indices"],values,rates,strict=True):
-                        force[k].append(gain*f)
-                        rate[k].append(gain*df+dgain*f)
+                    driver = raw["nativeDriver"]
+                    values,rates = _field_value(driver,actual+shift)
+                    if raw["effect"]=="force":
+                        for k,f,df in zip(raw["coordinateBinding"]["indices"],values,rates,strict=True):
+                            force[k].append(gain*f)
+                            rate[k].append(gain*df+dgain*f)
+                    else:
+                        weight = _gate(ordinal,placement,delay)[0] if placement.get("windowedSoft") else 1.
+                        for k,target,velocity in zip(raw["coordinateBinding"]["indices"],values,rates,strict=True):
+                            feedback[k].append(weight*(driver["stiffness"]*(target-q[k])+driver["damping"]*(velocity-v[k])))
             for k,row in enumerate(continuous["channels"]):
                 for key,terms in (("force",force[k]),("timeDerivative",rate[k])):
                     a,z = row[key]; y = math.fsum(terms)
                     epsilon = 2e-12*max(1.,abs(a),abs(z),abs(y))
+                    assert a-epsilon<=y<=z+epsilon
+            for k,row in enumerate(combined_envelope["channels"]):
+                for key,terms in (("softFeedback",feedback[k]),("sourceLawResultant",feedback[k]+force[k])):
+                    a,z = row[key]; y = math.fsum(terms)
+                    epsilon = 2e-10*max(1.,abs(a),abs(z),abs(y))
                     assert a-epsilon<=y<=z+epsilon

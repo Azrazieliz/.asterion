@@ -5,6 +5,11 @@ use super::{bytes,clock_projection,interval::{evaluate_with_rate,Range,State},re
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_force_cubic.rs"]mod cubic;
+#[path="owned_mechanics_feedback_curve.rs"]mod feedback_curve;
+
+pub(super) fn observe_feedback(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    feedback_curve::observe(program,input,b,c)
+}
 
 fn operands<'a>(tree:&'a Value,op:&str,n:usize)->Result<&'a [Value]>{
     tree["args"].as_array().filter(|v|tree["op"]==op&&v.len()==n)

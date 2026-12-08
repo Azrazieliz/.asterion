@@ -581,6 +581,12 @@ class ExecutableNativeConstructor:
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_force_window"],
                                 ["times","laws","coupledForces"],["observation"])})
+                        native_entries["artwork_feedback_curve"]=prefix+"observe-planar-feedback-curve"
+                        codecs.append({"operation":native_entries["artwork_feedback_curve"],
+                            "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-planar-feedback-curve"},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["artwork_feedback_curve"],
+                                ["times","stepClocks","states","laws","coupledForces"],["observation"])})
                         native_entries["artwork_observe"]=prefix+"artwork-retained-path-observations"
                         codecs.append({"operation":native_entries["artwork_observe"],
                             "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-path"},

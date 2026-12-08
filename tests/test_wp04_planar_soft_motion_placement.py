@@ -182,6 +182,9 @@ def _frozen_planar_soft_retiming(variable,windowed):
     receipt = solved["softTrajectoryPlacementObservation"]
     assert receipt["retimedTargetOnly"] is True and receipt["receiverFeedbackPreserved"] is True
     assert receipt["betweenStepForceBalanceProved"] is False
+    retained = solved["continuousPhysicalSourceLawEnvelope"]
+    assert retained["state"] == "proved" and retained["scope"] == "soft-source-feedback"
+    assert retained["dynamicalBalanceProved"] is False and retained["constraintReactionsIncluded"] is False
     if windowed:
         assert receipt["feedbackEnvelopeVerification"] == "independent-ordinal-Bernstein-gain-and-gain-rate"
         assert receipt["targetJetAttenuated"] is False and receipt["attenuationAppliesToBothFeedbackTerms"] is True
