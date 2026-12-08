@@ -2613,3 +2613,17 @@ independent checks. It does not round nonrepresentable clocks or assume
 general nonpolynomial laws. Authored source fixtures exercise internal
 and terminal events, a clear interval, an irrational root and a work
 limit. No compilation or execution.
+
+### Complementary independent Character semantic coverage
+
+In `owned_character_semantic_regions.rs`, opt-in
+`allowComplementaryIndependentCoverage` lets partially visible first-hit
+rays from distinct sources establish an existing feature jointly. Both
+fit and held-out banks must independently cover all three corners and
+satisfy minimum view and pixel support. Mixed or conflicting views still
+veto; a held-out bank sharing a fit work, original, capture root or
+lineage never qualifies, even when that fitting view saw another face.
+The region contains only admitted edge-connected faces, and its native
+correspondence retains a real measured source ray. Unobserved features
+are not assigned. Source fixtures cover admission, absent authorization
+and lineage reuse. No build, test or acquisition was performed.

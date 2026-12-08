@@ -21404,12 +21404,13 @@
       "native/src/owned_mechanics_impact_friction.rs",
       "native/src/owned_mechanics_fluid.rs",
       "native/src/owned_mechanics_fluid_grid.rs",
+      "native/src/owned_character_semantic_regions.rs",
       "native/src/owned_mechanics_collision.rs",
       "native/src/owned_codec_mechanical_glb.rs",
       "native/src/owned_codec_mechanical_normals.rs"
     ],
     "remaining_source": [
-      "K01: unverified and poorly constrained nonmatching seams, incomplete planar overlay and non-nested intersecting tessellations, occluded semantic topology, and material/extraction inference not justified by the measured source views",
+      "K01: unverified and poorly constrained nonmatching seams, incomplete planar overlay and non-nested intersecting tessellations, unobserved semantic topology and material/extraction inference not justified by measured source views",
       "E03: arbitrary protected retessellation, general nonlinear cap interiors, multi-stage fit and continuous agreement beyond fitted material-point linear skin and reopened finite held-out poses",
       "E04: nonlinear gaps beyond admitted degree-four polynomial scope, variable-force and nonrepresentable exact impact clocks or autonomous cyclic shooting across changing impact schedules, exact feature-changing deforming boundary contact and unresolved cells without a strict swept-distance margin, moving-frame friction and arbitrary dynamic appearance, unresolved optical cells and other camera intrinsics, and lighting equivalence",
       "Reconcile assigned remaining ASRC-012 portions without closing other owners’ obligations."

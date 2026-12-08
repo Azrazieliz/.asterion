@@ -17,6 +17,7 @@ fn unit(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&(0. ..=1.).co
 pub(super) struct Settings<'a>{
     layer:&'a str,form:&'a str,features:&'a serde_json::Map<String,Value>,
     minimum_pixels:usize,minimum_confidence:f64,minimum_fit:usize,minimum_check:usize,
+    complementary_coverage:bool,
 }
 impl<'a> Settings<'a>{
     pub(super) fn read(scope:&'a Value,layer:&'a Value)->Result<Self>{
@@ -27,7 +28,10 @@ impl<'a> Settings<'a>{
             minimum_pixels:positive_size(&scope["minimumPixelsPerFacePerView"])?,
             minimum_confidence:unit(&scope["minimumRegisteredConfidence"])?,
             minimum_fit:positive_size(&scope["minimumFitViews"])?,
-            minimum_check:positive_size(&scope["minimumHeldoutViews"])?};
+            minimum_check:positive_size(&scope["minimumHeldoutViews"])?,
+            complementary_coverage:match scope.get("allowComplementaryIndependentCoverage"){
+                None=>false,Some(v)=>v.as_bool().ok_or("E_TYPE: signed complementary semantic coverage authority")?
+            }};
         if result.minimum_pixels<3||result.minimum_fit<2||result.minimum_confidence<=0.{
             return Err("E_EVIDENCE: semantic face classification requires spatial and independent original support".into());
         }
@@ -98,14 +102,14 @@ impl<'a> Collector<'a>{
     pub(super) fn retain(&mut self,source:&'a Value,root:&'a str,original:&'a str,heldout:bool,pixels:PixelVotes<'a>,
         b:&mut Budget,c:&AtomicBool)->Result<u64>{
         let lineage=source["captureLineage"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: original semantic capture lineage")?;
-        let mut reserved=u64::try_from(lineage.len())?.checked_add(1).and_then(|n|n.checked_mul(32))
+        let mut reserved=u64::try_from(lineage.len())?.checked_add(2).and_then(|n|n.checked_mul(32))
             .and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: retained semantic capture provenance")?;
         b.reserve(reserved)?;
-        let mut pins=Vec::with_capacity(lineage.len()+1);
+        let mut pins=Vec::with_capacity(lineage.len()+2);
         for pin in lineage{
             b.charge(32,c)?;pins.push(label(pin)?);
         }
-        pins.push(original);
+        pins.push(original);pins.push(root);
         let capture=self.views.len();
         self.views.push(Capture{root,heldout,original,work:label(&source["sourceWork"])?,lineage:pins});
         for (face,votes) in pixels.faces{
@@ -121,7 +125,7 @@ impl<'a> Collector<'a>{
         Ok(reserved)
     }
 
-    fn qualify(&self,row:&[Record<'a>],b:&mut Budget,c:&AtomicBool)->Result<(&'static str,Option<&'a str>,usize,usize)>{
+    fn qualify(&self,row:&[Record<'a>],all_fit_works:&BTreeSet<&'a str>,all_fit_lineage:&BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<(&'static str,Option<&'a str>,usize,usize,[u8;2])>{
         let capture_extent=row.iter().try_fold(0u64,|acc,record|->Result<u64>{
             b.charge(1,c)?;
             let extra=u64::try_from(self.views[record.capture].lineage.len())?.checked_add(1).and_then(|n|n.checked_mul(128))
@@ -132,33 +136,45 @@ impl<'a> Collector<'a>{
         let result=(||->Result<_>{
             let mut selected=None;
             let mut works=[BTreeSet::new(),BTreeSet::new()];let mut lineage=[BTreeSet::new(),BTreeSet::new()];
+            let mut coverage=[0u8;2];let mut combined=false;
             for phase in 0..2{
                 for record in row{
                     let capture=&self.views[record.capture];
                     b.charge(u64::try_from(capture.lineage.len())?.checked_mul(64).and_then(|n|n.checked_add(64))
                         .ok_or("E_LIMIT: exact semantic provenance work")?,c)?;
                     if capture.heldout!=(phase==1){continue;}
-                    let (feature,complete)=match record.vote{
+                    let (feature,complete,stats)=match record.vote{
                         Vote::Mixed=>return Ok((if phase==0{"ambiguous-fit-features"}else{"conflicting-heldout-features"},
-                            None,works[0].len(),works[1].len())),
-                        Vote::Supported(id,_) => (id,true),
-                        Vote::Incomplete(id,_) => (id,false),
+                            None,works[0].len(),works[1].len(),coverage)),
+                        Vote::Supported(id,stats) => (id,true,stats),
+                        Vote::Incomplete(id,stats) => (id,false,stats),
                     };
                     if selected.is_some_and(|id|id!=feature){
                         return Ok((if phase==0{"ambiguous-fit-features"}else{"conflicting-heldout-features"},
-                            None,works[0].len(),works[1].len()));
+                            None,works[0].len(),works[1].len(),coverage));
                     }
-                    // An independent check may veto; it never creates the feature candidate.
-                    if phase==0{selected=Some(feature);}else if selected.is_none(){continue;}
-                    if complete&&!works[phase].contains(capture.work)&&capture.lineage.iter().all(|pin|!lineage[phase].contains(pin)){
+                    // A held-out observation may veto; it never creates
+                    // the candidate or counts as independently sourced
+                    // when it derives from any of that face's fit banks.
+                    if phase==0{selected=Some(feature);}else if selected.is_none()
+                        ||all_fit_works.contains(capture.work)||capture.lineage.iter().any(|pin|all_fit_lineage.contains(pin)){continue;}
+                    let witnessed=stats.corners.iter().enumerate().fold(0u8,|m,(i,ray)|m|if ray.is_some(){1<<i}else{0});
+                    let mask=if complete{0b111}else if self.settings.complementary_coverage&&stats.pixels>=self.settings.minimum_pixels{
+                        witnessed
+                    }else{0};
+                    if mask!=0&&!works[phase].contains(capture.work)&&capture.lineage.iter().all(|pin|!lineage[phase].contains(pin)){
                         works[phase].insert(capture.work);lineage[phase].extend(capture.lineage.iter().copied());
+                        coverage[phase]|=mask;combined|=!complete;
                     }
                 }
             }
             let fit=works[0].len();let check=works[1].len();
-            if fit<self.settings.minimum_fit||check<self.settings.minimum_check{
-                Ok(("insufficient-independent-visible-semantic-support",None,fit,check))
-            }else{Ok(("inferred-heldout-supported-feature",selected,fit,check))}
+            if fit<self.settings.minimum_fit||check<self.settings.minimum_check||coverage!=[0b111;2]{
+                Ok(("insufficient-independent-visible-semantic-support",None,fit,check,coverage))
+            }else{
+                Ok((if combined{"inferred-complementary-heldout-supported-feature"}else{"inferred-heldout-supported-feature"},
+                    selected,fit,check,coverage))
+            }
         })();
         b.release(capture_extent);result
     }
@@ -167,11 +183,25 @@ impl<'a> Collector<'a>{
         let size=u64::try_from(triangles.len())?;
         b.reserve(size.checked_mul(1280).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: semantic region native incidence")?)?;
         let mut assignments=Vec::with_capacity(triangles.len());
+        let mut qualifications=Vec::with_capacity(triangles.len());
         let mut diagnostics=Vec::with_capacity(triangles.len());
+        // Derivatives of any fitting bank cannot count as held-outs
+        // even if the other view happened not to see this exact face.
+        let mut all_fit_works=BTreeSet::new();let mut all_fit_lineage=BTreeSet::new();
+        let mut index_storage=0u64;
+        for view in &self.views{
+            b.charge(16,c)?;
+            if view.heldout{continue;}
+            let bytes=u64::try_from(view.lineage.len())?.checked_add(1).and_then(|n|n.checked_mul(96))
+                .ok_or("E_LIMIT: aggregate semantic fit bank authority indexes")?;
+            b.reserve(bytes)?;index_storage=index_storage.checked_add(bytes).ok_or("E_LIMIT: semantic fit bank authority")?;
+            all_fit_works.insert(view.work);
+            for &pin in &view.lineage{b.charge(48,c)?;all_fit_lineage.insert(pin);}
+        }
         for (face,rows) in self.rows.iter().enumerate(){
             b.charge(64,c)?;
-            let (state,label,fit,check)=self.qualify(rows,b,c)?;
-            assignments.push(label);
+            let (state,label,fit,check,coverage)=self.qualify(rows,&all_fit_works,&all_fit_lineage,b,c)?;
+            assignments.push(label);qualifications.push(state);
             b.reserve(u64::try_from(rows.len())?.checked_mul(6144).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: retained semantic correspondence diagnostics")?)?;
             let actual=rows.iter().map(|record|{
                 let view=&self.views[record.capture];
@@ -187,8 +217,9 @@ impl<'a> Collector<'a>{
                 json!({"root":view.root,"sourceMediaSha256":view.original,
                     "partition":if view.heldout{"heldout"}else{"fit"},"observation":kind})
             }).collect::<Vec<_>>();
-            diagnostics.push(json!({"face":face,"state":state,"fitIndependentViews":fit,"heldoutIndependentViews":check,"views":actual}));
+            diagnostics.push(json!({"face":face,"state":state,"fitIndependentViews":fit,"heldoutIndependentViews":check,"independentCornerCoverageMasks":coverage,"views":actual}));
         }
+        drop((all_fit_works,all_fit_lineage));b.release(index_storage);
         // Only edge adjacency of the actual retained hull can connect two
         // admitted faces. A hole and a vertex-only touch never merge regions.
         let mut edges=BTreeMap::<[usize;2],usize>::new();let mut adjacency=vec![[None;3];triangles.len()];
@@ -227,7 +258,12 @@ impl<'a> Collector<'a>{
                     b.charge(32,c)?;
                     let capture=&self.views[record.capture];
                     if capture.heldout{continue;}
-                    if let Vote::Supported(id,stats)=record.vote{
+                    let support=match record.vote{
+                        Vote::Supported(id,stats)=>Some((id,stats)),
+                        Vote::Incomplete(id,stats) if self.settings.complementary_coverage&&stats.pixels>=self.settings.minimum_pixels=>Some((id,stats)),
+                        _=>None,
+                    };
+                    if let Some((id,stats))=support{
                         if id!=label{continue;}
                         if let Some(ray)=stats.corners.into_iter().flatten().next(){
                             b.reserve(3072)?;
@@ -244,7 +280,7 @@ impl<'a> Collector<'a>{
             regions.push(json!({"regionSeedFace":region,"feature":label,"faces":faces,"correspondenceCandidate":observed_link}));
         }
         let faces=(0..assignments.len()).map(|face|assignments[face].map(|feature|
-            json!({"face":face,"feature":feature,"regionSeedFace":assigned_regions[face]}))).collect::<Vec<_>>();
+            json!({"face":face,"feature":feature,"regionSeedFace":assigned_regions[face],"sourceQualification":qualifications[face]}))).collect::<Vec<_>>();
         let supported=assigned_regions.iter().filter(|v|v.is_some()).count();
         Ok(json!({"schema":"asterion.character-visible-surface-semantics/1","layer":self.settings.layer,"characterForm":self.settings.form,
             "state":if supported==0{"unresolved"}else if supported==assignments.len(){"all-faces-supported"}else{"partially-supported"},
@@ -256,6 +292,40 @@ impl<'a> Collector<'a>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn complementary_corner_rays_need_full_fit_and_heldout_coverage_and_disjoint_original_lineage(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let layer=json!("surface");
+        let run=|complement:bool,reuse:bool,b:&mut Budget|->Value{
+            let policy=json!({"characterForm":"form","layers":{"surface":{"features":{"eye":"char:eye"}}},
+                "minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":2,
+                "minimumRegisteredConfidence":0.8,"allowComplementaryIndependentCoverage":complement});
+            let sources=(0..4).map(|i|json!({"sourceWork":format!("work-{i}"),
+                "captureLineage":[format!("lineage-{}",if reuse&&i==3{1}else{i})]})).collect::<Vec<_>>();
+            let mut collector=Collector::new(Settings::read(&policy,&layer).unwrap(),1,b).unwrap();
+            let sample=json!({"semanticLayers":{"surface":{"state":"registered-visible-feature","feature":"eye","confidence":0.95}}});
+            for (i,source) in sources.iter().enumerate(){
+                let mut votes=PixelVotes::new();
+                for pixel in 0..3{
+                    let corner=if i%2==0{pixel%2}else{2};
+                    let bounds=std::array::from_fn(|axis|if axis==corner{[0.59,0.61]}else{[0.19,0.21]});
+                    let ray=Locator{pixel:[i,pixel],barycentric:None,bounds,shell_depth:[1.,1.],observed_depth:[1.,1.]};
+                    votes.add(0,collector.settings().observation(&sample).unwrap().unwrap(),1<<corner,Some(ray),b,&c).unwrap();
+                }
+                collector.retain(source,["a","b","c","d"][i],["A","B","C","D"][i],i>=2,votes,b,&c).unwrap();
+            }
+            collector.finish(&[[0,1,2]],b,&c).unwrap()
+        };
+        let supported=run(true,false,&mut b);
+        assert_eq!(supported["faceAssignments"][0]["sourceQualification"],"inferred-complementary-heldout-supported-feature");
+        assert_eq!(supported["faceObservations"][0]["independentCornerCoverageMasks"],json!([7,7]));
+        assert_eq!(supported["regions"][0]["correspondenceCandidate"]["observedPeer"]["evidenceRoot"],"a");
+        assert!(run(false,false,&mut b)["faceAssignments"][0].is_null());
+        let reused=run(true,true,&mut b);
+        assert!(reused["faceAssignments"][0].is_null());
+        assert_eq!(reused["faceObservations"][0]["independentCornerCoverageMasks"],json!([7,3]));
+    }
+
     #[test]
     fn typed_regions_only_merge_shared_edges_and_keep_heldout_conflicts_unresolved(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
