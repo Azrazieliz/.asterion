@@ -9,9 +9,9 @@ can be substituted for an actual operation or a signed device review.
 from __future__ import annotations
 
 from copy import deepcopy
-from .wp08_interface_trials import (PROFILES, fail, identity, pointer, pin, req,
+from .wp08_interface_trials import (PROFILES, SECTIONS, fail, identity, pointer, pin, req,
     result, exact, from_truth, assertion_instrument, observed, _concrete)
-from .native_experiments import INSPECTION, EXECUTION, OWNER_EFFECTS, HOST_FIELDS
+from .native_experiments import INSPECTION, EXECUTION, OWNER_EFFECTS, HOST_FIELDS, exact_pointer
 from .experiment_authority import HOST_METHODS
 from .checkpoint19_worked_fixtures import REQUIRED_OBSERVATIONS, numerical_references
 from .conformance import GATE_OBSERVABLES
@@ -164,6 +164,76 @@ def _semantic(path):
         fail("An interface action needs substantive actual effect evidence", path=path)
     return path
 
+
+# Optional roles are not fabricated to satisfy a layout. The independent
+# allocation records all actual applicable members; mandatory roles require
+# content, and optional roles may be genuinely absent.
+OPTIONAL_ROLES = {
+    "K01": {"character.clothing", "character.weapons", "character.equipment"},
+    "K02": {"methodology.experiments"},
+    "K03": {"theme.variation"},
+    **{p: {"executable.results"} for p in PROFILES if p.startswith("E")},
+}
+
+def role_inventory_observation(step, results, budget):
+    """Independently reconcile actual fixed sections with selected role cards."""
+    if set(step) != {"id", "kind", "file", "sections", "selections"} or step["file"] not in PROFILES:
+        fail("Invalid interface role inventory allocation")
+    profile = step["file"]
+    sections = step["sections"]
+    if not isinstance(sections, list) or len(sections) != len(SECTIONS[profile]):
+        fail("Observe every actual fixed section")
+    membership = {role: [] for role in ROLES[profile]}
+    seen = set()
+    for i, name in enumerate(sections):
+        budget.charge(work=1)
+        row = results.get(name, {})
+        if row.get("observation", {}).get("operation") != "derivativeDescribe":
+            fail("Role inventory requires the actual native derivative description")
+        actual = row["result"]
+        if actual.get("profile") != profile or actual.get("missing") != []:
+            fail("Actual populated profile has missing native content")
+        section = exact_pointer(actual, "/sections/" + str(i))
+        if section.get("id") != SECTIONS[profile][i] or section.get("loaded") is not True:
+            fail("Actual native fixed section is not loaded")
+        for card in section.get("cards", []):
+            budget.charge(work=1)
+            role, obj = card.get("role"), card.get("id")
+            if role not in membership or not isinstance(obj, str) or not obj:
+                fail("Actual profile contains an invalid native card")
+            if (role, obj) in seen or exact_pointer(card, "/handle/object") != obj or not isinstance(card.get("native"), dict) or not card["native"]:
+                fail("Role inventory needs real selected native content and its handle")
+            if profile == "K01" and card.get("medium") in {"illustration", "independent-asset"}:
+                plates = [card] if card["medium"] == "illustration" else [card.get("illustration")]
+                for plate in plates:
+                    if not isinstance(plate, dict) or not plate.get("palette") or not plate.get("legend"):
+                        fail("An actual Character plate needs its own palette and legend")
+                if card["medium"] == "independent-asset":
+                    ids = [obj, card["illustration"].get("id"), exact_pointer(card, "/mesh/id")]
+                    if len(set(ids)) != 3 or not all(isinstance(v, str) and v for v in ids):
+                        fail("Equipment must retain distinct actual isolated 2D and 3D identities")
+            membership[role].append(obj)
+            seen.add((role, obj))
+    if set(step["selections"]) != set(membership):
+        fail("Every actual role needs a complete independently allocated selection list")
+    for role, objects in membership.items():
+        if role not in OPTIONAL_ROLES.get(profile, set()) and not objects:
+            fail("Actual mandatory native role has no content", role=role)
+        selected = []
+        for name in step["selections"][role]:
+            budget.charge(work=1)
+            row = results.get(name, {})
+            if row.get("observation", {}).get("operation") != "derivativeSelect":
+                fail("Role membership needs actual selected native records")
+            card = row["result"]["content"]
+            if card["role"] != role:
+                fail("Selected native object belongs to a different role")
+            selected.append(card["id"])
+        if len(set(selected)) != len(selected) or set(selected) != set(objects):
+            fail("Independent allocation did not select every actual applicable card", role=role)
+    return {"profile": profile, "roles": membership, "roleCounts": {k: len(v) for k,v in membership.items()},
+            "nativeCardCount": len(seen), "completeSelection": True}
+
 def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_input_bytes,
                          maximum_elements, immutable_receivers=True):
     """Freeze actual role selections and action/effect trials for one derivative.
@@ -253,31 +323,57 @@ def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_in
             truth["actions"][key]["changes"].append({"before": deepcopy(change["beforeValue"]), "after": deepcopy(change["afterValue"])})
             for side in ("before", "after"):
                 effect_checks.append(from_truth(result(change[side], path), f"/actions/{key}/changes/{pos}/{side}"))
-    for index, (role, row) in enumerate(roles.items()):
-        if not isinstance(row, dict) or not {"object", "path", "value"} <= set(row) <= {"object", "path", "value", "version"}:
-            fail("Role witness needs an actual object and independent semantic value", role=role)
-        obj = row["object"]
-        if isinstance(obj, dict):
-            if set(obj) != {"observedStep", "pointer"} or obj["observedStep"] not in requests:
-                fail("Generated role must select an actual preceding result")
-            pointer(obj["pointer"], "actual returned identity")
-        else:
-            identity(obj, role)
-        path = _semantic(row["path"])
-        if not path.startswith(("/content/native/", "/content/palette", "/content/relations", "/content/voiceSamples",
-                               "/content/illustration", "/content/mesh", "/context/", "/featureRecord/", "/correspondence/")):
-            fail("Role assertion must inspect actual selected content", role=role)
-        step = "annex-role-" + str(index)
-        if step in names:
-            fail("Repeated interface step")
+    inventory_steps = []
+    for section in SECTIONS[profile]:
+        name = "annex-section-" + section
+        if name in names:
+            fail("Repeated actual section")
+        names.add(name)
+        steps.append(req(name, profile, pins, "derivativeDescribe", revision=deepcopy(revision), section=section))
+        inventory_steps.append(name)
+    selections = {}
+    for role, allocation in roles.items():
+        rows = allocation if isinstance(allocation, list) else [allocation]
+        if not rows and role not in OPTIONAL_ROLES.get(profile, set()):
+            fail("Mandatory role lacks its actual independent allocation", role=role)
+        truth["roles"][role] = []
+        selections[role] = []
         coverage[clause(profile,"role",role)]="G17/"+profile+"/all_annex_roles"
-        steps.append(req(step, profile, pins, "derivativeSelect", revision=deepcopy(revision), object=deepcopy(obj),
-                         **({"version": identity(row["version"], "actual Theme version")} if "version" in row else {})))
-        truth["roles"][role] = _concrete(row["value"], "actual role semantics")
-        role_checks.extend([exact(result(step, "/content/role"), role),
-                            from_truth(result(step, path), "/roles/" + role)])
-        if isinstance(obj, str):
-            role_checks.append(exact(result(step, "/content/id"), obj))
+        for pos, row in enumerate(rows):
+            if not isinstance(row, dict) or not {"object", "path", "value"} <= set(row) <= {"object", "path", "value", "version"}:
+                fail("Role witness needs an actual object and independent semantic value", role=role)
+            obj = row["object"]
+            if isinstance(obj, dict):
+                if set(obj) != {"observedStep", "pointer"} or obj["observedStep"] not in requests:
+                    fail("Generated role must select an actual preceding result")
+                pointer(obj["pointer"], "actual returned identity")
+            else:
+                identity(obj, role)
+            path = _semantic(row["path"])
+            if not path.startswith(("/content/native/", "/content/palette", "/content/legend", "/content/relations", "/content/voiceSamples",
+                                    "/content/illustration", "/content/mesh", "/context/", "/featureRecord/", "/correspondence/")):
+                fail("Role assertion must inspect actual selected content", role=role)
+            name = "annex-role-" + role + "-" + str(pos)
+            if name in names:
+                fail("Repeated interface step")
+            names.add(name)
+            selections[role].append(name)
+            steps.append(req(name, profile, pins, "derivativeSelect", revision=deepcopy(revision), object=deepcopy(obj),
+                **({"version": identity(row["version"], "actual Theme version")} if "version" in row else {})))
+            truth["roles"][role].append(_concrete(row["value"], "actual role semantics"))
+            role_checks.extend([exact(result(name, "/content/role"), role),
+                from_truth(result(name, path), "/roles/" + role + "/" + str(pos))])
+            if isinstance(obj, str):
+                role_checks.append(exact(result(name, "/content/id"), obj))
+    if profile != "K07":
+        name = "actual-role-inventory"
+        if name in names:
+            fail("Repeated actual inventory step")
+        steps.append({"id": name, "file": profile, "kind": "interfaceRoleInventory",
+                      "sections": inventory_steps, "selections": selections})
+        role_checks.append(exact(result(name, "/completeSelection"), True))
+        role_checks.extend(exact(result(name, "/roleCounts/" + role), len(rows))
+                           for role, rows in selections.items())
     if profile == "K07":
         coverage[clause(profile,"role","machine-authority")]="G17/"+profile+"/all_annex_roles"
         role_checks = [exact(result("header", "/humanFacing"), False), exact(result("header", "/state"), "machine-only")]
