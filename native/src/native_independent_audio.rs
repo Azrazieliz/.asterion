@@ -1,0 +1,121 @@
+//! Independent observations of retained decoded conventional audio. Never
+//! substitutes renderer diagnostics for samples or labels a voice identity.
+use super::*;
+
+struct Signal { rate:u64, samples:Vec<f64> }
+fn signal(value:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Signal>{
+    let rate=value["sampleRate"].as_u64().filter(|n|(8000..=384000).contains(n)).ok_or("E_RANGE: confirmed independent audio clock")?;
+    let frames=count(&value["frames"])?;let channels=count(&value["channels"])?;
+    let channel=usize::try_from(spec["channel"].as_u64().ok_or("E_TYPE: frozen independent audio channel")?)?;
+    let total=frames.checked_mul(channels).ok_or("E_LIMIT: decoded PCM extent")?;
+    if total>count(&spec["maximumElements"])?||channel>=channels||channels>64{return Err("E_LIMIT: bounded independent PCM/channel extent".into());}
+    let audio=&value["audio"];
+    let mut samples=Vec::new();samples.try_reserve_exact(frames)?;
+    let admitted_sample=|value:&Value|->Result<f64>{
+        // Float PCM need not be normalized to unity. Preserve finite
+        // actual overshoots, but bound the independent arithmetic domain.
+        let x=number(value)?;
+        if x.abs()>256.{return Err("E_NUMERIC: independent PCM outside observation domain".into());}
+        Ok(x)
+    };
+    if audio.is_object(){
+        let shape=list(&audio["shape"])?;
+        let pcm=list(&audio["values"])?;
+        if shape.len()!=2||shape[0].as_u64()!=Some(frames as u64)||shape[1].as_u64()!=Some(channels as u64)||
+            audio["dtype"]!="float64"||pcm.len()!=total{return Err("E_INTEGRITY: independent typed PCM extent".into());}
+        for frame in pcm.chunks_exact(channels){b.charge(channels as u64+1,0)?;samples.push(admitted_sample(&frame[channel])?);}
+    }else{
+        let rows=list(audio)?;
+        if rows.len()!=frames{return Err("E_INTEGRITY: independent frame extent".into());}
+        for row in rows{
+            b.charge(channels as u64+1,0)?;
+            let frame=list(row)?;
+            if frame.len()!=channels{return Err("E_INTEGRITY: independent decoded channel extent".into());}
+            samples.push(admitted_sample(&frame[channel])?);
+        }
+    }
+    Ok(Signal{rate,samples})
+}
+fn decay_profile(signal:&Signal,band:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<(f64,f64,usize)>>{
+    let low=positive(&band["lowHz"])?;let high=positive(&band["highHz"])?;
+    if high<=low||high>=signal.rate as f64/2.{return Err("E_RANGE: independent acoustic band must fit below Nyquist".into());}
+    let skip=usize::try_from(spec["excludeInitialFrames"].as_u64().ok_or("E_TYPE: frozen acoustic direct-arrival exclusion")?)?;
+    if skip>=signal.samples.len(){return Ok(None);}
+    let a=(-2.*std::f64::consts::PI*low/signal.rate as f64).exp();
+    let z=(-2.*std::f64::consts::PI*high/signal.rate as f64).exp();
+    // Two causal one-pole filters form an independently specified band.
+    // Use the entire prefix to establish their state before the fit.
+    let mut energy=Vec::new();energy.try_reserve_exact(signal.samples.len()-skip)?;
+    let(mut slow,mut fast)=(0.,0.);
+    for (i,&sample) in signal.samples.iter().enumerate(){
+        b.charge(12,0)?;
+        slow=a*slow+(1.-a)*sample;fast=z*fast+(1.-z)*sample;
+        if i>=skip{energy.push((fast-slow).powi(2));}
+    }
+    let(mut sum,mut sx,mut sy,mut sxx,mut sxy,mut syy)=(0.,0.,0.,0.,0.,0.);
+    for value in energy.iter_mut().rev(){b.charge(2,0)?;sum+=*value;*value=sum;}
+    if sum<=positive(&spec["minimumEnergy"])?{return Ok(None);}
+    let top=number(&spec["fitStartDb"])?;let end=number(&spec["fitEndDb"])?;
+    if !(end<top&&top<0.&&end>=-90.){return Err("E_RANGE: frozen acoustic decay fit interval".into());}
+    let mut n=0usize;
+    for (i,&tail) in energy.iter().enumerate(){
+        b.charge(12,0)?;if tail==0.{continue;}
+        let y=10.*(tail/sum).log10();
+        if y>end&&y<=top{
+            let x=i as f64/signal.rate as f64;n+=1;sx+=x;sy+=y;sxx+=x*x;sxy+=x*y;syy+=y*y;
+        }
+    }
+    // A clipped tail that never reaches the independently stated floor
+    // provides incomplete evidence, not an extrapolated successful result.
+    let last=*energy.last().ok_or("E_INTERNAL: actual acoustic tail")?;
+    if last>0.&&10.*(last/sum).log10()>end{return Ok(None);}
+    if n<count(&spec["minimumFitSamples"])?{return Ok(None);}
+    let n64=n as f64;
+    let dx=n64*sxx-sx*sx;let dy=n64*syy-sy*sy;let covariance=n64*sxy-sx*sy;
+    if dx<=0.||dy<=0.||covariance>=0.{return Ok(None);}
+    let slope=covariance/dx;
+    let r2=(covariance*covariance/(dx*dy)).clamp(0.,1.);
+    let minimum=positive(&spec["minimumFitR2"])?;
+    if minimum>1.{return Err("E_RANGE: independent decay fit quality".into());}
+    let estimate=-60./slope;
+    Ok((estimate.is_finite()&&r2>=minimum).then_some((estimate,r2,n)))
+}
+pub(super) fn decay(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let actual=signal(actual,spec,b)?;let truth=signal(truth,spec,b)?;
+    if actual.rate!=truth.rate{return Err("E_INCOMPATIBLE: independently decoded acoustic clocks".into());}
+    let bands=list(&spec["bands"])?;
+    if bands.is_empty()||bands.len()>count(&spec["maximumChecks"])?{return Err("E_LIMIT: bounded independent acoustic bands".into());}
+    let scale=positive(&spec["scale"])?;let(mut measures,mut worst)=(Vec::new(),0f64);
+    for band in bands{
+        b.branch()?;
+        let Some((a,ar,an))=decay_profile(&actual,band,spec,b)?else{return Ok(None)};
+        let Some((t,tr,tn))=decay_profile(&truth,band,spec,b)?else{return Ok(None)};
+        worst=worst.max((a-t).abs()/scale);
+        measures.push(json!({"band":band,"actualEstimatedSeconds":a,"truthEstimatedSeconds":t,
+            "actualFitR2":ar,"truthFitR2":tr,"actualFitSamples":an,"truthFitSamples":tn}));
+    }
+    measured(worst,measures.len(),json!({"bands":measures,"method":"independent-filtered-Schroeder-tail-fit",
+        "scope":"observed decay only; does not establish room topology, listening quality or stability outside measured ranges"}))
+}
+
+
+#[cfg(test)]
+mod future_audio_observations{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn exact_audio_identity_does_not_make_silence_a_valid_room_observation()->Result<()>{
+        let cancelled=AtomicBool::new(false);
+        let mut budget=Budget::new(operative::Limits::default(),&cancelled);
+        let actual=json!({"sampleRate":16000,"frames":32,"channels":1,
+            "audio":{"shape":[32,1],"dtype":"float64","values":vec![0.;32]}});
+        let spec=json!({"channel":0,"maximumElements":32,"maximumChecks":2,"scale":1.,
+            "excludeInitialFrames":0,"minimumFitSamples":8,"minimumEnergy":0.0001,
+            "fitStartDb":-5.,"fitEndDb":-25.,"minimumFitR2":0.9,"bands":[{"lowHz":150.,"highHz":800.}]});
+        assert!(decay(&actual,&actual,&spec,&mut budget)?.is_none());
+        let mut wrong=actual.clone();wrong["audio"]["shape"]=json!([16,2]);
+        assert!(decay(&wrong,&actual,&spec,&mut budget).is_err());
+        Ok(())
+    }
+}

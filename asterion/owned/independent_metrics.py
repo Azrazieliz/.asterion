@@ -15,7 +15,7 @@ from .resolver_native import const, record
 
 
 MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
-    "waveform", "spectral-window", "assertions", "owner-review"})
+    "waveform", "spectral-window", "acoustic-decay", "assertions", "owner-review"})
 
 
 def fail(message, **details):
@@ -81,7 +81,7 @@ def validate(specification):
             fail("Use separate blinded output quality and native UX observations")
         if spec["kind"] == "empirical" and spec["lossNormalization"] != 1:
             fail("The frozen human rating range already normalizes its loss")
-    if measure in {"numeric", "point-samples", "waveform"}:
+    if measure in {"numeric", "point-samples", "waveform", "acoustic-decay"}:
         positive(spec, "scale")
     if measure == "numeric" and spec.get("aggregation") not in {"mae", "rmse", "maximum"}:
         fail("Numerical aggregation must be fixed before observing results")
@@ -102,6 +102,27 @@ def validate(specification):
             fail("A spectral sample lies beyond its actual Nyquist grid")
         if len(set(bins)) != len(bins):
             fail("A frozen spectral grid cannot count one observation more than once")
+    if measure == "acoustic-decay":
+        positive(spec, "channel", integral=True, zero=True)
+        positive(spec, "excludeInitialFrames", integral=True, zero=True)
+        positive(spec, "minimumFitSamples", integral=True)
+        positive(spec, "minimumEnergy")
+        if positive(spec, "minimumFitR2") > 1:
+            fail("Acoustic fit confidence cannot exceed one")
+        start, end = spec.get("fitStartDb"), spec.get("fitEndDb")
+        if any(type(x) not in (int, float) or not math.isfinite(x) for x in (start, end)) or not -90 <= end < start < 0:
+            fail("The acoustic fit needs an independently frozen decay interval")
+        bands = spec.get("bands")
+        if not isinstance(bands, list) or not 0 < len(bands) <= checks:
+            fail("Acoustic fit needs bounded independent bands")
+        identities = set()
+        for band in bands:
+            if not isinstance(band, dict) or set(band) != {"lowHz", "highHz"}:
+                fail("An acoustic band has exact frequency bounds")
+            low, high = positive(band, "lowHz"), positive(band, "highHz")
+            if low >= high or (low, high) in identities:
+                fail("An acoustic band has ordered unique frequency bounds")
+            identities.add((low, high))
     if measure == "assertions":
         rows = spec.get("checks")
         if not isinstance(rows, list) or not 0 < len(rows) <= checks:

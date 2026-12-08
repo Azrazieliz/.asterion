@@ -6,6 +6,8 @@ use serde_json::{json,Value};
 use std::collections::BTreeSet;
 #[path="native_independent_review.rs"]mod owner_review;
 
+#[path="native_independent_audio.rs"]mod audio;
+
 fn number(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite independent measurement scalar".into())}
 fn positive(value:&Value)->Result<f64>{let v=number(value)?;if v<=0.{return Err("E_RANGE: positive measurement scale".into());}Ok(v)}
 fn count(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().filter(|n|*n>0).ok_or("E_TYPE: positive independent measurement bound")?)?)}
@@ -192,7 +194,7 @@ fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
     match operative::field(spec,"measure")?{
         "numeric"=>numeric(actual,truth,spec,b),"sequence-edits"=>sequence(actual,truth,spec,b),"canonical-set"=>sets(actual,truth,spec,b),
         "point-samples"=>points(actual,truth,spec,b),"protected-rgba"=>protected(actual,truth,spec,b),"waveform"=>waveform(actual,truth,spec,b),
-        "spectral-window"=>spectrum(actual,truth,spec,b),"assertions"=>assertions(actual,truth,spec,b),
+        "spectral-window"=>spectrum(actual,truth,spec,b),"acoustic-decay"=>audio::decay(actual,truth,spec,b),"assertions"=>assertions(actual,truth,spec,b),
         "owner-review"=>owner_review::measure(actual,truth,spec,b),
         _=>Err("E_UNSUPPORTED: independent measurement algorithm".into()),
     }
