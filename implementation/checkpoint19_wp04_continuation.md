@@ -1700,6 +1700,15 @@ continuation. No other branch is merged or changed.
   This envelope cannot establish a grip, autonomous target selection or
   general path planning. Future source fixtures were not executed.
 
+- Mechanical GLB can now include exact-clock exclusive lit metallic and
+  roughness channels, with linear or zero-tangent cubic interpolation via
+  Khronos KHR_animation_pointer. A separate raw-byte verifier reopens the
+  actual targets, keys and tangents, and checks that the original verified
+  scene and samples are unchanged. Motion/static exporters do not silently
+  broaden this to shared material incidence or other factors. This proves
+  the bounded factor law in the file, not viewer support or pixel equivalence.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

@@ -16163,7 +16163,9 @@
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
-        "native/src/neutral_view.rs"
+        "native/src/neutral_view.rs",
+        "asterion/owned/artwork_motion_native.py",
+        "native/src/owned_mechanics_rotation_seam.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -16181,7 +16183,7 @@
       "source_audit": {
         "method": "individual Annex clause static connected source inspection",
         "entrypoint_trace": "retarget/region/cage/deformation -> multi-file planar coupling/contact/dynamics -> own complete cycle checker and authenticated frame production.",
-        "conclusion": "Retarget/fields/contact/closure machinery exists; E04 does not exercise complete source closure categories/flow ledgers, and native cyclic-cubic/physical fitting remains.",
+        "conclusion": "Retarget/fields/contact/seam machinery includes exact per-clip phase/envelope for overlapping planar Motion, bounded full-cycle time-only force retiming verified against the actual generalized forces, and native phase interpolation. General hidden-state/force adaptation, physical law fitting breadth and complete closure coverage remain open.",
         "source_complete": false,
         "runtime_verified": false,
         "dependent_requirement_keys": [
@@ -16878,7 +16880,9 @@
         "native/src/owned_inference.rs",
         "native/src/owned_surface_halfspace_trim.rs",
         "native/src/owned_surface_plane_cap.rs",
-        "native/src/owned_surface_export.rs"
+        "native/src/owned_surface_export.rs",
+        "native/src/owned_surface_cap_arrangement.rs",
+        "native/src/owned_surface_convex_trim.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -16894,7 +16898,7 @@
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.",
-        "conclusion": "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification includes explicit exact oblique trims and a separately verified single-loop rigid cap. Arbitrary constructive solid edits, multi-loop and deforming closure, and broader reconstruction remain open.",
+        "conclusion": "E03 binds exact oblique trims, hole-preserving and disconnected planar caps, and convex polyhedral intersections to independent decoded boundary and solid checks. Arbitrary nonconvex Boolean solids, general deforming closure, broader inverse reconstruction and unconstrained retopology remain open.",
         "source_complete": false,
         "runtime_verified": false
       }
@@ -16985,7 +16989,11 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "asterion/owned/spatial_action_constraints_native.py",
+        "asterion/owned/spatial_animation_continuation_native.py",
+        "native/src/owned_codec_material_glb.rs",
+        "native/src/owned_spatial_action_program.rs"
       ],
       "state": "source-reconciled-partial",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -17003,7 +17011,7 @@
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "production_native.visual_program -> actual owned frame generation; artwork_motion_native.prepare_artwork invokes multiple K06 fields -> coupled direct 2D mechanics/contact/deformation and raster; motion_native spatial dynamics -> actual APNG/Ugoira/GIF/video/spatial encoding.",
-        "conclusion": "Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain.",
+        "conclusion": "Native multi-actor spatial actions now bind actual signed distance envelopes to coupled solve and independently observe action direction/windows and precedence. Long solver/production stages now checkpoint; conventional GLB reopens exact-clock scoped metallic and roughness curves and preserves the verified base scene. General interaction forces, acquired motion, atomic proof subcells and other appearance/renderer equivalence remain open.",
         "source_complete": false,
         "runtime_verified": false
       }

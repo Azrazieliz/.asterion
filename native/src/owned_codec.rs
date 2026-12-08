@@ -7,6 +7,7 @@ use sha2::{Digest,Sha256};
 use std::{io::{Cursor,Write},sync::atomic::AtomicBool};
 #[path="owned_document_codec.rs"]mod document;
 #[path="owned_codec_mechanical_glb.rs"]mod mechanical_glb;
+#[path="owned_codec_material_glb.rs"]mod material_glb;
 
 fn integer(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or_else(||format!("E_TYPE: codec {key}"))?)?)}
 fn number(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: finite media sample".into())}
@@ -593,10 +594,9 @@ fn part_weights_are_not_empty(value:Option<&Value>)->bool{
 }
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     b.charge(1,c)?;
-    if !mesh["timeline"]["materialChannels"].is_null(){
-        return Err("E_UNSUPPORTED: GLB does not preserve authored native material curves in this exporter".into());
-    }
+    if !mesh["timeline"]["materialChannels"].is_null(){material_glb::check_profile(mesh,b,c)?;}
     if mesh.get("vertices").is_some()&&mesh.get("parts").is_none()&&mesh.get("components").is_none(){
+        if !mesh["timeline"]["materialChannels"].is_null(){return Err("E_UNSUPPORTED: flat surface has no independently bound animated component".into());}
         let native=crate::native_program::value_bytes(mesh,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         let scratch=native.checked_mul(8).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: flat GLB normalization workspace")?;
         let baseline=b.live_bytes;
@@ -978,7 +978,15 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let mut out=b"glTF".to_vec();out.extend_from_slice(&2u32.to_le_bytes());out.extend_from_slice(&u32::try_from(length)?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(text.len())?.to_le_bytes());out.extend_from_slice(&0x4e4f534au32.to_le_bytes());out.extend(text);
     out.extend_from_slice(&u32::try_from(binary.len())?.to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(binary);
-    let observation=if mechanical{mechanical_glb::verify_binary(original,&out,b,c)?}else{Value::Null};
+    let mut observation=if mechanical{mechanical_glb::verify_binary(original,&out,b,c)?}else{Value::Null};
+    if !original["timeline"]["materialChannels"].is_null(){
+        if !mechanical{return Err("E_UNSUPPORTED: native material pointer export requires a separately verified mechanical timeline".into());}
+        let base_bytes=u64::try_from(out.capacity())?;b.reserve(base_bytes)?;
+        let next=material_glb::extend(original,&out,b,c);
+        drop(out);b.release(base_bytes);
+        let (bytes,material)=next?;out=bytes;
+        observation["materialFactorCurveObservation"]=material;
+    }
     Ok((out,observation))
 }
 
@@ -1013,10 +1021,6 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     if format=="glb"&&program["optionalMechanicalExport"]==true{
         if !input.pointer("/timeline/coordinatePath").is_some_and(Value::is_object){
             return Err("E_TYPE: optional mechanical GLB requires its native coordinate trajectory".into());
-        }
-        if !input["timeline"]["materialChannels"].is_null(){
-            b.charge(1,c)?;
-            return Ok(json!({"state":"unavailable","status":{"reason":"authored-native-material-curves-not-equivalently-representable-in-this-GLB-exporter"},"artifact":null}));
         }
         let baseline=b.live_bytes;
         return match glb(input,b,c){

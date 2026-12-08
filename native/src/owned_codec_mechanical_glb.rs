@@ -6,7 +6,7 @@ use serde_json::json;
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 
 #[derive(Debug)]
-pub(super) struct Unavailable(&'static str);
+pub(super) struct Unavailable(pub(super) &'static str);
 impl std::fmt::Display for Unavailable{
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
         write!(f,"E_CAPABILITY: equivalent GLB encoding of the retained mechanical coordinate path: {}",self.0)
@@ -18,6 +18,9 @@ fn unsupported(why:&'static str)->Box<dyn std::error::Error>{Box::new(Unavailabl
 fn index(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: mechanical GLB index")?)?)}
 #[path="owned_codec_mechanical_normals.rs"]mod normals;
 #[path="owned_codec_mechanical_axis_glb.rs"]mod axis_glb;
+pub(super) fn exact_clock_key(key:&Value,time:f32,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    axis_glb::clock_is_exact(key,time,b,c)
+}
 fn row(value:&Value)->Result<&[Value]>{value.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: mechanical GLB array".into())}
 
 fn quaternion_controls(a:[f64;4],z:[f64;4],outgoing:[f64;4],incoming:[f64;4],width:f64)->[[f64;4];4]{

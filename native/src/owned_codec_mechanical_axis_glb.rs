@@ -13,7 +13,7 @@ const ANGULAR_ERROR_RADIANS:f64=8e-6;
 pub(super) struct Source{
     pub axis:usize,pub coordinates:Vec<f64>,base:[f64;2],
 }
-fn clock_is_exact(key:&Value,time:f32,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+pub(super) fn clock_is_exact(key:&Value,time:f32,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     b.charge(96,c)?;
     let numerator=key["numerator"].as_u64().ok_or("E_CLOCK: exact native lifted-key numerator")?;
     let denominator=key["denominator"].as_u64().filter(|v|*v!=0).ok_or("E_CLOCK: exact native lifted-key denominator")?;
