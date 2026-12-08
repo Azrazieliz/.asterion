@@ -474,7 +474,7 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-neutral-file":
         from .closure_native import full_file_program
         return full_file_program(namespace, plan, operations)
-    if plan.get("kind") == "native-spatial-motion":
+    if plan.get("kind") in ("native-spatial-motion", "native-spatial-render-task"):
         from .motion_native import spatial_motion_program
         return spatial_motion_program(namespace, plan, operations)
     if plan.get("kind") in ("native-spectral-image","native-spectral-tiled-task"):

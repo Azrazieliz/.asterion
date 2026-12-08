@@ -1,0 +1,122 @@
+"""Render one actual validated E04 spatial frame per authenticated task stage."""
+from __future__ import annotations
+
+from ..knowledge_providers import (At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R,
+    Require, T, V)
+from .contracts import OwnedFault
+from .production_native import native_invocation, native_result
+from .visual_tiling_native import _request
+
+
+def spatial_render_policy(value, extent):
+    """Admit an owned explicit scheduling/output budget, not a new quality rule."""
+    names = ("maximumFrames", "maximumEncodedFrameBytes")
+    if not isinstance(value, dict) or set(value) != set(names) or any(type(value[k]) is not int or value[k] <= 0 for k in names):
+        raise OwnedFault("invalid_resource_profile", "Long spatial rendering needs explicit frame and encoded-picture limits")
+    if not extent[0] <= value["maximumFrames"] <= (2**32-1):
+        raise OwnedFault("invalid_resource_profile", "The spatial render grant cannot omit the existing native frame count")
+    return dict(value)
+
+
+def spatial_continuation(namespace, plan, entries, functions, prepare):
+    context, state = V("taskContext"), V("state")
+    captured = I("/request")
+    prior = G(context,"/continuation",C(None))
+    first = Q("eq",prior,C(None))
+    defaults = plan["request_defaults"]
+    request = Merge(C(defaults),captured)
+    _,height,width = plan["extent"]
+    policy = plan["spatial_long_render"]
+    operation = plan["operation"]
+    scope = {"op":"digest","domain":"owned-spatial-render-task/v1","value":R(entry=G(context,"/entry"),request=request,
+        context=G(context,"/context"),pins=G(context,"/pins"),dependencies=G(context,"/dependencyFingerprints"),
+        numericPolicy=G(context,"/numericPolicy"),policy=C(policy))}
+    invoke = lambda name, inputs: G(native_invocation(namespace,entries[name],inputs),"/result")
+    define = lambda name,args,body: functions.update({"spatialTask."+name:{"parameters":args,"body":body}})
+    call = lambda name,*args: Call("spatialTask."+name,*args)
+    rat = lambda value, numerator, denominator: {"op":"rational","value":value,
+        "scale":R(numerator=numerator,denominator=denominator)}
+    define("prepare",["captured"],_request(prepare,V("captured")))
+    define("initialize",["captured"],L([
+        ("count",Require(Both(Q("gt",G(V("captured"),"/frameCount"),C(0)),
+            Q("le",G(V("captured"),"/frameCount"),C(policy["maximumFrames"])),
+            Q("eq",G(V("captured"),"/outputFormat"),C("apng"))),G(V("captured"),"/frameCount"),"actual-long-spatial-frame-and-export-grant")),
+        ("prepared",call("prepare",V("captured"))),
+        ("solved",Require(G(V("prepared"),"/converged"),G(V("prepared"),"/solved"),
+            "spatial-window-render-needs-converged-actual-solver-state")),
+        ("motion",G(V("prepared"),"/motion")),
+        ("delay",rat(G(V("motion"),"/duration"),C(1),V("count"))),
+        ("exactClock",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),
+            Q("le",G(V("delay"),"/numerator"),C(65535)),Q("le",G(V("delay"),"/denominator"),C(65535))),
+            V("delay"),"actual-long-APNG-with-exact-frame-clock")),
+        ("animated",Call("motion.timeline",G(V("prepared"),"/scene"),V("motion"),V("solved"),G(V("captured"),"/motionSources",C([])))),
+        ("view",T(Q("eq",G(V("captured"),"/view",C(None)),C(None)),G(V("motion"),"/view"),G(V("captured"),"/view"))),
+    ],R(schema=C("asterion.spatial-render-state/1"),scene=G(V("prepared"),"/scene"),animated=V("animated"),motion=V("motion"),
+        solved=V("solved"),observations=G(V("prepared"),"/observations"),view=V("view"),frameCount=V("count"),
+        delay=V("exactClock"),frames=C([]))))
+    define("render",["state","time"],invoke("spatial_render",R(scene=G(state,"/animated"),extent=C([width,height]),
+        collisionGeometry=G(state,"/solved/collisionGeometry"),view=Merge(G(state,"/view"),R(animation=C(0),
+            time={"op":"rational","value":V("time"),"float":True},loopAnimation=C(False))))))
+    define("step",["state","scope","captured"],L([
+        ("index",Len(G(state,"/frames"))),
+        ("time",rat(G(state,"/motion/duration"),V("index"),G(state,"/frameCount"))),
+        ("rendered",call("render",state,V("time"))),
+        ("png",invoke("spatial_frame_png",R(media=R(width=C(width),height=C(height),frames=List(G(V("rendered"),"/rgba")))))),
+        ("name",Concat(C("spatial-frame-"),{"op":"digest","domain":"owned-spatial-frame-journal-key/v1",
+            "value":R(scope=V("scope"),index=V("index"))})),
+        ("artifact",R(id=Call("identity",C(namespace),G(V("captured"),"/seed"),R(scope=V("scope"),name=V("name"))),
+            bytes=G(V("png"),"/bytes"),mime=G(V("png"),"/mime"),sha256=G(V("png"),"/sha256"),filename=Concat(V("name"),C(".png")),
+            taskArtifactName=V("name"),nativeRole=C("retained-native-spatial-frame"))),
+        ("updated",Merge(state,R(frames=Concat(G(state,"/frames"),List(R(index=V("index"),time=V("time"),name=V("name"),
+            sha256=G(V("png"),"/sha256"),duration=G(state,"/delay"))))))),
+    ],R(state=V("updated"),artifact=V("artifact"))))
+    handles=G(context,"/artifacts/artifacts")
+    frame=V("frame")
+    bound=L([("matches",Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(frame,"/name")),
+        Q("eq",G(V("item"),"/sha256"),G(frame,"/sha256")))))],
+        R(index=G(frame,"/index"),duration=G(frame,"/duration"),retained=At(Require(Q("eq",Len(V("matches")),C(1)),
+            V("matches"),"actual-exact-task-retained-spatial-frame"),C(0))))
+    payload=R(width=C(width),height=C(height),frameCount=G(state,"/frameCount"),duration=G(state,"/motion/duration"),native3D=C(True),complete=C(True))
+    construction=R(scene=G(state,"/animated"),mechanicalPlan=G(state,"/motion"),mechanicalResult=G(state,"/solved"),
+        view=G(state,"/view"),frameJournal=G(state,"/frames"),motionVerification=V("verified"),
+        conventionalEncoding=G(V("encoded"),"/metadata"),empiricalAcceptance=C("pending"))
+    final=native_result("E04",namespace,plan,payload=payload,construction=construction,encoded=V("encoded"),format_="apng",medium="media:animation")
+    define("finish",["state","captured"],L([
+        ("initial",call("render",state,C({"numerator":0,"denominator":1}))),
+        ("initialPng",invoke("spatial_frame_png",R(media=R(width=C(width),height=C(height),frames=List(G(V("initial"),"/rgba")))))),
+        ("sameInitial",Require(Q("eq",G(V("initialPng"),"/sha256"),G(At(G(state,"/frames"),C(0)),"/sha256")),
+            C(True),"actual-cycle-start-matches-the-retained-first-frame")),
+        ("terminal",call("render",state,G(state,"/motion/duration"))),
+        ("verified",Call("motion.verify.spatial",G(state,"/scene"),G(state,"/motion"),G(state,"/solved"),G(state,"/observations"),
+            R(start=G(V("initial"),"/rgba"),end=G(V("terminal"),"/rgba")),
+            R(namespace=C(namespace),revision=G(V("captured"),"/revision"),operation=C(operation)))),
+        ("allMotions",Require(Both(G(V("verified"),"/complete"),G(V("verified"),"/coherent")),C(True),
+            "all-selected-Motion-obligations-over-the-actual-retained-spatial-path")),
+        ("encoded",invoke("spatial_frames_apng",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
+            frames=Map(G(state,"/frames"),bound,"frame"),plays=T(G(state,"/motion/periodic"),C(0),C(1)))))),
+    ],_request(final,V("captured"))))
+    stage=L([
+        ("scope",scope),
+        ("captured",request),
+        ("state",T(first,call("initialize",V("captured")),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.spatial-render-continuation/1")),
+            Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/spatial/schema"),C("asterion.spatial-render-state/1")),
+            Q("le",Len(G(prior,"/spatial/frames")),G(prior,"/spatial/frameCount"))),G(prior,"/spatial"),
+            "authenticated-exact-spatial-trajectory-and-frame-coverage"))),
+        ("complete",Both(Q("ne",prior,C(None)),Q("eq",Len(G(state,"/frames")),G(state,"/frameCount")))),
+        ("step",T(first,R(state=state,artifact=C(None)),T(V("complete"),R(state=state,artifact=C(None)),
+            call("step",state,V("scope"),V("captured"))))),
+        ("result",T(V("complete"),call("finish",state,V("captured")),
+            R(state=C("spatial-animation-in-progress"),objects=C([]),outputs=C([]),
+                artifacts=T(first,C([]),List(G(V("step"),"/artifact"))),
+                completedFrames=Len(G(V("step"),"/state/frames")),totalFrames=G(state,"/frameCount")))),
+    ],R(protocol=C("asterion.continuation/1"),status=T(V("complete"),C("completed"),C("yielded")),
+        phase=T(V("complete"),C("encoded-complete-spatial-animation"),T(first,C("retained-native-trajectory"),C("retained-one-spatial-frame"))),
+        nativeState=V("result"),continuation=T(V("complete"),C(None),R(schema=C("asterion.spatial-render-continuation/1"),
+            scope=V("scope"),spatial=G(V("step"),"/state"))),retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))
+    authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),Q("eq",G(context,"/protocol"),C("asterion.task-context/1")),
+        Q("eq",G(context,"/authenticated"),C(True)),Q("eq",G(context,"/entry/mechanism"),C(plan["mechanism_identity"])),
+        Q("eq",G(context,"/entry/namespace"),C(namespace)),Q("eq",G(context,"/entry/revision"),G(captured,"/revision")),
+        Q("eq",G(context,"/request"),captured),Q("eq",G(context,"/context"),I("/context")),
+        *[Q("eq",G(context,"/task/"+key),I("/task/"+key)) for key in ("id","stage","idempotenceKey")])
+    return Program(L([("taskContext",{"op":"native.query","request":C({"operation":"taskContext"})})],
+        Require(authentic,stage,"live-host-authenticated-spatial-animation-task")),functions)

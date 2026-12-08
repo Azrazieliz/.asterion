@@ -197,6 +197,20 @@ continuation. No other branch is merged or changed.
   unregistered photograph/paint segmentation or general automatic region
   discovery; those and appearance/occlusion acquisition remain open.
 
+- The owned E04 spatial profile can enroll a recoverable rendering task using
+  `spatial.long_render` limits. The live journal pins a converged scene,
+  physical trajectory, camera, selected Knowledge, exact clock, and frame ledger.
+  Each stage renders one actual frame through the existing independent collision
+  binding, retains its standard PNG, and can recover without rebuilding completed
+  frames. Finalization checks the repeated initial frame against its retained
+  hash, invokes all selected K06 closure verifiers, and streams one reopened
+  PNG at a time into exact-clock APNG using the existing task writer.
+  See `asterion/owned/spatial_animation_continuation_native.py` and
+  `native/src/owned_animation_stream.rs`. This does not stage the numerical
+  solve itself, accept long image-native generation, or independently reopen
+  the final assembled APNG yet. Existing ordinary exports remain intact;
+  staged rendering currently chooses APNG only.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

@@ -137,7 +137,7 @@ class ExecutableNativeConstructor:
                 outputs=["state","status","artifact"]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
-                "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations",*(["plays"] if settings.get("playCountInput") else [])] if format_ in ("apng","gif","ugoira","mov") else [input_],
+                "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations",*(["plays"] if settings.get("playCountInput") else [])] if format_ in ("apng","gif","ugoira","mov") and settings.get("layout")!="animation-frames" else [input_],
                     outputs,nullable=("track","schedule") if kernel=="media.decode" and format_=="video" else ("track",) if kernel=="media.decode" and format_=="audio" else ())})
             return name
 
@@ -400,6 +400,29 @@ class ExecutableNativeConstructor:
                         spatial_operation="produce/spatial/"+label
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,
                             "contract":contract(spatial_operation,["instruction","seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
+                        if "long_render" in spatial:
+                            from .spatial_animation_continuation_native import spatial_render_policy
+                            long_render=spatial_render_policy(spatial["long_render"],extent)
+                            native_entries["spatial_frame_png"]=codec(prefix+"journal-spatial-frame","png",layout="RGBA8")
+                            native_entries["spatial_frames_apng"]=codec(prefix+"complete-stream-spatial","apng",layout="animation-frames",
+                                maximumFrames=long_render["maximumFrames"],maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2])
+                            staged="produce/spatial-render-task/"+label
+                            long_defaults={**spatial_defaults,"frameCount":extent[0],"outputFormat":"apng"}
+                            request_contract=contract(staged+"/request",["instruction","seed","revision",*long_defaults],
+                                ["artifacts","objects","outputs","construction","state"],nullable=long_defaults)
+                            plans.append({**plan,"operation":staged,"kind":"native-spatial-render-task","spatial_profile":spatial,
+                                "spatial_long_render":long_render,"mode":"creative","continuation_protocol":"asterion.continuation/1",
+                                "request_contract":request_contract,"request_defaults":long_defaults,"input_defaults":{},
+                                "contract":contract(staged,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                    ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                            spatial_action={"operation":staged,"mode":"creative","taskOperation":staged,"continuationProtocol":"asterion.continuation/1"}
+                            assembly.object("production/spatial-long/"+label,"owned:production-interface",{
+                                "title":"Recoverable spatial animation","description":"Resume at the next retained frame of a verified native trajectory.",
+                                "actions":{"produce":spatial_action},"actionLabels":{"produce":"Render recoverable spatial animation"},
+                                "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
+                                    "maximum":long_render["maximumFrames"],"default":extent[0]}],
+                                "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         assembly.object("production/spatial/"+label,"owned:production-interface",{
                             "title":"Spatial animation","description":"Actual scene-specific construction, native motion equations and retained physical trajectory",
                             "actions":{"produce":{"operation":spatial_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct spatial animation"},

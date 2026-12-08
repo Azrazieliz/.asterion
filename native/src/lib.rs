@@ -29,6 +29,7 @@ pub mod owned_codec;
 mod owned_gif;
 pub mod owned_video;
 mod owned_plate_observation;
+mod owned_animation_stream;
 pub(crate) mod owned_json;
 pub mod owned_signal;
 pub mod owned_mechanics;

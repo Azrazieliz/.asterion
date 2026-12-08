@@ -61,7 +61,7 @@ fn pixels(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<
         let floor=libm::floor(scaled);let fraction=scaled-floor;let rounded=if fraction>0.5||(fraction==0.5&&(floor as u64)&1==1){floor+1.0}else{floor};rgba[output]=rounded as u8;
     }}}result.push(rgba);}Ok((result,width,height))
 }
-fn rational(value:&Value)->Result<(u64,u64)>{
+pub(crate) fn rational(value:&Value)->Result<(u64,u64)>{
     let numerator=value["numerator"].as_u64().ok_or("E_TYPE: positive frame duration numerator")?;
     let denominator=value["denominator"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: positive frame duration denominator")?;
     if numerator==0{return Err("E_TYPE: positive frame duration".into());}let(mut a,mut d)=(numerator,denominator);while d!=0{let r=a%d;a=d;d=r;}Ok((numerator/a,denominator/a))

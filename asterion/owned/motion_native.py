@@ -215,6 +215,8 @@ def spatial_motion_program(namespace,plan,operations):
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
     required={"context","construction_labels","construction_fields","spatial_scene","spatial_plan","mechanical_step","mechanical_cycle","spatial_render",
         "spatial_glb","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov"}
+    if plan.get("kind")=="native-spatial-render-task":
+        required |= {"spatial_frame_png","spatial_frames_apng"}
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Native spatial animation lacks an actual owned planning/constraint/render/export path")
     profile=plan["spatial_profile"]
@@ -281,6 +283,11 @@ def spatial_motion_program(namespace,plan,operations):
         "body":correction}
     values += [("search",search),("candidate",get(var("search"),"/state/current")),
         ("motion",get(var("candidate"),"/motion")),("solved",get(var("candidate"),"/solved"))]
+    if plan.get("kind")=="native-spatial-render-task":
+        from .spatial_animation_continuation_native import spatial_continuation
+        prepare=bind(values,record(scene=var("scene"),motion=var("motion"),solved=var("solved"),
+            observations=var("observations"),converged=get(var("candidate"),"/converged")))
+        return spatial_continuation(namespace,plan,entries,functions,prepare)
     from .animation_exports import selected_export
     render_values=[
         ("animated",call("motion.timeline",var("scene"),var("motion"),var("solved"),get(inputs,"/motionSources",[]))),
