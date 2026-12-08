@@ -113,15 +113,16 @@ impl NativeSession{
         if inputs.get("documentSource").is_some_and(|value|!value.is_null()&&*value!=handle){return Err("E_CONFLICT: explicit document source differs from actual selected document".into());}
         let mut selected_units=Vec::new();
         if let Some(range)=selection.get("textRange"){
-            let range:operative::text::Selection=serde_json::from_value(range.clone())?;operative::text::verify(&record,&range,b)?;
-            let full=format!("{root}/text");let passages=body["passages"].as_array().ok_or("E_TYPE: actual document passages")?;
-            for(index,passage)in passages.iter().enumerate(){b.charge(1,0)?;
-                let a=passage["start"].as_u64().ok_or("E_TYPE: retained passage start")?;let z=passage["end"].as_u64().ok_or("E_TYPE: retained passage end")?;
-                if range.path==full&&range.start<z&&range.end>a||range.path==format!("{root}/passages/{index}/text"){
-                    selected_units.push(json!(operative::field(passage,"id")?));
+            let range:operative::text::Selection=serde_json::from_value(range.clone())?;
+            let(start,end,units)=operative::text::absolute_revision_range(&record,&range,b)?;
+            selected_units=units;
+            if contract.inputs.contains_key("revisionEditSpans"){
+                let spans=json!([{"start":start,"end":end,"source":range.text}]);
+                if inputs.get("revisionEditSpans").is_some_and(|value|!value.is_null()&&value.as_array().is_none_or(|rows|!rows.is_empty())&&*value!=spans){
+                    return Err("E_CONFLICT: explicit edit ranges differ from the selected exact native text".into());
                 }
+                inputs.insert("revisionEditSpans".into(),spans);
             }
-            if selected_units.is_empty(){return Err("E_SCOPE: selected text has no actual retained document unit".into());}
         }
         if inputs.get("documentRevisionUnits").is_some_and(|value|value.as_array().is_none_or(|rows|!rows.is_empty())&&*value!=json!(selected_units)){
             return Err("E_CONFLICT: explicit revision units differ from selected actual text".into());}

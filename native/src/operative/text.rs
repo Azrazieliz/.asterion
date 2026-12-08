@@ -78,7 +78,8 @@ fn add_link(links:&mut Vec<Value>,path:&str,kind:&str,start:u64,end:u64,record:&
     memory.add(4096+path.len()as u64)?;let native=memory.copy(record,b)?;
     links.try_reserve(1)?;links.push(json!({"path":path,"kind":kind,"start":start,"end":end,"native":native}));Ok(())
 }
-fn semantic_links(text:&str,semantic:&Value,path:&str,offset:u64,start:u64,end:u64,links:&mut Vec<Value>,memory:&mut Memory,b:&mut Budget<'_>)->Result<()>{
+fn semantic_links(text:&str,semantic:&Value,path:&str,offset:u64,start:u64,end:u64,links:&mut Vec<Value>,
+    evidence:(&str,&Value),memory:&mut Memory,b:&mut Budget<'_>)->Result<()>{
     // Both the ordinary duplex parser and long-document passages retain the
     // complete accepted readings. No inferred clause is added by this viewer.
     let readings=semantic["readings"].as_array().or_else(||semantic.as_array());
@@ -92,22 +93,35 @@ fn semantic_links(text:&str,semantic:&Value,path:&str,offset:u64,start:u64,end:u
             let wrapper=if reading.get("reading").is_some(){"/reading"}else if reading.get("value").is_some(){"/value"}else{""};
             let rows=if semantic.is_array(){""}else{"/readings"};
             add_link(links,&format!("{path}{rows}/{index}{wrapper}/clauses/{ordinal}"),"clause",absolute_a,absolute_z,clause,memory,b)?;
+            if let Some(claims)=clause["claims"].as_array(){for claim in claims{
+                b.charge(1,0)?;
+                let (table,kind)=match claim["kind"].as_str(){
+                    Some("source-assertion")=>("assertions","attributed-source-evidence"),
+                    Some("conditional-source")=>("conclusions","conditional-source-inference"),
+                    _=>continue,
+                };
+                let id=claim["reference"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_INTEGRITY: actual factual text reference")?;
+                let item=evidence.1[table].get(id).ok_or("E_INTEGRITY: linked factual evidence is missing from this retained text")?;
+                let token=id.replace('~',"~0").replace('/',"~1");
+                add_link(links,&format!("{}/factualContext/{table}/{token}",evidence.0),kind,absolute_a,absolute_z,item,memory,b)?;
+            }}
         }}
     }}Ok(())
 }
 fn actual_links(record:&Value,path:&str,text:&str,start:u64,end:u64,memory:&mut Memory,b:&mut Budget<'_>)->Result<Vec<Value>>{
     let(root,content)=body(record);let mut links=Vec::new();
+    let evidence=(root,&content["factualContext"]);
     if path==format!("{root}/text"){
         if let Some(passages)=content["passages"].as_array(){for(index,passage)in passages.iter().enumerate(){b.charge(1,0)?;
             let(a,z)=extent(passage)?;if !overlap(a,z,start,end){continue;}
             let literal=scalar_slice(text,a,z,b)?;
             if passage["text"].as_str()!=Some(literal){return Err("E_INTEGRITY: passage correspondence disagrees with actual authored text".into());}
             let pointer=format!("{root}/passages/{index}");add_link(&mut links,&pointer,"passage",a,z,passage,memory,b)?;
-            semantic_links(literal,&passage["semantic"],&format!("{pointer}/semantic"),a,start,end,&mut links,memory,b)?;
+            semantic_links(literal,&passage["semantic"],&format!("{pointer}/semantic"),a,start,end,&mut links,evidence,memory,b)?;
         }}
-        semantic_links(text,&content["duplexSemantics"]["semantic"],&format!("{root}/duplexSemantics/semantic"),0,start,end,&mut links,memory,b)?;
+        semantic_links(text,&content["duplexSemantics"]["semantic"],&format!("{root}/duplexSemantics/semantic"),0,start,end,&mut links,evidence,memory,b)?;
     }else if let Some(parent)=path.strip_suffix("/text").and_then(|parent|record.pointer(parent).map(|value|(parent,value))){
-        semantic_links(text,&parent.1["semantic"],&format!("{}/semantic",parent.0),0,start,end,&mut links,memory,b)?;
+        semantic_links(text,&parent.1["semantic"],&format!("{}/semantic",parent.0),0,start,end,&mut links,evidence,memory,b)?;
     }
     let revision_side=if path==format!("{root}/text"){Some("target")}else if path==format!("{root}/structuralRevision/originalText"){Some("source")}else{None};
     if let Some(side)=revision_side{if let Some(rows)=content["structuralRevision"]["correspondence"].as_array(){
@@ -135,6 +149,37 @@ pub fn select(record:&Value,path:&str,start:u64,end:u64,expected_hash:&str,expec
 pub fn verify(record:&Value,selection:&Selection,b:&mut Budget<'_>)->Result<()>{
     let actual=select(record,&selection.path,selection.start,selection.end,&selection.sha256,&selection.text,b)?;
     if actual!=*selection{return Err("E_INTEGRITY: contextual text bindings differ from the actual retained source".into());}Ok(())
+}
+/// Convert independently verified whole-document or passage-local selection
+/// coordinates to the exact retained revision range.
+pub(crate) fn absolute_revision_range(record:&Value,selection:&Selection,b:&mut Budget<'_>)->Result<(u64,u64,Vec<Value>)>{
+    verify(record,selection,b)?;
+    let(root,content)=body(record);
+    let whole=content["text"].as_str().ok_or("E_TYPE: actual whole retained revision document")?;
+    let passages=content["passages"].as_array().ok_or("E_TYPE: actual retained revision passages")?;
+    let mut bounds=(selection.path==format!("{root}/text")).then_some((selection.start,selection.end));
+    if bounds.is_none(){
+        for(index,passage)in passages.iter().enumerate(){b.charge(1,0)?;
+            if selection.path==format!("{root}/passages/{index}/text"){
+                let(a,z)=extent(passage)?;
+                let start=a.checked_add(selection.start).ok_or("E_LIMIT: absolute selected text start")?;
+                let end=a.checked_add(selection.end).filter(|end|*end<=z).ok_or("E_INTEGRITY: selected text lies outside its retained passage")?;
+                bounds=Some((start,end));break;
+            }
+        }
+    }
+    let(start,end)=bounds.ok_or("E_SCOPE: select the full document text or an actual retained passage text field")?;
+    if scalar_slice(whole,start,end,b)?!=selection.text.as_str(){return Err("E_INTEGRITY: passage selection disagrees with literal document".into());}
+    let mut units=Vec::new();let mut retained=0u64;
+    for passage in passages{b.charge(1,0)?;let(a,z)=extent(passage)?;
+        if overlap(a,z,start,end){
+            let id=super::field(passage,"id")?;
+            retained=retained.checked_add(id.len()as u64+64).filter(|n|*n<=b.limits.memory_bytes/8)
+                .ok_or("E_RESOURCE_EXHAUSTED: exact selected passage identities")?;
+            units.try_reserve(1)?;units.push(json!(id));
+        }}
+    if units.is_empty(){return Err("E_SCOPE: selected text has no actual retained document unit".into());}
+    Ok((start,end,units))
 }
 pub fn read(record:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
     let(path,text)=source(record,q["textPath"].as_str())?;
@@ -188,6 +233,21 @@ mod tests{
         assert_eq!(selected.links.len(),2);assert_eq!(selected.links[1]["native"]["commitment"],"hypothetical");
         let mut forged=selected.clone();forged.links[1]["native"]["commitment"]=json!("asserted");assert!(verify(&record,&forged,&mut b).is_err());
         let mut changed=record;changed["payload"]["text"]=json!("晴れている。");assert!(verify(&changed,&selected,&mut b).is_err());
+    }
+    #[test]
+    fn passage_selection_rebases_and_source_assertions_link_exact_retained_evidence(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let record=json!({"payload":{"text":"Old\n\n新雪","passages":[{"id":"a","start":0,"end":3,"text":"Old"},
+            {"id":"b","start":5,"end":7,"text":"新雪","semantic":{"readings":[{"reading":{"clauses":[{
+                "span":{"start":0,"end":2,"text":"新雪"},"commitment":"asserted","claims":[{"kind":"source-assertion","reference":"literal/ref"}]
+            }]}}]}}],"factualContext":{"assertions":{"literal/ref":{"anchor":{"sha256":"observed"},"origin":"parser-observation-not-world-fact"}}}}});
+        let path="/payload/passages/1/text";let page=read(&record,&json!({"textPath":path}),&mut b).unwrap();
+        let selection=select(&record,path,1,2,page["sha256"].as_str().unwrap(),"雪",&mut b).unwrap();
+        assert_eq!(absolute_revision_range(&record,&selection,&mut b).unwrap(),(6,7,vec![json!("b")]));
+        assert_eq!(selection.links[1]["path"],"/payload/factualContext/assertions/literal~1ref");
+        assert_eq!(selection.links[1]["kind"],"attributed-source-evidence");
+        let mut stale=record;stale["payload"]["text"]=json!("Old\n\n新月");
+        assert!(absolute_revision_range(&stale,&selection,&mut b).is_err());
     }
     #[test]
     fn text_pages_obey_work_memory_and_cancellation(){
