@@ -2254,6 +2254,16 @@ continuation. No other branch is merged or changed.
   samples use the same rational clock. Changing orientation/lens and
   rendered-pixel visibility remain distinct obligations.
 
+- E04 independent manifold force reactions now cover signed
+  configuration/time-dependent symmetric positive kinetic metrics and
+  position/time potential forces. On each independently subdivided
+  retained path cell, directed Euler–Lagrange inertia, metric pivot
+  positivity, and potential coordinate gradients are rederived from the
+  actual laws. Both fixed and moving friction and gap-derived compliant
+  loads use that demand. Velocity-dependent kinetic/potential laws,
+  unresolved positivity and unsupported changing contact directions do
+  not receive a verified receipt.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

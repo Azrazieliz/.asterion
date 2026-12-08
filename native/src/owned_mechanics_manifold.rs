@@ -1,6 +1,6 @@
 //! Independent continuous reactions for rigid affine contact manifolds
-//! and admitted nonlinear compliant metric gaps with constant coupled
-//! kinetic metrics. No solver multiplier
+//! and admitted nonlinear compliant metric gaps with independently
+//! bounded kinetic metrics. No solver multiplier
 //! is used, and this result cannot authorize a geometric contact pair.
 use super::{bounds,residual,Status};
 use super::super::{bytes,continuous::{bernstein_cell,Path},interval::{evaluate,evaluate_with_coordinate_partial,evaluate_with_rate,sqrt_range,Range,State},optional,real,size,Budget,Result,Value};
@@ -13,7 +13,7 @@ fn zero(x:Range)->bool{x.defined&&x.low==0.&&x.high==0.}
 fn unresolved(reason:&str,b:&mut Budget)->Result<Option<Value>>{
     b.reserve(1024)?;
     Ok(Some(json!({"state":"unresolved","reason":reason,
-         "scope":"fixed rigid manifold, admitted compliant metric gaps, constant finite Cartesian metric"})))
+         "scope":"fixed rigid manifold, admitted compliant metric gaps and positive Cartesian kinetic metric"})))
 }
 fn literal(v:&Value)->Result<Option<f64>>{
     if v.is_number(){Ok(Some(real(v)?))}
@@ -141,7 +141,7 @@ impl ForceLaw<'_>{
 }
 /// A velocity-dependent XPBD position projection is not a continuous
 /// metric elastic potential. Do not silently reinterpret its derivative.
-fn compliant_support(e:&Value,n:usize,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<usize>>>{
+fn position_support(e:&Value,n:usize,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<usize>>>{
     struct Read{nodes:usize,limits:[usize;2],present:Vec<bool>}
     impl Read{
         fn walk(&mut self,e:&Value,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
@@ -172,10 +172,13 @@ fn compliant_support(e:&Value,n:usize,program:&Value,b:&mut Budget,c:&AtomicBool
         b.reserve(bytes(extent,std::mem::size_of::<usize>())?)?;
         let mut coordinates=Vec::new();coordinates.try_reserve_exact(extent)?;
         for (i,present) in read.present.iter().copied().enumerate(){b.charge(1,c)?;if present{coordinates.push(i);}}
-        // A purely prescribed rest value cannot exert a generalized force.
-        if coordinates.is_empty(){None}else{Some(coordinates)}
+        Some(coordinates)
     }else{None};
     drop(read);b.release(bytes_flags);Ok(support)
+}
+fn compliant_support(e:&Value,n:usize,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<usize>>>{
+    // A purely prescribed rest value cannot exert a generalized contact force.
+    Ok(position_support(e,n,program,b,c)?.filter(|v|!v.is_empty()))
 }
 #[derive(Clone,Copy)]struct Axis{law:usize,tangent:Option<usize>}
 fn axis_coefficients<'a>(laws:&'a[ForceLaw<'_>],axis:Axis)->Result<&'a[f64]>{
@@ -253,6 +256,79 @@ impl Inverse{
         Ok(factor.map(Self::Dense))
     }
 }
+struct PositionLaw<'a>{expression:&'a Value,coordinates:Vec<usize>}
+struct MetricEntry<'a>{i:usize,j:usize,law:PositionLaw<'a>}
+enum Kinetic<'a>{Fixed(Inverse),Configuration(Vec<MetricEntry<'a>>)}
+impl<'a> Kinetic<'a>{
+    fn read(inputs:&'a Value,n:usize,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        let Some(metric)=optional(inputs,"massMatrix")else{
+            return Ok(Inverse::read(inputs,n,b,c)?.map(Self::Fixed));
+        };
+        if optional(inputs,"inverseMass").is_some(){return Err("E_INCONSISTENT: competing native kinetic metric authorities".into());}
+        let rows=metric["entries"].as_array().filter(|v|v.len()==n&&v.iter().all(|row|row.as_array().is_some_and(|r|r.len()==n)))
+            .ok_or("E_TYPE: actual complete square kinetic expression matrix")?;
+        let entries=n.checked_mul(n.checked_add(1).ok_or("E_LIMIT: actual kinetic metric extent")?)
+            .ok_or("E_LIMIT: actual kinetic metric upper triangle")?/2;
+        b.reserve(bytes(entries,128)?)?;
+        let mut actual=Vec::new();actual.try_reserve_exact(entries)?;
+        for i in 0..n{for j in 0..=i{
+            b.charge(32,c)?;
+            if i!=j{
+                let extent=crate::native_program::value_bytes(&rows[i][j],b.max_bytes,0)?;
+                let transpose=crate::native_program::value_bytes(&rows[j][i],b.max_bytes,0)?;
+                b.charge(extent.checked_add(transpose).ok_or("E_LIMIT: signed symmetric kinetic law comparison")?,c)?;
+                // Identical signed functions are a whole-domain symmetry
+                // proof. Matching samples or overlapping enclosures aren't.
+                if rows[i][j]!=rows[j][i]{return Ok(None);}
+            }
+            let expression=&rows[i][j];
+            let Some(coordinates)=position_support(expression,n,program,b,c)?else{return Ok(None);};
+            actual.push(MetricEntry{i,j,law:PositionLaw{expression,coordinates}});
+        }}
+        Ok(Some(Self::Configuration(actual)))
+    }
+    fn demand(&self,acceleration:&[Range],state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Range>>>{
+        let Self::Configuration(entries)=self else{
+            if let Self::Fixed(inverse)=self{return inverse.mathematical_mass(acceleration,b,c);}
+            return Err("E_INVARIANT: actual kinetic metric dispatch".into());
+        };
+        let n=acceleration.len();let bytes_force=bytes(n,std::mem::size_of::<Range>())?;
+        let result=b.with_live_scope(|b|->Result<Option<Vec<Range>>>{
+            let extent=n.checked_mul(n).ok_or("E_LIMIT: actual dynamic metric enclosure")?;
+            let live=extent.checked_add(n.checked_mul(2).ok_or("E_LIMIT: actual kinetic demand rows")?)
+                .ok_or("E_LIMIT: native kinetic demand workspace")?;
+            b.reserve(bytes(live,std::mem::size_of::<Range>())?)?;
+            let mut metric=vec![exact(0.);extent];
+            let mut demand=vec![exact(0.);n];
+            let mut speed=Vec::new();speed.try_reserve_exact(n)?;
+            for i in 0..n{b.charge(12,c)?;speed.push((state.velocity)(i)?);}
+            for entry in entries{
+                b.charge(96,c)?;
+                let [i,j]=[entry.i,entry.j];let expression=entry.law.expression;
+                let (value,rate)=evaluate_with_rate(expression,state,&|_|Ok(exact(0.)),program,b,c)?;
+                if !value.defined||!rate.defined{return Ok(None);}
+                metric[i*n+j]=value;metric[j*n+i]=value;
+                demand[i]=demand[i].add(value.mul(acceleration[j])).add(rate.mul(speed[j]));
+                if i!=j{demand[j]=demand[j].add(value.mul(acceleration[i])).add(rate.mul(speed[i]));}
+                // Euler–Lagrange for L=1/2 v^T M(q,t)v - V:
+                // M a + dM/dt v - (1/2) grad_q(v^T M v).
+                // dM/dt above follows the actual retained q,v and time.
+                let coefficient=speed[i].mul(speed[j]).mul(exact(if i==j{0.5}else{1.}));
+                if zero(coefficient){continue;}
+                for &k in &entry.law.coordinates{
+                    let (_,partial)=evaluate_with_coordinate_partial(expression,state,k,program,b,c)?;
+                    if !partial.defined{return Ok(None);}
+                    demand[k]=demand[k].sub(coefficient.mul(partial));
+                }
+            }
+            if demand.iter().any(|r|!r.defined){return Ok(None);}
+            if Factor::read(&metric,n,b,c)?.is_none(){return Ok(None);}
+            Ok(Some(demand))
+        })?;
+        if result.is_some(){b.reserve(bytes_force)?;}
+        Ok(result)
+    }
+}
 fn oriented_dot(coefficients:&[f64],values:&[Range],b:&mut Budget,c:&AtomicBool)->Result<Range>{
     let mut result=exact(0.);
     for (&g,&r) in coefficients.iter().zip(values){
@@ -280,8 +356,8 @@ impl Local{
     fn early(state:Status,gaps:Vec<Range>)->Self{Self{state,gaps,loads:None,tangent:None,friction_state:None,residuals:None}}
 }
 struct Problem<'a,'p>{
-    path:&'a Path<'p>,time:f64,metric:Inverse,laws:Vec<ForceLaw<'a>>,active:Vec<usize>,directions:Vec<Axis>,dual:Option<Factor>,
-    damping:f64,external:Option<&'a[Value]>,laws_external:Option<&'a[Value]>,tolerance:f64,
+    path:&'a Path<'p>,time:f64,metric:Kinetic<'a>,laws:Vec<ForceLaw<'a>>,active:Vec<usize>,directions:Vec<Axis>,dual:Option<Factor>,
+    damping:f64,external:Option<&'a[Value]>,laws_external:Option<&'a[Value]>,potential:Option<PositionLaw<'a>>,tolerance:f64,
 }
 /// On a signed one-dimensional slip direction, a zero endpoint need
 /// not force division by speed. A kinetic cone-boundary reaction is also
@@ -412,7 +488,15 @@ impl Problem<'_,'_>{
             b.charge(12,c)?;
             acceleration.push(self.path.acceleration(i,u)?.add(exact(self.damping).mul(self.path.value(i,u,true)?)));
         }
-        let Some(mut remaining)=self.metric.mathematical_mass(&acceleration,b,c)?else{return Ok(Local::early(Status::Unknown,gaps));};
+        let Some(mut remaining)=self.metric.demand(&acceleration,&state,program,b,c)?else{return Ok(Local::early(Status::Unknown,gaps));};
+        if let Some(potential)=&self.potential{
+            if !evaluate(potential.expression,&state,program,b,c)?.defined{return Ok(Local::early(Status::Unknown,gaps));}
+            for &i in &potential.coordinates{
+                let gradient=evaluate_with_coordinate_partial(potential.expression,&state,i,program,b,c)?.1;
+                if !gradient.defined{return Ok(Local::early(Status::Unknown,gaps));}
+                remaining[i]=remaining[i].add(gradient);
+            }
+        }
         for (i,r) in remaining.iter_mut().enumerate(){
             b.charge(6,c)?;
             let ext=exact(self.external.map(|rows|real(&rows[i])).transpose()?.unwrap_or(0.));
@@ -576,7 +660,6 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             return unresolved("metric-Cartesian-coordinate-and-force-units-required",b);
         }
     }
-    if optional(inputs,"potentialExpression").is_some(){return unresolved("state-dependent-potential-needs-independent-gradient-observation",b);}
     let damping=real(&inputs["damping"])?;
     if damping<0.{return Err("E_TYPE: nonnegative actual mechanical damping rate".into());}
     let force_rows=|key:&str|->Result<Option<&[Value]>>{
@@ -584,10 +667,17 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             .ok_or_else(||"E_TYPE: complete actual manifold force input extent".into())).transpose()
     };
     let external=force_rows("forces")?;let laws_external=force_rows("forceExpressions")?;
-    if external.is_none()&&laws_external.is_none(){return unresolved("missing-actual-force-authority",b);}
+    let declared_potential=optional(inputs,"potentialExpression");
+    if external.is_none()&&laws_external.is_none()&&declared_potential.is_none(){return unresolved("missing-actual-force-authority",b);}
     let baseline=b.live_bytes;
     let result=(||->Result<Option<Value>>{
-        let Some(metric)=Inverse::read(inputs,n,b,c)?else{return unresolved("actual-constant-kinetic-metric-not-independently-positive-definite",b);};
+        let Some(metric)=Kinetic::read(inputs,n,program,b,c)?else{return unresolved("actual-kinetic-metric-needs-a-verified-symmetric-position-time-authority",b);};
+        let potential=if let Some(expression)=declared_potential{
+            let Some(coordinates)=position_support(expression,n,program,b,c)?else{
+                return unresolved("velocity-dependent-potential-requires-a-separate-generalized-force-law",b);
+            };
+            Some(PositionLaw{expression,coordinates})
+        }else{None};
         b.reserve(bytes(constraints.len(),1024)?.checked_add(bytes(depth+2,64)?).ok_or("E_LIMIT: actual manifold proof storage")?)?;
         let mut laws=Vec::new();let mut active=Vec::new();let mut directions=Vec::new();let mut ids=BTreeSet::new();
         laws.try_reserve_exact(constraints.len())?;active.try_reserve_exact(constraints.len())?;
@@ -634,7 +724,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             laws.push(ForceLaw{id,normal,compliance,unilateral,tangent,moving_tangent});
         }
         let dual=if directions.is_empty(){None}else{gram(&laws,&directions,b,c)?};
-        let problem=Problem{path,time,metric,laws,active,directions,dual,damping,external,laws_external,tolerance};
+        let problem=Problem{path,time,metric,laws,active,directions,dual,damping,external,laws_external,potential,tolerance};
         let mut queue=Vec::new();queue.try_reserve_exact(depth+2)?;queue.push((0.,1.,0usize));
         let mut rows=Vec::new();let mut visited=0usize;let mut edge=0.;
         let mut overall=Status::Bound;
@@ -682,7 +772,9 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
         if edge!=1.{return Err("E_INVARIANT: actual full manifold clock partition".into());}
         Ok(Some(json!({"state":overall.text(),"coverageComplete":true,"constraintIds":identifiers,"certifiedExactActiveRows":problem.active,
              "intervals":rows,"prescribedTranslatingPlaneRows":translating_planes,
-            "method":"directed constant metric with independently recovered rigid duals and gap-derived compliant loads",
+            "method":"directed Euler-Lagrange demand with independently recovered rigid duals and gap-derived compliant loads",
+            "coordinateTimeKineticMetricIndependentlyBound":overall==Status::Bound&&matches!(problem.metric,Kinetic::Configuration(_)),
+            "independentPotentialGradientBound":overall==Status::Bound&&problem.potential.is_some(),
             "absoluteToleranceNewtons":tolerance,"solverMultipliersUsed":false,"geometryAuthority":false,
             "frictionFrames":frames,"fixedAffineCoulombProved":overall==Status::Bound&&!frames.is_empty(),
             "timePrescribedFrictionFrames":prescribed_frames,
@@ -728,6 +820,31 @@ mod tests{
             assert!(lo<=wanted&&hi>=wanted&&hi-lo<1e-8);
         }
     }
+    #[test]
+    fn continuous_native_reactions_rederive_configuration_inertia_and_potential_gradient(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);let (program,mut inputs)=data();
+        let q=json!({"op":"coordinate","index":0});
+        inputs["inverseMass"]=Value::Null;
+        inputs["massMatrix"]=json!({"entries":[[{"op":"add","args":[2.,q]},0.,0.],[0.,1.,0.],[0.,0.,1.]]});
+        inputs["potentialExpression"]=json!({"op":"mul","args":[2.,q]});
+        inputs["forces"]=json!([0.5,-5.,-3.]);
+        let initial=[0.,0.,0.];let final_=[1.,-1.,1.];let speed=[1.,-1.,1.];
+        let run=|received:&Value,b:&mut Budget|super::super::super::continuous::verify(&program,received,&initial,&speed,&final_,&speed,b,&c).unwrap();
+        let valid=run(&inputs,&mut b);
+        assert_eq!(valid["state"],"proved");
+        let proof=&valid["continuousManifoldForceBalance"];
+        assert_eq!(proof["independentPotentialGradientBound"],true);
+        assert_eq!(proof["coordinateTimeKineticMetricIndependentlyBound"],true);
+        let got=proof["intervals"][0]["dualCoefficientsNewtons"][0].as_array().unwrap();
+        assert!(got[0].as_f64().unwrap()<=2.&&got[1].as_f64().unwrap()>=2.);
+        let mut wrong=inputs.clone();wrong["forces"][0]=json!(1.);
+        assert_ne!(run(&wrong,&mut b)["state"],"proved");
+        let mut bad=inputs.clone();bad["massMatrix"]["entries"][0][0]=json!(-1.);
+        assert_ne!(run(&bad,&mut b)["state"],"proved");
+        inputs["potentialExpression"]=json!({"op":"velocity","index":0});
+        assert_ne!(run(&inputs,&mut b)["state"],"proved");
+    }
+
     #[test]
     fn observes_nonlinear_compression_from_actual_gap_and_gradient_without_solver_multipliers(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);let (program,mut inputs)=data();
