@@ -1829,8 +1829,18 @@ continuation. No other branch is merged or changed.
   constructed cap retain the same exact skin law, and the independent
   conventional reopen checks actual joint indices and unit weights.
   Existing rig seeds/semantic anchors are remapped to identical
-  retained vertices, not dropped. Mixed-joint deforming caps and
-  arbitrary deformations remain open. Future fixtures were not executed.
+  retained vertices, not dropped. Arbitrary joint deformations remain
+  open. Future fixtures were not executed.
+
+- Explicit multi-influence cap authority is now supported where
+  each actually crossed source edge retains one exact influence
+  law, and the original rig supplies independently enrolled,
+  distinct alternate poses. Constructed cap points inherit real
+  seam weights. Independent conventional verification compares
+  each decoded topological seam across all render aliases. This
+  does not support cut edges with incompatible endpoint weights
+  or certify closure under arbitrary unobserved poses. Future
+  fixtures were not executed.
 
 ## Open entry points
 
