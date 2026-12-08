@@ -20,6 +20,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_library_port.rs"]pub(crate) mod library_port;
 #[path="native_production.rs"]mod production;
 #[path="native_resource_buffer.rs"]mod resource_buffer;
+#[path="owned_image_resource.rs"]mod image_resource;
 use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_snapshot.rs"]mod scoped_snapshot;
 #[path="native_conformance.rs"]mod conformance;
@@ -535,7 +536,7 @@ impl NativeSession {
                 let Some(record)=pinned.record("mechanisms",&export.object.to_string(),&mut budget)?else{continue;};
                 let mut contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
                 if contract.owner_revision=="self"{contract.owner_revision=revision.clone();}
-                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:voice/performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"))
+                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:voice/performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"|"asterion:character/feature"|"asterion:character/element"|"asterion:character/mesh"|"asterion:theme/version"))
                     .map(|(name,role)|(name.clone(),role.semantic_id.clone())).collect::<Vec<_>>();
                 if roles.is_empty(){continue;}
                 let binding=router.bind_foreign(&namespace,&revision,operation,&lease,&mut budget);
@@ -1706,7 +1707,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 else if q["operation"]=="manifestMetadata"{
                     manifest_metadata::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
                 }
-                else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo")){
+                else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo"|"conditionImage")){
                     lease.check(snapshot.namespace(),snapshot.revision(),"query",self.now)?;
                     let id=operative::field(&q,"id")?;lease.select(id,"")?;
                     let transient=self.transients.get(&(namespace.clone(),revision.clone()));
@@ -1715,7 +1716,21 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     let info=record.get("payload").ok_or("E_TYPE: native resource payload")?;
                     let size=info["size"].as_u64().ok_or("E_TYPE: resource size")?;
                     if q["operation"]=="resourceInfo"{json!({"info":info,"revision":snapshot.revision(),"namespace":snapshot.namespace()})}
-                    else{
+                    else if q["operation"]=="conditionImage"{
+                        // Use the identical read lease, whole-resource
+                        // selector, immutable revision and native resource
+                        // reader as readResource. No host paths or receiver
+                        // model mutation enter this generic media projection.
+                        let held=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
+                        let available=b.limits.memory_bytes.checked_sub(held).filter(|n|*n>=65536)
+                            .ok_or("E_RESOURCE_EXHAUSTED: original resource descriptor and conditioning memory")?;
+                        b.with_memory_cap(available,|b|image_resource::condition(&q,info,b,|start,end,b|{
+                            if let Some(bytes)=transient.and_then(|objects|objects.buffers.get(id)){
+                                if bytes.len()!=size{return Err("E_INTEGRITY: retained native resource extent".into());}
+                                bytes.read(start,end,b)
+                            }else{read_resource(&snapshot,info,start,end,b)}
+                        }))?
+                    }else{
                         let start=q["start"].as_u64().ok_or("E_TYPE: range start")?;let end=q["end"].as_u64().ok_or("E_TYPE: range end")?;
                         if start>end||end>size||end-start>1<<20{return Err("E_RANGE: native resource slice".into());}
                         if (end-start).checked_mul(96).is_none_or(|extent|extent>b.limits.memory_bytes/2){return Err("E_RESOURCE_EXHAUSTED: native resource JSON projection".into());}
@@ -1731,7 +1746,20 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 }else{operative::query(&RuntimeSnapshot{source:&snapshot,transient:self.transients.get(&(namespace.clone(),revision.clone()))},&q,&lease,self.now,&mut b)?}
             }
             1=>{
-                if let Some(lease)=&foreign{self.bind_foreign(&namespace,&revision,operative::field(&q,"operation")?,lease,&mut b)?;}
+                let operation=operative::field(&q,"operation")?;
+                if let Some(lease)=&foreign{self.bind_foreign(&namespace,&revision,operation,lease,&mut b)?;}
+                // Source-owned typed cooperation may additionally require one
+                // exact public contract, rather than merely any callable
+                // mechanism with similarly named fields. The assertion never
+                // grants authority; the existing lease/binding check precedes it.
+                if let Some(expected)=q.get("expectedContract"){
+                    let expected=expected.as_str().filter(|s|!s.is_empty()).ok_or("E_TYPE: expected native contract identity")?;
+                    let export=snapshot.reader.manifest().manifest.exports.get(operation).ok_or("E_PERMISSION: typed cooperation requires a declared export")?;
+                    let mechanism=snapshot.record("mechanisms",&export.object.to_string(),&mut b)?.ok_or("E_INTEGRITY: typed cooperation mechanism")?;
+                    if mechanism["payload"]["contract"]["id"].as_str()!=Some(expected){
+                        return Err("E_INCOMPATIBLE: actual source contract differs from the selected native cooperation contract".into());
+                    }
+                }
                 let work=maximum_work.saturating_sub(b.work);
                 self.invoke_metered_work(&namespace,&revision,operative::field(&q,"operation")?,&q["inputs"],q.get("seed"),
                     self.cancel.clone(),work,available,&mut b)?

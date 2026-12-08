@@ -202,7 +202,8 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
-                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
+                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|
+                    
                     "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
@@ -696,6 +697,178 @@ impl Machine<'_,'_,'_>{
                     "floor"=>libm::floor(unary()?),"ceil"=>libm::ceil(unary()?),
                     _=>return Err("E_UNSUPPORTED: arithmetic operator".into()),
                 };finite(answer)?
+            }
+            "image.tileSlice"=>{
+                // Generic deterministic NCHW incidence projection; no model,
+                // external authority, resampling, or implicit tensor reshape.
+                // Evaluate the source tree only once rather than copying the
+                // entire band for every destination scalar.
+                let tensor=self.eval(&e["tensor"],scope,depth+1)?;
+                let origin=self.eval(&e["origin"],scope,depth+1)?;
+                let extent=self.eval(&e["extent"],scope,depth+1)?;
+                let integer=|v:&Value|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: image tile unsigned coordinate")?)?)};
+                let shape=list(&tensor["shape"])?;
+                let origin=list(&origin)?;let extent=list(&extent)?;
+                if shape.len()!=4||shape[0]!=1||origin.len()!=2||extent.len()!=2{return Err("E_TYPE: actual NCHW image tile projection".into());}
+                let channels=integer(&shape[1])?;let h=integer(&shape[2])?;let w=integer(&shape[3])?;
+                let x=integer(&origin[0])?;let y=integer(&origin[1])?;let tw=integer(&extent[0])?;let th=integer(&extent[1])?;
+                if !matches!(channels,3|4)||w==0||h==0||tw==0||th==0||x.checked_add(tw).is_none_or(|z|z>w)||y.checked_add(th).is_none_or(|z|z>h){
+                    return Err("E_SCOPE: actual tile is outside bounded source band".into());
+                }
+                let plane=w.checked_mul(h).ok_or("E_LIMIT: source image plane")?;
+                let count=plane.checked_mul(channels).ok_or("E_LIMIT: source image tensor")?;
+                let values=list(&tensor["values"])?;if values.len()!=count{return Err("E_INTEGRITY: complete source image tensor".into());}
+                let elements=tw.checked_mul(th).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: destination image tile")?;
+                self.memory.reserve(u64::try_from(elements)?.checked_mul(VALUE_BYTES).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: tile projection memory")?)?;
+                self.account_memory_work()?;self.budget.charge(u64::try_from(elements)?.checked_mul(4).ok_or("E_LIMIT: tile projection work")?,0)?;
+                let mut out=Vec::new();out.try_reserve_exact(elements)?;
+                for channel in 0..channels{for row in y..y+th{
+                    self.budget.check()?;
+                    let start=channel*plane+row*w+x;
+                    for v in &values[start..start+tw]{
+                        if !v.is_number(){return Err("E_TYPE: numeric native image sample".into());}
+                        let value=numeric(v)?;
+                        if tensor["sampleFormat"]=="uint16-expanded-rgba"{
+                            if v.as_u64().is_none_or(|n|n>65535){return Err("E_TYPE: exact source code value".into());}
+                        }else if !(-1. ..=1.).contains(&value){return Err("E_TYPE: native conditioned image sample".into());}
+                        out.push(v.clone());
+                    }
+                }}
+                let mut result=json!({"shape":[1,channels,th,tw],"values":out});
+                if let Some(format)=tensor.get("sampleFormat"){result["sampleFormat"]=self.memory.copy(format)?;}
+                result
+            }
+            "image.latentTile"=>{
+                // Globally indexed bilinear projection of an actual retained
+                // overview latent. Source evaluated once; no copied full
+                // latent tree per scalar and no independent local overview.
+                let tensor=self.eval(&e["tensor"],scope,depth+1)?;
+                let origin=self.eval(&e["origin"],scope,depth+1)?;
+                let canvas=self.eval(&e["canvas"],scope,depth+1)?;
+                let extent=self.eval(&e["extent"],scope,depth+1)?;
+                let factor=self.eval(&e["factor"],scope,depth+1)?;
+                let integer=|v:&Value|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual unsigned latent geometry")?)?)};
+                let pair=|v:&Value|->Result<[usize;2]>{let row=list(v)?;if row.len()!=2{return Err("E_TYPE: actual latent coordinate pair".into());}Ok([integer(&row[0])?,integer(&row[1])?])};
+                let [x,y]=pair(&origin)?;let [cw,ch]=pair(&canvas)?;let [tw,th]=pair(&extent)?;let factor=integer(&factor)?;
+                let shape=list(&tensor["shape"])?;
+                if shape.len()!=4||shape[0]!=1||cw==0||ch==0||x>=cw||y>=ch||tw==0||th==0||factor==0{
+                    return Err("E_TYPE: actual globally indexed overview tile geometry".into());
+                }
+                let channels=integer(&shape[1])?;let lh=integer(&shape[2])?;let lw=integer(&shape[3])?;
+                if channels==0||lh==0||lw==0{return Err("E_TYPE: positive overview latent extent".into());}
+                let plane=lh.checked_mul(lw).ok_or("E_LIMIT: overview plane")?;
+                let count=plane.checked_mul(channels).ok_or("E_LIMIT: overview tensor")?;
+                let values=list(&tensor["values"])?;if values.len()!=count{return Err("E_INTEGRITY: complete overview latent".into());}
+                let n=tw.checked_mul(th).and_then(|v|v.checked_mul(channels)).ok_or("E_LIMIT: latent tile extent")?;
+                let ex=tw.checked_mul(factor).and_then(|v|v.checked_add(x)).ok_or("E_LIMIT: latent tile horizontal coordinates")?;
+                let ey=th.checked_mul(factor).and_then(|v|v.checked_add(y)).ok_or("E_LIMIT: latent tile vertical coordinates")?;
+                if [ex,ey,cw,ch,lw,lh].iter().any(|v|(*v as u64)>9_007_199_254_740_991){return Err("E_NUMERIC: latent coordinate conversion".into());}
+                self.memory.reserve(u64::try_from(n)?.checked_mul(VALUE_BYTES).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: latent tile result memory")?)?;
+                self.account_memory_work()?;self.budget.charge(u64::try_from(n)?.checked_mul(48).ok_or("E_LIMIT: latent tile projection work")?,0)?;
+                let project=|origin:usize,step:usize,canvas:usize,latent:usize|->(usize,usize,f64){
+                    let pos=((origin as f64+factor as f64*(step as f64+0.5))/canvas as f64*latent as f64-0.5).clamp(0.,latent as f64-1.);
+                    let low=libm::floor(pos) as usize;(low,(low+1).min(latent-1),pos-low as f64)
+                };
+                let mut out=Vec::new();out.try_reserve_exact(n)?;
+                for c in 0..channels{for row in 0..th{
+                    self.budget.check()?;
+                    let (y0,y1,dy)=project(y,row,ch,lh);
+                    for col in 0..tw{
+                        let(x0,x1,dx)=project(x,col,cw,lw);
+                        let sample=|xx:usize,yy:usize|numeric(&values[c*plane+yy*lw+xx]);
+                        let result=(1.-dx)*(1.-dy)*sample(x0,y0)?+dx*(1.-dy)*sample(x1,y0)?
+                            +(1.-dx)*dy*sample(x0,y1)?+dx*dy*sample(x1,y1)?;
+                        out.push(finite(result)?);
+                    }
+                }}
+                json!({"shape":[1,channels,th,tw],"values":out})
+            }
+            "image.compositionSignature"=>{
+                // Cheap bounded screening of actual decoded overview paint.
+                // Coarse spatial luminance, edge energy and visible coverage
+                // are measurements, not semantic or artistic acceptance.
+                let tensor=self.eval(&e["tensor"],scope,depth+1)?;
+                let shape=list(&tensor["shape"])?;
+                let integer=|v:&Value|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual overview dimensions")?)?)};
+                if shape.len()!=4||shape[0]!=1{return Err("E_TYPE: actual NCHW overview".into());}
+                let channels=integer(&shape[1])?;let h=integer(&shape[2])?;let w=integer(&shape[3])?;
+                const SIDE:usize=8;
+                if !matches!(channels,3|4)||w<SIDE||h<SIDE{return Err("E_TYPE: actual composition overview has at least eight pixels in each axis".into());}
+                let plane=w.checked_mul(h).ok_or("E_LIMIT: overview composition plane")?;
+                let count=plane.checked_mul(channels).ok_or("E_LIMIT: overview composition tensor")?;
+                let values=list(&tensor["values"])?;if values.len()!=count{return Err("E_INTEGRITY: complete decoded composition paint".into());}
+                self.memory.reserve((SIDE*SIDE*3) as u64*VALUE_BYTES+4096)?;
+                self.account_memory_work()?;self.budget.charge(u64::try_from(plane)?.checked_mul(96).ok_or("E_LIMIT: overview composition work")?,0)?;
+                let mut sums=[[0.;3];SIDE*SIDE];let mut mass=[0usize;SIDE*SIDE];
+                let sample=|k:usize,i:usize|->Result<f64>{let v=numeric(&values[k*plane+i])?;
+                    if !(-1.0..=1.0).contains(&v){return Err("E_RANGE: actual normalized decoded paint".into());}Ok((v+1.)*0.5)};
+                let luminance=|i:usize|->Result<(f64,f64)>{
+                    let alpha=if channels==4{sample(3,i)?}else{1.};
+                    // White-neutral background for structural comparison;
+                    // retain alpha separately so an empty canvas cannot hide.
+                    let l=0.2126*sample(0,i)?+0.7152*sample(1,i)?+0.0722*sample(2,i)?;
+                    Ok((l*alpha+(1.-alpha),alpha))
+                };
+                for y in 0..h{
+                    self.budget.check()?;
+                    for x in 0..w{
+                        let p=y*w+x;let(l,a)=luminance(p)?;
+                        let dx=if x+1<w{(luminance(p+1)?.0-l).abs()}else{0.};
+                        let dy=if y+1<h{(luminance(p+w)?.0-l).abs()}else{0.};
+                        let cell=(y*SIDE/h)*SIDE+x*SIDE/w;
+                        sums[cell][0]+=l;sums[cell][1]+=(dx+dy)*0.5;sums[cell][2]+=a;mass[cell]+=1;
+                    }
+                }
+                let mut global=0.;
+                for i in 0..SIDE*SIDE{for k in 0..3{sums[i][k]/=mass[i] as f64;}global+=sums[i][0];}
+                global/=(SIDE*SIDE)as f64;
+                let mut signature=Vec::with_capacity(SIDE*SIDE*3);
+                for i in 0..SIDE*SIDE{signature.push(finite(sums[i][0]-global)?);signature.push(finite(sums[i][1])?);signature.push(finite(sums[i][2])?);}
+                json!({"schema":"asterion.composition-overview-signature/1","grid":[SIDE,SIDE],"values":signature,
+                    "scope":"actual-decoded-native-overview-spatial-contrast-edge-coverage","independentArtisticAcceptance":"pending"})
+            }
+            "image.pairedStatistics"=>{
+                // Registered repeated capture differences, not spatial texture
+                // variance. Each exact original tensor is evaluated once.
+                let left=self.eval(&e["left"],scope,depth+1)?;
+                let right=self.eval(&e["right"],scope,depth+1)?;
+                let mask=self.eval(&e["mask"],scope,depth+1)?;
+                let encoding=self.eval(&e["encoding"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                let count=list(&mask)?.len();
+                let channels=count.checked_mul(4).ok_or("E_LIMIT: repeated exact RGBA capture extent")?;
+                let a=list(&left["values"])?;let b=list(&right["values"])?;
+                if count==0||a.len()!=channels||b.len()!=channels||left["extent"]!=right["extent"]||left["metadata"]!=right["metadata"]{
+                    return Err("E_TYPE: registered exact repeat captures and mask".into());
+                }
+                let low=numeric(&policy["clippedLow"])?;let high=numeric(&policy["clippedHigh"])?;
+                let minimum=usize::try_from(policy["minimumValidPixels"].as_u64().ok_or("E_TYPE: minimum repeated samples")?)?;
+                let transfer=encoding.as_str().ok_or("E_TYPE: repeat capture transfer")?;
+                if !matches!(transfer,"linear"|"sRGB")||minimum==0||!(0.<=low&&low<high&&high<=1.){
+                    return Err("E_TYPE: admitted repeated capture calibration policy".into());
+                }
+                self.account_memory_work()?;self.budget.charge(u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: paired statistics work")?,0)?;
+                let mut sums=[0.;3];let mut variances=[0.;3];let mut n=[0usize;3];
+                let code=|v:&Value|->Result<u64>{v.as_u64().filter(|v|*v<=65535).ok_or_else(||"E_TYPE: exact unsigned source code".into())};
+                let linear=|x:f64|->f64{if transfer=="linear"{x}else if x<=0.04045{x/12.92}else{libm::pow((x+0.055)/1.055,2.4)}};
+                for (i,selected) in list(&mask)?.iter().enumerate(){
+                    if i%1024==0{self.budget.check()?;}
+                    let selected=selected.as_bool().ok_or("E_TYPE: exact repeated capture Boolean mask")?;
+                    let alpha_a=code(&a[3*count+i])?;let alpha_b=code(&b[3*count+i])?;
+                    for c in 0..3{
+                        let x=code(&a[c*count+i])? as f64/65535.;let y=code(&b[c*count+i])? as f64/65535.;
+                        if selected&&alpha_a==65535&&alpha_b==65535&&x>low&&x<high&&y>low&&y<high{
+                            let x=linear(x);let y=linear(y);let d=x-y;
+                            sums[c]+=(x+y)*0.5;variances[c]+=d*d*0.5;n[c]+=1;
+                        }
+                    }
+                }
+                let mut rows=Vec::with_capacity(3);
+                for c in 0..3{
+                    if n[c]<minimum{return Err("E_SCOPE: insufficient unclipped opaque repeat measurements".into());}
+                    rows.push(json!({"mean":finite(sums[c]/n[c] as f64)?,"variance":finite(variances[c]/n[c] as f64)?,"count":n[c]}));
+                }
+                Value::Array(rows)
             }
             "linear.solve"=>{
                 let matrix=self.eval(&e["matrix"],scope,depth+1)?;let right=self.eval(&e["right"],scope,depth+1)?;
@@ -1219,6 +1392,48 @@ mod tests{
         let result=machine.finish_numerical(&crate::owned_inference::Budget::new(960,71),Ok(42));
         assert!(result.unwrap_err().to_string().starts_with("E_CANCELLED:"));
         assert_eq!(machine.budget.work,29);Ok(())
+    }
+    // Authored numeric regressions. Execution remains reserved for the
+    // separately authorized qualification phase.
+    #[test]
+    fn bounded_image_tile_slicing_preserves_channel_order_and_exact_codes()->Result<()>{
+        let source=program(json!({"op":"image.tileSlice","tensor":{"op":"input","path":"/tensor"},
+            "origin":{"op":"const","value":[1,0]},"extent":{"op":"const","value":[2,2]}}));
+        let input=json!({"tensor":{"shape":[1,4,2,3],"sampleFormat":"uint16-expanded-rgba","values":(0..24u64).collect::<Vec<_>>()}});
+        let cancel=AtomicBool::new(false);
+        let result=run(&source,&input,limits(),&cancel)?;
+        assert_eq!(result["shape"],json!([1,4,2,2]));
+        assert_eq!(result["sampleFormat"],"uint16-expanded-rgba");
+        assert_eq!(result["values"],json!([1,2,4,5,7,8,10,11,13,14,16,17,19,20,22,23]));
+        let mut bad=input;bad["tensor"]["values"][23]=json!(65536);
+        assert!(run(&source,&bad,limits(),&cancel).is_err());Ok(())
+    }
+    #[test]
+    fn globally_projected_overview_tiles_agree_at_shared_absolute_locations()->Result<()>{
+        let source=program(json!({"op":"image.latentTile","tensor":{"op":"input","path":"/tensor"},
+            "origin":{"op":"input","path":"/origin"},"canvas":{"op":"const","value":[8,6]},
+            "extent":{"op":"const","value":[3,2]},"factor":{"op":"const","value":2}}));
+        let mut input=json!({"tensor":{"shape":[1,1,3,4],"values":[0,1,2,3,10,11,12,13,20,21,22,23]},"origin":[0,0]});
+        let cancel=AtomicBool::new(false);let a=run(&source,&input,limits(),&cancel)?;
+        input["origin"]=json!([4,0]);let b=run(&source,&input,limits(),&cancel)?;
+        assert_eq!(a["values"],json!([0.,1.,2.,10.,11.,12.]));
+        assert_eq!(b["values"],json!([2.,3.,3.,12.,13.,13.]));
+        assert_eq!(a["values"][2],b["values"][0]);assert_eq!(a["values"][5],b["values"][3]);Ok(())
+    }
+    #[test]
+    fn repeat_capture_statistics_exclude_masked_transparent_and_clipped_samples()->Result<()>{
+        let source=program(json!({"op":"image.pairedStatistics","left":{"op":"input","path":"/left"},
+            "right":{"op":"input","path":"/right"},"mask":{"op":"input","path":"/mask"},
+            "encoding":{"op":"const","value":"linear"},"policy":{"op":"const","value":{"clippedLow":0.,"clippedHigh":1.,"minimumValidPixels":1}}}));
+        let a=[10000,30000,20000,65535,10000,30000,20000,65535,10000,30000,20000,65535,65535,65535,0,65535];
+        let b=[12000,50000,25000,65535,12000,50000,25000,65535,12000,50000,25000,65535,65535,65535,0,65535];
+        let capture=|values:&[i32]|json!({"extent":[4,1],"metadata":{"encoding":"linear"},"values":values});
+        let mut input=json!({"left":capture(&a),"right":capture(&b),"mask":[true,false,true,true]});
+        let cancel=AtomicBool::new(false);let result=run(&source,&input,limits(),&cancel)?;
+        for row in result.as_array().unwrap(){assert_eq!(row["count"],1);
+            assert!((numeric(&row["mean"])?-11000./65535.).abs()<1e-14);
+            assert!((numeric(&row["variance"])?-0.5*(2000./65535.0f64).powi(2)).abs()<1e-14);}
+        input["mask"]=json!([false,false,true,true]);assert!(run(&source,&input,limits(),&cancel).is_err());Ok(())
     }
     #[test]
     fn indexed_noise_uses_one_global_field_across_odd_boundaries_and_channels()->Result<()>{

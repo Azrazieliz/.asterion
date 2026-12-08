@@ -69,6 +69,31 @@ def resource_functions():
     ], record(bytes=var("bytes"), metadata=var("info"), handle=handle)))}
 
 
+def bounded_image_projection(handle, plan, *, extent=None, channels=None, maximum_pixels=None, window=None, exact_origin=None, linear_source=False):
+    """Generic source projection through the existing immutable resource grant.
+
+    This constructs a portable native-program expression, not a host-side
+    image decoder. Original media is retained; no complete compressed JSON
+    value or decoded source canvas is needed for a bounded condition.
+    """
+    height,width=plan["extent"][-2:]
+    extent=[width,height] if extent is None else extent
+    channels=plan["source_conditioning_channels"] if channels is None else channels
+    maximum_pixels=plan["maximum_source_pixels"] if maximum_pixels is None else maximum_pixels
+    def request(operation, **fields):
+        return {"op":"native.query","request":scoped_request(handle,operation=const(operation),id=get(handle,"/object"),**fields)}
+    mime=get(var("bounded_image_info"),"/mime")
+    codec=branch(compare("eq",mime,const("image/png")),const("png"),branch(compare("eq",mime,const("image/jpeg")),const("jpeg"),
+        require(compare("eq",mime,const("image/webp")),const("webp"),"admitted-bounded-original-image-codec")))
+    return bind([
+        ("bounded_image_info",get(request("resourceInfo"),"/info")),
+        ("bounded_image_codec",codec),
+    ],request("conditionImage",codec=var("bounded_image_codec"),maximumSourceBytes=const(plan["maximum_source_bytes"]),
+        maximumPixels=const(maximum_pixels),conditioningExtent=extent if isinstance(extent,dict) else const(extent),
+        conditioningChannels=const(channels),window=const(None) if window is None else window,
+        **({"mode":const("exact-source-tile"),"origin":exact_origin,"linearSourcePixels":const(linear_source)} if exact_origin is not None else {})))
+
+
 def length(value):
     return {"op": "length", "value": value}
 
@@ -296,6 +321,11 @@ def visual_program(profile, namespace, plan, operations):
     entries = {name: operations[operation] for name, operation in plan["entries"].items()}
     from .construction_native import native_functions, condition_bindings
     functions.update(native_functions(namespace, plan, entries))
+    if profile in ("E01","E02"):
+        if "exact_edit_export" not in entries:
+            raise OwnedFault("incomplete_plan","Actual image-native correction requires an exact original-code exporter")
+        from .visual_knowledge_native import visual_knowledge_functions
+        functions.update(visual_knowledge_functions())
     if profile == "E04":
         from .artwork_motion_native import artwork_functions, prepare_artwork
         from .motion_verification_native import verification_functions
@@ -341,18 +371,40 @@ def visual_program(profile, namespace, plan, operations):
         ("source", sources),
         ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
         *([("original_encoded", var("encoded"))] if profile == "E04" else []),
-        *condition_bindings(inputs),
+        *condition_bindings(inputs,visual=profile in ("E01","E02")),
+        *([("direct_admission",require({"op":"and","items":[compare("eq",get(var("visual_knowledge"),"/drawing"),const(None)),
+            compare("eq",get(var("visual_knowledge"),"/physical"),const(None))]},const(True),
+            "direct-native-drawing-or-physical-realization-requires-its-actual-dedicated-operation"))] if profile in ("E01","E02") else []),
+        ("reference_mode",get(inputs,"/nativeReferenceMode","reconstruction") if profile in ("E01","E02") else
+            branch(compare("gt",length(var("source")),const(0)),const("selective-correction"),const("reconstruction"))),
+        ("reference_admission",require(compare("in",var("reference_mode"),const(["reconstruction","creative-reference","selective-correction"])),
+            const(True),"actual-native-visual-reference-mode")),
+        ("selective",{"op":"or","items":[compare("eq",var("reference_mode"),const("selective-correction")),
+            compare("ne",get(inputs,"/nativeProtection",None),const(None))]}),
+        ("protection_admission",require({"op":"or","items":[{"op":"not","value":var("selective")},
+            {"op":"and","items":[compare("gt",length(var("source")),const(0)),
+                compare("ne",var("reference_mode"),const("creative-reference"))]}]},const(True),"native-protection-requires-an-actual-reference-correction")),
         ("context", get(var("encoded"), "/context")),
         ("mask", get(var("encoded"), "/mask")),
         ("initial", initial),
         ("source_state", branch(compare("gt", {"op": "length", "value": var("source")}, const(0)), bind([
             ("selected", require(compare("eq", {"op": "length", "value": var("source")}, const(1)), at(var("source"), const(0)), "select-exact-native-image")),
-            ("resource", call("read_resource", var("selected"))),
-            ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
-            ("localization",get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs")),
-            ("locality",call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None))),
+            *(([("decoded",branch(var("selective"),
+                    bounded_image_projection(var("selected"),plan,exact_origin=const([0,0])),
+                    bounded_image_projection(var("selected"),plan))),
+                ("source_admission",require(or_({"op":"not","value":var("selective")},
+                    and_(compare("eq",get(var("decoded"),"/native/width"),const(width)),
+                        compare("eq",get(var("decoded"),"/native/height"),const(height)),
+                        compare("eq",get(var("decoded"),"/native/otherColorMetadata"),const(False)))),
+                    const(True),"exact-correction-needs-original-oriented-extent-use-high-resolution-task-for-other-extents"))] if profile in ("E01","E02") else [
+                ("resource", call("read_resource", var("selected"))),
+                ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
+            ])),
+            ("localization",branch(var("selective"),get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs"),const(None))),
+            ("locality",branch(var("selective"),call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None)),const(None))),
             ("source_latent", get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
-        ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"))), const(None))),
+        ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"),sourceMetadata=get(var("decoded"),"/native"),
+            **({"sourcePixels":branch(var("selective"),get(var("decoded"),"/sourcePixels"),const(None))} if profile in ("E01","E02") else {}))), const(None))),
         *([("artwork_motion", branch(compare("gt", length(get(inputs, "/motionSources", [])), const(0)),
                 prepare_artwork(namespace, plan, entries, inputs), const(None))),
            ("context", branch(compare("eq", var("artwork_motion"), const(None)), var("context"), get(var("artwork_motion"), "/context"))),
@@ -363,7 +415,7 @@ def visual_program(profile, namespace, plan, operations):
             get(native_invocation(namespace, entries["flow"], var("flow_inputs")), "/result/outputs/state"),
             get(native_invocation(namespace, entries["flow_source"], merge(var("flow_inputs"), record(source=get(var("source_state"), "/latent")))), "/result/outputs/state"))),
         ("media", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
-        ("media",branch(compare("eq",var("source_state"),const(None)),var("media"),call("visual.preserve",var("media"),var("source_state")))),
+        *([("media",branch(var("selective"),call("visual.preserve",var("media"),var("source_state")),var("media")))] if profile=="E04" else []),
         *([("artwork_render", branch(compare("eq", var("artwork_motion"), const(None)), const(None),
                 call("artwork.render", get(var("artwork_motion"), "/artwork"), get(var("artwork_motion"), "/sampled"),
                     get(var("artwork_motion"), "/solved"), var("source_state"), var("media")))),
@@ -384,6 +436,10 @@ def visual_program(profile, namespace, plan, operations):
     else:
         export_inputs = record(media=var("media"))
         encoded_output = get(native_invocation(namespace, entries["export"], export_inputs), "/result")
+        if profile in ("E01","E02"):
+            encoded_output=branch(var("selective"),get(native_invocation(namespace,entries["exact_edit_export"],record(media=record(
+                pixels=var("media"),sourcePixels=get(var("source_state"),"/sourcePixels"),sourceMetadata=get(var("source_state"),"/sourceMetadata"),
+                sourceSha256=get(var("source_state"),"/sourceSha256"),editable=get(var("source_state"),"/locality/editable")))),"/result"),encoded_output)
     values.extend([
         ("encoded_output", encoded_output),
         ("identity_scope", record(operation=const(plan["operation"]), revision=get(inputs, "/revision"),
@@ -394,8 +450,11 @@ def visual_program(profile, namespace, plan, operations):
     ])
     metadata = record(profile=const(profile), revision=get(inputs, "/revision"), seed=var("seed"), latent=var("latent"),
         instruction=get(inputs, "/instruction"), source=var("source_state"), context=var("context"), contextMask=var("mask"),
-        nativeConstruction=get(var("construction_context"), "/retained"),
+        nativeConstruction=get(var("construction_context"), "/retained"),referenceMode=var("reference_mode"),
         numericPolicy=const("strict-reference-v1"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
+    if profile in ("E01","E02"):
+        metadata=merge(metadata,record(knowledgeCooperation=get(var("visual_knowledge"),"/retained"),
+            exactCorrection=branch(var("selective"),get(var("encoded_output"),"/metadata"),const(None))))
     if profile == "E04":
         metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0]),
             motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render"),motionVerification=var("motion_verification"),
@@ -427,6 +486,18 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-pronunciation-acquisition":
         from .pronunciation_acquisition_native import compile_pronunciation_acquisition
         return compile_pronunciation_acquisition(namespace,plan,operations)
+    if plan.get("kind") == "native-visual-portfolio-task":
+        from .visual_study_native import visual_portfolio_program
+        return visual_portfolio_program(profile,namespace,plan,operations)
+    if plan.get("kind") == "native-tiled-image-study-task":
+        from .visual_study_native import tiled_visual_study_program
+        return tiled_visual_study_program(profile,namespace,plan,operations)
+    if plan.get("kind") == "native-visual-study":
+        from .visual_study_native import visual_study_program
+        return visual_study_program(profile,namespace,plan,operations)
+    if plan.get("kind") == "native-sensor-calibration":
+        from .sensor_calibration_native import calibration_program
+        return calibration_program(namespace,plan,operations)
     if plan.get("kind") == "native-recognition-calibration":
         from .recognition_calibration_native import compile_recognition_calibration
         return compile_recognition_calibration(namespace,plan,operations)
@@ -471,6 +542,20 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-tiled-image-task":
         from .visual_tiling_native import tiled_program
         return tiled_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-vector-raster":
+        if profile != "E01":
+            raise OwnedFault("incompatible_plan", "Direct vector/paint raster realization belongs to E01")
+        source = get({"op":"input","path":""}, "/nativeIllustration")
+        encoded = get(native_invocation(namespace, operations[plan["entries"]["drawing_export"]],
+                                       record(media=source)), "/result")
+        body = bind([("native", source), ("encoded", encoded)],
+            native_result(profile, namespace, plan,
+                payload=merge(var("native"), record(native2D=const(True))),
+                construction=record(native=var("native"), realization=const("direct-native-vector-paint"),
+                                    compositor=const(operations[plan["entries"]["drawing_export"]])),
+                encoded=var("encoded"), format_="png", medium="media:image"))
+        return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+                "functions":uuid_functions(),"body":body}
     if plan.get("kind") == "native-analytic-drawing":
         from .illustration_native import drawing_program
         return drawing_program(namespace,plan,operations)

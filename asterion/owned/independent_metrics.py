@@ -70,6 +70,11 @@ def validate(specification):
     if measure=="writing-commitments" and not all(isinstance(spec.get(key),str) and 0<len(spec[key])<=1024
             for key in ("semanticObserverNamespace","semanticObserverRevision","semanticObserverMechanism")):
         fail("Independent Writing commitments need the exact owner, revision and mechanism of a separate observer")
+    if measure == "protected-rgba":
+        if spec.get("sampleFormat", "rgba8") not in ("rgba8", "rgba16", "rgba16-expanded"):
+            fail("Protected pixels require a frozen exact integer RGBA sample domain")
+        if "requireColorAuthority" in spec and type(spec["requireColorAuthority"]) is not bool:
+            fail("Protected source color authority must be an explicit Boolean policy")
     if measure == "owner-review":
         from uuid import UUID
         try:
@@ -92,6 +97,25 @@ def validate(specification):
             fail("The frozen human rating range already normalizes its loss")
     if measure in {"numeric", "point-samples", "waveform", "acoustic-decay", "stem-additivity"}:
         positive(spec, "scale")
+    if "actualComponents" in spec:
+        if measure != "numeric" or spec["actual"] != "":
+            fail("Actual component expressions belong only to independently selected numeric observations")
+        components = spec["actualComponents"]
+        if not isinstance(components, list) or not 0 < len(components) <= min(maximum, checks):
+            fail("An independent component projection requires a nonempty bounded operand allocation")
+        arity = {"values": 1, "count": 1, "difference": 2, "distance": 2, "ratio": 2,
+                 "perspective-x": 4, "perspective-normalized-x": 3, "segment-triangle": 3}
+        for component in components:
+            if (not isinstance(component, dict) or set(component) != {"operation", "pointers"}
+                    or not isinstance(component["operation"], str) or component["operation"] not in arity or not isinstance(component["pointers"], list)
+                    or len(component["pointers"]) != arity[component["operation"]]):
+                fail("An independent actual component must select its precise mathematical operands")
+            for selected in component["pointers"]:
+                pointer(selected)
+                if not selected or not selected.startswith(("/native_state/steps/", "/conventional/", "/independentVisual/")):
+                    fail("Independent component operands must be actual executed or decoded observations")
+                if selected.startswith("/native_state/steps/") and (len(selected.split("/")) < 5 or selected.split("/")[4] != "result"):
+                    fail("Independent native operands cannot select the producer request or expected state")
     if measure == "numeric" and spec.get("aggregation") not in {"mae", "rmse", "maximum"}:
         fail("Numerical aggregation must be fixed before observing results")
     if measure == "sequence-edits" and spec.get("tokenization") not in {"literal-tokens", "unicode-scalars", "whitespace-words"}:
@@ -153,11 +177,13 @@ def validate(specification):
         if not isinstance(rows, list) or not 0 < len(rows) <= checks:
             fail("An exact observation needs actual bounded independent predicates")
         for row in rows:
-            if not isinstance(row, dict) or set(row) not in ({"actual", "truth", "relation"}, {"actual", "literal", "relation"}):
+            if not isinstance(row, dict) or set(row) not in ({"actual", "truth", "relation"}, {"actual", "literal", "relation"}, {"actual", "otherActual", "relation"}):
                 fail("Each exact predicate uses one independent expected source")
             pointer(row["actual"])
             if "truth" in row:
                 pointer(row["truth"])
+            if "otherActual" in row:
+                pointer(row["otherActual"])
             if row["relation"] not in {"equal", "different", "less-or-equal", "greater-or-equal", "member", "exact-set"}:
                 fail("The exact predicate has no native independent implementation")
     return spec
