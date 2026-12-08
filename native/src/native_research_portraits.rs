@@ -189,7 +189,13 @@ impl NativeSession{
         for portrait in portraits{
             b.branch()?;
             let source=&portrait["source"];
-            if !current_source(source,now)||original(acquired,portrait).is_none()||portrait["nativeVisualObservation"].is_object(){continue;}
+            let prior=&portrait["nativeVisualObservation"];
+            let needs_review_mask=match prior["state"].as_str(){
+                Some("single-grounded-subject")=>prior["reviewMask"].is_null(),
+                Some("multiple-grounded-subjects")=>prior["regionObservations"].as_array().is_none_or(|rows|rows.iter().any(|r|r["reviewMask"].is_null())),
+                _=>false,
+            };
+            if !current_source(source,now)||original(acquired,portrait).is_none()||(prior.is_object()&&!needs_review_mask){continue;}
             let observation=self.research_observe_provisional(c,source,b,cancel)?;
             let row=object(s,"portraits")?.get_mut(&key).and_then(Value::as_array_mut).and_then(|v|v.iter_mut().find(|r|r["receipt"]==portrait["receipt"]&&r["source"]==*source)).ok_or("E_STALE: provisional portrait changed")?;
             row["nativeVisualObservation"]=observation;return Ok(true);
