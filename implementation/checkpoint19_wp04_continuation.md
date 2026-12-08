@@ -876,6 +876,15 @@ continuation. No other branch is merged or changed.
   invariance are covered by source fixtures. No general anatomy profile is
   inferred or run. See `native/src/owned_mechanics_joints.rs`.
 
+- E04 now has a separately enrolled signed original-loop observation
+  operation. It reads actual bounded video, measures distinct encoded
+  entry/terminal positions and two-scale one-sided raster velocities on
+  their rational timestamps, and requires positive fit and independent
+  positive/negative check histories. It is not continuous motion proof
+  and never authorizes standalone repeat. Periodic conditioning and
+  independent terminal trajectory construction remain open. See
+  `asterion/owned/animation_loop_observation_native.py`; fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

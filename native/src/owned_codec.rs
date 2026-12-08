@@ -817,7 +817,15 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     "conditioning":{"width":out_width,"height":out_height,"channels":channels,"filter":if conditioning.is_some(){"lanczos3"}else{"identity"},"canonicalRepresentationReplaced":false}}}))
         },
         "audio"=>audio_decode(program,inputs,bytes,b,c),
-        "video"=>crate::owned_video::decode(program,inputs,&bytes,b,c),
+        "video"=>if let Some(policy)=program.get("loopObservation"){
+            let baseline=b.live_bytes;
+            let decoded=crate::owned_video::decode(program,inputs,&bytes,b,c)?;
+            let result=crate::owned_animation_windows::observe_original_loop(&decoded,inputs,policy,b,c);
+            drop(decoded);b.live_bytes=baseline;
+            let output=json!({"observation":result?});
+            let retained=crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.charge(retained.div_ceil(16)+1,c)?;b.reserve(retained)?;Ok(output)
+        }else{crate::owned_video::decode(program,inputs,&bytes,b,c)},
         "wav"=>{
             if program["sampleFormat"]=="float64"{return crate::owned_signal::blocks::decode_float_wav(bytes,b,c);}
             let mut reader=hound::WavReader::new(Cursor::new(&bytes))?;let spec=reader.spec();let frames=reader.duration()as usize;let channels=usize::from(spec.channels);

@@ -408,10 +408,144 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     result
 }
 
+/// Observe an independently retained original capture, not a playback loop.
+/// The caller has already checked the signed descriptor and full original
+/// resource digest. All six rasters and the interior activity come from the
+/// actual common decoded stream and its exact packet/presentation clock.
+pub(crate) fn observe_original_loop(decoded:&Value,inputs:&Value,policy:&Value,
+    b:&mut crate::owned_inference::Budget,c:&std::sync::atomic::AtomicBool)->Result<Value>{
+    let probe=&inputs["loopWitness"];
+    if probe["schema"]!="asterion.planar-loop-boundary-observation/1"||probe["terminalRole"]!="independently-observed-terminal"{
+        return Err("E_TYPE: actual independent original terminal witness contract".into());
+    }
+    let frames=&decoded["frames"];
+    let shape=frames["shape"].as_array().filter(|v|v.len()==5&&v[0]==1).ok_or("E_TYPE: original signed-unit raster tensor")?;
+    let channels=count(&shape[1])?;let samples=count(&shape[2])?;let height=count(&shape[3])?;let width=count(&shape[4])?;
+    if channels!=4||height==0||width==0||height!=count(&probe["height"])?||width!=count(&probe["width"])?{
+        return Err("E_SCOPE: actual original common calibrated RGBA sample plane".into());
+    }
+    let plane=product(&[height,width])?;
+    let extent=product(&[channels,samples,plane])?;
+    let pixels=frames["values"].as_array().filter(|v|v.len()==extent).ok_or("E_TYPE: complete original decoded loop samples")?;
+    let clock=decoded["positions"].as_array().filter(|v|v.len()==samples).ok_or("E_CLOCK: complete actual original loop positions")?;
+    let initial=count(&probe["firstFrame"])?;let terminal=count(&probe["terminalFrame"])?;
+    if terminal>=samples||initial.checked_add(5).is_none_or(|v|v>terminal){
+        return Err("E_SCOPE: disjoint actual endpoint neighborhoods and separately observed terminal frame required".into());
+    }
+    if clock[initial]!=probe["firstTime"]||clock[terminal]!=probe["terminalTime"]{
+        return Err("E_CLOCK: signed endpoint times differ from actual original presentation clock".into());
+    }
+    let duration=|a:usize,z:usize|crate::owned_mechanics::clock_projection(&clock[a],&clock[z]).map(|(_,dt)|dt);
+    let start_first=duration(initial,initial+1)?;
+    let start_second=duration(initial,initial+2)?;
+    let terminal_first=duration(terminal-1,terminal)?;
+    let terminal_second=duration(terminal-2,terminal)?;
+    let min_dt=finite(&policy["minimumProbeSeconds"])?;
+    let max_dt=finite(&policy["maximumProbeSeconds"])?;
+    let maximum_condition=finite(&policy["maximumStencilCondition"])?;
+    let condition=|near:f64,far:f64|{
+        let gap=far-near;
+        if near<min_dt||far>max_dt||gap<min_dt||!gap.is_finite(){return None;}
+        let ratio=far/gap;
+        (ratio.is_finite()&&ratio<=maximum_condition).then_some(ratio)
+    };
+    if min_dt<=0.||max_dt<=min_dt||maximum_condition<1.
+        ||condition(start_first,start_second).is_none()||condition(terminal_first,terminal_second).is_none(){
+        return Err("E_EVIDENCE: endpoint velocity probes have inadequate original clock resolution or conditioning".into());
+    }
+    #[derive(Default)]
+    struct Error{maximum:f64,squared:f64}
+    impl Error{
+        fn observe(&mut self,value:f64)->Result<()>{
+            if !value.is_finite(){return Err("E_NUMERIC: original loop witness arithmetic".into());}
+            let magnitude=value.abs();self.maximum=self.maximum.max(magnitude);self.squared+=magnitude*magnitude;
+            if !self.squared.is_finite(){return Err("E_NUMERIC: original loop witness aggregate".into());}Ok(())
+        }
+        fn report(&self,n:usize)->Value{json!({"maximum":self.maximum,"rms":(self.squared/n as f64).sqrt()})}
+    }
+    let at=|channel:usize,frame:usize,px:usize|->Result<f64>{
+        finite(&pixels[(channel*samples+frame)*plane+px]).and_then(|v|
+            if (-1.0..=1.0).contains(&v){Ok(v)}else{Err("E_TYPE: actual signed-unit original loop sample range".into())})
+    };
+    let mut position=Error::default();let mut velocity=Error::default();
+    let mut start_stencil=Error::default();let mut terminal_stencil=Error::default();
+    let mut observed_activity=0f64;
+    let mut initial_velocity_hash=Sha256::new();let mut terminal_velocity_hash=Sha256::new();
+    initial_velocity_hash.update(b"asterion:planar-loop-one-sided-raster-estimate:b64:v1\0");
+    terminal_velocity_hash.update(b"asterion:planar-loop-one-sided-raster-estimate:b64:v1\0");
+    let used=terminal-initial+1;
+    let per_pixel=u64::try_from(used)?.checked_mul(12).and_then(|v|v.checked_add(128)).ok_or("E_LIMIT: original seam per-pixel work")?;
+    for channel in 0..channels{for px in 0..plane{
+        if px%1024==0{b.charge(u64::try_from((plane-px).min(1024))?.checked_mul(per_pixel).ok_or("E_LIMIT: original seam observation work")?,c)?;}
+        let start=at(channel,initial,px)?;let end=at(channel,terminal,px)?;
+        let a=(at(channel,initial+1,px)?-start)/start_first;
+        let z=(at(channel,initial+2,px)?-start)/start_second;
+        let p=(end-at(channel,terminal-1,px)?)/terminal_first;
+        let q=(end-at(channel,terminal-2,px)?)/terminal_second;
+        let va=a+(a-z)*(start_first/(start_second-start_first));
+        let vz=p+(p-q)*(terminal_first/(terminal_second-terminal_first));
+        position.observe(end-start)?;velocity.observe(vz-va)?;
+        start_stencil.observe(a-z)?;terminal_stencil.observe(p-q)?;
+        initial_velocity_hash.update(va.to_bits().to_le_bytes());terminal_velocity_hash.update(vz.to_bits().to_le_bytes());
+        for frame in initial+1..terminal{observed_activity=observed_activity.max((at(channel,frame,px)?-start).abs());}
+    }}
+    let measured=product(&[plane,channels])?;
+    b.reserve(16<<10)?;
+    Ok(json!({"schema":"asterion.planar-loop-observation/1","sourceSha256":decoded["sourceSha256"],"shape":[height,width,channels],
+        "clock":{"start":clock[initial],"terminal":clock[terminal],"units":"s",
+            "sourceFrameIndices":[initial,initial+1,initial+2,terminal-2,terminal-1,terminal],"terminalDistinctSample":true,
+            "actualSelectedProbeTimes":[clock[initial],clock[initial+1],clock[initial+2],clock[terminal-2],clock[terminal-1],clock[terminal]]},
+        "positionDifference":position.report(measured),"velocityDifference":velocity.report(measured),
+        "startStencilDifference":start_stencil.report(measured),"terminalStencilDifference":terminal_stencil.report(measured),
+        "startVelocityDigest":format!("{:x}",initial_velocity_hash.finalize()),"terminalVelocityDigest":format!("{:x}",terminal_velocity_hash.finalize()),
+        "maximumObservedInteriorSampleChange":observed_activity,
+        "endpointDomain":"actual-source-signed-unit-RGBA","velocityUnits":"signed-unit-per-second",
+        "velocityEvidence":"two-scale one-sided quadratic raster estimate from actual exact-clock source samples",
+        "continuousDerivativeProved":false,"rendererOrLatentEquivalenceProved":false,"playbackRepeatAuthorized":false}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn original_loop_observer_distinguishes_same_picture_from_opposed_one_sided_velocity(){
+        let c=AtomicBool::new(false);let mut b=crate::owned_inference::Budget::new(1<<24,1<<24);
+        let recording=|tail:[u8;2]|{
+            let red=[128,144,160,192,64,tail[0],tail[1],128];
+            let frames=red.into_iter().map(|value|vec![value,0,0,255]).collect::<Vec<_>>();
+            let codec=json!({"schema":"asterion.codec/1","format":"mov","input":"media","layout":"RGBA8"});
+            let input=json!({"media":{"width":1,"height":1,"frames":frames},
+                "durations":vec![json!({"numerator":1,"denominator":1});8]});
+            (codec,input)
+        };
+        let witness=json!({"schema":"asterion.planar-loop-boundary-observation/1",
+            "terminalRole":"independently-observed-terminal","width":1,"height":1,"firstFrame":0,"terminalFrame":7,
+            "firstTime":{"numerator":0,"denominator":1},"terminalTime":{"numerator":7,"denominator":1}});
+        let decoder=json!({"schema":"asterion.codec/1","format":"video","input":"bytes","maximumPixels":64,
+            "maximumFramePixels":1,"maximumFrames":12,"maximumEncodedFrameBytes":1024,"maximumMetadataBytes":1<<20,
+            "loopObservation":{"minimumProbeSeconds":0.5,"maximumProbeSeconds":2.,"maximumStencilCondition":2.}});
+        let (codec,input)=recording([96,112]);
+        let closed=crate::owned_codec::encode(&codec,&input,&mut b,&c).unwrap();
+        let correct=crate::owned_codec::decode(&decoder,&json!({"bytes":closed["bytes"],"loopWitness":witness}),&mut b,&c).unwrap();
+        let correct=&correct["observation"];
+        assert_eq!(correct["sourceSha256"],closed["sha256"]);
+        assert_eq!(correct["velocityEvidence"],"two-scale one-sided quadratic raster estimate from actual exact-clock source samples");
+        assert_eq!(correct["clock"]["sourceFrameIndices"],json!([0,1,2,5,6,7]));
+        assert_eq!(correct["positionDifference"]["maximum"],0.);
+        assert!(correct["velocityDifference"]["maximum"].as_f64().unwrap()<1e-6);
+        assert_eq!(correct["continuousDerivativeProved"],false);
+        assert_eq!(correct["playbackRepeatAuthorized"],false);
+        let (codec,input)=recording([160,144]);
+        let open=crate::owned_codec::encode(&codec,&input,&mut b,&c).unwrap();
+        let wrong=crate::owned_codec::decode(&decoder,&json!({"bytes":open["bytes"],"loopWitness":witness}),&mut b,&c).unwrap();
+        assert_eq!(wrong["observation"]["positionDifference"]["maximum"],0.);
+        assert!(wrong["observation"]["velocityDifference"]["maximum"].as_f64().unwrap()>0.2);
+        let mut fake=witness;
+        fake["terminalTime"]=json!({"numerator":0,"denominator":1});
+        assert!(crate::owned_codec::decode(&decoder,&json!({"bytes":open["bytes"],"loopWitness":fake}),&mut b,&c).is_err());
+    }
+
     #[test]
     fn native_sample_replay_authenticates_overlap_and_never_fabricates_terminal_padding(){
         let cancel=AtomicBool::new(false);

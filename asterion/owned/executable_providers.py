@@ -383,6 +383,32 @@ class ExecutableNativeConstructor:
                                 "contract":contract(long_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                                     ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])}
                             plans.append(long_plan)
+                            # Original seam acquisition has a separate signed
+                            # policy/evidence contract. Temporal overlap's
+                            # quality policy cannot silently authorize repeat.
+                            if "animation_periodic_observation_acquisition" in assets:
+                                from .animation_loop_observation_native import observation_policy
+                                enrolled=assets["animation_periodic_observation_acquisition"]
+                                if not isinstance(enrolled,dict) or not enrolled.get("revision") or not enrolled.get("evidence") or not set(enrolled["evidence"])<=actual.keys():
+                                    raise OwnedFault("unacquired_planar_loop_observation","Original loop witnesses need their separately enrolled signed policy and source evidence")
+                                loop_policy=observation_policy(enrolled.get("policy"))
+                                if loop_policy["maximumSourceBytes"]>maximum_input:
+                                    raise OwnedFault("invalid_loop_observation_policy","Declared original loop resource exceeds the executable source admission")
+                                loop_decoder=prefix+"observe-original-planar-loop"
+                                codecs.append({"operation":loop_decoder,"program":{"schema":"asterion.codec/1","format":"video","input":"bytes",
+                                    **loop_policy["codec"],"loopObservation":{name:loop_policy[name] for name in
+                                        ("minimumProbeSeconds","maximumProbeSeconds","maximumStencilCondition")}},
+                                    "kernel":"media.decode","max_input_bytes":maximum_input,
+                                    "contract":contract(loop_decoder,["bytes","track","schedule","loopWitness"],["observation"],nullable=["track","schedule"])})
+                                loop_operation="acquire/planar-loop-observation/"+label
+                                plans.append({**plan,"operation":loop_operation,"kind":"native-planar-loop-observation",
+                                    "entries":{"observe_original_loop":loop_decoder},"loop_observation_policy":loop_policy,
+                                    "loop_observation_evidence":{"revision":enrolled["revision"],"evidence":enrolled["evidence"]},
+                                    "mode":"deterministic","input_defaults":{},
+                                    "contract":contract(loop_operation,["histories"],["schema","state","candidateEnvelope","admittedEnvelope",
+                                        "observations","heldoutChecks","fittedOnlyFromPositiveHistories","numericPolicy","acquisitionEvidence",
+                                        "continuousDerivativeProved","learnedPeriodicConditioningAcquired","productionRepeatAuthorized"],
+                                        nullable=["admittedEnvelope"])})
                             from ..knowledge_motion_samples import sample_contract
                             assembly.object("production/planar-long/"+label,"owned:production-interface",{
                                 "title":"Recoverable 2D animation","description":"Resume at the next retained image-native window, optionally with selected Motion files.",
