@@ -97,10 +97,14 @@ pub fn request(id: u64, q: &Value) -> Result<Value> {
     let host = get(id)?;
     let mut state = host.state.lock().map_err(|_| "E_INTERNAL")?;
     host.cancel.store(false, Ordering::Relaxed);
-    request_locked(&host,&mut state,q)
+    request_locked(&host,&mut state,q,0,false)
 }
-fn request_locked(host:&Host,state:&mut State,q:&Value)->Result<Value>{
-    let interactions=interaction_bytes(state,parse_limits(state)?.memory_bytes)?;
+fn request_locked(host:&Host,state:&mut State,q:&Value,wire_work:u64,projection_held:bool)->Result<Value>{
+    let maximum=match &state.session{
+        HostSession::Native(session)=>session.available_memory()?,
+        HostSession::Legacy(_)=>crate::operative::Limits::default().memory_bytes,
+    };
+    let interactions=interaction_bytes(state,maximum)?;
     let _interactions=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(interactions)?),HostSession::Legacy(_)=>None};
     if q["method"]=="accessibilityTree"{
         return Ok(json!({"frame":state.frame_id,"viewport":state.viewport,
@@ -126,7 +130,8 @@ fn request_locked(host:&Host,state:&mut State,q:&Value)->Result<Value>{
     };
     let result=match &mut state.session{
         HostSession::Legacy(session)=>session.request(&q,&host.cancel)?,
-        HostSession::Native(session)=>session.request(&q,host.cancel.clone())?,
+        HostSession::Native(session)=>session.request_after_host(&q,host.cancel.clone(),wire_work,
+            projection_held&&matches!(&q,Cow::Borrowed(_)))?,
     };
     if !matches!(
         q["method"].as_str(),
@@ -153,52 +158,110 @@ fn parse_limits(state:&State)->Result<crate::operative::Limits>{
     limits.memory_bytes=limits.memory_bytes.checked_sub(interaction_bytes(state,limits.memory_bytes)?).ok_or("E_RESOURCE_EXHAUSTED: host request memory after interactions")?;
     Ok(limits)
 }
-fn parse_json(bytes:&[u8],limits:crate::operative::Limits,cancel:&AtomicBool)->Result<Value>{
+fn parse_json_metered(bytes:&[u8],limits:crate::operative::Limits,cancel:&AtomicBool)->Result<(Value,u64)>{
     if bytes.len()>64<<20{return Err("E_LIMIT: host control envelope".into());}
     let maximum=limits.memory_bytes;let mut budget=crate::operative::Budget::new(limits,cancel);
-    crate::operative::transactions::json_extent(bytes,&mut budget)?;budget.check()?;
+    let extent=crate::operative::transactions::json_extent(bytes,&mut budget)?;
+    // The admission pass meters structure; separately admit the input walk
+    // and materializing pass, including large padded or escaped strings.
+    budget.charge((bytes.len()as u64).div_ceil(16).checked_add(extent.div_ceil(32)).ok_or("E_LIMIT: host parser work")?,0)?;
+    budget.check()?;
     let value:Value=serde_json::from_slice(bytes)?;
     if crate::native_program::value_bytes(&value,maximum,0)?.checked_add(bytes.len()as u64).is_none_or(|n|n>maximum){return Err("E_RESOURCE_EXHAUSTED: actual host control projection".into());}
-    Ok(value)
+    budget.check()?;Ok((value,budget.work))
+}
+fn parse_json(bytes:&[u8],limits:crate::operative::Limits,cancel:&AtomicBool)->Result<Value>{
+    Ok(parse_json_metered(bytes,limits,cancel)?.0)
 }
 /// No source handle exists at standalone construction/open/control entry.
 /// Its envelope uses the existing host default grant before any Value tree is
 /// allocated. Per-operation resource settings remain separately validated.
 pub(crate) fn parse_control(bytes:&[u8])->Result<Value>{parse_json(bytes,crate::operative::Limits::default(),&AtomicBool::new(false))}
+fn validate_request_extent(bytes:&[u8],q:&Value)->Result<()>{
+    if bytes.len()>4<<20&&!matches!(q["method"].as_str(),Some("nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask")){
+        return Err("E_LIMIT: ordinary native request".into());
+    }
+    Ok(())
+}
 /// Parse and dispatch under one session lock. A concurrent operation cannot
 /// consume the retained-memory allowance between admission and materialization.
 pub(crate) fn request_json(id:u64,bytes:&[u8])->Result<Value>{
     let host=get(id)?;let mut state=host.state.lock().map_err(|_|"E_INTERNAL")?;host.cancel.store(false,Ordering::Relaxed);
-    let q=parse_json(bytes,parse_limits(&state)?,&host.cancel)?;
-    let _envelope=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(bytes.len()as u64)?),HostSession::Legacy(_)=>None};
-    if bytes.len()>4<<20&&!matches!(q["method"].as_str(),Some("nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask")){
-        return Err("E_LIMIT: ordinary native request".into());
-    }
-    request_locked(&host,&mut state,&q)
+    let limits=parse_limits(&state)?;let(q,work)=parse_json_metered(bytes,limits.clone(),&host.cancel)?;
+    validate_request_extent(bytes,&q)?;
+    let input=crate::native_program::value_bytes(&q,limits.memory_bytes,0)?.checked_add(bytes.len()as u64).ok_or("E_LIMIT: live host envelope extent")?;
+    let _envelope=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(input)?),HostSession::Legacy(_)=>None};
+    request_locked(&host,&mut state,&q,work,true)
+}
+/// Account for FFI ownership after dispatch returns. The reservation object
+/// stays live until Java completes its copy or a C caller frees the response.
+pub(crate) struct EncodedReply{
+    pub(crate) bytes:Vec<u8>,
+    held:Option<Box<dyn Send>>,
+}
+fn requested_limits(q:&Value)->Result<Option<crate::operative::Limits>>{
+    use serde::Deserialize;
+    q.get("params").and_then(|params|params.get("budget")).or_else(||q.get("budget"))
+        .filter(|value|!value.is_null()).map(crate::operative::Limits::deserialize).transpose().map_err(Into::into)
+}
+fn reply_work_grant(maximum:u64,already:u64,output:u64)->Result<(u64,u64)>{
+    let remaining=maximum.checked_sub(already).ok_or("E_RESOURCE_EXHAUSTED: host parser exhausted request work")?;
+    // Allow at most one eighth of the remaining work for counting, encoding
+    // and crossing the wire. Compute the byte ceiling before dispatch so a
+    // reply cannot spend unadmitted work after an irreversible effect.
+    let transfer=(remaining/8).min(output.div_ceil(16).saturating_add(2));
+    let bytes=transfer.checked_sub(2).and_then(|n|n.checked_mul(16)).ok_or("E_RESOURCE_EXHAUSTED: host reply encoding work")?;
+    if bytes==0{return Err("E_RESOURCE_EXHAUSTED: host reply encoding work".into());}
+    Ok((transfer,output.min(bytes)))
 }
 /// Count the real serde JSON representation (without Unicode normalization),
 /// then encode into an admitted buffer. Dispatch, retained-state admission and
-/// serialization remain under one lock, including the JNI transfer allowance.
-pub(crate) fn request_encoded(id:u64,bytes:&[u8],transfer_copies:u64)->Result<Vec<u8>>{
-    if !(1..=4).contains(&transfer_copies){return Err("E_INTERNAL: host response transfer allowance".into());}
+/// serialization share both the work grant and the same session lock.
+pub(crate) fn request_encoded(id:u64,bytes:&[u8],transfer_copies:u64)->Result<EncodedReply>{
     let host=get(id)?;let mut state=host.state.lock().map_err(|_|"E_INTERNAL")?;host.cancel.store(false,Ordering::Relaxed);
-    let limits=parse_limits(&state)?;let q=parse_json(bytes,limits.clone(),&host.cancel)?;
+    request_encoded_locked(&host,&mut state,bytes,transfer_copies,0,0)
+}
+#[cfg(target_os="android")]
+pub(crate) fn request_encoded_transfer(id:u64,source_memory:u64,transfer_work:u64,
+    convert:impl FnOnce()->Result<String>)->Result<EncodedReply>{
+    let host=get(id)?;let mut state=host.state.lock().map_err(|_|"E_INTERNAL")?;host.cancel.store(false,Ordering::Relaxed);
+    let limits=parse_limits(&state)?;
+    if source_memory>limits.memory_bytes||transfer_work>limits.work{return Err("E_RESOURCE_EXHAUSTED: JNI input conversion grant".into());}
+    let text=convert()?;
+    // Charge peak conversion extent while materializing. Keep a conservative
+    // charge for the JNI input when the response crosses the boundary too.
+    request_encoded_locked(&host,&mut state,text.as_bytes(),6,source_memory,transfer_work)
+}
+fn request_encoded_locked(host:&Host,state:&mut State,bytes:&[u8],transfer_copies:u64,
+    source_memory:u64,transfer_work:u64)->Result<EncodedReply>{
+    if !(1..=6).contains(&transfer_copies){return Err("E_INTERNAL: host response transfer allowance".into());}
+    let limits=parse_limits(state)?;
+    let mut parse_limits=limits.clone();
+    parse_limits.memory_bytes=parse_limits.memory_bytes.checked_sub(source_memory).ok_or("E_RESOURCE_EXHAUSTED: FFI input and parser memory")?;
+    parse_limits.work=parse_limits.work.checked_sub(transfer_work).ok_or("E_RESOURCE_EXHAUSTED: FFI input and parser work")?;
+    let(q,parse_work)=parse_json_metered(bytes,parse_limits,&host.cancel)?;
+    validate_request_extent(bytes,&q)?;
     let reply_maximum=match q.get("maximumReplyBytes"){
-        Some(value)=>Some(value.as_u64().filter(|bytes|*bytes>0).ok_or("E_TYPE: positive host reply transfer grant")?),None=>None,
+        Some(value)=>value.as_u64().filter(|bytes|*bytes>0).ok_or("E_TYPE: positive host reply transfer grant")?,None=>u64::MAX,
     };
-    if bytes.len()>4<<20&&!matches!(q["method"].as_str(),Some("nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask")){
-        return Err("E_LIMIT: ordinary native request".into());
-    }
-    let input=crate::native_program::value_bytes(&q,limits.memory_bytes,0)?.checked_add(bytes.len()as u64).ok_or("E_LIMIT: live host envelope extent")?;
+    let requested=requested_limits(&q)?;
+    let work=requested.as_ref().map_or(limits.work,|grant|grant.work.min(limits.work));
+    let output=requested.as_ref().map_or(limits.output_bytes,|grant|grant.output_bytes.min(limits.output_bytes)).min(reply_maximum);
+    let input_work=parse_work.checked_add(transfer_work).ok_or("E_LIMIT: host envelope work")?;
+    let(reply_work,output)=reply_work_grant(work,input_work,output)?;
+    let input=crate::native_program::value_bytes(&q,limits.memory_bytes,0)?.checked_add(bytes.len()as u64)
+        .and_then(|n|n.checked_add(source_memory)).ok_or("E_LIMIT: live host envelope extent")?;
+    let requested_memory=requested.as_ref().map(|grant|grant.memory_bytes.checked_sub(input)
+        .ok_or("E_RESOURCE_EXHAUSTED: requested FFI memory grant")).transpose()?;
     let _envelope=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(input)?),HostSession::Legacy(_)=>None};
-    let result=request_locked(&host,&mut state,&q)?;
-    let available=parse_limits(&state)?.memory_bytes;
+    let result=request_locked(host,state,&q,input_work.checked_add(reply_work).ok_or("E_LIMIT: host wire work")?,true)?;
+    let available=match &state.session{
+        HostSession::Native(_)=>parse_limits(state)?.memory_bytes,
+        HostSession::Legacy(_)=>limits.memory_bytes.checked_sub(input).ok_or("E_RESOURCE_EXHAUSTED: host retained input")?,
+    }.min(requested_memory.unwrap_or(u64::MAX));
     let tree=crate::native_program::value_bytes(&result,available,0)?;
     let available=available.checked_sub(tree).and_then(|size|size.checked_sub(4096)).ok_or("E_RESOURCE_EXHAUSTED: host response tree and serialization scratch")?;
-    let requested=q.get("budget").filter(|value|!value.is_null()).map(|value|serde_json::from_value::<crate::operative::Limits>(value.clone())).transpose()?;
-    let maximum=available/transfer_copies;
-    let maximum=maximum.min(requested.as_ref().map_or(limits.output_bytes,|grant|grant.output_bytes.min(limits.output_bytes)))
-        .min(reply_maximum.unwrap_or(u64::MAX));
+    let maximum=(available/transfer_copies).min(output);
     struct Count<'a>{bytes:u64,maximum:u64,cancel:&'a AtomicBool}
     impl std::io::Write for Count<'_>{
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
@@ -210,6 +273,12 @@ pub(crate) fn request_encoded(id:u64,bytes:&[u8],transfer_copies:u64)->Result<Ve
     }
     let mut count=Count{bytes:0,maximum,cancel:&host.cancel};serde_json::to_writer(&mut count,&result)?;
     let extent=usize::try_from(count.bytes)?;
+    // The extra JNI input amount remains charged until the Java copy returns.
+    // It is already charged by the envelope during serialization; split the
+    // accounting at the lock boundary rather than reserving it twice.
+    let transfer=count.bytes.checked_mul(transfer_copies).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: FFI reply copy extent")?;
+    let _tree=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(tree)?),HostSession::Legacy(_)=>None};
+    let mut held=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(transfer)?),HostSession::Legacy(_)=>None};
     struct Encode<'a>{bytes:Vec<u8>,maximum:usize,cancel:&'a AtomicBool}
     impl std::io::Write for Encode<'_>{
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
@@ -219,8 +288,18 @@ pub(crate) fn request_encoded(id:u64,bytes:&[u8],transfer_copies:u64)->Result<Ve
         }
         fn flush(&mut self)->std::io::Result<()>{Ok(())}
     }
-    let mut output=Encode{bytes:Vec::new(),maximum:extent,cancel:&host.cancel};output.bytes.try_reserve_exact(extent)?;
-    serde_json::to_writer(&mut output,&result)?;Ok(output.bytes)
+    let mut encoded=Encode{bytes:Vec::new(),maximum:extent,cancel:&host.cancel};encoded.bytes.try_reserve_exact(extent)?;
+    if encoded.bytes.capacity()>extent{return Err("E_RESOURCE_EXHAUSTED: actual FFI reply buffer capacity".into());}
+    serde_json::to_writer(&mut encoded,&result)?;
+    if encoded.bytes.len()!=extent{return Err("E_INTEGRITY: response encoding disagrees with actual count".into());}
+    drop(result);drop(q);drop(_tree);
+    if transfer_copies==1{if let Some(token)=&mut held{token.shrink(count.bytes+256)?;}}
+    let mut input_held=_envelope;
+    if let Some(token)=&mut input_held{token.shrink(source_memory)?;}
+    let held=match (held,input_held){
+        (Some(reply),input)=>Some(Box::new((reply,input)) as Box<dyn Send>),_=>None,
+    };
+    Ok(EncodedReply{bytes:encoded.bytes,held})
 }
 pub fn frame(id: u64, w: u32, h: u32) -> Result<Vec<u8>> {
     let host = get(id)?;
@@ -282,17 +361,19 @@ pub struct AstBuffer {
     pub len: usize,
     pub status: i32,
 }
-fn buffer(bytes: Vec<u8>, status: i32) -> AstBuffer {
-    let mut b = bytes.into_boxed_slice();
-    let out = AstBuffer {
-        data: b.as_mut_ptr(),
-        len: b.len(),
-        status,
-    };
-    std::mem::forget(b);
-    out
+struct CAllocation{_bytes:Vec<u8>,_grant:Option<Box<dyn Send>>}
+static BUFFERS:OnceLock<Mutex<BTreeMap<usize,CAllocation>>>=OnceLock::new();
+fn buffers()->&'static Mutex<BTreeMap<usize,CAllocation>>{BUFFERS.get_or_init(Default::default)}
+fn buffer_reply(mut reply:EncodedReply,status:i32)->AstBuffer{
+    if reply.bytes.is_empty(){return AstBuffer{data:std::ptr::null_mut(),len:0,status};}
+    let out=AstBuffer{data:reply.bytes.as_mut_ptr(),len:reply.bytes.len(),status};
+    match buffers().lock(){
+        Ok(mut buffers)=>{buffers.insert(out.data as usize,CAllocation{_bytes:reply.bytes,_grant:reply.held});out},
+        Err(_)=>AstBuffer{data:std::ptr::null_mut(),len:0,status:1},
+    }
 }
-fn guard(f: impl FnOnce() -> Result<Vec<u8>>) -> AstBuffer {
+fn buffer(bytes:Vec<u8>,status:i32)->AstBuffer{buffer_reply(EncodedReply{bytes,held:None},status)}
+fn guard(f:impl FnOnce()->Result<Vec<u8>>)->AstBuffer {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(b)) => buffer(b, 0),
         Ok(Err(e)) => buffer(e.to_string().into_bytes(), 1),
@@ -320,10 +401,15 @@ pub unsafe extern "C" fn ast_open(data: *const u8, len: usize) -> AstBuffer {
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_request(id: u64, data: *const u8, len: usize) -> AstBuffer {
-    guard(|| {
+    let run=||{
         if data.is_null()||len>64<<20{return Err("E_LIMIT: host request envelope".into());}
         request_encoded(id,std::slice::from_raw_parts(data,len),1)
-    })
+    };
+    match catch_unwind(AssertUnwindSafe(run)){
+        Ok(Ok(reply))=>buffer_reply(reply,0),
+        Ok(Err(error))=>buffer(error.to_string().into_bytes(),1),
+        Err(_)=>buffer(b"E_INTERNAL: panic".to_vec(),1),
+    }
 }
 /// File construction is deliberately a host entry point, never a mechanism
 /// import or an operation available through a foreign native clip.
@@ -405,12 +491,11 @@ pub extern "C" fn ast_close(id: u64) {
     close(id)
 }
 #[no_mangle]
-pub unsafe extern "C" fn ast_free(data: *mut c_void, len: usize) {
-    if !data.is_null() {
-        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-            data.cast::<u8>(),
-            len,
-        )))
+pub unsafe extern "C" fn ast_free(data:*mut c_void,len:usize){
+    if data.is_null(){return;}
+    if let Ok(mut buffers)=buffers().lock(){
+        let key=data as usize;
+        if buffers.get(&key).is_some_and(|allocation|allocation._bytes.len()==len){buffers.remove(&key);}
     }
 }
 
@@ -434,4 +519,23 @@ mod deferred_control_admission_tests{
         let mut limits=crate::operative::Limits::default();limits.depth=2;
         assert!(parse_json(b"{\"nested\":[[0]]}",limits,&AtomicBool::new(false)).is_err());Ok(())
     }
+    #[test]
+    fn wire_work_cap_combines_parser_and_transfer_before_dispatch()->Result<()>{
+        assert!(reply_work_grant(100, 101, 1000).is_err());
+        assert!(reply_work_grant(100, 90, 1000).is_err());
+        assert_eq!(reply_work_grant(1000, 200, 4096)?,(100,1568));
+        Ok(())
+    }
+    #[test]
+    fn c_response_keeps_its_live_grant_until_matching_free(){
+        struct Witness(Arc<AtomicU64>);
+        impl Drop for Witness{fn drop(&mut self){self.0.fetch_add(1,Ordering::Relaxed);}}
+        let released=Arc::new(AtomicU64::new(0));
+        let grant=Some(Box::new(Witness(released.clone())) as Box<dyn Send>);
+        let out=buffer_reply(EncodedReply{bytes:b"ok".to_vec(),held:grant},0);
+        assert_eq!(out.len,2);assert!(!out.data.is_null());assert_eq!(released.load(Ordering::Relaxed),0);
+        unsafe{ast_free(out.data.cast(),out.len+1)};assert_eq!(released.load(Ordering::Relaxed),0);
+        unsafe{ast_free(out.data.cast(),out.len)};assert_eq!(released.load(Ordering::Relaxed),1);
+    }
+
 }

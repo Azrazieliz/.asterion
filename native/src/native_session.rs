@@ -615,10 +615,24 @@ impl NativeSession {
         let resource=self.resource_info_bounded(id,b)?;read_resource(&self.source,&resource,start,end,b)
     }
     pub fn request(&mut self,request:&Value,cancel:Arc<AtomicBool>)->Result<Value>{
+        self.request_after_host(request,cancel,0,false)
+    }
+    /// The host may already hold this exact input tree and charge work for
+    /// parsing plus its bounded response transfer. Do not duplicate its
+    /// reservation, or let the native handler reuse that precharged work.
+    pub(crate) fn request_after_host(&mut self,request:&Value,cancel:Arc<AtomicBool>,
+        host_work:u64,projection_held:bool)->Result<Value>{
         request.as_object().ok_or("E_TYPE: native request envelope")?;
         if request.get("params").is_some_and(|value|!value.is_null()&&!value.is_object()){return Err("E_TYPE: native request parameters".into());}
-        let request_bytes=crate::native_program::value_bytes(request,self.available_memory()?,0)?;
-        let peak=request_bytes.checked_mul(3).and_then(|bytes|bytes.checked_add(4096)).ok_or("E_LIMIT: flattened request memory")?;
+        let declared=request["params"].get("budget").or_else(||request.get("budget"))
+            .map(<Limits as serde::Deserialize>::deserialize).transpose()?;
+        let work_limit=declared.as_ref().map_or(self.host_limits.work,|grant|grant.work.min(self.host_limits.work));
+        let maximum=declared.as_ref().map_or(self.host_limits.memory_bytes,|grant|grant.memory_bytes.min(self.host_limits.memory_bytes));
+        let request_bytes=crate::native_program::value_bytes(request,self.available_memory()?.min(maximum),0)?;
+        let host_work=host_work.checked_add(request_bytes.div_ceil(16)+1).filter(|used|*used<=work_limit)
+            .ok_or("E_RESOURCE_EXHAUSTED: host request flattening work")?;
+        let peak=request_bytes.checked_mul(if projection_held{2}else{3}).and_then(|bytes|bytes.checked_add(4096))
+            .filter(|bytes|*bytes<=maximum).ok_or("E_RESOURCE_EXHAUSTED: flattened request memory")?;
         let mut request_memory=self.reserve_external(peak)?;
         if self.live_clock{self.now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();}
         let mut q=request.clone();
@@ -626,7 +640,7 @@ impl NativeSession {
         // The envelope is flattened once. Retaining it would let a forwarded
         // child request restore an obsolete revision or a broader old budget.
         if let Some(fields)=q.as_object_mut(){fields.remove("params");}
-        let live=request_bytes.checked_add(crate::native_program::value_bytes(&q,peak,0)?).and_then(|bytes|bytes.checked_add(4096)).ok_or("E_LIMIT: live native request memory")?;
+        let live=(if projection_held{0}else{request_bytes}).checked_add(crate::native_program::value_bytes(&q,peak,0)?).and_then(|bytes|bytes.checked_add(4096)).ok_or("E_LIMIT: live native request memory")?;
         request_memory.shrink(live)?;
         if q["outputView"]==true&&!self.output_only{
             let _forward=self.reserve_external(crate::native_program::value_bytes(&q,self.available_memory()?,0)?.checked_add(4096).ok_or("E_LIMIT: forwarded request")?)?;
@@ -638,7 +652,7 @@ impl NativeSession {
             q["budget"]=serde_json::to_value(forwarded)?;
             let mut selected=q.clone();let fields=selected.as_object_mut().ok_or("E_TYPE: output view request")?;
             fields.remove("consumerRevision");fields.remove("outputView");fields.remove("hostView");
-            let mut result=target.request(&selected,cancel)?;
+            let mut result=target.request_after_host(&selected,cancel,host_work,false)?;
             if matches!(q["method"].as_str(),Some("derivativeDescribe"|"derivativeSelect"|"derivativeValidate")){result["readLease"]=json!({"outputView":true});}
             return Ok(result);
         }
@@ -654,7 +668,7 @@ impl NativeSession {
                 let _scope=target.restrict_external_to(forwarded.memory_bytes)?;
                 q["budget"]=serde_json::to_value(forwarded)?;
                 let mut selected=q.clone();selected.as_object_mut().ok_or("E_TYPE: host target request")?.remove("consumerRevision");
-                let mut result=target.request(&selected,cancel)?;
+                let mut result=target.request_after_host(&selected,cancel,host_work,false)?;
                 if matches!(q["method"].as_str(),Some("derivativeDescribe"|"derivativeSelect"|"derivativeValidate")){
                     result["readLease"]=json!({"hostView":true});
                 }
@@ -681,6 +695,7 @@ impl NativeSession {
             return Err("E_REVISION_CONFLICT: selected native revision changed".into());
         }
         let mut b=Budget::new(self.limits_for(&q)?,&cancel);
+        b.charge(host_work,0)?;
         match method.as_str(){
             "nativeConformance"=>self.conformance(&q,&mut b,cancel.clone()),
             "nativeExperience"=>self.experience(&q,&mut b,cancel.clone()),
@@ -693,21 +708,31 @@ impl NativeSession {
             "nativeConstructedView"=>self.constructed_view(&q,&mut b),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
-            "nativeTask"=>{
-                let mut host=q.clone();host["budget"]=serde_json::to_value(self.limits_for(&q)?)?;
-                if host["operation"]=="run"{
-                    if !self.compute{return Err("E_PERMISSION: trusted native execution capability required for a task stage".into());}
-                    let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>|self.task_stage(&host,call,live);
-                    crate::native_tasks::run_next(&host,cancel,&mut execute)
-                }else{crate::native_tasks::request(&host,&cancel)}
-            }
-            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"=>{
-                if !self.edit{return Err("E_PERMISSION: host session has no construction/publication authority".into());}
-                let mut host=q.clone();host["budget"]=serde_json::to_value(self.limits_for(&q)?)?;
+            "nativeTask"|"nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"=>{
+                if method!="nativeTask"&&!self.edit{return Err("E_PERMISSION: host session has no construction/publication authority".into());}
+                let added=crate::native_program::value_bytes(&q,b.limits.memory_bytes,0)?.checked_add(4096)
+                    .ok_or("E_LIMIT: delegated host envelope")?;
+                let _host=self.reserve_external(added)?;
+                b.charge(added.div_ceil(16),0)?;
+                let mut limits=self.limits_for(&q)?;
+                let scoped_memory=limits.memory_bytes;
+                // These host entrypoints create their own Budget. Only lend
+                // the remaining work rather than spending the parent wire and
+                // argument-copy allowances again in the child.
+                if matches!(method.as_str(),"nativeTask"|"nativeTransaction"|"nativeEvolution"){
+                    limits.work=limits.work.checked_sub(b.work).ok_or("E_RESOURCE_EXHAUSTED: delegated host work")?;
+                }
+                let mut host=q.clone();host["budget"]=serde_json::to_value(limits)?;
                 match method.as_str(){
-                    "nativeConstruct"=>crate::native_construct::construct_metered(&host,&cancel,&mut b),
-                    "nativeStageCandidate"=>crate::native_construct::stage_candidate_metered(&host,&cancel,&mut b),
-                    "nativePublishCandidate"=>crate::native_construct::publish_candidate_metered(&host,&cancel,&mut b),
+                    "nativeTask" if host["operation"]=="run"=>{
+                        if !self.compute{return Err("E_PERMISSION: trusted native execution capability required for a task stage".into());}
+                        let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>|self.task_stage(&host,call,live);
+                        crate::native_tasks::run_next(&host,cancel,&mut execute)
+                    }
+                    "nativeTask"=>crate::native_tasks::request(&host,&cancel),
+                    "nativeConstruct"=>b.with_memory_cap(scoped_memory,|b|crate::native_construct::construct_metered(&host,&cancel,b)),
+                    "nativeStageCandidate"=>b.with_memory_cap(scoped_memory,|b|crate::native_construct::stage_candidate_metered(&host,&cancel,b)),
+                    "nativePublishCandidate"=>b.with_memory_cap(scoped_memory,|b|crate::native_construct::publish_candidate_metered(&host,&cancel,b)),
                     "nativeTransaction"=>crate::native_transactions::request(&host,&cancel),
                     _=>crate::native_evolution::request(&host,&cancel),
                 }

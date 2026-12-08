@@ -35,3 +35,7 @@ The local path retains its exact signed participant receipt before exposing a co
 ## ASRC-010: overlapping native history and container bounds
 
 Historical reopening no longer retains the previous manifest and locator while decoding the next. Branch append admits both simultaneously needed maps and manifests, with prospective growth and one shared opening-read reservation. Footer recovery does not mistake a valid latest footer denied for resource reasons for corruption and silently fall back. Large unselected payloads stay lazy; bounds apply when selected. The short-read, branch overlap and valid-footer refusal fixtures were authored, not run.
+
+## ASRC-010: parser, JNI and C ABI reply lifetimes
+
+Request parsing, copy/flatten work and output transfer share one request ceiling. JNI checks string extent and heap copies before converting a request. C and JNI responses retain their host memory charge through Java copying or exact ast_free, including refusal to release on a mismatched free. Source fixtures were authored, not run. Numeric frame and raw range surfaces are tracked separately.

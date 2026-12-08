@@ -21061,7 +21061,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "51ab79cff789524ec99c5a2f3a16ec815ed51555",
+    "sourceCheckpointParent": "deedada6d900fa4b0af72ab5f4331ddf457b1f13",
+    "ffiJsonLifetime": "JSON admission, dispatch and reply transfer share bounded work and live ABI memory.",
     "nativeHistoryOverlap": "History and branch opens share actual locator, manifest and read allowances.",
     "authenticatedLocalDelivery": "Recover exact signed participant delivery only after authenticating the common decision.",
     "journalRecovery": "Votes follow durable retention; replay preserves exact transaction identities and historical vectors.",

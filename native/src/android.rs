@@ -19,6 +19,32 @@ fn boundary<T: Default>(mut env: JNIEnv, f: impl FnOnce(&mut JNIEnv) -> Result<T
         }
     }
 }
+/// JNI string conversion can hold the Java UTF-16 input, a distinct
+/// modified UTF-8 view and a Rust UTF-8 String at the same time. Query sizes
+/// without copying first; the host admits this aggregate before conversion.
+fn string_extent(env:&JNIEnv<'_>,value:&JString<'_>,maximum:u64)->Result<(u64,u64)>{
+    if value.is_null(){return Err("E_TYPE: null JNI string".into());}
+    let raw=env.get_native_interface();
+    // The JNIEnv and JString are live references supplied by this JNI call.
+    let utf16=unsafe{((&**raw).GetStringLength.ok_or("E_INTERNAL: JNI string length")?)(raw,value.as_raw())};
+    let utf16=u64::try_from(utf16)?;
+    if utf16>maximum{return Err("E_LIMIT: JNI string input".into());}
+    let modified=unsafe{((&**raw).GetStringUTFLength.ok_or("E_INTERNAL: JNI string UTF length")?)(raw,value.as_raw())};
+    let modified=u64::try_from(modified)?;
+    // Modified UTF-8 may require more bytes than ordinary UTF-8; the gate
+    // on actual decoded bytes is checked separately by the host.
+    if modified>maximum.checked_mul(3).ok_or("E_LIMIT: JNI conversion bound")?{return Err("E_LIMIT: JNI string conversion".into());}
+    let memory=utf16.checked_mul(2).and_then(|n|n.checked_add(modified.checked_mul(3)?))
+        .and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: JNI simultaneous string representations")?;
+    let work=utf16.checked_add(modified).ok_or("E_LIMIT: JNI input conversion work")?.div_ceil(16)+1;
+    Ok((memory,work))
+}
+fn bounded_string(env:&mut JNIEnv<'_>,value:&JString<'_>,maximum:u64)->Result<String>{
+    string_extent(env,value,maximum)?;
+    let value:String=env.get_string(value)?.into();
+    if value.len()as u64>maximum{return Err("E_LIMIT: actual JNI UTF-8 input".into());}
+    Ok(value)
+}
 #[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_NativePackage_open0(
     env: JNIEnv,
@@ -27,9 +53,8 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_open0(
     opts: JString,
 ) -> jlong {
     boundary(env, |e| {
-        let path: String = e.get_string(&path)?.into();
-        let opts: String = e.get_string(&opts)?.into();
-        if opts.len()>4<<20{return Err("E_LIMIT: native open options".into());}
+        let path=bounded_string(e,&path,64<<10)?;
+        let opts=bounded_string(e,&opts,4<<20)?;
         Ok(host::open(&path, &host::parse_control(opts.as_bytes())?)? as jlong)
     })
 }
@@ -50,9 +75,8 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_bindEmbeddedLibra
                     Err(error)=>{if env.exception_check()?{env.exception_clear()?;}return Err(error.into());}
                 };
                 if value.is_null(){return Err("E_UNAVAILABLE: local Nexus Library read".into());}
-                let value=JString::from(value);let str_value:String=env.get_string(&value)?.into();
-                if str_value.len()>maximum as usize{return Err("E_RESOURCE_EXHAUSTED: JNI Library reply".into());}
-                Ok(str_value)
+                let value=JString::from(value);
+                bounded_string(env,&value,u64::from(maximum))
             })
         });
         host::bind_embedded_library(id as u64,port)?;Ok(())
@@ -66,12 +90,16 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_request0(
     q: JString,
 ) -> jstring {
     boundary(env, |e| {
-        let q: String = e.get_string(&q)?.into();
-        if q.len() > 4 << 20 {
-            return Err("E_LIMIT".into());
-        }
-        let encoded=host::request_encoded(id as u64,q.as_bytes(),4)?;
-        Ok(e.new_string(String::from_utf8(encoded)?)?.into_raw())
+        let(memory,work)=string_extent(e,&q,4<<20)?;
+        let encoded=host::request_encoded_transfer(id as u64,memory,work,||{
+            let value:String=e.get_string(&q)?.into();
+            if value.len()>4<<20{return Err("E_LIMIT: JNI request envelope".into());}
+            Ok(value)
+        })?;
+        // Borrow instead of taking the Vec out: keep the actual JNI copy's
+        // live grant until new_string returns, on success or exception.
+        let result=e.new_string(std::str::from_utf8(&encoded.bytes)?)?.into_raw();
+        Ok(result)
     })
 }
 #[no_mangle]
@@ -84,7 +112,7 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_range0(
     end: jlong,
 ) -> jbyteArray {
     boundary(env, |e| {
-        let name: String = e.get_string(&name)?.into();
+        let name=bounded_string(e,&name,64<<10)?;
         let data = host::range(id as u64, &name, start.try_into()?, end.try_into()?)?;
         Ok(e.byte_array_from_slice(&data)?.into_raw())
     })
