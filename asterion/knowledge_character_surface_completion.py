@@ -1,11 +1,12 @@
 """Install an independently sourced, explicitly inferred K01 patch operation."""
 from .knowledge_providers import (A, At, Both, C, Call, Filter, G, I, L, Len, Map, Merge, Program, Q, R, Require, T, V, Z,
     fail, finite, ordinary_contract)
+from .knowledge_character_hidden_texture import hidden_texture_functions, prepare_hidden_texture
 from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def completion_program(policy, witnesses, occlusion_capture=None):
+def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None):
     functions = resource_functions() if occlusion_capture is not None else {}
     define = lambda name, args, body: functions.update({"completion."+name: {"parameters":args,"body":body}})
     root, request, vertex, source, row = map(V, ("root","request","vertex","source","row"))
@@ -94,14 +95,27 @@ def completion_program(policy, witnesses, occlusion_capture=None):
                 Q("eq",{"op":"bytes.sha256","value":G(V("media"),"/bytes")},expected_sha)),
                 G(V("media"),"/bytes"),"authorized-signed-target-occluder-original-bytes")),
         ],Merge(target,R(nativeDepthInput=V("verifiedDepth"))))
+    texture_request = Q("eq",G(request,"/transferTexture",C(False)),C(True))
+    if texture_captures is not None:
+        functions.update(hidden_texture_functions(policy["hiddenTexture"],texture_captures))
+    visual_captures = T(texture_request, Call("completion.texture.all",request) if texture_captures is not None else C(None), C(None))
     measured = V("measured")
     return Program(L([
         ("request",I("/request")),
         ("limit",Require(Q("le",Len(G(request,"/vertices")),C(policy["maximumVertices"])),C(True),
             "bounded-actual-K01-witness-request")),
+        ("textureGrant",Require(Both(T(texture_request,C(texture_captures is not None),C(True)),
+            T(Q("eq",G(request,"/hiddenTexturePreviewSubdivisions",C(None)),C(None)),C(True),
+                Both(texture_request,C("preview" in policy.get("hiddenTexture",{})))),
+            T(Q("eq",Len(G(request,"/hiddenTextureSamples",C([]))),C(0)),C(True),
+                Both(texture_request,Q("le",Len(G(request,"/hiddenTextureSamples",C([]))),
+                    C(policy.get("hiddenTexture",{}).get("maximumChartQueries",0)))))),C(True),
+            "enrolled-original-hidden-patch-texture-and-optional-native-preview-or-query")),
         ("measuredVertices",Map(G(request,"/vertices"),Call("completion.bind",V("item"),request))),
         ("observedOccluder",verified_occluder),
-        ("bound",Merge(request,R(vertices=V("measuredVertices"),occlusionCapture=V("observedOccluder")))),
+        ("textureCaptures",visual_captures),
+        ("bound",Merge(request,R(vertices=V("measuredVertices"),occlusionCapture=V("observedOccluder"),
+            textureCaptures=V("textureCaptures")))),
         ("measured",{"op":"geometry.complete-character-surface","request":V("bound"),"policy":C(policy)}),
         ("samples",G(request,"/appearanceSamples",C([]))),
         ("appearance",T(Q("eq",G(measured,"/representation"),C(None)),C([]),
@@ -198,5 +212,8 @@ def install_surface_completion(assembly, character, authorized):
         if occlusion["minimumRevealedVertices"]>policy["maximumVertices"] or occlusion["minimumOccludedInteriorFaces"]>policy["maximumFaces"]:
             fail("invalid_character_patch_occlusion","Strict independently observed hidden-context obligations exceed the admitted patch domain")
         policy["occludedViewVerification"]=occlusion
-    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture),
+    texture,texture_captures=prepare_hidden_texture(source.get("hiddenTexture"),set(authorized),set(evidence),occlusion)
+    if texture is not None:
+        policy["hiddenTexture"]=texture
+    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))

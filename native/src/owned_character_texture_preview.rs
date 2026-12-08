@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 fn extent(level:usize)->Result<usize>{level.checked_add(1).and_then(|v|v.checked_mul(level.checked_add(2)?))
     .map(|n|n/2).ok_or_else(||"E_LIMIT: actual triangular native draw domain".into())}
 fn index(level:usize,i:usize,j:usize)->usize{i*(level+1)-i*i.saturating_sub(1)/2+j}
-fn evaluate(controls:&[Point],degree:usize,weights:Point,current:&mut [Point],next:&mut [Point],
+pub(super) fn evaluate(controls:&[Point],degree:usize,weights:Point,current:&mut [Point],next:&mut [Point],
     b:&mut Budget,c:&AtomicBool)->Result<Point>{
     b.charge(u64::try_from(controls.len())?.checked_mul(12).ok_or("E_LIMIT: actual preview chart copies")?,c)?;
     current[..controls.len()].copy_from_slice(controls);

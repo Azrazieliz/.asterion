@@ -314,8 +314,8 @@ mod tests{
             Sample{rgb,weights,coverage:(1<<i),localization_error:1e-12}).collect::<Vec<_>>();
         let mut collector=Collector::new(texture_settings,4,&mut b).unwrap();
         collector.views.push(Capture{root:"independent-check",work:"observed-outside-fit",pins:vec!["capture-new"],heldout:true,uncertainty:0.002});
-        collector.faces[0].push(FaceView{capture:0,pixels:samples.clone()});
-        collector.faces[1].push(FaceView{capture:0,pixels:samples.clone()});
+        collector.faces[0].push(FaceView{capture:0,pixels:samples.clone(),supports_whole_chart:true});
+        collector.faces[1].push(FaceView{capture:0,pixels:samples.clone(),supports_whole_chart:true});
         let state=json!({"faceAssignments":(0..4).map(|face|json!({"face":face,"feature":"character:approved-coat","regionSeedFace":0}))
             .collect::<Vec<_>>(),"layer":"enrolled-material-region"});
         let missing=json!({"state":"insufficient-independent-visible-texture-coverage","controls":null});

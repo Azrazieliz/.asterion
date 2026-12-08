@@ -10,6 +10,13 @@ use semantic_regions::{Collector,Locator,Observation,PixelVotes};
 #[path="owned_character_texture.rs"]mod texture;
 #[path="owned_character_reflectance.rs"]mod reflectance;
 #[path="owned_character_depth_observation.rs"]mod depth_observation;
+#[path="owned_character_hidden_texture.rs"]mod hidden_texture;
+
+pub(super) fn transfer_hidden_texture(request:&Value,policy:&Value,occlusion:&Value,occlusion_policy:&Value,
+    vertices:&[Point],triangles:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    hidden_texture::transfer(request,policy,occlusion,occlusion_policy,vertices,triangles,b,c)
+}
+
 pub(super) fn verify_registered_depth(views:&[View<'_>],vertices:&[Point],triangles:&[[usize;3]],near:f64,policy:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     depth_observation::verify(views,vertices,triangles,near,policy,b,c)
@@ -132,6 +139,10 @@ fn load_pixels<'a>(v:&Value,view:&View<'_>,settings:&Settings,semantic:Option<&s
 }
 fn trace(projected:&[Projected],triangles:&[[usize;3]],sign:i8,rows:&mut BTreeMap<usize,Vec<Pixel<'_>>>,view:&View<'_>,
     b:&mut Budget,c:&AtomicBool)->Result<()>{
+    trace_with_uncertainty(projected,triangles,sign,rows,view.width,view.height,0.,b,c)
+}
+fn trace_with_uncertainty(projected:&[Projected],triangles:&[[usize;3]],sign:i8,rows:&mut BTreeMap<usize,Vec<Pixel<'_>>>,
+    width:usize,height:usize,pixel_radius:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
     for (face,ids) in triangles.iter().enumerate(){
         b.charge(128,c)?;
         let triangle=ids.map(|i|projected[i]);let uv=triangle.map(|p|p.uv);
@@ -139,11 +150,20 @@ fn trace(projected:&[Projected],triangles:&[[usize;3]],sign:i8,rows:&mut BTreeMa
         let xhi=uv.iter().map(|p|p[0].hi).fold(f64::NEG_INFINITY,f64::max);
         let ylo=uv.iter().map(|p|p[1].lo).fold(f64::INFINITY,f64::min);
         let yhi=uv.iter().map(|p|p[1].hi).fold(f64::NEG_INFINITY,f64::max);
-        if xhi<0.||yhi<0.||xlo>=view.width as f64||ylo>=view.height as f64{continue;}
+        // The signed registration error expands the search as well as the
+        // emitted hit interval: a competing triangle at any possible sample
+        // coordinate must remain eligible to veto the result.
+        let (xlo,ylo,xhi,yhi)=if pixel_radius>0.{
+            (Interval::exact(xlo).sub(Interval::exact(pixel_radius)).lo,
+             Interval::exact(ylo).sub(Interval::exact(pixel_radius)).lo,
+             Interval::exact(xhi).add(Interval::exact(pixel_radius)).hi,
+             Interval::exact(yhi).add(Interval::exact(pixel_radius)).hi)
+        }else{(xlo,ylo,xhi,yhi)};
+        if xhi<0.||yhi<0.||xlo>=width as f64||ylo>=height as f64{continue;}
         // Deliberately include boundary pixels in the raster query. Only an
         // independently strict perspective-correct interior hit can emit color.
-        let minx=xlo.floor().max(0.)as usize;let maxx=xhi.floor().min((view.width-1)as f64)as usize;
-        let miny=ylo.floor().max(0.)as usize;let maxy=yhi.floor().min((view.height-1)as f64)as usize;
+        let minx=xlo.floor().max(0.)as usize;let maxx=xhi.floor().min((width-1)as f64)as usize;
+        let miny=ylo.floor().max(0.)as usize;let maxy=yhi.floor().min((height-1)as f64)as usize;
         let denominator=orient(uv[0],uv[1],uv[2]);let winding=denominator.sign();
         let lower=triangle.iter().map(|p|p.axial.lo).fold(f64::INFINITY,f64::min);
         for (&y,row) in rows.range_mut(miny..=maxy){
@@ -151,7 +171,11 @@ fn trace(projected:&[Projected],triangles:&[[usize;3]],sign:i8,rows:&mut BTreeMa
             let start=row.partition_point(|p|p.x<minx);let stop=row.partition_point(|p|p.x<=maxx);
             for pixel in &mut row[start..stop]{
                 b.charge(192,c)?;
-                let position=[Interval::exact(pixel.x as f64+0.5),Interval::exact(y as f64+0.5)];
+                let position=[pixel.x,y].map(|cell|{
+                    let centre=cell as f64+0.5;
+                    if pixel_radius==0.{Interval::exact(centre)}
+                    else{Interval::enclosing(centre-pixel_radius,centre+pixel_radius)}
+                });
                 let edges=[orient(uv[1],uv[2],position),orient(uv[2],uv[0],position),orient(uv[0],uv[1],position)];
                 if winding!=0&&edges.iter().any(|e|e.sign()==-winding){continue;}
                 if winding==0||edges.iter().any(|e|e.sign()!=winding){pixel.uncertain(lower);continue;}

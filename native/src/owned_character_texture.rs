@@ -44,13 +44,13 @@ impl Settings{
     }
 }
 struct Capture<'a>{root:&'a str,work:&'a str,pins:Vec<&'a str>,heldout:bool,uncertainty:f64}
-struct FaceView{capture:usize,pixels:Vec<Sample>}
-pub(super) struct Collector<'a>{settings:Settings,views:Vec<Capture<'a>>,faces:Vec<Vec<FaceView>>,retained_samples:usize}
+struct FaceView{capture:usize,pixels:Vec<Sample>,supports_whole_chart:bool}
+pub(super) struct Collector<'a>{settings:Settings,views:Vec<Capture<'a>>,faces:Vec<Vec<FaceView>>,retained_samples:usize,spatial_holdout:bool}
 impl<'a> Collector<'a>{
     pub(super) fn new(settings:Settings,faces:usize,b:&mut Budget)->Result<Self>{
         let memory=u64::try_from(faces)?.checked_mul(96).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: native nonuniform face domain")?;
         b.reserve(memory)?;
-        Ok(Self{settings,views:Vec::new(),faces:(0..faces).map(|_|Vec::new()).collect(),retained_samples:0})
+        Ok(Self{settings,views:Vec::new(),faces:(0..faces).map(|_|Vec::new()).collect(),retained_samples:0,spatial_holdout:false})
     }
     pub(super) fn add_sample(&self,samples:&mut BTreeMap<usize,Vec<Sample>>,face:usize,sample:Sample,
         pending:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -64,6 +64,15 @@ impl<'a> Collector<'a>{
     }
     pub(super) fn retain(&mut self,root:&'a str,work:&'a str,lineage:&'a [Value],original:&'a str,heldout:bool,uncertainty:f64,
         samples:BTreeMap<usize,Vec<Sample>>,b:&mut Budget,c:&AtomicBool)->Result<u64>{
+        self.retain_views(root,work,lineage,original,heldout,uncertainty,samples,None,b,c)
+    }
+    pub(super) fn retain_with_coverage(&mut self,root:&'a str,work:&'a str,lineage:&'a [Value],original:&'a str,heldout:bool,
+        uncertainty:f64,samples:BTreeMap<usize,Vec<Sample>>,full_faces:&BTreeSet<usize>,b:&mut Budget,c:&AtomicBool)->Result<u64>{
+        self.spatial_holdout=true;
+        self.retain_views(root,work,lineage,original,heldout,uncertainty,samples,Some(full_faces),b,c)
+    }
+    fn retain_views(&mut self,root:&'a str,work:&'a str,lineage:&'a [Value],original:&'a str,heldout:bool,uncertainty:f64,
+        samples:BTreeMap<usize,Vec<Sample>>,full_faces:Option<&BTreeSet<usize>>,b:&mut Budget,c:&AtomicBool)->Result<u64>{
         let mut durable=u64::try_from(lineage.len())?.checked_add(1).and_then(|n|n.checked_mul(32))
             .and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: retained texture capture provenance")?;
         b.reserve(durable)?;
@@ -75,7 +84,9 @@ impl<'a> Collector<'a>{
         let id=self.views.len();self.views.push(Capture{root,work,pins,heldout,uncertainty});
         for (face,pixels) in samples{
             b.charge(u64::try_from(pixels.len())?.checked_add(1).ok_or("E_LIMIT: actual texture spatial support")?,c)?;
-            if pixels.len()<self.settings.min_pixels||pixels.iter().fold(0u8,|mask,p|mask|p.coverage)!=0b111{continue;}
+            let supports_whole_chart=pixels.len()>=self.settings.min_pixels&&pixels.iter().fold(0u8,|mask,p|mask|p.coverage)==0b111
+                &&full_faces.is_none_or(|faces|faces.contains(&face));
+            if !supports_whole_chart&&full_faces.is_none(){continue;}
             let buffer=u64::try_from(pixels.capacity())?.checked_mul(u64::try_from(std::mem::size_of::<Sample>())?)
                 .ok_or("E_LIMIT: retained texture texel fit domain")?;
             let spent=u64::try_from(pixels.len())?.checked_mul(144).ok_or("E_LIMIT: accumulated texture sample workspace")?;
@@ -85,7 +96,7 @@ impl<'a> Collector<'a>{
             durable=durable.checked_add(space).ok_or("E_LIMIT: retained texture view bytes")?;
             // Pixel buffer capacity is covered by add_sample; account the
             // additional retained face-view vector before admitting the row.
-            b.reserve(192)?;self.faces[face].push(FaceView{capture:id,pixels});
+            b.reserve(192)?;self.faces[face].push(FaceView{capture:id,pixels,supports_whole_chart});
         }
         Ok(durable)
     }
@@ -109,7 +120,9 @@ impl<'a> Collector<'a>{
         b.charge(u64::try_from(rows.len())?.checked_mul(8).ok_or("E_LIMIT: texture evidence partition")?,c)?;
         b.reserve(u64::try_from(rows.len())?.checked_mul(96).ok_or("E_LIMIT: texture evidence view references")?)?;
         let (check,fit):(Vec<_>,Vec<_>)=rows.iter().partition(|row|self.views[row.capture].heldout);
-        let train=self.independent(&fit,b,c)?;let independent_check=self.independent(&check,b,c)?;
+        let covered_fit=fit.iter().copied().filter(|row|row.supports_whole_chart).collect::<Vec<_>>();
+        let covered_check=check.iter().copied().filter(|row|row.supports_whole_chart).collect::<Vec<_>>();
+        let train=self.independent(&covered_fit,b,c)?;let independent_check=self.independent(&covered_check,b,c)?;
         if train.len()<s.min_fit||independent_check.len()<s.min_check{
             return Ok(json!({"state":"insufficient-independent-visible-texture-coverage",
                 "fitIndependentViews":train.len(),"heldoutIndependentViews":independent_check.len(),"controls":null}));
@@ -142,13 +155,21 @@ impl<'a> Collector<'a>{
             return Ok(json!({"state":"unphysical-diffuse-texture-controls","controls":null}));
         }
         let mut maximum_fit=0f64;let mut maximum_check=0f64;
-        for (partition,maximum) in [(&fit,&mut maximum_fit),(&check,&mut maximum_check)]{
+        let mut independent_current=Vec::new();let mut independent_next=Vec::new();
+        if self.spatial_holdout{
+            independent_current.resize(n,[0.;3]);independent_next.resize(n,[0.;3]);
+        }
+        for (heldout,partition,maximum) in [(false,&fit,&mut maximum_fit),(true,&check,&mut maximum_check)]{
             for row in partition{
                 let uncertainty=self.views[row.capture].uncertainty;
                 for p in &row.pixels{
-                    fill_basis(s.degree,p.weights,&mut basis,&mut previous,b,c)?;
-                    b.charge(u64::try_from(n)?.checked_mul(8).ok_or("E_LIMIT: actual texture candidate observation work")?,c)?;
-                    let rgb:Rgb=std::array::from_fn(|k|(0..n).map(|j|controls[j][k]*basis[j]).sum::<f64>());
+                    let rgb:Rgb=if heldout&&self.spatial_holdout{
+                        super::super::texture_preview::evaluate(&controls,s.degree,p.weights,&mut independent_current,&mut independent_next,b,c)?
+                    }else{
+                        fill_basis(s.degree,p.weights,&mut basis,&mut previous,b,c)?;
+                        b.charge(u64::try_from(n)?.checked_mul(8).ok_or("E_LIMIT: actual texture candidate observation work")?,c)?;
+                        std::array::from_fn(|k|(0..n).map(|j|controls[j][k]*basis[j]).sum::<f64>())
+                    };
                     let error=(0..3).fold(0f64,|m,k|m.max((rgb[k]-p.rgb[k]).abs()));
                     // For a degree d Bernstein field with coefficients in
                     // [0,1], gradient in barycentric coordinates is at most
@@ -169,7 +190,7 @@ impl<'a> Collector<'a>{
         Ok(json!({"state":state,"controls":(state=="independently-supported-nonuniform-diffuse-chart").then_some(controls),
             "fitIndependentViews":train.len(),"heldoutIndependentViews":independent_check.len(),"actualRelativePivot":pivot,
             "maximumFitChannelResidualWithUncertainty":maximum_fit,"maximumHeldoutChannelResidualWithUncertainty":maximum_check,
-            "views":rows.iter().map(|r|json!({"root":self.views[r.capture].root,"visibleTexels":r.pixels.len(),
+            "views":rows.iter().map(|r|json!({"root":self.views[r.capture].root,"visibleTexels":r.pixels.len(),"supportsWholeChart":r.supports_whole_chart,
                 "partition":if self.views[r.capture].heldout{"heldout"}else{"fit"}})).collect::<Vec<_>>()}))
     }
 

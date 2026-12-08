@@ -61,6 +61,13 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     if occlusion_scope.is_none()&&!request["occlusionCapture"].is_null(){
         return Err("E_SCOPE: unrelated caller-supplied target depth cannot certify this hidden patch".into());
     }
+    let transfer_texture=request["transferTexture"]==true;
+    let texture_policy=policy.get("hiddenTexture").filter(|p|!p.is_null());
+    if transfer_texture&&(texture_policy.is_none()||occlusion_scope.is_none())
+        ||!transfer_texture&&(!request["textureCaptures"].is_null()||!request["hiddenTexturePreviewSubdivisions"].is_null()
+            ||request.get("hiddenTextureSamples").is_some_and(|v|v.as_array().is_none_or(|rows|!rows.is_empty()))){
+        return Err("E_SCOPE: require separately enrolled exact same-state originals and independently verified hidden patch".into());
+    }
     let vertices=rows(request,"vertices")?;let faces=rows(request,"faces")?;
     let max_steps=count(policy,"maximumIterations")?;
     let residual_limit=positive(policy,"maximumEquationErrorMetres")?;
@@ -253,6 +260,12 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         }
         observation
     }else{Value::Null};
+    let mut spatial_texture=if let Some(scoped)=texture_policy.filter(|_|transfer_texture){
+        crate::owned_character_hull::transfer_hidden_patch_texture(request,scoped,&trapped,occlusion_scope
+            .ok_or("E_INVARIANT: actual target-view-hidden-patch qualification")?,&positions,&incidence,b,c)?
+    }else{Value::Null};
+    let hidden_texture=spatial_texture.get_mut("field").map(Value::take).unwrap_or(Value::Null);
+    let hidden_texture_preview=spatial_texture.get_mut("preview").map(Value::take).unwrap_or(Value::Null);
     let mut checked_appearance=Vec::new();
     if let Some((_,limit))=appearance_policy.filter(|_|appearance_ready){
         for (i,(known,root)) in &appearance_checks{
@@ -290,6 +303,9 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
             "vertexIds":vertices.iter().map(|v|&v["id"]).collect::<Vec<_>>(),
             "observedBoundary":outer,"directlyMeasuredOrAnchored":locked,"sourceEvidence":fit_roots,"inferredVerticesNeverObserved":true,"appearance":field,
             "colors":render_colors}});
+    out["representation"]["hiddenTexture"]=hidden_texture;
+    out["representation"]["hiddenTexturePreview"]=hidden_texture_preview;
+    out["hiddenTextureVerification"]=spatial_texture;
     out["appearanceVerification"]=json!({"state":if appearance_ready{"inferred-supported-candidate"}else{appearance_reason},
         "maximumIndependentEquationResidual":if appearance_ready{Some(appearance_worst)}else{None},
         "heldout":checked_appearance,"canonicalMutation":false});

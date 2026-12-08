@@ -24,7 +24,10 @@ fn metric(code:u16,scale:f64,offset:f64,error:f64)->Option<[f64;2]>{
     let hi=outward(outward(outward(product,true)+offset,true)+error,true);
     (lo.is_finite()&&hi.is_finite()&&lo>0.&&hi>=lo).then_some([lo,hi])
 }
-struct CancelReader<'a>{bytes:Cursor<&'a[u8]>,cancel:&'a AtomicBool}
+pub(super) struct CancelReader<'a>{bytes:Cursor<&'a[u8]>,cancel:&'a AtomicBool}
+impl<'a> CancelReader<'a>{
+    pub(super) fn new(bytes:&'a [u8],cancel:&'a AtomicBool)->Self{Self{bytes:Cursor::new(bytes),cancel}}
+}
 impl std::io::Read for CancelReader<'_>{
     fn read(&mut self,out:&mut[u8])->std::io::Result<usize>{
         if self.cancel.load(Ordering::Relaxed){return Err(std::io::Error::other("E_CANCELLED: registered depth decode"));}
@@ -90,7 +93,7 @@ pub(super) fn acquire(view:&Value,policy:&Value,width:usize,height:usize,aggrega
     if (original_w,original_h)!=(w,h){return Err("E_INTEGRITY: registered native depth raster differs from calibrated extent".into());}
     b.charge(u64::try_from(pixels)?.checked_mul(512).and_then(|n|n.checked_add(compressed.checked_mul(16)?))
         .ok_or("E_LIMIT: actual registered depth codec work")?,c)?;
-    let mut reader=ImageReader::with_format(CancelReader{bytes:Cursor::new(raw.as_slice()),cancel:c},ImageFormat::Png);
+    let mut reader=ImageReader::with_format(CancelReader::new(&raw,c),ImageFormat::Png);
     let mut limits=image::Limits::default();limits.max_image_width=Some(w);limits.max_image_height=Some(h);limits.max_alloc=Some(decoding);
     reader.limits(limits);
     let decoded=reader.decode()?;b.charge(0,c)?;

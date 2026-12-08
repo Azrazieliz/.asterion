@@ -17,6 +17,11 @@ pub(crate) fn verify_hidden_patch(request:&Value,policy:&Value,vertices:&[[f64;3
     patch_occlusion::verify(request,policy,vertices,faces,boundary,b,c)
 }
 
+pub(crate) fn transfer_hidden_patch_texture(request:&Value,policy:&Value,occlusion:&Value,occlusion_policy:&Value,
+    vertices:&[[f64;3]],faces:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    appearance::transfer_hidden_texture(request,policy,occlusion,occlusion_policy,vertices,faces,b,c)
+}
+
 pub(crate) fn triangulate(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     triangulation::triangulate(request,policy,b,c)
 }

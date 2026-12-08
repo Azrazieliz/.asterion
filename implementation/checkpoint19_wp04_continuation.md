@@ -1452,6 +1452,13 @@ continuation. No other branch is merged or changed.
   and unresolved coincident or nonmanifold sections remain outside admission.
   Future hollow-solid and disconnected-section source fixtures were not executed.
 
+- The stricter K01 hidden-patch path now also transfers actual spatially
+  varying texture from same-form and same-state registered RGB16/depth
+  captures. Target-occlusion-proved interior faces use independently
+  traced first hits, disjoint fit/check raster cells and native editable
+  charts. Unqualified neighbors/seams and unsupported appearance stay
+  unresolved. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
