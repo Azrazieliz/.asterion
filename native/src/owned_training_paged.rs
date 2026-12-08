@@ -56,6 +56,7 @@ impl<'a> Pages<'a>{
     }
 }
 #[path="owned_training_operator_tiles.rs"]mod operator_tiles;
+#[path="owned_training_split_tiles.rs"]mod split_tiles;
 fn shape_list(records:&[Value])->Result<Vec<Vec<usize>>>{records.iter().map(|r|integers(&r["shape"])).collect()}
 fn count_work(n:usize,factor:u64,b:&mut Budget,c:&AtomicBool)->Result<()>{b.charge((n as u64).checked_mul(factor).ok_or("E_LIMIT: paged arithmetic")?,c)}
 fn dot_logit(p:&mut Pages<'_>,s:&[Vec<usize>],batch:usize,head:usize,row:usize,col:usize,heads:usize,causal:bool,backward:bool,b:&mut Budget,c:&AtomicBool)->Result<f64>{
@@ -294,6 +295,9 @@ pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
             if !matches!(op,"linear"|"batch_matmul"){
                 if let Some((take,mut tile))=operator_tiles::forward(op,index,n-values.len(),&s,expected,attrs,&mut pages,b,c)?{
                     if take==0||tile.len()!=take{return Err("E_INVARIANT: bounded operator tile progress".into());}values.append(&mut tile);continue;
+                }
+                if let Some((take,mut tile))=split_tiles::forward(op,index,n-values.len(),&s,expected,attrs,&mut pages,&mut stats,b,c)?{
+                    if take==0||tile.len()!=take{return Err("E_INVARIANT: split operator tile progress".into());}values.append(&mut tile);continue;
                 }
             }
             if b.acceleration.requires_device(op,"forward"){return Err("E_RESOURCE_EXHAUSTED: required device route cannot fit a mathematically complete admitted tile".into());}

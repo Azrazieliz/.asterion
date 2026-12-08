@@ -175,10 +175,12 @@ pub(super) fn forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[us
     })
 }
 pub(super) fn backward_proposals(op:&str,s:&[Vec<usize>],shape:&[usize],attrs:&Value,p:&mut Pages<'_>,gi:usize,mapping:&[Option<usize>],b:&mut Budget,c:&AtomicBool)->Result<()>{
-    let total=extent(shape)?;let mut start=0usize;
+    let total=extent(shape)?;let mut start=0usize;let mut statistics=super::split_tiles::ReductionCache::default();
     while start<total{
         let take=b.with_live_scope(|b|{
-            let Some(tile)=make(op,start,total-start,s,shape,attrs,p,true,b,c)?else{return Ok(None);};
+            let Some(tile)=make(op,start,total-start,s,shape,attrs,p,true,b,c)?else{
+                return super::split_tiles::backward(op,start,total-start,s,shape,attrs,p,gi,mapping,&mut statistics,b,c);
+            };
             let args=tile.args.iter().collect::<Vec<_>>();let output_shape=super::forward::primitive_shape(op,&args,&tile.attrs)?;let n=extent(&output_shape)?;
             let entries=tile.args.iter().try_fold(0u64,|sum,t|sum.checked_add(t.values.len()as u64).ok_or("E_LIMIT: tile adjoint reference"))?;
             b.reserve(entries.checked_mul(8).and_then(|n|n.checked_add((extent(&output_shape).ok()?as u64).checked_mul(12)?)).ok_or("E_LIMIT: tile adjoint oracle memory")?)?;

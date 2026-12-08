@@ -512,7 +512,7 @@ fn verify_adjoint(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],gradient:&Tensor,
 /// independently calculated oracle for these exact immutable tile operands.
 pub(crate) fn matrix_tile_proposal(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upstream:Option<&[f64]>,expected:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f32>>>{
     if !matches!(op,"linear"|"batch_matmul"){return Err("E_INVARIANT: tiled device matrix operation".into());}
-    checked_tile(op,args,attrs,argument,upstream,expected,true,None,b,c)
+    checked_tile(op,args,attrs,argument,upstream,expected,true,None,None,b,c)
 }
 /// Host-created window coordinates, never interpreted from a file attribute.
 #[derive(Clone,Copy)]
@@ -521,9 +521,18 @@ pub(crate) struct BilinearWindow{
     pub input_origin:[usize;2],pub output_origin:[usize;2],
 }
 pub(crate) fn operator_tile_proposal(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upstream:Option<&[f64]>,expected:&[f64],window:Option<BilinearWindow>,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f32>>>{
-    checked_tile(op,args,attrs,argument,upstream,expected,false,window,b,c)
+    checked_tile(op,args,attrs,argument,upstream,expected,false,window,None,b,c)
 }
-fn checked_tile(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upstream:Option<&[f64]>,expected:&[f64],split:bool,window:Option<BilinearWindow>,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f32>>>{
+/// Host-computed exact global reduction controls. The device executes the
+/// final local numerical operation; every value is compared against the
+/// original f64 reduction. File attributes never enable these controls.
+#[derive(Clone,Copy)]
+pub(crate) struct ReductionControls(pub [f64;4]);
+pub(crate) fn reduction_tile_proposal(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upstream:Option<&[f64]>,expected:&[f64],controls:ReductionControls,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f32>>>{
+    if !matches!(op,"rms_norm"|"group_norm"|"softmax"|"attention"){return Err("E_INVARIANT: streamed global reduction tile".into());}
+    checked_tile(op,args,attrs,argument,upstream,expected,false,None,Some(controls),b,c)
+}
+fn checked_tile(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upstream:Option<&[f64]>,expected:&[f64],split:bool,window:Option<BilinearWindow>,controls:Option<ReductionControls>,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f32>>>{
     if code(op).is_none()||op=="adamw"||window.is_some()&&op!="bilinear"{return Err("E_INVARIANT: actual native operator tile".into());}
     let phase=if argument.is_some(){"backward"}else{"forward"};
     let Some(rule)=b.acceleration.rules.get(&format!("{op}/{phase}")).cloned()else{return Ok(None);};
@@ -537,16 +546,19 @@ fn checked_tile(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upst
         b.reserve((count as u64).checked_mul(12).and_then(|n|n.checked_add((grad_count as u64).checked_mul(8)?)).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: device tile verification scratch")?)?;
         let gradient=upstream.map(|g|Tensor::new(shape.clone(),g.iter().map(|v|finite_cast(*v)).collect::<Result<Vec<_>>>()?)).transpose()?;
         let stage=u32::from(argument.is_some());let arg=argument.unwrap_or(0);
-        let logical=work(op,args,attrs,count,stage,arg)?;
+        let logical=if controls.is_some(){
+            let factor=if op=="attention"&&(stage==0||arg==0){args[1].shape[1]as u64}else{1};
+            (count as u64).checked_mul(factor).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: streamed reduction device work")?
+        }else{work(op,args,attrs,count,stage,arg)?};
         let allowed=rule.routes.iter().filter(|r|{
-            if window.is_some(){return r.backend==1&&r.precision==1;}
+            if window.is_some()||controls.is_some(){return r.backend==1&&r.precision==1;}
             if argument.is_some(){r.backend==1||r.backend==2&&r.precision==2&&arg<2&&matches!(op,"linear"|"batch_matmul")}
             else{!split||r.precision!=3}
         }).cloned().collect::<Vec<_>>();
         let routes=b.acceleration.ranked(op,stage,arg,args,&allowed,logical);
         let provenance=json!({"operator":attrs,"adjointInput":argument,"partition":if split{"ordered-split-matrix-reduction"}else{"bounded-complete-operator-tile"},
             "bilinearWindow":window.map(|w|json!({"originalInput":w.original_input,"originalOutput":w.original_output,"inputOrigin":w.input_origin,"outputOrigin":w.output_origin})),
-            "upstreamStorage":"f64-to-f32-nearest-even"});
+            "globalReductionControls":controls.map(|v|v.0),"upstreamStorage":"f64-to-f32-nearest-even"});
         for route in routes{
             cancellation(c)?;let mut candidate=Tensor{shape:target_shape.clone(),values:vec![0.0;count]};
             let mut r=request(op,args,&candidate,attrs,&route,stage,u32::try_from(arg)?,&rule,b,c)?;
@@ -556,6 +568,11 @@ fn checked_tile(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upst
                 for(axis,v)in window.original_input.into_iter().chain(window.original_output).chain(window.input_origin).chain(window.output_origin).enumerate(){
                     r.params[22+axis]=u32::try_from(v)?;
                 }
+            }
+            if let Some(controls)=controls{
+                r.params[30]=1;
+                let values=controls.0.into_iter().map(finite_cast).collect::<Result<Vec<_>>>();
+                match values{Ok(values)=>r.scalars[4..8].copy_from_slice(&values),Err(e)=>{if rule.required{return Err(e);}continue;}}
             }
             r.destination=candidate.values.as_mut_ptr();r.maximum_work=logical;r.maximum_work=matrix_work_ceiling(&r,b)?;
             let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
