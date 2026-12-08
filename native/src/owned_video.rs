@@ -461,7 +461,7 @@ mod jpeg_conditioning;
 pub(crate) use jpeg_conditioning::{decode_jpeg_conditioning,decode_jpeg_conditioning_source};
 #[path="owned_webp_conditioning.rs"]
 mod webp_conditioning;
-pub(crate) use webp_conditioning::{decode_webp_conditioning,decode_webp_conditioning_source};
+pub(crate) use webp_conditioning::{decode_webp_conditioning,decode_webp_conditioning_source,decode_webp_exact_tile};
 
 fn schedule_json(raw:&[u8],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use serde::Deserialize;
