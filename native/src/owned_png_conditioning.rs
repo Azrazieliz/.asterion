@@ -229,7 +229,7 @@ impl Header{
         const SRGB_CHRM:[u32;8]=[31270,32900,64000,33000,30000,60000,15000,6000];
         if icc_present&&!matches!(color,2|3|6){return Err("E_CAPABILITY: RGB ICC requires an actual RGB or indexed PNG source".into());}
         if icc_present&&srgb_intent.is_some(){return Err("E_CONFLICT: actual PNG ICC and sRGB authority".into());}
-        let png_color=if !icc_present&&srgb_intent.is_none()&&exif_intent.is_none()&&matches!(color,2|3|6){
+        let png_color=if !icc_present&&srgb_intent.is_none()&&exif_intent.is_none()&&matches!(color,0|2|3|4|6){
             gamma.zip(chromaticities).map(|(gamma,chromaticities)|PngColor{gamma,chromaticities})
         }else{None};
         if srgb_intent.is_none()&&!icc_present&&png_color.is_none(){srgb_intent=exif_intent;}
@@ -612,7 +612,7 @@ pub(crate) fn decode_png_managed_projection(source:&mut impl ImageByteSource,max
     b.reserve(PARSE_MEMORY)?;
     let result=(||->Result<_>{
         let header=Header::parse(source,maximum,b,c)?;
-        if let Some(transform)=color{if header.other_color_metadata||if transform.is_png(){header.png_color.is_none()}else{!header.icc_present}{return Err("E_CONFLICT: actual PNG color management authority".into());}}
+        if let Some(transform)=color{if header.other_color_metadata||(if transform.is_png(){header.png_color.is_none()}else{!header.icc_present}){return Err("E_CONFLICT: actual PNG color management authority".into());}}
         let(dw,dh)=header.display_extent();
         let selected=window.unwrap_or([0,0,u32::try_from(dw)?,u32::try_from(dh)?]);
         let[x,y,w,h]=selected.map(|v|v as usize);
@@ -706,6 +706,20 @@ mod future_tests{
             assert_eq!(tile.other_color_metadata,unsupported);
             assert_eq!(tile.pixels,vec![[3084,8738,14392,65535]]);
         }
+    }
+    #[test]
+    fn explicit_gamma_chromaticities_are_admitted_without_inventing_an_icc_profile(){
+        let color=PngColor{gamma:50000,chromaticities:[31270,32900,68000,32000,26500,69000,15000,6000]};
+        let(gamma,chrm)=color.chunks();
+        let raw=png(2,1,16,6,0,&[(b"gAMA",&gamma),(b"cHRM",&chrm)],&[0,0,1,0,2,0,3,0,0,255,255,128,0,64,0,255,255]);
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<30);
+        assert_eq!(super::super::image_color::read_png_color(&mut SliceSource(&raw),&mut b,&cancel).unwrap(),Some(color));
+        let tile=decode_png_exact_tile(&mut SliceSource(&raw),10,[0,0],[2,1],&mut b,&cancel).unwrap();
+        assert_eq!(tile.png_color,Some(color));assert!(!tile.icc_present);assert!(!tile.other_color_metadata);
+        assert_eq!(tile.pixels,vec![[1,2,3,0],[65535,32768,16384,65535]]);
+        let mut b=Budget::new(1<<24,1<<30);
+        let result=super::super::image_color::condition_slice(&raw,"png",10,None,[2,1],&mut b,&cancel).unwrap();
+        assert_eq!(result.4,None);assert_eq!(result.5,Some(color.digest()));assert_eq!(result.0.dimensions(),(2,1));
     }
     #[test]
     fn actual_exif_subdirectory_distinguishes_srgb_from_uncalibrated_color(){
