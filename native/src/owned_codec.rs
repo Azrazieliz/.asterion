@@ -656,11 +656,12 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             if !matches!(channels,3|4){return Err("E_TYPE: explicit image-conditioning color channels".into());}
             // A conditioned original must not allocate a second complete
             // decoded canvas merely to obtain the requested inference extent.
-            // PNG uses a real scanline/Adam7 decoder. Non-PNG inputs retain
-            // the existing bounded generic codec until equivalent routes
-            // are implemented; no streaming capability is claimed for them.
+            // PNG uses scanline/Adam7 decoding and JPEG uses MCU strips
+            // or bounded coefficient replay. WebP retains the legacy
+            // generic codec; no streaming capability is claimed for it.
             if let Some((w,h))=conditioning{
-                if format==image::ImageFormat::Png{
+                if matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg){
+                    let rgba_bytes=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: source conditioning RGBA extent")?;
                     let output_extent=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: image-conditioning extent")?;
                     let window=match program.get("conditioningWindowInput"){
                         None=>None,
@@ -677,8 +678,13 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     let retained=output_extent.checked_mul(64).ok_or("E_LIMIT: native image value tree")?;
                     b.reserve(retained)?;
                     let result=(||->Result<Value>{
-                        let(image,(width,height),selected)=crate::owned_video::decode_png_conditioning(&bytes,maximum,window,[w,h],b,c)?;
-                        let rgba_bytes=u64::from(w)*u64::from(h)*4;
+                        let(image,(width,height),selected,mime,implementation)=if format==image::ImageFormat::Png{
+                            let(image,extent,selected)=crate::owned_video::decode_png_conditioning(&bytes,maximum,window,[w,h],b,c)?;
+                            (image,extent,selected,"image/png","bounded-png-scanline-adam7")
+                        }else{
+                            let(image,extent,selected)=crate::owned_video::decode_jpeg_conditioning(&bytes,maximum,window,[w,h],b,c)?;
+                            (image,extent,selected,"image/jpeg","bounded-jpeg-mcu-strips")
+                        };
                         let conversion=(||->Result<Vec<f32>>{
                             b.charge(output_extent,c)?;
                             let mut values=Vec::new();values.try_reserve_exact(usize::try_from(output_extent)?)?;
@@ -689,11 +695,11 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                         let values=conversion?;
                         let mut hash=Sha256::new();for chunk in bytes.chunks(65536){b.charge(chunk.len()as u64,c)?;hash.update(chunk);}
                         Ok(json!({"pixels":{"shape":[1,channels,h,w],"values":values},"sourceSha256":format!("{:x}",hash.finalize()),
-                            "native":{"mime":"image/png","width":width,"height":height,"originalResourcePreserved":true,"presentationOrientationApplied":true,
+                            "native":{"mime":mime,"width":width,"height":height,"originalResourcePreserved":true,"presentationOrientationApplied":true,
                                 "colorSpace":"actual decoded source code values; original color-profile bytes retained",
                                 "conditioning":{"width":w,"height":h,"channels":channels,"filter":"lanczos3",
                                     "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
-                                    "implementation":"bounded-png-scanline-adam7","fullOriginalDecodedCanvasRetained":false,
+                                    "implementation":implementation,"fullOriginalDecodedCanvasRetained":false,
                                     "canonicalRepresentationReplaced":false}}}))
                     })();
                     if result.is_err(){b.release(retained);}
