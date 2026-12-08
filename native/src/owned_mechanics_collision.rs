@@ -415,7 +415,8 @@ fn separating_axis(a:[Point;3],z:[Point;3],first_mid:[[f64;3];3],second_mid:[[f6
 /// Independent narrow phase for a complete shell whose vertex enclosures
 /// were computed from another directed native path, not from sampled
 /// positions or the geometry producer's expression coefficients.
-pub(super) fn directed_shell_cell(points:&[[Range;3]],faces:&[[usize;3]],narrow_remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+pub(super) fn directed_shell_cell(points:&[[Range;3]],faces:&[[usize;3]],maximum_candidates:usize,narrow_remaining:&mut usize,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
     b.with_live_scope(|b|{
         b.reserve(bytes(faces.len(),std::mem::size_of::<Triangle>())?)?;
         let mut triangles=Vec::new();triangles.try_reserve_exact(faces.len())?;
@@ -431,10 +432,34 @@ pub(super) fn directed_shell_cell(points:&[[Range;3]],faces:&[[usize;3]],narrow_
                 .iter().any(|v|v.defined&&(v.low>0.||v.high<0.)){return Ok(false);}
             triangles.push(Triangle{vertices,radius:0.,bounds});
         }
-        for (i,a) in triangles.iter().enumerate(){
-            for z in &triangles[i+1..]{
+        // Sort a complete axis projection once per cell. If the next
+        // lower bound is beyond this triangle's upper bound, every later
+        // member is independently excluded on that axis, including pairs
+        // not mentioned in the source's cap or adjacency declarations.
+        let mut extent=Bounds::empty();
+        for triangle in &triangles{extent=extent.union(triangle.bounds);}
+        let axis=(0..3).max_by(|&a,&z|(extent.upper[a]-extent.lower[a]).total_cmp(&(extent.upper[z]-extent.lower[z])))
+            .ok_or("E_INVARIANT: actual directed shell axis domain")?;
+        let length=u64::try_from(triangles.len())?;
+        let sort_work=length.checked_mul(u64::from(u64::BITS-length.leading_zeros())+1)
+            .and_then(|n|n.checked_mul(48)).ok_or("E_LIMIT: bounded independently sorted directed shell cell")?;
+        b.charge(sort_work,c)?;
+        // Ordinal tie-breaking makes ambiguity and budget behavior
+        // deterministic under equal intervals; no floating comparison
+        // can suppress an overlapping candidate.
+        b.reserve(bytes(triangles.len(),std::mem::size_of::<usize>())?)?;
+        let mut order=Vec::new();order.try_reserve_exact(triangles.len())?;order.extend(0..triangles.len());
+        order.sort_unstable_by(|&a,&z|triangles[a].bounds.lower[axis].total_cmp(&triangles[z].bounds.lower[axis]).then(a.cmp(&z)));
+        let mut candidates=0usize;
+        for (index,&ordinal) in order.iter().enumerate(){
+            let a=&triangles[ordinal];
+            for &other in &order[index+1..]{
                 b.charge(24,c)?;
+                let z=&triangles[other];
+                if z.bounds.lower[axis]>a.bounds.upper[axis]{break;}
                 if a.bounds.separated(z.bounds).is_some(){continue;}
+                candidates=candidates.checked_add(1).ok_or("E_LIMIT: directed shell overlap candidate count")?;
+                if candidates>maximum_candidates{return Ok(false);}
                 *narrow_remaining=narrow_remaining.checked_sub(1)
                     .ok_or("E_LIMIT: independently decoded swept shell narrow-phase cell grant")?;
                 let left=a.vertices.map(|vertex|points[vertex]);
@@ -1804,6 +1829,20 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn whole_shell_directed_sweep_excludes_distant_pairs_but_inspects_unlisted_overlap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let base=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]];
+        let mut points=(0..16).flat_map(|i|base.map(|[x,y,z]|[x+4.*i as f64,y,z].map(Range::exact))).collect::<Vec<_>>();
+        let faces=(0..16).map(|i|[3*i,3*i+1,3*i+2]).collect::<Vec<_>>();
+        let mut budget=0;
+        assert!(directed_shell_cell(&points,&faces,1,&mut budget,&mut b,&c).unwrap());
+        for i in 0..3{let earlier=points[i];points[45+i]=earlier;}
+        budget=1;
+        assert!(!directed_shell_cell(&points,&faces,1,&mut budget,&mut b,&c).unwrap());
+        assert_eq!(budget,0);
+    }
+
     #[test]
     fn swept_distance_does_not_require_one_nearest_feature_and_cannot_authorize_equality(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);

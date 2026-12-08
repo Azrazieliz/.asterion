@@ -2658,3 +2658,11 @@ paths remain available. Also corrected interval helper visibility
 required by the native cap and spatial verifier call sites. Authored
 future source includes nested arcs, complete cap sweep and changed
 endpoint rejection. No builds or tests run.
+
+The directed decoded verification now sweeps the complete set of
+triangle AABBs rather than requiring a quadratic all-pairs grant on
+sparse shells. Axis ordering excludes proven disjoint intervals only;
+overlapping pairs still require the original directed narrow checks.
+The aggregate narrow-cell work and candidate count per cell are both
+bounded. An authored future fixture checks a large disjoint universe
+with zero narrow grant and detects a deliberately unlisted overlap.

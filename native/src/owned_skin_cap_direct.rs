@@ -140,7 +140,6 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
     }
     let [maximum_cells,maximum_pair_cells,depth,maximum_pairs]=cap_path::proof_limits(limits,p)?;
     let pairs=faces.len().checked_mul(faces.len().saturating_sub(1)).ok_or("E_LIMIT: independent decoded shell pair universe")?/2;
-    if pairs>maximum_pairs{return Err("E_LIMIT: directed decoded cap needs its complete independent shell pair grant".into());}
     let per_vertex=u64::try_from(p.influences)?.checked_mul(32).and_then(|n|n.checked_add(256))
         .ok_or("E_LIMIT: admitted directed cap influence workspace")?;
     b.reserve(u64::try_from(joints.len())?.checked_mul(768)
@@ -190,7 +189,7 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
         let enclosed=b.with_live_scope(|b|->Result<bool>{
             let points=path.project(Range::interval(lo,hi),b,c)?;
             if !cap_path::cap_cell_bounds(&points,base,faces,caps,p,b,c)?{return Ok(false);}
-            crate::owned_mechanics::verify_directed_shell_cell(&points,faces,&mut narrow_remaining,b,c)
+            crate::owned_mechanics::verify_directed_shell_cell(&points,faces,maximum_pairs,&mut narrow_remaining,b,c)
         })?;
         if enclosed{leaves+=1;continue;}
         if level==depth{return Err("E_UNIDENTIFIED: actual directed cap interval remains geometrically unresolved".into());}
@@ -201,6 +200,7 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
     Ok(json!({"state":"independently-checked-directed-decoded-trs-cap","directedGeometryCells":tested,"coveredCapCells":leaves,
         "nativeLaw":"directed-normalized-shortest-arc-local-quaternions-and-linear-positive-local-trs",
         "actualSweptShellPairUniverse":pairs,"actualSweptNarrowPhaseCells":maximum_pair_cells-narrow_remaining,
+        "broadPhase":"whole-shell-directed-axis-sweep-over-time-cell","pairGrantScope":"remaining-overlap-candidates-per-cell",
         "independentlyBoundDecodedEndpoints":true,"minimumAndMaximumCapEdgesAndAreaProved":true,
         "completeSweptShellWithoutAdditionalIntersection":true,"roundedProducerPolynomialUsed":false}))
 }
