@@ -110,7 +110,7 @@ def visual_knowledge_functions():
         ("index",G(V("selection"),"/solutionIndex",C(0))),
         ("solution",At(Require(Both(Q("eq",G(V("result"),"/receiverModified"),C(False)),
             Q("eq",G(V("result"),"/version"),G(V("selection"),"/version")),
-            Q("ge",V("index"),C(0)),Q("lt",V("index"),Len(G(V("result"),"/solutions"))),
+            Q("ge",V("index"),C(0)),Q("lt",V("index"),Len(G(V("result"),"/solutions")))),
             G(V("result"),"/solutions"),"selected-actual-feasible-Theme-solution"),V("index"))),
         ("native",Require(Both(Q("eq",G(V("solution"),"/state"),C("native-hard-obligations-satisfied")),
             G(V("solution"),"/verification/hardValid"),G(V("solution"),"/support/valid"),
