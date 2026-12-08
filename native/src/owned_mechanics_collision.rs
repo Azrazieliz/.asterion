@@ -187,7 +187,9 @@ fn independently_common_plane(ids:[usize;6],sources:&[Value],maximum_depth:usize
 // Recognize the actual surface.transform lowering, including a common
 // skin palette, from the world expressions themselves. A declaration that two
 // triangles move together, or agreement at sampled times, is insufficient.
-struct CommonAffine<'a,const N:usize>{matrix:[[&'a Value;3];3],local:[Point;N]}
+type AffineMatrix<'a>=[[&'a Value;3];3];
+struct CommonAffine<'a,const N:usize>{matrix:AffineMatrix<'a>,local:[Point;N]}
+struct AffineBinding<'a>{matrix:AffineMatrix<'a>,offsets:[&'a Value;3]}
 fn transform_args<'a>(expr:&'a Value,op:&str,n:usize)->Option<&'a [Value]>{
     (expr["op"]==op).then(||expr["args"].as_array()).flatten().filter(|v|v.len()==n).map(Vec::as_slice)
 }
@@ -202,42 +204,72 @@ fn exact_local_atom(mut term:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<
     }
     Ok(None)
 }
-fn common_affine<'a,const N:usize>(ids:[usize;N],sources:&'a [Value],b:&mut Budget,c:&AtomicBool)->Result<Option<CommonAffine<'a,N>>>{
+fn affine_vertex<'a>(source:&'a Value,binding:Option<&AffineBinding<'a>>,b:&mut Budget,c:&AtomicBool)->Result<Option<(AffineBinding<'a>,Point)>>{
     static ABSENT:Value=Value::Null;
     let mut matrix=[[&ABSENT;3];3];let mut offsets=[&ABSENT;3];
-    let mut local=[[Range::exact(0.);3];N];
-    for (i,id) in ids.into_iter().enumerate(){for axis in 0..3{
-        let term=&sources[id]["position"][axis];
+    let mut local=[Range::exact(0.);3];
+    for axis in 0..3{
+        let term=&source["position"][axis];
         b.charge(8,c)?;
         let Some(args)=transform_args(term,"add",4)else{return Ok(None);};
-        if i==0{offsets[axis]=&args[3];}else{
+        offsets[axis]=&args[3];
+        if let Some(expected)=binding{
             let extent=crate::native_program::value_bytes(&args[3],b.max_bytes,0)?;
             b.charge(extent,c)?;
-            if offsets[axis]!=&args[3]{return Ok(None);}
+            if expected.offsets[axis]!=offsets[axis]{return Ok(None);}
         }
         for coord in 0..3{
             let Some(mul)=transform_args(&args[coord],"mul",2)else{return Ok(None);};
             let Some(point)=exact_local_atom(&mul[1],b,c)?else{return Ok(None);};
-            if i==0{matrix[axis][coord]=&mul[0];}else{
+            matrix[axis][coord]=&mul[0];
+            if let Some(expected)=binding{
                 let extent=crate::native_program::value_bytes(&mul[0],b.max_bytes,0)?;
                 b.charge(extent,c)?;
-                if matrix[axis][coord]!=&mul[0]{return Ok(None);}
+                if expected.matrix[axis][coord]!=matrix[axis][coord]{return Ok(None);}
             }
-            if axis==0{local[i][coord]=Range::exact(point);}
-            else if local[i][coord].low!=point{return Ok(None);}
+            if axis==0{local[coord]=Range::exact(point);}
+            else if local[coord].low!=point{return Ok(None);}
         }
-    }}
-    Ok(Some(CommonAffine{matrix,local}))
+    }
+    Ok(Some((AffineBinding{matrix,offsets},local)))
 }
-fn nonsingular<const N:usize>(frame:&CommonAffine<'_,N>,path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
+fn common_affine<'a,const N:usize>(ids:[usize;N],sources:&'a [Value],b:&mut Budget,c:&AtomicBool)->Result<Option<CommonAffine<'a,N>>>{
+    let mut binding=None;let mut local=[[Range::exact(0.);3];N];
+    for (i,id) in ids.into_iter().enumerate(){
+        let Some((frame,point))=affine_vertex(&sources[id],binding.as_ref(),b,c)?else{return Ok(None);};
+        if binding.is_none(){binding=Some(frame);}
+        local[i]=point;
+    }
+    Ok(binding.map(|frame|CommonAffine{matrix:frame.matrix,local}))
+}
+fn nonsingular(matrix:&AffineMatrix<'_>,path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
     let coordinates=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
     let state=interval::State{coordinate:&coordinates,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
     let mut rows=[[Range::exact(0.);3];3];
-    for (i,row) in frame.matrix.iter().enumerate(){for (j,term) in row.iter().enumerate(){
+    for (i,row) in matrix.iter().enumerate(){for (j,term) in row.iter().enumerate(){
         rows[i][j]=interval::evaluate(term,&state,program,b,c)?;
     }}
     let determinant=dot(rows[0],cross(rows[1],rows[2]));
     Ok((determinant.defined&&(determinant.low>0.||determinant.high<0.)).then_some(determinant))
+}
+fn scene_affine_reference(sources:&[Value],world:&[Point],path:&Path<'_>,time:f64,u:Range,program:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<Point>,Range)>>{
+    if sources.is_empty()||sources.len()!=world.len(){return Ok(None);}
+    let baseline=b.live_bytes;
+    let result=(||->Result<Option<(Vec<Point>,Range)>>{
+        let Some((authority,first))=affine_vertex(&sources[0],None,b,c)?else{return Ok(None);};
+        let Some(det)=nonsingular(&authority.matrix,path,time,u,program,b,c)?else{return Ok(None);};
+        b.reserve(bytes(sources.len(),std::mem::size_of::<Point>())?)?;
+        let mut points=Vec::new();points.try_reserve_exact(sources.len())?;points.push(first);
+        if !all_defined(world){return Ok(None);}
+        for source in &sources[1..]{
+            let Some((_,local))=affine_vertex(source,Some(&authority),b,c)?else{return Ok(None);};
+            points.push(local);
+        }
+        Ok(Some((points,det)))
+    })();
+    if !matches!(&result,Ok(Some(_))){b.live_bytes=baseline;}
+    result
 }
 fn local_plane(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
     let [a0,a1,a2]=a;let [z0,z1,z2]=z;
@@ -490,7 +522,7 @@ fn primitive(index:usize,triangle:&Triangle,sources:&[Value],path:&Path<'_>,time
                 if let Some(frame)=&affine{
                     let reference=area(frame.local);
                     if reference.defined&&reference.low>0.{
-                        frame_bound=nonsingular(frame,path,time,u,program,b,c)?;
+                        frame_bound=nonsingular(&frame.matrix,path,time,u,program,b,c)?;
                         if frame_bound.is_some(){reference_area=Some([reference.low,reference.high]);}
                     }
                 }
@@ -540,7 +572,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                 if let Some([a0,a1,a2,z0,z1,z2])=local{
                     common_translation=true;([a0,a1,a2],[z0,z1,z2])
                 }else if let Some(frame)=&affine{
-                    common_frame=nonsingular(frame,path,time,u,program,b,c)?;
+                    common_frame=nonsingular(&frame.matrix,path,time,u,program,b,c)?;
                     if common_frame.is_some(){
                         let [a0,a1,a2,z0,z1,z2]=frame.local;
                         ([a0,a1,a2],[z0,z1,z2])
@@ -879,7 +911,7 @@ mod translated_contact_tests{
         singular[2][2]=json!(0.);
         let sources=local.map(|v|emit(v,&singular));
         let frame=common_affine([0,1,2,3,4,5],&sources,&mut b,&c).unwrap().unwrap();
-        assert!(nonsingular(&frame,&path,0.,Range::interval(0.,1.),&program,&mut b,&c).unwrap().is_none());
+        assert!(nonsingular(&frame.matrix,&path,0.,Range::interval(0.,1.),&program,&mut b,&c).unwrap().is_none());
     }
 
     #[test]

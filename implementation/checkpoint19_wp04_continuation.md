@@ -677,6 +677,15 @@ continuation. No other branch is merged or changed.
   `asterion/knowledge_character_hull.py` and
   `native/src/owned_character_appearance.rs`; fixture source is not executed.
 
+- E04 solid verification can now reobserve the full solver cell in a separate
+  BVH built from exact shared affine reference geometry when world rays are
+  inconclusive. The actual source terms of every relevant vertex must agree
+  and their common determinant must exclude zero for the whole cell.
+  Nonzero winding/parity survive the invertible map. Group-specific moving
+  solids and continuous boundary checks remain independent. Future fixture
+  compares an unresolved world translation enclosure against the proven
+  reference cell, without weakening independent boundary requirements.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
