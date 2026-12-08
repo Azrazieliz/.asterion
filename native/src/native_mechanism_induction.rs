@@ -7,6 +7,7 @@ use crate::{operative::{self,Budget,contracts::{self,Contract,Truth}},Result};
 use serde_json::{json,Map,Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap,BTreeSet};
+#[path="native_mechanism_paths.rs"]mod paths;
 
 const MAX_SAMPLES:usize=256;
 const MAX_FIELDS:usize=48;
@@ -57,7 +58,7 @@ fn port_value<'a>(row:&'a Value,port:&RowPort<'_>)->Result<&'a Value>{
 }
 
 #[derive(Clone)]
-struct Field<'a>{path:&'a str,kind:&'a str,semantic:&'a str,unit:&'a Value,tolerance:f64,row_ports:Vec<RowPort<'a>>,temporal:Option<Temporal<'a>>}
+struct Field<'a>{path:&'a str,kind:&'a str,semantic:&'a str,unit:&'a Value,tolerance:f64,row_ports:Vec<RowPort<'a>>,temporal:Option<Temporal<'a>>,graph_search:Option<paths::Scope>}
 #[derive(Clone)]
 struct TemporalPort<'a>{initial:&'a str,state:&'a str,tolerance:f64}
 #[derive(Clone)]
@@ -112,7 +113,8 @@ fn fields(v:&Value,output:bool)->Result<Vec<Field<'_>>>{
         let row_ports=row_ports(r)?;
         if kind!="array"&&!row_ports.is_empty(){return Err("E_TYPE: row ports require a native collection".into());}
         let temporal=temporal_scope(r,output,kind,&row_ports)?;
-        Ok(Field{path,kind,semantic,unit,tolerance,row_ports,temporal})
+        let graph_search=paths::Scope::from_declaration(r,output,kind)?;
+        Ok(Field{path,kind,semantic,unit,tolerance,row_ports,temporal,graph_search})
     }).collect()
 }
 fn same_type(a:&Field<'_>,b:&Field<'_>)->bool{a.kind==b.kind&&a.semantic==b.semantic&&a.unit==b.unit}
@@ -933,6 +935,7 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
     }
     if !variable{hypotheses.push(constant(first.clone()));}
     let mut join_attempted=0;let mut join_capped=false;let mut rewrite_attempted=0;let mut rewrite_capped=false;
+    let mut connected_search=Value::Null;let mut closure_count=0;
     if out.kind=="array"&&variable{
         for field in ins.iter().filter(|f|same_type(f,out)){
             for term in relational_laws(field,out,samples,budget)?{
@@ -947,6 +950,13 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
         let(rewrites,attempts,capped)=graph_rewrite_laws(out,ins,samples,budget)?;
         rewrite_attempted=attempts;rewrite_capped=capped;
         for term in rewrites{if !hypotheses.contains(&term)&&hypotheses.len()<192{hypotheses.push(term);}}
+        // Both structural families are derived exclusively from fitting
+        // observations. Selection never chooses the graph topology.
+        let (connected,witness)=paths::discover(out,ins,samples,budget)?;
+        connected_search=witness;
+        for term in connected{if !hypotheses.contains(&term){hypotheses.push(term);}}
+        let closures=paths::closure_terms(out,ins,samples,budget)?;closure_count=closures.len();
+        for term in closures{if !hypotheses.contains(&term){hypotheses.push(term);}}
     }
     let(temporal,temporal_attempted)=temporal_laws(out,ins,samples,budget)?;
     // Keep stateless explanations as alternatives, but record separately
@@ -996,6 +1006,7 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
     let stateless_alternative=candidates.iter().any(|term|!recurrent_survivors.contains(term));
     Ok((best,json!({"path":out.path,"kind":"structural","alternatives":candidates,"rejected":rejected,
         "joinAttempts":join_attempted,"joinFrontierCapped":join_capped,"graphRewriteAttempts":rewrite_attempted,"graphRewriteFrontierCapped":rewrite_capped,"temporalAttempts":temporal_attempted,
+        "connectedRelationSearch":connected_search,"transitiveRelationAlternatives":closure_count,
         "trajectoryReplays":trajectory_replays,"temporalScope":out.temporal.as_ref().map(|t|json!({"schedule":t.schedule,"scheduleTime":t.time,
             "states":t.states.iter().map(|s|json!({"initial":s.initial,"state":s.state,"tolerance":s.tolerance})).collect::<Vec<_>>(),
             "simultaneousStateUpdates":true,"causalIdentification":false,
