@@ -92,11 +92,12 @@ def physical_schema(limits, spectral_count):
 
 def radiance_program(namespace,plan,operations):
     from .production_native import bounded_image_projection
+    from .visual_knowledge_native import visual_knowledge_functions
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
     required={"context","construction_labels","construction_fields","physical_scene","physical_source","source_decode","transport","physical_export"}
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Physical realization lacks an actual owned scene, optics or transport closure")
-    functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries)}
+    functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),**visual_knowledge_functions()}
     inputs={"op":"input","path":""}
     task=plan.get("continuation_protocol")=="asterion.continuation/1"
     checkpoint_role=plan.get("checkpoint_input")
@@ -128,12 +129,18 @@ def radiance_program(namespace,plan,operations):
     functions["radiance.display"] = function(["sample","exposure","toneMapping"],bind([("linear",tone)],srgb))
     preparation=[
         ("encoded",get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction"))),"/result")),
-        *condition_bindings(inputs),
+        *condition_bindings(inputs,visual=True),
+        ("direct_admission",require(and_(compare("eq",get(var("visual_knowledge"),"/drawing"),const(None)),
+            {"op":"or","items":[compare("eq",get(var("visual_knowledge"),"/physical"),const(None)),
+                compare("eq",get(inputs,"/physicalScene",None),const(None))]}),const(True),
+            "one-actual-physical-scene-authority-and-no-incompatible-drawing")),
         ("source_handles",get(inputs,"/nativeInputs/source",[])),
         ("source",branch(compare("eq",length(var("source_handles")),const(0)),no_source,actual_source)),
-        ("physical",branch(compare("eq",get(inputs,"/physicalScene",None),const(None)),inference,get(inputs,"/physicalScene"))),
+        ("physical",branch(compare("ne",get(var("visual_knowledge"),"/physical"),const(None)),
+            get(var("visual_knowledge"),"/physical"),
+            branch(compare("eq",get(inputs,"/physicalScene",None),const(None)),inference,get(inputs,"/physicalScene")))),
     ]
-    prepared=bind(preparation,record(physical=var("physical"),reference=var("source"),nativeConstruction=get(var("construction_context"),"/retained"),
+    prepared=bind(preparation,record(physical=var("physical"),reference=var("source"),nativeConstruction=get(var("construction_context"),"/retained"),knowledgeCooperation=get(var("visual_knowledge"),"/retained"),
         seedBytes={"op":"digest","domain":"owned-E02-spectral-transport","bytes":True,
             "value":record(seed=get(inputs,"/seed"),scene=var("physical"),revision=get(inputs,"/revision"))}))
     transport_inputs=record(scene=get(var("prepared"),"/physical/scene"),camera=get(var("prepared"),"/physical/camera"),
@@ -143,7 +150,7 @@ def radiance_program(namespace,plan,operations):
     transport=get(native_invocation(namespace,entries["transport"],transport_inputs),"/result")
     construction=record(physical=get(var("prepared"),"/physical"),radiance=get(var("transport"),"/radiance"),varianceOfMean=get(var("transport"),"/varianceOfMean"),
         sampleCounts=get(var("transport"),"/sampleCounts"),transport=get(var("transport"),"/transport"),clock=get(var("transport"),"/clock"),reference=get(var("prepared"),"/reference"),
-        nativeConstruction=get(var("prepared"),"/nativeConstruction"),display=record(exposure=get(inputs,"/exposure"),toneMapping=get(inputs,"/toneMapping"),encoding=const("sRGB")),
+        nativeConstruction=get(var("prepared"),"/nativeConstruction"),knowledgeCooperation=get(var("prepared"),"/knowledgeCooperation"),display=record(exposure=get(inputs,"/exposure"),toneMapping=get(inputs,"/toneMapping"),encoding=const("sRGB")),
         ownedOperations=const(entries),seed=get(inputs,"/seed"),empiricalAcceptance=const("pending"))
     complete=get(var("transport"),"/transport/complete")
     sampling_complete=get(var("transport"),"/transport/samplingComplete")
