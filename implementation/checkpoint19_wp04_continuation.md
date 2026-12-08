@@ -2865,3 +2865,10 @@ This supports thin real surface contacts with neither centroid nor
 vertex inside the other triangle. Signed contact still requires the
 original material authority. An authored source fixture separates
 moving crossed footprints from a disjoint lateral shift.
+
+An independent directed projected separating-axis proof now also
+certifies open overlap using all six actual finite edge directions
+without choosing a persistent nearest feature or crossing pair.
+Both projection inequalities must be strict throughout the cell.
+Tangencies still require distinct exact evidence; they never inherit
+an open-area or continuous-load conclusion.

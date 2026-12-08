@@ -628,6 +628,34 @@ fn coplanar_contact(a:[Point;3],z:[Point;3],common:[bool;3],projected_axis:Optio
     }
     Ok(None)
 }
+/// Strict directed SAT for the two independent finite projected triangles.
+/// Each actual edge supplies a necessary separating direction, and the
+/// opposing vertices supply interval-certified attainable projections.
+/// No single nearest vertex or edge must stay active through the cell.
+fn projected_sat_overlap(a:[Point;3],z:[Point;3],an:Point,zn:Point,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    for (source,other,n) in [(a,z,an),(z,a,zn)]{
+        for i in 0..3{
+            b.charge(320,c)?;
+            let p=source[i];let edge=subtract(source[(i+1)%3],p);
+            let project=|vertex|dot(n,cross(edge,subtract(vertex,p)));
+            // The two source endpoints have projection exactly zero.
+            // The third is strictly positive for an oriented nondegenerate
+            // source. The opposite domain must strictly span the interior
+            // of this interval regardless of which corner is extremal.
+            let height=project(source[(i+2)%3]);
+            if !height.defined||height.low<=0.{return Ok(false);}
+            let mut above_zero=false;let mut below_height=false;
+            for vertex in other{
+                let bound=project(vertex);
+                above_zero|=bound.defined&&bound.low>0.;
+                below_height|=bound.defined&&bound.high<height.low;
+            }
+            if !above_zero||!below_height{return Ok(false);}
+        }
+    }
+    Ok(true)
+}
+
 // Once the enclosing source law independently establishes parallel
 // support planes with invariant normal gap, an in-plane signed edge
 // function ignores the other's perpendicular displacement. Strict open
@@ -640,6 +668,7 @@ fn opposed_projected_area(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->
     let opposing=dot(a_normal,z_normal);
     let toward_z=dot(a_normal,subtract(z[0],a[0]));
     if !opposing.defined||opposing.high>=0.||!toward_z.defined||toward_z.low<=0.{return Ok(false);}
+    if projected_sat_overlap(a,z,a_normal,z_normal,b,c)?{return Ok(true);}
     let edge_side=|a:Point,z:Point,p:Point,n:Point|dot(n,cross(subtract(z,a),subtract(p,a)));
     let inside=|p:Point,target:[Point;3],n:Point|{
         (0..3).all(|edge|{
@@ -2499,8 +2528,11 @@ mod translated_contact_tests{
         let a=a.map(|p|p.map(Range::exact));
         let crossing=z.map(|[x,y,z]|[Range::interval(x-0.002,x+0.002),Range::exact(y),Range::exact(z)]);
         assert!(opposed_projected_area(a,crossing,&mut b,&c).unwrap());
+        let normal=|p:[Point;3]|cross(subtract(p[1],p[0]),subtract(p[2],p[0]));
+        assert!(projected_sat_overlap(a,crossing,normal(a),normal(crossing),&mut b,&c).unwrap());
         let disjoint=z.map(|[x,y,z]|[Range::interval(x+3.,x+3.01),Range::exact(y),Range::exact(z)]);
         assert!(!opposed_projected_area(a,disjoint,&mut b,&c).unwrap());
+        assert!(!projected_sat_overlap(a,disjoint,normal(a),normal(disjoint),&mut b,&c).unwrap());
     }
 
     #[test]
