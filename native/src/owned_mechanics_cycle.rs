@@ -53,26 +53,29 @@ fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budge
 
 struct Schedule<'a>{program:&'a Value,steps:&'a[Value],inputs:&'a Value,n:usize,scale:&'a[f64],fixed:Vec<(usize,f64)>,start_time:f64,clocks:Option<Vec<(f64,f64)>>}
 impl Schedule<'_>{
+    fn single(&self,sample:usize,current:&[f64],time:f64,retain:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,f64)>{
+        b.charge(1,c)?;
+        let definition=self.steps.get(sample).ok_or("E_SCOPE: actual periodic replay interval")?;
+        let mut input=copy(definition,b,c)?;if !input.is_object(){return Err("E_TYPE: actual periodic step definition".into());}
+        let count=definition["constraints"].as_array().ok_or("E_TYPE: actual cycle constraints")?.len();
+        b.reserve(bytes(current.len().checked_add(count).ok_or("E_LIMIT: periodic state record")?,80)?.checked_add(8192).ok_or("E_LIMIT: periodic state input")?)?;
+        input["state"]=json!({"coordinates":&current[..self.n],"velocity":&current[self.n..],"multipliers":vec![0.;count]});
+        let actual_time=self.clocks.as_ref().map_or(time,|clocks|clocks[sample].0);
+        if let Some(declared)=input.get("time"){if real(declared)?!=actual_time{return Err("E_CLOCK: actual step time disagrees with its admitted exact source clock".into());}}else{input["time"]=json!(actual_time);}
+        if input.get("stateScale").is_none(){b.reserve(bytes(self.scale.len(),64)?.checked_add(1024).ok_or("E_LIMIT: periodic scales")?)?;input["stateScale"]=json!(self.scale);}
+        if input.get("forceScale").is_none(){if let Some(source)=self.inputs.get("forceScale"){input["forceScale"]=copy(source,b,c)?;}}
+        let dt=real(&input["dt"])?;if self.clocks.as_ref().is_some_and(|clocks|clocks[sample].1!=dt){return Err("E_CLOCK: numerical step differs from the actual rational source interval".into());}
+        let next=actual_time+dt;if dt<=0.||!next.is_finite()||next<=actual_time{return Err("E_CLOCK: representable increasing actual cycle time".into());}
+        let response=if retain{integration::step(self.program,&input,b,c)?}else{integration::trial(self.program,&input,b,c)?};
+        Ok((response,next))
+    }
     fn integrate(&self,state:&[f64],retain:bool,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<Value>,bool)>{
         let baseline=b.live_bytes;
         let result=(||->Result<_>{
             b.reserve(bytes(state.len(),8)?.checked_add(if retain{bytes(self.steps.len(),std::mem::size_of::<Value>())?}else{0}).ok_or("E_LIMIT: periodic state/history admission")?)?;
             let mut current=state.to_vec();let mut history=Vec::new();if retain{history.try_reserve_exact(self.steps.len())?;}let mut time=self.start_time;let mut all_converged=true;
-            for(sample,definition)in self.steps.iter().enumerate(){b.charge(1,c)?;let live=b.live_bytes;
-                let(response,next)=(||->Result<_>{
-                    let mut input=copy(definition,b,c)?;if !input.is_object(){return Err("E_TYPE: actual periodic step definition".into());}
-                    let count=definition["constraints"].as_array().ok_or("E_TYPE: actual cycle constraints")?.len();
-                    b.reserve(bytes(state.len().checked_add(count).ok_or("E_LIMIT: periodic state record")?,80)?.checked_add(8192).ok_or("E_LIMIT: periodic state input")?)?;
-                    input["state"]=json!({"coordinates":&current[..self.n],"velocity":&current[self.n..],"multipliers":vec![0.;count]});
-                    let actual_time=self.clocks.as_ref().map_or(time,|clocks|clocks[sample].0);
-                    if let Some(declared)=input.get("time"){if real(declared)?!=actual_time{return Err("E_CLOCK: actual step time disagrees with its admitted exact source clock".into());}}else{input["time"]=json!(actual_time);}
-                    if input.get("stateScale").is_none(){b.reserve(bytes(self.scale.len(),64)?.checked_add(1024).ok_or("E_LIMIT: periodic scales")?)?;input["stateScale"]=json!(self.scale);}
-                    if input.get("forceScale").is_none(){if let Some(source)=self.inputs.get("forceScale"){input["forceScale"]=copy(source,b,c)?;}}
-                    let dt=real(&input["dt"])?;if self.clocks.as_ref().is_some_and(|clocks|clocks[sample].1!=dt){return Err("E_CLOCK: numerical step differs from the actual rational source interval".into());}
-                    let next=actual_time+dt;if dt<=0.||!next.is_finite()||next<=actual_time{return Err("E_CLOCK: representable increasing actual cycle time".into());}
-                    let response=if retain{integration::step(self.program,&input,b,c)?}else{integration::trial(self.program,&input,b,c)?};
-                    Ok((response,next))
-                })()?;
+            for sample in 0..self.steps.len(){let live=b.live_bytes;
+                let(response,next)=self.single(sample,&current,time,retain,b,c)?;
                 let coordinates=response["state"]["coordinates"].as_array().ok_or("E_INVARIANT: actual integrated coordinates")?;
                 let velocity=response["state"]["velocity"].as_array().ok_or("E_INVARIANT: actual integrated velocity")?;
                 if coordinates.len()!=self.n||velocity.len()!=self.n{return Err("E_INVARIANT: cycle changed its actual phase space".into());}
@@ -93,13 +96,25 @@ impl Schedule<'_>{
             for frame in history{let amount=held(frame,b,c)?;b.reserve(amount)?;}}
         result
     }
+    fn phase_error(&self,state:&[f64],returned:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+        b.reserve(bytes(state.len(),8)?)?;
+        let mut error=Vec::new();error.try_reserve_exact(state.len())?;
+        for((returned,initial),scale)in returned.iter().zip(state).zip(self.scale){
+            b.charge(2,c)?;let value=(returned-initial)/scale;
+            if !value.is_finite(){return Err("E_NUMERIC: actual cycle residual overflow".into());}error.push(value);
+        }
+        for(index,value)in &self.fixed{
+            error[*index]=(state[*index]-value)/self.scale[*index];
+            if !error[*index].is_finite(){return Err("E_NUMERIC: actual fixed phase-space residual".into());}
+        }
+        Ok(error)
+    }
     fn residual(&self,state:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         let before=b.live_bytes;
-        let result=(||->Result<_>{let(returned,_,_)=self.integrate(state,false,b,c)?;b.reserve(bytes(state.len(),8)?)?;
-            let mut error=Vec::new();error.try_reserve_exact(state.len())?;for((returned,initial),scale)in returned.iter().zip(state).zip(self.scale){b.charge(2,c)?;let value=(returned-initial)/scale;if !value.is_finite(){return Err("E_NUMERIC: actual cycle residual overflow".into());}error.push(value);}
-            for(index,value)in &self.fixed{error[*index]=(state[*index]-value)/self.scale[*index];if !error[*index].is_finite(){return Err("E_NUMERIC: actual fixed phase-space residual".into());}}Ok(error)
-        })();b.live_bytes=before;if let Ok(value)=&result{b.reserve(bytes(value.capacity(),8)?)?;}result
+        let result=(||->Result<_>{let(returned,_,_)=self.integrate(state,false,b,c)?;self.phase_error(state,&returned,b,c)})();
+        b.live_bytes=before;if let Ok(value)=&result{b.reserve(bytes(value.capacity(),8)?)?;}result
     }
+
 }
 
 pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -181,17 +196,60 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
         else{finalize=true;break;}
     }
     if staged&&from!=until{
-        // A terminal replay is its own stage. This frontier is the actual
-        // numerical candidate, not an accepted set of seam observations.
+        // A Newton candidate is not an accepted set of seam observations.
         b.reserve(bytes(variables,96)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(8192))
             .ok_or("E_LIMIT: retained periodic shooting frontier")?)?;
         return Ok(json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
             "candidateBits":initial.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
             "trace":trace.iter().map(|(iteration,maximum)|json!({"iteration":iteration,"residualBits":format!("{:016x}",maximum.to_bits())}))
-                .collect::<Vec<_>>(),"finalize":finalize||trace.len()==iterations},"solution":null}));
+                .collect::<Vec<_>>(),"finalize":finalize||trace.len()==iterations,"replay":null},"solution":null}));
     }
-    let error=schedule.residual(&initial,b,c)?;let shooting_maximum=error.iter().map(|value|value.abs()).fold(0.,f64::max);
-    let(final_state,history,steps_converged)=schedule.integrate(&initial,true,b,c)?;b.reserve(bytes(variables,8)?)?;
+    let(final_state,history,steps_converged,error)=if staged{
+        let restored=&inputs["frontier"]["replay"];
+        b.reserve(bytes(variables,8)?)?;
+        let mut current=initial.clone();let mut time=start_time;let mut frames=Vec::new();
+        if !restored.is_null(){
+            let input=restored["currentBits"].as_array().filter(|v|v.len()==variables).ok_or("E_SHAPE: actual journaled periodic replay coordinates")?;
+            for (i,v) in input.iter().enumerate(){b.charge(16,c)?;current[i]=exact_float(v)?;}
+            time=exact_float(&restored["timeBits"])?;
+            let previous=restored["frames"].as_array().filter(|v|!v.is_empty()&&v.len()<=steps.len())
+                .ok_or("E_SHAPE: actual periodic replay history length")?;
+            b.reserve(bytes(previous.len(),std::mem::size_of::<Value>())?)?;
+            frames.try_reserve_exact(previous.len())?;
+            for (index,frame) in previous.iter().enumerate(){
+                if size(&frame["step"])?!=index{return Err("E_SCOPE: journaled periodic replay frame is out of order".into());}
+                frames.push(copy(frame,b,c)?);
+            }
+        }
+        let count=frames.len();
+        if count<steps.len(){
+            let pre_step=b.live_bytes;
+            let (mut verified,next_time)=schedule.single(count,&current,time,true,b,c)?;
+            let coordinates=verified["state"]["coordinates"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: actual certified replay coordinates")?;
+            let velocity=verified["state"]["velocity"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: actual certified replay velocities")?;
+            for (index,value) in coordinates.iter().chain(velocity).enumerate(){b.charge(1,c)?;current[index]=real(value)?;}
+            b.live_bytes=pre_step;
+            let measured=held(&verified,b,c)?;
+            b.reserve(bytes(variables,96)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(measured))
+                .and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: actual retained periodic replay state")?)?;
+            verified["step"]=json!(count);frames.push(verified);
+            let mut output=json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
+                "candidateBits":inputs["frontier"]["candidateBits"],"trace":inputs["frontier"]["trace"],"finalize":true,
+                "replay":{"currentBits":current.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
+                    "timeBits":format!("{:016x}",next_time.to_bits()),"frames":null}},"solution":null});
+            output["frontier"]["replay"]["frames"]=Value::Array(frames);
+            return Ok(output);
+        }
+        let error=schedule.phase_error(&initial,&current,b,c)?;
+        let converged=frames.iter().all(|frame|frame["converged"]==true);
+        (current,frames,converged,error)
+    }else{
+        let error=schedule.residual(&initial,b,c)?;
+        let (returned,frames,converged)=schedule.integrate(&initial,true,b,c)?;
+        (returned,frames,converged,error)
+    };
+    let shooting_maximum=error.iter().map(|value|value.abs()).fold(0.,f64::max);
+    b.reserve(bytes(variables,8)?)?;
     let mut closure=Vec::new();closure.try_reserve_exact(variables)?;for((returned,initial),scale)in final_state.iter().zip(&initial).zip(&scale){b.charge(2,c)?;let value=(returned-initial)/scale;if !value.is_finite(){return Err("E_NUMERIC: actual full phase-space seam".into());}closure.push(value);}
     let maximum=closure.iter().map(|value|value.abs()).fold(0.,f64::max);let converged=steps_converged&&shooting_maximum<=tolerance&&maximum<=tolerance;
     b.reserve(bytes(variables,256)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual periodic result")?)?;

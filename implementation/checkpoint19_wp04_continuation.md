@@ -540,6 +540,14 @@ continuation. No other branch is merged or changed.
   the full interval. This does not certify load transfer or non-affine
   grazing contact.
 
+- E04 periodic seam replay now journals one independently observed
+  interval per stage in both planar force and spatial motion. It reopens
+  exact binary64 solver coordinates, uses round-trip decoding for retained
+  numeric evidence, and derives the final residual from observed endpoint
+  state before any animation is published. Only the authenticated native
+  task can invoke the public-stage kernel. Work inside a Newton iteration,
+  a verification interval or a generated candidate still reruns on interruption.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -553,7 +561,7 @@ continuation. No other branch is merged or changed.
 - E03/E04: scoped topology replacement and face-level material splits, dynamic and long Motion-bound
   planar kinematic correction, independent standalone long-loop synthesis, within-stage force-based planar
   recovery, and checkpointing within individual generated spatial candidates
-  or periodic verification replay remain. Continue from `asterion/owned/artwork_motion_native.py` and
+  or individual periodic verification intervals remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04
   cross-branch execution fixtures remain separately deferred.
 - WP03 and WP07/WP08 remain separately owned. Reuse shared resource and hardware

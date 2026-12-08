@@ -289,6 +289,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         return Ok(value);
     }
     if q["kernel"]=="mechanics.program"{
+        if program["operation"]=="periodic-cycle-stage"&&task.is_none(){
+            return Err("E_PERMISSION: a period replay frontier requires the authenticated native task journal".into());
+        }
         let value=crate::owned_mechanics::execute(program,&q["inputs"],&mut numeric,cancelled)?;
         return Ok(value);
     }

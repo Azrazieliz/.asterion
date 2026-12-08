@@ -153,15 +153,19 @@ fn periodic_shooting_frontier_reopens_each_iteration_and_replays_its_actual_seam
     let ordinary=asterion_store::owned_mechanics::execute(&program,&input,&mut Budget::new(1<<26,1<<28),&c).unwrap();
     program["operation"]=json!("periodic-cycle-stage");
     input["frontier"]=serde_json::Value::Null;
-    let mut iterations=0;
-    for _ in 0..17{
+    let mut iterations=0;let mut intervals=0;
+    for _ in 0..27{
         let result=asterion_store::owned_mechanics::execute(&program,&input,&mut Budget::new(1<<26,1<<28),&c).unwrap();
         if result["state"]=="completed"{
-            assert!(iterations>=2);assert_eq!(result["solution"],ordinary);
+            assert!(iterations>=2);assert_eq!(intervals,10);assert_eq!(result["solution"],ordinary);
             assert!(result["frontier"].is_null());return;
         }
-        iterations+=1;
         assert_eq!(result["state"],"yielded");assert!(result["solution"].is_null());
+        if result["frontier"]["replay"].is_null(){iterations+=1;}else{
+            intervals+=1;
+            assert_eq!(result["frontier"]["replay"]["frames"].as_array().unwrap().len(),intervals);
+            assert_eq!(result["frontier"]["replay"]["frames"][intervals-1]["step"],intervals-1);
+        }
         assert_eq!(result["frontier"]["trace"].as_array().unwrap().len(),iterations);
         input["frontier"]=serde_json::from_slice(&serde_json::to_vec(&result["frontier"]).unwrap()).unwrap();
     }
