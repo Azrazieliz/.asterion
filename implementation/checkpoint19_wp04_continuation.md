@@ -723,6 +723,16 @@ continuation. No other branch is merged or changed.
   point. Conditional fixed-camera sensitivity is not global truth or empirical
   calibration. See `native/src/owned_character_triangulation.rs`; fixture not run.
 
+- E04's long planar physical path now supports a first targeted edit from a
+  signed unactuated predecessor using an explicit enrolled local actuator.
+  It derives finite closed-knot feed-forward loads, enforces both scalar and
+  resultant limits, and adds them to the unchanged Motion equations in the
+  actual coupled solver. Actual target residuals, unchanged off-scope and cut
+  coordinates/velocities, and native raster identity still gate publication.
+  General coupled inverse fitting, signed actuator replay, ordinary short
+  physical editing and continuous load/truncation proof remain distinct.
+  See `asterion/owned/artwork_motion_dynamics.py`; future witness not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -733,7 +743,7 @@ continuation. No other branch is merged or changed.
 - K01 / ASRC-012: automatic semantic regions and hidden textured/material
   completion beyond isolated charts/patches and silhouette envelopes; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
-- E03/E04: arbitrary scoped topology replacement, force-bearing planar targeted correction,
+- E03/E04: arbitrary scoped topology replacement, broader/repeated and ordinary short physical planar correction,
   long appearance-only correction, independent standalone long-loop synthesis, within-stage force-based planar
   recovery, and checkpointing within individual generated spatial candidates
   or individual periodic verification intervals remain. Continue from `asterion/owned/artwork_motion_native.py` and

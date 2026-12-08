@@ -22,12 +22,19 @@ def dynamics_schema(limits):
     arr = lambda row, maximum, minimum=0: {"type": "array", "items": row, "minItems": minimum, "maxItems": maximum}
     point = object_schema({"region": label, "point": integer})
     evidence = arr(label, limits["evidence"], 1)
-    return object_schema({"inverseMass": arr(positive, limits["total_points"] * 2, 2),
+    actuator=object_schema({"region":label,"point":integer,"coordinateUnit":{"const":"px"},
+        "velocityUnit":{"const":"px/s"},"forceUnit":{"const":"image-coordinate-load"},
+        "maximumForce":positive,"positionTolerance":positive,"velocityTolerance":positive,"evidence":evidence})
+    result=object_schema({"inverseMass": arr(positive, limits["total_points"] * 2, 2),
         "initialVelocity": arr(number, limits["total_points"] * 2, 2), "damping": nonnegative,
         "stateScale": arr(positive, limits["total_points"] * 4, 4), "forceScale": arr(positive, limits["total_points"] * 2, 2),
         "elasticEdges": arr(object_schema({"left": point, "right": point, "compliance": nonnegative,
             "residualScale": positive, "continuousTolerance": nonnegative, "evidence": evidence}), limits["contacts"]),
-        "evidence": evidence})
+        "correctionActuators":arr(actuator,limits["total_points"]),"evidence": evidence})
+    # Legacy physical plans remain usable without carrying an actuator.
+    result["required"].remove("correctionActuators")
+    return result
+
 
 
 def functions(namespace, operation, policy):
@@ -96,10 +103,106 @@ def functions(namespace, operation, policy):
                     expression=operator("sub", coordinate(V("index")), R(op=C("add"), args=Concat(List(constant(At(V("rest"), V("index")))),
                         Map(V("members"), G(V("item"), "/expression"))))), source=Map(V("members"), G(V("item"), "/source"))),
                 "actual-additive-continuous-planar-displacement-authority")), "index")
+    def span_dt(end_index,sampled=V("sampled")):
+        clock=G(sampled,"/times")
+        return _rational(At(clock,end_index),offset=_rational(At(clock,Z("sub",end_index,C(1))),scale=C(-1)),floating=True)
+
+    target=V("target")
+    define("correction-actuator",["artwork","target"],L([
+        ("dynamics",G(V("artwork"),"/dynamics")),
+        ("region",call("region",V("artwork"),G(target,"/region"))),
+        ("matches",Filter(G(V("dynamics"),"/correctionActuators",C([])),Both(
+            Q("eq",G(V("item"),"/region"),G(target,"/region")),Q("eq",G(V("item"),"/point"),G(target,"/point"))))),
+        ("actuator",At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),"one-enrolled-planar-actuator-per-controlled-point"),C(0))),
+    ],Require(Both(Q("eq",Q("in",G(target,"/point"),G(V("region"),"/anchors")),C(False)),
+        Q("eq",G(V("actuator"),"/coordinateUnit"),C("px")),Q("eq",G(V("actuator"),"/velocityUnit"),C("px/s")),
+        Q("eq",G(V("actuator"),"/forceUnit"),C("image-coordinate-load")),
+        Q("gt",G(V("actuator"),"/maximumForce"),C(0.0)),Q("gt",G(V("actuator"),"/positionTolerance"),C(0.0)),
+        Q("le",G(V("actuator"),"/positionTolerance"),C(policy["maximumDisplacement"])),
+        Q("gt",G(V("actuator"),"/velocityTolerance"),C(0.0)),
+        Q("gt",Len(G(V("actuator"),"/evidence")),C(0)),
+        _all(G(V("actuator"),"/evidence"),Q("in",V("item"),G(V("dynamics"),"/evidence")))),
+        V("actuator"),"bounded-unanchored-native-planar-actuator-with-enrolled-force-units-and-evidence")))
+
+    axis=V("axis");point=G(target,"/globalPoint");knot=G(target,"/frame")
+    coordinate_index=Z("add",Z("mul",point,C(2)),axis)
+    previous_pose=At(G(V("priorSolved"),"/frames"),knot)
+    position_delta=A("sub",At(G(target,"/position"),axis),At(At(G(previous_pose,"/points"),point),axis))
+    velocity_delta=A("sub",At(G(target,"/velocity"),axis),At(G(previous_pose,"/velocity"),coordinate_index))
+    knots=_flat(Map(V("targets"),L([("actuator",call("correction-actuator",V("artwork"),target))],
+        _flat(Map(C([0,1]),L([("delta",position_delta),("velocityDelta",velocity_delta)],
+            List(R(frame=knot,index=coordinate_index,offset=V("delta")),
+                R(frame=Z("sub",knot,C(1)),index=coordinate_index,offset=A("sub",V("delta"),A("mul",span_dt(knot),V("velocityDelta")))))), "axis"))), "target"))
+    # Sparse desired displacement. The endpoint and its predecessor are
+    # zero offsets so backward-difference kinematics give a zero terminal
+    # velocity perturbation without a post-solve splice.
+    define("correction-offset",["knots","edit","frame","index"],L([
+        ("matching",Filter(V("knots"),Both(Q("eq",G(V("item"),"/frame"),V("frame")),Q("eq",G(V("item"),"/index"),V("index"))))),
+        ("offset",T(Q("eq",Len(V("matching")),C(0)),C(0.0),G(At(V("matching"),C(0)),"/offset")))],
+        Require(Both(_all(V("matching"),Q("eq",G(V("item"),"/offset"),V("offset"))),
+            T(Either(Q("le",V("frame"),G(V("edit"),"/firstFrame")),
+                Q("ge",V("frame"),Z("sub",G(V("edit"),"/lastFrameExclusive"),C(1)))),
+                Q("eq",V("offset"),C(0.0)),C(True))),V("offset"),"compatible-exact-target-knots-and-closed-planar-actuator-cuts")))
+    define("correction-dv",["knots","sampled","edit","frame","index"],T(Q("le",V("frame"),G(V("edit"),"/firstFrame")),C(0.0),
+        A("div",A("sub",call("correction-offset",V("knots"),V("edit"),V("frame"),V("index")),
+            call("correction-offset",V("knots"),V("edit"),Z("sub",V("frame"),C(1)),V("index"))),span_dt(V("frame")))))
+
+    controlled=Filter(V("targets"),Q("eq",G(V("item"),"/globalPoint"),Z("div",V("index"),C(2))))
+    loading=L([("selected",controlled)],T(Q("eq",Len(V("selected")),C(0)),C(0.0),L([
+        ("actuator",call("correction-actuator",V("artwork"),At(V("selected"),C(0)))),
+        ("current",call("correction-dv",V("knots"),V("sampled"),V("edit"),V("step"),V("index"))),
+        ("old",call("correction-dv",V("knots"),V("sampled"),V("edit"),Z("sub",V("step"),C(1)),V("index"))),
+        ("damped",A("mul",A("exp",A("neg",A("mul",G(V("dynamics"),"/damping"),V("dt")))),V("old"))),
+        ("load",A("div",A("sub",V("current"),V("damped")),A("mul",V("dt"),At(G(V("dynamics"),"/inverseMass"),V("index"))))),
+    ],Require(Q("le",A("abs",V("load")),G(V("actuator"),"/maximumForce")),V("load"),
+        "actual-derived-planar-command-within-enrolled-load-limit"))))
+    point_command=Map(C([0,1]),At(V("command"),coordinate_index),"axis")
+    command=L([("dt",span_dt(V("step"))),("command",Map(Range(C(0),V("extent")),loading,"index"))],
+        Require(_all(V("targets"),Q("le",Call("style.norm",point_command),
+            G(call("correction-actuator",V("artwork"),target),"/maximumForce")),"target"),
+            V("command"),"actual-planar-command-resultant-within-enrolled-load-limit"))
+    define("correction-loads",["artwork","sampled","targets","edit","priorSolved"],L([
+        ("dynamics",G(V("artwork"),"/dynamics")),
+        ("extent",Z("mul",G(V("artwork"),"/pointCount"),C(2))),
+        ("authority",Require(Both(Q("eq",Len(G(V("priorSolved"),"/frames")),Len(G(V("sampled"),"/times"))),
+            Q("eq",Len(G(V("dynamics"),"/inverseMass")),V("extent")),
+            _all(G(V("dynamics"),"/inverseMass"),Q("gt",V("item"),C(0.0))),
+            Q("ge",G(V("dynamics"),"/damping"),C(0.0))),C(True),"actual-physical-parent-clock-and-positive-diagonal-image-metric")),
+        ("knots",knots),
+    ],R(firstStep=Z("add",G(V("edit"),"/firstFrame"),C(1)),lastStep=G(V("edit"),"/lastFrameExclusive"),
+        values=Map(Range(Z("add",G(V("edit"),"/firstFrame"),C(1)),Z("add",G(V("edit"),"/lastFrameExclusive"),C(1))),
+            command,"step"),
+        method=C("closed-sparse-kinematic-knot-diagonal-mass-damping-feed-forward"),
+        forceUnit=C("image-coordinate-load"),authority=C("bounded-enrolled-actuators-not-original-Motion-law"),
+        continuousLoadTransferProved=C(False))))
+
+    point_value=At(G(V("pose"),"/points"),point)
+    measured_velocity=Map(C([0,1]),At(G(V("pose"),"/velocity"),coordinate_index),"axis")
+    define("verify-physical-correction",["artwork","targets","solved","loads"],L([
+        ("checks",Map(V("targets"),L([
+            ("actuator",call("correction-actuator",V("artwork"),target)),
+            ("pose",At(G(V("solved"),"/frames"),knot)),
+            ("positionError",Call("style.norm",Call("style.sub",point_value,G(target,"/position")))),
+            ("velocityError",Call("style.norm",Call("style.sub",measured_velocity,G(target,"/velocity"))))],
+            R(region=G(target,"/region"),point=G(target,"/point"),frame=knot,positionErrorPx=V("positionError"),
+                velocityErrorPxPerSecond=V("velocityError"),evidence=G(V("actuator"),"/evidence"),
+                passed=Both(Q("le",V("positionError"),G(V("actuator"),"/positionTolerance")),
+                    Q("le",V("velocityError"),G(V("actuator"),"/velocityTolerance"))))),"target"))
+    ],Require(Both(G(V("solved"),"/converged"),_all(V("checks"),G(V("item"),"/passed"))),
+        Merge(V("solved"),R(kinematicControls=V("targets"),
+            physicalCorrection=R(loads=V("loads"),targetChecks=V("checks"),discreteCoupledMechanicsVerified=C(True),
+                continuousLoadTransferProved=C(False)))),
+        "actual-post-solve-planar-actuation-must-attain-targets-and-close-mechanical-obligations")))
+
     steps = Map(Range(C(1), Len(G(V("sampled"), "/times"))), L([
         ("start", At(G(V("sampled"), "/times"), Z("sub", V("step"), C(1)))), ("end", At(G(V("sampled"), "/times"), V("step")))],
         R(time=_rational(V("start"), floating=True), dt=_rational(V("end"), offset=_rational(V("start"), scale=C(-1)), floating=True),
-            damping=G(V("dynamics"), "/damping"), forces=Map(Range(C(0), V("extent")), C(0.0)), forceExpressions=V("forces"), potentialExpression=C(None),
+            damping=G(V("dynamics"), "/damping"),
+            forces=T(T(Q("eq",V("loads"),C(None)),C(False),Both(Q("ge",V("step"),G(V("loads"),"/firstStep")),
+                Q("le",V("step"),G(V("loads"),"/lastStep")))),
+                At(G(V("loads"),"/values"),Z("sub",V("step"),G(V("loads"),"/firstStep"))),
+                Map(Range(C(0), V("extent")), C(0.0))),
+            forceExpressions=V("forces"), potentialExpression=C(None),
             inverseMass=R(diagonal=G(V("dynamics"), "/inverseMass")), massMatrix=C(None), coordinateUnits=G(V("receiver"), "/qBinding/coordinateUnits"),
             stateScale=G(V("dynamics"), "/stateScale"), forceScale=G(V("dynamics"), "/forceScale"), constraints=V("constraints"),
             controlReceipts=G(V("sampled"), "/calls"), trajectory=R(interpolation=C("cubic-hermite")), collisionGeometry=C(None),
@@ -109,7 +212,9 @@ def functions(namespace, operation, policy):
         List(R(index=V("index"), value=At(V("rest"), V("index"))), R(index=Z("add", V("extent"), V("index")), value=C(0.0)))), "axis")), "point")), "region"))
     initial = R(coordinates=V("rest"), velocity=G(V("dynamics"), "/initialVelocity"), multipliers=C([]))
     states = Concat(List(G(V("cycle"), "/initial")), Map(G(V("cycle"), "/frames"), G(V("item"), "/state")))
-    define("dynamic-plan", ["artwork", "sampled", "receiver"], L([
+    define("dynamic-plan", ["artwork", "sampled", "receiver"],
+        call("dynamic-plan-with-loads",V("artwork"),V("sampled"),V("receiver"),C(None)))
+    define("dynamic-plan-with-loads", ["artwork", "sampled", "receiver", "loads"], L([
         ("dynamics", Require(Q("ne", G(V("artwork"), "/dynamics", C(None)), C(None)), G(V("artwork"), "/dynamics"),
             "actual-planar-metric-and-material-evidence-for-state-dependent-forces")),
         ("points", call("rest", V("artwork"))), ("rest", _flat(V("points"))), ("extent", Len(V("rest"))),
@@ -126,7 +231,7 @@ def functions(namespace, operation, policy):
         ("constraints", Concat(Map(call("constraints", V("artwork"), C([])), static_constraint, "row"),
             _flat(Map(V("checked"), G(V("item"), "/constraints"))), Map(G(V("dynamics"), "/elasticEdges"), edge, "edge"), displaced)),
     ],R(cycleInput=R(initial=initial,stateScale=G(V("dynamics"),"/stateScale"),fixed=fixed,steps=steps),
-        constraints=V("constraints"))))
+        constraints=V("constraints"),loads=V("loads"))))
     define("dynamic-solve", ["artwork", "sampled", "receiver"], L([
         ("prepared",call("dynamic-plan",V("artwork"),V("sampled"),V("receiver"))),
         ("cycle",G(native_invocation(namespace,operation,G(V("prepared"),"/cycleInput")),"/result"))],

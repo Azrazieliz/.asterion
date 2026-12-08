@@ -138,6 +138,54 @@ class NativeArtworkAlgebra(unittest.TestCase):
         self.assertEqual(result, [old[1], old[2], updated])
         self.assertEqual(self.evaluate("artwork.merge-targets", {"prior": old, "updates": []}), old)
 
+    def test_force_correction_derives_real_closed_commands_and_respects_enrolled_bounds(self):
+        points=[[0.,0.],[2.,0.],[0.,2.]]
+        actuator={"region":"ink","point":0,"coordinateUnit":"px","velocityUnit":"px/s",
+            "forceUnit":"image-coordinate-load","maximumForce":0.5,"positionTolerance":1e-8,
+            "velocityTolerance":1e-8,"evidence":["signed-actuator-calibration"]}
+        artwork={"pointCount":3,"regions":[{"id":"ink","anchors":[],"pointOffset":0,
+            "points":[{"position": p} for p in points]}],
+            "contacts":[],"dynamics":{"inverseMass":[1.]*6,"damping":0.,"evidence":["signed-actuator-calibration"],
+                "correctionActuators":[actuator],"initialVelocity":[0.]*6,"stateScale":[1.]*12,
+                "forceScale":[1.]*6,"elasticEdges":[]}}
+        baseline={"frames":[{"points":points,"velocity":[0.]*6} for _ in range(5)]}
+        sampled={"times":[{"numerator":k,"denominator":1} for k in range(5)],"fields":[],"calls":[]}
+        target={"region":"ink","point":0,"globalPoint":0,"frame":1,"position":[.125,0.],"velocity":[.125,0.]}
+        edit={"firstFrame":0,"lastFrameExclusive":4}
+        inputs={"artwork":artwork,"sampled":sampled,"targets":[target],"edit":edit,"priorSolved":baseline}
+        loads=self.evaluate("artwork.correction-loads",inputs)
+        self.assertEqual(loads["values"],[[.125,0.,0.,0.,0.,0.],[-.25,0.,0.,0.,0.,0.],
+            [.125,0.,0.,0.,0.,0.],[0.,0.,0.,0.,0.,0.]])
+        self.assertFalse(loads["continuousLoadTransferProved"])
+        prepared=self.evaluate("artwork.dynamic-plan-with-loads",{"artwork":artwork,"sampled":sampled,
+            "receiver":{"qBinding":{"coordinateUnits":["px"]*6}},"loads":loads})
+        for step,law in zip(prepared["cycleInput"]["steps"],loads["values"]):
+            self.assertEqual(step["forces"],law)
+            self.assertEqual(step["forceExpressions"][0],{"op":"add","args":[{"op":"constant","value":0.0}]})
+        # Independently integrate the authored unit metric and exact clock:
+        # commands really move the point and return both cut derivatives.
+        position=velocity=0.
+        observed=[]
+        for step in prepared["cycleInput"]["steps"]:
+            velocity+=step["forces"][0]*step["dt"]
+            position+=velocity*step["dt"]
+            observed.append((position,velocity))
+        self.assertEqual(observed,[(.125,.125),(0.,-.125),(0.,0.),(0.,0.)])
+        proposed={"converged":True,"frames":deepcopy(baseline["frames"])}
+        for index,(position,velocity) in enumerate(observed,1):
+            proposed["frames"][index]["points"]=[[position,0.],*points[1:]]
+            proposed["frames"][index]["velocity"][0]=velocity
+        self.assertTrue(self.evaluate("artwork.verify-physical-correction",{"artwork":artwork,
+            "targets":[target],"solved":proposed,"loads":loads})["physicalCorrection"]["targetChecks"][0]["passed"])
+        invalid=deepcopy(inputs)
+        invalid["artwork"]["dynamics"]["correctionActuators"][0]["maximumForce"]=.2
+        with self.assertRaisesRegex(Exception,"within-enrolled-load-limit"):
+            self.evaluate("artwork.correction-loads",invalid)
+        invalid=deepcopy(inputs)
+        invalid["targets"][0]["velocity"]=[.25,0.]
+        with self.assertRaisesRegex(Exception,"closed-planar-actuator-cuts"):
+            self.evaluate("artwork.correction-loads",invalid)
+
     def test_native_kinematic_cut_locks_adjacent_derivatives_and_nonselected_regions(self):
         from asterion.owned.animation_correction_native import animation_correction_functions
         functions = animation_correction_functions("authored-regression", {"operation": "produce/planar"})
