@@ -1,4 +1,6 @@
 """Exact-source portable music measurements and separate metrical hypotheses."""
+from math import isfinite
+
 from .contracts import OwnedFault
 from .production_native import length, native_invocation, resource_functions, scoped_request
 from .resolver_native import at, bind, branch, call, compare, const, get, record, require, var
@@ -26,7 +28,16 @@ def observation_policy(profile, codec, sample_rate):
     }
     if any(type(value) is not int or value <= 0 for value in positives.values()):
         raise OwnedFault("invalid_resource_profile", "Music observation limits must be actual positive declared counts")
-    return {**positives, **{key: override.get(key, default) for key, default in {
+    adaptive=override.get("adaptivePulse")
+    if adaptive is not None:
+        counts={"maximumStatesPerAttack","maximumMissingPerLink","maximumPaths"}
+        reals={"maximumLogTempoChange","tempoChangePenalty","missingPulsePenalty"}
+        if (not isinstance(adaptive,dict) or set(adaptive)!=counts|reals or
+                any(type(adaptive[key]) is not int or adaptive[key]<(0 if key=="maximumMissingPerLink" else 1) for key in counts) or
+                any(type(adaptive[key]) not in (int,float) or not isfinite(adaptive[key]) or adaptive[key]<=0 for key in reals) or
+                adaptive["maximumMissingPerLink"]>16):
+            raise OwnedFault("invalid_resource_profile","Adaptive pulse needs explicit admitted path extents and timing penalties")
+    return {**positives, "adaptivePulse":adaptive, **{key: override.get(key, default) for key, default in {
         "minimumTempoBpm": 45.0, "maximumTempoBpm": 220.0, "minimumPulseCorrelation": 0.4,
         "minimumPulseMargin": 0.1, "minimumSpectralHz": 50.0, "maximumSpectralHz": 5500.0,
         "referenceA4Hz": 440.0, "minimumFlux": 0.001, "onsetMadMultiplier": 3.0, "minimumChangeContrast": 0.3,
@@ -35,8 +46,8 @@ def observation_policy(profile, codec, sample_rate):
 
 def acquire_contract(operation):
     from ..knowledge_providers import ordinary_contract
-    c = ordinary_contract("sound", operation, ["resource", "originalSha256", "track", "selectPulseHypothesis"],
-        ["observation", "source", "beatCalibration"], nullable=["track", "selectPulseHypothesis"])
+    c = ordinary_contract("sound", operation, ["resource", "originalSha256", "track", "selectPulseHypothesis","selectAdaptivePulse"],
+        ["observation", "source", "beatCalibration"], nullable=["track", "selectPulseHypothesis","selectAdaptivePulse"])
     c["outputs"]["observation"].update(semantic_id="asterion:sound/observed-musical-structure",
         native_type="asterion:native-musical-observation")
     c["outputs"]["beatCalibration"].update(semantic_id="asterion:sound/source-beat-clock",
@@ -53,6 +64,8 @@ def observation_program(namespace, plan, operations):
     original_sha = {"op":"bytes.sha256", "value":original_bytes}
     hypotheses = get(var("observed"), "/pulse/hypotheses")
     selector = get(inputs, "/selectPulseHypothesis", None)
+    adaptive=get(var("observed"),"/adaptivePulse/hypotheses",[])
+    adaptive_selector=get(inputs,"/selectAdaptivePulse",None)
     calibration = branch(compare("eq", selector, const(None)), record(
         state=const("not-explicitly-selected"), hypotheses=hypotheses, selected=const(None),
         mayAssignTranscriptionFacts=const(False), musicalClockKnown=const(False)),
@@ -61,6 +74,12 @@ def observation_program(namespace, plan, operations):
                 sourceSha256=sha, coordinate=const("source-sample-index-from-first-decoded-frame"),
                 musicalClockKnown=const(False), mayAssignTranscriptionFacts=const(False)),
             "pulse-alignment-must-select-an-actual-native-hypothesis"))
+    calibration=branch(compare("eq",adaptive_selector,const(None)),calibration,
+        require({"op":"and","items":[compare("eq",selector,const(None)),compare("ge",adaptive_selector,const(0)),
+            compare("lt",adaptive_selector,length(adaptive))]},
+            record(state=const("selected-observation-hypothesis"),mode=const("adaptive-pulse-trajectory"),hypotheses=adaptive,
+                selected=at(adaptive,adaptive_selector),sourceSha256=sha,coordinate=const("source-sample-index-from-first-decoded-frame"),
+                musicalClockKnown=const(False),mayAssignTranscriptionFacts=const(False)),"select-one-actual-adaptive-pulse-trajectory"))
     body = bind([
         ("metadata", get({"op":"native.query", "request":scoped_request(handle, operation=const("resourceInfo"),
             id=get(handle, "/object"))}, "/info")),

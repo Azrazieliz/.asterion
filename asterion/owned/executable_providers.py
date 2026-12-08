@@ -625,7 +625,7 @@ class ExecutableNativeConstructor:
                     plans.append({**plan,"operation":music_observation,"kind":"native-original-music-observation",
                         "entries":{"decode":native_entries["impulse_decode"],"measure":measurement},
                         "maximum_source_bytes":profile["maximum_source_bytes"],"mode":"deterministic",
-                        "input_defaults":{"track":None,"selectPulseHypothesis":None},
+                        "input_defaults":{"track":None,"selectPulseHypothesis":None,"selectAdaptivePulse":None},
                         "contract":music_observation_contract(music_observation)})
                     audio_observation_operations[label]=music_observation
                     native_entries["export_flac"]=codec(prefix+"flac","flac",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,
