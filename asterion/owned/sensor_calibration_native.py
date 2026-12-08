@@ -227,7 +227,7 @@ def calibration_program(namespace,plan,operations):
             Q("ge",Len({"op":"unique","value":heldworks}),C(4)),
             Q("eq",Len(Filter(heldworks,Q("in",V("item"),fitworks))),C(0))),C(True),"source-work-disjoint-fit-and-held-out-calibration")),
         ("result",Map(C([0,1,2]),call("fitChannel",fit,held,channel,policy),"channel")),
-        ("candidate",R(calibration=asset,metrics=result,conditionalResidualChecksPassed=admission,
+        ("candidate",R(schema=C("asterion.sensor-calibration-candidate/1"),calibration=asset,metrics=result,conditionalResidualChecksPassed=admission,
             observations=V("observations"),document=R(source=V("docHandle"),sha256=G(V("docInfo"),"/sha256")),
             fitPolicy=policy,canonicalWrite=C(False),independentAcceptance=C("pending"),
             requiresTransportRevision=Q("ne",G(spectral,"/sensorResponse"),C(transport["sensorResponse"])))),
