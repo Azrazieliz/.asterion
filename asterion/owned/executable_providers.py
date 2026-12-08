@@ -1031,7 +1031,10 @@ class ExecutableNativeConstructor:
             assembly.data["gestureAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-gesture-acquisition"]
         if item.derivative == "E09":
             from .series_research_native import research_policy, reasoning_program, reconciliation_program
-            investigation = research_policy(assets.get("series_research"))
+            investigation = research_policy(assets.get("series_research"),assets.get("portrait_reference_calibration"))
+            portrait_calibration=investigation.get("portraitCalibration")
+            if portrait_calibration is not None and not set(portrait_calibration["evidence"])<=set(item.evidence_roots):
+                raise OwnedFault("permission_denied","Cross-original portrait calibration is outside the actual E09 acquisition evidence")
             reasoning = "creator.research.reason"
             reconciliation = "creator.research.reconcile"
             assembly.program(reasoning, reasoning_program(investigation),
