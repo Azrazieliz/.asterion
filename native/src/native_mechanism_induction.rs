@@ -1209,12 +1209,106 @@ fn measurement_copy_size(bytes:u64,extent:&mut u64,cap:u64,b:&mut Budget<'_>)->R
     *extent=extent.checked_add(bytes).filter(|n|*n<=cap).ok_or("E_RESOURCE_EXHAUSTED: bounded extracted measurement workspace")?;
     b.charge(bytes.div_ceil(32)+1,0)
 }
+// Measurement operators are bounded deterministic observations of the exact
+// retained source value. The declaration supplies an operator/coordinate,
+// never its measured result; the ordinary typed induction contract still
+// decides whether a resulting value has the required meaning and unit.
+fn measurement_extract(value:&Value,extract:&Value,b:&mut Budget<'_>)->Result<Value>{
+    b.branch()?;
+    let fields=extract.as_object().ok_or("E_TYPE: actual measurement extractor")?;
+    let kind=operative::field(extract,"kind")?;
+    let exact=|keys:&[&str]|fields.len()==keys.len()&&keys.iter().all(|key|fields.contains_key(*key));
+    let index=|key:&str|->Result<usize>{Ok(usize::try_from(extract[key].as_u64().ok_or("E_TYPE: bounded measured index")?)?)};
+    let numeric=|v:&Value|->Result<f64>{
+        if v.is_u64()&&v.as_u64().unwrap()>(1u64<<53)||v.is_i64()&&v.as_i64().unwrap().unsigned_abs()>(1u64<<53){
+            return Err("E_TYPE: measured number exceeds exact scalar representation".into());
+        }
+        v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: finite actual measured number required".into())
+    };
+    let sequence=||value.as_array().ok_or_else(||"E_TYPE: measured native sequence required".into());
+    match kind{
+        "length" if exact(&["kind"])=>{
+            let count=if let Some(rows)=value.as_array(){rows.len()}else if let Some(text)=value.as_str(){b.charge(text.len()as u64,0)?;text.chars().count()}
+                else{return Err("E_TYPE: measured sequence or literal text length".into());};
+            Ok(json!(count))
+        },
+        "component" if exact(&["kind","index"])=>{
+            let row=sequence()?.get(index("index")?).ok_or("E_RANGE: actual measurement component")?;
+            value_bytes(row,b.limits.memory_bytes/8,0)?;Ok(row.clone())
+        },
+        "semantic-row" if exact(&["kind","key","identity","field"])=>{
+            let key=operative::field(extract,"key")?;
+            let field=operative::field(extract,"field")?;
+            let identity=&extract["identity"];
+            if key.is_empty()||key.len()>256||field.is_empty()||field.len()>256||
+                !(identity.is_string()||identity.is_u64()||identity.is_i64()){
+                return Err("E_TYPE: exact measured semantic row identity".into());
+            }
+            let mut selected=None;
+            for row in sequence()?{
+                b.branch()?;
+                if row.get(key)==Some(identity){
+                    if selected.is_some(){return Err("E_EVIDENCE: ambiguous measured semantic row".into());}
+                    selected=Some(row.get(field).ok_or("E_PATH: actual semantic measurement field")?);
+                }
+            }
+            let selected=selected.ok_or("E_EVIDENCE: actual semantic measurement row absent")?;
+            value_bytes(selected,b.limits.memory_bytes/8,0)?;Ok(selected.clone())
+        },
+        "scalar-range" if exact(&["kind","start","end"])=>{
+            let text=value.as_str().ok_or("E_TYPE: exact literal measured text")?;
+            let start=index("start")?;let end=index("end")?;
+            b.charge(text.len()as u64,0)?;
+            if start>=end||end>text.chars().count(){return Err("E_RANGE: actual literal scalar range".into());}
+            let selected=text.chars().skip(start).take(end-start).collect::<String>();
+            if selected.len()as u64>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: measured literal range".into());}
+            Ok(json!(selected))
+        },
+        "mean"|"rms"|"mask-fraction" if exact(&["kind"])=>{
+            let rows=sequence()?;
+            if rows.is_empty(){return Err("E_EVIDENCE: empty actual measured sequence".into());}
+            let mut scale=0.0f64;let mut positive=0usize;
+            for row in rows{
+                b.charge(1,0)?;
+                if kind=="mask-fraction"{
+                    if row.as_bool().ok_or("E_TYPE: actual boolean region mask")?{positive+=1;}
+                }else{scale=scale.max(numeric(row)?.abs());}
+            }
+            if kind=="mask-fraction"{return Ok(json!(positive as f64/rows.len()as f64));}
+            if scale==0.0{return Ok(json!(0.0));}
+            let mut sum=0.0;
+            for row in rows{
+                b.charge(1,0)?;let x=numeric(row)?/scale;
+                sum+=(if kind=="rms"{x*x}else{x})/rows.len()as f64;
+            }
+            let measured=scale*if kind=="rms"{sum.max(0.0).sqrt()}else{sum};
+            if !measured.is_finite(){return Err("E_NUMERIC: extracted measurement is not finite".into());}
+            Ok(json!(measured))
+        },
+        "difference"|"point-distance" if exact(&["kind","left","right"])=>{
+            let rows=sequence()?;
+            let left=rows.get(index("left")?).ok_or("E_RANGE: first actual measured sample")?;
+            let right=rows.get(index("right")?).ok_or("E_RANGE: second actual measured sample")?;
+            let measured=if kind=="difference"{numeric(right)?-numeric(left)?}else{
+                let a=left.as_array().ok_or("E_TYPE: first actual point")?;
+                let z=right.as_array().ok_or("E_TYPE: second actual point")?;
+                if a.len()!=z.len()||a.is_empty()||a.len()>16{return Err("E_TYPE: equal bounded measured point dimension".into());}
+                let mut distance=0.0f64;
+                for (x,y) in a.iter().zip(z){b.charge(1,0)?;distance=distance.hypot(numeric(y)?-numeric(x)?);}
+                distance
+            };
+            if !measured.is_finite(){return Err("E_NUMERIC: extracted sample relationship is not finite".into());}
+            Ok(json!(measured))
+        },
+        _=>Err("E_TYPE: unsupported or malformed bounded source measurement extractor".into())
+    }
+}
 fn measurement_value(template:&Value,role:&str,context:&mut MeasurementContext<'_,'_,'_>,b:&mut Budget<'_>,depth:u32)->Result<Value>{
     b.branch()?;
     if depth>b.limits.depth.min(48){return Err("E_LIMIT: measured role structure depth".into());}
     if let Some(fields)=template.as_object(){
         if fields.contains_key("sourceRoot")&&fields.contains_key("pointer"){
-            if fields.len()!=2{return Err("E_EVIDENCE: measured role references contain no candidate values".into());}
+            if fields.len()!=2&&!(fields.len()==3&&fields.contains_key("extract")){return Err("E_EVIDENCE: measured role references contain no candidate values".into());}
             let root=operative::field(template,"sourceRoot")?;
             let pointer=operative::field(template,"pointer")?;
             if !context.allowed.contains(root)||root==context.plan_root||pointer.len()>4096{
@@ -1244,14 +1338,22 @@ fn measurement_value(template:&Value,role:&str,context:&mut MeasurementContext<'
                 ("native-original-observation",json!(operative::digest("native-measurement-observer-receipt",perception)?))
             };
             let value=source.pointer(pointer).ok_or("E_PATH: declared original measurement is unavailable")?;
-            let binding=json!({"planRoot":context.plan_root,"observation":context.observation,"role":role,
+            let raw_bytes=value_bytes(value,context.cap,0)?;
+            let extracted=template.get("extract").map(|extract|measurement_extract(value,extract,b)).transpose()?;
+            let actual=extracted.as_ref().unwrap_or(value);
+            let mut binding=json!({"planRoot":context.plan_root,"observation":context.observation,"role":role,
                 "sourceRoot":root,"sourceWork":context.work,"pointer":pointer,"kind":kind,
-                "valueDigest":operative::digest("native-measured-role-value",value)?,"observerReceiptDigest":receipt});
-            let bytes=value_bytes(value,context.cap,0)?.checked_add(value_bytes(&binding,context.cap,0)?)
+                "valueDigest":operative::digest("native-measured-role-value",actual)?,"observerReceiptDigest":receipt});
+            if let Some(extract)=template.get("extract"){
+                b.charge(raw_bytes.div_ceil(16)+1,0)?;
+                binding["extraction"]=extract.clone();
+                binding["originalValueDigest"]=json!(operative::digest("native-measured-original-value",value)?);
+            }
+            let bytes=value_bytes(actual,context.cap,0)?.checked_add(value_bytes(&binding,context.cap,0)?)
                 .ok_or("E_LIMIT: extracted role extent")?;
             measurement_copy_size(bytes,context.extent,context.cap,b)?;
             context.used.insert(root.to_owned());context.groups.extend(groups);context.bindings.push(binding);
-            return Ok(value.clone());
+            return Ok(actual.clone());
         }
         if fields.is_empty(){return Err("E_EVIDENCE: empty measurement role must come from an observed source".into());}
         let mut result=Map::new();
@@ -1824,6 +1926,19 @@ mod discovery_fixtures{
         assert!(measurement_value(&json!({"actual":99}),"/output",&mut context,&mut b,0).is_err());
         assert!(measurement_value(&json!({"sourceRoot":root,"pointer":"/native/perception/receipt"}),"/output",&mut context,&mut b,0).is_err());
         assert!(measurement_value(&json!({"sourceRoot":"ungranted","pointer":"/native/observations/measured/value"}),"/output",&mut context,&mut b,0).is_err());
+        Ok(())
+    }
+    #[test]
+    fn source_measurement_extracts_actual_multimodal_values_without_fabricated_observations()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        assert_eq!(measurement_extract(&json!([3.0,3.0]),&json!({"kind":"rms"}),&mut b)?,json!(3.0));
+        assert_eq!(measurement_extract(&json!([true,false,true,false]),&json!({"kind":"mask-fraction"}),&mut b)?,json!(0.5));
+        assert_eq!(measurement_extract(&json!([[0,0],[3,4]]),&json!({"kind":"point-distance","left":0,"right":1}),&mut b)?,json!(5.0));
+        assert_eq!(measurement_extract(&json!([1,4,9]),&json!({"kind":"difference","left":1,"right":2}),&mut b)?,json!(5.0));
+        assert_eq!(measurement_extract(&json!("aé日b"),&json!({"kind":"scalar-range","start":1,"end":3}),&mut b)?,json!("é日"));
+        assert_eq!(measurement_extract(&json!([{"id":"b","value":7},{"id":"a","value":9}]),&json!({"kind":"semantic-row","key":"id","identity":"a","field":"value"}),&mut b)?,json!(9));
+        assert!(measurement_extract(&json!([1,2]),&json!({"kind":"mean","result":99}),&mut b).is_err());
+        assert!(measurement_extract(&json!([{"id":"a","value":1},{"id":"a","value":2}]),&json!({"kind":"semantic-row","key":"id","identity":"a","field":"value"}),&mut b).is_err());
         Ok(())
     }
     #[test]
