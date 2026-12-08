@@ -131,14 +131,14 @@ impl Retention<'_,'_>{
 }
 
 impl NativeSession{
-    pub(super) fn task_stage(&self,host:&Value,call:&operative::tasks::StageCall,cancel:Arc<AtomicBool>)->Result<operative::tasks::StageOutcome>{
+    pub(super) fn task_stage(&self,host:&Value,call:&operative::tasks::StageCall,cancel:Arc<AtomicBool>,available:&Limits)->Result<operative::tasks::StageOutcome>{
         use operative::tasks::{StageStatus,StageOutcome,TaskReadBinding,Policy};
-        let mut requested=call.resources.limits();requested.depth=requested.depth.min(self.host_limits.depth);requested.branches=requested.branches.min(self.host_limits.branches);
+        let mut requested=call.resources.limits().intersection(available);requested.depth=requested.depth.min(self.host_limits.depth);requested.branches=requested.branches.min(self.host_limits.branches);
         let limits=self.limits_for(&json!({"budget":requested}))?;
         let retained=call.host_resident_bytes()?.checked_add(crate::native_program::value_bytes(host,limits.memory_bytes,0)?)
             .filter(|bytes|*bytes<=limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: captured task and host request retention")?;
         let policy=host.get("schedulerPolicy").map(|value|serde_json::from_value::<Policy>(value.clone())).transpose()?.unwrap_or_default();
-        let binding=TaskReadBinding::for_call_bounded(PathBuf::from(operative::field(host,"journal")?),policy,call,limits.memory_bytes-retained)?;
+        let binding=TaskReadBinding::for_call_limited(PathBuf::from(operative::field(host,"journal")?),policy,call,limits.memory_bytes-retained,&limits)?;
         let mut retained=retained.checked_add(binding.resident_bytes()?).filter(|bytes|*bytes<=limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: task read capability retention")?;
         let stream=if call.prior.streams.contains_key("entry"){"entry"}else{call.prior.streams.keys().next().ok_or("E_CONTEXT: recorded task seed stream")?};
         let direct=super::direct_experience::is_direct(&call.spec);

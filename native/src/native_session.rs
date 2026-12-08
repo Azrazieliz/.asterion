@@ -757,15 +757,16 @@ impl NativeSession {
                 // These host entrypoints create their own Budget. Only lend
                 // the remaining work rather than spending the parent wire and
                 // argument-copy allowances again in the child.
-                if matches!(method.as_str(),"nativeTask"|"nativeTransaction"|"nativeEvolution"){
+                if matches!(method.as_str(),"nativeTask"|"nativeTransaction"|"nativeEvolution")&&
+                    !(method=="nativeTask"&&q["operation"]=="run"){
                     limits.work=limits.work.checked_sub(b.work).ok_or("E_RESOURCE_EXHAUSTED: delegated host work")?;
                 }
                 let mut host=q.clone();host["budget"]=serde_json::to_value(limits)?;
                 match method.as_str(){
                     "nativeTask" if host["operation"]=="run"=>{
                         if !self.compute{return Err("E_PERMISSION: trusted native execution capability required for a task stage".into());}
-                        let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>|self.task_stage(&host,call,live);
-                        crate::native_tasks::run_next(&host,cancel,&mut execute)
+                        let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>,available:&Limits|self.task_stage(&host,call,live,available);
+                        crate::native_tasks::run_next_metered(&host,cancel.clone(),&mut b,&mut execute)
                     }
                     "nativeTask"=>crate::native_tasks::request(&host,&cancel),
                     "nativeConstruct"=>b.with_memory_cap(scoped_memory,|b|crate::native_construct::construct_metered(&host,&cancel,b)),

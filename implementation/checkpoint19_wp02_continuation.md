@@ -209,3 +209,7 @@ The actual Java cache importer/exporter holds a scoped shared-process credit bef
 ### Durable task persistence live overlap
 
 Persisting a task result now subtracts the actual live captured inputs, SQLite allowance, outcome tree and inline or streamed output ownership before calling admission and journal writers. An independent failure fixture checks exact observed work, restored outer limits and an unchanged historical checkpoint. Interrupted lease cleanup separately subtracts the retained lease/diagnostic; a task hash pass is charged before hashing. No fixture was executed.
+
+### Aggregate durable stage execution and cleanup
+
+The connected native task run and derivative action now share the caller's existing work/read/output ledger across claim, execution, validation and persistence. The actual engine receives the smaller remaining grant, including its task-local streamed-output catalogue. An error or cancellation settles observed execution work/read bytes; an unreadable receipt retains its admitted bound. Interruption cleanup spends a slice set aside before claim, not a fresh full grant, and never promotes output. The direct remembering path reconciles its stage's actual read consumption instead of refunding only the outer receipt while leaving its shared counter overcharged. Future fault-source assertions cover valid, out-of-grant and absent interrupted receipts.

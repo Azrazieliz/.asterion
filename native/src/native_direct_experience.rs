@@ -148,19 +148,29 @@ impl NativeSession{
         }
         let attempt=journal.claim_task(operative::field(&host,"worker")?,id,&admission,b)?;
         let Some(lease)=attempt.lease else{return Err(format!("E_PENDING: direct invocation {id} is not runnable: {}",json!(attempt.pending)).into());};
-        // Reserve before execution, keeping the complete ceiling on an error
-        // without an authenticated outcome. No cancellation refunds work.
-        b.charge(spec.resources.work,spec.resources.read_bytes)?;
+        // A stage's independent byte meter is reconciled into the outer
+        // meter once. Reserving then subtracting only the outer receipt used
+        // to leave a shared ReadMeter charged for unread bytes.
+        let mut stage=spec.resources.limits();
+        if stage.work>b.limits.work.saturating_sub(b.work)||stage.read_bytes>b.limits.read_bytes.saturating_sub(b.read_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: direct stage work or reads after claim".into());
+        }
+        let retained=spec.resident_bytes()?.checked_add(crate::native_program::value_bytes(&host,b.limits.memory_bytes,0)?)
+            .ok_or("E_LIMIT: retained host specification during ordinary execution")?;
+        let memory=b.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: direct execution and retained specification")?;
+        stage.memory_bytes=stage.memory_bytes.min(memory);
         b.output_bytes=b.output_bytes.checked_add(spec.resources.output_bytes).filter(|bytes|*bytes<=b.limits.output_bytes)
             .ok_or("E_RESOURCE_EXHAUSTED: direct operation output reservation")?;
         let stage_cancel=Arc::new(AtomicBool::new(cancel.load(Ordering::Acquire)));
         let clock=StageClock::start()?;
         let mut watchdog=Watchdog::start(PathBuf::from(operative::field(&host,"journal")?),&lease.call,cancel.clone(),stage_cancel.clone())?;
-        let returned=self.task_stage(&host,&lease.call,stage_cancel.clone());
+        let returned=self.task_stage(&host,&lease.call,stage_cancel.clone(),&stage);
         let timing=clock.elapsed();
         let result=(||->Result<()> {
+            let observed=match &returned{Ok(outcome)=>Some((outcome.work,outcome.read_bytes)),
+                Err(error)=>operative::sandbox::failed_work(error.as_ref())};
+            crate::native_tasks::settle_stage_work(b,&stage,observed)?;
             let outcome=returned?;
-            if stage_cancel.load(Ordering::Acquire){return Err("E_CANCELLED: remembered ordinary operation".into());}
             let streamed=outcome.receipt["accounting"]["streamedOutputBytes"].as_u64().ok_or("E_EVIDENCE: actual ordinary streamed-output accounting")?;
             let content=outcome.outputs.iter().try_fold(0u64,|sum,output|->Result<u64>{sum.checked_add(output.extent()?).ok_or_else(||"E_LIMIT: direct output extent".into())})?;
             let inline=outcome.outputs.iter().try_fold(0u64,|sum,output|->Result<u64>{sum.checked_add(output.bytes.len()as u64).ok_or_else(||"E_LIMIT: direct inline output extent".into())})?;
@@ -169,9 +179,9 @@ impl NativeSession{
             if outcome.work>spec.resources.work||outcome.read_bytes>spec.resources.read_bytes||emitted>spec.resources.output_bytes{
                 return Err("E_EVIDENCE: ordinary operation returned an out-of-grant resource observation".into());
             }
-            b.work-=spec.resources.work-outcome.work;b.read_bytes-=spec.resources.read_bytes-outcome.read_bytes;
             b.output_bytes-=spec.resources.output_bytes-emitted;
-            journal.complete(&lease,outcome,timing?,&admission,b)?;Ok(())
+            if stage_cancel.load(Ordering::Acquire){return Err("E_CANCELLED: remembered ordinary operation".into());}
+            b.with_memory_cap(memory,|b|journal.complete(&lease,outcome,timing?,&admission,b))?;Ok(())
         })();
         watchdog.stop();
         if let Err(error)=result{

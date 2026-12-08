@@ -42,8 +42,8 @@ pub(super) struct OutputSet{
     values:Mutex<BTreeMap<String,Arc<StreamedOutput>>>,
 }
 impl OutputSet{
-    pub(super) fn new(call:&StageCall)->Self{Self{namespace:call.spec.entry.namespace.clone(),revision:call.spec.entry.revision.clone(),
-        maximum:call.resources.output_bytes,metadata_limit:call.resources.memory_bytes/32,written:AtomicU64::new(0),values:Mutex::new(BTreeMap::new())}}
+    pub(super) fn new(call:&StageCall,memory:u64,output:u64)->Self{Self{namespace:call.spec.entry.namespace.clone(),revision:call.spec.entry.revision.clone(),
+        maximum:call.resources.output_bytes.min(output),metadata_limit:call.resources.memory_bytes.min(memory)/32,written:AtomicU64::new(0),values:Mutex::new(BTreeMap::new())}}
     pub(super) fn resident_bytes(&self)->Result<u64>{let values=self.values.lock().map_err(|_|"E_INTERNAL: actual task stream registry")?;
         let mut bytes=4096u64;for(key,value)in values.iter(){bytes=bytes.checked_add(value.resident_bytes()?+key.len()as u64+256).ok_or("E_LIMIT: streamed output metadata")?;}Ok(bytes)
     }

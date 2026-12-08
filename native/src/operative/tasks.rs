@@ -790,13 +790,19 @@ impl Journal{
 #[derive(Clone)]
 pub struct TaskReadBinding{root:PathBuf,policy:Policy,task:String,checkpoint:String,stage:u64,fence:u64,claim:String,artifacts:Arc<BTreeMap<String,Artifact>>,outputs:Arc<stream::OutputSet>}
 impl TaskReadBinding{
-    pub fn for_call(root:PathBuf,policy:Policy,call:&StageCall)->Self{Self{root,policy,task:call.spec.id.clone(),checkpoint:call.checkpoint_digest.clone(),stage:call.prior.stage,
-        fence:call.fence,claim:call.idempotence_key.clone(),artifacts:Arc::new(call.artifacts.clone()),outputs:Arc::new(stream::OutputSet::new(call))}}
+    pub fn for_call(root:PathBuf,policy:Policy,call:&StageCall)->Self{
+        Self::for_call_slice(root,policy,call,&call.resources.limits())
+    }
+    fn for_call_slice(root:PathBuf,policy:Policy,call:&StageCall,limits:&Limits)->Self{Self{root,policy,task:call.spec.id.clone(),checkpoint:call.checkpoint_digest.clone(),stage:call.prior.stage,
+        fence:call.fence,claim:call.idempotence_key.clone(),artifacts:Arc::new(call.artifacts.clone()),outputs:Arc::new(stream::OutputSet::new(call,limits.memory_bytes,limits.output_bytes))}}
     pub fn for_call_bounded(root:PathBuf,policy:Policy,call:&StageCall,maximum:u64)->Result<Self>{
+        Self::for_call_limited(root,policy,call,maximum,&call.resources.limits())
+    }
+    pub(crate) fn for_call_limited(root:PathBuf,policy:Policy,call:&StageCall,maximum:u64,limits:&Limits)->Result<Self>{
         let mut retained=Retained(std::mem::size_of::<Self>()as u64+4096);
         for text in [&call.spec.id,&call.checkpoint_digest,&call.idempotence_key]{retained.text(text)?;}
         for(id,artifact)in &call.artifacts{retained.add(256)?;retained.text(id)?;retained.artifact(artifact)?;}
-        if retained.0>maximum{return Err("E_RESOURCE_EXHAUSTED: task-local read binding retention".into());}Ok(Self::for_call(root,policy,call))
+        if retained.0>maximum{return Err("E_RESOURCE_EXHAUSTED: task-local read binding retention".into());}Ok(Self::for_call_slice(root,policy,call,limits))
     }
     pub fn resident_bytes(&self)->Result<u64>{let mut r=Retained(std::mem::size_of::<Self>()as u64+4096);
         r.add(self.root.as_os_str().as_encoded_bytes().len()as u64)?;for text in [&self.task,&self.checkpoint,&self.claim]{r.text(text)?;}

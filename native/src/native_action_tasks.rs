@@ -244,9 +244,9 @@ impl NativeSession{
             "resume"=>{journal.resume(id,&admission,b)?;progress(&journal,id,b)},
             "recover"=>{journal.recover_task(id,&admission,b)?;progress(&journal,id,b)},
             "run"=>{
-                drop(journal);host["task"]=json!(id);host["operation"]=json!("run");host["budget"]=serde_json::to_value(remaining(b)?)?;
-                let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>|self.task_stage(&host,call,live);
-                crate::native_tasks::run_next(&host,cancel,&mut execute)
+                drop(journal);drop(spec);drop(admission);host["task"]=json!(id);host["operation"]=json!("run");host["budget"]=serde_json::to_value(remaining(b)?)?;
+                let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>,available:&Limits|self.task_stage(&host,call,live,available);
+                crate::native_tasks::run_next_metered(&host,cancel,b,&mut execute)
             },
             "result"=>self.restore_action_task(&journal,&spec,q,b,&cancel),
             _=>Err("E_UNSUPPORTED: bound derivative task operation".into()),

@@ -154,47 +154,150 @@ fn request_report(q:&Value,cancel:&AtomicBool,effect:Option<crate::host::WireEff
 /// cannot authorize publication; all outputs first enter immutable task state.
 /// A stopped or interrupted stage retains only its last durable checkpoint.
 pub fn run_next(q:&Value,outer:Arc<AtomicBool>,execute:&mut dyn FnMut(&StageCall,Arc<AtomicBool>)->Result<StageOutcome>)->Result<Value>{
+    let mut budget=Budget::new(limits(q)?,&outer);
+    // Older trusted adapters did not receive an attenuated budget. They
+    // may run only when their entire declared callback slice is admitted.
+    run_next_metered(q,outer.clone(),&mut budget,&mut |call,live,available|{
+        if call.resources.work>available.work||call.resources.read_bytes>available.read_bytes||
+            call.resources.memory_bytes>available.memory_bytes||call.resources.output_bytes>available.output_bytes{
+            return Err("E_RESOURCE_EXHAUSTED: task callback declares more than the remaining host slice".into());
+        }
+        execute(call,live)
+    })
+}
+pub(crate) fn run_next_metered(q:&Value,outer:Arc<AtomicBool>,b:&mut Budget<'_>,
+    execute:&mut dyn FnMut(&StageCall,Arc<AtomicBool>,&Limits)->Result<StageOutcome>)->Result<Value>{
     mutation(q)?;if q["executionAuthorized"]!=true{return Err("E_PERMISSION: separately authorized execution phase required".into());}
-    let mut b=Budget::new(limits(q)?,&outer);let mut journal=Journal::open(operative::field(q,"journal")?,policy(q)?,true,&mut b)?;
-    let a=NativeAdmission::new(q)?;let after=q.get("after").filter(|v|!v.is_null()).map(|v|serde_json::from_value::<QueueCursor>(v.clone())).transpose()?;
-    let attempt=if let Some(id)=q["task"].as_str(){journal.claim_task(operative::field(q,"worker")?,id,&a,&mut b)?}
-        else{journal.claim(operative::field(q,"worker")?,after,&a,&mut b)?};
-    let Some(lease)=attempt.lease else{return Ok(json!({"status":"pending","after":attempt.after,"reasons":attempt.pending,"executed":false}))};
+    let saved=b.limits.clone();
+    let result=run_next_inner(q,outer,b,execute);
+    b.limits=saved;
+    result
+}
+fn subtract_budget(remaining:&Limits,b:&Budget<'_>)->Result<Limits>{
+    let mut free=remaining.clone();
+    free.work=free.work.checked_sub(b.work).ok_or("E_RESOURCE_EXHAUSTED: aggregate task work")?;
+    free.read_bytes=free.read_bytes.checked_sub(b.read_bytes).ok_or("E_RESOURCE_EXHAUSTED: aggregate task reads")?;
+    free.output_bytes=free.output_bytes.checked_sub(b.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: aggregate task outputs")?;
+    free.branches=free.branches.checked_sub(b.branches).ok_or("E_RESOURCE_EXHAUSTED: aggregate task branches")?;
+    Ok(free)
+}
+fn run_next_inner(q:&Value,outer:Arc<AtomicBool>,b:&mut Budget<'_>,
+    execute:&mut dyn FnMut(&StageCall,Arc<AtomicBool>,&Limits)->Result<StageOutcome>)->Result<Value>{
+    let allowance=limits(q)?;let mut total=b.limits.clone();
+    total.work=total.work.min(b.work.saturating_add(allowance.work));
+    total.read_bytes=total.read_bytes.min(b.read_bytes.saturating_add(allowance.read_bytes));
+    total.output_bytes=total.output_bytes.min(b.output_bytes.saturating_add(allowance.output_bytes));
+    total.branches=total.branches.min(b.branches.saturating_add(allowance.branches));
+    total.depth=total.depth.min(allowance.depth);
+    total.memory_bytes=total.memory_bytes.min(allowance.memory_bytes);
+    let extent=crate::native_program::value_bytes(q,total.memory_bytes,0)?;
+    let input_and_admission=extent.checked_mul(4).and_then(|n|n.checked_add(65536))
+        .ok_or("E_LIMIT: retained task request and admission projection")?;
+    total.memory_bytes=total.memory_bytes.checked_sub(input_and_admission)
+        .ok_or("E_RESOURCE_EXHAUSTED: retained task runner input and source admission")?;
+    b.limits=total.clone();
+    b.charge(extent.div_ceil(16)+1,0)?;
+    let free=subtract_budget(&total,b)?;
+    // Set aside part of this same operation grant before durable claim.
+    // Cleanup can survive cancellation, but it does not mint a new budget.
+    let mut cleanup_limits=free.clone();
+    cleanup_limits.work=free.work/8;cleanup_limits.read_bytes=free.read_bytes/8;
+    if cleanup_limits.work<128{return Err("E_RESOURCE_EXHAUSTED: cannot retain a task cleanup grant".into());}
+    b.limits.work-=cleanup_limits.work;b.limits.read_bytes-=cleanup_limits.read_bytes;
+    let mut journal=Journal::open(operative::field(q,"journal")?,policy(q)?,true,b)?;
+    let a=NativeAdmission::new(q)?;
+    let after=q.get("after").filter(|v|!v.is_null()).map(|v|serde_json::from_value::<QueueCursor>(v.clone())).transpose()?;
+    let attempt=if let Some(id)=q["task"].as_str(){journal.claim_task(operative::field(q,"worker")?,id,&a,b)?}
+        else{journal.claim(operative::field(q,"worker")?,after,&a,b)?};
+    let Some(lease)=attempt.lease else{return Ok(json!({"status":"pending","after":attempt.after,"reasons":attempt.pending,"executed":false,"budget":b.receipt()}))};
     let stage_cancel=Arc::new(AtomicBool::new(outer.load(Ordering::Acquire)));
     let mut observation=tasks::AttemptObservation::default();
     let execution=(||->Result<tasks::TaskState>{
+        let available=subtract_budget(&b.limits,b)?;
+        let mut stage=lease.call.resources.limits().intersection(&available);
+        // Keep real room for re-authentication and persistence after the
+        // callback. The trusted adapter lowers its actual invocation to
+        // this slice, not just its eventual reported resource counts.
+        stage.work=stage.work.min(available.work-available.work/4);
+        stage.read_bytes=stage.read_bytes.min(available.read_bytes-available.read_bytes/4);
+        b.check()?;
         let clock=tasks::StageClock::start()?;
         let mut watchdog=tasks::Watchdog::start(PathBuf::from(operative::field(q,"journal")?),&lease.call,outer.clone(),stage_cancel.clone())?;
-        let returned=execute(&lease.call,stage_cancel.clone());
+        let returned=execute(&lease.call,stage_cancel.clone(),&stage);
         let timing=clock.elapsed();
         observation.timing=timing.as_ref().ok().cloned();
         let response=match returned{
             Ok(outcome)=>{
                 observation.work=Some(outcome.work);observation.read_bytes=Some(outcome.read_bytes);
                 observation.complete_execution=true;
-                observation.output_bytes=outcome.outputs.iter().try_fold(0u64,|sum,artifact|
-                    artifact.extent().ok().and_then(|bytes|sum.checked_add(bytes)));
+                settle_stage_work(b,&stage,Some((outcome.work,outcome.read_bytes)))?;
+                let (inline,streamed)=outcome.outputs.iter().try_fold((0u64,0u64),|(inline,streamed),artifact|->Result<_>{
+                    let bytes=artifact.extent()?;
+                    if artifact.stream.is_some(){Ok((inline,streamed.checked_add(bytes).ok_or("E_LIMIT: staged stream extent")?))}
+                    else{Ok((inline.checked_add(bytes).ok_or("E_LIMIT: staged inline extent")?,streamed))}
+                })?;
+                let emitted=inline.checked_add(streamed.max(outcome.receipt["accounting"]["streamedOutputBytes"].as_u64().unwrap_or(0)))
+                    .ok_or("E_LIMIT: actual task spool and inline output")?;
+                observation.output_bytes=Some(emitted);
+                b.output_bytes+=emitted.min(stage.output_bytes);
+                if emitted>stage.output_bytes{return Err("E_INTEGRITY: task callback exceeded admitted output bytes".into());}
                 if stage_cancel.load(Ordering::Acquire){Err(watchdog.reason().unwrap_or_else(||"E_CANCELLED: task stage".into()).into())}
-                else{let mut persistence=Budget::new(limits(q)?,&stage_cancel);journal.complete(&lease,outcome,timing?,&a,&mut persistence)}
+                else{journal.complete(&lease,outcome,timing?,&a,b)}
             }
             Err(error)=>{
-                if let Some((work,reads))=operative::sandbox::failed_work(error.as_ref()){
+                let measured=operative::sandbox::failed_work(error.as_ref());
+                if let Some((work,reads))=measured{
                     observation.work=Some(work);observation.read_bytes=Some(reads);
                 }
+                settle_stage_work(b,&stage,measured)?;
+                // The failed adapter has no authenticated output receipt.
+                // Its admitted spool+inline allowance is not recycled here.
+                b.output_bytes+=stage.output_bytes;
                 Err(error)
             },
         };
         watchdog.stop();response
     })();
     match execution{
-        Ok(state)=>Ok(json!({"status":state.status,"task":state,"stageExecuted":true,"canonicalPublication":false})),
+        Ok(state)=>Ok(json!({"status":state.status,"task":state,"stageExecuted":true,"canonicalPublication":false,"budget":b.receipt()})),
         Err(error)=>{
-            // Cleanup is separately bounded and cannot promote any output. A
-            // cancelled invocation must still release its durable reservation.
-            let cleanup_cancel=AtomicBool::new(false);let mut cleanup=Budget::new(limits(q)?,&cleanup_cancel);
+            b.limits=total;
+            let cleanup_cancel=AtomicBool::new(false);
+            let shared=b.read_meter();
+            let mut cleanup=match shared.as_ref(){Some(reads)=>Budget::with_reads(cleanup_limits,&cleanup_cancel,reads.clone()),
+                None=>Budget::new(cleanup_limits,&cleanup_cancel)};
             let reason=json!({"error":error.to_string(),"unpublishedOutputs":"discarded","retry":"explicit resume or rebase"});
-            match journal.abandon_observed(&lease,&reason,&observation,&mut cleanup){Ok(state)=>Ok(json!({"status":state.status,"task":state,"incomplete":true,"reason":reason,"canonicalPublication":false})),
+            let stopped=journal.abandon_observed(&lease,&reason,&observation,&mut cleanup);
+            b.record_observed(cleanup.work,cleanup.read_bytes,shared.is_some())?;
+            match stopped{Ok(state)=>Ok(json!({"status":state.status,"task":state,"incomplete":true,"reason":reason,
+                "canonicalPublication":false,"budget":b.receipt()})),
                 Err(cleanup_error)=>Err(format!("E_PENDING: stage stopped ({error}); durable cleanup requires recovery ({cleanup_error})").into())}
         }
+    }
+}
+pub(crate) fn settle_stage_work(b:&mut Budget<'_>,stage:&Limits,observed:Option<(u64,u64)>)->Result<()>{
+    let (work,reads)=observed.unwrap_or((stage.work,stage.read_bytes));
+    // An ABI/adapter fault cannot restore spend by submitting an invalid
+    // receipt. Charge the admitted prefix and fail closed before persistence.
+    b.record_observed(work.min(stage.work),reads.min(stage.read_bytes),false)?;
+    if work>stage.work||reads>stage.read_bytes{return Err("E_INTEGRITY: task callback exceeded admitted work or reads".into());}
+    Ok(())
+}
+
+#[cfg(test)]
+mod future_aggregate_stage_fixtures{
+    use super::*;
+    #[test]fn cancelled_or_unreadable_stage_receipts_cannot_refund_resource_spend()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        b.charge(111,13)?;
+        let mut stage=Limits::default();stage.work=100;stage.read_bytes=200;
+        cancel.store(true,Ordering::Release);
+        settle_stage_work(&mut b,&stage,Some((5,11)))?;
+        assert_eq!((b.work,b.read_bytes),(116,24));
+        assert!(settle_stage_work(&mut b,&stage,Some((101,23))).is_err());
+        assert_eq!((b.work,b.read_bytes),(216,47));
+        settle_stage_work(&mut b,&stage,None)?;
+        assert_eq!((b.work,b.read_bytes),(316,247));
+        Ok(())
     }
 }
