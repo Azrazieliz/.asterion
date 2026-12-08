@@ -607,11 +607,15 @@ class Assembly:
             elif payload.get("pixels"):
                 codec = {"schema": "asterion.codec/1", "format": "png", "input": "media", "layout": "NCHW", "sampleDomain": "signed-unit"}
                 media = G(V("sourceNative"), "/pixels")
-            elif payload.get("vertices") and payload.get("faces"):
+            elif payload.get("vertices") and (payload.get("faces") or payload.get("triangles")):
                 codec = {"schema": "asterion.codec/1", "format": "glb", "input": "media"}
-                media = R(parts=List(Obj(Filter(Entries(V("sourceNative")),
-                    Q("in", At(V("item"), C(0)), C(["vertices", "faces", "normals", "uv", "uvSets", "material", "joints", "weights"]))))),
-                    skeleton=G(V("sourceNative"), "/skeleton", C({})), materials=G(V("sourceNative"), "/materials", C([])))
+                # Give the codec the signed flat native authority, not a legacy
+                # part projection that silently changes modern skin and morphs.
+                media = Obj(Filter(Entries(V("sourceNative")),
+                    Q("in", At(V("item"), C(0)), C(["id", "name", "vertices", "faces", "triangles", "normals", "tangents",
+                        "uv", "uvSets", "texcoords", "colors", "material", "materials", "faceMaterials", "joints", "joint_indices",
+                        "weights", "skeleton", "inverse_bind_matrices", "matrixConvention", "morphTargets", "morph_targets",
+                        "morphWeights", "morph_weights", "transform", "space", "deformation"]))))
             elif payload.get("samples") and payload.get("sampleRate"):
                 codec = {"schema": "asterion.codec/1", "format": "wav", "input": "media", "layout": "TC",
                          "sampleRate": payload["sampleRate"], "bitDepth": payload.get("bitDepth", 24), "sampleDomain": "signed-unit"}

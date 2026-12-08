@@ -416,8 +416,192 @@ fn mesh_normal_rates(positions:&[f32],velocities:&[f32],faces:&Value,b:&mut Budg
     })();
     b.release(scratch);result
 }
+// A Knowledge representation may be a single independently owned surface,
+// not an E03 scene or a legacy array of GLB parts. Lower its modern schema
+// without touching the retained object or transferring a source scene.
+fn flat_matrix(value:&Value,convention:&Value)->Result<Vec<f32>>{
+    let matrix=native_array(value,4)?;
+    if matrix.len()!=16{return Err("E_SHAPE: actual flat native 4-by-4 matrix".into());}
+    match convention.as_str(){
+        Some("column-major")=>Ok(matrix),
+        Some("row-major")|None=>{
+            let mut column_major=Vec::with_capacity(16);
+            for column in 0..4{for row in 0..4{column_major.push(matrix[row*4+column]);}}
+            Ok(column_major)
+        },
+        _=>Err("E_TYPE: actual native matrix convention".into()),
+    }
+}
+fn flat_material(value:&Value)->Result<Value>{
+    let source=value.get("gltf").unwrap_or(value);
+    if !source.is_object(){return Err("E_TYPE: actual independent material".into());}
+    let mut result=if value.get("gltf").is_some()||source.get("pbrMetallicRoughness").is_some(){source.clone()}
+        else{let mut result=json!({"pbrMetallicRoughness":{}});for key in ["name","alphaMode","alphaCutoff","doubleSided"]{
+            if let Some(v)=source.get(key){result[key]=v.clone();}
+        } result};
+    if let Some(id)=value["id"].as_str(){result["name"]=json!(id);}
+    let has_gltf_material=value.get("gltf").is_some()||value.get("pbrMetallicRoughness").is_some();
+    for (field,key) in [("base_color","baseColorFactor"),("metallic","metallicFactor"),("roughness","roughnessFactor")]{
+        if let Some(v)=value.get(field).or_else(|| if field=="base_color"{value.get("baseColor")}else{None}){
+            result["pbrMetallicRoughness"][key]=v.clone();
+        }
+    }
+    if !has_gltf_material&&result.pointer("/pbrMetallicRoughness/metallicFactor").is_none(){result["pbrMetallicRoughness"]["metallicFactor"]=json!(0.);}
+    if let Some(emissive)=value.get("emissive"){result["emissiveFactor"]=emissive.clone();}
+    if !has_gltf_material&&result.get("alphaMode").is_none()
+        &&result.pointer("/pbrMetallicRoughness/baseColorFactor/3").and_then(Value::as_f64).is_some_and(|v|v<1.){
+        result["alphaMode"]=json!("BLEND");
+    }
+    for key in ["normalTexture","metallicRoughnessTexture","occlusionTexture","emissiveTexture"]{
+        if value.get(key).is_some()||source.get(key).is_some()||source["pbrMetallicRoughness"].get(key).is_some(){
+            return Err("E_CAPABILITY: independent material needs a locally reconstructible conventional texture closure".into());
+        }
+    }
+    if let Some(extensions)=source.get("extensions"){
+        let extensions=extensions.as_object().ok_or("E_TYPE: actual independent material extension catalog")?;
+        if extensions.iter().any(|(key,value)|!matches!(key.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength")||!value.is_object()){
+            return Err("E_CAPABILITY: independent material has an unsupported conventional extension".into());
+        }
+        result["extensions"]=json!(extensions);
+    }
+    if value["unlit"]==true{result["extensions"]["KHR_materials_unlit"]=json!({});}
+    if let Some(texture)=value.get("texture_rgba").or_else(||value.get("baseTexture")).or_else(||value.get("nativeTexture")){
+        if !texture.get("shape").is_some_and(Value::is_array)||!texture.get("values").is_some_and(Value::is_array)
+            ||["sampler","texCoord","uvSet","offset","scale","rotation"].into_iter().any(|key|texture.get(key).is_some()){
+            return Err("E_CAPABILITY: independent base texture needs owned HWC bytes and the default sampler mapping".into());
+        }
+        result["nativeTexture"]=texture.clone();
+    }else if result.pointer("/pbrMetallicRoughness/baseColorTexture").is_some(){
+        return Err("E_DEPENDENCY: actual independent material lacks its original base-image closure".into());
+    }
+    Ok(result)
+}
+fn flat_surface(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use std::collections::{BTreeMap,BTreeSet};
+    if mesh.get("parts").is_some()||mesh.get("components").is_some()||mesh.get("timeline").is_some(){
+        return Err("E_CONFLICT: independent flat surface has competing geometry or timeline".into());
+    }
+    let faces=mesh.get("faces").or_else(||mesh.get("triangles")).ok_or("E_TYPE: actual independent triangle incidence")?;
+    if mesh.get("faces").zip(mesh.get("triangles")).is_some_and(|(a,t)|a!=t){
+        return Err("E_CONFLICT: flat native face aliases".into());
+    }
+    let name=mesh.get("name").or_else(||mesh.get("id")).and_then(Value::as_str).filter(|v|!v.is_empty()).unwrap_or("Surface");
+    let mut part=json!({"name":name,"vertices":mesh["vertices"],"faces":faces});
+    for key in ["normals","tangents","uv","material","faceMaterials","weights","morphTargets","morph_targets","morphWeights","morph_weights"]{
+        if let Some(value)=mesh.get(key){part[key]=value.clone();}
+    }
+    if let Some(texcoords)=mesh.get("texcoords").or_else(||mesh.get("uvSets")){
+        if mesh.get("uvSets").zip(mesh.get("texcoords")).is_some_and(|(a,t)|a!=t){return Err("E_CONFLICT: flat native UV catalog aliases".into());}
+        part["texcoords"]=texcoords.clone();
+    }
+    if let Some(colors)=mesh.get("colors"){
+        part["colors"]=if colors.is_array(){json!({"0":colors})}else{colors.clone()};
+    }
+    if let Some(transform)=mesh.get("transform"){
+        part["flatNodeMatrix"]=json!(flat_matrix(transform,&mesh["matrixConvention"])?);
+    }
+    let mut materials=Vec::new();
+    if let Some(rows)=mesh.get("materials"){
+        let rows=rows.as_array().ok_or("E_TYPE: actual flat native material catalog")?;
+        for material in rows{b.charge(32,c)?;materials.push(flat_material(material)?);}
+    }
+    if mesh["material"].is_object(){
+        let index=materials.len();materials.push(flat_material(&mesh["material"])?);part["material"]=json!(index);
+    }else if mesh["material"].is_null()&&mesh["faceMaterials"].is_null(){
+        let index=materials.len();materials.push(flat_material(&json!({}))?);part["material"]=json!(index);
+    }
+    let authored=mesh.get("joints").map(|v|v.as_array().ok_or("E_TYPE: actual flat joint array")).transpose()?;
+    let modern=authored.and_then(|rows|rows.first()).is_some_and(Value::is_object);
+    let mut skeleton=Vec::new();
+    if modern{
+        let joints=authored.ok_or("E_TYPE: native joint records")?;
+        let matrices=mesh["inverse_bind_matrices"].as_array().filter(|v|v.len()==joints.len()).ok_or("E_SHAPE: actual inverse bind catalog")?;
+        if !matches!(mesh["matrixConvention"].as_str(),Some("row-major"|"column-major")){return Err("E_TYPE: actual inverse bind matrix convention".into());}
+        let mut names=BTreeMap::new();
+        for (i,joint) in joints.iter().enumerate(){
+            b.charge(32,c)?;
+            let id=joint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual immutable joint identity")?;
+            if names.insert(id,i).is_some(){return Err("E_CONFLICT: repeated flat native joint identity".into());}
+        }
+        let mut parents=Vec::new();let mut children=vec![Vec::<usize>::new();joints.len()];let mut available=BTreeSet::new();
+        for (i,joint) in joints.iter().enumerate(){
+            b.charge(32,c)?;
+            let parent=match joint.get("parent").filter(|p|!p.is_null()){
+                None=>None,
+                Some(p)=>Some(if let Some(name)=p.as_str(){*names.get(name).ok_or("E_SCOPE: actual flat joint parent identity")?}
+                    else{p.as_u64().map(usize::try_from).transpose()?.filter(|n|*n<joints.len()).ok_or("E_SCOPE: actual flat joint parent index")?}),
+            };
+            if let Some(parent)=parent{children[parent].push(i);}else{available.insert(i);}
+            parents.push(parent);
+        }
+        let mut order=Vec::new();let mut remap=vec![usize::MAX;joints.len()];
+        while let Some(i)=available.pop_first(){
+            b.charge(64,c)?;remap[i]=order.len();order.push(i);
+            available.extend(children[i].iter().copied());
+        }
+        if order.len()!=joints.len(){return Err("E_TOPOLOGY: actual flat rig cycle".into());}
+        for source in order{
+            b.charge(64,c)?;
+            let joint=&joints[source];
+            let rotation=if let Some(source)=joint.get("rotation"){
+                let mut q=native_array(&json!([source]),4)?;
+                let length=q.iter().map(|x|x*x).sum::<f32>().sqrt();
+                if !length.is_finite()||length<1e-12{return Err("E_RANGE: actual flat joint rotation".into());}
+                for value in &mut q{*value/=length;}json!(q)
+            }else if let Some(angle)=joint["angle"].as_f64(){
+                let axis=native_array(&json!([joint["axis"]]),3)?;let length=axis.iter().map(|x|x*x).sum::<f32>().sqrt();
+                if !angle.is_finite()||angle.abs()>f32::MAX as f64||!length.is_finite()||length<1e-12{return Err("E_RANGE: actual flat joint angle/axis".into());}
+                if let Some(limits)=joint["limits"].as_array(){
+                    if limits.len()!=2||limits[0].as_f64().is_none_or(|v|angle<v)||limits[1].as_f64().is_none_or(|v|angle>v){
+                        return Err("E_CONSTRAINT: actual flat joint limit".into());
+                    }
+                }
+                let half=angle as f32*0.5;let component=half.sin()/length;
+                json!([axis[0]*component,axis[1]*component,axis[2]*component,half.cos()])
+            }else{json!([0.,0.,0.,1.])};
+            skeleton.push(json!({"name":joint["id"],"parent":parents[source].map(|p|remap[p]),
+                "translation":joint.get("translation").cloned().unwrap_or_else(||json!([0.,0.,0.])),
+                "scale":joint.get("scale").cloned().unwrap_or_else(||json!([1.,1.,1.])),
+                "rotation":rotation,"inverse_bind":flat_matrix(&matrices[source],&mesh["matrixConvention"])?}));
+        }
+        let indices=mesh["joint_indices"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: actual flat skin indices")?;
+        let mut lowered=Vec::new();
+        for row in indices{
+            let row=row.as_array().ok_or("E_TYPE: actual flat joint palette row")?;let mut result=Vec::new();
+            for index in row{b.charge(1,c)?;result.push(*remap.get(usize::try_from(index.as_u64().ok_or("E_TYPE: actual flat joint index")?)?)
+                .ok_or("E_SCOPE: actual flat joint index")?);}
+            lowered.push(result);
+        }
+        part["joints"]=json!(lowered);
+    }else{
+        if mesh["joint_indices"].as_array().is_some_and(|v|!v.is_empty()){return Err("E_INCOMPLETE: actual flat modern joint records".into());}
+        if let Some(joints)=authored.filter(|v|!v.is_empty()){
+            part["joints"]=json!(joints);
+            skeleton=mesh["skeleton"].as_array().filter(|v|!v.is_empty()).ok_or("E_INCOMPLETE: actual flat legacy joints")?.clone();
+        }else if let Some(record)=part.as_object_mut(){
+            if part_weights_are_not_empty(record.get("weights")){return Err("E_CONFLICT: flat weight channels without joints".into());}
+            record.remove("weights");
+        }
+    }
+    if mesh["space"]=="world"&&mesh["deformation"]=="final"&&part.get("joints").is_some(){
+        return Err("E_CONFLICT: independent final world coordinates cannot be skinned twice".into());
+    }
+    Ok(json!({"parts":[part],"skeleton":skeleton,"materials":materials}))
+}
+fn part_weights_are_not_empty(value:Option<&Value>)->bool{
+    value.is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty()))
+}
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     b.charge(1,c)?;
+    if mesh.get("vertices").is_some()&&mesh.get("parts").is_none()&&mesh.get("components").is_none(){
+        let native=crate::native_program::value_bytes(mesh,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        let scratch=native.checked_mul(8).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: flat GLB normalization workspace")?;
+        let baseline=b.live_bytes;
+        b.reserve(scratch)?;
+        let result=flat_surface(mesh,b,c).and_then(|lowered|glb(&lowered,b,c));
+        if result.is_ok(){b.release(scratch);}else{b.live_bytes=baseline;}
+        return result;
+    }
     let original=mesh;
     let mechanical_channels=mechanical_glb::lower(mesh,b,c)?;
     let mechanical=mechanical_channels.is_some();
@@ -575,6 +759,56 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
             groups.entry(material).or_default().extend(ids.into_iter().flat_map(u32::to_le_bytes));
         }
         let mut primitive=json!({"attributes":attributes,"mode":4});
+        let mut geometry_morph_weights=None;
+        if let Some(morphs)=part.get("morphTargets").or_else(||part.get("morph_targets")){
+            if part.get("morphTargets").zip(part.get("morph_targets")).is_some_and(|(a,b)|a!=b)
+                ||part.get("morphWeights").zip(part.get("morph_weights")).is_some_and(|(a,b)|a!=b)
+                ||part.get("finalWorldDeformation").is_some(){
+                return Err("E_CONFLICT: incompatible conventional native morph authorities".into());
+            }
+            let morphs=morphs.as_array().filter(|v|v.len()<=256).ok_or("E_LIMIT: actual native morph target extent")?;
+            if !morphs.is_empty(){
+                let mut targets=Vec::new();
+                for target in morphs{
+                    let mut access=serde_json::Map::new();
+                    for (field,semantic) in [("positions","POSITION"),("normals","NORMAL"),("tangents","TANGENT")]{
+                        if let Some(value)=target.get(field){
+                            if attributes.get(semantic).is_none()||(field!="positions"&&part.get(field).is_none()){
+                                return Err("E_CONFLICT: native morph lacks its corresponding authored base attribute".into());
+                            }
+                            let workspace=u64::try_from(byte_extent(&[count,3,8])?)?;
+                            b.reserve(workspace)?;
+                            let retained=u64::try_from(byte_extent(&[count,3,4])?)?.checked_add(256).ok_or("E_LIMIT: retained native morph storage")?;
+                            b.reserve(retained)?;
+                            let emitted=(||->Result<usize>{
+                                b.charge(workspace,c)?;let deltas=native_array(value,3)?;
+                                if deltas.len()!=count.checked_mul(3).ok_or("E_LIMIT: native morph output extent")?{return Err("E_SHAPE: actual native morph vertex incidence".into());}
+                                let raw=deltas.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<_>>();
+                                let bounds=(field=="positions").then(||{
+                                    let min=(0..3).map(|axis|deltas.chunks_exact(3).map(|v|v[axis]).fold(f32::INFINITY,f32::min)).collect::<Vec<_>>();
+                                    let max=(0..3).map(|axis|deltas.chunks_exact(3).map(|v|v[axis]).fold(f32::NEG_INFINITY,f32::max)).collect::<Vec<_>>();
+                                    (json!(min),json!(max))
+                                });
+                                let (min,max)=bounds.map(|(min,max)|(Some(min),Some(max))).unwrap_or((None,None));
+                                append(&raw,5126,"VEC3",count,min,max)
+                            })();b.release(workspace);
+                            access.insert(semantic.into(),json!(emitted?));
+                        }
+                    }
+                    if access.is_empty(){return Err("E_EMPTY: native morph has no actual delta field".into());}targets.push(Value::Object(access));
+                }
+                let weights=part.get("morphWeights").or_else(||part.get("morph_weights"));
+                geometry_morph_weights=Some(if let Some(weights)=weights{
+                    let weights=weights.as_array().filter(|weights|weights.len()==morphs.len()).ok_or("E_SHAPE: actual native morph weights")?;
+                    let weights=native_array(&json!([weights]),morphs.len())?;json!(weights)
+                }else{json!(vec![0.0;morphs.len()])});
+                primitive["targets"]=Value::Array(targets);
+            }else if part.get("morphWeights").or_else(||part.get("morph_weights")).is_some_and(|v|v.as_array().is_none_or(|v|!v.is_empty())){
+                return Err("E_SHAPE: native morph weights do not name actual targets".into());
+            }
+        }else if part.get("morphWeights").or_else(||part.get("morph_weights")).is_some_and(|v|v.as_array().is_none_or(|v|!v.is_empty())){
+            return Err("E_SHAPE: native morph weights without actual native targets".into());
+        }
         if let Some(frames)=part.pointer("/finalWorldDeformation/positions").and_then(Value::as_array){
             let baseline=mesh_normals(&vertices,&part["faces"])?;let mut targets=Vec::new();
             for frame in frames{b.charge(u64::try_from(vertices.len())?,c)?;let positions=native_array(frame,3)?;
@@ -614,8 +848,13 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
             primitives.push(actual);
         }
         b.release(scratch);
-        let mesh_index=meshes.len();meshes.push(json!({"name":part["name"],"primitives":primitives}));
-        let mut node=json!({"mesh":mesh_index,"name":part["name"]});if part["joints"].as_array().is_some_and(|rows|!rows.is_empty()){node["skin"]=json!(0);}nodes.push(node);
+        let mesh_index=meshes.len();let mut definition=json!({"name":part["name"],"primitives":primitives});
+        if let Some(weights)=geometry_morph_weights{definition["weights"]=weights;}
+        meshes.push(definition);
+        let mut node=json!({"mesh":mesh_index,"name":part["name"]});
+        if let Some(matrix)=part.get("flatNodeMatrix"){node["matrix"]=json!(native_array(&json!([matrix]),16)?);}
+        if part["joints"].as_array().is_some_and(|rows|!rows.is_empty()){node["skin"]=json!(0);}
+        nodes.push(node);
     }
     let mesh_nodes=nodes.len();let mut skins=Vec::new();
     if let Some(skeleton)=mesh["skeleton"].as_array().filter(|rows|!rows.is_empty()){
@@ -720,6 +959,13 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     for key in ["samplers","extensionsUsed","extensionsRequired"]{
         if let Some(value)=mesh.pointer(&format!("/sourceGltf/document/{key}")){document[key]=value.clone();}
     }
+    let mut extensions=document["extensionsUsed"].as_array().cloned().unwrap_or_default();
+    for material in document["materials"].as_array().into_iter().flatten(){
+        if let Some(map)=material["extensions"].as_object(){
+            for name in map.keys(){if !extensions.iter().any(|v|v.as_str()==Some(name.as_str())){extensions.push(json!(name));}}
+        }
+    }
+    if !extensions.is_empty(){document["extensionsUsed"]=Value::Array(extensions);}
     // Original extension/native data is retained as explicit editable extras;
     // normative glTF material/rig arrays remain ordinary independent data.
     if let Some(extras)=mesh.get("extras"){document["extras"]=extras.clone();}
@@ -998,6 +1244,57 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
 #[cfg(test)]
 mod wp04_glb_source_tests {
     use super::*;
+    #[test]
+    fn conventional_reader_reopens_the_actually_isolated_modern_rig_and_morph(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<24,1<<23);
+        let id=json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
+        for (convention,bind) in [("row-major",json!([[1,0,0,-2],[0,1,0,-3],[0,0,1,-4],[0,0,0,1]])),
+                ("column-major",json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[-2,-3,-4,1]]))]{
+            let original=json!({"name":"jacket","vertices":[[0,0,0],[1,0,0],[0,1,0],[2,0,0],[3,0,0],[2,1,0]],
+                "triangles":[[0,1,2],[3,4,5]],"faceOwnership":[["body"],["coat"]],
+                "joints":[{"id":"sleeve","parent":"root","translation":[2,3,4]},{"id":"irrelevant","parent":"root"},{"id":"root"}],
+                "joint_indices":[[1],[1],[1],[0,1],[0,2],[0]],"weights":[[1],[1],[1],[1,0],[0.75,0.25],[1]],
+                "inverse_bind_matrices":[bind,id,id],"matrixConvention":convention,
+                "material":{"baseColor":[0.25,0.5,0.75,1.],"metallic":0.0,"roughness":0.6},
+                "colors":[[0.,0.,0.,1.],[0.,0.,0.,1.],[0.,0.,0.,1.],[1.,0.,0.,1.],[0.,1.,0.,1.],[0.,0.,1.,1.]],
+                "morph_targets":[{"id":"sleeve-tighten","positions":[[0.,0.,0.],[0.,0.,0.],[0.,0.,0.],[0.,0.,0.5],[0.,0.,0.],[0.,0.,0.]]}],
+                "morph_weights":[0.4]});
+            let isolated=crate::owned_element::isolate(&original,&json!("coat"),&mut budget,&cancel).unwrap();
+            let (bytes,_)=glb(&isolated,&mut budget,&cancel).unwrap();
+            let opened=gltf::Gltf::from_slice(&bytes).unwrap();
+            let blob=opened.blob.as_deref().unwrap();
+            let mesh=opened.document.meshes().next().unwrap();
+            assert_eq!(opened.document.meshes().len(),1);
+            assert_eq!(mesh.weights(),Some([0.4f32].as_slice()));
+            let primitive=mesh.primitives().next().unwrap();
+            assert_eq!(primitive.material().pbr_metallic_roughness().base_color_factor(),[0.25,0.5,0.75,1.0]);
+            let reader=primitive.reader(|_|Some(blob));
+            assert_eq!(reader.read_positions().unwrap().collect::<Vec<_>>(),vec![[2.,0.,0.],[3.,0.,0.],[2.,1.,0.]]);
+            assert_eq!(reader.read_indices().unwrap().into_u32().collect::<Vec<_>>(),vec![0,1,2]);
+            assert_eq!(reader.read_colors(0).unwrap().into_rgba_f32().next(),Some([1.,0.,0.,1.]));
+            assert_eq!(reader.read_joints(0).unwrap().into_u16().collect::<Vec<_>>(),vec![[1,0,0,0],[1,0,0,0],[1,0,0,0]]);
+            assert_eq!(reader.read_weights(0).unwrap().into_f32().collect::<Vec<_>>(),vec![[1.,0.,0.,0.],[0.75,0.25,0.,0.],[1.,0.,0.,0.]]);
+            assert_eq!(reader.read_morph_targets().next().unwrap().0.unwrap().next(),Some([0.,0.,0.5]));
+            let skin=opened.document.skins().next().unwrap();
+            let joints=skin.joints().collect::<Vec<_>>();
+            assert_eq!(joints.iter().map(|j|j.name().unwrap()).collect::<Vec<_>>(),vec!["root","sleeve"]);
+            assert_eq!(joints[0].children().next().unwrap().index(),joints[1].index());
+            let inverse=skin.reader(|_|Some(blob)).read_inverse_bind_matrices().unwrap().collect::<Vec<_>>();
+            assert_eq!(inverse[1][3],[-2.,-3.,-4.,1.]);
+        }
+    }
+
+    #[test]
+    fn missing_flat_authority_does_not_export_an_invented_rig(){
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(1<<20,1<<20);
+        let data=json!({"vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,2]],"joints":[{"id":"root"}],
+            "matrixConvention":"row-major","joint_indices":[[0],[0],[0]],"weights":[[1],[1],[1]]});
+        let before=budget.live_bytes;
+        assert!(glb(&data,&mut budget,&cancel).is_err());
+        assert_eq!(budget.live_bytes,before);
+    }
+
     #[test]
     fn mechanical_timeline_is_not_silently_discarded_even_with_other_channels() {
         let c=AtomicBool::new(false);

@@ -1047,6 +1047,13 @@ continuation. No other branch is merged or changed.
   joint expressions abstain. Knot impulses are a separate obligation.
   Future positive and violating fixtures were authored, not run.
 
+- K01's conventional export now connects signed independently isolated
+  native 3D surfaces to actual GLB lowering rather than dropping modern
+  attributes in a legacy projection. Actual palette, transforms, named
+  joint tree, inverse binds, morphs, face materials and base texture pixels
+  remain operative. Non-default sampler and other texture closures fail
+  explicitly in this flat route. Independent reopen fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
