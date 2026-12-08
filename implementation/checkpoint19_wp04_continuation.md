@@ -819,6 +819,14 @@ continuation. No other branch is merged or changed.
   declared material solid. See `native/src/native_geometry.rs` and
   `native/src/owned_surface_export.rs`; fixture source not run.
 
+- K01 visual-hull acquisition now reads original registered PNG masks
+  through exact authorized revision, resource, byte extent and hash pins.
+  Native acquisition distinguishes definite foreground/background and
+  antialiased unknown, which neither carves volume nor supplies held-out
+  support. Separate aggregate read/pixel/work budgets and unknown-footprint
+  admission remain active. See `native/src/owned_character_mask.rs`.
+  General unsupervised raw-photo semantics are not implied. Fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

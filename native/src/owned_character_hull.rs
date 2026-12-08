@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_character_triangulation.rs"]mod triangulation;
 #[path="owned_character_appearance.rs"]mod appearance;
 #[path="owned_character_texture_preview.rs"]mod texture_preview;
+#[path="owned_character_mask.rs"]mod mask;
 pub(crate) fn triangulate(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     triangulation::triangulate(request,policy,b,c)
 }
@@ -27,13 +28,34 @@ fn normal(a:Point)->Option<Point>{let n=a[0].hypot(a[1]).hypot(a[2]);(n.is_finit
 fn block(g:Grid,linear:usize)->Grid{[linear%g[0],linear/g[0]%g[1],linear/g[0]/g[1]]}
 fn index(g:Grid,p:Grid)->usize{(p[2]*g[1]+p[1])*g[0]+p[0]}
 
-struct View<'a>{width:usize,height:usize,matrix:Matrix,integral:Vec<u64>,silhouette:Vec<bool>,front_depth:Option<Vec<Option<f64>>>,source:&'a str,heldout:bool}
+struct View<'a>{width:usize,height:usize,matrix:Matrix,integral:Vec<u64>,silhouette:Vec<bool>,
+    unknown:Option<Vec<bool>>,mask_provenance:Value,front_depth:Option<Vec<Option<f64>>>,source:&'a str,heldout:bool}
 impl View<'_>{
     fn area(&self,[x0,y0,x1,y1]:[usize;4])->u64{
         let pitch=self.width+1;
         (self.integral[y1*pitch+x1]-self.integral[y0*pitch+x1])-
             (self.integral[y1*pitch+x0]-self.integral[y0*pitch+x0])
     }
+}
+#[derive(Default)]
+struct FootprintCounts{agreement:usize,overfill:usize,observed:usize,emitted:usize,unknown:usize}
+fn heldout_footprint(view:&View<'_>,projected:&[bool],b:&mut Budget,c:&AtomicBool)->Result<FootprintCounts>{
+    if projected.len()!=view.silhouette.len()||view.unknown.as_ref().is_some_and(|mask|mask.len()!=projected.len()){
+        return Err("E_INTEGRITY: exact heldout footprint raster extent".into());
+    }
+    let mut result=FootprintCounts::default();
+    for (i,(&candidate,&observed)) in projected.iter().zip(&view.silhouette).enumerate(){
+        if i%1024==0{b.charge(u64::try_from((projected.len()-i).min(1024))?.checked_mul(6)
+            .ok_or("E_LIMIT: calibrated heldout Character footprint work")?,c)?;}
+        if view.unknown.as_ref().is_some_and(|mask|mask[i]){
+            result.unknown+=usize::from(candidate);continue;
+        }
+        result.agreement+=usize::from(candidate&&observed);
+        result.overfill+=usize::from(candidate&&!observed);
+        result.observed+=usize::from(observed);
+        result.emitted+=usize::from(candidate);
+    }
+    Ok(result)
 }
 fn free_space(view:&View<'_>,bounds:[usize;4],distant:f64,margin:f64,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let Some(depth)=&view.front_depth else{return Ok(false);};
@@ -97,7 +119,7 @@ fn projection_box(view:&View<'_>,base:Point,cell:f64,near:f64,margin:f64)->Optio
     if x0<0.||y0<0.||x1>view.width as f64||y1>view.height as f64{return None;}
     Some(([x0 as usize,y0 as usize,x1 as usize,y1 as usize],maximum_depth))
 }
-fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<View<'a>>{
+fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,encoded_masks:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<View<'a>>{
     if v["schema"]!="asterion.character-calibrated-silhouette/1"||v["completeSilhouette"]!=true||
         v["pixelConvention"]!="top-left-pixel-cell"||v["units"]!="m"{return Err("E_TYPE: complete registered Character silhouette witness".into());}
     let source=v["evidenceRoot"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact silhouette source root")?;
@@ -107,25 +129,34 @@ fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,b:&mut Budget,c:&AtomicBool)
     *maximum=maximum.checked_sub(pixels).ok_or("E_LIMIT: aggregate silhouette raster evidence pixel grant")?;
     let pitch=width.checked_add(1).ok_or("E_LIMIT: silhouette integral row")?;
     let integral_size=pitch.checked_mul(height.checked_add(1).ok_or("E_LIMIT: silhouette integral height")?).ok_or("E_LIMIT: silhouette integral extent")?;
-    b.reserve(u64::try_from(integral_size)?.checked_mul(8).and_then(|v|v.checked_add(u64::try_from(pixels).ok()?.checked_mul(2)?))
-        .ok_or("E_LIMIT: silhouette mask and directed integral scratch")?)?;
-    let mut silhouette=vec![false;pixels];let mut last=None;
-    let spans=v["spans"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: nonempty actual silhouette runs")?;
-    if spans.len()>count(&p["maximumRunsPerView"])?{return Err("E_LIMIT: actual silhouette run count".into());}
-    for run in spans{
-        let fields=values(run,3)?;let y=count(&fields[0])?;let a=count(&fields[1])?;let z=count(&fields[2])?;
-        if y>=height||a>=z||z>width||last.is_some_and(|(previous,stop)|y<previous||y==previous&&a<stop){
-            return Err("E_SCOPE: ordered disjoint silhouette runs do not match their source extent".into());
+    let run_mask=if v["nativeMask"].is_null(){u64::try_from(pixels)?}else{0};
+    b.reserve(u64::try_from(integral_size)?.checked_mul(8).and_then(|v|v.checked_add(run_mask))
+        .ok_or("E_LIMIT: directed integral and legacy silhouette run mask")?)?;
+    let (silhouette,unknown,mask_provenance)=if !v["nativeMask"].is_null(){
+        let signed=mask::acquire(v,&p["originalMasks"],width,height,encoded_masks,b,c)?;
+        (signed.foreground,Some(signed.unknown),signed.receipt)
+    }else{
+        if !v["nativeMaskInput"].is_null(){return Err("E_EVIDENCE: unbound mask bytes are not a registered silhouette".into());}
+        let mut silhouette=vec![false;pixels];let mut last=None;
+        let spans=v["spans"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual silhouette runs or exact signed original mask")?;
+        if spans.len()>count(&p["maximumRunsPerView"])?{return Err("E_LIMIT: actual silhouette run count".into());}
+        for run in spans{
+            let fields=values(run,3)?;let y=count(&fields[0])?;let a=count(&fields[1])?;let z=count(&fields[2])?;
+            if y>=height||a>=z||z>width||last.is_some_and(|(previous,stop)|y<previous||y==previous&&a<stop){
+                return Err("E_SCOPE: ordered disjoint silhouette runs do not match their source extent".into());
+            }
+            b.charge(u64::try_from(z-a)?.checked_add(8).ok_or("E_LIMIT: actual silhouette run work")?,c)?;
+            silhouette[y*width+a..y*width+z].fill(true);last=Some((y,z));
         }
-        b.charge(u64::try_from(z-a)?.checked_add(8).ok_or("E_LIMIT: actual silhouette run work")?,c)?;
-        silhouette[y*width+a..y*width+z].fill(true);last=Some((y,z));
-    }
+        (silhouette,None,Value::Null)
+    };
     let mut integral=vec![0u64;integral_size];
     for y in 0..height{
         b.charge(u64::try_from(width)?.checked_mul(4).ok_or("E_LIMIT: actual silhouette integral work")?,c)?;
         let mut occupied=0u64;
         for x in 0..width{
-            occupied+=u64::from(silhouette[y*width+x]);
+            let i=y*width+x;
+            occupied+=u64::from(silhouette[i]||unknown.as_ref().is_some_and(|mask|mask[i]));
             integral[(y+1)*pitch+x+1]=integral[y*pitch+x+1]+occupied;
         }
     }
@@ -153,7 +184,7 @@ fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,b:&mut Budget,c:&AtomicBool)
         }
     };
     let heldout=match v["partition"].as_str(){Some("fit")=>false,Some("heldout")=>true,_=>return Err("E_EVIDENCE: explicit view partition".into())};
-    Ok(View{width,height,matrix,integral,silhouette,front_depth,source,heldout})
+    Ok(View{width,height,matrix,integral,silhouette,unknown,mask_provenance,front_depth,source,heldout})
 }
 fn unresolved(reason:&str,context:Value)->Value{
     json!({"state":"unresolved","reason":reason,"details":context,"canonicalMutation":false,"representation":null})
@@ -229,13 +260,19 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     let maximum_overfill=positive(&policy["maximumHeldoutOverfill"])?;
     if smallest_angle>1.||minimum_coverage>1.||maximum_overfill>1.{return Err("E_RANGE: silhouette verification policy".into());}
     let mut pixels=count(&policy["maximumEvidencePixels"])?;
+    let mut encoded_masks=if policy["originalMasks"].is_null(){0}else{count(&policy["originalMasks"]["maximumAggregateEncodedBytes"])?};
+    let mut raw_mask_hashes=BTreeSet::new();
     let mut views=Vec::new();views.try_reserve_exact(raw.len())?;
     let mut roots=BTreeSet::new();let mut fit_captures=BTreeSet::new();let mut check_captures=BTreeSet::new();
     let mut fit_works=BTreeSet::new();let mut check_works=BTreeSet::new();
     for row in raw{
         b.charge(1,c)?;
         if row["frame"]!=frame||row["component"]!=component{return Err("E_SCOPE: actual registered Character frame and identity differ".into());}
-        let observed=view(row,policy,&mut pixels,b,c)?;
+        let observed=view(row,policy,&mut pixels,&mut encoded_masks,b,c)?;
+        if let Some(hash)=row["nativeMask"]["sha256"].as_str(){
+            b.reserve(256)?;
+            if !raw_mask_hashes.insert(hash){return Err("E_EVIDENCE: identical actual PNG masks are not independent registered sources".into());}
+        }
         if !roots.insert(observed.source){return Err("E_EVIDENCE: repeated actual silhouette bytes".into());}
         let (captures,works)=if observed.heldout{(&mut check_captures,&mut check_works)}else{(&mut fit_captures,&mut fit_works)};
         let work=row["sourceWork"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: actual silhouette source work")?;
@@ -302,17 +339,18 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             let [x0,y0,x1,y1]=bounds;
             for y in y0..y1{b.charge(u64::try_from(x1-x0)?,c)?;projected[y*v.width+x0..y*v.width+x1].fill(true);}
         }
-        b.charge(bytes.checked_mul(4).ok_or("E_LIMIT: heldout silhouette compare work")?,c)?;
-        let mut agreement=0usize;let mut overfill=0usize;let mut actual=0usize;let mut emitted=0usize;
-        for (&candidate,&observed) in projected.iter().zip(&v.silhouette){
-            agreement+=usize::from(candidate&&observed);overfill+=usize::from(candidate&&!observed);
-            actual+=usize::from(observed);emitted+=usize::from(candidate);
-        }
+        let FootprintCounts{agreement,overfill,observed:actual,emitted,unknown:unclassified}=
+            heldout_footprint(v,&projected,b,c)?;
         drop(projected);b.release(bytes);
         let coverage=agreement as f64/actual.max(1)as f64;let extra=overfill as f64/emitted.max(1)as f64;
+        let unclassified_fraction=unclassified as f64/(emitted+unclassified).max(1)as f64;
+        let unresolved_limit=if v.unknown.is_some(){scalar(&policy["originalMasks"]["maximumHeldoutUnknownFraction"])?}
+            else{0.};
+        if !(0. ..=1.).contains(&unresolved_limit){return Err("E_TYPE: normalized unresolved heldout projection allowance".into());}
         let receipt=json!({"source":v.source,"coverage":coverage,"outerProjectionOverfill":extra,
-            "projectedPixels":emitted,"observedPixels":actual});
-        if coverage<minimum_coverage||extra>maximum_overfill{
+            "projectedPixels":emitted,"observedPixels":actual,"unclassifiedProjectedPixels":unclassified,
+            "unclassifiedProjectedFraction":unclassified_fraction,"unclassifiedUsedAsPositiveAgreement":false});
+        if actual==0||coverage<minimum_coverage||extra>maximum_overfill||unclassified_fraction>unresolved_limit{
             return Ok(unresolved("independent-heldout-silhouette-does-not-support-hull",receipt));
         }
         b.reserve(1024)?;checks.push(receipt);
@@ -365,8 +403,11 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             &policy["appearance"]["texture"]["preview"],b,c)?}
     };
     let diffuse=if infer_color{first_hit}else{Value::Null};
-    b.reserve(4096)?;
-    Ok(json!({"state":"inferred-supported-envelope","canonicalMutation":false,"heldout":checks,
+    b.reserve(u64::try_from(views.len())?.checked_mul(1536).and_then(|n|n.checked_add(4096))
+        .ok_or("E_LIMIT: retained calibrated Character mask provenance")?)?;
+    let originals=views.iter().filter(|v|!v.mask_provenance.is_null()).map(|v|json!({
+        "evidenceRoot":v.source,"partition":if v.heldout{"heldout"}else{"fit"},"observation":v.mask_provenance})).collect::<Vec<_>>();
+    Ok(json!({"state":"inferred-supported-envelope","canonicalMutation":false,"heldout":checks,"originalMaskObservations":originals,
         "freeSpaceCarvedCells":free_carved,"representation":{"frame":frame,"units":"m","component":component,
             "vertices":qualified_mesh.then_some(vertices),"triangles":qualified_mesh.then_some(triangles),
             "cellMetres":cell,"origin":origin,"grid":grid,"possibleCells":occupied,
@@ -482,12 +523,47 @@ mod tests{
     #[test]
     fn metric_first_hit_carves_only_when_all_pixels_independently_prove_empty_space(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
-        let mut view=View{width:3,height:2,matrix:[[0.;4];3],integral:vec![],silhouette:vec![],
+        let mut view=View{width:3,height:2,matrix:[[0.;4];3],integral:vec![],silhouette:vec![],unknown:None,mask_provenance:Value::Null,
             front_depth:Some(vec![Some(5.),Some(6.),Some(7.),Some(5.),Some(6.),Some(7.)]),source:"actual-depth",heldout:false};
         assert!(free_space(&view,[0,0,3,2],4.,0.1,&mut b,&c).unwrap());
         assert!(!free_space(&view,[0,0,3,2],4.95,0.1,&mut b,&c).unwrap());
         view.front_depth.as_mut().unwrap()[4]=None;
         assert!(!free_space(&view,[0,0,3,2],4.,0.1,&mut b,&c).unwrap());
+    }
+
+
+    #[test]
+    fn exact_png_masks_retain_antialias_as_unknown_in_carving_and_heldout_agreement(){
+        use image::ImageEncoder;
+        use sha2::{Digest,Sha256};
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let mut bytes=Vec::new();
+        // Alpha states: known background, signed unclassified band, and
+        // known foreground. Test-source encoding is not run in this phase.
+        image::codecs::png::PngEncoder::new(&mut bytes).write_image(
+            &[0,0,0,0, 0,0,0,128, 0,0,0,255],3,1,image::ExtendedColorType::Rgba8).unwrap();
+        let digest=format!("{:x}",Sha256::digest(&bytes));
+        let policy=json!({"originalMasks":{"maximumEncodedBytesPerMask":1024,"maximumAggregateEncodedBytes":1024,
+            "maximumHeldoutUnknownFraction":0.2}});
+        let mut witness=json!({"schema":"asterion.character-calibrated-silhouette/1","completeSilhouette":true,"pixelConvention":"top-left-pixel-cell",
+            "evidenceRoot":"capture-root","units":"m","frame":"part","component":"coat","extent":[3,1],
+            "camera":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]],"partition":"heldout",
+            "nativeMask":{"schema":"asterion.character-calibrated-original-mask/1","captureRoot":"capture-root",
+                "frame":"part","component":"coat","extent":[3,1],"pixelConvention":"top-left-pixel-cell","mime":"image/png",
+                "layout":"rgba-alpha","classification":[8,247],"sourceRoot":"raw-authorized-mask","sha256":digest,"encodedBytes":bytes.len()},
+            "nativeMaskInput":{"nativeBytes":bytes}});
+        let mut pixels=64;let mut encoded=1024;
+        let observed=view(&witness,&policy,&mut pixels,&mut encoded,&mut b,&cancel).unwrap();
+        assert_eq!(observed.silhouette,vec![false,false,true]);
+        assert_eq!(observed.area([0,0,1,1]),0); // carves only independently registered background
+        assert_eq!(observed.area([1,0,2,1]),1); // uncertain pixel can retain potential volume
+        let counts=heldout_footprint(&observed,&[false,true,false],&mut b,&cancel).unwrap();
+        assert_eq!((counts.agreement,counts.overfill,counts.observed,counts.emitted,counts.unknown),(0,0,1,0,1));
+        assert_eq!(observed.mask_provenance["sourceRoot"],"raw-authorized-mask");
+        drop(observed);
+        witness["nativeMaskInput"]["nativeBytes"][0]=json!(0);
+        let mut pixels=64;let mut encoded=1024;
+        assert!(view(&witness,&policy,&mut pixels,&mut encoded,&mut b,&cancel).is_err());
     }
 
 }

@@ -408,7 +408,7 @@ mod tests{
             "extent":[20,20],"depthUnit":"m","calibrationSha256":calibration,"sourceMediaSha256":source_digest,
             "calibratedChannelUncertainty":0.001,"samples":samples}});
         let view=View{width:20,height:20,matrix:[[16.,0.,10.,x],[0.,16.,10.,0.],[0.,0.,1.,0.]],
-            integral:vec![],silhouette:vec![true;400],front_depth:None,source:root,heldout:partition=="heldout"};
+            integral:vec![],silhouette:vec![true;400],unknown:None,mask_provenance:Value::Null,front_depth:None,source:root,heldout:partition=="heldout"};
         (source,view)
     }
     #[test]
