@@ -9,6 +9,11 @@ fn grant(c:&Value)->Result<&Value>{
     positive(g,"maximumCacheBytes",1<<36)?;positive(g,"maximumReadWork",u64::MAX)?;
     let chunk=positive(g,"chunkBytes",1<<20)?;if chunk<4096{return Err("E_RESOURCE: native research capture chunk layout".into());}
     positive(g,"maximumTextWindowScalars",65536)?;
+    let snapshots=array(g,"snapshots",4096)?;
+    if snapshots.is_empty(){return Err("E_PERMISSION: exact owner-granted research snapshots required".into());}
+    for snapshot in snapshots{
+        for field in ["id","revision","taxonomyRevision","queryDigest"]{label(snapshot,field,8192)?;}
+    }
     Ok(g)
 }
 fn groups(pin:&Value)->Result<BTreeSet<String>>{
@@ -28,6 +33,10 @@ fn check_pin(c:&Value,action:&Value,hit:&Value,pin:&Value)->Result<()>{
         pin["providerPackage"]!=g["providerPackage"]||pin["providerSigner"]!=g["providerSigner"]||
         crate::native_session::input::immutable_nexus_receipt(pin)?!=*pin{
         return Err("E_AUTHORITY: discovery did not retain the exact approved Nexus provider original pin".into());
+    }
+    if !array(g,"snapshots",4096)?.iter().any(|snapshot|snapshot["id"]==pin["snapshotId"]&&
+        snapshot["revision"]==pin["snapshotRevision"]&&snapshot["taxonomyRevision"]==pin["taxonomyRevision"]){
+        return Err("E_AUTHORITY: original is outside the exact opening research snapshot grant".into());
     }
     for field in ["assetId","assetRevision","metadataRevision","snapshotId","snapshotRevision","taxonomyRevision"]{label(pin,field,8192)?;}
     super::pin(pin,"originalSha256")?;positive(pin,"originalBytes",positive(c,"maximumOriginalBytes",1<<34)?)?;
@@ -112,6 +121,23 @@ impl NativeSession{
         }
         Ok(json!(required))
     }
+    pub(super) fn research_source_preflight(&self,c:&Value,s:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let key=label(q,"captureKey",64)?;Digest::from_str(&key)?;
+        let plan=s["capturePlans"].get(&key).ok_or("E_PERMISSION: exact reserved original research capture")?;
+        let pending=s["phase"]=="awaiting-host"&&s["pending"]["digest"]==key;
+        let restoring=!plan["acceptedReceipt"].is_null()&&matches!(s["phase"].as_str(),Some("investigating"|"review"|"awaiting-host"));
+        if !pending&&!restoring{return Err("E_STATE: source retrieval is outside the live research frontier".into());}
+        let _=grant(c)?;
+        let body=json!({"run":s["id"],"scope":s["scope"],"sequence":s["sequence"],"captureKey":key,"pin":plan["pin"],"nativeIdentity":plan["identity"]});
+        let digest=operative::digest("nexus-research-source-preflight",&body)?;
+        let verified=if q["proof"].is_null(){false}else{
+            b.charge(6_400_000,0)?;
+            verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-source-preflight",&body,&q["proof"])?;
+            true
+        };
+        let result=json!({"body":body,"digest":digest,"issuer":c["hostIssuer"],"verifiedHostKey":verified});
+        b.output(&result)?;Ok(result)
+    }
     pub(super) fn research_capture_digest(&self,c:&Value,s:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let key=label(q,"captureKey",64)?;Digest::from_str(&key)?;
         let plan=s["capturePlans"].get(&key).ok_or("E_PERMISSION: exact reserved original research capture")?;
@@ -147,7 +173,15 @@ impl NativeSession{
         if !descriptor.strip_prefix("/proc/self/fd/").is_some_and(|v|v.bytes().all(|b|b.is_ascii_digit())&&v.parse::<i32>().is_ok_and(|n|n>=3)){
             return Err("E_PERMISSION: a live host-granted original descriptor is required".into());
         }
-        let bytes=positive(pin,"originalBytes",positive(c,"maximumOriginalBytes",1<<34)?)?;
+        let total_limit=positive(c,"maximumOriginalBytes",1<<34)?;
+        let bytes=positive(pin,"originalBytes",total_limit)?;
+        if plan["acceptedReceipt"].is_null(){
+            let mut total=bytes;
+            for row in array(s,"acquired",4096)?{
+                total=total.checked_add(positive(&row["source"],"bytes",total_limit)?).ok_or("E_LIMIT: cumulative original extent")?;
+            }
+            if total>total_limit{return Err("E_RESOURCE: cumulative original-source grant exhausted before capture".into());}
+        }
         let maximum=positive(g,"maximumCacheBytes",1<<36)?;
         let mut used=0u64;
         for entry in std::fs::read_dir(&work.root)?{
@@ -189,6 +223,11 @@ impl NativeSession{
             self.research_refresh_captured(s,&plan,&source,b)?;
         }
         let entry=s["capturePlans"].get_mut(&key).ok_or("E_INTEGRITY: retained capture plan")?;
+        if entry["receipt"].is_object(){
+            let prior=entry["receipt"].clone();
+            if entry["receiptHistory"].is_null(){entry["receiptHistory"]=json!([]);}
+            append(entry,"receiptHistory",prior)?;
+        }
         entry["source"]=source.clone();
         entry["receipt"]=json!({"body":challenge["body"],"proof":q["proof"],"providerReceipt":q["sourceReceipt"]});
         let result=json!({"protocol":"asterion.native-research-original/1","run":s["id"],"captureKey":key,"source":source,
