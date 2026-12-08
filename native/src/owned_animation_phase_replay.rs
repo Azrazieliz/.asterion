@@ -2,6 +2,7 @@
 //! about learned between-frame motion. Operative positions and jets are exact
 //! in premultiplied encoded-sRGB/alpha; final RGBA8 presentation is discrete.
 use crate::{owned_inference::Budget,Result};
+use num_bigint::BigUint;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
@@ -89,18 +90,53 @@ fn jet(a:Pixel,z:Pixel)->Pixel{
     // unit-segment derivative numerators give equal physical derivatives.
     std::array::from_fn(|i|3*(z[i]-a[i]))
 }
-fn rendered_pixel(controls:[Pixel;4],phase:f64)->[u8;4]{
-    let lerp=|a:f64,z:f64|a*(1.-phase)+z*phase;
-    let sample=std::array::from_fn::<_,4,_>(|i|{
-        let [a,b,c,d]=controls.map(|p|f64::from(p[i]));
-        let (u,v,w)=(lerp(a,b),lerp(b,c),lerp(c,d));
-        lerp(lerp(u,v),lerp(v,w)).clamp(0.,f64::from(DOMAIN))
-    });
-    let alpha=sample[3];
-    if alpha<=0.{return [0;4];}
-    let octet=|v:f64|v.round_ties_even().clamp(0.,255.)as u8;
-    [octet(255.*sample[0].min(alpha)/alpha),octet(255.*sample[1].min(alpha)/alpha),
-        octet(255.*sample[2].min(alpha)/alpha),octet(alpha/255.)]
+// All pixels share one exact rational phase. A conservative fast-path
+// bound covers the weighted sample sum, RGB multiplication by 255, and
+// the doubled remainder used for rounding. Large legal clocks keep their
+// exact phase instead of moving the output across an octet boundary.
+enum RasterPhase{Small{weights:[u128;4],scale:u128},Large{weights:[BigUint;4],scale:BigUint}}
+impl RasterPhase{
+    fn new(n:u128,d:u128)->Self{
+        debug_assert!(d!=0&&n<=d);
+        let q=d-n;
+        if let Some(scale)=d.checked_pow(3).filter(|scale|*scale<=u128::MAX/(512*DOMAIN as u128)){
+            return Self::Small{weights:[q*q*q,3*q*q*n,3*q*n*n,n*n*n],scale};
+        }
+        let (n,q,d)=(BigUint::from(n),BigUint::from(q),BigUint::from(d));
+        let (nn,qq)=(&n*&n,&q*&q);
+        Self::Large{weights:[&qq*&q,(&qq*&n)*3u32,(&nn*&q)*3u32,&nn*&n],scale:d.pow(3)}
+    }
+    fn work_per_pixel(&self)->u64{match self{Self::Small{..}=>768,Self::Large{..}=>32768}}
+    fn pixel(&self,controls:[Pixel;4])->[u8;4]{
+        let small_octet=|n:u128,d:u128|{
+            let (q,r)=(n/d,n%d);
+            (q+(r*2>d||r*2==d&&q&1!=0)as u128)as u8
+        };
+        let big_octet=|n:BigUint,d:&BigUint|{
+            let q=&n/d;
+            let r=(n-&q*d)*2u32;
+            let digit=q.iter_u32_digits().next().unwrap_or_default();
+            (digit+(&r>d||&r==d&&digit&1!=0)as u32)as u8
+        };
+        match self{
+            Self::Small{weights,scale}=>{
+                let values=std::array::from_fn::<_,4,_>(|channel|
+                    controls.iter().zip(weights).map(|(p,w)|p[channel]as u128*w).sum::<u128>());
+                let a=values[3];
+                if a==0{return [0;4];}
+                [small_octet(255*values[0],a),small_octet(255*values[1],a),
+                    small_octet(255*values[2],a),small_octet(a,255*scale)]
+            },
+            Self::Large{weights,scale}=>{
+                let values=std::array::from_fn::<_,4,_>(|channel|
+                    controls.iter().zip(weights).map(|(p,w)|w*(p[channel]as u32)).sum::<BigUint>());
+                let a=&values[3];
+                if a.bits()==0{return [0;4];}
+                [big_octet(&values[0]*255u32,a),big_octet(&values[1]*255u32,a),
+                    big_octet(&values[2]*255u32,a),big_octet(a.clone(),&(scale*255u32))]
+            }
+        }
+    }
 }
 
 fn resource_bytes(frame:&Value,cap:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
@@ -190,7 +226,7 @@ pub(crate) fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
         if image.dimensions()!=(w,h)||image.as_raw().len()!=rgba_extent{return Err("E_INTEGRITY: exact decoded phase key pixels".into());}
         if let Some(exact)=seek.as_ref().filter(|value|value.numerator==0){
             return raster_output(bytes,json!({"seek":seek_receipt(exact,n),"sourcePngByteExact":true,
-                "interpolationAuthoritativeLearnedMotion":false}),b,c);
+                "quantization":"exact-rational-ties-to-even","interpolationAuthoritativeLearnedMotion":false}),b,c);
         }
         drop(bytes);b.release(size);
         images.insert(index,image);
@@ -211,24 +247,25 @@ pub(crate) fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
         segment(q,a,z,r)
     };
     if let Some(seek)=seek{
-        let numerical_phase=(seek.numerator as f64/seek.denominator as f64).clamp(0.,1.);
+        b.charge(4096,c)?;b.reserve(8192)?;
+        let phase=RasterPhase::new(seek.numerator,seek.denominator);
         // The conventional encoder's pixel/raw/filtered/writer scratch all
         // overlap the retained decoded neighbors. Reserve before allocating.
         b.reserve(u64::try_from(rgba_extent)?.checked_mul(64).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: actual phase render and PNG workspace")?)?;
         let mut rgba=Vec::new();rgba.try_reserve_exact(rgba_extent)?;
         for pixel in 0..pixels{
-            if pixel%4096==0{b.charge(u64::try_from((pixels-pixel).min(4096))?.checked_mul(768)
+            if pixel%4096==0{b.charge(u64::try_from((pixels-pixel).min(4096))?.checked_mul(phase.work_per_pixel())
                 .ok_or("E_LIMIT: actual phase curve work")?,c)?;}
             let raw=rows(seek.frame,pixel)?;
             let sample=if protection.is_some_and(|mask|mask[pixel]==true){raw[1]}
-                else{rendered_pixel(controls(raw),numerical_phase)};
+                else{phase.pixel(controls(raw))};
             rgba.extend_from_slice(&sample);
         }
         let bytes=crate::owned_codec::png(&rgba,width,height)?;
         if bytes.len()>cap{return Err("E_RESOURCE_EXHAUSTED: exact phase render PNG result extent".into());}
         raster_output(bytes,json!({"seek":seek_receipt(&seek,n),"sourcePngByteExact":false,
             "interpolation":"bounded-cubic-in-premultiplied-encoded-srgb-and-alpha",
-            "interpolationAuthoritativeLearnedMotion":false}),b,c)
+            "quantization":"exact-rational-ties-to-even","interpolationAuthoritativeLearnedMotion":false}),b,c)
     }else{
         let mut position_mismatch=0usize;let mut velocity_mismatch=0usize;let mut proof=Sha256::new();
         proof.update(b"asterion:actual-planar-phase-bernstein-seam-integer-jets:v1\0");
@@ -278,8 +315,19 @@ mod tests{
         let hidden=premultiply(&[255,0,0,0]);let opaque=premultiply(&[0,0,255,255]);
         let alpha=segment(hidden,hidden,opaque,opaque);
         assert!(alpha.into_iter().all(legal));
-        let visible=rendered_pixel(alpha,0.5);
+        let visible=RasterPhase::new(1,2).pixel(alpha);
         assert_eq!(visible,[0,0,255,128]); // hidden red is never blended into visible blue
+    }
+
+    #[test]
+    fn legal_large_phase_clocks_do_not_collapse_rounding_boundaries(){
+        let a=premultiply(&[0,1,3,255]);let z=premultiply(&[1,2,4,255]);
+        let controls=segment(a,a,z,z);
+        assert_eq!(RasterPhase::new(1,2).pixel(controls),[0,2,4,255]);
+        let half=1u128<<100;
+        assert_eq!(RasterPhase::new(half,2*half).pixel(controls),[0,2,4,255]);
+        assert_eq!(RasterPhase::new(half-1,2*half).pixel(controls),[0,1,3,255]);
+        assert_eq!(RasterPhase::new(half+1,2*half).pixel(controls),[1,2,4,255]);
     }
 
     #[test]

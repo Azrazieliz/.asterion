@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-08 23:32 UTC)
+## Current source continuation (2026-12-08)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `517acacf2549f1e5cd4cc3278ee49a5eb7ca689d`.
+this update: `dc290ead059a9b555bac69b2f412763d410abc64`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3269,3 +3269,17 @@ rederives the complete incident primary face set and binds it to the
 original primary capture; future fixtures reject both omitted faces and
 a donor hash presented as primary evidence. This does not authorize
 reconstruction of unsupported seams or widen anatomical acquisition.
+
+### Deterministic retained artwork replay at exact rational seeks
+
+The native phase replay path now computes the original premultiplied
+cubic and the alpha/color quantization at the exact declared fraction.
+Small clocks share one allocation-free integer Bernstein weight vector;
+large clocks use bounded arbitrary-precision arithmetic only when the
+fixed-width products would not fit. This eliminates near-half-byte
+rounding differences after a large clock is reduced to the same binary64
+phase as its two neighboring exact seeks. Exact source keys and protected
+pixels still retain their original bytes. The future source explicitly
+distinguishes ties and both sides of a tie with a denominator above the
+binary64 resolution. This is authored phase replay, not independently
+learned timing or conventional repeated-playback equivalence.
