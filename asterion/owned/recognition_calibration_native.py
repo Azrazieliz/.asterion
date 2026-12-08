@@ -47,6 +47,8 @@ def calibration_policy(value):
             consumer=bank["consumerPolicy"]
             if (features != ["/payload/features/featureCosine","/payload/features/meanFamilyJaccard","/payload/features/sharedFamilyFraction"]
                     or transforms != ["identity"]*3
+                    or bank["producerPointer"]!="/payload/producer"
+                    or bank["sourcePointer"]!="/payload/sourcePair"
                     or consumer.get("comparisonSchema")!="asterion.portrait-comparison/1"
                     or not isinstance(consumer.get("taxonomyRevision"),str) or not consumer["taxonomyRevision"]
                     or any(type(consumer.get(field)) is not int or consumer[field]<=0 for field in ("minimumCommonFamilies","minimumReferenceWorks"))):
@@ -91,6 +93,16 @@ def compile_recognition_calibration(namespace,plan,operations):
             Q("eq",V("predictionDigest"),G(V("binding"),"/predictionDigest")),Q("eq",V("referenceDigest"),G(V("binding"),"/referenceDigest")),
             Q("eq",G(V("prediction"),G(V("bank"),"/sourcePointer")),G(V("reference"),G(V("bank"),"/referenceSourcePointer"))),
             T(Q("eq",G(V("bank"),"/target"),C("observation")),Q("eq",G(V("prediction"),G(V("bank"),"/familyPointer")),G(V("bank"),"/family")),C(True)),
+            T(Q("eq",G(V("bank"),"/target"),C("portrait")),Both(
+                Q("eq",G(V("prediction"),"/type"),C("recognition:portrait-prediction")),
+                Q("eq",G(V("prediction"),"/payload/state"),C("measured-not-adjudicated")),
+                Q("eq",G(V("prediction"),"/payload/taxonomyRevision"),G(G(V("bank"),"/consumerPolicy"),"/taxonomyRevision")),
+                Q("eq",G(V("prediction"),"/payload/identityVerified"),C(False)),
+                Q("eq",G(V("prediction"),"/payload/canonicalWrite"),C(False)),
+                Q("eq",Len(G(V("prediction"),"/payload/sourceRoots")),C(2)),
+                Q("ne",At(G(V("prediction"),"/payload/sourceRoots"),C(0)),At(G(V("prediction"),"/payload/sourceRoots"),C(1))),
+                All(G(V("prediction"),"/payload/sourceRoots"),Q("in",V("item"),V("roots"))),
+                All(G(V("prediction"),"/payload/sourceGroups"),Q("in",V("item"),G(V("reference"),G(V("bank"),"/groupsPointer"))))),C(True)),
             Q("gt",Len(V("roots")),C(0)),All(V("roots"),Q("in",V("item"),G(V("source"),"/evidenceRoots",List(G(V("source"),"/root"))))),
             Q("in",G(V("binding"),"/partition"),C(["fit","selection","evaluation"]))),C(True),"independent-actual-prediction-reference-source-binding"))],
         R(id=G(V("binding"),"/id"),features=Map({"op":"range","start":C(0),"end":Len(G(V("bank"),"/featurePointers"))},
