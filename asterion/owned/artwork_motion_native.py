@@ -202,7 +202,7 @@ def artwork_functions(namespace, plan, entries):
     _appearance_functions(functions, define, call)
     _raster_functions(functions, define, call, plan, numerical)
     from .artwork_motion_dynamics import functions as dynamic_functions
-    functions.update(dynamic_functions(namespace, entries["artwork_cycle"], numerical))
+    functions.update(dynamic_functions(namespace, entries["artwork_cycle"], numerical, entries.get("artwork_force_window")))
     from .artwork_motion_inverse_native import short_inverse_functions
     functions.update(short_inverse_functions(namespace, entries["artwork_cycle"]))
     define("finish-setup",["prepared","solved","nativeConstruction","encoded"],L([

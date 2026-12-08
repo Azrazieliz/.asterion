@@ -128,6 +128,29 @@ def force_placement_functions():
     ],Require(Both(external_force(V("sourceField")),Q("eq",Len(G(V("sourceField"),"/samples")),Len(times)),
         Q("eq",G(V("sourceField"),"/coordinateBinding"),G(V("field"),"/coordinateBinding"))),
         G(V("sourceField"),"/samples"),"unchanged-native-force-incidence-and-owner-clock")),"field")
+    original_field = L([
+        ("receipt",call_row),
+        ("sourceFields",G(V("receipt"),"/invocation/result/fields")),
+        ("selected",Filter(V("sourceFields"),Q("eq",G(V("item"),"/id"),G(V("field"),"/id")))),
+        ("sourceField",At(Require(Both(Q("eq",Len(V("selected")),C(1)),
+            Q("eq",G(V("receipt"),"/invocation/result/source"),G(V("receipt"),"/pin")),
+            Q("eq",G(V("field"),"/source"),G(V("receipt"),"/pin"))),V("selected"),
+            "continuous-force-must-use-its-original-owner-invocation"),C(0))),
+    ],Require(Both(external_force(V("sourceField")),
+        Q("eq",G(V("sourceField"),"/coordinateBinding"),G(V("field"),"/coordinateBinding")),
+        Q("eq",G(V("sourceField"),"/forceExpressions"),
+            Map(G(V("sourceField"),"/phaseExpressions"),G(V("item"),"/value")))),
+        V("sourceField"),"continuous-force-source-must-bind-exact-retargeted-incidence-and-value-law"))
+    force_placement=G(V("field"),"/placement",C(None))
+    project_seconds=lambda key:_rational(G(force_placement,"/"+key),floating=True)
+    define("window-input",["sampled","coupledForces"],R(times=times,coupledForces=V("coupledForces"),laws=Map(fields,L([
+        ("owner",original_field),
+    ],R(source=G(V("owner"),"/forceExpressions"),indices=G(V("owner"),"/coordinateBinding/indices"),
+        shift=T(Q("eq",force_placement,C(None)),C(0.0),project_seconds("sourceTimeShift")),
+        identityClock=Q("eq",force_placement,C(None)),
+        window=T(G(force_placement,"/windowedForce",C(False)),R(start=project_seconds("startSeconds"),
+            stop=project_seconds("stopSeconds"),fadeIn=project_seconds("fadeInSeconds"),fadeOut=project_seconds("fadeOutSeconds"),
+            gain=G(force_placement,"/strength")),C(None)))),"field")))
     driver_channels=G(At(fields,V("fieldIndex")),"/coordinateBinding/indices")
     bindings=Fold(Range(C(0),Len(fields)),C([]),L([
         ("own",driver_channels),

@@ -207,6 +207,38 @@ def _read_frozen_external_forces(variable, windowed):
         delivered.append(max(abs(value) for value in expected))
         assert witness["perStepMaximumScaledDifference"][step-1] <= 2e-10
     assert len(delivered) == len(times)-1 and max(delivered)-min(delivered) > 1e-6
+    continuous = witness["continuousSourceWindow"]
+    assert continuous["state"] == "proved" and continuous["actualSolverExpressionBound"] is True
+    assert continuous["continuousPhysicalIntegrationProved"] is False
+    assert continuous["checkedStepCount"] == len(times)-1
+    assert [row["coordinate"] for row in continuous["channels"]] == list(range(n))
+    if windowed:
+        assert any(row["taperJetsAgreeByIndependentBernsteinIdentity"] for row in continuous["sources"])
+    # Independent rational probes between actual solved frames. The native
+    # witness must bound the actual summed load and its analytic time rate,
+    # not just agree with delivery values on the integer lattice.
+    delay = times[1]-times[0]
+    for step in range(len(times)-1):
+        for fraction in (Fraction(1,7),Fraction(3,8),Fraction(5,6)):
+            phase = step+fraction
+            time = times[0]+delay*phase
+            force = [[] for _ in range(n)]
+            rate = [[] for _ in range(n)]
+            for call in inputs["calls"]:
+                placement = call["placement"] or {}
+                gain, gain_rate = _gate(phase,placement,delay) if placement.get("windowedForce") else (1.,0.)
+                shift = _time(placement["sourceTimeShift"]) if placement else 0
+                for field in call["invocation"]["result"]["fields"]:
+                    values, rates = _harmonic(field["nativeDriver"],time+shift)
+                    for k,f,df in zip(field["coordinateBinding"]["indices"],values,rates,strict=True):
+                        force[k].append(gain*f)
+                        rate[k].append(gain*df+gain_rate*f)
+            for k,row in enumerate(continuous["channels"]):
+                for key,terms in (("force",force[k]),("timeDerivative",rate[k])):
+                    a,z = row[key]
+                    actual = math.fsum(terms)
+                    arithmetic = 2e-12*max(1.,abs(actual),abs(a),abs(z))
+                    assert a-arithmetic <= actual <= z+arithmetic
     if windowed:
         assert all(gate_seen.values())
 

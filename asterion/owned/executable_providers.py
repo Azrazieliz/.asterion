@@ -575,6 +575,12 @@ class ExecutableNativeConstructor:
                                 "kernel":"mechanics.program","max_input_bytes":maximum_input,
                                 "contract":contract(native_entries["artwork_cycle_stage"],["initial","stateScale","fixed","steps","frontier"],
                                     ["state","frontier","solution"],nullable=["frontier","solution"])})
+                        native_entries["artwork_force_window"]=prefix+"observe-planar-force-window"
+                        codecs.append({"operation":native_entries["artwork_force_window"],
+                            "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-planar-force-window"},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["artwork_force_window"],
+                                ["times","laws","coupledForces"],["observation"])})
                         native_entries["artwork_observe"]=prefix+"artwork-retained-path-observations"
                         codecs.append({"operation":native_entries["artwork_observe"],
                             "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-path"},

@@ -37,7 +37,7 @@ def dynamics_schema(limits):
 
 
 
-def functions(namespace, operation, policy):
+def functions(namespace, operation, policy, observe_force_window=None):
     from .artwork_motion_native import _all, _flat
     result = {}
     define = lambda name, parameters, body: result.update({"artwork." + name: {"parameters": parameters, "body": body}})
@@ -294,15 +294,19 @@ def functions(namespace, operation, policy):
                 Q("eq", At(G(V("dynamics"), "/initialVelocity"), Z("sub", G(V("item"), "/index"), V("extent"))), C(0.0)))),
             C(True), "actual-planar-generalized-mechanical-state-extent")),
         ("checked", checked), ("forceRows", force_rows), ("forces", forces), ("displacements", displacement_rows),
+        ("externalForceWindow",T(G(V("sampled"),"/externalForcePlacement",C(False)),
+            G(native_invocation(namespace,observe_force_window,Call("artwork.placeForce.window-input",V("sampled"),V("forces"))),
+                "/result/observation") if observe_force_window else C(None),C(None))),
         ("constraints", Concat(Map(call("constraints", V("artwork"), C([])), static_constraint, "row"),
             _flat(Map(V("checked"), G(V("item"), "/constraints"))), Map(G(V("dynamics"), "/elasticEdges"), edge, "edge"), displaced)),
     ],R(cycleInput=R(initial=initial,stateScale=G(V("dynamics"),"/stateScale"),fixed=fixed,steps=steps),
-        constraints=V("constraints"),loads=V("loads"))))
+        constraints=V("constraints"),loads=V("loads"),externalForceWindow=V("externalForceWindow"))))
     define("dynamic-solve", ["artwork", "sampled", "receiver"], L([
         ("prepared",call("dynamic-plan",V("artwork"),V("sampled"),V("receiver"))),
         ("cycle",G(native_invocation(namespace,operation,G(V("prepared"),"/cycleInput")),"/result"))],
-        call("dynamic-realize",V("artwork"),V("sampled"),G(V("prepared"),"/constraints"),V("cycle"),G(V("prepared"),"/loads"))))
-    define("dynamic-realize",["artwork","sampled","constraints","cycle","loads"],L([("states",states),
+        call("dynamic-realize",V("artwork"),V("sampled"),G(V("prepared"),"/constraints"),V("cycle"),
+            G(V("prepared"),"/loads"),G(V("prepared"),"/externalForceWindow",C(None)))))
+    define("dynamic-realize",["artwork","sampled","constraints","cycle","loads","forceWindow"],L([("states",states),
         ("externalForceObservation",T(Both(G(V("cycle"),"/converged"),G(V("sampled"),"/externalForcePlacement",C(False))),
             Call("artwork.placeForce.verify-cycle",V("sampled"),V("cycle"),Z("mul",G(V("artwork"),"/pointCount"),C(2)),
                 G(V("artwork"),"/dynamics/forceScale"),V("loads")),C(None)))],
@@ -311,7 +315,8 @@ def functions(namespace, operation, policy):
             converged=G(V("cycle"), "/converged"))), "state"),
             converged=Both(G(V("cycle"), "/converged"), Q("eq", Len(V("states")), Len(G(V("sampled"), "/times")))),
             nativeMechanicalCycle=V("cycle"),observationFrames=G(V("cycle"),"/frames"), sourceClock=G(V("sampled"), "/times"), continuousContacts=G(V("cycle"), "/continuousVerification"),
-            externalForcePlacementObservation=V("externalForceObservation"),
+            externalForcePlacementObservation=T(Q("eq",V("externalForceObservation"),C(None)),C(None),
+                Merge(V("externalForceObservation"),R(continuousSourceWindow=V("forceWindow")))),
             trajectory=C("actual-native-generalized-planar-cubic-hermite"), physicalModelValidity=C("requires-independent-material-and-force-evidence"),
             endpointIsObservation=C(True), empiricalAcceptance=C("required"))))
     return result

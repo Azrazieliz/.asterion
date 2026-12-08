@@ -100,6 +100,6 @@ def short_inverse_functions(namespace, cycle_operation):
         "artwork.replay-physical-loads":{"parameters":["prepared","loads"],"body":L([
             ("plan", Call("artwork.dynamic-plan-with-loads", art, sampled, G(p, "/receiver"), V("loads"))),
             ("native", G(native_invocation(namespace, cycle_operation, G(V("plan"), "/cycleInput")), "/result")),
-        ], Call("artwork.dynamic-realize", art, sampled, G(V("plan"), "/constraints"), V("native"),G(V("plan"),"/loads")))},
+        ], Call("artwork.dynamic-realize", art, sampled, G(V("plan"), "/constraints"), V("native"),G(V("plan"),"/loads"),G(V("plan"),"/externalForceWindow",C(None))))},
         "artwork.solve-short-physical-inverse":{"parameters":["prepared","signedBoundary","signedLoads","targets"],"body":body},
     }
