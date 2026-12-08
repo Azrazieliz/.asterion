@@ -79,6 +79,11 @@ def mechanical_schema(limits):
         "maximumRays":{"type":"integer","minimum":1,"maximum":8000000,"maxDigits":7},
         "maximumIntersectionsPerRay":{"type":"integer","minimum":1,"maximum":64,"maxDigits":2},
         "surfaceBiasMetres":{**nonnegative,"maximum":0.001}})
+    shadow_schema=view["properties"]["lighting"]["properties"]["directionalShadow"]
+    shadow_schema["properties"].update({
+        "angularRadiusDegrees":{**nonnegative,"maximum":12},
+        "angularSamples":{"enum":[1,4,8,16]},
+        "allowScalarAlphaTransmission":{"type":"boolean"}})
     camera_path_fields={"times":arr(time,4096,2),"positions":arr(vector(3),4096,2),"interpolation":{"enum":["linear","step"]}}
     view["properties"]["cameraDolly"]={"oneOf":[
         object_schema({**camera_path_fields,**path,**optics})

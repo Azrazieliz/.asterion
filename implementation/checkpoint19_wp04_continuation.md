@@ -2708,3 +2708,13 @@ still preserves its actual portable direct-light state, but explicitly
 does not claim equivalent native hard shadows; a required portable
 raster gate abstains for this view. Source fixtures check a real posed
 blocker, an alpha opening and the ray budget. No builds or tests run.
+
+The native light observer now admits finite angular emitters by tracing
+a bounded deterministic set of solid-angle directions. Their visible
+fraction modulates each authored light's central direct BRDF response.
+An independently enabled scalar surface-alpha law traverses real blended
+occluders in exact ray order and preserves every MASK decision; it does
+not claim spectral absorption, refraction or volume transport. Exact
+ray scratch and the native transparent-fragment raster have disjoint
+admitted pools. Authored future source checks a real partial penumbra,
+two independently intersected translucent sheets, and absent authority.

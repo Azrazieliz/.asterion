@@ -604,7 +604,7 @@ impl Triangle<'_>{
     }
 }
 fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,lighting:&NativeLighting,
-    mut sees_light:impl FnMut(V3,V3)->Result<bool>)->Result<Option<[u8;4]>>{
+    mut visibility:impl FnMut(V3,V3)->Result<f32>)->Result<Option<[u8;4]>>{
     let original=std::array::from_fn(|i|(0..3).map(|k|triangle.basis[k][i]*weights[k]).sum());
     let material=&asset.materials[triangle.material];let vertex=triangle.color(original);
     let mut base=std::array::from_fn::<_,4,_>(|c|material.base[c]*vertex[c]);
@@ -650,13 +650,15 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         let occlusion=material.occlusion_texture.as_ref().map_or(1.,|(texture,strength)|1.+strength*(tex(texture,false)[0]-1.));
         let mut light=std::array::from_fn::<_,3,_>(|c|(rgb[c]*(1.-metallic)+f0[c]*0.2)*(lighting.ambient[c]+lighting.hemisphere[c]*(normal[1]*0.5+0.5))*occlusion);
         for (direction,radiance) in &lighting.directional{
-            let l=*direction;let ndl=dot(normal,l).max(0.);if ndl==0.||!sees_light(world,l)?{continue;}
+            let l=*direction;let ndl=dot(normal,l).max(0.);
+            if ndl==0.||*radiance==[0.;3]{continue;}
+            let transmission=visibility(world,l)?;if transmission==0.{continue;}
             let half=norm(add(view,l));let ndh=dot(normal,half).max(0.);let vdh=dot(view,half).max(0.);
             let a=roughness*roughness;let a2=a*a;let d=a2/(std::f32::consts::PI*(ndh*ndh*(a2-1.)+1.).powi(2)).max(1e-8);
             let k=(roughness+1.).powi(2)/8.;let g=(ndl/(ndl*(1.-k)+k))*(ndv/(ndv*(1.-k)+k));
             for c in 0..3{let fresnel=f0[c]+(1.-f0[c])*(1.-vdh).powi(5);
                 let diffuse=(1.-fresnel)*(1.-metallic)*rgb[c]/std::f32::consts::PI;
-                let specular=fresnel*d*g/(4.*ndl*ndv).max(1e-8);light[c]+=(diffuse+specular)*ndl*radiance[c];}
+                let specular=fresnel*d*g/(4.*ndl*ndv).max(1e-8);light[c]+=(diffuse+specular)*ndl*radiance[c]*transmission;}
         }
         let mut emission=material.emissive;if let Some(texture)=&material.emissive_texture{let t=tex(texture,true);for c in 0..3{emission[c]*=t[c];}}
         for c in 0..3{let x=((f64::from(light[c])+f64::from(emission[c]))*f64::from(lighting.exposure)).max(0.);rgb[c]=if lighting.aces{((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.)as f32}else{x.clamp(0.,1.)as f32};}
@@ -969,9 +971,11 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
     let transformed=asset.instances.iter().map(|i|i.geometry.positions.len()).max().unwrap_or(0).checked_mul(std::mem::size_of::<Option<Screen>>()).ok_or("E_LIMIT: transformed vertex memory")?;
     let fixed=resident.checked_add(count.checked_mul(12).ok_or("E_LIMIT: raster buffers")?).and_then(|n|n.checked_add(transformed))
         .and_then(|n|n.checked_add(asset.instances.len()*std::mem::size_of::<(u32,usize)>())).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: aggregate native view memory")?;
+    // Transparent fragments and exact ray scratch can coexist. Admit
+    // disjoint pools rather than counting only the resident shadow tree.
+    let shadow_bytes=if view.lighting.shadow.is_some(){(budget.decoded_bytes-fixed)/2}else{0};
     let mut shadow=view.lighting.shadow.map(|policy|directional_shadow::Shadow::new(asset,view,policy,
-        budget.decoded_bytes-fixed,work,budget.fragment_work,c)).transpose()?;
-    let shadow_bytes=shadow.as_ref().map(directional_shadow::Shadow::bytes).transpose()?.unwrap_or(0);
+        shadow_bytes,work,budget.fragment_work,c)).transpose()?;
     let mut rgba=vec![0u8;count*4];for y in 0..height{let t=y as f32/height as f32;
         for pixel in rgba[(y*width*4)as usize..((y+1)*width*4)as usize].chunks_exact_mut(4){pixel.copy_from_slice(&view.background.unwrap_or([(24.+t*9.)as u8,(31.+t*10.)as u8,(43.+t*14.)as u8,255]));}}
     let mut depth=vec![f32::INFINITY;count];let mut ids=vec![u32::MAX;count];let mut faces=vec![];let mut face_id=0u32;
@@ -1031,8 +1035,8 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                     if world[view.section_axis]>cut{continue;}
                 }
                 if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye,&view.lighting,|point,direction|{
-                    if let Some(shadow)=&mut shadow{shadow.visible(asset,current,point,direction,work,budget.fragment_work,c)}
-                    else{Ok(true)}
+                    if let Some(shadow)=&mut shadow{shadow.visibility(asset,current,point,direction,work,budget.fragment_work,c)}
+                    else{Ok(1.)}
                 })?{
                     if color[3]==0{continue;}
                     let wire=(0..3).any(|i|lambda[i]/derivative_x[i].hypot(derivative_y[i]).max(1e-12)<0.8);
@@ -1572,10 +1576,9 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height, "view":view.value(),"cameraDollyObservation":camera_observation,"timedDirectLightingObservation":light_observation,"faces":faces,
         "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"sampledMaterialObservation":sampled_material,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
         "faceIdUncovered":u32::MAX,
-        "renderer":if view.lighting.shadow.is_some(){"direct GGX, explicit ambient and bounded posed directional hard visibility"}
+        "renderer":if view.lighting.shadow.is_some(){"direct GGX, explicit ambient and bounded posed directional visibility"}
             else{"direct GGX and explicit ambient; no shadows or global illumination"},
-        "directionalShadowObservation":view.lighting.shadow.map(|policy|json!({"source":policy.value(),"actualPosedScene":true,
-            "maskSampling":"actual level-zero transformed UV and vertex alpha","globalIllumination":false})),
+        "directionalShadowObservation":view.lighting.shadow.map(directional_shadow::Policy::describe),
         "work":work,
         "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});
     check(cancel)?;let Rendered{rgba,depth,ids,..}=frame.rendered;
