@@ -433,9 +433,22 @@ public final class PackageView extends View implements AutoCloseable {
                 android.widget.LinearLayout content=new android.widget.LinearLayout(getContext());content.setOrientation(1);
                 android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(content);
                 android.widget.TextView intro=new android.widget.TextView(getContext());
-                intro.setText("Only existing signed source grants are selectable. Changing a selection refreshes this production form; unsaved form controls will reset.");content.addView(intro);
+                intro.setText("Select an independently authorized Knowledge or Executable source. Changing context refreshes this production form; unsaved form controls will reset.");content.addView(intro);
                 AlertDialog choices=new AlertDialog.Builder(getContext()).setTitle("Contextual Knowledge").setView(scroll).setNegativeButton("Close",null).create();
                 JSONArray entries=page.getJSONArray("entries");
+                if(inputPicker!=null&&page.optBoolean("attachmentAvailable")&&page.optLong("maximumAttachmentBytes")>0){
+                    android.widget.Button attach=new android.widget.Button(getContext());attach.setAllCaps(false);attach.setText("Attach independent Asterion file");content.addView(attach);
+                    attach.setOnClickListener(v->inputPicker.choose(new String[]{"*/*"},false,originals->{
+                        if(closed||!production.isShowing()||originals.size()!=1)return;
+                        attach.setEnabled(false);worker.execute(()->{try{
+                            JSONObject result=new JSONObject(file.attachGrantedUri(getContext(),originals.get(0),page.getLong("maximumAttachmentBytes"),descriptor.getString("revision")));
+                            if(!result.optBoolean("attached")||!descriptor.getString("revision").equals(result.getJSONObject("recipient").getString("revision")))
+                                throw new IOException("E_INTEGRITY: exact independent context attachment was not admitted");
+                            JSONObject prepared=refreshContextForm(descriptor,single);
+                            post(()->{if(!closed){choices.dismiss();production.dismiss();editTask(prepared);}});
+                        }catch(Exception e){post(()->{if(!closed){attach.setEnabled(true);taskError(e);}});}});
+                    }));
+                }
                 if(entries.length()==0){android.widget.TextView empty=new android.widget.TextView(getContext());
                     empty.setText("No source grants on this page. The opening host must first supply a pinned source and its signed authority.");content.addView(empty);}
                 for(int i=0;i<entries.length();i++){
@@ -453,12 +466,7 @@ public final class PackageView extends View implements AutoCloseable {
                             .put("sourceNamespace",entry.getString("namespace")).put("sourceRevision",entry.getString("revision"));
                         JSONObject changed=new JSONObject(file.request(command.toString()));
                         if(selected?!changed.optBoolean("detached"):!changed.optBoolean("attached"))throw new IOException("The selected source context did not change.");
-                        JSONObject refresh=new JSONObject().put("method",single?"derivativeAction":"derivativeTask").put("operation","prepare")
-                            .put("namespace",descriptor.getString("namespace")).put("revision",descriptor.getString("revision")).put("expected",descriptor.getString("revision"))
-                            .put("object",descriptor.getString("object")).put("action",descriptor.getString("action")).put("selection",descriptor.opt("selection"));
-                        JSONObject prepared=new JSONObject(file.request(refresh.toString()));
-                        JSONObject form=prepared.optJSONObject(single?"actionPrompt":"taskPrompt");
-                        if(form==null)throw new IOException("The actual production operation could not be refreshed.");
+                        JSONObject form=refreshContextForm(descriptor,single);
                         post(()->{if(!closed){choices.dismiss();production.dismiss();editTask(form);}});
                     }catch(Exception e){post(()->{if(!closed){choices.dismiss();production.dismiss();taskError(e);refresh();}});}});});
                 }
@@ -470,6 +478,14 @@ public final class PackageView extends View implements AutoCloseable {
                 choices.show();
             }catch(Exception e){taskError(e);}});
         }catch(Exception e){post(()->taskError(e));}});
+    }
+    private JSONObject refreshContextForm(JSONObject descriptor,boolean single)throws Exception{
+        JSONObject refresh=new JSONObject().put("method",single?"derivativeAction":"derivativeTask").put("operation","prepare")
+            .put("namespace",descriptor.getString("namespace")).put("revision",descriptor.getString("revision")).put("expected",descriptor.getString("revision"))
+            .put("object",descriptor.getString("object")).put("action",descriptor.getString("action")).put("selection",descriptor.opt("selection"));
+        JSONObject prepared=new JSONObject(file.request(refresh.toString()));
+        JSONObject form=prepared.optJSONObject(single?"actionPrompt":"taskPrompt");
+        if(form==null)throw new IOException("The actual production operation could not be refreshed.");return form;
     }
     private void runAction(JSONObject request){
         if(closed)return;
