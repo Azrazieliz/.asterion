@@ -851,6 +851,7 @@ impl NativeSession {
             "nativeLearningCycle"=>self.learning_cycle(&q,&mut b,cancel.clone()),
             "nativeAcquisition"=>self.corpus_acquisition(&q,&mut b,cancel.clone()),
             "nativeCreator"=>self.creator(&q,&mut b,cancel.clone()),
+            "nativeOriginalCharacter"=>self.original_character(&q,&mut b,cancel.clone()),
             "nativeCollection"=>self.collection(&q,&mut b,cancel.clone()),
             "nativeConstructedView"=>self.constructed_view(&q,&mut b),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
