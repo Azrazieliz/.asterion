@@ -177,6 +177,29 @@ fn work(op:&str,args:&[&Tensor],attrs:&Value,output:usize,stage:u32,argument:usi
     };
     (output as u64).checked_mul(factor).and_then(|v|v.checked_mul(32)).ok_or_else(||"E_LIMIT: actual accelerator arithmetic".into())
 }
+// Admit the padded arithmetic before any shader submission. A tight grant
+// leaves the ordinary logical matrix route available rather than overspending.
+fn matrix_work_ceiling(r:&Request,b:&Budget)->Result<u64>{
+    let logical=r.maximum_work;
+    if r.backend!=1||r.stage>1||r.stage==1&&r.argument>1{return Ok(logical);}
+    let (batches,m,n,k)=match (r.operation,r.stage,r.argument){
+        (20,0,_)=>(1,r.params[19],r.params[20],r.params[21]),
+        (20,1,0)=>(1,r.params[19],r.params[21],r.params[20]),
+        (20,1,1)=>(1,r.params[20],r.params[21],r.params[19]),
+        (21,0,_)=>(r.params[19],r.params[20],r.params[22],r.params[21]),
+        (21,1,0)=>(r.params[19],r.params[20],r.params[21],r.params[22]),
+        (21,1,1)=>(r.params[19],r.params[21],r.params[22],r.params[20]),
+        _=>return Ok(logical),
+    };
+    if m<32||n<32||k<8||batches==0{return Ok(logical);}
+    let padded=(batches as u64).checked_mul((m as u64).div_ceil(64)*64)
+        .and_then(|v|v.checked_mul((n as u64).div_ceil(64)*64))
+        .and_then(|v|v.checked_mul((k as u64).div_ceil(8)*8))
+        .and_then(|v|v.checked_mul(32));
+    let transfer=transfer_ceiling(r)?;
+    let remaining=b.max_work.saturating_sub(b.work).saturating_sub(transfer).saturating_sub(1);
+    Ok(padded.filter(|p|*p<=remaining&&*p<=logical.saturating_mul(4)).map_or(logical,|p|p.max(logical)))
+}
 fn ctext(bytes:&[c_char])->String{let raw=bytes.iter().take_while(|x|**x!=0).map(|x|*x as u8).collect::<Vec<_>>();String::from_utf8_lossy(&raw).into_owned()}
 fn device(receipt:&Receipt)->Option<Value>{let digest=ctext(&receipt.driver_digest);let build=ctext(&receipt.backend_build);let hardware=ctext(&receipt.hardware_identity);
     if digest.len()!=64||!digest.bytes().all(|c|c.is_ascii_hexdigit())||build.is_empty()||hardware.is_empty(){return None;}
@@ -281,7 +304,7 @@ pub(crate) fn forward(op:&str,args:&[&Tensor],attrs:&Value,b:&mut Budget,c:&Atom
     let baseline=b.live_bytes;
     let result=(||{b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: accelerator/reference coexistence")?)?;let mut reference:Option<Tensor>=None;
         for route in &rule.routes{cancellation(c)?;let mut candidate=Tensor{shape:shape.clone(),values:vec![0.0;count]};
-            let mut r=request(op,args,&candidate,attrs,route,0,0,&rule,b,c)?;r.destination=candidate.values.as_mut_ptr();r.maximum_work=work(op,args,attrs,count,0,0)?;
+            let mut r=request(op,args,&candidate,attrs,route,0,0,&rule,b,c)?;r.destination=candidate.values.as_mut_ptr();r.maximum_work=work(op,args,attrs,count,0,0)?;r.maximum_work=matrix_work_ceiling(&r,b)?;
             if r.maximum_bytes<bytes{continue;}
             let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
             if receipt.status!=0{b.acceleration.record(op,"forward",&receipt,0,None);continue;}
@@ -314,7 +337,7 @@ pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value
         for route in &rule.routes{if route.backend!=1&&!(route.backend==2&&route.precision==2&&args.len()==2&&matches!(op,"linear"|"batch_matmul")){continue;}let mut candidates=Vec::new();let mut receipts=Vec::new();let mut supported=true;
             for(argument,input)in args.iter().enumerate(){let mut candidate=Tensor{shape:input.shape.clone(),values:vec![0.0;input.values.len()]};
                 let mut r=request(op,args,&candidate,attrs,route,1,argument as u32,&rule,b,c)?;r.inputs[4]=raw_tensor(&gradient)?;r.params[31]=u32::try_from(out.values.len())?;r.destination=candidate.values.as_mut_ptr();
-                r.maximum_work=work(op,args,attrs,input.values.len(),1,argument)?;
+                r.maximum_work=work(op,args,attrs,input.values.len(),1,argument)?;r.maximum_work=matrix_work_ceiling(&r,b)?;
                 let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
                 if receipt.status!=0{b.acceleration.record(op,"backward",&receipt,0,None);supported=false;break;}candidates.push(candidate);receipts.push(receipt);}
             if !supported{for prior in &receipts{b.acceleration.record(op,"backward",prior,0,None);}continue;}

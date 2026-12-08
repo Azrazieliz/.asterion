@@ -21,7 +21,16 @@ rust_build_identity=$(rustc --version --verbose)
 glslc=${GLSLC:-$ndk/shader-tools/${ANDROID_NDK_HOST:-linux-x86_64}/glslc}
 [ -x "$glslc" ] || { echo "Set GLSLC to the installed Vulkan shader compiler" >&2; exit 2; }
 "$glslc" --target-env=vulkan1.1 -O "$here/../acceleration/shaders/tensor.comp" -o "$stage/tensor.spv"
-python3 "$here/../acceleration/embed_spirv.py" "$stage/tensor.spv" "$stage/tensor_spv.h"
+cooperative=()
+if [[ "${ASTERION_COOPERATIVE_SHADERS:-1}" == 1 ]]; then
+ for mode in 0 1 2; do
+   "$glslc" --target-env=vulkan1.2 -O -DMODE="$mode" "$here/../acceleration/shaders/cooperative.comp" -o "$stage/coop$mode.spv"
+   cooperative+=("$stage/coop$mode.spv")
+ done
+ "$glslc" --target-env=vulkan1.2 -O -DPADDED=1 "$here/../acceleration/shaders/cooperative.comp" -o "$stage/coop-padded.spv"
+ cooperative+=("$stage/coop-padded.spv")
+fi
+python3 "$here/../acceleration/embed_spirv.py" "$stage/tensor.spv" "$stage/tensor_spv.h" "${cooperative[@]}"
 for abi in "${abis[@]}"; do
  case "$abi" in arm64-v8a) triple=aarch64-linux-android ;; x86_64) triple=x86_64-linux-android ;; *) echo "Unsupported ABI $abi" >&2; exit 2 ;; esac
  cc="$tool_bin/${triple}26-clang"

@@ -6,7 +6,10 @@ import pathlib
 import struct
 import sys
 
-source, destination = map(pathlib.Path, sys.argv[1:])
+source, destination = map(pathlib.Path, sys.argv[1:3])
+extra = list(map(pathlib.Path, sys.argv[3:]))
+if len(extra) not in (0, 4):
+    raise SystemExit('Provide all four cooperative variants or none')
 raw = source.read_bytes()
 if len(raw) % 4 or len(raw) < 20:
     raise SystemExit("Invalid SPIR-V word stream")
@@ -18,6 +21,17 @@ with destination.open("w", encoding="ascii") as output:
     for start in range(0, len(words), 8):
         output.write(",".join(hex(word) + "u" for word in words[start:start + 8]) + ",\n")
     output.write("};\n")
+    if extra:
+        output.write("#define ASTERION_HAVE_COOPERATIVE_SPIRV 1\n")
+        for name, shader in zip(("nn", "nt", "tn", "padded"), extra):
+            data = shader.read_bytes()
+            if len(data) < 20 or len(data) % 4 or data[:4] != b"\x03\x02\x23\x07":
+                raise SystemExit("Invalid cooperative SPIR-V: " + name)
+            values = struct.unpack("<" + "I" * (len(data) // 4), data)
+            output.write("alignas(4) static const uint32_t asterion_coop_" + name + "_spv[] = {\n")
+            for start in range(0, len(values), 8):
+                output.write(",".join(hex(word) + "u" for word in values[start:start + 8]) + ",\n")
+            output.write("};\n")
 
 # Driver identity includes the compiled shader and every numerical source that
 # determines native ABI/semantics. A changed lowering invalidates qualification.
@@ -25,11 +39,14 @@ import hashlib
 root = pathlib.Path(__file__).resolve().parents[1]
 digest = hashlib.sha256()
 for relative in ("Cargo.toml", "Cargo.lock", "android/build.sh", "acceleration/asterion_accel.h", "acceleration/visible_memory.h", "acceleration/driver.cpp", "acceleration/qnn.cpp",
-                 "acceleration/shaders/tensor.comp", "src/native_acceleration.rs", "src/native_acceleration_qualification.rs",
+                 "acceleration/shaders/tensor.comp", "acceleration/shaders/cooperative.comp", "acceleration/embed_spirv.py", "src/native_acceleration.rs", "src/native_acceleration_qualification.rs",
                  "src/owned_inference.rs", "src/owned_backward.rs", "src/owned_training.rs"):
     data = (root / relative).read_bytes()
     digest.update(relative.encode("utf8") + b"\0" + len(data).to_bytes(8,"little") + data)
 digest.update(raw)
+for shader in extra:
+    data = shader.read_bytes()
+    digest.update(len(data).to_bytes(8, 'little') + data)
 value = digest.hexdigest()
 (destination.parent / "driver_fingerprint.h").write_text(
     '#pragma once\n#define ASTERION_ACCELERATION_CODE_DIGEST "' + value + '"\n', encoding="ascii")
