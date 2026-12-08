@@ -797,6 +797,7 @@ fn joined_collar(a:[Point;3],z:[Point;3],one:&Triangle,two:&Triangle,fraction:f6
 #[cfg(test)]
 #[path="owned_mechanics_edge_contact.rs"]mod anchored_edge_contact;
 #[path="owned_mechanics_rigid_reference.rs"]mod rigid_reference;
+#[path="owned_mechanics_normal_motion.rs"]mod normal_motion;
 
 fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
     law:Option<BoundaryLaw<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -1213,6 +1214,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     let collars=joined_collar_policy(policy,b,c)?;
     let hierarchy=Hierarchy::build(&triangles,leaf,b,c)?;
     let solid=solid::verify(source,&triangles,&hierarchy,vertices_source,path,time,program,policy,b,c)?;
+    let normal=normal_motion::observe(source,&triangles,triangle_source,vertices_source,path,time,program,policy,b,c)?;
     let maximum_cells=triangles.len().checked_mul(triangles.len()).ok_or("E_LIMIT: collision pair cell bound")?.min(size(&policy["maximumCoverageCells"])?);
     if maximum_cells==0&&!triangles.is_empty(){return Err("E_TYPE: positive actual collision coverage-cell admission".into());}
     b.reserve(bytes(maximum_cells,2048)?.checked_add(bytes(hierarchy.nodes.len().checked_mul(4).ok_or("E_LIMIT: collision traversal depth")?,std::mem::size_of::<(usize,usize)>())?).ok_or("E_LIMIT: actual pair coverage admission")?)?;
@@ -1240,6 +1242,8 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
             }}if cells.len()>=maximum_cells{return Err("E_BUDGET: collision coverage terminal extent".into());}cells.push(json!({"nodes":[first,second],"classification":"explicit-primitive-pairs","primitivePairCount":tested-before}));},
         }
     }
+    complete&=normal.as_ref().is_none_or(|value|value["state"]=="proved");
+    violating|=normal.as_ref().is_some_and(|value|value["state"]=="violating");
     if tested.checked_add(pruned)!=Some(possible_pairs){
         return Err("E_INVARIANT: swept traversal does not account for the entire unordered pair universe".into());
     }
@@ -1252,6 +1256,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
         "testedPrimitivePairs":tested,"sweptBoxSeparatedPrimitivePairs":pruned,"totalUnorderedPrimitivePairs":possible_pairs,"excludedPairs":[],
         "sharedTopology":"zero-thickness centre sheets only; proved-shared-edge-distinct-planes-or-opposite-halfplanes; proved-shared-vertex-separating-halfspaces","empiricalAcceptance":"pending"});
     let output=result.as_object_mut().ok_or("E_INVARIANT: actual collision certificate")?;output.insert("geometry".into(),original);output.insert("solids".into(),solid);
+    if let Some(normal)=normal{output.insert("continuousSmoothWorldNormalMotion".into(),normal);}
     output.insert("coverage".into(),Value::Array(cells));output.insert("pairs".into(),Value::Array(pair_results));output.insert("primitiveValidity".into(),Value::Array(primitive_validity));Ok(Some(result))
 }
 

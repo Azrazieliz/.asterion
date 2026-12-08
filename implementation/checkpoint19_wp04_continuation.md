@@ -1613,6 +1613,14 @@ continuation. No other branch is merged or changed.
   Hermite rotations, other importers or lighting. Future source
   fixtures were not executed.
 
+- E04 now optionally verifies continuous area-weighted geometric
+  normal motion for complete actual final-world vertex trajectories.
+  It derives each normal and angular rate from the full native
+  oriented incident surface and its exact path derivatives over the
+  interval. Independent numeric renderer shading, arbitrary authored
+  skin normals and lighting stay separate. Future source fixtures
+  were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
