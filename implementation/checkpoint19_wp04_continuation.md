@@ -2010,6 +2010,15 @@ continuation. No other branch is merged or changed.
   admitted contact or load transfer. General nonharmonic tangencies and
   feature changes remain open.
 
+- Fixed-axis GLB rotation now lowers actual unwrapped Hermite angle
+  curves and long affine sweeps via bounded per-channel clock refinement.
+  Native knots stay at their exact clocks. Independent reopening uses
+  actual decoded key times and quaternions, rejects omitted source
+  intervals and wrong shortest-arc winding, and combines endpoint error
+  with a directed curvature bound over every decoded interval. Wider
+  arbitrary-axis, skin-normal and rendered-light equivalence remain
+  separate. The future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

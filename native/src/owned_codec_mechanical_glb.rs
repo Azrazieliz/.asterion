@@ -196,8 +196,9 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     let mut channels=Vec::new();channels.try_reserve_exact(channels_count)?;
     for (joint,(coordinate,binding)) in lifts{
         let source=axis_glb::source(binding,coordinate,&joints[joint],source_times,&times,states,bindings.len(),cubic,b,c)?;
-        let samples=axis_glb::samples(&source,b,c)?;
-        channels.push(json!({"target":{"kind":"joint","id":joints[joint]["id"]},"path":"rotation","interpolation":"LINEAR","samples":samples}));
+        let portable=axis_glb::samples(&source,b,c)?;
+        channels.push(json!({"target":{"kind":"joint","id":joints[joint]["id"]},"path":"rotation",
+            "interpolation":"LINEAR","times":portable.times,"samples":portable.samples}));
     }
     for ((joint,property),axes) in groups{
         let rotation=property=="rotation";
@@ -328,8 +329,22 @@ mod tests{
         assert!(proof["maximumContinuousAngularErrorRadians"].as_f64().unwrap()<=8e-6);
         mesh["timeline"]["coordinatePath"]["states"][1]["velocity"][0]=json!(2.);
         assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_err());
-        assert!(lower(&mesh,&mut b,&c).is_err());
+        let (changed,curved)=super::super::glb(&mesh,&mut b,&c).unwrap();
+        let subdivided=&curved["independentLiftedAxisRotationBounds"][0];
+        assert!(subdivided["keyCount"].as_u64().unwrap()>2);
+        assert!(subdivided["maximumNativeChordErrorRadians"].as_f64().unwrap()>0.);
+        assert!(subdivided["maximumContinuousAngularErrorRadians"].as_f64().unwrap()<=8e-6);
         mesh["timeline"]["coordinatePath"]["states"][1]["velocity"][0]=json!(2.5);
+        assert!(verify_binary(&mesh,&changed,&mut b,&c).is_err());
+
+        // Preserve actual winding across a sweep too long for a single
+        // shortest path, instead of relying on equal endpoint rotations.
+        mesh["timeline"]["coordinatePath"]["states"][1]["coordinates"][0]=json!(6.5);
+        for state in mesh["timeline"]["coordinatePath"]["states"].as_array_mut().unwrap(){
+            state["velocity"][0]=json!(5.);
+        }
+        let (_,long)=super::super::glb(&mesh,&mut b,&c).unwrap();
+        assert!(long["independentLiftedAxisRotationBounds"][0]["keyCount"].as_u64().unwrap()>2);
         let alias=json!({"numerator":9007199254740991u64,"denominator":9007199254740990u64});
         mesh["timeline"]["times"][1]=alias.clone();mesh["timeline"]["duration"]=alias.clone();
         mesh["timeline"]["coordinatePath"]["segments"][0]["sourceClock"]["end"]=alias;
@@ -1138,12 +1153,14 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
                     }
                     let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
                     let times=reader.read_inputs().ok_or("E_EXPORT: actual decoded lifted GLB clock")?.collect::<Vec<_>>();
-                    let expected=axis_glb::source(binding,coordinate,joint,keys,&times,states,bindings.len(),cubic,b,c)?;
+                    b.reserve(u64::try_from(keys.len())?.checked_mul(16).ok_or("E_LIMIT: original lifted knot clock workspace")?)?;
+                    let native_times=keys.iter().map(|k|Ok(seconds(k)? as f32)).collect::<Result<Vec<_>>>()?;
+                    let expected=axis_glb::source(binding,coordinate,joint,keys,&native_times,states,bindings.len(),cubic,b,c)?;
                     let received=match reader.read_outputs(){
                         Some(ReadOutputs::Rotations(values))=>values.into_f32().collect::<Vec<_>>(),
                         _=>return Err("E_EXPORT: expected a conventional lifted rotation accessor".into()),
                     };
-                    axis_observations.push(axis_glb::verify(&expected,&received,id,b,c)?);
+                    axis_observations.push(axis_glb::verify(&expected,&times,&received,id,b,c)?);
                     continue;
                 }
             }
