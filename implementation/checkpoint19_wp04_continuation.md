@@ -2784,3 +2784,10 @@ independent contact verification still determine whether the candidate
 actually closes. Future source checks a seed far from the true orbit,
 conflicting fixed input and nonelastic rejection. General changing
 contact-manifold periodic shooting remains open.
+
+The GLB sample gate now confirms the actual reopened viewport applied its
+portable camera and directional lights, rather than merely finding their
+declarations. Source capability and dependency failures are recorded as
+unavailable parity, with the signed gate still deciding alternate
+availability. Cancellation, exhausted work, malformed sources and genuine
+binding failures remain errors rather than invisible fallback.

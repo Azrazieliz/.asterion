@@ -183,6 +183,11 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             let mut work=0;
             let reopened=asset.render_observed(profile.width,profile.height,&conventional_settings,&refined(b)?,c,512,&mut work);
             b.charge(work,c)?;let reopened=reopened?;
+            let actual_view=reopened.view();
+            if !actual_view["camera"].is_object()||actual_view["lightingAuthority"]!="viewer-override"
+                ||actual_view["lighting"]["directional"].as_array().is_none_or(Vec::is_empty){
+                return Err("E_BINDING: reopened raster did not actually select its portable authored camera and lights".into());
+            }
             let mut receipt=compare(&reference,reopened.rgba(),reopened.depth(),reopened.face_ids(),&profile,b,c)?;
             all&=receipt["matched"]==true;
             receipt["sourceClock"]=clock.clone();receipt["reopenedClockSecondsBinary32"]=json!(projected);
@@ -193,7 +198,17 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             "actualOriginalCameraAndLightsReopened":true,"sharedInspectionBackground":cameras["background"],
             "scope":"same owned raster comparison of independently decoded GLB and original native scene at signed source samples with independently bounded presentation clock displacement",
             "crossViewerEquivalence":false,"continuousPixelEquivalence":false,"shadowOrIlluminationEquivalence":false}))
-    })?;
+    });
+    let comparison=match comparison{
+        Ok(value)=>value,
+        Err(error)=>{
+            let detail=error.to_string();
+            if ["E_DEPENDENCY:","E_CAPABILITY:","E_UNSUPPORTED:","E_UNAVAILABLE:"].iter().any(|prefix|detail.starts_with(*prefix)){
+                json!({"state":"sampled-raster-parity-unavailable-under-current-source-domain",
+                    "reason":detail,"requiredForAlternate":profile.require_all})
+            }else{return Err(error);}
+        }
+    };
     let retained=crate::native_program::value_bytes(&comparison,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.charge(retained.div_ceil(16)+1,c)?;b.reserve(retained)?;Ok(comparison)
 }
