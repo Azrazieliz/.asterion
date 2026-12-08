@@ -1,0 +1,238 @@
+//! Durable, exact original capture for the existing authenticated Nexus corpus.
+//! Only the phone host supplies a live descriptor and receipt. The E09 journal
+//! owns the immutable source pin and native identities before the effect.
+use super::*;
+
+fn grant(c:&Value)->Result<&Value>{
+    let g=c.get("nexusOriginalCapture").filter(|v|v.is_object()).ok_or("E_PERMISSION: opening Nexus research capture grant")?;
+    label(g,"providerPackage",512)?;decode_hex::<32>(&label(g,"providerSigner",64)?)?;
+    positive(g,"maximumCacheBytes",1<<36)?;positive(g,"maximumReadWork",u64::MAX)?;
+    let chunk=positive(g,"chunkBytes",1<<20)?;if chunk<4096{return Err("E_RESOURCE: native research capture chunk layout".into());}
+    positive(g,"maximumTextWindowScalars",65536)?;
+    Ok(g)
+}
+fn groups(pin:&Value)->Result<BTreeSet<String>>{
+    let mut result=BTreeSet::new();
+    for field in ["sourceGroups","groups"]{
+        if pin[field].is_null(){continue;}
+        for group in array(pin,field,4096)?{
+            let value=group.as_str().filter(|v|!v.is_empty()&&v.len()<=4096).ok_or("E_EVIDENCE: exact original work lineage")?;
+            result.insert(value.to_owned());
+        }
+    }
+    if result.is_empty(){return Err("E_EVIDENCE: original work lineage required".into());}Ok(result)
+}
+fn check_pin(c:&Value,action:&Value,hit:&Value,pin:&Value)->Result<()>{
+    let g=grant(c)?;
+    if pin["contract"]!="asterion.nexus-corpus/1"||pin["sourceKind"]!="NEXUS"||pin["claimsCanonicalTruth"]!=false||
+        pin["providerPackage"]!=g["providerPackage"]||pin["providerSigner"]!=g["providerSigner"]||
+        crate::native_session::input::immutable_nexus_receipt(pin)?!=*pin{
+        return Err("E_AUTHORITY: discovery did not retain the exact approved Nexus provider original pin".into());
+    }
+    for field in ["assetId","assetRevision","metadataRevision","snapshotId","snapshotRevision","taxonomyRevision"]{label(pin,field,8192)?;}
+    super::pin(pin,"originalSha256")?;positive(pin,"originalBytes",positive(c,"maximumOriginalBytes",1<<34)?)?;
+    let group=label(hit,"sourceGroup",512)?;
+    if !groups(pin)?.contains(&group){return Err("E_EVIDENCE: selected hit and original work lineage differ".into());}
+    let mime=label(pin,"mime",256)?;
+    if (action["media"]=="image"&&!mime.starts_with("image/"))||(action["media"]=="text"&&mime!="text/plain"){
+        return Err("E_TYPE: actual original does not match the admitted native research modality".into());
+    }
+    Ok(())
+}
+fn exact_handle(value:&Value)->Value{
+    let mut handle=serde_json::Map::new();
+    for key in ["namespace","revision","object","lease","lease_epoch","generation","selector"]{handle.insert(key.into(),value[key].clone());}
+    Value::Object(handle)
+}
+fn same_resource(a:&Value,b:&Value)->bool{
+    a.is_object()&&b.is_object()&&["namespace","revision","object"].iter().all(|key|a[*key]==b[*key]&&!a[*key].is_null())
+}
+fn text_windows(session:&NativeSession,handle:&Value,bytes:u64,window:u64,limit:u64,b:&mut Budget<'_>)->Result<Value>{
+    let snapshot=PackageSnapshot::new(session.source_at(operative::field(handle,"namespace")?,operative::field(handle,"revision")?)?);
+    let id=operative::field(handle,"object")?;
+    let record=snapshot.record("objects",id,b)?.ok_or("E_INTEGRITY: captured text resource")?;
+    let resource=&record["payload"];
+    if record["type"]!="native:resource"||resource["size"]!=bytes||resource["mime"]!="text/plain"{return Err("E_INTEGRITY: exact native plain-text original".into());}
+    let block=(1u64<<20).min(b.limits.memory_bytes/32).min(b.limits.output_bytes);
+    if block<4096{return Err("E_RESOURCE_EXHAUSTED: native UTF-8 research window".into());}
+    let mut offset=0u64;let mut total=0u64;let mut carry=Vec::<u8>::new();
+    while offset<bytes{
+        b.check()?;let end=offset.saturating_add(block).min(bytes);
+        let chunk=read_resource(&snapshot,resource,offset,end,b)?;
+        carry.extend_from_slice(&chunk);
+        let valid=match std::str::from_utf8(&carry){
+            Ok(_)=>carry.len(),
+            Err(error) if error.error_len().is_none()=>error.valid_up_to(),
+            Err(_)=>return Err("E_TYPE: source is not exact UTF-8 text".into()),
+        };
+        let text=std::str::from_utf8(&carry[..valid])?;
+        total=total.checked_add(text.chars().count()as u64).ok_or("E_LIMIT: text scalar extent")?;
+        if total.div_ceil(window)>limit{return Err("E_RESOURCE_EXHAUSTED: complete native source exceeds the research window frontier".into());}
+        b.charge((valid as u64).div_ceil(16)+1,0)?;
+        carry=carry[valid..].to_vec();offset=end;
+    }
+    if !carry.is_empty()||total==0{return Err("E_EVIDENCE: complete nonempty UTF-8 research original required".into());}
+    let mut windows=Vec::new();let mut start=0u64;
+    while start<total{b.branch()?;let end=start.saturating_add(window).min(total);windows.push(json!({"startScalar":start,"endScalar":end}));start=end;}
+    Ok(json!(windows))
+}
+impl NativeSession{
+    pub(super) fn research_capture_plan(&self,c:&Value,s:&mut Value,action:&Value,key:&str,b:&mut Budget<'_>)->Result<()>{
+        if c["nexusOriginalCapture"].is_null()||action["kind"]!="acquire"{return Ok(());}
+        let hit=selected_discovery(s,action)?;
+        // Other authorized research transports retain their original contract.
+        // Never reinterpret a web locator as a Nexus asset by name.
+        if hit["originalPin"].is_null(){return Ok(());}
+        let pin=hit["originalPin"].clone();let group=hit["sourceGroup"].clone();
+        check_pin(c,action,hit,&pin)?;
+        if s["capturePlans"].is_null(){s["capturePlans"]=json!({});}
+        if s["capturePlans"].get(key).is_some(){return Err("E_CONFLICT: original research capture identity already reserved".into());}
+        b.charge(1,0)?;let namespace=NamespaceId::mint()?;
+        let identity=json!({"namespace":namespace.to_string(),"object":SemanticId::mint(namespace)?.to_string(),
+            "metadata":SemanticId::mint(namespace)?.to_string(),"chunkBytes":grant(c)?["chunkBytes"]});
+        object(s,"capturePlans")?.insert(key.to_owned(),json!({"key":key,"action":action,"pin":pin,"sourceGroup":group,"identity":identity,
+            "source":null,"receipt":null,"acceptedReceipt":null}));
+        Ok(())
+    }
+    pub(super) fn research_capture_requirements(&self,s:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        let mut required=Vec::new();
+        if let Some(plans)=s["capturePlans"].as_object(){
+            for(key,plan)in plans{
+                b.branch()?;
+                let pending=s["phase"]=="awaiting-host"&&s["pending"]["digest"]==key.as_str();
+                let accepted=!plan["acceptedReceipt"].is_null();
+                if !pending&&!accepted{continue;}
+                let source=&plan["source"];let handle=&source["resource"];
+                let live=source["expires"].as_u64().is_some_and(|v|v>now)&&handle["namespace"].as_str().zip(handle["revision"].as_str())
+                    .is_some_and(|(namespace,revision)|self.source_at(namespace,revision).is_ok());
+                if !live{required.push(json!({"key":key,"pin":plan["pin"],"action":plan["action"],"restore":accepted,
+                    "nativeIdentity":plan["identity"],"previousResource":handle}));}
+            }
+        }
+        Ok(json!(required))
+    }
+    pub(super) fn research_capture_digest(&self,c:&Value,s:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let key=label(q,"captureKey",64)?;Digest::from_str(&key)?;
+        let plan=s["capturePlans"].get(&key).ok_or("E_PERMISSION: exact reserved original research capture")?;
+        let pending=s["phase"]=="awaiting-host"&&s["pending"]["digest"]==key;
+        let restoring=!plan["acceptedReceipt"].is_null()&&matches!(s["phase"].as_str(),Some("investigating"|"review"|"awaiting-host"));
+        if !pending&&!restoring{return Err("E_STATE: original capture is outside the live research frontier".into());}
+        let receipt=&q["sourceReceipt"];
+        if receipt["purpose"]!="research"||crate::native_session::input::immutable_nexus_receipt(receipt)?!=plan["pin"]{
+            return Err("E_AUTHORITY: renewed original receipt changed its frozen research source".into());
+        }
+        let expiry=positive(receipt,"expiresAtEpochMs",u64::MAX)?;
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
+        if expiry as u128<=now{return Err("E_REVOKED: exact original research grant expired".into());}
+        let _=grant(c)?;
+        b.charge(crate::native_program::value_bytes(receipt,b.limits.memory_bytes,0)?.saturating_mul(4),0)?;
+        let body=json!({"run":s["id"],"scope":s["scope"],"sequence":s["sequence"],"captureKey":key,"pin":plan["pin"],
+            "nativeIdentity":plan["identity"],"grantDigest":operative::digest("nexus-source-live-grant",receipt)?});
+        let digest=operative::digest("nexus-research-capture",&body)?;
+        let result=json!({"body":body,"digest":digest,"issuer":c["hostIssuer"],"signatureRequired":true});
+        b.output(&result)?;Ok(result)
+    }
+    pub(super) fn research_capture_original(&mut self,c:&Value,work:&Work,s:&mut Value,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let challenge=self.research_capture_digest(c,s,q,b)?;
+        b.charge(6_400_000,0)?;
+        verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-capture",&challenge["body"],&q["proof"])?;
+        let key=label(q,"captureKey",64)?;let plan=s["capturePlans"][&key].clone();let g=grant(c)?;
+        let identity=&plan["identity"];let pin=&plan["pin"];
+        let namespace=NamespaceId::from_str(operative::field(identity,"namespace")?)?;
+        let object_id=SemanticId::from_str(operative::field(identity,"object")?)?;
+        let metadata=SemanticId::from_str(operative::field(identity,"metadata")?)?;
+        let path=work.root.join(format!("source-{namespace}.asterion"));
+        let descriptor=label(q,"path",128)?;
+        if !descriptor.strip_prefix("/proc/self/fd/").is_some_and(|v|v.bytes().all(|b|b.is_ascii_digit())&&v.parse::<i32>().is_ok_and(|n|n>=3)){
+            return Err("E_PERMISSION: a live host-granted original descriptor is required".into());
+        }
+        let bytes=positive(pin,"originalBytes",positive(c,"maximumOriginalBytes",1<<34)?)?;
+        let maximum=positive(g,"maximumCacheBytes",1<<36)?;
+        let mut used=0u64;
+        for entry in std::fs::read_dir(&work.root)?{
+            b.branch()?;let entry=entry?;
+            if !entry.file_name().to_string_lossy().starts_with("source-"){continue;}
+            if !entry.file_type()?.is_file(){return Err("E_PERMISSION: private research source cache contains a special file".into());}
+            used=used.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: private research source cache")?;
+        }
+        let chunk=positive(identity,"chunkBytes",1<<20)?;
+        let available=if path.exists(){std::fs::symlink_metadata(&path)?.len()}else{
+            let remaining=maximum.checked_sub(used).filter(|n|*n>bytes).ok_or("E_RESOURCE_EXHAUSTED: retained research source cache")?;
+            let metadata_bytes=crate::native_program::value_bytes(pin,b.limits.memory_bytes,0)?;
+            let estimate=bytes.checked_add(bytes.div_ceil(chunk).checked_mul(8192).ok_or("E_LIMIT: source chunk index")?)
+                .and_then(|n|n.checked_add(metadata_bytes.checked_mul(16)?)).and_then(|n|n.checked_add(262144))
+                .ok_or("E_LIMIT: retained original physical extent")?.min(remaining);
+            work.admit_growth(estimate,b)?;estimate
+        };
+        let capture=crate::native_session::input::Capture{namespace,object:object_id,metadata,path,chunk_bytes:chunk,
+            maximum_file_bytes:available,maximum_work:positive(g,"maximumReadWork",u64::MAX)?,
+            expected_revision:plan["source"]["resource"]["revision"].as_str().map(str::to_owned)};
+        let request=json!({"path":descriptor,"mime":pin["mime"],"filename":pin["assetId"],"maximumBytes":bytes,
+            "expectedBytes":bytes,"expectedSha256":pin["originalSha256"],"sourceReceipt":q["sourceReceipt"],"purpose":"Nexus native research original"});
+        let actual=self.import_resource_capture(&request,b,cancel,Some(&capture))?;
+        let handle=exact_handle(&actual);
+        let old=&plan["source"];
+        if old.is_object()&&!same_resource(&old["resource"],&handle){return Err("E_INTEGRITY: restored original native identity changed".into());}
+        let mut source=json!({"sha256":pin["originalSha256"],"bytes":bytes,"mime":pin["mime"],"sourceGroup":plan["sourceGroup"],
+            "sourceGroups":pin["sourceGroups"],"groups":groups(pin)?,"resource":handle,"rightsReceipt":challenge["body"]["grantDigest"],
+            "notBefore":self.now,"expires":actual["sourceGrantExpires"],"purposes":["research"],"locale":s["objective"]["locale"],
+            "provenance":pin,"metadataObject":actual["metadataObject"],"metadataDigest":actual["metadataDigest"]});
+        if plan["action"]["media"]=="text"{
+            if old["windows"].is_array(){source["windows"]=old["windows"].clone();}
+            else{source["windows"]=text_windows(self,&handle,bytes,positive(g,"maximumTextWindowScalars",65536)?,positive(c,"maximumWindows",4096)?,b)?;}
+            source["proofHandles"]=json!([]);
+        }
+        // Keep original receipt and any prior observation intact as historical
+        // evidence. Only current resource capabilities and rights are renewed.
+        if !plan["acceptedReceipt"].is_null(){
+            self.research_refresh_captured(s,&plan,&source,b)?;
+        }
+        let entry=s["capturePlans"].get_mut(&key).ok_or("E_INTEGRITY: retained capture plan")?;
+        entry["source"]=source.clone();
+        entry["receipt"]=json!({"body":challenge["body"],"proof":q["proof"],"providerReceipt":q["sourceReceipt"]});
+        let result=json!({"protocol":"asterion.native-research-original/1","run":s["id"],"captureKey":key,"source":source,
+            "retainedNativeBytes":actual["retainedNativeBytes"],"canonicalWrite":false,"identityVerified":false});
+        Ok(result)
+    }
+    fn research_refresh_captured(&self,s:&mut Value,plan:&Value,source:&Value,b:&mut Budget<'_>)->Result<()>{
+        let old=&plan["source"];
+        if old==source{return Ok(());}
+        let receipt=&plan["acceptedReceipt"];let previous=&old["resource"];
+        if let Some(acquired)=s["acquired"].as_array_mut(){
+            let row=acquired.iter_mut().find(|r|r["receipt"]==*receipt).ok_or("E_INTEGRITY: retained accepted original capture")?;
+            if !same_resource(&row["source"]["resource"],&source["resource"]){return Err("E_INTEGRITY: cannot retarget accepted research original".into());}
+            row["source"]=source.clone();
+        }else{return Err("E_INTEGRITY: retained research originals".into());}
+        let changed_handle=previous!=&source["resource"];
+        if changed_handle{
+            if let Some(windows)=s["windows"].as_array_mut(){for row in windows{b.branch()?;if same_resource(&row["source"],previous){row["source"]=source["resource"].clone();}}}
+            let mut historical=Vec::new();
+            if let Some(portraits)=s["portraits"].as_object_mut(){for rows in portraits.values_mut(){
+                if let Some(rows)=rows.as_array_mut(){for row in rows{
+                    b.branch()?;
+                    if row["receipt"]==*receipt{
+                        historical.push(row.clone());*row=json!({"source":source,"receipt":receipt,"identityVerified":false});
+                    }
+                }}
+            }}
+            if !historical.is_empty(){if s["priorPortraitWitnesses"].is_null(){s["priorPortraitWitnesses"]=json!([]);}
+                for witness in historical{append(s,"priorPortraitWitnesses",witness)?;}}
+            if plan["action"]["media"]=="text"{s["needsReconciliation"]=json!(true);}
+            s["recoveryRequiresReplan"]=json!(true);
+            if s["phase"]=="review"{s["phase"]=json!("investigating");}
+        }else if let Some(portraits)=s["portraits"].as_object_mut(){for rows in portraits.values_mut(){
+            if let Some(rows)=rows.as_array_mut(){for row in rows{if row["receipt"]==*receipt{row["source"]=source.clone();}}}
+        }}
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod future_capture_fixtures{
+    use super::*;
+    #[test]fn lease_refresh_never_changes_original_identity(){
+        let a=json!({"namespace":"n","revision":"r","object":"o","lease":"old"});
+        let mut b=a.clone();b["lease"]=json!("renewed");assert!(same_resource(&a,&b));
+        b["revision"]=json!("substitution");assert!(!same_resource(&a,&b));
+    }
+}
