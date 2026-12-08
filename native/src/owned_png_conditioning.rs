@@ -102,9 +102,11 @@ pub(super) fn exif_orientation(source:&mut impl ImageByteSource,start:usize,leng
     Ok(exif_presentation(source,start,length,b,c)?.0)
 }
 
+use super::image_color::ColorTransform;
+
 struct Header{width:usize,height:usize,depth:usize,color:u8,samples:usize,
     interlaced:bool,orientation:u16,palette:Option<Vec<u8>>,transparency:Option<Vec<u8>>,
-    compressed:u64,digest:String,srgb_intent:Option<u8>,other_color_metadata:bool}
+    compressed:u64,digest:String,srgb_intent:Option<u8>,icc_present:bool,other_color_metadata:bool}
 impl Header{
     fn parse(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let mut signature=[0u8;8];read_at(source,0,&mut signature,b,c)?;
@@ -113,7 +115,7 @@ impl Header{
         let(mut palette,mut transparency):(Option<Vec<u8>>,Option<Vec<u8>>)=(None,None);
         let(mut idat,mut closed,mut ended)=(false,false,false);
         let mut exif=None;let mut srgb_intent=None;let mut other_color_metadata=false;
-        let mut gamma=None;let mut chromaticities=None;
+        let mut gamma=None;let mut chromaticities=None;let mut icc_present=false;
         let mut compressed=0u64;let mut pos=8usize;
         let mut dimensions=None;
         // The entire compressed source is authenticated, but only one
@@ -195,7 +197,8 @@ impl Header{
                 b"sRGB"=>{if retained[0]>3{return Err("E_TYPE: PNG sRGB rendering intent".into());}srgb_intent=Some(retained[0]);},
                 b"gAMA"=>{let v=u32::from_be_bytes(retained[..].try_into()?);if v==0{return Err("E_TYPE: positive PNG gamma".into());}gamma=Some(v);},
                 b"cHRM"=>{let mut v=[0u32;8];for(i,word)in retained.chunks_exact(4).enumerate(){v[i]=u32::from_be_bytes(word.try_into()?);}chromaticities=Some(v);},
-                b"iCCP"|b"cICP"|b"sBIT"|b"mDCv"|b"cLLi"=>{other_color_metadata=true;},
+                b"iCCP"=>{if idat||palette.is_some()||icc_present||srgb_intent.is_some()||n<4{return Err("E_CONFLICT: actual PNG ICC order/authority".into());}icc_present=true;},
+                b"cICP"|b"sBIT"|b"mDCv"|b"cLLi"=>{other_color_metadata=true;},
                 b"eXIf"=>{
                     if exif.is_some(){return Err("E_CONFLICT: actual PNG orientation sources".into());}
                     let(orientation,_,unsupported)=exif_presentation(source,start,n,b,c)?;
@@ -223,9 +226,10 @@ impl Header{
         // The PNG standard sRGB chunk is authoritative. Redundant standard
         // gAMA/cHRM values do not make a compatible sRGB source unsupported.
         const SRGB_CHRM:[u32;8]=[31270,32900,64000,33000,30000,60000,15000,6000];
-        other_color_metadata|=gamma.is_some_and(|v|srgb_intent.is_none()||v!=45455)||
-            chromaticities.is_some_and(|v|srgb_intent.is_none()||v!=SRGB_CHRM);
-        Ok(Self{width,height,depth,color,samples,interlaced,orientation:exif.unwrap_or(1),palette,transparency,compressed,digest:format!("{:x}",hash.finalize()),srgb_intent,other_color_metadata})
+        if icc_present&&srgb_intent.is_some(){return Err("E_CONFLICT: actual PNG ICC and sRGB authority".into());}
+        if !icc_present{other_color_metadata|=gamma.is_some_and(|v|srgb_intent.is_none()||v!=45455)||
+            chromaticities.is_some_and(|v|srgb_intent.is_none()||v!=SRGB_CHRM);}
+        Ok(Self{width,height,depth,color,samples,interlaced,orientation:exif.unwrap_or(1),palette,transparency,compressed,digest:format!("{:x}",hash.finalize()),srgb_intent,icc_present,other_color_metadata})
     }
     fn display_extent(&self)->(usize,usize){
         if self.orientation>=5{(self.height,self.width)}else{(self.width,self.height)}
@@ -400,17 +404,17 @@ fn oriented(header:&Header,x:usize,y:usize)->(usize,usize){
 /// pass). A caller reserves the bounded scratch and output before creation.
 #[derive(Clone,Copy)]
 pub(crate) struct ProjectionGrid{pub canvas:[u32;2],pub origin:[u32;2]}
-pub(super) struct ScanlineProjection{
+pub(super) struct ScanlineProjection<'a>{
     ax:Axis,ay:Axis,accum:Vec<[f64;4]>,mixed:Vec<[f64;4]>,output:[usize;2],valid:[usize;2],
-    source:[usize;2],orientation:u16,
+    source:[usize;2],orientation:u16,color:Option<&'a ColorTransform>,
 }
-impl ScanlineProjection{
+impl<'a> ScanlineProjection<'a>{
     pub(super) fn allocation(output:[usize;2])->Result<usize>{
         let[ow,oh]=output;
         [amount(amount(ow,oh)?,36)?,amount(ow.max(oh),32)?,amount(checked_add(ow,oh)?,8)?]
             .into_iter().try_fold(0usize,checked_add)
     }
-    pub(super) fn new(source:[usize;2],orientation:u16,window:[usize;4],output:[usize;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+    pub(super) fn new(source:[usize;2],orientation:u16,window:[usize;4],output:[usize;2],grid:Option<ProjectionGrid>,color:Option<&'a ColorTransform>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let[x,y,w,h]=window;let[ow,oh]=output;
         let[dw,dh]=if orientation>=5{[source[1],source[0]]}else{source};
         if !(1..=8).contains(&orientation)||w==0||h==0||ow==0||oh==0||
@@ -423,10 +427,14 @@ impl ScanlineProjection{
         let valid=[ow.min(canvas[0]-origin[0]),oh.min(canvas[1]-origin[1])];
         Ok(Self{ax:Axis::new(x,w,canvas[0],origin[0],valid[0],b,c)?,ay:Axis::new(y,h,canvas[1],origin[1],valid[1],b,c)?,
             accum:filled(amount(valid[0],valid[1])?,[0.;4])?,mixed:filled(valid[0].max(valid[1]),[0.;4])?,
-            output,valid,source,orientation})
+            output,valid,source,orientation,color})
     }
     pub(super) fn row(&mut self,raw_y:usize,sx:usize,dx:usize,pw:usize,
         mut pixel:impl FnMut(usize)->Result<[u8;4]>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        self.row_codes(raw_y,sx,dx,pw,|i|Ok(pixel(i)?.map(|v|u16::from(v)*257)),b,c)
+    }
+    pub(super) fn row_codes(&mut self,raw_y:usize,sx:usize,dx:usize,pw:usize,
+        mut pixel:impl FnMut(usize)->Result<[u16;4]>,b:&mut Budget,c:&AtomicBool)->Result<()>{
         if pw==0||dx==0||raw_y>=self.source[1]||checked_add(sx,amount(pw-1,dx)?)?>=self.source[0]{
             return Err("E_INTEGRITY: actual raw scanline incidence".into());}
         let transposed=self.orientation>=5;
@@ -440,10 +448,17 @@ impl ScanlineProjection{
             let(tx,ty)=oriented_xy(self.source[0],self.source[1],self.orientation,sx+px*dx,raw_y);
             let coord=if transposed{ty}else{tx};
             let dests=along.destinations(coord);
+            if dests.is_empty(){continue;}
+            let rgba=if let Some(transform)=self.color{
+                b.charge(1024,c)?;
+                let a=f64::from(rgba[3])/65535.;
+                let v=transform.linear([f64::from(rgba[0])/65535.,f64::from(rgba[1])/65535.,f64::from(rgba[2])/65535.])?;
+                [v[0]*a,v[1]*a,v[2]*a,a]
+            }else{rgba.map(|v|f64::from(((u32::from(v)+128)/257)as u8))};
             b.charge(u64::try_from(dests.len())?.checked_mul(40).ok_or("E_LIMIT: horizontal sample work")?,c)?;
             for dest in dests{
                 let weight=along.weight(coord,dest);
-                for k in 0..4{self.mixed[dest][k]+=weight*f64::from(rgba[k]);}
+                for k in 0..4{self.mixed[dest][k]+=weight*rgba[k];}
             }
         }
         if !fixed_dest.is_empty(){
@@ -463,7 +478,14 @@ impl ScanlineProjection{
         let mut bytes=Vec::new();bytes.try_reserve_exact(amount(count,4)?)?;
         b.charge(u64::try_from(count)?.checked_mul(8).ok_or("E_LIMIT: output quantization work")?,c)?;
         for y in 0..oh{for x in 0..ow{
-            let pixel=self.accum[y.min(self.valid[1]-1)*self.valid[0]+x.min(self.valid[0]-1)];
+            let mut pixel=self.accum[y.min(self.valid[1]-1)*self.valid[0]+x.min(self.valid[0]-1)];
+            if self.color.is_some(){
+                b.charge(32,c)?;
+                if pixel.iter().any(|v|!v.is_finite()){return Err("E_INTEGRITY: nonfinite calibrated source projection".into());}
+                let a=pixel[3];
+                for v in &mut pixel[..3]{*v=if a>0.{255.*super::image_color::srgb(*v/a)}else{0.};}
+                pixel[3]=255.*a.clamp(0.,1.);
+            }
             for value in pixel{
                 if !value.is_finite(){return Err("E_INTEGRITY: nonfinite conditioning sample".into());}
                 bytes.push(value.round().clamp(0.,255.)as u8);
@@ -472,8 +494,8 @@ impl ScanlineProjection{
         RgbaImage::from_raw(u32::try_from(ow)?,u32::try_from(oh)?,bytes).ok_or_else(||"E_INTEGRITY: actual conditioned extent".into())
     }
 }
-fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],output:[usize;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
-    let mut projection=ScanlineProjection::new([header.width,header.height],header.orientation,window,output,grid,b,c)?;
+fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],output:[usize;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
+    let mut projection=ScanlineProjection::new([header.width,header.height],header.orientation,window,output,grid,color,b,c)?;
     let max_row=row_bytes(header.width,header.samples,header.depth)?;
     let mut current=filled(max_row,0u8)?;let mut previous=filled(max_row,0u8)?;
     let bpp=checked_add(amount(header.samples,header.depth)?,7)?/8;
@@ -491,7 +513,7 @@ fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],ou
             let mut filter=[0u8;1];stream.exact(&mut filter,b,c)?;
             stream.exact(&mut current[..len],b,c)?;
             unfilter(filter[0],&mut current[..len],&previous[..len],bpp)?;
-            projection.row(sy+py*dy,sx,dx,pw,|px|header.rgba(&current[..len],px),b,c)?;
+            projection.row_codes(sy+py*dy,sx,dx,pw,|px|header.rgba16(&current[..len],px),b,c)?;
             std::mem::swap(&mut current,&mut previous);
         }
     }
@@ -506,7 +528,7 @@ fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],ou
 /// colorimetric equivalence for unhandled profiles.
 pub(crate) struct ExactPngTile{
     pub pixels:Vec<[u16;4]>,pub extent:[u32;2],pub depth:u8,
-    pub digest:String,pub srgb_intent:Option<u8>,pub other_color_metadata:bool,
+    pub digest:String,pub srgb_intent:Option<u8>,pub icc_present:bool,pub other_color_metadata:bool,
 }
 pub(crate) fn decode_png_exact_tile(source:&mut impl ImageByteSource,maximum:usize,origin:[u32;2],output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<ExactPngTile>{
     const PARSE_MEMORY:u64=128<<10;
@@ -558,7 +580,7 @@ pub(crate) fn decode_png_exact_tile(source:&mut impl ImageByteSource,maximum:usi
         })();
         b.release(if decoded.is_ok(){scratch}else{reserved});
         Ok(ExactPngTile{pixels:decoded?,extent:[u32::try_from(dw)?,u32::try_from(dh)?],depth:header.depth as u8,
-            digest:header.digest,srgb_intent:header.srgb_intent,other_color_metadata:header.other_color_metadata})
+            digest:header.digest,srgb_intent:header.srgb_intent,icc_present:header.icc_present,other_color_metadata:header.other_color_metadata})
     })();
     b.release(PARSE_MEMORY);result
 }
@@ -576,10 +598,14 @@ pub(crate) fn decode_png_conditioning_source(source:&mut impl ImageByteSource,ma
     decode_png_projection(source,maximum,window,output,None,b,c)
 }
 pub(crate) fn decode_png_projection(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
+    decode_png_managed_projection(source,maximum,window,output,grid,None,b,c)
+}
+pub(crate) fn decode_png_managed_projection(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     const PARSE_MEMORY:u64=128<<10;
     b.reserve(PARSE_MEMORY)?;
     let result=(||->Result<_>{
         let header=Header::parse(source,maximum,b,c)?;
+        if color.is_some()&&(!header.icc_present||header.other_color_metadata){return Err("E_CONFLICT: actual PNG ICC color management authority".into());}
         let(dw,dh)=header.display_extent();
         let selected=window.unwrap_or([0,0,u32::try_from(dw)?,u32::try_from(dh)?]);
         let[x,y,w,h]=selected.map(|v|v as usize);
@@ -596,7 +622,7 @@ pub(crate) fn decode_png_projection(source:&mut impl ImageByteSource,maximum:usi
         let reservation=u64::try_from(checked_add(retained,scratch)?)?;
         b.charge(header.compressed.checked_mul(16).ok_or("E_LIMIT: PNG compressed decoding work")?,c)?;
         b.reserve(reservation)?;
-        let image=construct(source,&header,[x,y,w,h],[ow,oh],grid,b,c);
+        let image=construct(source,&header,[x,y,w,h],[ow,oh],grid,color,b,c);
         b.release(if image.is_ok(){u64::try_from(scratch)?}else{reservation});
         Ok((image?,(u32::try_from(dw)?,u32::try_from(dh)?),selected,header.digest))
     })();
