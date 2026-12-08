@@ -22,7 +22,7 @@ fn pin(v:&Value,key:&str)->Result<String>{let s=label(v,key,64)?;Digest::from_st
 fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({"protocol":"asterion.native-research/1","run":s["id"],"phase":s["phase"],"sequence":s["sequence"],
         "objective":s["objective"],"pending":s["pending"],"proposal":s["proposal"],"proposalDigest":s["proposalDigest"],
-        "decisions":s["decisions"],"decisionBindings":s["decisionBindings"],"staleSelections":s["staleSelections"],"identityChoices":s["identityChoices"],"placementDecision":s["placementDecision"],"submission":s["submission"],"admission":s["admission"],
+        "decisions":s["decisions"],"decisionBindings":s["decisionBindings"],"staleSelections":s["staleSelections"],"withdrawnSelections":s["withdrawnSelections"],"identityChoices":s["identityChoices"],"placementDecision":s["placementDecision"],"submission":s["submission"],"admission":s["admission"],
         "researchComplete":false,"boundedFrontierExhausted":s["frontierExhausted"],"boundedStop":s["boundedStop"],"canonicalAuthority":"K07",
         "canonicalWrite":s["admission"]["canonicalWrite"].as_bool().unwrap_or(false),"knowledgeOperationallyAdmitted":false});
     b.output(&out)?;out["budget"]=b.receipt();Ok(out)
@@ -358,7 +358,7 @@ impl NativeSession{
             else{return Err("E_TYPE: research mode".into());};
             json!({"id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"scope":scope,"sequence":0,
                 "phase":"investigating","objective":{"reference":reference,"locale":locale,"mode":mode,"seriesScope":series_scope},
-                "pending":null,"proposal":null,"proposalDigest":null,"decisions":{},"decisionBindings":{},"staleSelections":[],"identityChoices":{},"placementDecision":null,"submission":null,"admission":null,
+                "pending":null,"proposal":null,"proposalDigest":null,"decisions":{},"decisionBindings":{},"staleSelections":[],"withdrawnSelections":[],"identityChoices":{},"placementDecision":null,"submission":null,"admission":null,
                 "canonicalMatches":{},"seriesLookups":{},"portraits":{},"history":[],"discoveries":[],"acquired":[],"windows":[],"proofHandles":[],
                 "receipts":[],"reconciliation":null,"needsReconciliation":false,"frontierExhausted":false,"boundedStop":null})
         };
@@ -378,7 +378,21 @@ impl NativeSession{
                 let decision=label(q,"decision",32)?;if !matches!(decision.as_str(),"include"|"exclude"|"undecided"){return Err("E_TYPE: owner decision".into());}
                 let keys=array(q,"keys",positive(&c,"maximumCandidates",4096)?)?;
                 for key in keys{let key=key.as_str().ok_or("E_TYPE: candidate key")?;
-                    let candidate=array(&s["proposal"],"candidates",4096)?.iter().find(|r|r["key"]==key).ok_or("E_SCOPE: candidate not in actual proposal")?;
+                    let current=array(&s["proposal"],"candidates",4096)?.iter().find(|r|r["key"]==key);
+                    let Some(candidate)=current else{
+                        // A disappeared candidate can only have its prior
+                        // decision withdrawn; no new inclusion or exclusion.
+                        if decision!="undecided"||s["decisions"].get(key).is_none(){
+                            return Err("E_SCOPE: candidate not in actual proposal".into());
+                        }
+                        let prior=s["decisions"][key].clone();let binding=s["decisionBindings"][key].clone();
+                        if s["withdrawnSelections"].is_null(){s["withdrawnSelections"]=json!([]);}
+                        append(&mut s,"withdrawnSelections",json!({"key":key,"priorDecision":prior,"reviewedCandidate":binding,"proposalDigest":q["proposalDigest"]}))?;
+                        object(&mut s,"decisions")?.remove(key);object(&mut s,"decisionBindings")?.remove(key);
+                        object(&mut s,"identityChoices")?.remove(key);
+                        s["staleSelections"].as_array_mut().ok_or("E_INTEGRITY: stale selections")?.retain(|v|v!=key);
+                        continue;
+                    };
                     let binding=operative::digest("native-research-reviewed-candidate",candidate)?;
                     let same_review=s["decisionBindings"][key]==binding;
                     object(&mut s,"decisions")?.insert(key.to_owned(),json!(decision));
