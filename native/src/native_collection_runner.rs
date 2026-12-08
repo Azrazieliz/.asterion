@@ -346,6 +346,24 @@ impl NativeSession{
     /// by altering historical source authority or a signed task checkpoint.
     /// No construction is executed by this operation. The old work is fenced
     /// and retained; the fresh task performs independent re-admission.
+    pub(super) fn collection_renewal_requirements(&self,configuration:&Value,journal:&mut Journal,run:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let id=operative::field(run,"id")?;let identity=operative::field(q,"identity")?;
+        let item=journal.collection_entry(id,identity,b)?;
+        let task=operative::field(&item,"task")?;
+        let prior=journal.specification(task,b)?;
+        let (digest,checkpoint)=journal.historical_checkpoint(task,None,b)?;
+        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+        let rows=task_body(&prior)["evidenceHandoffs"].as_array().ok_or("E_INTEGRITY: prior source grants")?;
+        let expired=rows.iter().filter(|row|row["source"]["expires"].as_u64().is_some_and(|n|n<=now)).map(|row|json!({
+            "source":row["source"]["resource"],"expiredAt":row["source"]["expires"]})).collect::<Vec<_>>();
+        let eligible=run["status"]=="active"&&configuration["evidenceHandoffGrant"]==true&&
+            matches!(item["taskStatus"].as_str(),Some("paused"|"cancelled"))&&
+            item["attempt"].as_u64().unwrap_or(u64::MAX)<integer(configuration,"maximumRetries")?&&
+            !matches!(checkpoint.phase.as_str(),"association"|"cleanup"|"complete"|"rejected"|"conflict")&&!expired.is_empty();
+        let result=json!({"protocol":"asterion.native-collection/1","run":id,"identity":identity,"task":task,"expected":digest,
+            "eligible":eligible,"expired":expired,"requiresCurrentOriginalGrants":true,"populationComplete":false});
+        b.output(&result)?;Ok(result)
+    }
     pub(super) fn collection_renew_entry(&self,configuration:&Value,journal:&mut Journal,run:&Value,q:&Value,
         b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if run["status"]!="active"||configuration["evidenceHandoffGrant"]!=true{
@@ -406,6 +424,9 @@ impl NativeSession{
         if item["taskStatus"]!="cancelled"{
             journal.interrupt(previous_id,"cancel",&authorization,true,b)?;
         }
+        let next_spec=journal.specification(&replacement.id,b)?;
+        let (_,next_checkpoint)=journal.historical_checkpoint(&replacement.id,None,b)?;
+        admission.validate(&next_spec,Some(&next_checkpoint),b)?;
         let bound=journal.collection_bind_rebase(id,identity,previous_id,&replacement.id,&authorization,
             integer(configuration,"maximumWorkingBytes")?,integer(configuration,"maximumRetries")?,b)?;
         let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"identity":identity,"task":replacement.id,
