@@ -241,8 +241,8 @@ pub(super) fn partial(rep:&ExactPatch<'_>,rep_value:&Value,alt:&ExactPatch<'_>,a
             }
             if !changed.is_empty(){
                 // Use an actual measured coordinate from the retained chart,
-                // and independently re-observe every affected donor face in
-                // its own fit image and previously untouched held-out images.
+                // and re-observe every incident face on each chart in its
+                // own fit image and previously untouched held-out images.
                 for (&id,&(_,_,point)) in &changed{second.vertices[id].xyz=point;}
                 b.reserve(u64::try_from(first.vertices.len().checked_add(second.vertices.len()).ok_or("E_LIMIT: measured seam vertex domain")?)?
                     .checked_mul(192).and_then(|v|v.checked_add(u64::try_from(first.faces.len()).ok()?.checked_mul(192)?))
@@ -258,30 +258,51 @@ pub(super) fn partial(rep:&ExactPatch<'_>,rep_value:&Value,alt:&ExactPatch<'_>,a
                     face.vertices=face.vertices.map(|k|k+offset);
                     output.insert(i,joined.faces.len());joined.faces.push(face);
                 }
+                b.reserve(u64::try_from(joined.faces.len())?.checked_mul(320).ok_or("E_LIMIT: both incident original seam coverage ledgers")?)?;
                 let incidence=joined.faces.iter().map(|face|face.vertices).collect::<Vec<_>>();
-                let mut counts=(0..joined.faces.len()).map(|_|FitCheck::default()).collect::<Vec<_>>();
-                b.reserve(u64::try_from(incidence.len())?.checked_mul(128).ok_or("E_LIMIT: measured seam phase reobservation")?)?;
-                let mut actual=Vec::new();
-                for (i,(pair,cloud)) in context.pairs.iter().zip(context.clouds).enumerate(){
-                    b.charge(32,c)?;
-                    if i!=z&&!pair.heldout{continue;}
-                    actual.push(observe(&joined,&incidence,pair,cloud,context.regions,&mut counts,context.settings,context.near,context.band,true,b,c)?);
+                let mut alternate=(0..joined.faces.len()).map(|_|FitCheck::default()).collect::<Vec<_>>();
+                let mut primary=(0..joined.faces.len()).map(|_|FitCheck::default()).collect::<Vec<_>>();
+                let mut withheld=(0..joined.faces.len()).map(|_|FitCheck::default()).collect::<Vec<_>>();
+                b.reserve(u64::try_from(changed.len())?.checked_mul(72).ok_or("E_LIMIT: measured primary incidence set")?)?;
+                let moved_onto=changed.values().map(|(i,_,_)|*i).collect::<BTreeSet<_>>();
+                let mut affected_primary=Vec::new();
+                for (i,face) in first.faces.iter().enumerate(){
+                    b.charge(24,c)?;
+                    if face.vertices.iter().any(|v|moved_onto.contains(v)){b.reserve(24)?;affected_primary.push(i);}
                 }
-                if affected.iter().any(|&face|counts[output[&face]].contradicted||counts[output[&face]].fit_count<context.settings.min_fit_pixels||
-                    counts[output[&face]].heldout_pairs<context.settings.min_check_pairs){
+                if affected_primary.is_empty()||context.pairs[a].heldout||context.pairs[z].heldout||a==z{return Ok(Proof::Unsupported);}
+                let primary_original=observe(&joined,&incidence,&context.pairs[a],&context.clouds[a],context.regions,&mut primary,
+                    context.settings,context.near,context.band,true,b,c)?;
+                let donor_original=observe(&joined,&incidence,&context.pairs[z],&context.clouds[z],context.regions,&mut alternate,
+                    context.settings,context.near,context.band,true,b,c)?;
+                let mut actual=vec![donor_original];
+                for (pair,cloud) in context.pairs.iter().zip(context.clouds){
+                    b.charge(32,c)?;
+                    if !pair.heldout{continue;}
+                    actual.push(observe(&joined,&incidence,pair,cloud,context.regions,&mut withheld,context.settings,context.near,context.band,true,b,c)?);
+                }
+                let rejects=|i:usize,fit:&[FitCheck]|fit[i].contradicted||withheld[i].contradicted||fit[i].fit_count<context.settings.min_fit_pixels||
+                    withheld[i].heldout_pairs<context.settings.min_check_pairs;
+                if affected.iter().any(|&face|rejects(output[&face],&alternate))||
+                    affected_primary.iter().any(|&face|rejects(face,&primary)){
                     return Ok(Proof::Unsupported);
                 }
                 let vertices=changed.into_iter().map(|(alternate,(primary,before,after))|
                     json!({"alternateVertex":alternate,"primaryVertex":primary,"originalAlternatePointMeters":before,
                         "actualRetainedPrimaryPointMeters":after})).collect::<Vec<_>>();
                 b.reserve(u64::try_from(affected.len())?.checked_mul(1024).ok_or("E_LIMIT: retained corrected seam face evidence")?)?;
+                let record=|index:usize,original:&[FitCheck]|json!({"actualOriginalFitComparisons":original[index].fit_count,
+                    "independentHeldoutPairs":withheld[index].heldout_pairs,"maximumFitResidualMeters":original[index].max_fit,
+                    "maximumHeldoutResidualMeters":withheld[index].max_check});
                 let faces=affected.into_iter().map(|face|{
-                    let observed=&counts[output[&face]];
-                    json!({"alternateFace":face,"actualOriginalFitComparisons":observed.fit_count,
-                        "independentHeldoutPairs":observed.heldout_pairs,"maximumFitResidualMeters":observed.max_fit,
-                        "maximumHeldoutResidualMeters":observed.max_check})
+                    let mut row=record(output[&face],&alternate);row["alternateFace"]=json!(face);row
+                }).collect::<Vec<_>>();
+                b.reserve(u64::try_from(affected_primary.len())?.checked_mul(1024).ok_or("E_LIMIT: actual incident retained primary seam evidence")?)?;
+                let primary_faces=affected_primary.into_iter().map(|index|{
+                    let mut row=record(index,&primary);row["primaryFace"]=json!(index);row
                 }).collect::<Vec<_>>();
                 rebound=json!({"vertices":vertices,"affectedOriginalFaces":faces,"newlyObservedOriginalViews":actual,
+                    "bothIncidentOriginalsReobserved":true,"affectedPrimaryFaces":primary_faces,"newlyObservedPrimaryOriginalView":primary_original,
                     "unchangedAlternativeOriginalPreserved":true,"fitAndHeldOutNeverAveraged":true});
             }
         }

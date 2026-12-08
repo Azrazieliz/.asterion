@@ -1137,6 +1137,10 @@ mod tests{
         corrected["seamRebinding"]=json!({"vertices":[{"alternateVertex":1,"primaryVertex":1,
             "originalAlternatePointMeters":[0.5,0.,1.0001],"actualRetainedPrimaryPointMeters":[0.5,0.,1.]}],
             "affectedOriginalFaces":[{"alternateFace":1,"actualOriginalFitComparisons":12,"independentHeldoutPairs":1}],
+            "bothIncidentOriginalsReobserved":true,
+            "affectedPrimaryFaces":[{"primaryFace":0,"actualOriginalFitComparisons":12,"independentHeldoutPairs":1}],
+            "newlyObservedPrimaryOriginalView":{"partition":"fit","root":"primary","sourceBareSha256":"a".repeat(64),
+                "requiredFourFaceSubcells":true},
             "newlyObservedOriginalViews":[{"partition":"fit","root":"second","sourceBareSha256":"b".repeat(64),"requiredFourFaceSubcells":true},
                 {"partition":"heldout","root":"third","sourceBareSha256":"c".repeat(64),"requiredFourFaceSubcells":true}]});
         let revised=partial_support::stitch_near(&a,&changed_patch,&first,&changed,&corrected,64,&mut b,&c).unwrap().unwrap();
@@ -1147,6 +1151,16 @@ mod tests{
             &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
         assert_eq!(checked["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][1][0]["relation"],
             "reciprocal-registered-seam-rebound-triangle");
+        let mut omitted=rebound.clone();
+        omitted["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["reciprocalPartialMatch"]["seamRebinding"]
+            ["affectedPrimaryFaces"]=json!([]);
+        assert!(super::super::super::independent_body::compose(&json!([]),&omitted,&json!({"frame":"body"}),
+            &json!({"characterForm":"observed"}),&policy,&mut b,&c).is_err());
+        let mut replaced=rebound.clone();
+        replaced["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["reciprocalPartialMatch"]["seamRebinding"]
+            ["newlyObservedPrimaryOriginalView"]["sourceBareSha256"]=json!("b".repeat(64));
+        assert!(super::super::super::independent_body::compose(&json!([]),&replaced,&json!({"frame":"body"}),
+            &json!({"characterForm":"observed"}),&policy,&mut b,&c).is_err());
         rebound["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["reciprocalPartialMatch"]["seamRebinding"]
             ["newlyObservedOriginalViews"][1]["sourceBareSha256"]=json!("b".repeat(64));
         assert!(super::super::super::independent_body::compose(&json!([]),&rebound,&json!({"frame":"body"}),

@@ -3257,3 +3257,15 @@ full analytic RGB law through two original scene interfaces. It is
 not equivalent to source acquisition of an optical material, viewer
 transmission, continuous spectrum, volume transport, refraction, or
 conventional GLB color parity.
+
+### Reobserve both incident Character originals after bounded seam correction
+
+The native reciprocal open-body seam rerenders the joined triangulation
+against separate primary, donor and original held-out depth views.
+Every actual source face incident to the retained seam needs its own
+distributed, uncontradicted fit support and independent held-out
+support, even where that face's vertices stay unchanged. Composition
+rederives the complete incident primary face set and binds it to the
+original primary capture; future fixtures reject both omitted faces and
+a donor hash presented as primary evidence. This does not authorize
+reconstruction of unsupported seams or widen anatomical acquisition.

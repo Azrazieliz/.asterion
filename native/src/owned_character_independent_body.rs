@@ -212,6 +212,36 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
                 return Err("E_BINDING: rebound seam must select an actual uniquely matched original coordinate".into());
             }
         }
+        if rebinding["bothIncidentOriginalsReobserved"]==true{
+            let report=&rebinding["newlyObservedPrimaryOriginalView"];
+            if report["partition"]!="fit"||report["sourceBareSha256"]!=stages[0]["sourceFitBareSha256"]||
+                report["root"]!=stages[0]["sourceFitPair"]||report["requiredFourFaceSubcells"]!=true{
+                return Err("E_BINDING: reobserved primary seam must be its own actual original fit".into());
+            }
+            let mut changed_vertices=BTreeSet::new();
+            for row in moves{
+                b.charge(16,c)?;b.reserve(72)?;changed_vertices.insert(count(&row["primaryVertex"])?);
+            }
+            let mut expected=BTreeSet::new();
+            let faces=stages[0]["geometry"]["triangles"].as_array().ok_or("E_BINDING: exact original primary seam face universe")?;
+            for (index,face) in faces.iter().enumerate(){
+                b.charge(24,c)?;
+                let row=face.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: exact retained primary face extent")?;
+                let indices=[count(&row[0])?,count(&row[1])?,count(&row[2])?];
+                if indices.iter().any(|i|changed_vertices.contains(i)){b.reserve(72)?;expected.insert(index);}
+            }
+            let mut observed=BTreeSet::new();
+            for row in rebinding["affectedPrimaryFaces"].as_array().filter(|v|!v.is_empty())
+                .ok_or("E_BINDING: every connected actual primary incident face needs renewed original support")?{
+                b.charge(32,c)?;b.reserve(72)?;
+                if row["actualOriginalFitComparisons"].as_u64().unwrap_or(0)==0||
+                    row["independentHeldoutPairs"].as_u64().is_none_or(|n|n==0||n>heldout.len()as u64)||
+                    !observed.insert(count(&row["primaryFace"])?){
+                    return Err("E_BINDING: actual primary seam face fit and independent heldout evidence".into());
+                }
+            }
+            if observed!=expected{return Err("E_BINDING: primary incident source seam observation omits or substitutes an actual face".into());}
+        }
         for row in rebinding["affectedOriginalFaces"].as_array().ok_or("E_BINDING: actual reobserved rebound faces")?{
             b.charge(32,c)?;b.reserve(96)?;
             if row["actualOriginalFitComparisons"].as_u64().unwrap_or(0)==0||
