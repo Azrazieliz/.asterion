@@ -54,7 +54,7 @@ fn local_scope<'a>(root:&'a Value,path:&str,key:&str)->Option<&'a Value>{
     }
 }
 fn scope_equal(a:&Value,b:&Value,path:&str)->bool{
-    ["unit","units","frame","coordinateFrame","semanticType","role"].iter().all(|key|
+    ["unit","units","frame","coordinateFrame","semanticType","role","semanticAnchor","representation"].iter().all(|key|
         local_scope(a,path,key)==local_scope(b,path,key))
 }
 fn number(v:&Value)->Option<f64>{
@@ -104,6 +104,13 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
     if max_path==0||work_memory>cap/2||after.is_some_and(|p|p.len()>max_path){return Err("E_RESOURCE_EXHAUSTED: variable discovery workspace".into());}
     let declared=declared.as_array().ok_or("E_TYPE: declared measurement paths")?;
     if declared.iter().any(|v|v.as_str().is_none()){return Err("E_TYPE: declared measurement path".into());}
+    let mut observe=BTreeSet::<&str>::new();
+    if let Some(paths)=policy.get("observePaths"){
+        for path in paths.as_array().filter(|v|v.len()<=4096).ok_or("E_RESOURCE: bounded observed parameter paths")?{
+            let path=path.as_str().filter(|v|v.starts_with('/')&&v.len()<=max_path).ok_or("E_TYPE: actual observed parameter pointer")?;
+            b.charge(path.len()as u64+1,0)?;observe.insert(path);
+        }
+    }
     let seed=&rows[count-1]["seed"];
     if seed.is_null(){return Err("E_EVIDENCE: intervention seed is absent".into());}
     for(mask,row)in rows.iter().enumerate(){
@@ -120,7 +127,7 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
         row_digests.push(operative::digest("native-intervention-discovery/row-v1",row)?);
     }
     let lattice_digest=operative::digest("native-intervention-discovery/lattice-v1",&json!({
-        "concepts":concepts,"seed":seed,"rowDigests":row_digests,"declared":declared
+        "concepts":concepts,"seed":seed,"rowDigests":row_digests,"declared":declared,"observePaths":observe
     }))?;
     if after.is_some()&&policy["latticeDigest"]!=lattice_digest{
         return Err("E_INTEGRITY: variable discovery continuation changed its actual observation lattice".into());
@@ -157,7 +164,7 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
             }
         }
         let present_variation=support>0&&support+unavailable<count;
-        if !changed&&!present_variation{continue;}
+        if !changed&&!present_variation&&!observe.contains(path.as_str()){continue;}
         let full=count-1;
         for slot in 0..slots{
             let without=full^(1usize<<slot);
@@ -205,7 +212,7 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
             "provenance":"same-seed-native-interventions","independentAcceptance":false});
         bytes=bytes.checked_add(super::value_bytes(&witness,cap,0)?).and_then(|n|n.checked_add(path.len()as u64+256)).ok_or("E_RESOURCE_EXHAUSTED: variable result extent")?;
         if bytes>cap/4{return Err("E_RESOURCE_EXHAUSTED: retained variable discovery page".into());}
-        if !is_declared{candidates.push(path.clone());}
+        if !is_declared&&(changed||present_variation){candidates.push(path.clone());}
         result.push(witness);
     }
     let next=if more{paths.last().cloned()}else{None};
