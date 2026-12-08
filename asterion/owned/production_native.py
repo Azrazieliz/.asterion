@@ -69,7 +69,7 @@ def resource_functions():
     ], record(bytes=var("bytes"), metadata=var("info"), handle=handle)))}
 
 
-def bounded_image_projection(handle, plan, *, extent=None, channels=None, maximum_pixels=None, window=None, exact_origin=None):
+def bounded_image_projection(handle, plan, *, extent=None, channels=None, maximum_pixels=None, window=None, exact_origin=None, linear_source=False):
     """Generic source projection through the existing immutable resource grant.
 
     This constructs a portable native-program expression, not a host-side
@@ -91,7 +91,7 @@ def bounded_image_projection(handle, plan, *, extent=None, channels=None, maximu
     ],request("conditionImage",codec=var("bounded_image_codec"),maximumSourceBytes=const(plan["maximum_source_bytes"]),
         maximumPixels=const(maximum_pixels),conditioningExtent=extent if isinstance(extent,dict) else const(extent),
         conditioningChannels=const(channels),window=const(None) if window is None else window,
-        **({"mode":const("exact-source-tile"),"origin":exact_origin} if exact_origin is not None else {})))
+        **({"mode":const("exact-source-tile"),"origin":exact_origin,"linearSourcePixels":const(linear_source)} if exact_origin is not None else {})))
 
 
 def length(value):
