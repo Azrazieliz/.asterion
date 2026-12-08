@@ -41,7 +41,7 @@ def character_profile_functions():
         ("scope",Require(Both(Q("eq",Len(V("identities")),C(1)),Q("eq",Len(V("identityRows")),C(1)),
             Q("eq",G(At(V("identityRows"),C(0)),"/payload/canonicalForm"),G(I("/objective"),"/identity")),
             T(V("newIdentity"),Q("eq",Len(V("laws")),C(1)),Both(Q("eq",Len(V("laws")),C(0)),
-                Q("in",G(V("operations"),"/character.voice",None),List(C(None),V("oldPublic"))))))),C(True),"actual-native-Character-vocal-model-and-identity")),
+                Q("in",G(V("operations"),"/character.voice",None),List(C(None),V("oldPublic")))))),C(True),"actual-native-Character-vocal-model-and-identity")),
         ("public",T(V("newIdentity"),At(V("ids"),G(At(V("laws"),C(0)),"/key")),V("oldPublic"))),
         ("mechanisms",Unique(Concat(G(V("retained"),"/mechanismObjects",[]),T(V("hasIdentity"),List(V("public")),C([]))))),
         ("priorClaims",Require(Both(All(G(V("content"),"/character.voice.samples",[]),Q("in",V("item"),V("samples"))),
