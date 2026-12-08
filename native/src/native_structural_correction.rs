@@ -50,6 +50,8 @@ fn feature_scope(state:&Value,feature:&str,b:&mut Budget<'_>)->Result<BTreeSet<u
 }
 
 fn compatible_states(base:&Value,alternate:&Value,b:&mut Budget<'_>)->Result<bool>{
+    let size=crate::native_program::value_bytes(base,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(alternate,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: drawing comparison extent")?;
+    b.charge(size.div_ceil(16)+1,0)?;
     let a=base.as_object().ok_or("E_TYPE: actual source drawing state")?;
     let z=alternate.as_object().ok_or("E_TYPE: actual alternate drawing state")?;
     if a.len()!=z.len(){return Ok(false);}
@@ -104,7 +106,7 @@ fn selected_state(base:&Value,alternate:&Value,feature:&str,b:&mut Budget<'_>)->
 }
 
 impl NativeSession{
-    fn drawing_record(&self,id:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn drawing_record<'a>(&'a self,id:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<&'a Value>{
         let row=self.generated.get(id).ok_or("E_REFERENT: actual retained drawing")?;
         state_of(row)?;
         let construction=operative::field(&row["payload"],"construction")?;
@@ -118,7 +120,7 @@ impl NativeSession{
             self.check_output_retention(&record["payload"]["consumption"],"local",cancel)?;
         }
         b.charge(crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?.div_ceil(32)+1,0)?;
-        Ok(row.clone())
+        Ok(row)
     }
 
     pub(super) fn structural_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -134,7 +136,7 @@ impl NativeSession{
         let base=match self.drawing_record(id,b,&cancel){Ok(row)=>row,Err(error)=>{
             if q["operation"]=="prepare"{return Ok(json!({"available":false,"reason":error.to_string()}));}return Err(error);
         }};
-        let state=state_of(&base)?;
+        let state=state_of(base)?;
         let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual drawing producer profile")?;
         let root=self.source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual drawing profile")?;
         let mut actions=Vec::new();
@@ -169,7 +171,7 @@ impl NativeSession{
                 for (other,row) in self.generated.iter(){
                     b.branch()?;if other==id||state_of(row).is_err(){continue;}
                     let alternate=match self.drawing_record(other,b,&cancel){Ok(value)=>value,Err(_)=>continue};
-                    if let Some((_candidate,changes))=selected_state(state,state_of(&alternate)?,feature,b)?{
+                    if let Some((_candidate,changes))=selected_state(state,state_of(alternate)?,feature,b)?{
                         let value=json!({"object":other,"title":alternate["payload"]["title"],"resource":alternate["payload"]["resource"],
                             "mime":alternate["payload"]["mime"],"changedParameterCount":changes.len()});
                         b.output(&value)?;alternatives.push(value);
@@ -190,7 +192,7 @@ impl NativeSession{
         let other=operative::field(q,"alternate")?;
         if id==other{return Err("E_SCOPE: distinct actual alternate drawing required".into());}
         let alternate=self.drawing_record(other,b,&cancel)?;
-        let (candidate,changes)=selected_state(state,state_of(&alternate)?,feature,b)?.ok_or("E_SCOPE: alternate drawing cannot supply this exact selected feature")?;
+        let (candidate,changes)=selected_state(state,state_of(alternate)?,feature,b)?.ok_or("E_SCOPE: alternate drawing cannot supply this exact selected feature")?;
         let choice=actions.iter().find(|row|row["object"]==q["productionObject"]&&row["action"]==q["action"]).ok_or("E_PERMISSION: exact enrolled drawing action")?;
         let selection=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id,"feature":feature,
             "retainedDrawingCorrection":{"schema":"asterion.retained-drawing-correction/1","base":id,"alternate":other,
