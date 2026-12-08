@@ -1672,7 +1672,44 @@ def compile_methodology_variable_discovery(methodology):
             latticeDigest=G(I("/cursor"), "/latticeDigest", C(None)))})
 
 
-def compile_methodology_production(methodology, operation_ids, namespace=None):
+def compile_methodology_learning(methodology, profile_id, namespace):
+    """Learn a reusable allocation policy, not a new artistic score.
+
+    The actual signed experiment memories are supplied by experience_learning.
+    The owned operation returns an exact portable profile delta; the existing
+    private candidate and independent release cycle must admit that delta
+    before another invocation can consume it. No receiver-side adaptation.
+    """
+    parameters = methodology["archiveSearch"]["mutations"]["parameters"]
+    page = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"),
+        revision=C("self"), id=C(profile_id), limit=C(1))}
+    root = Require(Q("eq", Len(G(V("page"), "/records")), C(1)),
+        At(G(V("page"), "/records"), C(0)), "actual-Methodology-learning-owner")
+    previous = G(V("root"), "/payload/data/methodology/learnedVariableSearch", C(None))
+    policy = {"op": "intervention.learn", "evidence": I("/evidence"), "parameters": C(parameters),
+        "owner": C(namespace), "previous": previous}
+    new_method = Merge(G(V("root"), "/payload/data/methodology"), R(learnedVariableSearch=V("learned")))
+    new_root = {"op": "patch", "value": V("root"), "changes": [{
+        "path": "/payload/data/methodology", "expected": G(V("root"), "/payload/data/methodology"),
+        "replacement": new_method}]}
+    candidate = R(schema=C("asterion.native-learning-profile-delta/1"), namespace=C(namespace),
+        derivative=C("K02"), profile_id=C(profile_id), portableClosure=C(True),
+        baseline=I("/revision"), previous=V("root"), replacement=new_root,
+        independentAcceptance=C(False), canonicalMutation=C(False))
+    body = L([("page", page), ("root", root), ("learned", policy)],
+        Require(Both(Q("eq", G(V("root"), "/id"), C(profile_id)),
+            Q("eq", G(V("root"), "/type"), C("asterion:profile")),
+            Q("eq", G(V("root"), "/authority"), C(namespace)),
+            Q("eq", G(V("root"), "/payload/data/methodology/archiveSearch/mutations/parameters"), C(parameters))),
+            R(sourceRevision=I("/revision"), derivative=C("K02"), canonicalWrite=C(False),
+                acquisitionPerformed=C(False), independentAcceptance=C(False), observation=V("learned"),
+                nativeCandidate=T(Q("eq", G(V("learned"), "/state"), C("candidate-search-allocation")),
+                    candidate, C(None))),
+            "learning-cannot-change-authored-Methodology-parameter-authority"))
+    return Program(body)
+
+
+def compile_methodology_production(methodology, operation_ids, namespace=None, profile_id=None):
     """A complete native specialist task, including all-population repair.
 
     Construction and literal understanding execute their actual file-owned
@@ -1685,7 +1722,7 @@ def compile_methodology_production(methodology, operation_ids, namespace=None):
             seed={"op": "digest", "domain": "Methodology-native-call-seed/v1", "bytes": True,
                 "value": R(operation=C(operation_ids[operation]), seed=G(inputs, "/state/seed", G(inputs, "/seed", I("/seed"))))})}
     from .knowledge_methodology_archive import archive_functions
-    functions = archive_functions(methodology, namespace, invoke)
+    functions = archive_functions(methodology, namespace, invoke, profile_id=profile_id)
     archive = lambda name, *args: Call("methodology.archive." + name, *args)
     control_values = Obj(Map(Entries(I("/controls")), List(At(V("entry"), C(0)),
         G(invoke("methodology.controls", R(control=At(V("entry"), C(0)), score=At(V("entry"), C(1)))), "/result")), "entry"))
@@ -3886,7 +3923,15 @@ class KnowledgeProvider:
         if method.get("roleFitting") is not None:
             operation_ids["methodology.propose-native"] = assembly.operation(proposal)
             operation_ids["methodology.fit-roles-stage"] = assembly.operation("methodology.fit-roles-stage")
-        assembly.program("methodology.produce", compile_methodology_production(method, operation_ids, assembly.namespace), ordinary_contract("methodology", "produce",
+        # Reusable search allocation lives in the same file and is exercised
+        # by both the ordinary and checkpointed native production paths.
+        method.setdefault("learnedVariableSearch", None)
+        learning = assembly.program("methodology.learn-variables", compile_methodology_learning(method, profile_id, assembly.namespace),
+            ordinary_contract("methodology", "learn-variables", ["evidence", "revision"],
+                ["sourceRevision", "derivative", "canonicalWrite", "acquisitionPerformed", "independentAcceptance", "observation", "nativeCandidate"]),
+            dependencies=[profile_id])
+        assembly.data.setdefault("learningOperations", {}).setdefault("variable-discovery", []).append("methodology.learn-variables")
+        assembly.program("methodology.produce", compile_methodology_production(method, operation_ids, assembly.namespace, profile_id), ordinary_contract("methodology", "produce",
             ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed"],
             ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"]), creative=True)
         assembly.program("methodology.produce-task", compile_laboratory(method, operation_ids, profile_id, laboratory_task, assembly.namespace),
