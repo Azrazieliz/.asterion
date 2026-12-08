@@ -526,6 +526,13 @@ continuation. No other branch is merged or changed.
   reported only for intervals that can be enclosed. Unresolved intervals,
   material/lighting behavior and empirical receiver shading remain separate.
 
+- K01 `character.surface.infer-silhouette-components` now builds distinct
+  signed body/equipment silhouettes on one admitted metric grid. It measures
+  actual shared cells and adjacent envelope faces independently, preserves
+  alternative or unresolved components, and never authorizes physical
+  contact, canonical promotion or hidden occupancy. Exact component labels
+  still come from authoritative evidence independently of pigment discovery.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

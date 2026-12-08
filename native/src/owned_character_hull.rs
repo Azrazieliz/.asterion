@@ -302,6 +302,55 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             "qualification":"heldout conservative projection, not material or physical-solid certification"}}))
 }
 
+// Independent incidence over already reconstructed native cells of one metric
+// grid. Conservative envelopes may overlap even when real pieces do not; an
+// overlap is kept as uncertainty rather than merging their identities.
+pub(crate) fn compare_components(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let rows=request["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual Character component envelopes")?;
+    let exact=[&request["frame"],&request["origin"],&request["grid"],&request["cellMetres"]];
+    let grid=values(exact[2],3)?;let grid=[count(&grid[0])?,count(&grid[1])?,count(&grid[2])?];
+    let mut support=BTreeMap::<Grid,Vec<&str>>::new();let mut unique=BTreeSet::new();let mut unresolved=Vec::new();
+    for row in rows{
+        b.charge(32,c)?;
+        let name=row["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual component identity")?;
+        if !unique.insert(name){return Err("E_SCOPE: repeated component identity is not a separate surface".into());}
+        let result=&row["result"];let shape=&result["representation"];
+        if shape.is_null(){b.reserve(768)?;unresolved.push(json!({"component":name,"reason":result["reason"]}));continue;}
+        if &shape["frame"]!=exact[0]||tuple::<3>(&shape["origin"])?!=tuple::<3>(exact[1])?||
+            &shape["grid"]!=exact[2]||scalar(&shape["cellMetres"])?!=scalar(exact[3])?||shape["component"]!=name{
+            return Err("E_SCOPE: component envelope escaped the same actual metric grid".into());}
+        let cells=shape["possibleCells"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: complete component incidence")?;
+        for cell in cells{
+            b.charge(24,c)?;
+            let cell=values(cell,3)?;let key=[count(&cell[0])?,count(&cell[1])?,count(&cell[2])?];
+            if (0..3).any(|axis|key[axis]>=grid[axis]){return Err("E_SCOPE: cell lies outside same component grid".into());}
+            b.reserve(256)?;
+            let labels=support.entry(key).or_default();
+            if labels.contains(&name){return Err("E_INTEGRITY: duplicate actual component cell".into());}
+            labels.push(name);
+        }
+    }
+    let mut shared=0usize;let mut boundary_pairs=0usize;let mut example=None;
+    for (&cell,labels) in &support{
+        b.charge(16,c)?;
+        if labels.len()>1{
+            shared+=1;if example.is_none(){b.reserve(1024)?;example=Some(json!({"cell":cell,"components":labels}));}
+        }
+        // Each directed positive grid side is considered exactly once.
+        for axis in 0..3{
+            let mut next=cell;next[axis]+=1;
+            if let Some(other)=support.get(&next){
+                for first in labels{for second in other{b.charge(4,c)?;if first!=second{boundary_pairs=boundary_pairs.checked_add(1)
+                    .ok_or("E_LIMIT: actual adjoining envelope pairs")?;}}}
+            }
+        }
+    }
+    b.reserve(4096)?;
+    Ok(json!({"state":if !unresolved.is_empty(){"incomplete-component-evidence"}else if shared>0{"possible-envelope-overlap"}else{"envelope-interiors-disjoint"},
+        "components":unique,"sharedCells":shared,"firstSharedCell":example,"adjoiningOrderedFaces":boundary_pairs,
+        "unresolved":unresolved,"physicalContactAuthority":false,"canonicalMutation":false}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -334,6 +383,24 @@ mod tests{
         let faces=[[0,2,1],[0,1,3],[0,3,2],[1,2,3],[0,5,4],[0,4,6],[0,6,5],[4,5,6]];
         assert_eq!(manifold(&faces,7,&mut b,&c).unwrap().unwrap()["reason"],"disconnected-vertex-link");
         assert!(manifold(&faces[..4],4,&mut b,&c).unwrap().is_none());
+    }
+
+
+    #[test]
+    fn comparing_distinct_component_envelopes_does_not_merge_shared_geometry(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let row=|id:&str,cell:[usize;3]|json!({"component":id,"result":{"representation":{"frame":"world",
+            "component":id,"origin":[0.,0.,0.],"grid":[4,4,4],"cellMetres":1.,"possibleCells":[cell]}}});
+        let mut input=json!({"frame":"world","origin":[0.,0.,0.],"grid":[4,4,4],"cellMetres":1.,
+            "components":[row("body",[1,1,1]),row("coat",[2,1,1])]});
+        let clear=compare_components(&input,&mut b,&c).unwrap();
+        assert_eq!(clear["state"],"envelope-interiors-disjoint");
+        assert_eq!(clear["adjoiningOrderedFaces"],1);
+        assert_eq!(clear["physicalContactAuthority"],false);
+        input["components"][1]=row("coat",[1,1,1]);
+        let overlap=compare_components(&input,&mut b,&c).unwrap();
+        assert_eq!(overlap["state"],"possible-envelope-overlap");
+        assert_eq!(overlap["sharedCells"],1);
     }
 
 }

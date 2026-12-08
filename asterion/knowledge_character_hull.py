@@ -1,11 +1,11 @@
 """Exact signed calibrated silhouettes feeding native K01 visual hull inference."""
-from .knowledge_providers import (At, Both, C, Call, G, I, L, Len, Map, Merge, Program, Q, R, Require, V,
+from .knowledge_providers import (At, Both, C, Call, G, I, L, Len, Map, Merge, Program, Q, R, Require, V, Z,
     fail, finite, ordinary_contract)
 from .owned.production_native import scoped_request
 from .owned.resolver_native import const, get
 
 
-def hull_program(policy, witnesses):
+def hull_program(policy, witnesses, *, population=False):
     request = I("/request")
     item = V("source")
     functions={}
@@ -21,17 +21,32 @@ def hull_program(policy, witnesses):
         Q("in",G(item,"/partition"),C(["fit","heldout"]))),
         Merge(V("view"),R(partition=G(item,"/partition"))),"scope-mismatched-Character-silhouette-witness"))
     functions["hull.bind"]={"parameters":["source","request"],"body":bound}
-    return Program(L([
-        ("request",request),
+    functions["hull.solve"]={"parameters":["request"],"body":L([
         ("sources",Require(Both(Q("ge",Len(G(V("request"),"/witnesses")),C(3)),
             Q("le",Len(G(V("request"),"/witnesses")),C(policy["maximumViews"])),
             Q("eq",Len({"op":"unique","value":Map(G(V("request"),"/witnesses"),G(V("item"),"/evidence"))}),
                 Len(G(V("request"),"/witnesses")))),
             G(V("request"),"/witnesses"),"distinct-pinned-Character-fit-and-heldout-views")),
         ("views",Map(V("sources"),Call("hull.bind",V("item"),V("request")))),
-        ("hull",{"op":"geometry.infer-character-hull","request":Merge(V("request"),R(views=V("views"))),"policy":C(policy)}),
-    ],R(state=G(V("hull"),"/state"),representation=G(V("hull"),"/representation"),
-        diagnostics=V("hull"),canonicalMutation=C(False))),functions)
+    ],{"op":"geometry.infer-character-hull","request":Merge(V("request"),R(views=V("views"))),"policy":C(policy)})}
+    if not population:
+        return Program(L([("hull",Call("hull.solve",request))],
+            R(state=G(V("hull"),"/state"),representation=G(V("hull"),"/representation"),
+                diagnostics=V("hull"),canonicalMutation=C(False))),functions)
+    components=G(request,"/components")
+    grid=G(request,"/grid")
+    extent=Z("mul",Z("mul",Z("mul",At(grid,C(0)),At(grid,C(1))),At(grid,C(2))),Len(components))
+    one=R(component=G(V("item"),"/component"),result=Call("hull.solve",
+        Merge(V("frame"),R(component=G(V("item"),"/component"),witnesses=G(V("item"),"/witnesses")))))
+    return Program(L([
+        ("frame",R(frame=G(request,"/frame"),origin=G(request,"/origin"),grid=grid,cellMetres=G(request,"/cellMetres"))),
+        ("requested",Require(Both(Q("ge",Len(components),C(2)),Q("le",Len(components),C(policy["maximumComponents"])),
+            Q("eq",Len({"op":"unique","value":Map(components,G(V("item"),"/component"))}),Len(components)),
+            Q("eq",Len(grid),C(3)),Q("le",extent,C(policy["maximumCombinedCells"]))),components,
+            "distinct-enrolled-Character-component-requests-and-aggregate-grid-admission")),
+        ("results",Map(V("requested"),one)),
+        ("comparison",{"op":"geometry.compare-character-hulls","request":Merge(V("frame"),R(components=V("results")))}),
+    ],R(state=G(V("comparison"),"/state"),components=V("results"),comparison=V("comparison"),canonicalMutation=C(False))),functions)
 
 
 def install_silhouette_hull(assembly, character, authorized):
@@ -60,5 +75,16 @@ def install_silhouette_hull(assembly, character, authorized):
         policy[key]=finite(source.get(key))
         if policy[key]<=0 or key in ("minimumRaySeparationSine","minimumHeldoutCoverage","maximumHeldoutOverfill") and policy[key]>1:
             fail("invalid_character_hull","Actual view comparison needs calibrated positive bounds")
+    maximum=source.get("maximumComponents",1)
+    if type(maximum) is not int or maximum<=0:
+        fail("invalid_character_hull","The simultaneous envelope count needs an owned positive bound")
+    policy["maximumComponents"]=maximum
+    if maximum>1:
+        combined=source.get("maximumCombinedCells")
+        if type(combined) is not int or combined<=0 or combined>policy["maximumCells"]*maximum:
+            fail("invalid_character_hull","Simultaneous Character reconstruction needs an aggregate cell bound")
+        policy["maximumCombinedCells"]=combined
+        assembly.program("character.surface.infer-silhouette-components",hull_program(policy,witnesses,population=True),
+            ordinary_contract("character","surface-infer-silhouette-components",["request"],["state","components","comparison","canonicalMutation"]))
     assembly.program("character.surface.infer-silhouette-hull",hull_program(policy,witnesses),
         ordinary_contract("character","surface-infer-silhouette-hull",["request"],["state","representation","diagnostics","canonicalMutation"]))
