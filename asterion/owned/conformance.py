@@ -92,7 +92,7 @@ class DecodedFrames(list):
     def retain(self, frame):
         if self.closed:
             fail("closed_observation", "Independent decoded frame scope is closed")
-        size = len(frame["rgba"]) + 1024
+        size = (frame["rgba"].nbytes if hasattr(frame["rgba"], "nbytes") else len(frame["rgba"])) + 1024
         self.budget.charge(reserve=size)
         self.retained += size
         self.append(frame)
@@ -273,6 +273,82 @@ def png_schedule(raw, budget):
     if not ended or header is None or animation is not None and (not frames or animation[0] != len(frames)):
         fail("incomplete_image", "Independent PNG/APNG envelope is incomplete")
     return {"width": header[0], "height": header[1], "depth": header[2], "colorType": header[3], "frames": frames, "plays": animation[1] if animation else None}
+
+
+def decode_png16(raw, budget, *, maximum_frames, maximum_pixels):
+    """Separate conventional libav reader for actual still PNG16 code values.
+
+    Unlike Pillow's ordinary RGBA conversion, this path never truncates the
+    decoded 16-bit components to bytes. The exact profile and sample domain
+    are observations of the supplied original/output, not producer metadata.
+    """
+    try:
+        import av
+        import numpy as np
+        from PIL import Image
+    except ImportError as error:
+        raise OwnedFault("unavailable_independent_reader", "The independent PNG16 libav/NumPy/Pillow readers are unavailable") from error
+    schedule = png_schedule(raw, budget)
+    width, height = schedule["width"], schedule["height"]
+    pixels = width * height
+    if maximum_frames < 1 or pixels > maximum_pixels:
+        fail("resource_exhausted", "Independent PNG16 canvas exceeds its frozen profile")
+    if schedule["depth"] != 16 or schedule["frames"] or schedule["plays"] is not None:
+        fail("unavailable_observation", "Exact still PNG16 comparison requires actual 16-bit source codes and a still image")
+    output = DecodedFrames(budget)
+    try:
+        budget.charge(work=pixels * 48)
+        # Compressed bytes are already held by the independent artifact reader.
+        # Admit decoded planes, conversion/copy, decoder scratch and profile
+        # inspection before the actual conventional decode.
+        with reserved(budget, pixels * 40 + len(raw) * 2 + (4 << 20)):
+            with Image.open(io.BytesIO(raw)) as header:
+                if header.format != "PNG" or header.size != (width, height):
+                    fail("corrupt_image", "Independent PNG readers disagree on the actual extent")
+                profile = header.info.get("icc_profile")
+                intent = header.info.get("srgb")
+                if profile is not None and intent is not None:
+                    fail("corrupt_image", "Conflicting independent PNG color authorities")
+                if profile is not None:
+                    color = {"kind": "icc", "sha256": sha256(profile).hexdigest()}
+                elif intent is not None:
+                    color = {"kind": "srgb", "intent": intent}
+                else:
+                    color = {"kind": "untagged"}
+                    if "gamma" in header.info or "chromaticity" in header.info:
+                        color = {"kind": "explicit-png-color", "gamma": header.info.get("gamma"),
+                                 "chromaticity": header.info.get("chromaticity")}
+            with av.open(io.BytesIO(raw), mode="r", format="png_pipe") as container:
+                video = list(container.streams.video)
+                if len(video) != 1:
+                    fail("corrupt_image", "Independent PNG16 reader needs exactly one actual stream")
+                for frame in container.decode(video[0]):
+                    if output or (frame.width, frame.height) != (width, height):
+                        fail("corrupt_image", "Independent PNG16 still canvas or frame count differs")
+                    actual_format = frame.format.name
+                    # Admit only genuinely 16-bit decoded components. The
+                    # requested reformat is a lossless channel layout/alpha
+                    # expansion for these RGB/grey integer formats.
+                    if actual_format not in {"rgba64be", "rgba64le", "rgb48be", "rgb48le",
+                                            "gray16be", "gray16le", "ya16be", "ya16le"}:
+                        fail("unavailable_observation", "Independent reader did not retain actual 16-bit components", format=actual_format)
+                    converted = frame if actual_format == "rgba64le" else frame.reformat(format="rgba64le")
+                    if converted.format.name != "rgba64le" or len(converted.planes) != 1:
+                        fail("unavailable_observation", "Independent PNG16 packed component layout is unavailable")
+                    plane = converted.planes[0]
+                    if plane.line_size < width * 8 or plane.buffer_size < plane.line_size * height:
+                        fail("corrupt_image", "Independent PNG16 plane stride is incomplete")
+                    packed = np.frombuffer(plane, dtype=np.uint8, count=plane.line_size * height).reshape(height, plane.line_size)
+                    actual = packed[:, :width * 8].copy().view("<u2").reshape(height, width, 4)
+                    output.retain({"width": width, "height": height, "bitDepth": 16, "colorAuthority": color,
+                                   "duration": None, "rgba": actual,
+                                   "rgbaSha256": sha256(memoryview(actual).cast("B")).hexdigest()})
+            if len(output) != 1:
+                fail("incomplete_image", "Independent reader found no complete actual PNG16 still")
+        return output
+    except BaseException:
+        output.close()
+        raise
 
 
 def decode_images(raw, budget, *, maximum_frames, maximum_pixels):
