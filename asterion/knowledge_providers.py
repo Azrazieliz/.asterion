@@ -4006,7 +4006,7 @@ class KnowledgeProvider:
             dependencies=[assembly.operation("theme.construct")], creative=True)
         study_inputs=["title","sides","controlledPaths","changedPaths","seed","maximumBranches","maximumSolutions","maximumFrontierStates","instruction","producer"]
         assembly.program("theme.study",compile_theme_study(assembly.namespace,assembly.operation("theme.produce")),
-            ordinary_contract("theme","study",study_inputs,["objects","outputs","realizations","scope","receiverModified"]),
+            ordinary_contract("theme","study",study_inputs,["artifacts","objects","outputs","realizations","scope","receiverModified"]),
             dependencies=[assembly.operation("theme.produce"),assembly.operation("theme.construct")],creative=True)
         for identity,object_id in version_ids.items():
             assembly.records["objects"][object_id]["payload"]["actions"]["Construct controlled study"]={
