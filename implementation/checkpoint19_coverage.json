@@ -18949,7 +18949,7 @@
         "native/src/owned_gif.rs",
         "tests/test_native_gif_output.py"
       ],
-      "trace": "Selected animation output -> actual GIF quantization/LZW/timing and existing APNG/Ugoira/video/spatial encoders; produce only the selected requested format. GIF output reopens actual emitted bytes to observe rendered alpha/visible RGB error, loop count, and nearest-centisecond clock against the input schedule. No runtime or artistic acceptance claim.",
+      "trace": "Selected animation output -> actual GIF quantization/LZW/timing and existing APNG/Ugoira/video/spatial encoders; produce only the selected requested format. GIF output reopens actual emitted bytes to observe rendered alpha/visible RGB error, loop count, and nearest-centisecond clock against the input schedule. No runtime or artistic acceptance claim. Standalone native 2D E04 composes frame-and-region corrections against a pinned prior construction and preserves protected and unaffected native samples before export. Bounded proposal generation and Motion-bound correction remain open.",
       "remaining": "Scene-complete temporal/interaction and independent rendered-output obligations remain.",
       "state": "connected-source-partial-obligation",
       "runtime_verified": false,

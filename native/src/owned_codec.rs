@@ -925,3 +925,69 @@ mod wp04_lossless_source_tests{
         }
     }
 }
+
+/// Replace a declared space/time intersection without re-quantization or
+/// per-sample tensor clones through the interpreter. Generic numeric samples
+/// remain in their exact native representation; playback encoding is separate.
+pub(crate) fn splice_animation(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let previous=&request["previous"];let proposed=&request["proposed"];
+    let axes=proposed["shape"].as_array().filter(|v|v.len()==5).ok_or("E_TYPE: NCTHW correction tensor")?;
+    if previous["shape"]!=proposed["shape"]{return Err("E_TYPE: animation correction tensor shape differs".into());}
+    let mut dimensions=[0usize;5];
+    for(index,axis)in axes.iter().enumerate(){
+        dimensions[index]=usize::try_from(axis.as_u64().filter(|n|*n>0).ok_or("E_TYPE: positive animation axis")?)?;
+    }
+    let [batch,channels,frames,height,width]=dimensions;
+    if batch!=1{return Err("E_TYPE: correction must identify one complete native animation".into());}
+    let plane=byte_extent(&[height,width])?;
+    let count=byte_extent(&[channels,frames,plane])?;
+    let start=integer(request,"firstFrame")?;let end=integer(request,"lastFrameExclusive")?;
+    if start>=end||end>frames{return Err("E_RANGE: animation correction frame window".into());}
+    let proposed=proposed["values"].as_array().filter(|a|a.len()==count).ok_or("E_TYPE: proposed native samples")?;
+    let previous=previous["values"].as_array().filter(|a|a.len()==count).ok_or("E_TYPE: previous native samples")?;
+    let mask=|value:&Value|->Result<()>{
+        if value["shape"]!=json!([height,width]){return Err("E_TYPE: animation pixel-mask extent".into());}
+        Ok(())
+    };
+    fn bits(value:&Value,plane:usize)->Result<&[Value]>{
+        Ok(value.as_array().filter(|v|v.len()==plane).ok_or("E_TYPE: complete animation pixel mask")?)
+    }
+    mask(&request["region"])?;
+    let region=bits(&request["region"]["values"],plane)?;
+    let protection=&request["protection"];
+    let protection=if protection.is_null(){None}else{mask(protection)?;Some(bits(&protection["values"],plane)?)};
+    let optional=|key:&str|->Result<Option<&[Value]>>{
+        let field=&request[key];
+        if field.is_null(){Ok(None)}else{Ok(Some(bits(field,plane)?))}
+    };
+    let earlier=optional("earlierEditable")?;let current=optional("currentEditable")?;
+    let admitted=count.checked_add(plane.checked_mul(2).ok_or("E_LIMIT: animation correction masks")?)
+        .and_then(|n|n.checked_mul(64)).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: animation correction output")?;
+    b.reserve(u64::try_from(admitted)?)?;
+    let mut editable=Vec::new();editable.try_reserve_exact(plane)?;
+    let mut active=Vec::new();active.try_reserve_exact(plane)?;
+    let read=|field:Option<&[Value]>,i:usize,default:bool|->Result<bool>{
+        match field{Some(mask)=>Ok(mask[i].as_bool().ok_or("E_TYPE: boolean animation mask")?),None=>Ok(default)}
+    };
+    for base in (0..plane).step_by(4096){
+        let stop=plane.min(base.saturating_add(4096));b.charge(u64::try_from(stop-base)?*12,c)?;
+        for i in base..stop{
+            let writable=read(earlier,i,true)? & read(current,i,true)? & !read(protection,i,false)?;
+            active.push(writable & read(Some(region),i,false)?);
+            editable.push(Value::Bool(writable));
+        }
+    }
+    let mut values=Vec::new();values.try_reserve_exact(count)?;
+    for (index,(old,new)) in previous.iter().zip(proposed).enumerate(){
+        if index%4096==0{b.charge(u64::try_from((count-index).min(4096))?*8,c)?;}
+        let frame=(index/plane)%frames;
+        let sample=if frame>=start&&frame<end&&active[index%plane]{new}else{old};
+        number(sample)?;
+        values.push(sample.clone());
+    }
+    let mut result=json!({"media":{"shape":dimensions,"values":null},"editable":null});
+    result["media"]["values"]=Value::Array(values);
+    result["editable"]=Value::Array(editable);
+    Ok(result)
+}

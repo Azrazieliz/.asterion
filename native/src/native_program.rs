@@ -768,6 +768,13 @@ impl Machine<'_,'_,'_>{
                 let result=crate::owned_poisson::reconstruct(&asset,&request,&sources,&policy,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            "media.splice-animation"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: animation correction live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_codec::splice_animation(&request,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
             "geometry.isolate-element"=>{
                 let native=self.eval(&e["native"],scope,depth+1)?;let owner=self.eval(&e["owner"],scope,depth+1)?;self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual independent element live memory")?;

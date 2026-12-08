@@ -211,7 +211,7 @@ class ExecutableNativeConstructor:
                 defaults["sourcePose"]=profile["source_pose"]
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
-                defaults.update(nativeArtwork=None, motionSources=[], outputFormat="apng")
+                defaults.update(nativeArtwork=None, motionSources=[], outputFormat="apng", nativeAnimationCorrection=None)
             elif item.derivative=="E05":
                 defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto",referenceRole=None,referenceWindow=None,voiceLyrics=[])
             elif item.derivative=="E06":

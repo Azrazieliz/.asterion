@@ -304,6 +304,8 @@ def visual_program(profile, namespace, plan, operations):
         functions.update(value_functions())
         functions.update(artwork_functions(namespace, plan, entries))
         functions.update(verification_functions())
+        from .animation_correction_native import animation_correction_functions
+        functions.update(animation_correction_functions(namespace,plan))
     from .construction_native import range_,and_,or_
     from .identification_native import all_
     height,width=plan["extent"][-2:]
@@ -340,7 +342,11 @@ def visual_program(profile, namespace, plan, operations):
         ("seed", get(inputs, "/seed")),
         ("source", sources),
         ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
-        *([("original_encoded", var("encoded"))] if profile == "E04" else []),
+        *([("original_encoded", var("encoded")),
+           ("time_edit", get(inputs,"/nativeAnimationCorrection",None)),
+           ("edit_mode", require(or_(compare("eq",var("time_edit"),const(None)),
+               compare("eq",length(get(inputs,"/motionSources",[])),const(0))),const(True),
+               "native-temporal-correction-cannot-bypass-selected-Motion-verification"))] if profile == "E04" else []),
         *condition_bindings(inputs),
         ("context", get(var("encoded"), "/context")),
         ("mask", get(var("encoded"), "/mask")),
@@ -378,7 +384,14 @@ def visual_program(profile, namespace, plan, operations):
         ])
         values.append(("durations", map_({"op": "range", "start": const(0), "end": const(plan["extent"][0])}, "frame",
             {"op": "rational", "value": get(inputs, "/duration"), "scale": const({"numerator": 1, "denominator": plan["extent"][0]})})))
-        export_inputs = record(media=var("media"), durations=var("durations"))
+        values.extend([
+            ("current_editable", get(var("source_state"),"/locality/editable",None)),
+            ("time_correction", branch(compare("eq",var("time_edit"),const(None)),
+                record(media=var("media"),scope=const(None),editable=var("current_editable")),
+                call("animation.correct",var("media"),var("durations"),var("time_edit"),var("current_editable"),
+                    get(inputs,"/nativeProtection",None)))),
+            ("media", get(var("time_correction"),"/media")),
+        ])
         from .animation_exports import selected_export
         encoded_output = selected_export(namespace, entries, inputs, var("media"), var("durations"))
     else:
@@ -399,6 +412,10 @@ def visual_program(profile, namespace, plan, operations):
     if profile == "E04":
         metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0]),
             motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render"),motionVerification=var("motion_verification"),
+            animationSourceState=branch(compare("eq",var("artwork_motion"),const(None)),
+                record(schema=const("asterion.native-animation-state/1"), operation=const(plan["operation"]),
+                    media=var("media"), durations=var("durations"), motionBound=const(False),
+                    editable=get(var("time_correction"),"/editable"), correction=get(var("time_correction"),"/scope")),const(None)),
             exportFormat=get(var("encoded_output"), "/format"), conventionalEncoding=get(var("encoded_output"), "/metadata", None)))
         body=bind(values,native_result(profile,namespace,plan,payload=record(width=const(plan["extent"][-1]),height=const(plan["extent"][-2]),
             frameCount=const(plan["extent"][0]),source=var("source_state"),native2D=const(True),durations=var("durations")),

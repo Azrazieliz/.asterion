@@ -174,6 +174,18 @@ continuation. No other branch is merged or changed.
   fixtures cover recoloring, retiming, wrong play count, and wrong tie handling.
   This does not close recoverable production or renderer/artist qualification.
 
+- Standalone image-native E04 now retains its exact pre-encoding native media
+  and clock in the construction result. The same producer can read an authorized
+  earlier result through its pinned construction handle, take a typed frame window
+  and pixel mask, intersect inherited/current protection, and splice only permitted
+  samples before encoding. The native linear kernel copies all unaffected values
+  exactly without codec round-tripping or per-sample tensor cloning. See
+  `asterion/owned/animation_correction_native.py`, `asterion/owned/production_native.py`,
+  and `native/src/owned_codec.rs`. This still generates a full proposal and does not
+  correct Motion-bound or spatial work; staged long windows, continuity assessment
+  at cut boundaries, and end-to-end correction fixtures remain open. The future
+  kernel fixture is authored, not run.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
