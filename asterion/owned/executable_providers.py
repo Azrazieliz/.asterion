@@ -741,6 +741,30 @@ class ExecutableNativeConstructor:
                             "operation":"measure-vocal-pitch"},"kernel":"signal.program","max_input_bytes":maximum_input,
                             "contract":contract(name,["sampleRate","audio","pitch","voicing","units"],["measurement"])})
                         native_entries["pitch_observation"]=name
+                    if "voice_pitch_correction" in profile:
+                        from .voice_correction_native import correction_policy
+                        if "pitch_observation" not in native_entries:
+                            raise OwnedFault("unavailable_pitch_calibration","Targeted voice pitch correction needs calibrated sample verification")
+                        edit=correction_policy(profile["voice_pitch_correction"],verification,extent[0])
+                        native_entries["pitch_correct"]=signal(prefix+"correct-vocal-pitch","correct-vocal-pitch",
+                            ["signal","sampleRate","startSample","endSample","targetHz"],**edit)
+                        edit_operation="correct/voice-pitch/"+label
+                        edit_defaults={"voiceSource":None,"startSample":0,"endSample":None,"targetHz":None}
+                        edit_contract=contract(edit_operation,["instruction","revision","seed",*edit_defaults],
+                            ["artifacts","objects","outputs","construction","state"],nullable=("voiceSource",))
+                        edit_contract["inputs"]["voiceSource"].update(semantic_id="asterion:voice/retained-take",native_type="asterion:native-object-handle")
+                        plans.append({**plan,"operation":edit_operation,"kind":"native-voice-correction","mode":"deterministic",
+                            "entries":{key:native_entries[key] for key in ("pitch_correct","export","export_flac")},
+                            "input_defaults":edit_defaults,"contract":edit_contract})
+                        assembly.object("production/voice-pitch/"+label,"owned:production-interface",{
+                            "title":"Correct a voiced interval","description":"Adjust pitch in one measured stable voiced region while preserving all samples outside it.",
+                            "actions":{"produce":{"operation":edit_operation,"mode":"deterministic","selectedRetainedVocalTake":True}},
+                            "actionLabels":{"produce":"Correct pitch"},"inputSlots":[],"nativeStateRetained":True,
+                            "parameterControls":[{"id":"startSample","label":"Selection start sample","type":"integer","minimum":0,"default":0},
+                                {"id":"endSample","label":"Selection end sample","type":"integer","minimum":1,"maximum":extent[0]},
+                                {"id":"targetHz","label":"Target pitch (Hz)","type":"number",
+                                    "minimum":edit["minimumFrequencyHz"],"maximum":edit["maximumFrequencyHz"]}],
+                            "inputDefaults":{**edit_defaults,"instruction":"Local vocal pitch correction"}},role="executable.production")
             elif item.derivative=="E03":
                 from .geometry_reference_native import reference_policy
                 from .geometry_surface_native import surface_policy,surface_schema

@@ -35,7 +35,7 @@ fn at(points:&[(usize,f64)],sample:usize)->f64{
     let t=(sample-a)as f64/(b-a)as f64;
     lo*(1.-t)+hi*t
 }
-fn estimate(samples:&[f64], minimum_lag:usize, maximum_lag:usize, minimum_rms:f64, trough:f64,
+pub(super) fn estimate(samples:&[f64], minimum_lag:usize, maximum_lag:usize, minimum_rms:f64, trough:f64,
             curve:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<Option<(f64,f64)>>{
     if samples.len()<=maximum_lag||curve.len()<=maximum_lag||minimum_lag<2{return Err("E_RANGE: lag measurement support".into());}
     let overlap=samples.len()-maximum_lag;

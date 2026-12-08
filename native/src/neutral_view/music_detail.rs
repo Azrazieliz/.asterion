@@ -19,7 +19,9 @@ fn vocal(native:&Value)->bool{score(native).is_some_and(|score|score.value["sour
     .any(|row|row["vocal"]["passages"].as_array().is_some_and(|rows|!rows.is_empty()))))}
 pub(super) fn panels(native:&Value)->Vec<(&'static str,&'static str)>{
     let mut result=Vec::new();if musical(native).is_some(){result.push(("phrases","Phrases and motifs"));result.push(("harmony","Harmony and voicing"));}
-    if vocal(native){result.push(("lyrics","Lyrics and phrasing"));}if audible(native){result.push(("acoustics","Acoustic spectrum"));}result
+    if vocal(native){result.push(("lyrics","Lyrics and phrasing"));}
+    if native["performance"]["units"].as_array().is_some_and(|units|!units.is_empty()){result.push(("phonemes","Phonemes and vocal timing"));}
+    if audible(native){result.push(("acoustics","Acoustic spectrum"));}result
 }
 pub(super) fn available(native:&Value)->bool{musical(native).is_some()||vocal(native)||audible(native)}
 fn selected_panel(native:&Value,panel:&str)->Result<()>{if !panels(native).iter().any(|(key,_)|*key==panel){return Err("E_UNAVAILABLE: actual retained musical panel".into());}Ok(())}
@@ -45,6 +47,18 @@ fn entries<'a>(native:&'a Value,kind:&str,start:usize,maximum:usize,grant:&media
                     add(format!("{phrase_path}/harmony/{harmonic_index}"),chord,title,a,z,mapped,None)?;
                 }}
             }
+        }
+    }else if kind=="phonemes"{
+        let performance=&native["performance"];
+        let rate=performance["sampleRate"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual vocal sample rate")?;
+        let duration=performance["sampleCount"].as_u64().ok_or("E_TYPE: actual vocal sample count")?;
+        let mut previous_end=0;
+        for(index,unit)in performance["units"].as_array().ok_or("E_TYPE: actual vocal phoneme intervals")?.iter().enumerate(){
+            let a=unit["startSample"].as_u64().filter(|n|*n>=previous_end).ok_or("E_RANGE: exact ordered vocal phonemes")?;
+            let z=unit["endSample"].as_u64().filter(|n|*n>a&&*n<=duration).ok_or("E_RANGE: actual complete vocal phoneme interval")?;
+            previous_end=z;
+            let symbol=unit["symbol"].as_str().ok_or("E_TYPE: actual source phoneme symbol")?;
+            add(format!("/performance/units/{index}"),unit,symbol,a as f64/rate as f64,z as f64/rate as f64,true,None)?;
         }
     }else if kind=="lyrics"{
         let score=score(native).ok_or("E_INCOMPLETE: actual lyric event score")?;
@@ -76,6 +90,16 @@ fn exact_range(s:&NativeSession,snapshot:&Value,id:&str,row:&Detail<'_>,grant:&m
     if !row.mapped{return Err("E_UNAVAILABLE: score has no actual audio time correspondence".into());}
     let info=media::audio_in(grant,snapshot,&json!({"object":id,"frames":0}),c)?;let _info=grant.hold(value_memory(&[&info])?)?;
     let rate=info["sampleRate"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual acoustic sample clock")?;let duration=info["lengthFrames"].as_u64().ok_or("E_TYPE: actual acoustic duration")?;
+    if row.path.starts_with("/performance/units/"){
+        let native=body(object(snapshot,id)?);
+        let first=row.value["startSample"].as_u64().ok_or("E_TYPE: exact phoneme start")?;
+        let end=row.value["endSample"].as_u64().ok_or("E_TYPE: exact phoneme end")?;
+        if native["performance"]["sampleRate"]!=rate||native["performance"]["sampleCount"]!=duration||end<=first||end>duration{
+            return Err("E_INTEGRITY: retained phoneme and decoded audio clocks differ".into());
+        }
+        return Ok(json!({"object":id,"revision":snapshot["revision"],"startFrame":first,"endFrame":end,"sampleRate":rate,
+            "nativePath":row.path,"clockRounding":"none: exact retained voice sample clock"}));
+    }
     let first=(row.start*rate as f64).floor();let last=(row.end*rate as f64).ceil();
     if !first.is_finite()||!last.is_finite()||first<0.||last>duration as f64||first>=last{return Err("E_RANGE: actual phrase falls outside retained audio".into());}
     let _=s;let _=held;
@@ -105,6 +129,18 @@ pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Gr
         state["mediaGeneration"]=json!(state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: phrase playback generation")?);
     }
     state["selected"]=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"],"nativePath":row.path,"time":row.start});
+    if kind=="phonemes"{
+        let start=row.value["startSample"].as_u64().ok_or("E_TYPE: exact vocal selection start")?;
+        let end=row.value["endSample"].as_u64().ok_or("E_TYPE: exact vocal selection end")?;
+        let mut hz=Value::Null;
+        for knot in native["performance"]["pitch"].as_array().into_iter().flatten(){
+            grant.charge(1)?;
+            let sample=knot["sample"].as_u64().ok_or("E_TYPE: actual pitch anchor clock")?;
+            if sample>start{break;}
+            hz=knot["valueHz"].clone();
+        }
+        state["selected"]["vocalSampleWindow"]=json!({"start":start,"end":end,"currentRequestedHz":hz});
+    }
     Ok(json!({"selection":state["selected"],"native":row.value,"literalLyric":row.lyric,"start":row.start,"end":row.end,
         "clock":if row.mapped{"seconds"}else{"native-ticks"},"playbackRange":state["mediaRange"],"revision":snapshot["revision"]}))
 }
