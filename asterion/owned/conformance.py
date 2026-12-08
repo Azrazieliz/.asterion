@@ -1066,6 +1066,8 @@ class CompleteProductPlan:
             if set(REQUIRED_OBSERVATIONS[fixture])-worked_coverage[fixture] or equations[fixture]-equation_coverage[fixture]}
         if missing_worked:
             fail("incomplete_validation","Fixture IDs alone do not provide the complete worked native scenarios and independent equations",missing=missing_worked)
+        from .wp08_g17_allocation import validate_g17_plan_tasks
+        validate_g17_plan_tasks(tasks, annex_clauses=annex_clauses)
         self.identity = digest(self.plan)
 
     def reconcile_observations(self, rows):
