@@ -53,6 +53,22 @@ impl NativeSession{
             !obligations.iter().any(|key|key=="profile_valid")||plan["inspections"].as_array().is_none_or(Vec::is_empty){
             return Err("E_EVALUATION: frozen actual observations do not cover the complete granted obligation set".into());
         }
+        let originals=request["evidence"].as_array().into_iter().flatten().filter(|id|
+            id.as_str().and_then(|id|configuration["evidence"].get(id)).is_some_and(|source|source["kind"]=="retained-methodology-candidate")).count();
+        if originals>0{
+            // Original design promotion is not collection re-admission or
+            // an unrelated pre-completed acquisition. The actual separately
+            // owned evaluator must include its preservation obligation.
+            let target=target(configuration,request)?;
+            if originals!=1||request["derivative"]!="K01"||request["mode"]!="original"||
+                request["acquisitionJob"].is_string()||!target["expectedRevision"].is_null()||!target["reuseCandidate"].is_null(){
+                return Err("E_PERMISSION: promotion requires one selected original design and a new independent Character target".into());
+            }
+            if !obligations.iter().any(|key|key=="original_character_preservation")||
+                request["obligations"].as_array().is_none_or(|rows|!rows.iter().any(|key|key=="original_character_preservation")){
+                return Err("E_PENDING: independently owned K01 review must verify preservation and actual operational use of the original construction".into());
+            }
+        }
         let mut ids=BTreeSet::new();
         for task in tasks{
             b.charge(1,0)?;let id=operative::field(task,"id")?;
@@ -134,7 +150,9 @@ impl NativeSession{
         let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual independently tested mechanism absent")?;
         let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
         if !contract.effects.is_empty(){return Err("E_EVALUATION: independent construction tasks cannot mutate candidates or external canonical state".into());}
-        let captured=json!({"objective":state["request"]["objective"],"identity":state["request"]["identity"],"obligations":state["request"]["obligations"],"retained":Value::Null,"candidate":public_candidate(candidate)});
+        let original=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction");
+        let captured=json!({"objective":state["request"]["objective"],"identity":state["request"]["identity"],"obligations":state["request"]["obligations"],
+            "retained":original.map(|row|&row["native"]),"candidate":public_candidate(candidate)});
         let mut inputs=task["inputs"].clone();
         if let Some(bindings)=task["inputBindings"].as_object(){for(role,pointer)in bindings{
             if role=="revision"||!contract.inputs.contains_key(role){return Err("E_EVALUATION: frozen task binding is outside the actual input contract".into());}
