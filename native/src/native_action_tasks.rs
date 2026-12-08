@@ -286,6 +286,63 @@ impl NativeSession{
         journal.submit_with_inputs(spec,&files,&crate::native_tasks::NativeAdmission::new(host)?,b)?;
         progress(journal,&id,b)
     }
+    // A selected retained document can enter the existing long-document
+    // producer directly. Resolve real signed actions, not a new edit engine.
+    pub(super) fn prepare_retained_text_correction(&mut self,selection:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.output_only||self.foreign_request(selection)||selection["hostView"]==true||selection["outputView"]==true||
+            self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(7))||
+            selection["namespace"]!=self.source.namespace()||selection["revision"]!=self.source.revision()||!selection["textRange"].is_object(){
+            return Err("E_PERMISSION: direct correction requires a selected local Writing result".into());
+        }
+        let id=operative::field(selection,"object")?;
+        let retained=self.generated.get(id).ok_or("E_REFERENT: selected document is not a retained production result")?;
+        self.retained_output_right(id,&retained["payload"],"local")?;
+        self.check_output_retention(&retained["payload"]["consumption"],"local",&cancel)?;
+        let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Writing profile")?;
+        let profile=self.source.record("objects",&profile.object.to_string(),b)?.ok_or("E_INCOMPLETE: Writing profile record")?;
+        let mut candidates=Vec::new();
+        for object in profile["payload"]["content"]["executable.production"].as_array().into_iter().flatten(){
+            b.charge(1,0)?;
+            let id=object.as_str().ok_or("E_TYPE: production interface identity")?;
+            let card=self.source.record("objects",id,b)?.ok_or("E_REFERENT: actual Writing production card")?;
+            for(name,action)in card["payload"]["actions"].as_object().into_iter().flatten(){
+                b.charge(1,0)?;
+                if !action["taskOperation"].is_string(){continue;}
+                let request=json!({"operation":"prepare","namespace":self.source.namespace(),"revision":self.source.revision(),
+                    "object":id,"action":name,"selection":selection});
+                let(_,_,signed,mechanism,_)=self.action_task_binding(&request,b)?;
+                let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["requestContract"].clone())?;
+                if !contract.effects.is_empty()||!["documentAction","documentSource","documentSourcePointer","documentRevisionUnits","documentPlan","protectedSpans","instruction"]
+                    .iter().all(|role|contract.inputs.contains_key(*role)){continue;}
+                if signed["inputs"].as_object().is_some_and(|fields|["documentSource","documentSourcePointer","documentRevisionUnits","documentPlan","protectedSpans","instruction"]
+                    .iter().any(|role|fields.contains_key(*role))||fields.get("documentAction").is_some_and(|value|value!="revise-selected")){continue;}
+                candidates.push(request);
+            }
+        }
+        let mut choices=Vec::new();
+        for request in candidates{
+            let mut prepared=self.action_task(&request,b,cancel.clone())?;
+            let descriptor=prepared["taskPrompt"].as_object_mut().ok_or("E_INCOMPLETE: actual Writing task form")?;
+            descriptor.insert("selection".into(),selection.clone());
+            descriptor.insert("protectedTextCorrection".into(),json!(true));
+            descriptor.insert("instructionPlaceholder".into(),json!("Describe the change to this selected passage."));
+            let defaults=descriptor.get_mut("inputDefaults").and_then(Value::as_object_mut).ok_or("E_TYPE: actual Writing defaults")?;
+            defaults.insert("documentAction".into(),json!("revise-selected"));
+            defaults.insert("instruction".into(),json!(""));
+            // Validate the actual selected source now as well as at submission.
+            // Derived protection and plan are computed again at task admission,
+            // not trusted as editable values from this presentation descriptor.
+            let contract:operative::contracts::Contract=serde_json::from_value(descriptor.get("contract").ok_or("E_INCOMPLETE: actual Writing task contract")?.clone())?;
+            let mut checked=serde_json::Map::new();checked.insert("documentAction".into(),json!("revise-selected"));
+            self.bind_action_document(&request,&mut checked,&contract,b,&cancel)?;
+            let fixed=descriptor.entry("fixedInputs").or_insert_with(||json!({}));
+            if fixed.is_null(){*fixed=json!({});}
+            fixed.as_object_mut().ok_or("E_TYPE: fixed Writing action inputs")?.insert("documentAction".into(),json!("revise-selected"));
+            let value=Value::Object(descriptor.clone());b.output(&value)?;choices.push(value);
+        }
+        if choices.is_empty(){return Err("E_CAPABILITY: this Writing revision has no compatible protected document task".into());}
+        Ok(json!(choices))
+    }
     pub(super) fn action_task(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let operation=q["operation"].as_str().unwrap_or("start");
         if operation=="prepare"{
@@ -324,7 +381,7 @@ impl NativeSession{
                 "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,
                 "cooperationSlots":cooperation,"methodologySelection":method_form,
                 "fixedInputs":action["inputs"],"contract":mechanism["payload"].get("requestContract").or_else(||action.get("requestContract")).ok_or("E_INCOMPLETE: owned task request contract")?,
-                "selection":self.view_state["selected"]}});
+                "selection":q.get("selection").unwrap_or(&self.view_state["selected"])}});
             b.output(&value)?;return Ok(value);
         }
         let mut host=self.action_task_host(b)?;
@@ -362,6 +419,13 @@ impl NativeSession{
                 supplied.insert(name.clone(),value.clone());
             }}
             self.bind_action_document(q,&mut supplied,&contract,b,&cancel)?;
+            // Context binding must not silently overwrite an owner-signed
+            // action input, including a protected document's exact source.
+            if let Some(fixed)=action["inputs"].as_object(){
+                for(name,value)in fixed{
+                    if supplied.get(name)!=Some(value){return Err("E_PERMISSION: contextual binding conflicts with its signed input".into());}
+                }
+            }
             self.validate_action_cooperation(&object["payload"],&supplied,&contract,b,&cancel)?;
             let mut context=json!({"schema":"asterion.action-task-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
                 "object":q["object"],"action":q["action"],"selection":q.get("selection").unwrap_or(&self.view_state["selected"]),"task":q["taskContext"]});
