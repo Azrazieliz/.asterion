@@ -1264,6 +1264,13 @@ continuation. No other branch is merged or changed.
   Unsupported cells stay absent; independent held-out final decoded
   verification remains mandatory. Future fusion fixture not executed.
 
+- E04 now independently admits a bounded positive-thickness collar
+  at an explicitly enrolled, shared native edge within one component.
+  A directed separating projection holds on the actual moving edge and
+  proves strictly sufficient clearance whenever either point is outside
+  the collar. Unenrolled, oversized or folded joins are not blanket
+  exclusions. Future signed hinge fixture not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

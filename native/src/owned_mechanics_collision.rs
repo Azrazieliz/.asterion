@@ -756,8 +756,51 @@ fn vertex_face_anchors(law:BoundaryLaw<'_>)->Option<(usize,usize,[f64;3])>{
     if a.iter().all(|w|*w>0.&&*w<1.){return exact_vertex(z).map(|p|(1,p,a));}
     None
 }
+// Two positive-thickness faces of the same actually joined component
+// can share material near their seam. Exempt only the opted-in, bounded
+// hinge collar, never an entire pair based on topology. Projection along
+// an axis perpendicular to the actual edge proves that any contact with
+// at least one point outside the collar is impossible throughout this cell.
+fn joined_collar(a:[Point;3],z:[Point;3],one:&Triangle,two:&Triangle,fraction:f64,padding:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<([usize;2],f64,f64)>>{
+    b.charge(96,c)?;
+    if !all_defined(&a)||!all_defined(&z)||!padding.is_finite()||padding<=0.{return Ok(None);}
+    let mut shared=[0usize;2];let mut extent=0;
+    for id in one.vertices{
+        if two.vertices.contains(&id){
+            if extent==2{return Ok(None);}
+            shared[extent]=id;extent+=1;
+        }
+    }
+    if extent!=2{return Ok(None);}
+    let first=one.vertices.iter().position(|v|*v==shared[0]).ok_or("E_INVARIANT: actual joined collar first endpoint")?;
+    let last=one.vertices.iter().position(|v|*v==shared[1]).ok_or("E_INVARIANT: actual joined collar second endpoint")?;
+    let origin=a[first];let edge=subtract(a[last],origin);
+    let far=|t:&Triangle|t.vertices.iter().position(|v|!shared.contains(v)).ok_or("E_INVARIANT: actual joined collar opposite corner");
+    let x=subtract(a[far(one)?],origin);let y=subtract(z[far(two)?],origin);
+    for driver in [subtract(x,y),x,y.map(Range::neg)]{
+        b.charge(144,c)?;
+        let axis=cross(cross(edge,driver),edge);
+        let x_margin=dot(x,axis);let y_margin=dot(y,axis).neg();
+        if !x_margin.defined||!y_margin.defined||x_margin.low<=0.||y_margin.low<=0.{continue;}
+        let length=axis.into_iter().fold(Range::exact(0.),|a,v|
+            a.add(Range::exact(v.low.abs().max(v.high.abs()))));
+        let thickness=Range::exact(padding).mul(length);
+        let first=Range::exact(fraction).mul(x_margin);
+        let second=Range::exact(fraction).mul(y_margin);
+        if thickness.defined&&first.defined&&second.defined&&first.low>thickness.high&&second.low>thickness.high{
+            return Ok(Some((shared,first.low.min(second.low),thickness.high)));
+        }
+    }
+    Ok(None)
+}
+#[cfg(test)]
 fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
     law:Option<BoundaryLaw<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    pair_with_join(first,second,triangles,sources,path,time,program,policy,law,None,b,c)
+}
+fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
+    law:Option<BoundaryLaw<'_>>,collar_fraction:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let admitted_constraint=law.map(|law|law.id);
     let contact=contact_gap(policy)?;
     let limit=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
@@ -771,7 +814,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut isolated_point=None;let mut interior_contact=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -803,7 +846,15 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                 let radius=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
                 if radius.defined{moving=moving_axis(a,z,radius.high,b,c)?;}
             }
-            if axis.is_none()&&moving.is_none()&&topological.is_none(){
+            if axis.is_none()&&moving.is_none()&&topological.is_none()&&!zero_thickness{
+                if let Some(fraction)=collar_fraction{
+                    let padding=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
+                    if padding.defined{
+                        collar_proof=joined_collar(a,z,&triangles[first],&triangles[second],fraction,padding.high,b,c)?;
+                    }
+                }
+            }
+            if axis.is_none()&&moving.is_none()&&topological.is_none()&&collar_proof.is_none(){
                 crossing=transverse_crossing(a,z,b,c)?;
                 if crossing.is_none(){
                     let common=if common_frame.is_some(){[false;3]}else{match common_plane{
@@ -885,7 +936,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                     }
                 }}
             }
-            if axis.is_none()&&moving.is_none()&&topological.is_none()&&crossing.is_none()&&common_frame.is_none()&&
+            if axis.is_none()&&moving.is_none()&&topological.is_none()&&crossing.is_none()&&collar_proof.is_none()&&common_frame.is_none()&&
                 (triangles[first].radius>0.||triangles[second].radius>0.){
                 let radii=[triangles[first].radius,triangles[second].radius];
                 if a.iter().chain(&z).flatten().all(|v|v.defined&&v.low==v.high){
@@ -945,13 +996,13 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
         let admitted_edge=moving_edge.is_some()&&admitted_constraint.is_some();
         let admitted_point=isolated_point.is_some_and(|(i,j,_)|
             law.and_then(|law|law.vertex_anchors)==Some((i,j)));
-        if ((!band_settled&&interior_contact.is_none()&&isolated_point.is_none()&&moving_edge.is_none()&&crossing.is_none()&&((planar_contact.is_none()&&fixed_contact.is_none())||
+        if ((!band_settled&&collar_proof.is_none()&&interior_contact.is_none()&&isolated_point.is_none()&&moving_edge.is_none()&&crossing.is_none()&&((planar_contact.is_none()&&fixed_contact.is_none())||
             admitted_constraint.is_some()&&planar_contact.is_some()&&!admitted_patch)&&axis.is_none()&&moving.is_none()&&topological.is_none())
             ||(contact.is_some()&&near.is_none()))&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{
             let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
         let separated=axis.is_some()||moving.is_some()||topological.is_some()||thick_separated;
-        proved&=separated||admitted_patch||admitted_thick||admitted_edge||admitted_point||interior_contact.is_some();
+        proved&=separated||admitted_patch||admitted_thick||admitted_edge||admitted_point||interior_contact.is_some()||collar_proof.is_some();
         penetration|=crossing.is_some()||thick_overlap;
         let witness=crossing.map(|(side,edge,bounds)|json!({
             "edgeOfTriangle":if side==0{first}else{second},"faceTriangle":if side==0{second}else{first},
@@ -966,6 +1017,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
             "continuousLoadTransferProved":false}));
         records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,
             "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}
+                else if collar_proof.is_some(){"proved-only-authorized-joined-thickness-collar"}
                 else if admitted_patch{"proved-admitted-opposed-zero-thickness-contact"}
                 else if admitted_thick{"proved-admitted-thickness-boundary-contact"}
                 else if admitted_edge{"proved-admitted-moving-edge-contact"}
@@ -990,6 +1042,10 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                 "scope":if common_frame.is_some(){"exact-reference-incidence-throughout-common-invertible-affine-motion"}
                     else if common_translation{"exact-relative-coordinates-throughout-common-translation"}else{"exact-coordinates-throughout-cell"},
                 "authorization":"unresolved","penetrationInferred":false})),
+            "joinedThicknessCollar":collar_proof.map(|(edge,gap,padding)|json!({
+                "sharedNativeEdge":edge,"maximumAuthorizedCrossEdgeFraction":collar_fraction,
+                "outsideCollarSignedGapLower":gap,"thicknessProjectionUpper":padding,
+                "scope":"authorized bounded local material join; neither whole-face exemption nor continuous load transfer"})),
             "movingVertexFaceContact":interior_contact.map(|(side,vertex,weights)|json!({
                 "vertexTriangle":if side==0{first}else{second},"faceTriangle":if side==0{second}else{first},
                 "vertexCorner":vertex,"exactFaceBarycentric":weights,"admittedConstraint":admitted_constraint,
@@ -1048,6 +1104,20 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
     Ok(admitted)
 }
 
+fn joined_collar_policy<'a>(policy:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<&'a str,f64>>{
+    let mut result=BTreeMap::new();
+    let Some(rows)=super::optional(policy,"joinedThicknessCollars")else{return Ok(result);};
+    let rows=rows.as_array().ok_or("E_TYPE: actual signed joined material collar catalog")?;
+    for row in rows{
+        b.charge(48,c)?;b.reserve(128)?;
+        let component=row["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual signed joined component identity")?;
+        let fraction=real(&row["maximumCrossEdgeFraction"])?;
+        if ! (0.<fraction&&fraction<1.)||result.insert(component,fraction).is_some(){
+            return Err("E_TYPE: unique component with a genuinely bounded signed hinge collar".into());
+        }
+    }
+    Ok(result)
+}
 pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(policy)=program.get("collision")else{return Ok(None);};let source=&inputs["collisionGeometry"];
     let contact=contact_gap(policy)?;
@@ -1072,6 +1142,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     for(index,triangle)in triangles.iter().enumerate(){let baseline=b.live_bytes;let result=primitive(index,triangle,vertices_source,path,time,program,policy,b,c)?;primitives_complete&=result["state"]=="proved";
         b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;primitive_validity.push(result);}
     let admitted=admitted_pairs(policy,inputs,triangle_source,b,c)?;
+    let collars=joined_collar_policy(policy,b,c)?;
     let hierarchy=Hierarchy::build(&triangles,leaf,b,c)?;
     let solid=solid::verify(source,&triangles,&hierarchy,vertices_source,path,time,program,policy,b,c)?;
     let maximum_cells=triangles.len().checked_mul(triangles.len()).ok_or("E_LIMIT: collision pair cell bound")?.min(size(&policy["maximumCoverageCells"])?);
@@ -1093,7 +1164,10 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
             (None,None)=>{let before=tested;for ia in a.start..a.end{for iz in z.start..z.end{let left=hierarchy.order[ia];let right=hierarchy.order[iz];if first==second&&left>=right{continue;}tested=tested.checked_add(1).ok_or("E_LIMIT: actual collision pair counter")?;
                 if tested>pairs{return Err("E_BUDGET: full collision pair coverage exceeds declared work; no complete certificate emitted".into());}
                 let baseline=b.live_bytes;let first=left.min(right);let second=left.max(right);let permission=admitted.get(&(first,second)).copied();
-                let result=pair(first,second,&triangles,vertices_source,path,time,program,policy,permission,b,c)?;
+                let component=triangle_source[first]["source"]["component"].as_str();
+                let joined=component.filter(|id|triangle_source[second]["source"]["component"].as_str()==Some(*id))
+                    .and_then(|id|collars.get(id).copied());
+                let result=pair_with_join(first,second,&triangles,vertices_source,path,time,program,policy,permission,joined,b,c)?;
                 complete&=result["state"]=="proved";violating|=result["state"]=="violating";b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;pair_results.push(result);
             }}if cells.len()>=maximum_cells{return Err("E_BUDGET: collision coverage terminal extent".into());}cells.push(json!({"nodes":[first,second],"classification":"explicit-primitive-pairs","primitivePairCount":tested-before}));},
         }
@@ -1400,6 +1474,28 @@ mod translated_contact_tests{
         assert_ne!(unsigned["state"],"proved");
         sources[0]["position"][2]["args"][0]=json!(0.625);
         assert!(!invariant_vertex_face([0,3,4,5],[0.25,0.25,0.5],&sources,12,&mut b,&c).unwrap());
+    }
+
+    #[test]
+    fn only_a_proved_bounded_joined_thickness_collar_exempts_native_hinge_overlap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let mut sources=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,-1.,0.3]].map(|position|json!({"position":position}));
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.05,bounds:Bounds::empty()},
+            Triangle{vertices:[1,0,3],radius:0.05,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.],current_velocity:&[0.],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let supported=pair_with_join(0,1,&triangles,&sources,&path,0.,&program,&policy,None,Some(0.25),&mut b,&c).unwrap();
+        assert_eq!(supported["state"],"proved");
+        let proof=&supported["intervals"][0]["joinedThicknessCollar"];
+        assert!(proof["outsideCollarSignedGapLower"].as_f64().unwrap()>proof["thicknessProjectionUpper"].as_f64().unwrap());
+        for admitted in [None,Some(0.05)]{
+            let result=pair_with_join(0,1,&triangles,&sources,&path,0.,&program,&policy,None,admitted,&mut b,&c).unwrap();
+            assert_ne!(result["state"],"proved");
+        }
+        sources[3]["position"]=json!([0.,1.,0.]);
+        let folded=pair_with_join(0,1,&triangles,&sources,&path,0.,&program,&policy,None,Some(0.25),&mut b,&c).unwrap();
+        assert_ne!(folded["state"],"proved");
     }
 
     #[test]
