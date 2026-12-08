@@ -58,6 +58,78 @@ def radiometric_calibration(value,transport,evidence):
     return deepcopy(value)
 
 
+def acquired_radiometric_calibration(assets,transport,evidence,item,budget):
+    """Use the exact measured candidate artifact during an authorized revision.
+
+    The evidence resolver has already checked source bytes and the host grant.
+    This adapter never publishes a calibration: the ordinary private candidate
+    materializer, independent verifier and expected-head publication remain
+    the only promotion path. An internal fitted residual is not a witness.
+    """
+    root=assets.get("radiometric_calibration_candidate_root")
+    if root is None:
+        return radiometric_calibration(assets["radiometric_calibration"],transport,evidence),None
+    if not isinstance(root,str) or root not in evidence or root not in item.evidence_roots:
+        raise OwnedFault("unavailable_calibration","Select the actual authorized retained calibration-candidate artifact")
+    if not item.expected_revision or "radiometric_calibration" not in item.obligations:
+        raise OwnedFault("unaccepted_calibration","Calibration revision requires the actual expected head and an independent radiometric_calibration witness")
+    row=evidence[root]
+    if row.get("mime") not in ("application/json","application/asterion-native+json"):
+        raise OwnedFault("invalid_calibration","Measured candidate requires actual bounded native JSON evidence")
+    try:
+        if row.get("mime")=="application/json":
+            import json
+            candidate=json.loads(row["text"])
+        else:
+            candidate=row["native"]
+    except (ValueError,TypeError,KeyError) as error:
+        raise OwnedFault("invalid_calibration","Actual measured calibration-candidate bytes are unavailable") from error
+    if not isinstance(candidate,dict) or candidate.get("schema")!="asterion.sensor-calibration-candidate/1" or candidate.get("canonicalWrite") is not False or candidate.get("conditionalResidualChecksPassed") is not True:
+        raise OwnedFault("unaccepted_calibration","Only an actual conditionally admissible measured candidate may enter revision construction")
+    asset=radiometric_calibration(candidate.get("calibration"),transport,evidence)
+    declared=assets.get("radiometric_calibration")
+    if declared is not None and declared!=asset:
+        raise OwnedFault("conflicting_calibration","A caller-supplied calibration cannot replace the exact measured candidate")
+    metrics=candidate.get("metrics")
+    policy=candidate.get("fitPolicy")
+    limits={"fitResponseRms":"maximumFitResponseRms","heldResponseRms":"maximumHeldResponseRms",
+        "fitNoiseRms":"maximumFitNoiseRms","heldNoiseRms":"maximumHeldNoiseRms"}
+    if not isinstance(metrics,list) or len(metrics)!=3 or not isinstance(policy,dict):
+        raise OwnedFault("invalid_calibration","Complete measured three-channel fit and held-out statistics are mandatory")
+    for result in metrics:
+        budget.charge(work=1)
+        if not isinstance(result,dict):
+            raise OwnedFault("invalid_calibration","Actual measured channel residual record")
+        for field,limit in limits.items():
+            value,maximum=result.get(field),policy.get(limit)
+            if type(value) not in (int,float) or type(maximum) not in (int,float) or not math.isfinite(value) or not math.isfinite(maximum) or not 0<=value<=maximum or maximum<=0:
+                raise OwnedFault("unaccepted_calibration","Measured candidate residual violates its declared admission policy",metric=field)
+    observations=candidate.get("observations")
+    if not isinstance(observations,list) or len(observations)<8:
+        raise OwnedFault("unavailable_calibration","Actual registered and disjoint source-work measurements are required")
+    fit,held,digests=set(),set(),set()
+    available_hashes={record["sha256"] for key,record in evidence.items() if key in asset["evidence"] and isinstance(record.get("sha256"),str)}
+    for observation in observations:
+        budget.charge(work=1)
+        if not isinstance(observation,dict) or observation.get("partition") not in ("fit","held-out") or not isinstance(observation.get("sourceWork"),str) or not observation["sourceWork"]:
+            raise OwnedFault("invalid_calibration","Actual source-work observation and partition identity required")
+        sources=observation.get("sourceDigests")
+        if not isinstance(sources,list) or len(sources)!=2 or any(not isinstance(value,str) or value not in available_hashes for value in sources) or sources[0]==sources[1] or set(sources)&digests:
+            raise OwnedFault("conflicting_calibration","Candidate repeat captures must bind unique actual authorized source bytes")
+        digests.update(sources)
+        (fit if observation["partition"]=="fit" else held).add(observation["sourceWork"])
+        if any(observation.get(key) not in asset["evidence"] for key in ("referenceEvidence","conditionEvidence")):
+            raise OwnedFault("unavailable_calibration","Measured reference and capture conditions must remain in the acquired evidence")
+    if len(fit)<4 or len(held)<4 or fit&held:
+        raise OwnedFault("conflicting_calibration","Measured fit and held-out source works must be disjoint")
+    document=candidate.get("document")
+    if not isinstance(document,dict) or document.get("sha256") not in available_hashes:
+        raise OwnedFault("unavailable_calibration","The measured spectral reference document is not retained in the authorized evidence")
+    return asset,{"candidateRoot":root,"candidateSha256":row["sha256"],"calibrationId":asset["id"],
+        "previousRevision":item.expected_revision,"fitSourceWorks":sorted(fit),"heldOutSourceWorks":sorted(held),
+        "requiredIndependentObligation":"radiometric_calibration","conditionalResidualChecksPassed":True,
+        "independentAcceptance":"pending","canonicalWrite":False}
+
 def inverse_schema(profile,physical_limits,spectral_count):
     p=inverse_profile(profile);physical=physical_schema(physical_limits,spectral_count)["properties"]
     scalar={"type":"number","maxDigits":24};positive={**scalar,"exclusiveMinimum":0}
