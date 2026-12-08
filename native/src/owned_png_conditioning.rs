@@ -83,7 +83,7 @@ fn exif_orientation(source:&mut impl ImageByteSource,start:usize,length:usize,b:
 
 struct Header{width:usize,height:usize,depth:usize,color:u8,samples:usize,
     interlaced:bool,orientation:u16,palette:Option<Vec<u8>>,transparency:Option<Vec<u8>>,
-    compressed:u64,digest:String}
+    compressed:u64,digest:String,srgb_intent:Option<u8>,other_color_metadata:bool}
 impl Header{
     fn parse(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let mut signature=[0u8;8];read_at(source,0,&mut signature,b,c)?;
@@ -91,7 +91,7 @@ impl Header{
         let mut hash=Sha256::new();hash.update(signature);
         let(mut palette,mut transparency):(Option<Vec<u8>>,Option<Vec<u8>>)=(None,None);
         let(mut idat,mut closed,mut ended)=(false,false,false);
-        let mut exif=None;
+        let mut exif=None;let mut srgb_intent=None;let mut other_color_metadata=false;
         let mut compressed=0u64;let mut pos=8usize;
         let mut dimensions=None;
         // The entire compressed source is authenticated, but only one
@@ -109,11 +109,12 @@ impl Header{
             let next=checked_add(end,4)?;
             if next>source.len(){return Err("E_TRUNCATED: PNG chunk extent".into());}
             if dimensions.is_none()&&(&k!=b"IHDR"||pos!=8){return Err("E_TYPE: first PNG header required".into());}
-            if idat&&&k!=b"IDAT"{closed=true;}
+            if idat && &k!=b"IDAT"{closed=true;}
             let keep=match &k{
                 b"IHDR"=>{if n!=13||dimensions.is_some(){return Err("E_TYPE: unique PNG image header".into());}true},
                 b"PLTE"=>{if n==0||n>768||n%3!=0{return Err("E_TYPE: PNG palette extent".into());}true},
                 b"tRNS"=>{if n==0||n>256{return Err("E_TYPE: PNG transparency extent".into());}true},
+                b"sRGB"=>{if n!=1||idat||palette.is_some()||srgb_intent.is_some(){return Err("E_TYPE: unique PNG sRGB intent".into());}true},
                 _=>false,
             };
             let mut retained=if keep{Vec::with_capacity(n)}else{Vec::new()};
@@ -167,6 +168,8 @@ impl Header{
                     }
                     transparency=Some(retained);
                 },
+                b"sRGB"=>{if retained[0]>3{return Err("E_TYPE: PNG sRGB rendering intent".into());}srgb_intent=Some(retained[0]);},
+                b"iCCP"|b"cICP"|b"gAMA"|b"cHRM"|b"sBIT"|b"mDCv"|b"cLLi"=>{other_color_metadata=true;},
                 b"eXIf"=>{
                     if exif.is_some(){return Err("E_CONFLICT: actual PNG orientation sources".into());}
                     exif=Some(exif_orientation(source,start,n,b,c)?);
@@ -190,7 +193,7 @@ impl Header{
         }
         if !ended||!idat||compressed==0{return Err("E_TRUNCATED: PNG has no complete compressed image stream".into());}
         let(width,height,depth,color,samples,interlaced)=dimensions.ok_or("E_TYPE: PNG header required")?;
-        Ok(Self{width,height,depth,color,samples,interlaced,orientation:exif.unwrap_or(1),palette,transparency,compressed,digest:format!("{:x}",hash.finalize())})
+        Ok(Self{width,height,depth,color,samples,interlaced,orientation:exif.unwrap_or(1),palette,transparency,compressed,digest:format!("{:x}",hash.finalize()),srgb_intent,other_color_metadata})
     }
     fn display_extent(&self)->(usize,usize){
         if self.orientation>=5{(self.height,self.width)}else{(self.width,self.height)}
@@ -202,22 +205,28 @@ impl Header{
             n=>{let bit=index*n;u16::from((row[bit/8]>>(8-n-bit%8))&((1u8<<n)-1))}
         }
     }
-    fn rgba(&self,row:&[u8],pixel:usize)->Result<[u8;4]>{
+    /// Expanded unsigned RGBA code values. The supported source bit depths
+    /// divide 65535 exactly, so no original sample precision is discarded.
+    fn rgba16(&self,row:&[u8],pixel:usize)->Result<[u16;4]>{
         let at=pixel*self.samples;let sample=|i|self.sample(row,at+i);
         let max=(1u32<<self.depth)-1;
-        let to_byte=|n:u16|((u32::from(n)*255+max/2)/max)as u8;
+        let expand=|n:u16|(u32::from(n)*65535/max)as u16;
         let transparent=|i:usize|self.transparency.as_deref().map(|p|u16::from_be_bytes([p[i*2],p[i*2+1]]));
         Ok(match self.color{
-            0=>{let n=sample(0);let v=to_byte(n);[v,v,v,if transparent(0)==Some(n){0}else{255}]},
-            2=>{let rgb=[sample(0),sample(1),sample(2)];[to_byte(rgb[0]),to_byte(rgb[1]),to_byte(rgb[2]),
-                if (0..3).all(|i|transparent(i)==Some(rgb[i])){0}else{255}]},
+            0=>{let n=sample(0);let v=expand(n);[v,v,v,if transparent(0)==Some(n){0}else{65535}]},
+            2=>{let rgb=[sample(0),sample(1),sample(2)];[expand(rgb[0]),expand(rgb[1]),expand(rgb[2]),
+                if (0..3).all(|i|transparent(i)==Some(rgb[i])){0}else{65535}]},
             3=>{let i=usize::from(sample(0));let p=self.palette.as_deref().ok_or("E_TYPE: missing PNG palette")?;
                 let rgb=p.get(i*3..i*3+3).ok_or("E_INTEGRITY: PNG palette index outside actual entries")?;
-                [rgb[0],rgb[1],rgb[2],self.transparency.as_deref().and_then(|t|t.get(i)).copied().unwrap_or(255)]},
-            4=>{let v=to_byte(sample(0));[v,v,v,to_byte(sample(1))]},
-            6=>[to_byte(sample(0)),to_byte(sample(1)),to_byte(sample(2)),to_byte(sample(3))],
+                [u16::from(rgb[0])*257,u16::from(rgb[1])*257,u16::from(rgb[2])*257,
+                    u16::from(self.transparency.as_deref().and_then(|t|t.get(i)).copied().unwrap_or(255))*257]},
+            4=>{let v=expand(sample(0));[v,v,v,expand(sample(1))]},
+            6=>[expand(sample(0)),expand(sample(1)),expand(sample(2)),expand(sample(3))],
             _=>return Err("E_TYPE: unsupported PNG sample layout".into()),
         })
+    }
+    fn rgba(&self,row:&[u8],pixel:usize)->Result<[u8;4]>{
+        Ok(self.rgba16(row,pixel)?.map(|v|((u32::from(v)+128)/257)as u8))
     }
 }
 
@@ -413,6 +422,70 @@ fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],ou
         bytes.push(value.round().clamp(0.,255.)as u8);
     }}
     RgbaImage::from_raw(u32::try_from(ow)?,u32::try_from(oh)?,bytes).ok_or_else(||"E_INTEGRITY: actual conditioned PNG extent".into())
+}
+
+/// A bounded, exact unsigned RGBA tile, in presentation-oriented coordinates.
+/// Right/bottom model padding is replicated from the actual source boundary;
+/// the published canvas excludes padding. Source bit depth and color tagging
+/// are returned separately from the tensor so export cannot silently claim
+/// colorimetric equivalence for unhandled profiles.
+pub(crate) struct ExactPngTile{
+    pub pixels:Vec<[u16;4]>,pub extent:[u32;2],pub depth:u8,
+    pub digest:String,pub srgb_intent:Option<u8>,pub other_color_metadata:bool,
+}
+pub(crate) fn decode_png_exact_tile(source:&mut impl ImageByteSource,maximum:usize,origin:[u32;2],output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<ExactPngTile>{
+    const PARSE_MEMORY:u64=128<<10;
+    b.reserve(PARSE_MEMORY)?;
+    let result=(||->Result<_>{
+        let header=Header::parse(source,maximum,b,c)?;
+        let(dw,dh)=header.display_extent();let[x,y]=origin.map(|v|v as usize);let[w,h]=output.map(|v|v as usize);
+        if w==0||h==0||x>=dw||y>=dh{return Err("E_TYPE: exact PNG source tile origin/extent".into());}
+        let count=amount(w,h)?;if count>maximum{return Err("E_BUDGET: exact PNG source tile extent".into());}
+        let retained=u64::try_from(amount(count,8)?)?;
+        let max_row=row_bytes(header.width,header.samples,header.depth)?;
+        let scratch=u64::try_from(amount(max_row,2)?)?.checked_add(512<<10).ok_or("E_LIMIT: exact PNG scanline workspace")?;
+        let reserved=retained.checked_add(scratch).ok_or("E_LIMIT: exact PNG tile workspace")?;
+        b.charge(header.compressed.checked_mul(16).ok_or("E_LIMIT: exact PNG inflate work")?,c)?;
+        b.reserve(reserved)?;
+        let decoded=(||->Result<Vec<[u16;4]>>{
+            let mut tile=filled(count,[0u16;4])?;
+            let mut current=filled(max_row,0u8)?;let mut previous=filled(max_row,0u8)?;
+            let bpp=checked_add(amount(header.samples,header.depth)?,7)?/8;
+            let mut stream=Inflate::new(source)?;
+            let plain=[(0usize,0usize,1usize,1usize)];
+            let passes=if header.interlaced{ADAM7.as_slice()}else{plain.as_slice()};
+            let valid_w=w.min(dw-x);let valid_h=h.min(dh-y);let mut covered=0usize;
+            for &(sx,sy,dx,dy) in passes{
+                let pw=pass_count(header.width,sx,dx);let ph=pass_count(header.height,sy,dy);
+                if pw==0||ph==0{continue;}
+                let len=row_bytes(pw,header.samples,header.depth)?;previous[..len].fill(0);
+                for py in 0..ph{
+                    b.charge(u64::try_from(len)?.checked_mul(24).and_then(|v|v.checked_add(u64::try_from(pw).ok()?.checked_mul(16)?)).ok_or("E_LIMIT: exact PNG scanline work")?,c)?;
+                    let mut filter=[0u8;1];stream.exact(&mut filter,b,c)?;stream.exact(&mut current[..len],b,c)?;
+                    unfilter(filter[0],&mut current[..len],&previous[..len],bpp)?;
+                    for px in 0..pw{
+                        let pixel=header.rgba16(&current[..len],px)?;
+                        let(tx,ty)=oriented(&header,sx+px*dx,sy+py*dy);
+                        if tx>=x&&tx-x<valid_w&&ty>=y&&ty-y<valid_h{
+                            tile[(ty-y)*w+tx-x]=pixel;covered+=1;
+                        }
+                    }
+                    std::mem::swap(&mut current,&mut previous);
+                }
+            }
+            stream.finish(header.compressed,b,c)?;
+            if covered!=amount(valid_w,valid_h)?{return Err("E_INTEGRITY: exact PNG tile source coverage".into());}
+            b.charge(u64::try_from(count)?.checked_mul(4).ok_or("E_LIMIT: exact PNG tile padding work")?,c)?;
+            for ty in 0..h{for tx in 0..w{
+                if tx>=valid_w||ty>=valid_h{tile[ty*w+tx]=tile[ty.min(valid_h-1)*w+tx.min(valid_w-1)];}
+            }}
+            Ok(tile)
+        })();
+        b.release(if decoded.is_ok(){scratch}else{reserved});
+        Ok(ExactPngTile{pixels:decoded?,extent:[u32::try_from(dw)?,u32::try_from(dh)?],depth:header.depth as u8,
+            digest:header.digest,srgb_intent:header.srgb_intent,other_color_metadata:header.other_color_metadata})
+    })();
+    b.release(PARSE_MEMORY);result
 }
 
 /// Window = [oriented x, oriented y, width, height]. Output extent is [w,h].
