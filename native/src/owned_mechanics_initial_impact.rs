@@ -54,24 +54,10 @@ fn anchor(row:&Value)->Result<[f64;3]>{
     let result=[real(&values[0])?,real(&values[1])?,real(&values[2])?];
     if result.iter().any(|v|*v<0.){return Err("E_RANGE: actual positive material anchor coordinate".into());}Ok(result)
 }
-pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<f64>,Value)>>{
-    let Some(law)=optional(inputs,"initialContactImpact")else{return Ok(None);};
-    let result=b.with_live_scope(|b|->Result<_>{
-        let id=law["constraint"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_BINDING: actual impact constraint identity")?;
-        let resilience=real(&law["restitution"])?;
-        let momentum_tolerance=real(&law["maximumMomentumResidualNewtonSeconds"])?;
-        let speed_tolerance=real(&law["maximumNormalSpeedResidualMetresPerSecond"])?;
-        if law["schema"]!="asterion.native-initial-frictionless-contact-impact/1"||law.as_object().is_none_or(|v|v.len()!=5)
-            ||!(0.0..=1.0).contains(&resilience)||momentum_tolerance<=0.||speed_tolerance<=0.
-            ||inputs["clock"]["units"]!="s"||super::cycle::rational(&inputs["clock"]["start"])?.numerator!=0||real(&inputs["time"])?!=0.
-            ||program["collision"]["allowBoundSurfaceContact"]!=true{
-            return Err("E_SCOPE: initial impact needs exact zero clock, bounded restitution and signed contact authority".into());
-        }
-        let length=position.len();
-        if length==0||length!=velocity.len()||["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
-            inputs[*key].as_array().is_none_or(|rows|rows.len()!=length||rows.iter().any(|v|v!=unit))){
-            return Err("E_SCOPE: independently admitted Cartesian momentum impact".into());
-        }
+#[path="owned_mechanics_impact_lcp.rs"]mod complementarity;
+
+fn bind_contact<'a>(inputs:&'a Value,id:&str,original:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<(&'a Value,&'a Value,expression::SparseGradient)>{
         let constraints=inputs["constraints"].as_array().ok_or("E_BINDING: actual impact constraint catalog")?;
         let mut candidate=None;
         for constraint in constraints{
@@ -89,7 +75,6 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         if binding["first"]["component"]==binding["second"]["component"]{
             return Err("E_SCOPE: initial impulse must bind distinct actual material components".into());
         }
-        let original=expression::State{coordinates:position,velocity,time:Some(0.)};
         let (first,radius_a)=impact_surface(&binding["first"],geometry,original,program,b,c)?;
         let (second,radius_z)=impact_surface(&binding["second"],geometry,original,program,b,c)?;
         let anchors=[anchor(&binding["anchors"]["first"])?,anchor(&binding["anchors"]["second"])?];
@@ -103,29 +88,110 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         if gap!=0.||gradient.coordinates.is_empty()||!gradient.velocity.is_empty(){
             return Err("E_EVIDENCE: initial contact equation has no active velocity-independent normal".into());
         }
+    Ok((equation,binding,gradient))
+}
+struct Contact<'a>{id:&'a str,restitution:f64,equation:&'a Value,binding:&'a Value,gradient:expression::SparseGradient,
+    direction:Vec<(usize,f64)>,inverse_mass:f64,rate:f64}
+
+pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<f64>,Value)>>{
+    let Some(law)=optional(inputs,"initialContactImpact")else{return Ok(None);};
+    let result=b.with_live_scope(|b|->Result<_>{
+        let single=law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
+        let simultaneous=law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
+        let momentum_tolerance=real(&law["maximumMomentumResidualNewtonSeconds"])?;
+        let speed_tolerance=real(&law["maximumNormalSpeedResidualMetresPerSecond"])?;
+        if !(single||simultaneous)||law.as_object().is_none_or(|v|v.len()!=if single{5}else{4})
+            ||momentum_tolerance<=0.||speed_tolerance<=0.
+            ||inputs["clock"]["units"]!="s"||super::cycle::rational(&inputs["clock"]["start"])?.numerator!=0||real(&inputs["time"])?!=0.
+            ||program["collision"]["allowBoundSurfaceContact"]!=true{
+            return Err("E_SCOPE: initial impact needs exact zero clock, bounded restitution and signed contact authority".into());
+        }
+        let length=position.len();
+        if length==0||length!=velocity.len()||["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
+            inputs[*key].as_array().is_none_or(|rows|rows.len()!=length||rows.iter().any(|v|v!=unit))){
+            return Err("E_SCOPE: independently admitted Cartesian momentum impact".into());
+        }
+        let requests=if single{std::slice::from_ref(law)}else{
+            law["contacts"].as_array().filter(|v|(2..=8).contains(&v.len())).map(Vec::as_slice)
+                .ok_or("E_LIMIT: actual bounded simultaneous impact contact set")?
+        };
+        let original=expression::State{coordinates:position,velocity,time:Some(0.)};
         let metric=Metric::parse(inputs,original,program,b,c)?;
-        let (inverse_mass,direction)=metric.direction(&gradient.coordinates,b,c)?;
-        if inverse_mass<=0.||!inverse_mass.is_finite(){return Err("E_EVIDENCE: supported finite normal impulse effective mass".into());}
-        let mut rate=gradient.time;
-        for (i,g) in &gradient.coordinates{b.charge(8,c)?;rate+=*g*velocity[*i];}
-        if !rate.is_finite()||rate>=0.{return Err("E_EVIDENCE: initial impact requires approaching relative material motion".into());}
-        let lambda=-(1.+resilience)*rate/inverse_mass;
-        if !lambda.is_finite()||lambda<=0.{return Err("E_EVIDENCE: actual initial normal impulse must be finite compression".into());}
-        b.reserve(bytes(length,96)?)?;
+        b.reserve(bytes(requests.len(),4096)?.checked_add(bytes(length,128)?).ok_or("E_LIMIT: actual initial impact proof state")?)?;
+        let mut verified=Vec::new();let mut ids=std::collections::BTreeSet::new();let mut pairs=std::collections::BTreeSet::new();
+        for request in requests{
+            b.charge(96,c)?;
+            let id=request["constraint"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_BINDING: actual impact constraint identity")?;
+            let restitution=real(&request["restitution"])?;
+            if !ids.insert(id)||!(0.0..=1.0).contains(&restitution)||simultaneous&&request.as_object().is_none_or(|v|v.len()!=2){
+                return Err("E_SCOPE: unique actual enrolled coefficient for every initial impact".into());
+            }
+            let (equation,binding,gradient)=bind_contact(inputs,id,original,program,b,c)?;
+            fn pair(v:&Value)->Result<(&str,usize)>{
+                Ok((v["component"].as_str().ok_or("E_BINDING: actual impact material component")?,size(&v["triangle"])?))
+            }
+            let a=pair(&binding["first"])?;let z=pair(&binding["second"])?;
+            if !pairs.insert((a.min(z),a.max(z))){
+                return Err("E_SCOPE: one signed normal impact law per actual triangle pair".into());
+            }
+            let (inverse_mass,direction)=metric.direction(&gradient.coordinates,b,c)?;
+            if inverse_mass<=0.||!inverse_mass.is_finite(){return Err("E_EVIDENCE: supported finite normal impulse effective mass".into());}
+            let mut rate=gradient.time;
+            for (i,g) in &gradient.coordinates{b.charge(8,c)?;rate+=*g*velocity[*i];}
+            if !rate.is_finite(){return Err("E_EVIDENCE: initial normal speed is unresolved".into());}
+            verified.push(Contact{id,restitution,equation,binding,gradient,direction,inverse_mass,rate});
+        }
+        if !verified.iter().any(|row|row.rate<0.){
+            return Err("E_EVIDENCE: an initial impact requires actual approaching material motion".into());
+        }
+        let n=verified.len();
+        let mut matrix=Vec::new();matrix.try_reserve_exact(n*n)?;
+        let mut target=Vec::new();
+        for row in &verified{
+            target.push(-row.rate-row.restitution*row.rate.min(0.));
+            for column in &verified{
+                let mut sum=0.;
+                for (i,g) in &row.gradient.coordinates{
+                    b.charge(12,c)?;
+                    if let Ok(j)=column.direction.binary_search_by_key(i,|r|r.0){sum+=g*column.direction[j].1;}
+                }
+                matrix.push(sum);
+            }
+        }
+        let impulses=complementarity::solve(&matrix,&target,speed_tolerance,b,c)?;
+        if !impulses.iter().any(|v|*v>0.){
+            return Err("E_EVIDENCE: actual initial contact does not require a compressive impulse".into());
+        }
         let mut after=velocity.to_vec();
-        for (i,v) in direction{b.charge(16,c)?;after[i]+=lambda*v;}
+        for (contact,&lambda) in verified.iter().zip(&impulses){
+            for &(i,v) in &contact.direction{b.charge(16,c)?;after[i]+=lambda*v;}
+        }
         if after.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual velocity after impact is not finite".into());}
         let position_at=|i|position.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual independent impact coordinates".into());
         let before_at=|i|velocity.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual pre-impact speed".into());
         let after_at=|i|after.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual post-impact speed".into());
         let before_phase=interval::State{coordinate:&position_at,velocity:&before_at,time:Some(exact(0.))};
         let after_phase=interval::State{coordinate:&position_at,velocity:&after_at,time:Some(exact(0.))};
-        let (_,approach)=interval::evaluate_with_rate(equation,&before_phase,&|_|Ok(exact(0.)),program,b,c)?;
-        let (_,separation)=interval::evaluate_with_rate(equation,&after_phase,&|_|Ok(exact(0.)),program,b,c)?;
-        let velocity_residual=separation.add(approach.mul(exact(resilience)));
-        if !approach.defined||approach.high>=0.||!separation.defined||separation.low< -speed_tolerance
-            ||!velocity_residual.defined||velocity_residual.low< -speed_tolerance||velocity_residual.high>speed_tolerance{
-            return Err("E_EVIDENCE: independent normal-speed observation does not validate restitution".into());
+        let mut observations=Vec::new();let mut dissipated=exact(0.);let mut closing_proved=false;
+        for (row,&lambda) in verified.iter().zip(&impulses){
+            let (_,approach)=interval::evaluate_with_rate(row.equation,&before_phase,&|_|Ok(exact(0.)),program,b,c)?;
+            let (_,separation)=interval::evaluate_with_rate(row.equation,&after_phase,&|_|Ok(exact(0.)),program,b,c)?;
+            let closing=interval::Range::interval(approach.low.min(0.),approach.high.min(0.));
+            let velocity_residual=separation.add(closing.mul(exact(row.restitution)));
+            if !approach.defined||!separation.defined||separation.low< -speed_tolerance||!velocity_residual.defined
+                ||velocity_residual.low< -speed_tolerance||lambda>0.&&velocity_residual.high>speed_tolerance{
+                return Err("E_EVIDENCE: independent simultaneous postimpact normal speeds do not satisfy complementarity and restitution".into());
+            }
+            closing_proved|=approach.high<0.;
+            dissipated=dissipated.add(approach.add(separation).mul(exact(0.5)).mul(exact(lambda)));
+            observations.push(json!({"signedConstraint":row.id,"restitution":row.restitution,"effectiveInverseMass":row.inverse_mass,
+                "impulseNewtonSeconds":lambda,"approachSpeed":[approach.low,approach.high],"separationSpeed":[separation.low,separation.high],
+                "normalSpeedResidual":[velocity_residual.low,velocity_residual.high],
+                "actualTrianglePair":{"first":row.binding["first"],"second":row.binding["second"]}}));
+        }
+        let work_slack=speed_tolerance*impulses.iter().sum::<f64>();
+        if !closing_proved||!work_slack.is_finite()||!dissipated.defined||dissipated.high>work_slack{
+            return Err("E_EVIDENCE: material-relative impact work or approaching material motion was not independently admissible".into());
         }
         let before_momentum=metric.momentum(velocity,b,c)?;
         let after_momentum=metric.momentum(&after,b,c)?;
@@ -133,20 +199,27 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         for i in 0..length{
             b.charge(48,c)?;
             if metric.fixed(i){continue;}
-            let (_,partial)=interval::evaluate_with_coordinate_partial(equation,&before_phase,i,program,b,c)?;
-            let residual=exact(after_momentum[i]).sub(exact(before_momentum[i])).sub(exact(lambda).mul(partial));
+            let mut expected=exact(0.);
+            for (row,&lambda) in verified.iter().zip(&impulses){
+                if lambda==0.{continue;}
+                let (_,partial)=interval::evaluate_with_coordinate_partial(row.equation,&before_phase,i,program,b,c)?;
+                expected=expected.add(exact(lambda).mul(partial));
+            }
+            let residual=exact(after_momentum[i]).sub(exact(before_momentum[i])).sub(expected);
             if !residual.defined||residual.low< -momentum_tolerance||residual.high>momentum_tolerance{
-                return Err("E_EVIDENCE: actual momentum jump does not match the independent signed normal wrench".into());
+                return Err("E_EVIDENCE: actual momentum jump does not match all independently signed normal wrenches".into());
             }
             maximum=maximum.max(residual.high.abs().max(residual.low.abs()));
         }
-        let receipt=json!({"state":"independently-observed-native-initial-normal-impulse","signedConstraint":id,"originalClock":inputs["clock"]["start"],
-            "restitution":resilience,"effectiveInverseMass":inverse_mass,"impulseNewtonSeconds":lambda,"originalVelocity":velocity,
-            "actualPostImpactVelocity":after,"approachSpeed":[approach.low,approach.high],"separationSpeed":[separation.low,separation.high],
-            "normalSpeedResidual":[velocity_residual.low,velocity_residual.high],"maximumMomentumResidualNewtonSeconds":maximum,
-            "actualTrianglePair":{"first":binding["first"],"second":binding["second"]},
-            "exactOriginalFiniteSheetContact":true,"trajectoryStartsWithPostImpactState":true,"solverMultipliersUsed":false,
-            "pinnedSupportMomentumIndependentlyInferred":false});
+        let mut receipt=if single{observations[0].clone()}else{json!({"coupledContacts":observations})};
+        let output=receipt.as_object_mut().ok_or("E_INVARIANT: actual initial momentum observation")?;
+        for (key,value) in [("state",json!("independently-observed-native-initial-normal-impulse")),("originalClock",inputs["clock"]["start"].clone()),
+            ("originalVelocity",json!(velocity)),("actualPostImpactVelocity",json!(after)),
+            ("maximumMomentumResidualNewtonSeconds",json!(maximum)),("materialRelativeWorkBoundsJoules",json!([dissipated.low,dissipated.high])),
+            ("exactOriginalFiniteSheetContact",json!(true)),("trajectoryStartsWithPostImpactState",json!(true)),
+            ("solverMultipliersUsed",json!(false)),("pinnedSupportMomentumIndependentlyInferred",json!(false))]{
+            output.insert(key.into(),value);
+        }
         Ok((after,receipt))
     })?;
     let retained=super::held(&result.1,b,c)?;

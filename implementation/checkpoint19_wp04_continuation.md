@@ -2307,9 +2307,12 @@ continuation. No other branch is merged or changed.
   post-impact velocity from zero and never smears an initial jump over
   the first segment. Positive-envelope contacts can independently prove
   exact initial support and strictly separating finite geometry over
-  the following interval. Mid-clip, frictional and simultaneous
-  discontinuities remain open; the one-shot operation is not enrolled as
-  a repeating periodic solver step.
+  the following interval. A bounded simultaneous frictionless opening
+  contact set now shares its inverse-mass influence matrix and complementarity
+  solve and independently validates actual post-impact normal rates,
+  aggregate momentum and material-relative work. Mid-clip, frictional and
+  more general discontinuities remain open; the one-shot operation is
+  not enrolled as a repeating periodic solver step.
 
 ## Open entry points
 

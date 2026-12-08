@@ -89,10 +89,13 @@ def mechanical_schema(limits):
         "steps":arr(step,limits["steps"],1),"duration":time,"periodic":{"type":"boolean"},"view":view,
         "parameterEvidence":arr(label,limits["evidence"]),"uncertainty":nonnegative,"unresolved":arr(label,limits["evidence"]),
         **cooperation_schema(limits)})
-    schema["properties"]["initialContactImpact"]=object_schema({
-        "schema":{"const":"asterion.native-initial-frictionless-contact-impact/1"},"constraint":label,
-        "restitution":{**nonnegative,"maximum":1},
-        "maximumMomentumResidualNewtonSeconds":positive,"maximumNormalSpeedResidualMetresPerSecond":positive})
+    impact_contact={"constraint":label,"restitution":{**nonnegative,"maximum":1}}
+    impact_admission={"maximumMomentumResidualNewtonSeconds":positive,"maximumNormalSpeedResidualMetresPerSecond":positive}
+    schema["properties"]["initialContactImpact"]={"oneOf":[
+        object_schema({"schema":{"const":"asterion.native-initial-frictionless-contact-impact/1"},**impact_contact,**impact_admission}),
+        object_schema({"schema":{"const":"asterion.native-initial-frictionless-impact-manifold/1"},
+                       "contacts":arr(object_schema(impact_contact),8,2),**impact_admission}),
+    ]}
     return schema
 
 
