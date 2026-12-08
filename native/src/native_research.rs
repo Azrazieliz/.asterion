@@ -7,6 +7,7 @@ use ed25519_dalek::Signer;
 #[path="native_research_admission.rs"]mod admission;
 #[path="native_research_portraits.rs"]mod portraits;
 #[path="native_research_capture.rs"]mod capture;
+#[path="native_research_calibration.rs"]mod calibration;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|x|format!("{x:02x}")).collect()}
 pub(super) fn sign(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -483,6 +484,10 @@ impl NativeSession{
             let key=label(q,"captureKey",64)?;let plan=s["capturePlans"].get(&key).ok_or("E_UNAVAILABLE: reserved original capture")?;
             let result=json!({"run":s["id"],"sequence":s["sequence"],"captureKey":key,"source":plan["source"],"acceptedReceipt":plan["acceptedReceipt"],
                 "nativeIdentity":plan["identity"],"pin":plan["pin"]});
+            b.output(&result)?;return Ok(result);
+        }
+        if op=="capturePortraitPrediction"{
+            let result=self.research_capture_portrait_prediction(&c,&work,&mut s,q,b,&cancel)?;
             b.output(&result)?;return Ok(result);
         }
         if op=="captureOriginal"{
