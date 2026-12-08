@@ -528,6 +528,8 @@ final class NativeResultPane {
                 title.setText(caption+String.format(Locale.ROOT," · %.3f–%.3f %s",row.optDouble("start"),row.optDouble("end"),mapped?"s":"native ticks"));content.addView(title);
                 JSONObject nativeValue=row.optJSONObject("native");if(nativeValue!=null){TextView facts=new TextView(context);StringBuilder summary=new StringBuilder();for(String key:new String[]{"pitch","frequency_hz","language","stress","boundary","motif","literalSpan","voicing"})if(nativeValue.has(key))summary.append(key).append(": ").append(nativeValue.opt(key)).append("  ");facts.setText(summary);content.addView(facts);}
                 if("voiceUnits".equals(panel)&&!currentHandle.optBoolean("outputView")&&!currentHandle.optBoolean("hostView"))content.addView(action("Correct selected voiced interval",()->{menu.dismiss();prepareAudioCorrection(currentHandle.optString("object"),row.optLong("index"));}));
+                if("score".equals(panel)&&!currentHandle.optBoolean("outputView")&&!currentHandle.optBoolean("hostView")&&nativeValue!=null&&nativeValue.has("id"))
+                    content.addView(action("Correct selected score event",()->{menu.dismiss();prepareAudioCorrection(currentHandle.optString("object"),null,row.optLong("index"));}));
                 if(mapped){content.addView(action("Seek to this interval",()->{menu.dismiss();restoreMix();position=Math.max(0,Math.min(duration-1,(long)(row.optDouble("start")*1000)));updateClock();}));
                     if(!"score".equals(panel))content.addView(action("Loop exact interval",()->{menu.dismiss();loopInterval(panel,row.optInt("index"));}));}
                 else{TextView note=new TextView(context);note.setText("No audio clock correspondence is recorded.");content.addView(note);}
@@ -539,10 +541,11 @@ final class NativeResultPane {
             if(content.getChildCount()==0){TextView note=new TextView(context);note.setText("No applicable retained score, phoneme alignment or independent component.");content.addView(note);}
             menu.show();
         }
-        void prepareAudioCorrection(String object,Long unit){
+        void prepareAudioCorrection(String object,Long unit){prepareAudioCorrection(object,unit,null);}
+        void prepareAudioCorrection(String object,Long unit,Long event){
             if(!open||currentHandle==null)return;pause();final JSONObject handle=currentHandle;final int g=++generation;
             worker.execute(()->{try{
-                JSONObject q=pin(handle,"nativeAudioCorrection").put("object",object).put("operation","prepare");if(unit!=null)q.put("unit",unit);
+                JSONObject q=pin(handle,"nativeAudioCorrection").put("object",object).put("operation","prepare");if(unit!=null)q.put("unit",unit);if(event!=null)q.put("event",event);
                 JSONObject reply=new JSONObject(file.request(q.toString()));JSONArray choices=reply.getJSONArray("choices");
                 ui.post(()->{if(!open||g!=generation)return;try{
                     if(choices.length()==0){failure.report(new IOException("No applicable correction is enrolled for this exact retained selection."));return;}
