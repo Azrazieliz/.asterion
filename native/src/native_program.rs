@@ -1007,8 +1007,20 @@ impl Machine<'_,'_,'_>{
                 if maximum==0{return Err("E_RESOURCE_EXHAUSTED: native nested call".into());}
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: nested memory grant")?;
                 if available<VALUE_BYTES{return Err("E_RESOURCE_EXHAUSTED: nested memory grant".into());}
-                let kind=if e["op"]=="native.query"{0}else{1};let(value,work)=(self.native)(kind,&request,maximum,available)?;
-                self.memory.reserve(value_bytes(&value,available,0)?)?;self.budget.charge(work,0)?;value
+                let kind=if e["op"]=="native.query"{0}else{1};
+                let response=(self.native)(kind,&request,maximum,available);
+                let work=match &response{
+                    Ok((_,work))=>*work,
+                    Err(error)=>crate::operative::sandbox::failed_work(error.as_ref()).map_or(maximum,|(work,_)|work),
+                };
+                // Query/invocation I/O precharges the router's shared read
+                // meter; the enclosing router settles its exact read delta.
+                // Work must settle before a cancelled callback or a local
+                // output-memory rejection can turn this into an error.
+                self.budget.record_observed(work,0,false)?;
+                let(value,_)=response?;
+                self.budget.check()?;
+                self.memory.reserve(value_bytes(&value,available,0)?)?;value
             }
             _=>return Err("E_UNSUPPORTED: file-owned native program instruction".into()),
         };self.result(value)
@@ -1074,6 +1086,22 @@ mod tests{
         execute(source,input,&mut budget,&mut native)
     }
     fn limits()->operative::Limits{operative::Limits{work:50_000_000,memory_bytes:8<<20,..Default::default()}}
+    #[test]
+    fn interrupted_native_subcall_charges_its_observed_work_not_its_ceiling(){
+        let source=program(json!({"op":"native.query","request":{"op":"const","value":{}}}));
+        let input=Value::Null;
+        let run=|actual:u64|{
+            let stop=AtomicBool::new(false);let mut budget=Budget::new(limits(),&stop);
+            let mut native=|_:u32,_:&Value,maximum:u64,_:u64|->Result<(Value,u64)>{
+                assert!(actual<maximum);stop.store(true,std::sync::atomic::Ordering::Release);
+                Err(crate::operative::sandbox::with_failed_work("E_CANCELLED: fixture native callback".into(),actual,0))
+            };
+            let error=execute(&source,&input,&mut budget,&mut native).unwrap_err();
+            assert!(error.to_string().starts_with("E_CANCELLED:"));
+            budget.work
+        };
+        assert_eq!(run(29),run(0)+29);
+    }
     #[test]
     fn indexed_noise_uses_one_global_field_across_odd_boundaries_and_channels()->Result<()>{
         for distribution in ["normal","uniform"]{

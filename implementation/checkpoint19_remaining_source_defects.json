@@ -317,7 +317,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "9d9a44632d4624487eefab9a1c7faa9a70a4f834",
+    "sourceCheckpointParent": "c15c26f1006e22fabb01b1cf5d778e49882dc903",
+    "nestedFailureWork": "Settle observed fuel, host work and reads even when nested invocations fail.",
     "ffiNonJsonLifetime": "C and JNI now meter raw response copies and commit frame interaction state afterward.",
     "footerScratch": "Old and new manifests, closure decoding and locator growth share publication workspace.",
     "boundedJournalMutation": "Meter exact attempted journal writes and immutable replay under one grant.",

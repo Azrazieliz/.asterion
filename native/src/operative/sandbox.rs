@@ -24,6 +24,23 @@ pub trait NativeCalls:Send {
     fn call(&mut self,kind:u32,input:&[u8],maximum_work:u64,cancel:&AtomicBool)->Result<(Vec<u8>,u64)>;
     fn call_bounded(&mut self,kind:u32,input:&[u8],maximum_work:u64,maximum_memory:u64,cancel:&AtomicBool)->Result<(Vec<u8>,u64)>;
 }
+/// Resource settlement is host-only. A trap cannot manufacture a result or
+/// erase already observed work just because the ordinary receipt is absent.
+#[derive(Debug)]
+struct FailedWork {cause:Box<dyn std::error::Error>,work:u64,reads:u64}
+impl std::fmt::Display for FailedWork {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{std::fmt::Display::fmt(&self.cause,f)}
+}
+impl std::error::Error for FailedWork {
+    fn source(&self)->Option<&(dyn std::error::Error+'static)>{Some(self.cause.as_ref())}
+}
+pub(crate) fn failed_work(error:&(dyn std::error::Error+'static))->Option<(u64,u64)>{
+    error.downcast_ref::<FailedWork>().map(|failure|(failure.work,failure.reads))
+}
+pub(crate) fn with_failed_work(error:Box<dyn std::error::Error>,work:u64,reads:u64)->Box<dyn std::error::Error>{
+    Box::new(FailedWork{cause:error,work,reads})
+}
+
 struct Buffer {bytes:Vec<u8>,writable:bool}
 struct State {
     limits:StoreLimits,policy:Policy,buffers:BTreeMap<i32,Buffer>,next:i32,
@@ -40,6 +57,11 @@ impl State {
         self.work=self.work.checked_add(cost).filter(|x|*x<=self.policy.host_work).ok_or("E_RESOURCE_EXHAUSTED: host work")?;
         Ok(())
     }
+    fn settle_request(&mut self,reserved:u64,observed:u64)->Result<()> {
+        let unused=reserved.checked_sub(observed).ok_or("E_RESOURCE_EXHAUSTED: foreign work exceeded reservation")?;
+        self.work=self.work.checked_sub(unused).ok_or("E_INVARIANT: native request reservation")?;
+        Ok(())
+    }
     fn scratch(&self,length:usize)->Result<()> {
         self.bytes.checked_add(self.metadata).and_then(|n|n.checked_add(self.policy.wasm_memory)).and_then(|n|n.checked_add(self.policy.runtime_reservation))
             .and_then(|n|n.checked_add(length)).filter(|n|*n<=self.policy.total_memory).ok_or("E_RESOURCE_EXHAUSTED: aggregate native invocation memory")?;Ok(())
@@ -48,24 +70,30 @@ impl State {
         self.valid()?;self.scratch(bytes)?;
         self.metadata=self.metadata.checked_add(bytes).ok_or("E_LIMIT: retained sandbox metadata")?;Ok(())
     }
-    fn admit_buffer(&mut self,length:usize)->Result<i32> {
+    fn check_buffer(&self,length:usize)->Result<usize> {
         self.valid()?;
         if self.buffers.len()>=self.policy.handles {return Err("E_RESOURCE_EXHAUSTED: handle count".into());}
         // Even a zero-length handle retains its BTree node, typed descriptor
         // and eventual input/result identity. Bytes alone are not its extent.
         self.scratch(length.checked_add(256).ok_or("E_LIMIT: handle allocation")?)?;
-        let total=self.bytes.checked_add(length).filter(|n|*n<=self.policy.handle_bytes).ok_or("E_RESOURCE_EXHAUSTED: handle bytes")?;
-        let id=self.next;self.next=self.next.checked_add(1).ok_or("E_RESOURCE_EXHAUSTED: handle IDs")?;
-        self.bytes=total;self.metadata=self.metadata.checked_add(256).ok_or("E_LIMIT: native handle metadata")?;Ok(id)
+        self.bytes.checked_add(length).filter(|n|*n<=self.policy.handle_bytes)
+            .ok_or_else(||"E_RESOURCE_EXHAUSTED: handle bytes".into())
     }
     fn reserve(&mut self,length:usize,writable:bool)->Result<i32> {
-        let id=self.admit_buffer(length)?;let mut bytes=Vec::new();bytes.try_reserve_exact(length)?;bytes.resize(length,0);
-        if bytes.capacity()>length{let extra=bytes.capacity()-length;self.scratch(extra)?;
-            self.bytes=self.bytes.checked_add(extra).filter(|bytes|*bytes<=self.policy.handle_bytes).ok_or("E_RESOURCE_EXHAUSTED: actual native buffer capacity")?;}
-        self.buffers.insert(id,Buffer{bytes,writable});Ok(id)
+        self.check_buffer(length)?;
+        let mut bytes=Vec::new();bytes.try_reserve_exact(length)?;
+        // An allocator may grant more capacity than requested. Check that
+        // actual extent before mutating counters or initializing the buffer.
+        self.check_buffer(bytes.capacity())?;
+        bytes.resize(length,0);
+        self.insert(bytes,writable)
     }
     fn insert(&mut self,bytes:Vec<u8>,writable:bool)->Result<i32> {
-        let id=self.admit_buffer(bytes.capacity())?;self.buffers.insert(id,Buffer{bytes,writable});Ok(id)
+        let total=self.check_buffer(bytes.capacity())?;
+        let next=self.next.checked_add(1).ok_or("E_RESOURCE_EXHAUSTED: handle IDs")?;
+        let metadata=self.metadata.checked_add(256).ok_or("E_LIMIT: native handle metadata")?;
+        let id=self.next;self.buffers.insert(id,Buffer{bytes,writable});
+        self.next=next;self.bytes=total;self.metadata=metadata;Ok(id)
     }
     fn fail(&mut self,error:impl ToString)->i32 {if self.fault.is_none(){self.fault=Some(error.to_string());}-1}
 }
@@ -114,17 +142,25 @@ fn request(mut caller:Caller<'_,State>,kind:i32,input:i32)->i32 {
         if !(0..=2).contains(&kind){return Err("E_PERMISSION: unknown native effect".into());}
         let state=caller.data_mut();state.valid()?;
         let input_length=state.buffers.get(&input).ok_or("E_HANDLE: request")?.bytes.len();state.scratch(input_length)?;
+        state.charge((input_length as u64).checked_add(1).ok_or("E_LIMIT: native request copy work")?)?;
         let input=state.buffers.get(&input).ok_or("E_HANDLE: request")?.bytes.clone();
+        let held=state.bytes.checked_add(state.metadata).and_then(|n|n.checked_add(state.policy.wasm_memory)).and_then(|n|n.checked_add(state.policy.runtime_reservation))
+            .and_then(|n|n.checked_add(input.capacity())).ok_or("E_RESOURCE_EXHAUSTED: native call reservation")?;
+        let available=state.policy.total_memory.checked_sub(held).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: nested native memory grant")?;
         let cap=state.policy.request_work.min(state.policy.host_work.saturating_sub(state.work));
         if cap==0{return Err("E_RESOURCE_EXHAUSTED: foreign call".into());}
-        // Reserve the entire admitted slice before invoking foreign work.
+        // Reserve before passing control to a child. This host's typed error
+        // settles exact observed work even when no output survived. A foreign
+        // implementation without accounting retains the entire reservation.
         state.charge(cap)?;
-        let held=state.bytes.checked_add(state.metadata).and_then(|n|n.checked_add(state.policy.wasm_memory)).and_then(|n|n.checked_add(state.policy.runtime_reservation))
-            .and_then(|n|n.checked_add(input.len())).ok_or("E_RESOURCE_EXHAUSTED: native call reservation")?;
-        let available=state.policy.total_memory.checked_sub(held).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: nested native memory grant")?;
-        let (output,spent)=state.calls.call_bounded(kind as u32,&input,cap,available as u64,&state.cancel)?;
-        if spent>cap{return Err("E_RESOURCE_EXHAUSTED: foreign work exceeded reservation".into());}
-        state.valid()?;state.work-=cap-spent;
+        let outcome=state.calls.call_bounded(kind as u32,&input,cap,available as u64,&state.cancel);
+        let observed=match &outcome{
+            Ok((_,work))=>Some(*work),
+            Err(error)=>failed_work(error.as_ref()).map(|(work,_)|work),
+        };
+        if let Some(work)=observed{state.settle_request(cap,work)?;}
+        let (output,spent)=outcome?;
+        state.valid()?;
         if output.len()>state.policy.output_bytes{return Err("E_RESOURCE_EXHAUSTED: native return bytes".into());}
         let scratch=input.capacity().checked_add(output.capacity()).and_then(|n|n.checked_add(8192)).ok_or("E_RESOURCE_EXHAUSTED: call result extent")?;
         state.scratch(scratch)?;
@@ -174,6 +210,7 @@ fn cooperative_yield(mut caller:Caller<'_,State>)->i32 {
 pub struct Outcome {pub bytes:Vec<u8>,pub receipt:serde_json::Value}
 pub fn invoke(body:&[u8],body_sha256:&str,entry:&str,inputs:Vec<Vec<u8>>,policy:Policy,
               calls:Box<dyn NativeCalls>,cancel:Arc<AtomicBool>)->Result<Outcome> {
+    if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native mechanism admission".into());}
     if body.len()>policy.module_bytes || policy.fuel==0 || policy.handles==0 ||
         format!("{:x}",Sha256::digest(body))!=body_sha256 {return Err("E_INTEGRITY: portable body or budget".into());}
     if inputs.len()>policy.handles {return Err("E_RESOURCE_EXHAUSTED: native inputs".into());}
@@ -197,45 +234,54 @@ pub fn invoke(body:&[u8],body_sha256:&str,entry:&str,inputs:Vec<Vec<u8>>,policy:
     // vector of input handle IDs through another immutable native handle.
     let args=crate::neutral::cbor::Value::Array(ids.iter().map(|x|crate::neutral::cbor::Value::Unsigned(*x as u64)).collect());
     let args=crate::neutral::cbor::encode(&args,Default::default())?;let argument=state.insert(args,false)?;
-    let mut granted=state.policy.fuel.min(16384);let total=state.policy.fuel;
-    let mut store=Store::new(&engine,state);store.limiter(|s|&mut s.limits);store.set_fuel(granted)?;
-    let mut linker=Linker::new(&engine);
-    linker.func_wrap(ABI,"length",length)?;linker.func_wrap(ABI,"read",read)?;
-    linker.func_wrap(ABI,"allocate",allocate)?;linker.func_wrap(ABI,"write",write)?;
-    linker.func_wrap(ABI,"request",request)?;linker.func_wrap(ABI,"random",random)?;
-    linker.func_wrap(ABI,"yield",cooperative_yield)?;
-    let instance=linker.instantiate(&mut store,&module)?.ensure_no_start(&mut store)?;
-    let function=instance.get_func(&store,entry).ok_or("E_COMPONENT: missing mechanism export")?;
-    let mut result=[Val::I32(0)];let mut status=function.call_resumable(&mut store,&[Val::I32(argument)],&mut result)?;
-    loop {
-        store.data().valid()?;
-        match status {
-            ResumableCall::Finished=>break,
-            ResumableCall::HostTrap(_)=>return Err("E_COMPONENT: native host trap".into()),
-            ResumableCall::OutOfFuel(call)=>{
-                let remaining=store.get_fuel()?;
-                let amount=16384.max(call.required_fuel().saturating_sub(remaining)).min(total-granted);
-                if amount==0{return Err("E_RESOURCE_EXHAUSTED: portable fuel".into());}
-                granted+=amount;store.set_fuel(remaining+amount)?;status=call.resume(&mut store,&mut result)?;
+    let mut granted=0;let total=state.policy.fuel;
+    let mut store=Store::new(&engine,state);store.limiter(|s|&mut s.limits);
+    let outcome=(||->Result<Outcome>{
+        store.set_fuel(total.min(16384))?;granted=total.min(16384);
+        let mut linker=Linker::new(&engine);
+        linker.func_wrap(ABI,"length",length)?;linker.func_wrap(ABI,"read",read)?;
+        linker.func_wrap(ABI,"allocate",allocate)?;linker.func_wrap(ABI,"write",write)?;
+        linker.func_wrap(ABI,"request",request)?;linker.func_wrap(ABI,"random",random)?;
+        linker.func_wrap(ABI,"yield",cooperative_yield)?;
+        let instance=linker.instantiate(&mut store,&module)?.ensure_no_start(&mut store)?;
+        let function=instance.get_func(&store,entry).ok_or("E_COMPONENT: missing mechanism export")?;
+        let mut result=[Val::I32(0)];let mut status=function.call_resumable(&mut store,&[Val::I32(argument)],&mut result)?;
+        loop {
+            store.data().valid()?;
+            match status {
+                ResumableCall::Finished=>break,
+                ResumableCall::HostTrap(_)=>return Err("E_COMPONENT: native host trap".into()),
+                ResumableCall::OutOfFuel(call)=>{
+                    let remaining=store.get_fuel()?;
+                    let amount=16384.max(call.required_fuel().saturating_sub(remaining)).min(total-granted);
+                    if amount==0{return Err("E_RESOURCE_EXHAUSTED: portable fuel".into());}
+                    store.set_fuel(remaining+amount)?;granted+=amount;status=call.resume(&mut store,&mut result)?;
+                }
             }
         }
-    }
-    let result=result[0].i32().ok_or("E_COMPONENT: native result handle")?;
-    let length=store.data().buffers.get(&result).ok_or("E_HANDLE: returned native object")?.bytes.len();
-    let counter_bytes=store.data().random.len().checked_mul(512).and_then(|n|n.checked_add(ids.len().checked_mul(64)?))
-        .and_then(|n|n.checked_add(entry.len().checked_mul(2)?)).and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: output receipt projection")?;
-    store.data().scratch(length.checked_add(counter_bytes).ok_or("E_LIMIT: result and receipt projection")?)?;
-    let bytes=store.data().buffers.get(&result).ok_or("E_HANDLE: returned native object")?.bytes.clone();
-    if bytes.len()>store.data().policy.output_bytes{return Err("E_RESOURCE_EXHAUSTED: result bytes".into());}
-    store.data().valid()?;
-    let fuel=granted-store.get_fuel()?;
-    let calls=std::mem::take(&mut store.data_mut().receipts);let state=store.data();
-    let mut receipt=serde_json::json!({"abi":ABI,"body":body_sha256,"entry":entry,
-        "fuel":fuel,"hostWork":state.work,"seedCounters":state.random,
-        "immutableInputHandles":ids,"outputPromotionAuthorized":false,
-        "retainedBufferBytes":state.bytes,"retainedMetadataBytes":state.metadata});
-    receipt["calls"]=serde_json::Value::Array(calls);
-    Ok(Outcome{bytes,receipt})
+        let result=result[0].i32().ok_or("E_COMPONENT: native result handle")?;
+        let length=store.data().buffers.get(&result).ok_or("E_HANDLE: returned native object")?.bytes.len();
+        let counter_bytes=store.data().random.len().checked_mul(512).and_then(|n|n.checked_add(ids.len().checked_mul(64)?))
+            .and_then(|n|n.checked_add(entry.len().checked_mul(2)?)).and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: output receipt projection")?;
+        store.data().scratch(length.checked_add(counter_bytes).ok_or("E_LIMIT: result and receipt projection")?)?;
+        let bytes=store.data().buffers.get(&result).ok_or("E_HANDLE: returned native object")?.bytes.clone();
+        if bytes.len()>store.data().policy.output_bytes{return Err("E_RESOURCE_EXHAUSTED: result bytes".into());}
+        store.data().valid()?;
+        let fuel=granted.checked_sub(store.get_fuel()?).ok_or("E_INVARIANT: native fuel observation")?;
+        let calls=std::mem::take(&mut store.data_mut().receipts);let state=store.data();
+        let mut receipt=serde_json::json!({"abi":ABI,"body":body_sha256,"entry":entry,
+            "fuel":fuel,"hostWork":state.work,"seedCounters":state.random,
+            "immutableInputHandles":ids,"outputPromotionAuthorized":false,
+            "retainedBufferBytes":state.bytes,"retainedMetadataBytes":state.metadata});
+        receipt["calls"]=serde_json::Value::Array(calls);
+        Ok(Outcome{bytes,receipt})
+    })();
+    outcome.map_err(|error|{
+        // Fuel granted but not executed is not charged, including when a
+        // trap, an invalid handle or a cancellation prevents output.
+        let fuel=store.get_fuel().ok().and_then(|left|granted.checked_sub(left)).unwrap_or(granted);
+        with_failed_work(error,fuel.saturating_add(store.data().work),0)
+    })
 }
 
 #[cfg(test)]
@@ -274,4 +320,29 @@ mod retained_metadata_tests{
         assert!(state.retain_metadata(1).is_err());assert!(state.reserve(0,false).is_err());
         assert_eq!(state.metadata,0);assert!(state.buffers.is_empty());
     }
+    #[test]
+    fn actual_portable_trap_still_reports_fuel_and_no_output() {
+        // Wasm (func (export "invoke") (param i32) (result i32)
+        //   i32.const 5 drop unreachable)
+        const MODULE:&[u8]=b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7f\x01\x7f\x03\x02\x01\0\x07\x0a\x01\x06invoke\0\0\x0a\x08\x01\x06\0\x41\x05\x1a\0\x0b";
+        let mut policy=state(2<<20).policy;
+        policy.runtime_reservation=1<<20;policy.handle_bytes=1<<20;
+        let digest=format!("{:x}",Sha256::digest(MODULE));
+        let error=invoke(MODULE,&digest,"invoke",Vec::new(),policy,Box::new(NoCalls),Arc::new(AtomicBool::new(false)))
+            .err().expect("explicit guest trap");
+        let (work,reads)=failed_work(error.as_ref()).expect("store exists during guest trap");
+        assert!(work>0&&work<1000);assert_eq!(reads,0);
+    }
+    #[test]
+    fn cancelled_callback_can_settle_only_the_work_consumed() {
+        let mut state=state(1024);
+        state.charge(5).unwrap();state.charge(200).unwrap();
+        state.cancel.store(true,Ordering::Release);
+        state.settle_request(200,19).unwrap();
+        assert_eq!(state.work,24);
+        assert!(state.charge(1).is_err());
+        assert!(state.settle_request(100,101).is_err());
+        assert_eq!(state.work,24);
+    }
+
 }

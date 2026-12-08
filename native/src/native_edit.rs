@@ -220,6 +220,7 @@ impl NativeSession{
         let mut invocation_limits=budget.limits.clone();invocation_limits.work=invocation_limits.work.saturating_sub(budget.work);
         invocation_limits.read_bytes=invocation_limits.read_bytes.saturating_sub(budget.read_bytes);invocation_limits.memory_bytes=remaining;
         router.restrict(invocation_limits);
+        if let Some(reads)=budget.read_meter(){router.reads=reads;}
         let expected_records=budget.with_memory_cap(remaining,|budget|records_digest(candidate,&self.generated,budget))?;
         let labels=affected.iter().try_fold(0u64,|sum,id|sum.checked_add(id.len()as u64+128).ok_or("E_LIMIT: staged affected IDs"))?;
         let input_bound=extent.checked_add(labels).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: staged invocation input")?;
@@ -235,14 +236,12 @@ impl NativeSession{
             let remaining_work=budget.limits.work.saturating_sub(budget.work);
             // The router counts the input copy against this phase ceiling.
             // The host reservation accounts its lifetime across live owners.
-            let invocation=router.invoke(pinned.namespace(),pinned.revision(),operation,&inputs,None,cancel.clone(),remaining_work,phase)?;
+            let invocation=router.invoke_metered_work(pinned.namespace(),pinned.revision(),operation,&inputs,None,cancel.clone(),remaining_work,phase,budget)?;
             drop(inputs);drop(input_memory);
             let invocation_bytes=crate::native_program::value_bytes(&invocation,phase,0)?;
             let invocation_memory=self.reserve_external(invocation_bytes)?;
             let proof_workspace=stage_free_memory(phase,&[invocation_bytes])?.min(self.available_memory()?);
             let receipt=&invocation["receipt"];
-            let work=receipt["fuel"].as_u64().ok_or("E_INTEGRITY: actual staged invocation fuel")?.checked_add(receipt["hostWork"].as_u64().ok_or("E_INTEGRITY: staged host work")?).ok_or("E_LIMIT: staged invocation work")?;
-            budget.charge(work,receipt["readBytes"].as_u64().ok_or("E_INTEGRITY: actual staged reads")?)?;
             let result=&invocation["result"];
             if result["complete"]!=true||result["valid"]!=true{return Err(format!("E_PENDING: changed native program failed its staged coherence operation {operation}").into());}
             let digest=budget.with_memory_cap(proof_workspace,|budget|{

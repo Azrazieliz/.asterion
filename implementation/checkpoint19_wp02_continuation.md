@@ -55,3 +55,7 @@ The neutral writer meters guarded closure reads and the codec/hash work for veri
 ## ASRC-010: raw range and frame response lifetimes
 
 Raw C frames, object bytes and ranges stay charged until their matching ABI free. JNI counts both sides of frame/range transfer and copies in bounded blocks. Failed or cancelled Java frame copying cannot promote stale or partial accessibility interaction state. The deferred copy-failure fixture was authored only.
+
+## ASRC-010: observed work after native traps and callback failure
+
+Portable traps expose actual consumed fuel and host work. Native, symbolic and wire callback paths preserve measured failure deltas; only an unobserved callback failure conservatively retains the full admitted reservation. Staged edit validators settle through the same path instead of charging only successful receipts, and share the parent read meter where present. Raw return and contract decode overlap also share a cap. Future trap and cancellation fixture source was not run.

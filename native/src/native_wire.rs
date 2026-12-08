@@ -6,34 +6,58 @@ use super::*;
 impl NativeRouter{
     pub(super) fn call_value_bounded(&mut self,kind:u32,input:&Value,maximum_work:u64,maximum_memory:u64,cancel:&AtomicBool)->Result<(Value,u64)>{
         use operative::sandbox::NativeCalls;
-        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native argument encoding".into());}
         let maximum_memory=maximum_memory.min(self.resources.memory_bytes);
         let maximum_work=maximum_work.min(self.resources.work);
-        let input_memory=crate::native_program::value_bytes(input,maximum_memory,0)?;
-        let encode_memory=input_memory.checked_mul(4).and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: native wire encoder workspace")?;
-        if encode_memory>maximum_memory{return Err("E_RESOURCE_EXHAUSTED: complete native wire encoder workspace".into());}
-        let encode_work=input_memory.checked_mul(4).and_then(|work|work.checked_add(1)).ok_or("E_LIMIT: native wire encode work")?;
-        let call_work=maximum_work.checked_sub(encode_work).filter(|work|*work>0).ok_or("E_RESOURCE_EXHAUSTED: native wire encode work")?;
-        let codec=cbor::Limits{bytes:usize::try_from(maximum_memory/4)?.min(32<<20),items:usize::try_from(maximum_memory/1024)?.min(1_000_000),depth:128};
-        let encoded=cbor::encode(&native_value(input)?,codec)?;
-        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native argument encoding".into());}
-        // The argument bytes remain live during the callback. Its decode and
-        // execution receive the remaining allocation, never the outer cap.
-        let call_memory=maximum_memory.checked_sub(encoded.capacity()as u64).filter(|bytes|*bytes>=65536)
-            .ok_or("E_RESOURCE_EXHAUSTED: native wire argument and callee workspace")?;
-        let(bytes,called)=self.call_bounded(kind,&encoded,call_work,call_memory,cancel)?;
-        drop(encoded);
-        let decode_work=(bytes.len()as u64).checked_mul(8).and_then(|work|work.checked_add(1)).ok_or("E_LIMIT: native wire decode work")?;
-        let mut used=encode_work.checked_add(called).and_then(|work|work.checked_add(decode_work)).filter(|work|*work<=maximum_work)
-            .ok_or("E_RESOURCE_EXHAUSTED: complete native wire return work")?;
-        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native return projection".into());}
-        let result=decode_projection(&bytes,maximum_memory)?;
-        let result_memory=crate::native_program::value_bytes(&result,maximum_memory,0)?;
-        used=used.checked_add(result_memory.div_ceil(32)+1).filter(|work|*work<=maximum_work)
-            .ok_or("E_RESOURCE_EXHAUSTED: actual native return projection work")?;
-        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native return projection".into());}
-        Ok((result,used))
+        let read_start=self.reads.used();let mut used=0;
+        let result=(||->Result<Value>{
+            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native argument encoding".into());}
+            let input_memory=crate::native_program::value_bytes(input,maximum_memory,0)?;
+            let encode_memory=input_memory.checked_mul(4).and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: native wire encoder workspace")?;
+            if encode_memory>maximum_memory{return Err("E_RESOURCE_EXHAUSTED: complete native wire encoder workspace".into());}
+            let encode_work=input_memory.checked_mul(4).and_then(|work|work.checked_add(1)).ok_or("E_LIMIT: native wire encode work")?;
+            let call_work=maximum_work.checked_sub(encode_work).filter(|work|*work>0).ok_or("E_RESOURCE_EXHAUSTED: native wire encode work")?;
+            let codec=cbor::Limits{bytes:usize::try_from(maximum_memory/4)?.min(32<<20),items:usize::try_from(maximum_memory/1024)?.min(1_000_000),depth:128};
+            used=encode_work;
+            let encoded=cbor::encode(&native_value(input)?,codec)?;
+            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native argument encoding".into());}
+            // The argument bytes remain live during the callback. Its decode and
+            // execution receive the remaining allocation, never the outer cap.
+            let call_memory=maximum_memory.checked_sub(encoded.capacity()as u64).filter(|bytes|*bytes>=65536)
+                .ok_or("E_RESOURCE_EXHAUSTED: native wire argument and callee workspace")?;
+            let response=self.call_bounded(kind,&encoded,call_work,call_memory,cancel);
+            drop(encoded);
+            let called=match &response{
+                Ok((_,work))=>*work,
+                Err(error)=>operative::sandbox::failed_work(error.as_ref()).map_or(call_work,|(work,_)|work),
+            };
+            used=used.checked_add(called).filter(|work|*work<=maximum_work)
+                .ok_or("E_RESOURCE_EXHAUSTED: complete native wire callback work")?;
+            let(bytes,_)=response?;
+            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native return projection".into());}
+            let decode_work=(bytes.len()as u64).checked_mul(8).and_then(|work|work.checked_add(1)).ok_or("E_LIMIT: native wire decode work")?;
+            let projection_memory=maximum_memory.checked_sub(bytes.capacity()as u64).filter(|n|*n>=65536)
+                .ok_or("E_RESOURCE_EXHAUSTED: live native wire return bytes and decode")?;
+            used=used.checked_add(decode_work).filter(|work|*work<=maximum_work)
+                .ok_or("E_RESOURCE_EXHAUSTED: complete native wire return work")?;
+            let result=decode_projection(&bytes,projection_memory)?;
+            drop(bytes);
+            let result_memory=crate::native_program::value_bytes(&result,maximum_memory,0)?;
+            used=used.checked_add(result_memory.div_ceil(32)+1).filter(|work|*work<=maximum_work)
+                .ok_or("E_RESOURCE_EXHAUSTED: actual native return projection work")?;
+            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native return projection".into());}
+            Ok(result)
+        })();
+        result.map(|value|(value,used)).map_err(|error|
+            operative::sandbox::with_failed_work(error,used,self.reads.used().saturating_sub(read_start)))
     }
+}
+
+fn settle_wire_work(router:&NativeRouter,budget:&mut Budget<'_>,read_start:u64,cap:u64,outcome:&Result<(Value,u64)>)->Result<()>{
+    let work=match outcome{
+        Ok((_,work))=>*work,
+        Err(error)=>operative::sandbox::failed_work(error.as_ref()).map_or(cap,|(work,_)|work),
+    };
+    router.settle_observed_call(budget,read_start,work)
 }
 
 impl NativeSession{
@@ -68,9 +92,9 @@ impl NativeSession{
     pub(super) fn query_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let(mut router,_context)=self.host_router(q,budget,cancel.clone())?;
         let read_start=router.reads.used();let work=router.resources.work;let memory=router.resources.memory_bytes;
-        let(mut result,used)=router.call_value_bounded(0,q,work,memory,&cancel)?;
-        let reads=router.reads.used().checked_sub(read_start).ok_or("E_INVARIANT: native router read observation")?;
-        budget.charge(used,0)?;Self::settle_router_reads(budget,reads)?;
+        let outcome=router.call_value_bounded(0,q,work,memory,&cancel);
+        settle_wire_work(&router,budget,read_start,work,&outcome)?;
+        let(mut result,_)=outcome?;
         budget.output(&result)?;
         // Host accounting includes wire, authority and recursive query work.
         // The inner router strips these counters before a file-owned query can
@@ -107,20 +131,22 @@ impl NativeSession{
             router.acquisition_context=context;
         }
         let read_start=router.reads.used();let work=router.resources.work.min(q["maximumWork"].as_u64().unwrap_or(u64::MAX));let memory=router.resources.memory_bytes;
-        let(mut result,used)=if self.foreign_request(q){router.call_value_bounded(1,q,work,memory,&cancel)?}else{
+        let outcome=if self.foreign_request(q){
+            let response=router.call_value_bounded(1,q,work,memory,&cancel);
+            settle_wire_work(&router,budget,read_start,work,&response)?;
+            response.map(|(result,_)|result)
+        }else{
             if q.get("revision").is_some_and(|revision|revision!=self.source.revision()&&revision!="self"){return Err("E_STALE: invocation source pin".into());}
-            let result=router.invoke(self.source.namespace(),self.source.revision(),operative::field(q,"operation")?,&q["inputs"],q.get("seed"),cancel.clone(),work,memory)?;
-            let used=result["receipt"]["fuel"].as_u64().ok_or("E_EVIDENCE: actual execution fuel")?
-                .checked_add(result["receipt"]["hostWork"].as_u64().ok_or("E_EVIDENCE: actual host work")?).ok_or("E_LIMIT: actual invocation work")?;
-            (result,used)
+            router.invoke_metered_work(self.source.namespace(),self.source.revision(),operative::field(q,"operation")?,&q["inputs"],
+                q.get("seed"),cancel.clone(),work,memory,budget)
         };
-        let reads=router.reads.used().checked_sub(read_start).ok_or("E_INVARIANT: native invocation read observation")?;
-        budget.charge(used,0)?;Self::settle_router_reads(budget,reads)?;
-        if let Some((_,storage))=&acquisition{
-            let retained=storage.written();budget.output_bytes=budget.output_bytes.checked_add(retained).filter(|bytes|*bytes<=budget.limits.output_bytes)
-                .ok_or("E_RESOURCE_EXHAUSTED: actual acquired native output bytes")?;
-            result["receipt"]["retainedBytes"]=json!(retained);
-        }
+        // A failed output promotion cannot erase already written native
+        // bytes. This storage grant is single-use for the invocation.
+        let retained=acquisition.as_ref().map_or(0,|(_,storage)|storage.written());
+        budget.output_bytes=budget.output_bytes.checked_add(retained).filter(|bytes|*bytes<=budget.limits.output_bytes)
+            .ok_or("E_RESOURCE_EXHAUSTED: actual acquired native output bytes")?;
+        let mut result=outcome?;
+        if acquisition.is_some(){result["receipt"]["retainedBytes"]=json!(retained);}
         budget.output(&result)?;
         result.as_object_mut().ok_or("E_TYPE: native host invocation result")?.insert("budget".into(),budget.receipt());
         Ok(result)

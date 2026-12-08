@@ -138,16 +138,21 @@ impl<'a> Budget<'a> {
     }
     pub fn charge(&mut self, work: u64, read: u64) -> Result<()> {
         self.check()?;
-        // A denied reservation has performed no corresponding work or read.
-        // Preflight every local counter before reserving the shared meter, so
-        // an optional bounded operation can decline without poisoning its
-        // caller's remaining grant. Shared reservation is itself atomic.
+        self.record_observed(work,read,false)
+    }
+    /// Reconcile completed or interrupted child work rather than admitting
+    /// new work. Revocation can stop the next admission but cannot refund
+    /// work or bytes the child already consumed. A child sharing this read
+    /// meter must not reserve its observed bytes a second time.
+    pub(crate) fn record_observed(&mut self,work:u64,read:u64,shared_read_meter:bool)->Result<()> {
         let next_work=self.work.checked_add(work).ok_or("E_LIMIT: work overflow")?;
         let next_read=self.read_bytes.checked_add(read).ok_or("E_LIMIT: read overflow")?;
         if next_work>self.limits.work||next_read>self.limits.read_bytes {
             return Err("E_RESOURCE_EXHAUSTED: native query budget".into());
         }
-        if let Some(reads)=&self.reads{reads.reserve(read)?;}
+        if !shared_read_meter{
+            if let Some(reads)=&self.reads{reads.reserve(read)?;}
+        }
         self.work=next_work;self.read_bytes=next_read;
         Ok(())
     }
@@ -376,4 +381,17 @@ mod scoped_memory_fixtures{
         assert!(response.is_err());assert_eq!(budget.limits.memory_bytes,maximum);
         assert_eq!(budget.work,7);assert_eq!(budget.read_bytes,11);assert_eq!(meter.used(),11);
     }
+    #[test]
+    fn cancelled_nested_settlement_retains_exact_precharged_reads_once(){
+        let cancel=AtomicBool::new(false);let limits=Limits::default();
+        let meter=Arc::new(ReadMeter::new(limits.read_bytes));
+        let mut budget=Budget::with_reads(limits,&cancel,meter.clone());
+        budget.charge(7,11).unwrap();
+        meter.reserve(19).unwrap();
+        cancel.store(true,Ordering::Release);
+        budget.record_observed(13,19,true).unwrap();
+        assert_eq!(budget.work,20);assert_eq!(budget.read_bytes,30);assert_eq!(meter.used(),30);
+        assert!(budget.charge(1,1).is_err());
+    }
+
 }

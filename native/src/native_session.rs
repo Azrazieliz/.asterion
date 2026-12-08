@@ -1428,9 +1428,10 @@ impl Snapshot for RuntimeSnapshot<'_>{
 }
 #[derive(Default)]
 struct ConsumptionLog{entries:BTreeMap<String,Value>,productions:BTreeMap<String,Value>,bytes:u64}
-/// A failed foreign call consumes its admitted ceiling when no complete work
-/// receipt is available. Successful calls settle observed work and release the
-/// unused reservation. Failure never grants an unmetered retry.
+/// A failed foreign call consumes its admitted ceiling only if observed
+/// settlement itself is unavailable. The checked path otherwise settles
+/// actual work on success, error or cancellation, then releases the unused
+/// reservation. Failure never grants an unmetered retry.
 struct LeaseCharge {book:Arc<Mutex<operative::leases::LeaseBook>>,reservation:Option<operative::leases::Reservation>}
 impl LeaseCharge {
     fn finish(&mut self,actual:u64)->Result<()>{
@@ -1548,13 +1549,19 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         self.call_bounded(kind,input,maximum_work,Limits::default().memory_bytes,cancel)
     }
     fn call_bounded(&mut self,kind:u32,input:&[u8],maximum_work:u64,maximum_memory:u64,cancel:&AtomicBool)->Result<(Vec<u8>,u64)>{
-        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native call admission".into());}
         let maximum_work=maximum_work.min(self.resources.work);let maximum_memory=maximum_memory.min(self.resources.memory_bytes);
+        let read_start=self.reads.used();
+        let mut limits=self.resources.clone();limits.work=maximum_work;limits.memory_bytes=maximum_memory;
+        let mut b=Budget::with_reads(limits,cancel,self.reads.clone());
+        let mut charge=LeaseCharge{book:self.leases.clone(),reservation:None};
+        let outcome=(||->Result<Vec<u8>>{
+        b.check()?;
         let decoding_work=(input.len()as u64).checked_mul(8).and_then(|work|work.checked_add(1)).filter(|work|*work<=maximum_work)
             .ok_or("E_RESOURCE_EXHAUSTED: native call decode work")?;
         let size=usize::try_from(maximum_memory)?;
         if input.len()>size/8{return Err("E_RESOURCE_EXHAUSTED: nested request decoding reservation".into());}
         let codec=cbor::Limits{bytes:(32<<20).min(size/8),items:1_000_000.min(size/1024),depth:128};
+        b.charge(decoding_work,0)?;
         let mut q=decode_projection(input,maximum_memory)?;
         let decoded=crate::native_program::value_bytes(&q,maximum_memory,0)?.checked_add(input.len() as u64).ok_or("E_RESOURCE_EXHAUSTED: nested projection extent")?;
         let mut available=maximum_memory.checked_sub(decoded).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: nested projection memory")?;
@@ -1562,8 +1569,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         if namespace==self.root&&(q["revision"]=="self"||q.get("revision").is_none()){q["revision"]=json!(self.root_revision);}
         let revision=operative::field(&q,"revision")?.to_owned();let source=self.source(&namespace,&revision)?.clone();
         if (kind!=2||q.get("revision").is_some())&&q["revision"]!=source.revision().to_string(){return Err("E_STALE: native call revision".into());}
-        let mut limits=self.resources.clone();limits.work=maximum_work;limits.memory_bytes=available;limits.output_bytes=limits.output_bytes.min(available/4);
-        let mut b=Budget::with_reads(limits,cancel,self.reads.clone());b.charge(decoding_work,0)?;
+        b.limits.memory_bytes=available;b.limits.output_bytes=b.limits.output_bytes.min(available/4);
         let foreign=if namespace!=self.root||revision!=self.root_revision{
             if kind==2{return Err("E_PERMISSION: kernels execute only the caller's owned program".into());}
             let operation=if kind==0{"query"}else{"invoke"};
@@ -1585,7 +1591,6 @@ impl operative::sandbox::NativeCalls for NativeRouter {
             b.limits.memory_bytes=available;b.limits.output_bytes=b.limits.output_bytes.min(available/4);
             Some(lease)
         }else{None};
-        let mut charge=LeaseCharge{book:self.leases.clone(),reservation:None};
         let mut observed_generation=None;
         if let Some(lease)=&foreign{
             let operation=if kind==0{"query"}else{"invoke"};
@@ -1662,9 +1667,9 @@ impl operative::sandbox::NativeCalls for NativeRouter {
             }
             1=>{
                 if let Some(lease)=&foreign{self.bind_foreign(&namespace,&revision,operative::field(&q,"operation")?,lease,&mut b)?;}
-                let result=self.invoke(&namespace,&revision,operative::field(&q,"operation")?,&q["inputs"],q.get("seed"),self.cancel.clone(),maximum_work.saturating_sub(b.work),available)?;
-                let work=result["receipt"]["fuel"].as_u64().ok_or("E_EVIDENCE: actual invocation fuel")?.checked_add(result["receipt"]["hostWork"].as_u64().ok_or("E_EVIDENCE: actual invocation host work")?).ok_or("E_LIMIT: invocation work")?;
-                b.charge(work,0)?;result
+                let work=maximum_work.saturating_sub(b.work);
+                self.invoke_metered_work(&namespace,&revision,operative::field(&q,"operation")?,&q["inputs"],q.get("seed"),
+                    self.cancel.clone(),work,available,&mut b)?
             },
             2=>{
                 let mechanism_id=self.mechanism.clone().ok_or("E_CONTEXT: invoking mechanism")?;
@@ -1716,6 +1721,14 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         b.charge(output.checked_mul(4).ok_or("E_LIMIT: native wire return work")?,0)?;
         b.output(&result)?;
         let bytes=cbor::encode(&native_value(&result)?,codec)?;
-        b.check()?;charge.finish(b.work)?;Ok((bytes,b.work))
+        b.check()?;Ok(bytes)
+        })();
+        // Keep the reservation through policy/receipt validation. Reconcile
+        // admitted lease spend even when decoding, execution, revocation or
+        // result promotion returned an error; no result is released on error.
+        let settled=charge.finish(b.work);
+        let outcome=match outcome{Ok(bytes)=>settled.map(|()|bytes),Err(error)=>match settled{Ok(())=>Err(error),Err(error)=>Err(error)}};
+        outcome.map(|bytes|(bytes,b.work)).map_err(|error|
+            operative::sandbox::with_failed_work(error,b.work,self.reads.used().saturating_sub(read_start)))
     }
 }
