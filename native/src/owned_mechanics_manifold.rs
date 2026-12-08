@@ -305,10 +305,11 @@ fn verify_coulomb(tangent:&Tangent,normal:Range,reaction:[Range;2],u:Range,toler
         Ok((Status::Bound,"slide-opposes-actual-slip"))
     }else{Ok((Status::Unknown,"unresolved"))}
 }
+enum MovingReaction{Known([Range;2],&'static str),Stick([Vec<Range>;2])}
 fn verify_moving_coulomb(model:&MovingTangent<'_>,state:&State<'_>,normal_load:Range,remaining:&mut[Range],
-    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<([Range;2],&'static str)>>{
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingReaction>>{
     let cap=normal_load.mul(exact(model.frame.coefficient));
-    if zero(cap){return Ok(Some(([exact(0.);2],"zero-reaction")));}
+    if zero(cap){return Ok(Some(MovingReaction::Known([exact(0.);2],"zero-reaction")));}
     if !cap.defined{return Ok(None);}
     let mut basis=[[exact(0.);3];3];
     for (i,row) in model.frame.basis.iter().enumerate(){for (j,e) in row.iter().enumerate(){
@@ -335,9 +336,15 @@ fn verify_moving_coulomb(model:&MovingTangent<'_>,state:&State<'_>,normal_load:R
         velocities[i]=evaluate_with_rate(row,state,&|_|Ok(exact(0.)),program,b,c)?.1;
     }
     if velocities.into_iter().all(zero){
-        // A zero traction is an admissible static-cone candidate. The
-        // full actual residual still needs to pass independently below.
-        return Ok(Some(([exact(0.);2],"zero-slip-zero-tangential-load")));
+        b.reserve(bytes(remaining.len(),2*std::mem::size_of::<Range>())?)?;
+        let mut columns=[vec![exact(0.);remaining.len()],vec![exact(0.);remaining.len()]];
+        for (i,support) in model.support.iter().enumerate(){for &slot in support{
+            b.charge(12,c)?;
+            let gradient=evaluate_with_coordinate_partial(model.frame.displacement[i],state,slot,program,b,c)?.1;
+            if !gradient.defined{return Ok(None);}
+            columns[i][slot]=gradient;
+        }}
+        return Ok(Some(MovingReaction::Stick(columns)));
     }
     let norm=sqrt_range(velocities[0].square().add(velocities[1].square()),b,c)?;
     if !norm.defined||norm.low<=0.{return Ok(None);}
@@ -348,8 +355,17 @@ fn verify_moving_coulomb(model:&MovingTangent<'_>,state:&State<'_>,normal_load:R
         if !gradient.defined{return Ok(None);}
         remaining[slot]=remaining[slot].sub(traction[i].mul(gradient));
     }}
-    Ok(Some((traction,if model.frame.configuration_dependent{"slide-in-signed-holonomic-material-chart"}
+    Ok(Some(MovingReaction::Known(traction,if model.frame.configuration_dependent{"slide-in-signed-holonomic-material-chart"}
         else{"slide-in-prescribed-moving-material-frame"})))
+}
+enum Column<'a>{Fixed(&'a [f64]),Moving(&'a[Range])}
+impl Column<'_>{
+    fn at(&self,index:usize)->Range{match self{Self::Fixed(values)=>exact(values[index]),Self::Moving(values)=>values[index]}}
+}
+fn stick_cone(coefficient:f64,load:Range,reaction:[Range;2])->Status{
+    let capacity=load.mul(exact(coefficient)).square();
+    let used=reaction[0].square().add(reaction[1].square());
+    if capacity.defined&&used.defined&&used.high<=capacity.low{Status::Bound}else{Status::Unknown}
 }
 impl Problem<'_,'_>{
     fn evaluate(&self,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Local>{
@@ -408,12 +424,16 @@ impl Problem<'_,'_>{
             .collect::<Vec<_>>();
         let mut friction_state=self.laws.iter().map(|v|(v.tangent.is_some()||v.moving_tangent.is_some()).then_some("zero-reaction"))
             .collect::<Vec<_>>();
+        let mut moving_stick=Vec::new();
         for (i,law) in self.laws.iter().enumerate(){
             if let Some(moving)=&law.moving_tangent{
-                let Some((reaction,regime))=verify_moving_coulomb(moving,&state,loads[i],&mut remaining,program,b,c)?else{
+                let Some(observation)=verify_moving_coulomb(moving,&state,loads[i],&mut remaining,program,b,c)?else{
                     return Ok(Local::early(Status::Unknown,gaps));
                 };
-                tangent[i]=Some(reaction);friction_state[i]=Some(regime);
+                match observation{
+                    MovingReaction::Known(reaction,regime)=>{tangent[i]=Some(reaction);friction_state[i]=Some(regime);},
+                    MovingReaction::Stick(columns)=>{b.reserve(128)?;moving_stick.push((i,columns));friction_state[i]=Some("zero-slip-zero-tangential-load");}
+                }
             }
         }
         if remaining.iter().all(|&v|residual(v,self.tolerance)==Status::Bound){
@@ -427,13 +447,42 @@ impl Problem<'_,'_>{
             if admissible{return Ok(Local{state:Status::Bound,gaps,loads:Some(loads),tangent:Some(tangent),
                 friction_state:Some(friction_state),residuals:Some(remaining)});}
         }
-        if !self.directions.is_empty(){
-            let Some(dual)=&self.dual else{return Ok(Local::early(Status::Unknown,gaps));};
-            let mut rhs=Vec::new();rhs.try_reserve_exact(self.directions.len())?;
-            for &axis in &self.directions{rhs.push(oriented_dot(axis_coefficients(&self.laws,axis)?,&remaining,b,c)?);}
+        if !self.directions.is_empty()||!moving_stick.is_empty(){
+            let extent=self.directions.len().checked_add(moving_stick.len().checked_mul(2).ok_or("E_LIMIT: moving friction dual axes")?)
+                .ok_or("E_LIMIT: coupled friction dual axes")?;
+            b.reserve(bytes(extent,192)?)?;
+            let mut active=Vec::new();active.try_reserve_exact(extent)?;
+            for &axis in &self.directions{active.push((axis,Column::Fixed(axis_coefficients(&self.laws,axis)?)));}
+            for (index,vectors) in &moving_stick{for (k,column) in vectors.iter().enumerate(){
+                active.push((Axis{law:*index,tangent:Some(k)},Column::Moving(column)));
+            }}
+            let rebuilt=if moving_stick.is_empty(){None}else{
+                let count=active.len().checked_mul(active.len()).ok_or("E_LIMIT: coupled moving friction dual matrix")?;
+                b.reserve(bytes(count,std::mem::size_of::<Range>())?)?;
+                let mut matrix=vec![exact(0.);count];
+                for (i,(_,x)) in active.iter().enumerate(){for (j,(_,z)) in active[..=i].iter().enumerate(){
+                    let mut sum=exact(0.);
+                    for k in 0..n{b.charge(8,c)?;sum=sum.add(x.at(k).mul(z.at(k)));}
+                    matrix[i*active.len()+j]=sum;matrix[j*active.len()+i]=sum;
+                }}
+                let factor=Factor::read(&matrix,active.len(),b,c)?;
+                drop(matrix);b.release(bytes(count,std::mem::size_of::<Range>())?);
+                if factor.is_none(){return Ok(Local::early(Status::Unknown,gaps));}
+                factor
+            };
+            let Some(dual)=rebuilt.as_ref().or(self.dual.as_ref()) else{return Ok(Local::early(Status::Unknown,gaps));};
+            let mut rhs=Vec::new();rhs.try_reserve_exact(extent)?;
+            for (_,column) in &active{
+                let value=if let Column::Fixed(g)=column{oriented_dot(g,&remaining,b,c)?}else{
+                    let mut sum=exact(0.);
+                    for (k,&r) in remaining.iter().enumerate(){b.charge(8,c)?;sum=sum.add(column.at(k).mul(r));}
+                    sum
+                };
+                rhs.push(value);
+            }
             let Some(coefficients)=dual.solve(&rhs,b,c)?else{return Ok(Local::early(Status::Unknown,gaps));};
             let mut nonnegative=Status::Bound;
-            for (&axis,&coefficient) in self.directions.iter().zip(&coefficients){
+            for ((axis,_),&coefficient) in active.iter().zip(&coefficients){
                 if let Some(i)=axis.tangent{
                     tangent[axis.law].as_mut().ok_or("E_INVARIANT: actual derived Coulomb reaction channel")?[i]=coefficient;
                 }else{
@@ -445,9 +494,9 @@ impl Problem<'_,'_>{
             }
             for (row,r) in remaining.iter_mut().enumerate(){
                 let mut reaction=exact(0.);
-                for (&axis,&coefficient) in self.directions.iter().zip(&coefficients){
+                for ((_,column),&coefficient) in active.iter().zip(&coefficients){
                     b.charge(4,c)?;
-                    reaction=reaction.add(exact(axis_coefficients(&self.laws,axis)?[row]).mul(coefficient));
+                    reaction=reaction.add(column.at(row).mul(coefficient));
                 }
                 *r=r.sub(reaction);
             }
@@ -464,6 +513,13 @@ impl Problem<'_,'_>{
                     let (status,name)=verify_coulomb(model,loads[i],reaction,u,self.tolerance,b,c)?;
                     friction=friction.merge(status);friction_state[i]=Some(name);
                 }
+            }
+            for (i,_) in &moving_stick{
+                let model=self.laws[*i].moving_tangent.as_ref().ok_or("E_INVARIANT: actual prescribed stick chart")?;
+                let reaction=tangent[*i].ok_or("E_INVARIANT: coupled actual unknown sticking traction")?;
+                let admitted=stick_cone(model.frame.coefficient,loads[*i],reaction);
+                friction=friction.merge(admitted);
+                friction_state[*i]=Some(if admitted==Status::Bound{"stick-in-moving-material-frame"}else{"unresolved-moving-static-cone"});
             }
             return Ok(Local{state:balance.merge(nonnegative).merge(friction),gaps,loads:Some(loads),tangent:Some(tangent),
                 friction_state:Some(friction_state),residuals:Some(remaining)});
@@ -760,6 +816,17 @@ mod tests{
         assert_eq!(chart["holonomicMaterialCoulombProved"],true);
         assert_eq!(chart["timePrescribedCoulombProved"],false);
         assert_eq!(chart["intervals"][0]["frictionState"],json!(["slide-in-signed-holonomic-material-chart"]));
+        inputs["forces"][1]=json!(0.5);
+        let still=[0.;3];
+        let parked=|inputs:&Value,b:&mut Budget|super::super::super::continuous::verify(&program,inputs,&start,&still,&start,&still,b,&c).unwrap();
+        let static_proof=parked(&inputs,&mut b);
+        assert_eq!(static_proof["state"],"proved");
+        let witnessed=&static_proof["continuousManifoldForceBalance"]["intervals"][0];
+        assert_eq!(witnessed["frictionState"],json!(["stick-in-moving-material-frame"]));
+        let tangential=witnessed["tangentCoefficientsNewtons"][0][0].as_array().unwrap();
+        assert!(tangential[0].as_f64().unwrap()<= -0.5&&tangential[1].as_f64().unwrap()>= -0.5);
+        inputs["forces"][1]=json!(1.5);
+        assert_ne!(parked(&inputs,&mut b)["state"],"proved");
     }
 
     #[test]

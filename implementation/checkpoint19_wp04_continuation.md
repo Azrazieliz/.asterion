@@ -2133,9 +2133,12 @@ continuation. No other branch is merged or changed.
   independently checks full-cell basis validity and differentiates the
   actual transported displacement and complete coordinate Jacobian
   rather than silently freezing a moving generalized basis. This applies
-  to a determinate compliant normal load and a witnessed sliding
-  regime; arbitrary sticking, friction impulses, and ungranted
-  frame semantics remain unresolved.
+  to a determinate compliant normal load and independently witnessed
+  sliding or exact zero slip. The zero-slip route solves coupled
+  generalized traction on the actual moving interval Jacobians and
+  separately checks the full static cone without trusting XPBD
+  multipliers. Unresolved stick/slip transitions, impulses, singular
+  traction systems and ungranted frame semantics remain open.
 
 ## Open entry points
 
