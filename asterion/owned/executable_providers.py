@@ -211,7 +211,7 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E05":
                 defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto")
             elif item.derivative=="E06":
-                defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True)
+                defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True,deliveryMode="auto")
             elif item.derivative=="E07":
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
                                 memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],
@@ -241,6 +241,9 @@ class ExecutableNativeConstructor:
                 controls.append({"id":"soundMode","label":"Sound construction","type":"choice","default":"auto",
                     "options":[{"value":"auto","label":"From reference or direction"},{"value":"music","label":"Musical score"},
                         {"value":"acoustic","label":"Acoustic events"},{"value":"hybrid","label":"Music and acoustic events"}]})
+            elif item.derivative=="E06":
+                controls.append({"id":"deliveryMode","label":"Vocal delivery","type":"choice","default":"auto",
+                    "options":[{"value":"auto","label":"From score or source"},{"value":"speech","label":"Speak"},{"value":"singing","label":"Sing"}]})
             if item.derivative in ("E01","E02","E04","E05","E06"):
                 extent=list(profile["extent"])
                 dimensions=3 if item.derivative=="E04" else 1 if item.derivative in ("E05","E06") else 2
@@ -937,16 +940,22 @@ class ExecutableNativeConstructor:
                     slots.append(depth_slot(profile["maximum_source_bytes"]))
                     slots.append({"id":"geometry","label":"Existing editable geometry","acceptedMimeTypes":["model/gltf-binary"],
                         "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]})
+                cooperation_slots=[]
                 if item.derivative=="E04":
                     from ..knowledge_motion_samples import sample_contract
                     from .motion_verification_native import related_verifier
+                    cooperation_slots=[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
+                        "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]
+                elif item.derivative=="E06":
+                    from ..knowledge_providers import character_voice_contract
+                    cooperation_slots=[{"id":"voiceIdentity","label":"Character vocal identity","semanticRole":"asterion:voice/performance",
+                        "requiredContract":character_voice_contract(),"multiple":False,"required":False}]
                 production=assembly.object("production/"+label,"owned:production-interface",{
                     "title":TITLES[item.derivative],"description":configuration["purpose"],"resourceProfile":profile,
                     "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
-                    **({"cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
-                        "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]} if item.derivative=="E04" else {}),
-                    "parameterControls":controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative=="E05" else defaults,
+                    **({"cooperationSlots":cooperation_slots} if cooperation_slots else {}),
+                    "parameterControls":controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative in ("E05","E06") else defaults,
                     "nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
                     assembly.object("production/vocal/"+label,"owned:production-interface",{
