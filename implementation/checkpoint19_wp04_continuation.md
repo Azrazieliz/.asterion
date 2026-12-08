@@ -954,6 +954,12 @@ continuation. No other branch is merged or changed.
   verification. Unmodeled thick interior adjacency stays unresolved rather
   than being reported as separated. Future counterexample source not run.
 
+- E03 simplification audit now verifies that the removed vertex link is
+  one connected cycle, not merely locally degree two. Geometric, UV and
+  normal deviations are all accumulated outward across every edit in the
+  same surgical revision and independently checked against their limits.
+  Future source fixture rejects a two-fan pinched vertex; no run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -100,7 +100,7 @@ fn remove_rows(part:&mut Value,key:&str,count:usize,removed:usize,mandatory:bool
     if values.len()!=count{return Err("E_INTEGRITY: actual simplified attribute incidence changed".into());}
     values.remove(removed);Ok(())
 }
-fn attempt(part:&mut Value,name:&str,command:&Value,selected:&BTreeSet<&str>,requirements:&Value,maximum:f64,normal_limit:f64,uv_limit:f64,b:&mut Budget,c:&AtomicBool)->Result<(Value,f64)>{
+fn attempt(part:&mut Value,name:&str,command:&Value,selected:&BTreeSet<&str>,requirements:&Value,maximum:f64,normal_limit:f64,uv_limit:f64,b:&mut Budget,c:&AtomicBool)->Result<(Value,[f64;3])>{
     let kept_id=command["keepTopologyVertex"].as_u64().ok_or("E_TYPE: exact retained native topology identity")?;
     let removed_id=command["removeTopologyVertex"].as_u64().filter(|v|*v!=kept_id).ok_or("E_TYPE: distinct removed native topology identity")?;
     let vertices=rows(part,"vertices")?;let n=vertices.len();
@@ -156,7 +156,7 @@ fn attempt(part:&mut Value,name:&str,command:&Value,selected:&BTreeSet<&str>,req
     let materials=if part["faceMaterials"].is_null(){None}else{
         Some(part["faceMaterials"].as_array().filter(|v|v.len()==face_count).ok_or("E_INTEGRITY: complete per-face simplification materials")?)
     };
-    let mut keep_neighbors=BTreeSet::new();let mut remove_neighbors=BTreeSet::new();let mut removed_ring=BTreeMap::<usize,usize>::new();
+    let mut keep_neighbors=BTreeSet::new();let mut remove_neighbors=BTreeSet::new();let mut removed_ring=BTreeMap::<usize,BTreeSet<usize>>::new();
     let mut incident=BTreeSet::new();let mut erased=BTreeSet::new();let mut opposites=BTreeSet::new();
     let mut role=None;let mut material=None;
     for (i,row) in triangles.iter().enumerate(){
@@ -164,10 +164,14 @@ fn attempt(part:&mut Value,name:&str,command:&Value,selected:&BTreeSet<&str>,req
         let tri=face(row,n)?;let left=tri.contains(&keep);let right=tri.contains(&remove);
         if left{keep_neighbors.extend(tri.into_iter().filter(|v|*v!=keep));}
         if right{
-            for neighbor in tri.into_iter().filter(|v|*v!=remove){
-                remove_neighbors.insert(neighbor);
-                *removed_ring.entry(neighbor).or_default()+=1;
+            b.reserve(256)?;
+            let mut other=tri.into_iter().filter(|v|*v!=remove);
+            let u=other.next().ok_or("E_TOPOLOGY: actual first incident ring neighbor")?;
+            let v=other.next().ok_or("E_TOPOLOGY: actual second incident ring neighbor")?;
+            if u==v||other.next().is_some()||!removed_ring.entry(u).or_default().insert(v)||!removed_ring.entry(v).or_default().insert(u){
+                return Err("E_TOPOLOGY: repeated or invalid source link edge".into());
             }
+            remove_neighbors.extend([u,v]);
         }
         if !left&&!right{continue;}
         b.reserve(256)?;incident.insert(i);
@@ -186,7 +190,19 @@ fn attempt(part:&mut Value,name:&str,command:&Value,selected:&BTreeSet<&str>,req
         }
     }
     let common=keep_neighbors.intersection(&remove_neighbors).copied().collect::<BTreeSet<_>>();
-    if erased.len()!=2||opposites.len()!=2||common!=opposites||removed_ring.values().any(|count|*count!=2){return Err("E_TOPOLOGY: local collapse fails the actual manifold link condition".into());}
+    if erased.len()!=2||opposites.len()!=2||common!=opposites||removed_ring.values().any(|edges|edges.len()!=2){
+        return Err("E_TOPOLOGY: local collapse fails the actual manifold link condition".into());
+    }
+    let seed=*removed_ring.keys().next().ok_or("E_TOPOLOGY: actual removed vertex link is empty")?;
+    let mut visited=BTreeSet::new();let mut queue=vec![seed];
+    while let Some(vertex)=queue.pop(){
+        b.charge(8,c)?;
+        if !visited.insert(vertex){continue;}
+        for &peer in removed_ring.get(&vertex).ok_or("E_INVARIANT: actual connected vertex link incidence")?{
+            if !visited.contains(&peer){queue.push(peer);}
+        }
+    }
+    if visited.len()!=removed_ring.len(){return Err("E_TOPOLOGY: removed vertex link is not a single cycle".into());}
     let role=role.ok_or("E_SCOPE: no actual native semantic patch")?.to_owned();
     let chart_rows=rows(part,"uvCharts")?;
     let mut selected_chart=None;let mut expected_first=0usize;
@@ -272,7 +288,7 @@ fn attempt(part:&mut Value,name:&str,command:&Value,selected:&BTreeSet<&str>,req
         "removedTopologyVertex":removed_id,"removedVertexSourceWeights":original_ancestry,"removedFaceSlots":erased,
         "retainedFaceSlotsBeforeAfter":retained,"changedFaceSlotsBeforeAfter":edited,"erasedFaceProvenance":erased_lineage,
         "sourceToOutputDisplacementBoundMetres":deviation,"normalFieldDifferenceUpper":normal_error,"uvFieldDifferenceUpper":uv_error,"semanticRole":role,
-        "boundaryAndUnselectedGeometry":"preserved","skinPoseErrorBound":"not-inferred"}),deviation))
+        "boundaryAndUnselectedGeometry":"preserved","skinPoseErrorBound":"not-inferred"}),[deviation,normal_error,uv_error]))
 }
 pub(super) fn simplify(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let maximum=finite(&scope["maximumSurfaceDeviationMetres"])?;
@@ -289,16 +305,18 @@ pub(super) fn simplify(source:&Value,scope:&Value,requirements:&Value,b:&mut Bud
     }
     let commands=rows(scope,"edgeCollapses")?;
     if commands.is_empty()||selected.is_empty(){return Err("E_SCOPE: actual scoped topology simplification operation required".into());}
-    let parts=rows(source,"components")?;let mut result=source.clone();let mut total=0.;let mut receipts=Vec::new();let mut used=BTreeSet::new();
+    let parts=rows(source,"components")?;let mut result=source.clone();let mut totals=[0.;3];let mut receipts=Vec::new();let mut used=BTreeSet::new();
     for command in commands{
         let name=id(command,"component")?;let labels=selected.get(name).ok_or("E_SCOPE: unauthorized native simplification component")?;
         b.charge(u64::try_from(parts.len())?,c)?;
         let mut matching=parts.iter().enumerate().filter(|(_,part)|part["id"]==name);
         let (i,_)=matching.next().ok_or("E_SCOPE: requested native simplification component not present")?;
         if matching.next().is_some(){return Err("E_INTEGRITY: ambiguous native simplification component".into());}
-        let (receipt,error)=attempt(&mut result["components"][i],name,command,labels,requirements,maximum,normal_limit,uv_limit,b,c)?;
-        total=crate::native_geometry::distance_upper_add(total,[error,0.,0.],[0.;3])?;
-        if total>maximum{return Err("E_SCOPE: cumulative authorized surface deviation exhausted".into());}
+        let (receipt,errors)=attempt(&mut result["components"][i],name,command,labels,requirements,maximum,normal_limit,uv_limit,b,c)?;
+        for (index,limit) in [maximum,normal_limit,uv_limit].into_iter().enumerate(){
+            totals[index]=crate::native_geometry::distance_upper_add(totals[index],[errors[index],0.,0.],[0.;3])?;
+            if totals[index]>limit{return Err("E_SCOPE: cumulative authorized geometric, normal or UV deviation exhausted".into());}
+        }
         used.insert((name,label(&receipt["semanticRole"])?.to_owned()));receipts.push(receipt);
     }
     for (component,labels) in selected{
@@ -314,7 +332,8 @@ pub(super) fn simplify(source:&Value,scope:&Value,requirements:&Value,b:&mut Bud
         "sourceVertexWeights":component["sourceVertexWeights"],"sourceFaces":component["sourceFaces"],"charts":component["uvCharts"]})).collect::<Vec<_>>();
     result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":metadata});
     Ok(json!({"asset":result,"changedVertices":commands.len(),"topologyChanges":receipts,"insertedVertices":0,
-        "maximumCumulativeSurfaceDisplacementMetres":total,"untargetedState":"same-native-materials-and-geometry-in-retained-face-and-topology-identities",
+        "maximumCumulativeSurfaceDisplacementMetres":totals[0],"maximumCumulativeNormalFieldDifference":totals[1],
+        "maximumCumulativeUVFieldDifference":totals[2],"untargetedState":"same-native-materials-and-geometry-in-retained-face-and-topology-identities",
         "authority":"pinned-prior-native-surface"}))
 }
 
@@ -356,5 +375,22 @@ mod tests{
         let protected=json!({"components":[{"component":"surface","protectedVertices":[6],"featureEdges":[]}]});
         scope["maximumSurfaceDeviationMetres"]=json!(0.14);
         assert!(simplify(&asset,&scope,&protected,&mut b,&c).is_err());
+        let mut bow_tie=asset;
+        let part=&mut bow_tie["components"][0];
+        for (i,p) in [[0.21,0.11,0.22],[0.22,0.21,0.24],[0.12,0.12,0.26]].into_iter().enumerate(){
+            let key=16+i;
+            for (name,row) in [("vertices",json!(p)),("normals",json!([0.,0.,1.])),("uv",json!([p[0],p[1]])),
+                ("topologyVertices",json!(100+key)),("uvVertices",json!(key)),("sourceVertexWeights",json!([[key,1]]))]{
+                part[name].as_array_mut().unwrap().push(row);
+            }
+        }
+        for (i,row) in [[6,16,17],[6,17,18],[6,18,16]].into_iter().enumerate(){
+            for (name,value) in [("triangles",json!(row)),("topologyFaces",json!(row.map(|i|100+i))),
+                ("sourceFaces",json!([face_count+i])),("faceLabels",json!("selected")),("faceMaterials",json!(1))]{
+                part[name].as_array_mut().unwrap().push(value);
+            }
+        }
+        let error=simplify(&bow_tie,&scope,&rule,&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("not a single cycle"));
     }
 }
