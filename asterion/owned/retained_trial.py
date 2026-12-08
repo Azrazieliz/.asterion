@@ -16,8 +16,8 @@ import stat
 import tempfile
 
 from .contracts import OwnedFault, digest
-from .conformance import Artifact, ActualArtifacts
-from .native_evaluation import observed_fingerprint
+from .conformance import Artifact, ActualArtifacts, strict_json, reserved
+from .native_evaluation import observed_fingerprint, save_evaluation_record
 
 
 def fail(code, message):
@@ -56,9 +56,31 @@ class RetainedSources:
         with self.reader.read(self.local(artifact), budget) as data:
             yield data
 
+    def blocks(self, artifact, budget):
+        yield from self.reader.blocks(self.local(artifact), budget)
+
     def verify(self, artifact, budget):
-        for _ in self.reader.blocks(self.local(artifact), budget):
+        for _ in self.blocks(artifact, budget):
             pass
+
+
+class CombinedSources:
+    """Keep actual restored prefix and current native output grants distinct."""
+    def __init__(self, retained, live):
+        self.retained, self.live = retained, live
+
+    def _source(self, artifact):
+        if self.retained is not None and artifact.identity in self.retained.artifacts:
+            return self.retained
+        return self.live
+
+    def blocks(self, artifact, budget):
+        yield from self._source(artifact).blocks(artifact, budget)
+
+    @contextmanager
+    def read(self, artifact, budget):
+        with self._source(artifact).read(artifact, budget) as data:
+            yield data
 
 
 class RetainedTrialStore:
@@ -76,7 +98,9 @@ class RetainedTrialStore:
             fail("permission_denied", "Independent evidence store must be its actual host-owned directory")
         return root
 
-    def capture(self, outcome, experiment, budget):
+    def capture(self, outcome, experiment, budget, *, phase="complete"):
+        if phase not in {"prefix", "complete"}:
+            fail("invalid_observation", "Unknown retained trial boundary")
         if outcome.native_state.get("experiment") != digest(experiment):
             fail("stale_receipt", "Actual observation belongs to another frozen experiment")
         root = self.root()
@@ -115,14 +139,64 @@ class RetainedTrialStore:
                 os.fsync(directory)
             finally:
                 os.close(directory)
-        record = {"schema": "asterion.retained-native-trial/1", "experiment": digest(experiment),
+        record = {"schema": "asterion.retained-native-trial/1", "phase": phase, "experiment": digest(experiment),
                   "profile": outcome.profile, "native": outcome.native_state,
                   "receipts": outcome.receipts, "artifacts": descriptors}
         return {**record, "retainedDigest": observed_fingerprint(record, budget)}
 
-    def restore(self, evidence, experiment, budget, owner):
+    def capture_prefix(self, outcome, experiment, budget):
+        """Publish the immutable exact prefix before submitting the action.
+
+        A native task stores this digest in its authenticated specification.
+        Concurrent attempts cannot overwrite another submitted prefix.
+        """
+        evidence = self.capture(outcome, experiment, budget, phase="prefix")
+        target = self.root() / ("prefix-" + evidence["retainedDigest"] + ".json")
+        fd, temporary = tempfile.mkstemp(prefix=".prefix-", dir=target.parent)
+        os.close(fd)
+        try:
+            save_evaluation_record(temporary, evidence, budget)
+            try:
+                os.link(temporary, target)
+            except FileExistsError:
+                pass
+            if hasattr(os, "O_DIRECTORY"):
+                directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+        finally:
+            os.unlink(temporary)
+        return evidence["retainedDigest"]
+
+    def restore_prefix(self, identity, experiment, budget, owner):
+        if not isinstance(identity, str) or len(identity) != 64 or any(c not in "0123456789abcdef" for c in identity):
+            fail("stale_receipt", "Actual submission has no valid retained prefix identity")
+        target = self.root() / ("prefix-" + identity + ".json")
+        try:
+            descriptor = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except FileNotFoundError as error:
+            raise OwnedFault("unavailable_observation", "The exact submitted trial prefix is unavailable") from error
+        with os.fdopen(descriptor, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                fail("invalid_observation", "Retained trial prefix must be an ordinary protected record")
+            with reserved(budget, before.st_size * 64 + 65536):
+                raw = stream.read(before.st_size + 1)
+                after = os.fstat(stream.fileno())
+                if (len(raw) != before.st_size or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                        != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                    fail("stale_receipt", "Retained submitted prefix changed during bounded reading")
+                record = strict_json(raw, budget)
+                if not isinstance(record, dict) or record.get("retainedDigest") != identity:
+                    fail("stale_receipt", "Retained prefix differs from its authenticated native submission")
+                owner.claim(record)
+        return self.restore(record, experiment, budget, owner, phase="prefix")
+
+    def restore(self, evidence, experiment, budget, owner, *, phase="complete"):
         if (not isinstance(evidence, dict) or evidence.get("schema") != "asterion.retained-native-trial/1"
-                or evidence.get("experiment") != digest(experiment)):
+                or evidence.get("phase", "complete") != phase or evidence.get("experiment") != digest(experiment)):
             fail("unavailable_observation", "No exact retained execution evidence for this frozen side; replay cannot substitute new work")
         record = {key: value for key, value in evidence.items() if key != "retainedDigest"}
         if observed_fingerprint(record, budget) != evidence.get("retainedDigest"):

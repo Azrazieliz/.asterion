@@ -67,7 +67,7 @@ READ_ONLY = {
     "nativeExperience": {"learn", "abstract", "observeState"}, "nativeLearningCycle": {"inspect"},
     "nativeReview": {"result"},
 }
-SENSITIVE_FIELDS = frozenset(pointer[1:] for pointers in HOST_METHODS.values() for pointer in pointers if pointer.count("/") == 1) - {"namespace", "profile", "maximumCandidateBytes", "maximumEvidenceBytes"}
+SENSITIVE_FIELDS = (frozenset(pointer[1:] for pointers in HOST_METHODS.values() for pointer in pointers if pointer.count("/") == 1) - {"namespace", "profile", "maximumCandidateBytes", "maximumEvidenceBytes"}) | {"submissionPrefixDigest"}
 CHUNK_PATH = re.compile(r"/chunks/(0|[1-9][0-9]*)/path\Z")
 PATH_FIELDS = frozenset({"/path", "/stagingPath", "/baseFile", "/candidateFile", "/signingKeyFile", "/journal", "/coordinatorJournal",
     "/ledger", "/evaluatorFile", "/truthFile", "/target/candidateFile", "/target/baselineFile", "/evaluator/signingKeyFile"})

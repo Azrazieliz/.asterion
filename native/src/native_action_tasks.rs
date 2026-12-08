@@ -50,6 +50,7 @@ impl NativeSession{
         value["submission"]=binding.clone();value["found"]=json!(true);
         value["submittedReceipt"]=initial;
         value["capturedRequestDigest"]=json!(operative::digest("native-bound-action-request/v1",&spec.request)?);
+        value["prefixDigest"]=spec.context["submissionPrefixDigest"].clone();
         value["newExecution"]=json!(false);b.output(&value)?;Ok(value)
     }
     pub(super) fn task_source_inputs(&self,b:&mut Budget<'_>)->Result<(Value,Vec<SourceFile>)>{
@@ -187,12 +188,15 @@ impl NativeSession{
             b.output(&value)?;return Ok(value);
         }
         let mut host=self.action_task_host(b)?;
-        let writable=matches!(operation,"start"|"run"|"pause"|"resume"|"cancel"|"recover");
+        let submission=self.trial_submission(q,&host)?;
+        // A trusted writable evaluation host can initialize its otherwise
+        // empty journal when looking up the first frozen submission.
+        let writable=matches!(operation,"start"|"run"|"pause"|"resume"|"cancel"|"recover")||
+            operation=="lookupSubmission"&&host["taskGrant"]==true;
         if writable&&host["taskGrant"]!=true{return Err("E_PERMISSION: host durable task write grant".into());}
         if operation=="run"&&(!self.compute||host["executionAuthorized"]!=true){return Err("E_PERMISSION: host has not authorized this execution phase".into());}
         let policy=host.get("schedulerPolicy").map(|v|serde_json::from_value::<Policy>(v.clone())).transpose()?.unwrap_or_default();
         let mut journal=Journal::open(operative::field(&host,"journal")?,policy.clone(),writable,b)?;
-        let submission=self.trial_submission(q,&host)?;
         if operation=="lookupSubmission"{
             let(id,binding)=submission.ok_or("E_TYPE: frozen submission binding required")?;
             return self.trial_submission_evidence(&journal,&id,&binding,b);
@@ -234,7 +238,10 @@ impl NativeSession{
                 // The frozen recipe must supply its real creative seed. A
                 // restarted submission cannot borrow a new random stream.
                 if supplied.get("seed").is_none_or(Value::is_null){return Err("E_EVIDENCE: recoverable submission needs its explicit frozen seed".into());}
-                context["submission"]=binding.clone();
+                let prefix=operative::field(q,"submissionPrefixDigest")?;decode_hex::<32>(prefix)?;
+                context["submission"]=binding.clone();context["submissionPrefixDigest"]=json!(prefix);
+            }else if q.get("submissionPrefixDigest").is_some(){
+                return Err("E_PERMISSION: prefix evidence requires its exact host-bound submission".into());
             }
             let creative=action["mode"]=="creative"||payload["mode"]=="creative";
             let seed=if let Some(seed)=supplied.get("seed").filter(|v|!v.is_null()){seed.clone()}else if creative{
