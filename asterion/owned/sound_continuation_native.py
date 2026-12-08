@@ -292,7 +292,8 @@ def sound_task_program(namespace,plan,entries,functions):
         ("sources",call("sources",state,V("context"))),
         ("master",invoke("block_master",R(blocks=V("blocks"),references=V("sources"),sampleRate=C(plan["sample_rate"]),ceiling=C(plan["master_ceiling"])))),
     ],Merge(state,R(finalization=R(measurement=G(V("master"),"/measurement"),
-        channels=G(V("master"),"/signal/channels"),index=C(0),observations=C([]))))))
+        channels=G(V("master"),"/signal/channels"),index=C(0),observations=C([]),
+        exportIndex=C(0),artifacts=C([]))))))
     finalize=G(state,"/finalization")
     define("mastered",["state","context"],R(measurement=G(finalize,"/measurement"),
         signal=R(schema=C("asterion.audio-blocks/1"),sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
@@ -320,31 +321,48 @@ def sound_task_program(namespace,plan,entries,functions):
         chunks=G(state,"/chunks"),graphState=G(state,"/graphState"),physicalState=G(state,"/physicalState"),sourceChannels=G(state,"/sourceChannels"),mastering=G(V("master"),"/measurement"),
         totalSamples=G(state,"/totalSamples"),sameTimeOrigin=C(True),sampleOriginality=V("sampleOriginality"),empiricalAcceptance=C("pending"),canonicalAcceptance=C(False))
     final=native_result("E05",namespace,plan,payload=R(sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
-        channelLayout=G(state,"/score/signalGraph/channelLayout"),score=G(state,"/score"),sampleOriginality=V("sampleOriginality"),complete=C(True)),construction=retained,
-        encoded=V("wav"),format_="wav",medium="media:audio",alternate_exports=(("flac",V("flac")),))
+        channelLayout=G(state,"/score/signalGraph/channelLayout"),score=G(state,"/score"),sampleOriginality=V("sampleOriginality"),complete=C(True)),
+        construction=retained,medium="media:audio")
     final=_replace_inputs(final,request)
-    stem_final=L([("signal",mastered_stem()),
-        ("encoded",invoke("blocks_wav",R(media=V("signal")))),
-        ("object",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),role=C("complete-stem"),source=G(V("source"),"/id")))),
-        ("resource",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),role=C("complete-stem-bytes"),source=G(V("source"),"/id"))))],
-        R(artifact=R(id=V("resource"),bytes=G(V("encoded"),"/bytes"),mime=G(V("encoded"),"/mime"),sha256=G(V("encoded"),"/sha256"),
-            filename=Concat(C("Asterion-stem-"),G(V("source"),"/id"),C(".wav")),construction=G(V("result"),"/construction")),
-            object=R(id=V("object"),kind=C("Object"),type=C("media:audio"),payload=R(title=G(V("source"),"/id"),role=C("executable.results"),resource=V("resource"),mime=C("audio/wav"),
-                sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),sourceRole=G(V("source"),"/id"),construction=G(V("result"),"/construction"),
-                exports=List(R(format=C("wav"),resource=V("resource"),filename=C("Asterion-complete-stem.wav")))))))
-    define("finish",["state","scope","context"],L([
-        ("sources",call("sources",state,V("context"))),
+    define("encode-next",["state","context","scope"],L([
+        ("index",G(finalize,"/exportIndex")),
         ("master",call("mastered",state,V("context"))),
+        ("source",T(Q("lt",V("index"),C(2)),C(None),L([
+            ("id",G(At(G(state,"/score/sources"),Z("sub",V("index"),C(2))),"/id"))],
+            R(id=V("id"),blocks=call("blocks",state,V("id"),V("context")))))),
+        ("media",T(Q("eq",V("source"),C(None)),G(V("master"),"/signal"),mastered_stem())),
+        ("format",T(Q("eq",V("index"),C(1)),C("flac"),C("wav"))),
+        ("encoded",T(Q("eq",V("format"),C("flac")),invoke("blocks_flac",R(media=V("media"))),invoke("blocks_wav",R(media=V("media"))))),
+        ("construction",Call("identity",C(namespace),G(request,"/seed"),R(
+            scope=R(operation=C(plan["operation"]),revision=G(request,"/revision"),input=request),role=C("construction")))),
+        ("resource",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),role=C("complete-Sound-export"),index=V("index")))),
+        ("artifact",R(id=V("resource"),bytes=G(V("encoded"),"/bytes"),mime=G(V("encoded"),"/mime"),sha256=G(V("encoded"),"/sha256"),
+            filename=Concat(C("Asterion-complete-"),T(Q("lt",V("index"),C(2)),C("mix"),C("stem")),C("."),V("format")),
+            construction=V("construction"),format=V("format"),index=V("index"),sourceRole=G(V("source"),"/id",C(None))))],
+        Merge(state,R(finalization=Merge(finalize,R(exportIndex=Z("add",V("index"),C(1)),
+            artifacts=Concat(G(finalize,"/artifacts"),List(V("artifact")))))))))
+    def export_row(artifact):
+        return R(format=G(artifact,"/format"),resource=G(artifact,"/id"),filename=G(artifact,"/filename"))
+    stem_final=L([
+        ("object",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),role=C("complete-stem"),source=G(V("artifact"),"/sourceRole"))))],
+        R(id=V("object"),kind=C("Object"),type=C("media:audio"),payload=R(title=G(V("artifact"),"/sourceRole"),role=C("executable.results"),
+            resource=G(V("artifact"),"/id"),mime=G(V("artifact"),"/mime"),sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
+            sourceRole=G(V("artifact"),"/sourceRole"),construction=G(V("result"),"/construction"),exports=List(export_row(V("artifact"))))))
+    define("finish",["state","scope","context"],L([
+        ("master",R(measurement=G(finalize,"/measurement"))),
         ("sampleOriginality",Call("sound.originality-report",call("fingerprints",state),G(finalize,"/observations"))
             if "music_fingerprint_verify_stream" in entries else R(state=C("not-enrolled"),perceptualOriginality=C("unverified"))),
-        ("wav",invoke("blocks_wav",R(media=G(V("master"),"/signal")))),("flac",invoke("blocks_flac",R(media=G(V("master"),"/signal")))),
-        ("result",final),("stems",Map(V("sources"),stem_final,"source"))],Merge(V("result"),R(
-            artifacts=Concat(G(V("result"),"/artifacts"),Map(V("stems"),G(V("item"),"/artifact")),G(state,"/artifacts")),
+        ("result",final),("exports",G(finalize,"/artifacts")),
+        ("mix",Filter(V("exports"),Q("lt",G(V("item"),"/index"),C(2)))),
+        ("primary",At(V("mix"),C(0))),
+        ("stems",Map(Filter(V("exports"),Q("ge",G(V("item"),"/index"),C(2))),stem_final,"artifact"))],
+        Merge(V("result"),R(
+            artifacts=Concat(V("exports"),G(state,"/artifacts")),
             objects=Concat(Map(G(V("result"),"/objects"),T(Q("eq",G(V("item"),"/id"),At(G(V("result"),"/outputs"),C(0))),
-                Merge(V("item"),R(payload=Merge(G(V("item"),"/payload"),R(sameTimeOrigin=C(True),
-                    stems=Map(V("stems"),R(object=G(V("stem"),"/object/id"),id=G(V("stem"),"/object/payload/sourceRole")),"stem"))))),V("item"))),
-                Map(V("stems"),G(V("item"),"/object"))),
-            outputs=Concat(G(V("result"),"/outputs"),Map(V("stems"),G(V("item"),"/object/id")))))))
+                Merge(V("item"),R(payload=Merge(G(V("item"),"/payload"),R(sameTimeOrigin=C(True),mime=G(V("primary"),"/mime"),
+                    resource=G(V("primary"),"/id"),exports=Map(V("mix"),export_row(V("item"))),
+                    stems=Map(V("stems"),R(object=G(V("stem"),"/id"),id=G(V("stem"),"/payload/sourceRole")),"stem"))))),V("item"))),V("stems")),
+            outputs=Concat(G(V("result"),"/outputs"),Map(V("stems"),G(V("item"),"/id")))))))
     retained_ids=Map(describe,G(V("item"),"/artifact"))
     audio_ready=Both({"op":"not","value":first},Q("eq",G(V("state"),"/offset"),G(V("state"),"/totalSamples")))
     progress=R(state=C("incomplete-long-sound-candidate"),sampleOffset=G(V("next"),"/offset"),totalSamples=G(V("next"),"/totalSamples"),
@@ -357,19 +375,24 @@ def sound_task_program(namespace,plan,entries,functions):
         ("masterReady",Q("ne",G(V("state"),"/finalization",C(None)),C(None))),
         ("supported",T(V("masterReady"),call("supported-fingerprints",V("state")),C([]))
             if "music_fingerprint_verify_stream" in entries else C([])),
+        ("exportCount",Z("add",C(2),Len(G(V("state"),"/score/sources")))),
         ("finalizationScope",Require(T(V("masterReady"),Both(V("audioReady"),
             Q("eq",G(V("state"),"/finalization/index"),Len(G(V("state"),"/finalization/observations"))),
-            Q("le",G(V("state"),"/finalization/index"),audit_count)),C(True)),C(True),
+            Q("le",G(V("state"),"/finalization/index"),audit_count),
+            Q("eq",G(V("state"),"/finalization/exportIndex",C(0)),Len(G(V("state"),"/finalization/artifacts",C([])))),
+            Q("le",G(V("state"),"/finalization/exportIndex",C(0)),V("exportCount"))),C(True)),C(True),
             "exact-contiguous-long-Sound-finalization-journal")),
-        ("complete",Both(V("masterReady"),Q("eq",G(V("state"),"/finalization/index",C(0)),audit_count))),
+        ("auditReady",Both(V("masterReady"),Q("eq",G(V("state"),"/finalization/index",C(0)),audit_count))),
+        ("complete",Both(V("auditReady"),Q("eq",G(V("state"),"/finalization/exportIndex",C(0)),V("exportCount")))),
         ("next",T(first,V("state"),T(V("audioReady"),T(V("masterReady"),
-            T(V("complete"),V("state"),call("audit-next",V("state"),context,V("supported"))
-                if "music_fingerprint_verify_stream" in entries else V("state")),
+            T(V("auditReady"),T(V("complete"),V("state"),call("encode-next",V("state"),context,V("scope"))),
+                call("audit-next",V("state"),context,V("supported")) if "music_fingerprint_verify_stream" in entries else V("state")),
             call("prepare-finalization",V("state"),context)),call("step",V("state"),V("scope"),I("/operationSeed"))))),
         ("result",T(V("complete"),call("finish",V("state"),V("scope"),context),progress))],
         R(protocol=C("asterion.continuation/1"),status=T(V("complete"),C("completed"),C("yielded")),
             phase=T(V("complete"),C("complete-mastered-long-sound-candidate"),T(first,C("retained-complete-form"),
-                T(V("audioReady"),T(V("masterReady"),C("retained-one-originality-comparison"),C("retained-complete-mastering")),
+                T(V("audioReady"),T(V("masterReady"),T(V("auditReady"),C("retained-one-conventional-export"),
+                    C("retained-one-originality-comparison")),C("retained-complete-mastering")),
                     C("retained-continuous-acoustic-window")))),
             nativeState=V("result"),continuation=T(V("complete"),C(None),R(schema=C("asterion.long-sound-continuation/1"),scope=V("scope"),sound=V("next"))),retainedArtifacts=retained_ids))
     authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),Q("eq",G(context,"/protocol"),C("asterion.task-context/1")),Q("eq",G(context,"/authenticated"),C(True)),
