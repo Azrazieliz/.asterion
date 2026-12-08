@@ -284,12 +284,16 @@ public final class PackageView extends View implements AutoCloseable {
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>>> driverControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.SeekBar>>> periodControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,EditText>>> intensityControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>>> featureControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.Spinner>> themeControls=new java.util.LinkedHashMap<>();
             if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
                 JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");
                 if(fixedInputs!=null&&fixedInputs.has(id)){android.widget.TextView note=new android.widget.TextView(getContext());note.setText(slot.optString("label",id)+": bound by this operation");form.addView(note);continue;}
                 java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>> byOffer=new java.util.ArrayList<>();driverControls.put(id,byOffer);
                 java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.SeekBar>> periodsByOffer=new java.util.ArrayList<>();periodControls.put(id,periodsByOffer);
                 java.util.ArrayList<java.util.LinkedHashMap<String,EditText>> intensitiesByOffer=new java.util.ArrayList<>();intensityControls.put(id,intensitiesByOffer);
+                java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>> featuresByOffer=new java.util.ArrayList<>();featureControls.put(id,featuresByOffer);
+                java.util.ArrayList<android.widget.Spinner> themesByOffer=new java.util.ArrayList<>();themeControls.put(id,themesByOffer);
                 android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(slot.optString("label",id));form.addView(heading);
                 JSONArray compatible=slot.getJSONArray("offers");java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
                 for(int j=0;j<compatible.length();j++){
@@ -358,10 +362,44 @@ public final class PackageView extends View implements AutoCloseable {
                         driverPane.addView(driverParameters);
                         item.setOnCheckedChangeListener((button,checked)->driverParameters.setVisibility(checked?View.VISIBLE:View.GONE));
                     }
+                    java.util.LinkedHashMap<String,android.widget.CheckBox> features=new java.util.LinkedHashMap<>();featuresByOffer.add(features);
+                    JSONArray knowledge=offer.optJSONArray("knowledgeChoices");android.widget.Spinner versions=null;
+                    if("characterSources".equals(id)&&knowledge!=null){
+                        EditText filter=new EditText(getContext());filter.setSingleLine(true);filter.setHint("Find a Character feature");filter.setContentDescription("Find actual Character features");
+                        driverPane.addView(filter);
+                        android.widget.TextView count=new android.widget.TextView(getContext());count.setText("0 selected");driverPane.addView(count);
+                        java.util.LinkedHashMap<String,String> search=new java.util.LinkedHashMap<>();
+                        Runnable updateCount=()->{int n=0;for(android.widget.CheckBox field:features.values())if(field.isChecked())n++;count.setText(n+" selected");};
+                        for(int k=0;k<knowledge.length();k++){
+                            JSONObject feature=knowledge.getJSONObject(k);String key=feature.getString("id");
+                            android.widget.CheckBox field=new android.widget.CheckBox(getContext());String label=feature.optString("label",key);
+                            field.setText(label);field.setContentDescription(label);features.put(key,field);
+                            search.put(key,(label+" "+feature.optString("role","")+" "+key).toLowerCase(java.util.Locale.ROOT));driverPane.addView(field);
+                            field.setOnCheckedChangeListener((button,checked)->updateCount.run());
+                        }
+                        filter.addTextChangedListener(new android.text.TextWatcher(){
+                            public void beforeTextChanged(CharSequence value,int start,int count,int after){}
+                            public void onTextChanged(CharSequence value,int start,int before,int count){
+                                String query=value.toString().trim().toLowerCase(java.util.Locale.ROOT);
+                                for(java.util.Map.Entry<String,android.widget.CheckBox> row:features.entrySet())row.getValue().setVisibility(search.get(row.getKey()).contains(query)?View.VISIBLE:View.GONE);
+                            }
+                            public void afterTextChanged(android.text.Editable editable){}
+                        });
+                    }else if("themeSource".equals(id)&&knowledge!=null){
+                        versions=new android.widget.Spinner(getContext());java.util.ArrayList<String> labels=new java.util.ArrayList<>();labels.add("Choose version");
+                        for(int k=0;k<knowledge.length();k++){JSONObject version=knowledge.getJSONObject(k);labels.add(version.optString("label",version.getString("id")));}
+                        versions.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));
+                        versions.setContentDescription("Exact Theme version");driverPane.addView(versions);
+                        android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Construct the first verified feasible native state within the actual search grant.");driverPane.addView(note);
+                    }else if("styleKnowledgeSource".equals(id)){
+                        android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Apply this Art Style to the actual selected native subject or constructed Theme.");driverPane.addView(note);
+                    }
+                    themesByOffer.add(versions);
+                    final boolean selectableContext=!features.isEmpty()||versions!=null||"styleKnowledgeSource".equals(id);
                     form.addView(driverPane);
                     choice.setOnCheckedChangeListener((button,checked)->{
                         if(checked&&!slot.optBoolean("multiple"))for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);
-                        driverPane.setVisibility(checked&&!driverChoices.isEmpty()?View.VISIBLE:View.GONE);
+                        driverPane.setVisibility(checked&&(!driverChoices.isEmpty()||selectableContext)?View.VISIBLE:View.GONE);
                     });
                 }
                 if(compatible.length()==0){android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Attach a compatible Knowledge file to make a selection.");form.addView(note);}
@@ -403,6 +441,7 @@ public final class PackageView extends View implements AutoCloseable {
                     JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");JSONArray selected=new JSONArray(),compatible=slot.getJSONArray("offers");
                     java.util.ArrayList<android.widget.CheckBox> choices=cooperationControls.get(id);
                     if(choices==null)continue; // signed fixed input
+                    JSONArray selectedFeatures=new JSONArray();JSONObject selectedTheme=null;
                     for(int j=0;j<choices.size();j++)if(choices.get(j).isChecked()){
                         JSONObject offer=compatible.getJSONObject(j),handle=new JSONObject();
                         for(String key:new String[]{"namespace","revision","operation","lease","lease_epoch","generation","selector","binding","object"})if(offer.has(key))handle.put(key,offer.get(key));
@@ -437,8 +476,25 @@ public final class PackageView extends View implements AutoCloseable {
                             }
                             if(intensities.length()>0)handle.put("intensities",intensities);
                         }
+                        if("characterSources".equals(id)){
+                            java.util.LinkedHashMap<String,android.widget.CheckBox> features=featureControls.get(id).get(j);int n=0;
+                            for(java.util.Map.Entry<String,android.widget.CheckBox> feature:features.entrySet())if(feature.getValue().isChecked()){
+                                selectedFeatures.put(new JSONObject().put("namespace",offer.getString("namespace")).put("revision",offer.getString("revision"))
+                                    .put("feature",feature.getKey()).put("representation",JSONObject.NULL).put("conditioningPaths",new JSONArray()));n++;
+                            }
+                            if(n==0)throw new IOException("Choose actual features of each selected Character.");
+                        }else if("themeSource".equals(id)){
+                            android.widget.Spinner versions=themeControls.get(id).get(j);
+                            if(versions==null||versions.getSelectedItemPosition()<=0)throw new IOException("Choose an actual Theme version.");
+                            JSONObject search=offer.getJSONObject("themeSearch");String version=offer.getJSONArray("knowledgeChoices").getJSONObject(versions.getSelectedItemPosition()-1).getString("id");
+                            selectedTheme=new JSONObject(search.toString()).put("version",version).put("context",new JSONObject()).put("conditioningPaths",new JSONArray()).put("directRealization","conditioning");
+                        }
                         selected.put(handle);
                     }
+                    if("characterSources".equals(id))inputs.put("characterSelections",selectedFeatures);
+                    else if("themeSource".equals(id))inputs.put("themeSelection",selectedTheme==null?JSONObject.NULL:selectedTheme);
+                    else if("styleKnowledgeSource".equals(id))inputs.put("styleSelection",selected.length()==0?JSONObject.NULL:new JSONObject()
+                        .put("subject",JSONObject.NULL).put("subjectPath","").put("protectedFeatures",new JSONArray()).put("conditioningPaths",new JSONArray()).put("directRealization","conditioning"));
                     if(slot.optBoolean("required")&&selected.length()==0)throw new IOException("Choose "+slot.optString("label",id));
                     if(!slot.optBoolean("multiple")&&selected.length()>1||slot.has("maximumSelections")&&selected.length()>slot.getInt("maximumSelections"))throw new IOException("Too many files selected for "+slot.optString("label",id));
                     inputs.put(id,slot.optBoolean("multiple")?selected:selected.length()==0?JSONObject.NULL:selected.get(0));
