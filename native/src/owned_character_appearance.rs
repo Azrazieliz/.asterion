@@ -216,9 +216,12 @@ fn distinct_indices(views:&[&Support<'_>],b:&mut Budget,c:&AtomicBool)->Result<V
     Ok(distinct)
 }
 pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],triangles:&[[usize;3]],policy:&'a Value,
-    component:&str,near:f64,infer_color:bool,infer_texture:bool,semantic_layer:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    component:&str,near:f64,infer_color:bool,infer_texture:bool,continue_texture:bool,semantic_layer:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let settings=Settings::read(policy)?;
+    if continue_texture&&(!infer_texture||semantic_layer.is_null()){
+        return Err("E_SCOPE: inferred texture continuity requires enrolled texture and actual independently supported semantic layer".into());
+    }
     let mut remaining=settings.maximum_samples;
     let mut semantic=if semantic_layer.is_null(){None}else{
         let checked=semantic_regions::Settings::read(&policy["semanticRegions"],semantic_layer)?;
@@ -383,7 +386,7 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
     };
     let semantic=if let Some(regions)=semantic{regions.finish(triangles,b,c)?}else{Value::Null};
     let texture=if let Some(field)=texture{
-        let mut field=field.finish(b,c)?;field["calibrationSha256"]=json!(calibration);field
+        let mut field=field.finish(continue_texture,&semantic,vertices,triangles,b,c)?;field["calibrationSha256"]=json!(calibration);field
     }else{Value::Null};
     Ok(json!({"schema":"asterion.character-surface-diffuse-field/1","colorSpace":"linear-srgb","semanticRegions":semantic,"texture":texture,
         "state":if supported==0{"unresolved"}else if supported==triangles.len(){"all-faces-supported"}else{"partially-supported"},
@@ -422,7 +425,7 @@ mod tests{
         let policy=json!({"maximumSamples":24,"minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
             "maximumRegistrationErrorMetres":0.01,"maximumDepthIntervalMetres":0.02,
             "maximumFitChannelError":0.025,"maximumHeldoutChannelError":0.025,"maximumCalibratedChannelUncertainty":0.01});
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,&Value::Null,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,false,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(result["state"],"partially-supported");
         assert_eq!(result["faceMaterials"],json!([0,null]));
         assert!((result["materials"][0]["linearRgb"][0].as_f64().unwrap()-0.41).abs()<1e-12);
@@ -430,16 +433,16 @@ mod tests{
         assert_eq!(result["faceObservations"][0]["fitIndependentViews"],2);
         // Deliberately conflicting heldout appearance must not influence the estimate.
         for sample in sources[2]["surfaceAppearance"]["samples"].as_array_mut().unwrap(){sample["linearRgb"]=json!([0.6,0.2,0.1]);}
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,&Value::Null,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,false,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(result["faceMaterials"],json!([null,null]));
         assert_eq!(result["faceObservations"][0]["state"],"unresolved-heldout-diffuse-disagreement");
         // Even a claimed deeper observation cannot be reused behind a candidate occluder.
         for sample in sources[2]["surfaceAppearance"]["samples"].as_array_mut().unwrap(){sample["firstHitAxialDepthMetres"]=json!([4.999,5.001]);}
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,&Value::Null,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,false,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(result["faceMaterials"],json!([null,null]));
         // A second signed selector over identical originals is not held-out evidence.
         sources[2]["surfaceAppearance"]["sourceMediaSha256"]=sources[0]["surfaceAppearance"]["sourceMediaSha256"].clone();
-        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,&Value::Null,&mut b,&c).is_err());
+        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,true,false,false,&Value::Null,&mut b,&c).is_err());
     }
 
     #[test]
@@ -466,12 +469,12 @@ mod tests{
             "maximumFitChannelError":0.025,"maximumHeldoutChannelError":0.025,"maximumCalibratedChannelUncertainty":0.01,
             "semanticRegions":{"characterForm":"form-a","minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
                 "minimumRegisteredConfidence":0.9,"layers":{"cloth":{"features":{"cloak":"char:feature-cloak"}}}}});
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,&layer,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,false,&layer,&mut b,&c).unwrap();
         assert_eq!(result["semanticRegions"]["faceAssignments"][0]["feature"],"char:feature-cloak");
         assert!(result["semanticRegions"]["faceAssignments"][1].is_null());
         assert_eq!(result["faceMaterials"],json!([]));
         sources[2]["surfaceAppearance"]["characterForm"]=json!("other");
-        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,&layer,&mut b,&c).is_err());
+        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,false,&layer,&mut b,&c).is_err());
     }
 
 
@@ -499,13 +502,13 @@ mod tests{
             "texture":{"degree":2,"maximumSamples":40,"maximumControlPoints":6,"minimumPixelsPerFacePerView":6,
                 "minimumFitViews":2,"minimumHeldoutViews":1,"minimumRelativePivot":1e-9,
                 "maximumFitChannelError":0.01,"maximumHeldoutChannelError":0.01}});
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,true,&Value::Null,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,true,false,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(result["texture"]["state"],"partially-supported");
         assert_eq!(result["texture"]["controlExponents"][2],json!([0,2,0]));
         assert!((result["texture"]["charts"][0]["controls"][2][0].as_f64().unwrap()-0.6).abs()<1e-10);
         assert!(result["texture"]["charts"][1]["controls"].is_null());
         sources[2]["surfaceAppearance"]["samples"][0]["linearRgb"]=json!([0.75,0.2,0.3]);
-        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,true,&Value::Null,&mut b,&c).unwrap();
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,true,false,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(result["texture"]["charts"][0]["state"],"unresolved-independent-texture-disagreement");
         assert!(result["texture"]["charts"][0]["controls"].is_null());
     }

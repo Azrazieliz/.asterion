@@ -345,8 +345,12 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     let infer_color=request["inferAppearance"]==true;
     let semantic_layer=&request["semanticLayer"];
     let infer_texture=request["inferTexture"]==true;
+    let continue_texture=request["inferTextureCompletion"]==true;
+    if continue_texture&&(!infer_texture||semantic_layer.is_null()){
+        return Err("E_SCOPE: actual texture and semantic enrollment is required for inferred chart continuation".into());
+    }
     let mut first_hit=if (infer_color||infer_texture||!semantic_layer.is_null())&&qualified_mesh{
-        appearance::infer(raw,&views,&vertices,&triangles,&policy["appearance"],component,near,infer_color,infer_texture,semantic_layer,b,c)?
+        appearance::infer(raw,&views,&vertices,&triangles,&policy["appearance"],component,near,infer_color,infer_texture,continue_texture,semantic_layer,b,c)?
     }else{Value::Null};
     let semantics=first_hit.get_mut("semanticRegions").map(Value::take).unwrap_or(Value::Null);
     let texture=first_hit.get_mut("texture").map(Value::take).unwrap_or(Value::Null);

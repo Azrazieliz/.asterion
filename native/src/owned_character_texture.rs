@@ -5,6 +5,7 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
+#[path="owned_character_texture_completion.rs"]mod completion;
 type Rgb=[f64;3];
 #[derive(Clone,Copy)]pub(super) struct Sample{
     pub rgb:Rgb,pub weights:[f64;3],pub localization_error:f64,pub coverage:u8,
@@ -21,7 +22,7 @@ fn indices(degree:usize,i:usize,j:usize)->usize{
 }
 pub(super) struct Settings{
     degree:usize,controls:usize,max_samples:usize,min_pixels:usize,min_fit:usize,min_check:usize,
-    minimum_pivot:f64,fit_limit:f64,check_limit:f64,
+    minimum_pivot:f64,fit_limit:f64,check_limit:f64,completion:Option<completion::Settings>,
 }
 impl Settings{
     pub(super) fn read(scope:&Value)->Result<Self>{
@@ -33,7 +34,8 @@ impl Settings{
             min_check:count(&scope["minimumHeldoutViews"])?,
             minimum_pivot:positive(&scope["minimumRelativePivot"])?,
             fit_limit:positive(&scope["maximumFitChannelError"])?,
-            check_limit:positive(&scope["maximumHeldoutChannelError"])?};
+            check_limit:positive(&scope["maximumHeldoutChannelError"])?,
+            completion:scope.get("completion").filter(|row|!row.is_null()).map(completion::Settings::read).transpose()?};
         if result.min_fit<2||result.min_pixels<3||result.max_samples<controls||result.minimum_pivot>=1.
             ||result.fit_limit>1.||result.check_limit>1.{
             return Err("E_EVIDENCE: independently observed and numerically bounded nonuniform diffuse chart".into());
@@ -171,7 +173,7 @@ impl<'a> Collector<'a>{
                 "partition":if self.views[r.capture].heldout{"heldout"}else{"fit"}})).collect::<Vec<_>>()}))
     }
 
-    pub(super) fn finish(self,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    pub(super) fn finish(self,continue_hidden:bool,semantics:&Value,vertices:&[[f64;3]],triangles:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
         b.reserve(u64::try_from(self.faces.len())?.checked_mul(64).ok_or("E_LIMIT: native texture chart index")?)?;
         let mut charts=Vec::with_capacity(self.faces.len());let mut supported=0usize;
         for (face,rows) in self.faces.iter().enumerate(){
@@ -183,14 +185,21 @@ impl<'a> Collector<'a>{
             let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;charts.push(result);
         }
+        let continuation=if continue_hidden{
+            let settings=self.settings.completion.as_ref().ok_or("E_SCOPE: actual independently checked texture continuity enrollment")?;
+            completion::apply(&self,&mut charts,semantics,vertices,triangles,settings,b,c)?
+        }else{Value::Null};
+        let inferred=usize::try_from(continuation["inferredFaces"].as_u64().unwrap_or(0))?;
+        let total=supported.checked_add(inferred).ok_or("E_LIMIT: retained texture success count")?;
         let degree=self.settings.degree;
         b.reserve(u64::try_from(self.settings.controls)?.checked_mul(320).ok_or("E_LIMIT: texture Bernstein chart index")?)?;
         let mut exponents=Vec::new();
         for i in 0..=degree{for j in 0..=degree-i{b.charge(1,c)?;exponents.push([i,j,degree-i-j]);}}
         Ok(json!({"schema":"asterion.character-depth-diffuse-texture-field/1","surface":"per-face continuous triangular Bernstein",
-            "state":if supported==0{"unresolved"}else if supported==charts.len(){"all-faces-supported"}else{"partially-supported"},
-            "colorSpace":"linear-srgb","degree":degree,"controlExponents":exponents,"charts":charts,
-            "scope":"calibrated independently supported diffuse field of the inferred shell; no hidden or other optical property asserted",
+            "state":if total==0{"unresolved"}else if total==charts.len(){"all-faces-supported"}else{"partially-supported"},
+            "colorSpace":"linear-srgb","degree":degree,"controlExponents":exponents,"charts":charts,"continuation":continuation,
+            "independentlyFittedFaces":supported,"independentlyCheckedInferredFaces":inferred,
+            "scope":"calibrated independently supported diffuse field of the inferred shell; bounded continuation is inferred, and other optical properties remain unknown",
             "canonicalMutation":false}))
     }
 }

@@ -33,6 +33,11 @@ def hull_program(policy, witnesses, *, population=False):
             C("appearance" in policy),C(True)),C(True),"actual-enrolled-K01-depth-diffuse-policy")),
         ("texturePolicy",Require(T(Q("eq",G(V("request"),"/inferTexture",C(False)),C(True)),
             C("texture" in policy.get("appearance",{})),C(True)),C(True),"actual-enrolled-K01-registered-nonuniform-texture-policy")),
+        ("textureCompletionPolicy",Require(T(Q("eq",G(V("request"),"/inferTextureCompletion",C(False)),C(True)),
+            Both(Q("eq",G(V("request"),"/inferTexture",C(False)),C(True)),
+                Q("ne",G(V("request"),"/semanticLayer",C(None)),C(None)),
+                C("completion" in policy.get("appearance",{}).get("texture",{}))),
+            C(True)),C(True),"actual-enrolled-same-feature-hidden-texture-continuation")),
         ("semanticsPolicy",Require(T(Q("eq",G(V("request"),"/semanticLayer",C(None)),C(None)),C(True),
             Q("in",G(V("request"),"/semanticLayer"),C(list(policy.get("appearance",{}).get("semanticRegions",{}).get("layers",{}))))),
             C(True),"actual-enrolled-K01-semantic-feature-layer")),
@@ -77,7 +82,7 @@ def hull_program(policy, witnesses, *, population=False):
             ("sampleWeights",Map(w,A("div",V("item"),A("add",At(w,C(0)),At(w,C(1)),At(w,C(2)))))),
             ("controls",G(V("chart"),"/controls",C(None))),
         ],T(Q("eq",V("controls"),C(None)),R(face=face,state=G(V("chart"),"/state"),rgb=C(None)),
-            R(face=face,state=C("independently-supported-nonuniform-diffuse-chart"),colorSpace=G(field,"/colorSpace"),
+            R(face=face,state=G(V("chart"),"/state"),colorSpace=G(field,"/colorSpace"),
                 rgb=At(Fold(Range(C(0),degree),V("controls"),next_net,name="step",accumulator="net"),C(0)))))}
         return Program(L([("hull",Call("hull.solve",request)),
             ("field",G(V("hull"),"/representation/appearance",C(None))),
@@ -237,6 +242,25 @@ def install_silhouette_hull(assembly, character, authorized):
                 settings[key]=value
             if color["maximumCalibratedChannelUncertainty"]>min(settings["maximumFitChannelError"],settings["maximumHeldoutChannelError"]):
                 fail("invalid_character_hull","A calibrated texture check cannot be more certain than its admitted color measurements")
+            if texture.get("completion") is not None:
+                continuation=texture["completion"]
+                if ("semanticRegions" not in color or not isinstance(continuation,dict) or
+                    continuation.get("schema")!="asterion.character-depth-diffuse-texture-continuation-policy/1"):
+                    fail("invalid_character_hull","Inferred chart completion must use an enrolled semantic material scope")
+                fit={}
+                for key in ("maximumInferredFaces","maximumControlNodes","maximumIterations","minimumFittedBoundaryEdges"):
+                    value=continuation.get(key)
+                    if type(value) is not int or not 0<value<=2**63-1:
+                        fail("invalid_character_hull","Connected hidden-chart inference requires explicit graph and solver bounds")
+                    fit[key]=value
+                if fit["maximumInferredFaces"]>policy["maximumFaces"] or fit["maximumControlNodes"]<controls:
+                    fail("invalid_character_hull","Continuation needs an actual admitted surface and its full per-chart control domain")
+                for key in ("maximumHarmonicResidual","maximumBoundaryChannelDifference"):
+                    value=finite(continuation.get(key))
+                    if not 0<value<=1:
+                        fail("invalid_character_hull","Boundary and independent harmonic checks require normalized tolerances")
+                    fit[key]=value
+                settings["completion"]=fit
             color["texture"]=settings
         policy["appearance"]=color
     maximum=source.get("maximumComponents",1)

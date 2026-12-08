@@ -775,6 +775,15 @@ continuation. No other branch is merged or changed.
   latents instead of regenerating. General coupled nonlinear inverse
   targeting remains open; frozen short readback source is not executed.
 
+- K01 partially hidden texture gaps can now be inferred across an actual
+  connected, independently recognized same-feature region. Verified
+  neighboring chart edges seed shared Bernstein controls and a bounded
+  metric harmonic solve; every candidate face must independently pass
+  real held-out color, or the region remains unresolved atomically. Inferred
+  fields are not canonical, never seed later completion, and cannot fill
+  entirely unobserved areas. See `native/src/owned_character_texture_completion.rs`;
+  fixture source not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
