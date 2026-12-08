@@ -116,13 +116,16 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     let verdict=(||->Result<_>{
         let (pairs,hits)=bvh.surface_intersections(&faces,p.pairs,1,b,c)?;
         if !hits.is_empty(){return Err("E_UNACCEPTED: actual open depth triangles self-intersect".into());}
-        let mut checks=vec![0usize;faces.len()];let mut no_coverage=0usize;let mut max_error=0f64;
+        let mut checks=vec![0usize;faces.len()];let mut no_coverage=0usize;let mut boundary_only=0usize;let mut max_error=0f64;
+        let mut samples=Vec::new();let mut free=Vec::new();
         for sample in evidence.samples.iter().filter(|s|s.heldout){
             b.charge(128,c)?;
             let origin=*holding.get(&sample.source).ok_or("E_EVIDENCE: actual independent open surface viewing ray")?;
             let direction=sub(domain.world(sample.point)?,origin);let length=norm(direction);
             let sigma=sample.sigma*domain.size/length;
             if !sigma.is_finite()||sigma<=0.{return Err("E_EVIDENCE: actual independent ray uncertainty".into());}
+            samples.push(json!({"origin":origin,"direction":direction,"sigmaParameter":sigma,"normal":sample.normal,
+                "originalSource":sample.source,"originalPixel":sample.pixel}));
             let Some(hit)=bvh.closest(GeometricRay{origin,direction},Interval::open(0.,f64::INFINITY),&[],b,c)?else{no_coverage+=1;continue;};
             let as_sigma=|t:f64|->Result<f64>{finite((t-1.).abs()/sigma)};
             let error=as_sigma(hit.parameter_bounds[0])?.max(as_sigma(hit.parameter_bounds[1])?);
@@ -133,6 +136,7 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
                 return Err("E_UNACCEPTED: actual first-hit tangent plane disagrees with independent normal observation".into());
             }
             max_error=max_error.max(error);
+            if hit.barycentric_bounds.iter().any(|v|v[0]<=0.){boundary_only+=1;continue;}
             checks[hit.index]=checks[hit.index].checked_add(1).ok_or("E_LIMIT: actual open surface support count")?;
         }
         if checks.iter().any(|v|*v==0){
@@ -142,15 +146,16 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
             b.charge(64,c)?;
             let origin=domain.world(ray.origin)?;let end=domain.world(ray.end)?;
             let direction=sub(end,origin);
+            free.push(json!({"origin":origin,"direction":direction,"originalSource":ray.source,"originalPixel":ray.pixel}));
             if direction.iter().all(|v|*v==0.){return Err("E_EVIDENCE: open-surface free-space ray has no extent".into());}
             if bvh.closest(GeometricRay{origin,direction},Interval::closed(0.,1.),&[],b,c)?.is_some(){
                 return Err("E_UNACCEPTED: actual open surface intrudes into measured free space".into());
             }
         }
-        Ok((pairs,checks,no_coverage,max_error))
+        Ok((pairs,checks,no_coverage,boundary_only,max_error,samples,free))
     })();
     let held=bvh.resident_bytes();drop(bvh);b.release(held);
-    let(pairs,checks,no_coverage,max_error)=verdict?;
+    let(pairs,checks,no_coverage,boundary_only,max_error,samples,free)=verdict?;
     let uv=fit_pixels.iter().map(|pixel|[(*pixel%width)as f64/(width-1)as f64,(*pixel/width)as f64/(height-1)as f64]).collect::<Vec<_>>();
     let component=json!({"id":original["id"],"vertices":vertices,"triangles":faces,"normals":normals,"uv":uv,
         "material":original["material"],"weights":[],"joint_indices":[],"faceLabels":vec![role;checks.len()],
@@ -158,10 +163,91 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
             "fitPixels":fit_pixels,"heldoutHitsPerFace":checks,"maximumHeldoutRaySigma":max_error,
             "faceIndexSpace":"original world patch; subsequent sourceFaces preserve lineage",
             "canonicalFact":false,"unobservedRegionAuthority":"not constructed by this open depth operation"}});
-    Ok(json!({"component":component,"report":{"kind":"registered-open-depth-patch","supportedCells":counter,"boundaryEdges":boundary_edges,
-        "actualSelfIntersectionPairChecks":pairs,"outsideHoldoutRays":no_coverage,
+    Ok(json!({"component":component,"exportEvidence":{"component":original["id"],"maximumHeldoutRayErrorSigma":max_sigma,
+            "minimumFacingCosine":p.min_normal,"heldout":samples,"free":free,
+            "pinnedCaptures":evidence.reports.iter().map(|report|json!({"source":report["source"],"partition":report["partition"],
+                "resourcePin":report["resourcePin"]})).collect::<Vec<_>>()},
+        "report":{"kind":"registered-open-depth-patch","supportedCells":counter,"boundaryEdges":boundary_edges,
+        "actualSelfIntersectionPairChecks":pairs,"outsideHoldoutRays":no_coverage,"boundaryOnlyHoldoutRays":boundary_only,
         "eachTriangleIndependentlyObserved":true,"freeSpaceRayChecks":evidence.rays.len(),
         "maximumHeldoutRayErrorSigma":max_error,"independentAcceptance":"pending"}}))
+}
+
+// Deliberately replay the original admitted independent rays against the
+// actual prepared, material-partition-reassembled conventional geometry.
+// An initial patch result, a prior native mesh or a selected hit at a shared
+// edge does not establish a final decoded face's depth support.
+pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let cap=positive(&witness["maximumHeldoutRayErrorSigma"])?;
+    let cosine=positive(&witness["minimumFacingCosine"])?;
+    if cosine>1.||vertices.is_empty()||faces.is_empty(){return Err("E_TYPE: actual reopened open-depth mesh and angular tolerance".into());}
+    let mut capture=BTreeMap::new();
+    for row in array(&witness["pinnedCaptures"])?{
+        b.charge(64,c)?;b.reserve(128)?;
+        let index=count(&row["source"])?;
+        let pin=&row["resourcePin"];
+        digest(&pin["sha256"])?;
+        if pin["revision"].as_str().is_none_or(|v|v.is_empty()||v=="self")||
+            pin["namespace"].as_str().is_none_or(str::is_empty)||pin["object"].as_str().is_none_or(str::is_empty)||
+            !matches!(row["partition"].as_str(),Some("fit"|"heldout"))||
+            capture.insert(index,row["partition"]=="heldout").is_some(){
+            return Err("E_BINDING: exact independent original open-depth capture identity".into());
+        }
+    }
+    let baseline=b.live_bytes;
+    let result=(||->Result<Value>{
+        b.reserve(u64::try_from(faces.len())?.checked_mul(64).ok_or("E_LIMIT: actual decoded open-depth coverage table")?)?;
+        let tree=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|vertices[v])),b,c)?;
+        let mut covered=vec![0usize;faces.len()];let mut edge_only=0usize;let mut outside=0usize;let mut error=0f64;
+        for row in array(&witness["heldout"])?{
+            b.charge(128,c)?;
+            if capture.get(&count(&row["originalSource"])?)!=Some(&true){
+                return Err("E_BINDING: only original measured held-out captures may qualify final open faces".into());
+            }
+            let origin=vector(&row["origin"])?;let direction=vector(&row["direction"])?;
+            let sigma=positive(&row["sigmaParameter"])?;let normal=vector(&row["normal"])?;
+            if norm(direction)<=0.||!(0.99..=1.01).contains(&norm(normal)){
+                return Err("E_EVIDENCE: actual retained original depth ray and observed unit normal".into());
+            }
+            let Some(hit)=tree.closest(GeometricRay{origin,direction},Interval::open(0.,f64::INFINITY),&[],b,c)?
+                else{outside+=1;continue;};
+            let residual=finite((hit.parameter_bounds[0]-1.).abs().max((hit.parameter_bounds[1]-1.).abs())/sigma)?;
+            if residual>cap{return Err("E_UNACCEPTED: actual decoded open surface contradicts independently measured first-hit depth".into());}
+            let [a,z,u]=faces[hit.index].map(|i|vertices[i]);
+            let native=cross(sub(z,a),sub(u,a));
+            let aligned=dot(native,normal).abs()/norm(native);
+            if !aligned.is_finite()||aligned<cosine{
+                return Err("E_UNACCEPTED: actual decoded open-surface tangent contradicts original independent observation".into());
+            }
+            error=error.max(residual);
+            if hit.barycentric_bounds.iter().any(|v|v[0]<=0.){edge_only+=1;continue;}
+            covered[hit.index]=covered[hit.index].checked_add(1).ok_or("E_LIMIT: decoded face independent hit count")?;
+        }
+        if covered.iter().any(|v|*v==0){
+            return Err("E_UNACCEPTED: some final decoded open-surface faces lack a strictly interior independent measured first hit".into());
+        }
+        let mut free_count=0usize;
+        for row in array(&witness["free"])?{
+            b.charge(64,c)?;
+            if !capture.contains_key(&count(&row["originalSource"])?){
+                return Err("E_BINDING: actual open-surface free-space measurement is not from its original captures".into());
+            }
+            let origin=vector(&row["origin"])?;let direction=vector(&row["direction"])?;
+            if norm(direction)<=0.||tree.closest(GeometricRay{origin,direction},Interval::closed(0.,1.),&[],b,c)?.is_some(){
+                return Err("E_UNACCEPTED: actual decoded open surface contradicts signed measured free space".into());
+            }
+            free_count+=1;
+        }
+        Ok(json!({"state":"verified-reopened-open-depth-surface","decodedTriangles":faces.len(),
+            "strictInteriorHeldoutHitsPerDecodedFace":covered,"maximumHeldoutRayErrorSigma":error,"checkedFreeSpaceRays":free_count,
+            "boundaryOnlyHoldoutRays":edge_only,"outsideHoldoutRays":outside,
+            "scope":"original calibrated held-out first-hit replay against actual decoded world geometry"}))
+    })();
+    b.live_bytes=baseline;
+    let value=result?;
+    let size=crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(size)?;b.charge(size.div_ceil(16)+1,c)?;Ok(value)
 }
 
 #[cfg(test)]
@@ -177,8 +263,10 @@ mod tests{
             sample([0.32,0.23,0.5],0,1,true),sample([0.23,0.32,0.5],1,1,true),
             sample([0.36,0.33,0.5],2,1,true),sample([0.26,0.37,0.5],3,1,true),
         ],rays:vec![Ray{origin:[0.,0.,0.],end:[0.24,0.23,0.44],source:1,pixel:2,heldout:true}],
-            reports:vec![json!({"source":0,"partition":"fit","width":3,"height":3}),
-                json!({"source":1,"partition":"heldout","width":3,"height":3,"state":"source-asserted-measured"})]};
+            reports:vec![json!({"source":0,"partition":"fit","width":3,"height":3,
+                    "resourcePin":{"namespace":"fixture","object":"fitting","revision":"exact-fit","sha256":"a".repeat(64)}}),
+                json!({"source":1,"partition":"heldout","width":3,"height":3,"state":"source-asserted-measured",
+                    "resourcePin":{"namespace":"fixture","object":"checking","revision":"exact-check","sha256":"b".repeat(64)}})]};
         let sources=json!([{},{"value":{"projection":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]]}}]);
         let request=json!({"topologySource":0,"maximumPatchEdgeMetres":0.5,"maximumHeldoutRayErrorSigma":2.,"boundaryLoops":1});
         let p=Policy::read(&super::super::tests::policy()).unwrap();
@@ -187,6 +275,16 @@ mod tests{
         assert_eq!(result["report"]["boundaryEdges"],4);
         assert_eq!(result["component"]["triangles"].as_array().unwrap().len(),2);
         assert_eq!(result["report"]["eachTriangleIndependentlyObserved"],true);
+        let mut world=serde_json::from_value::<Vec<Point>>(result["component"]["vertices"].clone()).unwrap();
+        let indices=serde_json::from_value::<Vec<[usize;3]>>(result["component"]["triangles"].clone()).unwrap();
+        let retained=&result["exportEvidence"];
+        assert_eq!(observe_reopened(retained,&world,&indices,&mut b,&c).unwrap()["state"],"verified-reopened-open-depth-surface");
+        for point in &mut world{point[2]+=0.12;}
+        assert!(observe_reopened(retained,&world,&indices,&mut b,&c).is_err());
+        let mut edge_only=evidence.samples[..4].to_vec();
+        edge_only.push(sample([0.3,0.3,0.5],7,1,true));
+        let shared_edge_only=Evidence{samples:edge_only,rays:Vec::new(),reports:evidence.reports.clone()};
+        assert!(surface(&shared_edge_only,&sources,domain,&prior,&request,"fabric",&p,&mut b,&c).is_err());
         evidence.samples[4].point[2]=0.58;
         assert!(surface(&evidence,&sources,domain,&prior,&request,"fabric",&p,&mut b,&c).is_err());
     }

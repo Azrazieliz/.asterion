@@ -144,6 +144,21 @@ def _feature_match_catalog(source, policy, assembly, character, evidence, repres
                     pointer.startswith("/paths/") or pointer.startswith("/layers/") and "/paths/" in pointer):
                 fail("unscoped_character_plate_features","A feature needs a distinct exact existing native region locator")
             seen.add(feature)
+            atoms=pointer.split("/")[1:]
+            if not (len(atoms)==2 and atoms[0]=="paths" and atoms[1].isdigit() or
+                    len(atoms)==4 and atoms[0]=="layers" and atoms[1].isdigit() and atoms[2]=="paths" and atoms[3].isdigit()):
+                fail("unscoped_character_plate_features","Only exact native path slots may enter a signed feature registration")
+            register_keys={"viewBox","viewbox","transform","clip","clipPath","mask","opacity","translation","translationPixels",
+                           "scale","rotate","rotation","reflected","flipX","flipY","flip","offset","localFrame","localTransform"}
+            if register_keys.intersection(native):
+                fail("unscoped_character_plate_features","A source-view transform or clip needs exact independent registration, not isolated path copying")
+            if len(atoms)==4:
+                layer=at_pointer(native,"/layers/"+atoms[1])
+                # Keep only inheritance-free native layers in this route.
+                # Whole-scene transform and clipping need a distinct observer.
+                plain_fields={"id","name","role","label","paths","visible","description"}
+                if not isinstance(layer,dict) or set(layer)-plain_fields or layer.get("visible",True) is not True:
+                    fail("unscoped_character_plate_features","A feature in a transformed, clipped or hidden layer is not an isolated world-frame path")
             supports=[edge for edge in character["correspondences"] if edge["feature"]==feature and edge["representation"]==identity
                 and edge.get("frame")==native["frame"] and edge.get("locator",{}).get("path")==pointer and prototype in edge.get("evidence",())]
             path=at_pointer(native,pointer)

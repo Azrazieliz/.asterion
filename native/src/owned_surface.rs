@@ -213,6 +213,11 @@ pub fn prepare(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&A
     })();b.live_bytes=scope;if let Ok(value)=&result{let size=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(size.div_ceil(16)+1,c)?;b.reserve(size)?;}result
 }
 
+pub(crate) fn verify_export_with_depth(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,open_depth:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    export::verify_export_with_depth(expected,decoded,requirements,policy,open_depth,b,c)
+}
+
 pub(crate) fn verify_export_materials(expected:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     export::verify_materials(expected,decoded,b,c)
 }

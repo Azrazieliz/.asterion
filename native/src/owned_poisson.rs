@@ -18,6 +18,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_poisson_depth.rs"]mod depth;
 #[path="owned_poisson_open_patch.rs"]mod open_patch;
 pub use depth::conditioning;
+pub(crate) use open_patch::observe_reopened as observe_reopened_open_depth;
 #[cfg(test)]#[path="owned_poisson_tests.rs"]mod tests;
 type Point=[f64;3];
 fn array(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual Poisson evidence array".into())}
@@ -158,7 +159,7 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             .and_then(|v|v.checked_add(4<<20)).ok_or("E_LIMIT: actual open depth reconstruction workspace")?
     }else{p.workspace(input)?};
     b.reserve(workspace)?;
-    let result=(||->Result<Value>{let mut output=asset.clone();let mut reports=Vec::new();let mut used=BTreeSet::new();let mut consumed=BTreeSet::new();let mut remaining=p.clone();
+    let result=(||->Result<Value>{let mut output=asset.clone();let mut reports=Vec::new();let mut open_evidence=Vec::new();let mut used=BTreeSet::new();let mut consumed=BTreeSet::new();let mut remaining=p.clone();
         for row in rows{b.charge(1,c)?;let component=label(&row["component"],&p)?;if !used.insert(component.clone()){return Err("E_SCOPE: solid component was requested twice".into());}
             let selected=originals.iter().enumerate().filter(|(_,v)|v["id"].as_str()==Some(component.as_str())).collect::<Vec<_>>();if selected.len()!=1{return Err("E_SCOPE: solid replacement requires one actual named native component".into());}
             let(index,original)=selected[0];if !array(&original["weights"])?.is_empty()||!array(&original["joint_indices"])?.is_empty(){return Err("E_UNSUPPORTED: reconstructing an already bound skin requires its explicit skin-transfer fit".into());}
@@ -212,6 +213,7 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                 "protectedVertices":[],"featureEdges":[],"targetEdgeLength":row["targetEdgeLength"],"connectedComponents":row["connectedComponents"],
                 "boundaryLoops":if open{row["boundaryLoops"].clone()}else{json!(0)},"genusSum":row["genusSum"],"uvMode":"recover"});
             output["components"][index]=extracted["component"].clone();
+            if open{open_evidence.push(extracted["exportEvidence"].clone());}
             let requirements_rows=output["surfaceConstruction"]["components"].as_array_mut().ok_or("E_TYPE: existing operative surface requirements")?;
             let wanted=requirements_rows.iter_mut().filter(|r|r["component"].as_str()==Some(component.as_str())).collect::<Vec<_>>();if wanted.len()!=1{return Err("E_SCOPE: reconstructed topology target must replace exactly its own component requirements".into());}
             *wanted.into_iter().next().ok_or("E_INVARIANT: native solid requirements")?=requirements;
@@ -225,6 +227,7 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
         let unconsumed=(0..array(sources)?.len()).filter(|i|!consumed.contains(i)).collect::<Vec<_>>();
         Ok(json!({"state":"reconstructed","asset":output,"components":reports,"method":if open_only{"registered-open-depth-patches"}else if rows.iter().any(|v|v["mode"]=="open-depth-patch"){
                 "per-component-closed-solid-or-open-depth-patch"}else{"weighted-screened-poisson-conforming-FEM"},"unconsumedDepthSources":unconsumed,
+            "openDepthEvidence":if open_evidence.is_empty(){Value::Null}else{json!({"schema":"asterion.open-depth-export-evidence/1","components":open_evidence})},
             "observedVersusCompleted":"actual source samples retained; all extracted surfaces are fits or constructed completions","empiricalAcceptance":"pending"}))
     })();b.live_bytes=baseline;if let Ok(v)=&result{let n=crate::native_program::value_bytes(v,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(n.div_ceil(16)+1,c)?;b.reserve(n)?;}result
 }

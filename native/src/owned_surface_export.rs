@@ -342,6 +342,10 @@ fn decoded_containment(rows:&[SceneTriangle],domains:&[DecodedDomain],boundary:&
 }
 
 pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    verify_export_with_depth(expected,decoded,requirements,policy,&Value::Null,b,c)
+}
+pub(super) fn verify_export_with_depth(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,open_depth:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;let p=Policy::read(policy)?;let coordinate_error=tolerance(policy,"maximumExportCoordinateError")?;
     let normal_error=tolerance(policy,"maximumExportNormalError")?;let uv_error=tolerance(policy,"maximumExportUVError")?;let weight_error=tolerance(policy,"maximumExportWeightError")?;
     let source_bytes=crate::native_program::value_bytes(decoded,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -359,6 +363,15 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
         }
         if decoded.pointer("/document/extras/asterionSurfaceCorrespondence")!=expected.pointer("/extras/asterionSurfaceCorrespondence"){
             return Err("E_EXPORT: actual native seam/source correspondences did not survive the conventional container".into());}
+        let mut depth_rows=BTreeMap::new();
+        if !open_depth.is_null(){
+            if open_depth["schema"]!="asterion.open-depth-export-evidence/1"{return Err("E_TYPE: actual retained open-depth export witnesses".into());}
+            for row in array(&open_depth["components"])?{
+                b.charge(16,c)?;b.reserve(128)?;
+                let id=row["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: open-depth component binding")?;
+                if depth_rows.insert(id,row).is_some(){return Err("E_BINDING: repeated final open-depth component".into());}
+            }
+        }
         let material_observation=verify_materials(expected,decoded,b,c)?;
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
         let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;
@@ -414,10 +427,21 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
             let mut tested=0;if p.unique_uv||component["uvMode"]=="recovered"{let hierarchy=crate::native_geometry::Bvh::build(triangles.len(),8,|i|Ok(triangles[i]),b,c)?;
                 let proof=hierarchy.surface_intersections(&shared,p.pairs,1,b,c);b.release(hierarchy.resident_bytes());let(n,findings)=proof?;tested=n;
                 if !findings.is_empty(){return Err("E_EXPORT: independently decoded UVs overlap".into());}}
+            let component_id=component["id"].as_str().ok_or("E_TYPE: exact final decoded component")?;
+            let observed_depth=if let Some(row)=depth_rows.remove(component_id){
+                let extra=bytes(mesh.vertices.len(),std::mem::size_of::<[f64;3]>())?
+                    .checked_add(bytes(mesh.faces.len(),std::mem::size_of::<[usize;3]>())?).ok_or("E_LIMIT: actual decoded open-depth mesh projection")?;
+                b.reserve(extra)?;
+                let vertices=mesh.vertices.iter().map(|vertex|vertex.position).collect::<Vec<_>>();
+                let faces=mesh.faces.iter().map(|face|face.vertices).collect::<Vec<_>>();
+                let result=crate::owned_poisson::observe_reopened_open_depth(row,&vertices,&faces,b,c);
+                drop((vertices,faces));b.release(extra);result?
+            }else{Value::Null};
             let edit=actual_edit(&mesh,&check,policy,b,c)?;
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                "uvPairChecks":tested,"baseSelfIntersection":baseline,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
+                "uvPairChecks":tested,"baseSelfIntersection":baseline,"openDepthSurfaceVerification":observed_depth,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
         }
+        if !depth_rows.is_empty(){return Err("E_BINDING: actual decoded scene omitted an open-depth witness component".into());}
         // Skeleton hierarchy and bind matrices remain actual conventional
         // data; they are not satisfied by a native metadata copy alone.
         let skins=array(&decoded["skins"])?;if joints.is_empty(){if !skins.is_empty(){return Err("E_EXPORT: unexpected skin hierarchy".into());}}

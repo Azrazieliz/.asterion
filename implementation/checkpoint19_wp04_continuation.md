@@ -1248,6 +1248,15 @@ continuation. No other branch is merged or changed.
   General moving geometric frames, coupled inertia and impacts remain
   separate. Future source fixtures were not executed.
 
+- E03 now replays original independently pinned open-depth witnesses
+  against every actual final decoded GLB face after retopology/export.
+  An edge-only hit does not attest either adjacent face interior. Exact
+  authorized topology edits skip unrelated learned conditioning and retain
+  original sources as historical evidence, with separate final recheck.
+  K01 registered plate matching now rejects inherited transforms/clips it
+  cannot preserve instead of isolating them in the wrong frame. Source
+  fixtures were authored, not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
