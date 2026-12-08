@@ -208,6 +208,64 @@ impl NativeSession{
         }
         Ok(json!(choices))
     }
+    // Mirror the owned K04 protection traversal: only active depiction
+    // records/anchors, never archived source copies or provenance fields.
+    fn style_feature_ids(native:&Value,b:&mut Budget<'_>,depth:u32,out:&mut BTreeSet<String>)->Result<()>{
+        if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: native Style layer depth".into());}
+        for field in ["paths","regions","controlPoints","semanticAnchors","parts"]{
+            for row in native[field].as_array().into_iter().flatten(){
+                b.charge(1,0)?;
+                if let Some(id)=row["feature"].as_str().filter(|id|!id.is_empty()){out.insert(id.to_owned());}
+            }
+        }
+        for id in native["features"].as_object().into_iter().flat_map(|rows|rows.keys()){
+            b.charge(1,0)?;out.insert(id.clone());
+        }
+        for layer in native["layers"].as_array().into_iter().flatten(){b.branch()?;Self::style_feature_ids(layer,b,depth+1,out)?;}
+        Ok(())
+    }
+    fn retained_style_subject<'a>(&'a self,handle:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<&'a Value>{
+        if self.output_only||self.foreign_request(handle)||handle["namespace"]!=self.source.namespace()||
+            handle["revision"]!=self.source.revision()||handle.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"object"))){
+            return Err("E_SCOPE: exact local retained Style subject required".into());
+        }
+        let id=operative::field(handle,"object")?;
+        let row=self.generated.get(id).ok_or("E_REFERENT: actual retained Style subject")?;
+        if row["type"]!="media:image"||!["paths","regions","controlPoints","semanticAnchors","parts","layers","features"].iter()
+            .any(|field|row["payload"][*field].as_array().is_some_and(|rows|!rows.is_empty())||row["payload"][*field].as_object().is_some_and(|rows|!rows.is_empty())){
+            return Err("E_TYPE: actual Style subject needs native depiction, not only raster samples".into());
+        }
+        self.retained_output_right(id,&row["payload"],"local")?;
+        self.check_output_retention(&row["payload"]["consumption"],"local",cancel)?;
+        let bytes=crate::native_program::value_bytes(&row["payload"],b.limits.memory_bytes,0)?;
+        if bytes>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: complete retained Style subject".into());}
+        b.charge(bytes.div_ceil(16)+1,0)?;
+        Ok(&row["payload"])
+    }
+    fn retained_style_choices(&self,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let mut choices=Vec::new();
+        for (id,row) in self.generated.iter(){
+            b.charge(1,0)?;if row["type"]!="media:image"{continue;}
+            let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id});
+            let native=match self.retained_style_subject(&handle,b,cancel){
+                Ok(native)=>native,Err(error)=>{if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_CANCEL"){return Err(error);}continue;}
+            };
+            let mut features=BTreeSet::new();Self::style_feature_ids(native,b,0,&mut features)?;
+            let choice=json!({"handle":handle,"label":native["title"],"resource":native["resource"],"mime":native["mime"],
+                "protectedFeatureChoices":features});
+            b.output(&choice)?;choices.push(choice);
+            if choices.len()>=64{return Err("E_RESOURCE_EXHAUSTED: bounded retained Style subject choices".into());}
+        }
+        Ok(json!(choices))
+    }
+    pub(super) fn materialize_style_subject(&self,payload:&Value,inputs:&mut serde_json::Map<String,Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        if payload["contextualOperations"]["styleSelection"].is_null(){return Ok(());}
+        let Some(selection)=inputs.get_mut("styleSelection").filter(|row|!row.is_null())else{return Ok(());};
+        if selection["subjectSource"].is_null(){return Ok(());}
+        let native=self.retained_style_subject(&selection["subjectSource"],b,cancel)?;
+        if !selection["subject"].is_null()&&selection["subject"]!=*native{return Err("E_CONFLICT: explicit Style subject differs from actual retained native depiction".into());}
+        selection["subject"]=native.clone();Ok(())
+    }
     pub(super) fn action_cooperation(&self,payload:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Vec<Value>,Vec<Value>)>{
         let declared=payload["cooperationSlots"].as_array();
         if !payload["producerRole"].is_string()&&declared.is_none_or(Vec::is_empty){return Ok((Vec::new(),Vec::new()));}
@@ -269,6 +327,9 @@ impl NativeSession{
                                     "maximumFrontierStates":frontier,"solutionIndex":0});
                             }
                         }
+                    }
+                    if role=="asterion:style/native"&&payload["contextualOperations"]["styleSelection"]["sourceSlot"]==id{
+                        offer["retainedSubjectChoices"]=self.retained_style_choices(b,cancel)?;
                     }
                     selected.push(offer);
                 }
@@ -366,11 +427,11 @@ impl NativeSession{
                 b.charge(crate::native_program::value_bytes(selection,b.limits.memory_bytes,0)?.div_ceil(32)+1,0)?;
             }
         }
-        self.validate_visual_knowledge_selections(payload,inputs,&slots,contract,b)?;
+        self.validate_visual_knowledge_selections(payload,inputs,&slots,contract,b,cancel)?;
         Ok(())
     }
     fn validate_visual_knowledge_selections(&self,payload:&Value,inputs:&serde_json::Map<String,Value>,slots:&[Value],
-        contract:&operative::contracts::Contract,b:&mut Budget<'_>)->Result<()>{
+        contract:&operative::contracts::Contract,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         for (role,slot_id) in [("characterSelections","characterSources"),("themeSelection","themeSource"),("styleSelection","styleKnowledgeSource")]{
             let declaration=&payload["contextualOperations"][role];
             if declaration.is_null(){continue;}
@@ -427,11 +488,26 @@ impl NativeSession{
                     }
                 }
             }else{
-                if selection!=&json!({"subject":null,"subjectPath":"","protectedFeatures":[],"conditioningPaths":[],"directRealization":"conditioning"}){
-                    return Err("E_SCOPE: this Style selector uses the actual retained native subject or constructed Theme".into());
+                let offer=offer_for(source).ok_or("E_REVOKED: exact Art Style scope")?;
+                if selection.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"subject"|"subjectSource"|"subjectPath"|"protectedFeatures"|"conditioningPaths"|"directRealization")))||
+                    selection["subjectPath"]!=""||selection["conditioningPaths"]!=json!([])||selection["directRealization"]!="conditioning"{
+                    return Err("E_SCOPE: this Style selector uses the complete actual retained native subject or constructed Theme".into());
                 }
-                if inputs.get("themeSource").is_none_or(Value::is_null)&&inputs.get("nativeConstruction").is_none_or(Value::is_null){
-                    return Err("E_INCOMPLETE: choose an actual native subject or Theme before applying this Art Style".into());
+                let protected=selection["protectedFeatures"].as_array().ok_or("E_TYPE: actual protected Style features")?;
+                if let Some(handle)=selection.get("subjectSource").filter(|row|!row.is_null()){
+                    let row=offer["retainedSubjectChoices"].as_array().and_then(|rows|rows.iter().find(|row|row["handle"]==*handle)).ok_or("E_SCOPE: choose an actual retained Style subject")?;
+                    let actual=self.retained_style_subject(handle,b,cancel)?;
+                    if !selection["subject"].is_null()&&selection["subject"]!=*actual{return Err("E_CONFLICT: supplied Style subject differs from its retained object".into());}
+                    let mut seen=BTreeSet::new();
+                    for feature in protected{
+                        let id=feature.as_str().ok_or("E_TYPE: protected native Style feature")?;
+                        if !seen.insert(id)||row["protectedFeatureChoices"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==id)){
+                            return Err("E_REFERENT: unknown or repeated protected native Style feature".into());
+                        }
+                    }
+                }else if !selection["subject"].is_null()||!protected.is_empty()||
+                    inputs.get("themeSource").is_none_or(Value::is_null)&&inputs.get("nativeConstruction").is_none_or(Value::is_null){
+                    return Err("E_INCOMPLETE: choose an actual retained native subject or constructed Theme; no arbitrary subject records".into());
                 }
             }
         }
@@ -1200,6 +1276,8 @@ impl NativeSession{
         self.bind_audio_revision(&action,&source,q,&mut supplied,b,&cancel)?;
         validate_contextual_parameter_choices(payload,&supplied,b)?;
         self.validate_action_cooperation(payload,&supplied,&contract,b,&cancel)?;
+        self.materialize_style_subject(payload,&mut supplied,b,&cancel)?;
+        if let Some(fixed)=action["inputs"].as_object(){for(name,value)in fixed{if supplied.get(name)!=Some(value){return Err("E_PERMISSION: contextual Style selection changed signed input".into());}}}
         let creative=action["mode"]=="creative"||mechanism["payload"]["mode"]=="creative";
         let context=json!({"schema":"asterion.action-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
             "owner":{"namespace":source.namespace(),"revision":source.revision()},"object":q["object"],"action":q["action"],
