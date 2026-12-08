@@ -119,3 +119,28 @@ fn original_tile_disagreement_or_reduced_source_precision_never_publishes()->Res
     let mut reduced=profile();reduced["bitDepth"]=json!(8);let mut b=Budget::new(limits(),&cancel);
     assert!(encode(&reduced,&input,&binding,&namespace,&revision,&mut b).is_err());Ok(())
 }
+
+
+#[test]
+fn original_profile_and_hidden_rgb_survive_profiled_correction()->Result<()>{
+    use image::ImageDecoder;
+    let directory=tempfile::tempdir()?;let originals=tempfile::tempdir()?;
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+    let(mut journal,lease,binding,mut input,namespace,revision)=retained_fixture_with(
+        directory.path(),originals.path(),"profiled-png16-correction",&mut b,|i|authored_edit_tile(i*2,false))?;
+    let raw=moxcms::ColorProfile::new_display_p3().encode()?;
+    input["media"]["edit"]=explicit_edit();
+    input["media"]["edit"]["iccProfile"]=image_color::descriptor(&raw);
+    let result=encode(&profile(),&input,&binding,&namespace,&revision,&mut b)?;
+    let bytes=persist(&mut journal,&lease,&binding,&result,&mut b)?;
+    let mut decoder=image::codecs::png::PngDecoder::new(std::io::Cursor::new(&bytes))?;
+    assert_eq!(decoder.icc_profile()?,Some(raw));
+    let decoded=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba16();
+    for y in 0..3{for x in 0..5{
+        let selected=(1..4).contains(&x)&&y<2&&(x,y)!=(2,1);
+        let sample=decoded.get_pixel(x as u32,y as u32).0;
+        if !selected{assert_eq!(sample,original_code(x,y));}
+        else{assert_eq!(sample[3],65535);}
+    }}
+    Ok(())
+}
