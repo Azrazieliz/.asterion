@@ -1,5 +1,6 @@
 package org.asterion.runtime;
 
+import android.os.CancellationSignal;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
@@ -17,6 +18,7 @@ public final class NexusCanonicalActions {
     private final String nativeNamespace,providerPackage,providerSigner,authority,epoch,authorization;
     private final String researchIssuer,researchPublicKey;
     private final PrivateKey researchSigningKey;
+    private volatile ResearchSnapshotBinding researchSnapshot;
     public NexusCanonicalActions(NexusCorpusClient client,NexusCorpusStore store,String nativeNamespace,String providerPackage,
             String providerSigner,String authority,String epoch,String ownerAuthorization)throws IOException {
         this(client,store,nativeNamespace,providerPackage,providerSigner,authority,epoch,ownerAuthorization,null,null,null);
@@ -35,6 +37,88 @@ public final class NexusCanonicalActions {
             (researchIssuer!=null&&!researchIssuer.isEmpty()&&researchPublicKey!=null&&researchPublicKey.matches("[0-9a-f]{64}")&&researchSigningKey!=null),
             "E_PERMISSION: complete exact research receipt signing binding required");
         this.researchIssuer=researchIssuer;this.researchPublicKey=researchPublicKey;this.researchSigningKey=researchSigningKey;
+    }
+    private static final class ResearchSnapshotBinding {
+        final NativePackage file;final JSONObject query;final JSONArray purposes;
+        final int pageSize,maximumPages;final CancellationSignal cancellation;
+        ResearchSnapshotBinding(NativePackage file,JSONObject query,JSONArray purposes,int pageSize,int maximumPages,CancellationSignal cancellation){
+            this.file=file;this.query=query;this.purposes=purposes;this.pageSize=pageSize;this.maximumPages=maximumPages;this.cancellation=cancellation;
+        }
+    }
+    /** Optional opening-host capability for actual snapshot reconciliation.
+     * The caller supplies the authorized K07 session, exact provider query and
+     * purposes. A reopened mirror session may be rebound after a durable page.
+     * Neither a research proposal nor a file-owned mechanism may choose them. */
+    public void bindResearchSnapshot(NativePackage taxonomy,JSONObject query,JSONArray purposes,int pageSize,int maximumPages,
+            CancellationSignal cancellation)throws IOException {
+        try{
+            NexusCorpusClient.require(researchSigningKey!=null&&taxonomy!=null&&!taxonomy.hasEmbeddedLibrary()&&
+                query!=null&&purposes!=null&&purposes.length()>0&&pageSize>0&&pageSize<=512&&maximumPages>0,
+                "E_PERMISSION: separate actual external canonical snapshot capability required");
+            researchSnapshot=new ResearchSnapshotBinding(taxonomy,NexusCorpusClient.copy(query),new JSONArray(purposes.toString()),
+                pageSize,maximumPages,cancellation);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: research snapshot capability",error);}
+    }
+    private String reconcileResearchSnapshot(JSONObject report,String returned)throws Exception {
+        ResearchSnapshotBinding binding=researchSnapshot;
+        if(binding==null)return returned;
+        JSONObject admission=report.optJSONObject("admission");
+        JSONObject pending=admission==null?null:admission.optJSONObject("pending");
+        JSONObject handoff=pending==null?null:pending.optJSONObject("externalReceipt");
+        if(handoff==null)return returned;
+        JSONObject body=handoff.getJSONObject("body"),receipt=body.getJSONObject("receipt");
+        String state=receipt.getString("state");
+        if(!"committed".equals(state)&&!"unchanged".equals(state))return returned;
+        NexusCorpusClient.require(nativeNamespace.equals(body.getString("nativeNamespace"))&&authority.equals(body.getString("canonicalAuthority"))&&
+            epoch.equals(body.getString("authorityEpoch"))&&providerPackage.equals(body.getString("providerPackage"))&&providerSigner.equals(body.getString("providerSigner")),
+            "E_AUTHORITY: retained research receipt refers to another authority");
+        if(binding.cancellation!=null)binding.cancellation.throwIfCanceled();
+        String revision=receipt.getString("revision");
+        JSONObject status=new JSONObject(binding.file.request(new JSONObject().put("method","nativeCanonicalSync").put("operation","status").toString()));
+        NexusCorpusClient.require(nativeNamespace.equals(status.getString("namespace")),"E_AUTHORITY: actual mirror belongs to another K07");
+        JSONObject active=status.optJSONObject("authority");
+        if(active!=null&&active.optBoolean("completeSnapshot")&&revision.equals(active.optString("revision"))&&
+            authority.equals(active.optString("canonicalAuthority"))&&epoch.equals(active.optString("authorityEpoch"))&&
+            providerPackage.equals(active.optString("providerPackage"))&&providerSigner.equals(active.optString("providerSigner"))){
+            return report.put("snapshotReconciliation",status.put("complete",true)).toString();
+        }
+        // Mark the current view stale before importing the authenticated
+        // new snapshot. Previously admitted data remain historical only.
+        binding.file.request(new JSONObject().put("method","nativeCanonicalObserved").put("canonicalAuthority",authority)
+            .put("authorityEpoch",epoch).put("revision",revision).toString());
+        String queryDigest=NexusCorpusClient.sha256(binding.query);
+        JSONObject staged=status.optJSONObject("pending"),pin;
+        if(staged!=null){
+            JSONObject source=staged.getJSONObject("source");
+            NexusCorpusClient.require(revision.equals(source.getString("taxonomyRevision"))&&authority.equals(source.getString("canonicalAuthority"))&&
+                epoch.equals(source.getString("authorityEpoch"))&&providerPackage.equals(source.getString("providerPackage"))&&providerSigner.equals(source.getString("providerSigner")),
+                "E_CONFLICT: preserve the different signed staged mirror; explicit reconciliation required");
+            pin=store.snapshot(source.getString("id"));
+        }else{
+            pin=store.canonicalSnapshot(queryDigest,binding.purposes,authority,epoch,revision);
+            if(pin==null){
+                pin=client.begin(binding.query,binding.purposes);
+                if(!revision.equals(pin.getString("taxonomyRevision"))){
+                    client.release(pin);
+                    throw new IOException("E_REBASE_REQUIRED: provider did not grant the exact committed canonical revision");
+                }
+                store.retain(pin);
+            }
+        }
+        NexusCorpusClient.require(revision.equals(pin.getString("taxonomyRevision"))&&queryDigest.equals(pin.getString("queryDigest"))&&
+            authority.equals(pin.getString("canonicalAuthority"))&&epoch.equals(pin.getString("authorityEpoch"))&&
+            NexusCorpusClient.canonical(binding.purposes).equals(NexusCorpusClient.canonical(pin.getJSONArray("purposes"))),
+            "E_AUTHORITY: retained snapshot differs from the exact authorized query and committed revision");
+        String snapshotId=pin.getString("id");
+        JSONObject progress=store.progress(snapshotId);
+        if(!progress.getBoolean("taxonomyComplete")){
+            progress=store.advance(client,snapshotId,binding.pageSize,binding.maximumPages,true,binding.cancellation);
+            return report.put("snapshotReconciliation",new JSONObject().put("state","enumerating-authority-snapshot")
+                .put("snapshot",snapshotId).put("revision",revision).put("progress",progress).put("complete",false)).toString();
+        }
+        JSONObject mirror=new NexusCanonicalMirror(store,providerPackage,providerSigner,authority,epoch)
+            .advance(binding.file,snapshotId,binding.pageSize,binding.maximumPages,binding.cancellation);
+        return report.put("snapshotReconciliation",mirror).toString();
     }
     private JSONObject approvedMutation(JSONObject action)throws Exception {
         NexusCorpusClient.require(NexusCorpusClient.CONTRACT.equals(action.getString("contract"))&&providerPackage.equals(action.getString("providerPackage"))&&
@@ -57,7 +141,7 @@ public final class NexusCanonicalActions {
         JSONObject action=pending==null?null:pending.optJSONObject("externalRequest");
         if(action==null||researchSigningKey==null)return returned;
         JSONObject retained=pending.optJSONObject("externalReceipt");
-        if(retained!=null&&!"pending".equals(retained.getJSONObject("body").getJSONObject("receipt").getString("state")))return returned;
+        if(retained!=null&&!"pending".equals(retained.getJSONObject("body").getJSONObject("receipt").getString("state")))return reconcileResearchSnapshot(result,returned);
         NexusCorpusClient.require(request.getString("run").equals(result.getString("run"))&&nativeNamespace.equals(pending.getString("externalNamespace")),
             "E_AUTHORITY: exact pending research run and K07 binding required");
         JSONObject mutation=approvedMutation(action);
@@ -91,7 +175,8 @@ public final class NexusCanonicalActions {
             .put("run",result.getString("run")).put("expectedSequence",result.getLong("sequence")).put("receipt",handoff);
         // The native journal checks the host signature and records the
         // receipt before returning a snapshot-reconciliation obligation.
-        return file.requestDirect(accept.toString());
+        String accepted=file.requestDirect(accept.toString());
+        return reconcileResearchSnapshot(new JSONObject(accepted),accepted);
     }
     String complete(NativePackage file,String request,String returned)throws IOException {
         try{JSONObject result=new JSONObject(returned);JSONObject envelope=new JSONObject(request);
