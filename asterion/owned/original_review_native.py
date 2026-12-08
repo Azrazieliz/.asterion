@@ -88,10 +88,10 @@ def selector_program(policy):
     fragment, rule = var("fragment"), var("rule")
     path = get(fragment,"/sourcePointer")
     prefix = get(rule,"/sourcePrefix")
-    starts = and_(compare("gt",length(path),length(prefix)),
-        compare("eq",{"op":"text.slice","value":path,"start":const(0),"end":length(prefix)},prefix),
-        compare("eq",{"op":"text.slice","value":path,"start":length(prefix),
-                       "end":integer("add",length(prefix),const(1))},const("/")))
+    starts = branch(compare("gt",length(path),length(prefix)),
+        and_(compare("eq",{"op":"text.slice","value":path,"start":const(0),"end":length(prefix)},prefix),
+            compare("eq",{"op":"text.slice","value":path,"start":length(prefix),
+                           "end":integer("add",length(prefix),const(1))},const("/"))),const(False))
     applicable = and_(compare("eq",get(fragment,"/role"),get(rule,"/role")),
         or_(compare("eq",path,prefix),and_(compare("eq",get(rule,"/match"),const("descendants")),starts)))
     selected = {"op":"filter","value":const(policy["rules"]),"itemName":"rule","body":applicable}
