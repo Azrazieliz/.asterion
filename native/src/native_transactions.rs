@@ -437,7 +437,7 @@ fn coherent_value_digest(domain:&str,value:&Value,b:&mut Budget<'_>)->Result<Str
     operative::digest(domain,value)
 }
 
-fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Value>{
+fn coherent_state(q:&Value,root:&PackageAdmission,historical_pin:Option<&str>,b:&mut Budget<'_>)->Result<Value>{
     use crate::operative::{contracts,transactions::Decision};
     fn available<T>(value:Result<T>)->Result<T>{value.map_err(|error|{
         if error.to_string().starts_with("E_UNAVAILABLE:")||error.downcast_ref::<std::io::Error>().is_some_and(|e|matches!(e.kind(),std::io::ErrorKind::NotFound|std::io::ErrorKind::TimedOut|std::io::ErrorKind::WouldBlock)){
@@ -445,6 +445,8 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
         }else{error}
     })}
     let transaction=operative::field(q,"transaction")?;
+    let historical=historical_pin.is_some();
+    if let Some(pin)=historical_pin{Digest::from_str(pin)?;}
     let coordinator_journal=available(Journal::open_readonly(operative::field(q,"coordinatorJournal")?))?;
     if !coordinator_journal.has_coordinator_decision(transaction)?{return Err("E_PENDING: no durable common decision is available for this current read".into());}
     let available_memory=b.limits.memory_bytes;
@@ -474,6 +476,9 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
             .ok_or_else(||"E_TYPE: coherent prepare vote digest".into())).collect::<Result<_>>()?;
         Ok((proposals,coherent_value_digest("coherent-common-decision",&common,b)?))
     })?;
+    if historical_pin.is_some_and(|pin|pin!=common_digest.as_str()){
+        return Err("E_STALE: historical common decision differs from the exact authorized pin".into());
+    }
     drop(common);
     let common_memory=coherent_map_memory(&proposals)?.checked_add(coordinator.capacity()as u64+8192).ok_or("E_LIMIT: retained common decision")?;
     let supplied=q["participants"].as_object().ok_or("E_TYPE: explicit current-reader participant bindings")?;
@@ -501,13 +506,17 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
         available(authority.authorize(&proposal,b))?;
         for(namespace,revision)in &proposal.heads{available(authority.verify_closure(namespace,revision,&proposal.retention_roots,b))?;}
         let witnesses=available(authority.witness_state(&proposal,b))?;contracts::require_all(&proposal.obligations,&witnesses,b)?;
-        if !journal.finished_bounded(&receipt,b)?{return Err("E_PENDING: common COMMIT has not completed durable participant publication".into());}
-        let vector=journal.current_bounded(b)?;
+        let vector=if historical{
+            journal.completion_vector_bounded(&receipt,&authority,b)?
+                .ok_or("E_PENDING: exact historical completion vector is not retained for a participant")?
+        }else{
+            if !journal.finished_bounded(&receipt,b)?{return Err("E_PENDING: common COMMIT has not completed durable participant publication".into());}
+            journal.current_bounded(b)?
+        };
         let mut footprint=proposal.heads.clone();
         for guard in &proposal.reads{
-            // The original dependency assertion is checked against the exact
-            // prepared parent. An unchanged read head must still be current;
-            // changed read/write heads instead belong to the common result.
+            // Guard against the prepared parent and compare its untouched
+            // read footprint with the selected vector, never a later pin.
             available(authority.validate_read(guard,&proposal.parent,b))?;
             if !footprint.contains_key(&guard.namespace){
                 footprint.insert(guard.namespace.clone(),guard.revision.clone());
@@ -518,7 +527,9 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
         // Never relabel such unrelated heads as part of the joint decision.
         for(namespace,revision)in &footprint{
             if vector.heads.get(namespace)!=Some(revision){
-                return Err("E_PENDING: common COMMIT read/write footprint advanced; resolve a new decision or open a historical pin".into());
+                let reason=if historical{"E_INTEGRITY: retained participant completion does not cover the historical common footprint"}
+                    else{"E_PENDING: common COMMIT read/write footprint advanced; resolve a new decision or open a historical pin"};
+                return Err(reason.into());
             }
             available(authority.reader(namespace,revision,b))?;
             if heads.insert(namespace.clone(),revision.clone()).is_some_and(|previous|previous!=*revision){
@@ -528,17 +539,18 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
         let view=json!({"vector":vector,"proposalDigest":expected,"decision":"commit","heads":proposal.heads,
             "footprint":footprint,"materialized":true});
         let view_bytes=crate::native_program::value_bytes(&view,b.limits.memory_bytes,0)?;
-        let comparison_bytes=coherent_map_memory(&vector.heads)?;
+        let comparison_bytes=if historical{0}else{coherent_map_memory(&vector.heads)?};
         let added=view_bytes.checked_add(comparison_bytes).and_then(|n|n.checked_add(journal_path.len()as u64+id.len()as u64+1024))
             .ok_or("E_LIMIT: simultaneous response and comparison vectors")?;
         coherent_free(next_memory,&[added])?;
         retained=retained.checked_add(added).ok_or("E_LIMIT: coherent reader retained vectors")?;
-        participants.insert(id.clone(),view);observations.push((journal,vector));
+        participants.insert(id.clone(),view);
+        if !historical{observations.push((journal,vector));}
         Ok(())})?;
     }
-    // Two collections of unchanged monotone local vectors establish one
-    // coherent read interval. A concurrent publication causes retry, never a
-    // composite assembled from different decisions or local epochs.
+    // For current reads, two unchanged monotone local-vector collections
+    // establish one coherent interval. Historical reads have no live-vector
+    // observations: each entry came from the exact signed completion.
     let verification_memory=coherent_free(available_memory,&[common_memory,retained,coherent_map_memory(&heads)?])?;
     b.with_memory_cap(verification_memory,|b|{
         for(journal,expected)in observations{
@@ -553,10 +565,12 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
         }
         Ok(())
     })?;
-    let mut response=serde_json::Map::new();response.insert("status".into(),json!("coherent_current"));response.insert("transaction".into(),json!(transaction));
+    let mut response=serde_json::Map::new();response.insert("status".into(),json!(if historical{"coherent_historical"}else{"coherent_current"}));
+    response.insert("transaction".into(),json!(transaction));
     response.insert("coordinator".into(),json!(coordinator));response.insert("commonDecisionDigest".into(),Value::String(common_digest));
     response.insert("participants".into(),Value::Object(participants));response.insert("heads".into(),serde_json::to_value(&heads)?);
-    response.insert("coherentScope".into(),Value::Array(heads.keys().map(|namespace|Value::String(namespace.clone())).collect()));response.insert("historical".into(),json!(false));
+    response.insert("coherentScope".into(),Value::Array(heads.keys().map(|namespace|Value::String(namespace.clone())).collect()));response.insert("historical".into(),json!(historical));
+    response.insert("claimsCurrent".into(),json!(!historical));
     let response=Value::Object(response);b.output(&response)?;Ok(response)
 }
 /// Opening a joint native session uses the existing host trust and one
@@ -580,16 +594,20 @@ pub(crate) fn coherent_session_state(configuration:&Value,trust:&TrustedKeys,par
     };
     let root=PackageAdmission{files:BTreeMap::new(),trust:trust.clone(),coordinators:authorities("coordinators")?,
         independent_evaluators:authorities("independentEvaluators")?,participant:participant.into()};
-    coherent_state(configuration,&root,b)
+    coherent_state(configuration,&root,None,b)
 }
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
     let operation=operative::field(q,"operation")?;
-    let readonly=matches!(operation,"state"|"inspect"|"proposalDigest"|"prepared"|"coordinatorDecision"|"coherentState"|"completion"|"coordinatorDelivery");
+    let readonly=matches!(operation,"state"|"inspect"|"proposalDigest"|"prepared"|"coordinatorDecision"|"coherentState"|"coherentHistorical"|"completion"|"coordinatorDelivery");
     if !readonly&&q["transactionGrant"]!=true{return Err("E_PERMISSION: host transaction capability".into());}
     let journal=if readonly{Journal::open_readonly(operative::field(q,"journal")?)?}else{Journal::open(operative::field(q,"journal")?)?};let authority=admission(q)?;
     let mut budget=Budget::new(q.get("budget").map(|v|serde_json::from_value::<Limits>(v.clone())).transpose()?.unwrap_or_default(),cancel);
     match operation{
-        "coherentState"=>coherent_state(q,&authority,&mut budget),
+        "coherentState"=>coherent_state(q,&authority,None,&mut budget),
+        "coherentHistorical"=>{
+            let pin=operative::field(q,"commonDecisionDigest")?;
+            coherent_state(q,&authority,Some(pin),&mut budget)
+        }
         "state"|"inspect"=>Ok(serde_json::to_value(journal.current_bounded(&mut budget)?)?),
         "proposalDigest"=>{
             let proposal:Proposal=serde_json::from_value(q["proposal"].clone())?;

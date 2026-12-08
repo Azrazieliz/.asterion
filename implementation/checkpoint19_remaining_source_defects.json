@@ -320,7 +320,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "47b30893608ed39ef3f97297fee48ecde2cd119b",
+    "sourceCheckpointParent": "9ec0876573e9102d33d3ef5a9dc1c2685f725057",
+    "remoteHistoricalCompletion": "An explicit signed historical decision resolves retained vectors without claiming current state.",
     "remotePrepareAttestations": "Every remote prepare vote now binds its exact participant owner and durable journal.",
     "remoteDecisionDelivery": "Exact addressed remote commit evidence can be staged and replayed through the real journal.",
     "coherentReaderWorkspace": "Coherent reads reserve both encoded response and second-pass comparison vectors.",

@@ -499,5 +499,36 @@ fn authenticated_remote_outbox_replays_exact_cross_owner_decision_without_coordi
     assert_eq!(current["status"],"coherent_current");
     assert_eq!(current["heads"][a.namespace.to_string()],a.new.to_string());
     assert_eq!(current["heads"][b.namespace.to_string()],b.new.to_string());
+
+    // Advance a scoped owner through a freshly signed rollback while keeping
+    // both exact completion vectors and a caller-pinned historical common digest.
+    let old_a=Reader::open_revision(&a.path,ReadLimits::default(),a.old,|m|a.trust.authorize(m))?;
+    let current_a=Reader::open_revision(&a.path,ReadLimits::default(),a.new,|m|a.trust.authorize(m))?;
+    let mut manifest=current_a.manifest().manifest.clone();manifest.parents=vec![a.new,a.old];
+    manifest.semantic_roots=old_a.manifest().manifest.semantic_roots.clone();
+    let mut writer=Writer::append(&a.path,ReadLimits::default(),a.new,|m|a.trust.authorize(m))?;
+    let signed=SignedManifest::sign(manifest,AuthorityScope::publication(a.namespace,0),&a.key)?;
+    let next_a=signed.manifest.digest()?;
+    writer.commit(signed,|m|a.trust.authorize(m),&cancel)?;drop(writer);
+    let mut advance=proposal("subsequent-local-rollback",ja.current()?,&a,&[],&a)?;
+    advance.heads.insert(a.namespace.to_string(),next_a.to_string());
+    let mut body=serde_json::to_value(&advance)?;body.as_object_mut().ok_or("later proposal")?.remove("authority");
+    advance.authority=json!({"grants":[{"namespace":a.namespace.to_string(),"proof":proof(&a.key,"transaction-proposal",&body)?}]});
+    let advance_vote=ja.prepare(&advance,&aa,&mut budget)?;
+    let mut later=decision(&advance,&advance_vote,&a,Decision::Commit)?;
+    later.participants=BTreeMap::from([("store-a".into(),advance_vote)]);
+    let mut body=serde_json::to_value(&later)?;body.as_object_mut().ok_or("later receipt")?.remove("signature");
+    later.signature=proof(&a.key,"transaction-decision",&body)?;
+    ja.decide(&later,&aa)?;
+    assert!(request(&coherent,&cancel).unwrap_err().to_string().contains("footprint advanced"));
+    coherent["operation"]=json!("coherentHistorical");
+    coherent["commonDecisionDigest"]=json!("00".repeat(32));
+    assert!(request(&coherent,&cancel).unwrap_err().to_string().contains("historical common decision differs"));
+    coherent["commonDecisionDigest"]=current["commonDecisionDigest"].clone();
+    let historical=request(&coherent,&cancel)?;
+    assert_eq!(historical["status"],"coherent_historical");
+    assert_eq!(historical["claimsCurrent"],false);
+    assert_eq!(historical["heads"],current["heads"]);
+    assert_eq!(ja.current()?.heads[&a.namespace.to_string()],next_a.to_string());
     Ok(())
 }

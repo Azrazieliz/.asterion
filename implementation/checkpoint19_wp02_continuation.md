@@ -99,3 +99,7 @@ A coordinator durably stages its exact signed participant receipts before exposi
 ## ASRC-011: independent durable prepare votes
 
 The native transaction API creates and retains the actual independently owner-signed prepare vote. Remote outbox admission checks the entire explicit participant-to-owner mapping, current trust and exact voted proposal; an alternate signature cannot impersonate another owner. Replay and common reads recheck the signed vote set. The substituted-owner future fixture was authored only.
+
+## ASRC-011: exact historical common reads
+
+The historical common reader pins the exact signed decision and verifies each participant's actual retained completion vector, prepared proposal and materialized dependencies. After a scope changes, historical reads stay distinct from current coherence. A future cross-owner rollback fixture checks both paths and preservation of the live head.
