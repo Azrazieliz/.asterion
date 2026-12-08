@@ -40,7 +40,7 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
                 "value": R(operation=C(operation_ids[operation]), seed=seed)})}
 
     from .knowledge_methodology_archive import archive_functions
-    functions = archive_functions(methodology, namespace, invoke)
+    functions = archive_functions(methodology, namespace, invoke, profile_id=profile_id)
     archive = lambda name, *args: Call("methodology.archive." + name, *args)
 
     def changed(**fields):
