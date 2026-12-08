@@ -116,3 +116,37 @@ Base: `908f0a907c56f36f59e9bdd60b8324a01cfb03ff`. Dedicated branch: `implementat
 - `960950a`, `74ab918`, `8475949`, `dee31e0`: the retained raster action discovers the actual signed high-resolution continuation contract (nativeEdit, nativeReferenceMode, exact original extent, source input, task grant). Selected source-pixel point/radius is converted to bounded ordered scanline runs, preserving the outside, without constructing a dense full-resolution Boolean mask. Existing typed source and durable task capture are reused. Android/browser launch the durable continuation and retain the original result for comparison. This relies on WP03's actual tiled producer/source sample verification, and requires integration. No broader structural-preservation claim is made.
 
 All changes in WP08-19 through WP08-22 are source-only. No build, test, actual production execution, training, acquisition, migration, publication, device operation or canonical allocation. WP08 is not yet closed: genuine reference/paired-study controls, remaining derivative-specific structural correction and WP07 operational promotion, research/roster and final integration remain to be reconciled.
+
+## WP08 source continuation — 2026-12-08
+
+### WP08-23 — Native references and matched production studies
+
+- Reference modes and ordinary paired study forms (including Android/browser bindings) from `a3aaf07`, `8f1880e`, `4011135`, `e465e23`, `1131532`, `ad33f25`, and the then-current head `1a53a5b` are retained.
+- `63793dd`, `547818e`: the actual high-resolution study continuation can select the underlying producer's declared ordinary/request contract and signed defaults, and use the exact bound controls, original input handles and common seed for both sides. A durable study's fresh variation updates the nested seed consistently. Historical baselines remain subject to the actual ordinary producer contract and host grant; no historical baseline option is fabricated for the durable contract that does not admit it.
+- `91a2466`: generic browser RPC cannot supply host paths for native file import or contextual attachment; the existing bounded upload routes remain the browser host boundary.
+- `2fdcea76`, `9a221df`: authenticated selected-document correction cannot silently lose its captured transient original, and both ordinary and durable study binding preserve fixed signed inputs.
+
+### WP08-24 — Actual visual Knowledge selection
+
+- `f058bba`, `a014265`, `26bd8b3`, `bf7299b`, `0742027`, `28177d5`: Android/browser select actual scoped Character features and representation-specific correspondences, and actual K03 Theme versions from admitted readable source profile objects. The runtime validates these against exact source revisions and source-owned choices. Theme search uses the admitted bounded producer request, not guessed versions.
+- `48686fb`, `265c65b`, `34b9a19`, `36a03e7`: actual retained native depiction selection for Art Style, including protected feature IDs reached through the actual depiction scopes (not arbitrary provenance or raster-only subjects). The native host materializes the selected retained subject into the ordinary or durable producer request and preserves the exact subject handle; Android/browser expose actual subject and protection selections. No new Style mechanism or authority is minted.
+
+### WP08-25 — Retained Sound and Voice corrections
+
+- `683621b`, `0f1c598`, `d5ce46f`: reconcile actual shared Sound score-event and Voice selection bindings, including exact retained event/phoneme selection.
+- `3c6c0bd`, `cef1fdf`, `84ecbf5`, `5132f9e`, `66fe21a`, `b6e2262`: actual existing Sound region and Voice scoped-splice plans enroll compatible contextual correction actions. Android/browser select original and distinct actual retained alternates; the host checks source, revision, sample clock and exact interval, and the Sound selector derives sample extent from the retained pre-master stem and checks the owning mechanism's actual source/event/effect compatibility. Voice identity is scoped to the actual owner operation or autonomous E06 owner. Existing owned splice mechanisms remain the sole effect and independent preservation authorities. No new DSP implementation or broad unsupported correction claim.
+
+### WP08-26 — Retained analytic drawing structural correction
+
+- `82c3cbc`, `01b2478`, `9c6e2e9`, `4cee150`: nativeStructuralCorrection uses exact retained compatible analytic drawings, selects only an actual feature and an actual compatible alternate, and limits substitution to its exclusively incident native parameters. All other state is preserved. The actual enrolled drawing continuation performs the locked realization and checks hard constraints. Durable result admission re-derives and verifies the expected structure against the authenticated captured originals, including parameter locking, and rejects unintended changes. Android/browser expose feature/alternate selection, actual alternate preview and retained comparison. The provider enrollment must be reconciled with the integrated WP03 visual cooperation declaration, rather than replacing that declaration. This is a bounded retained-alternate route, not a general arbitrary semantic edit.
+
+### WP08-27 — Dynamic original promotion route
+
+- `829b444`: opening-host promotion grants can explicitly authorize a future retained candidate in one exact K02 namespace/revision using selectRetainedCandidate and a null digest. Actual authenticated candidate reopening derives the digest before invoking the existing independent E09 target and scoped grant. Exact host path, journal/caller, signed action and target authority remain pinned; the UI cannot mint a target, authorize arbitrary source content or allocate a canonical identity.
+
+### Closure boundary
+
+- Latest inspected shared branch: `febec2a46dc37fd299ebc5f81729dd129327678d`; latest inspected WP03/04 production branch: `2d39948a5a14c945cc66944c01969cf50ff2724a`. Both are read-only to WP08 and still evolving. Concurrent WP07 methodology commits `039057d`, `ee3b206`, `aa5d477` remain intact; see the independent WP07 continuation record. They are not WP08 work or evidence of WP07 closure.
+- WP08 remains OPEN. Integrate actual WP03/04 and shared E05/E06/E07/E08 producer contracts, preserve all independent producer bindings and reconcile versioned Motion contracts. The inspected E03/E04/E08 production declarations do not establish a general retained mesh/animation/identification structural correction contract with protected outside-scope semantics; do not manufacture a correction button or infer preservation from a changed result. Remaining producer-specific preservation and native UI coverage must be completed against real signed operations.
+- WP07 still needs operative original K01 preservation of actual selected construction, independent evaluator implementation and acceptance, native K07 owner-only admission/association, and actual research/series/roster/population workflows. WP08 cannot be declared closed on UI routes and evidence transport alone.
+- Source changes only; no builds, tests, production execution, training, acquisition, migration, publication, device operation or canonical allocation. No assertion of compile/runtime qualification, ASRC acceptance or final integration. Actual host grants and authorized independent qualification remain mandatory.
