@@ -97,6 +97,47 @@ def plate_policy(source, allowed):
     return result
 
 
+def _calibrated_registration(spec, allowed, *, source, prototype, frame, extent, form, prototype_digest):
+    if spec is None:
+        return None
+    if not isinstance(spec,dict) or spec.get("schema")!="asterion.character-calibrated-plate-registration/1":
+        fail("unscoped_character_plate_features","Cross-frame matching requires an exact signed geometric calibration policy")
+    grant=spec.get("calibrationWitness")
+    evidence=spec.get("calibrationEvidence")
+    required=("namespace","revision","object")
+    optional=("lease","lease_epoch","generation","selector","binding")
+    target=spec.get("targetExtent")
+    target_frame=spec.get("targetFrame")
+    if (not isinstance(grant,dict) or not isinstance(evidence,str) or evidence not in allowed or evidence in (source,prototype)
+            or any(not isinstance(grant.get(key),str) or not grant[key] for key in required)
+            or grant["revision"]=="self" or not grant["object"].startswith(grant["namespace"]+":")
+            or not isinstance(target,list) or len(target)!=2 or any(type(v) is not int or not 1<=v<=2**31 for v in target)
+            or not isinstance(target_frame,str) or not 0<len(target_frame)<=256):
+        fail("unscoped_character_plate_features","Use exact immutable independent calibration evidence and its actual target pixel frame")
+    fit=spec.get("fitEvidence")
+    heldout=spec.get("heldoutEvidence")
+    if (not isinstance(fit,list) or not isinstance(heldout,list) or not fit or not heldout
+            or any(not isinstance(v,str) or v not in allowed or v in (source,prototype,evidence) for v in fit+heldout)
+            or len(set(fit))!=len(fit) or len(set(heldout))!=len(heldout) or set(fit)&set(heldout)):
+        fail("unscoped_character_plate_features","Actual landmark checking must be distinct from fitting, target raster and prototype source")
+    maximum=spec.get("maximumLandmarks")
+    padding=spec.get("maximumRasterPaddingPixels")
+    if type(maximum) is not int or not 6<=maximum<=128 or max(len(fit),len(heldout))>maximum or type(padding) is not int or not 1<=padding<=32:
+        fail("invalid_character_plate_features","Signed registration and conservative uncertainty footprints require explicit bounded sizes")
+    approved={"mode":"bounded-positive-scale-plus-translation","targetFrame":target_frame,"targetExtent":target,
+        "prototypeFrame":frame,"prototypeExtent":extent,"prototypeDigest":prototype_digest,"form":form,
+        "calibrationEvidence":evidence,"fitEvidence":fit,"heldoutEvidence":heldout,
+        "maximumLandmarks":maximum,"maximumRasterPaddingPixels":padding}
+    for key in ("minimumScale","maximumScale","maximumFitErrorPixels","maximumHeldoutErrorPixels","minimumNormalizedLandmarkSpread"):
+        value=finite(spec.get(key))
+        if not 0<value<=32 or key=="minimumNormalizedLandmarkSpread" and value>=.25:
+            fail("invalid_character_plate_features","Real calibration limits must be finite within the registered pixel profile",field=key)
+        approved[key]=value
+    if approved["minimumScale"]>approved["maximumScale"]:
+        fail("invalid_character_plate_features","Contradictory physical scale limits in calibration policy")
+    return {"handle":{key:grant[key] for key in required+optional if grant.get(key) is not None},"policy":approved}
+
+
 def _feature_match_catalog(source, policy, assembly, character, evidence, representations, feature_ids):
     requested = source.get("registeredFeatureMatching")
     if requested is None:
@@ -164,10 +205,19 @@ def _feature_match_catalog(source, policy, assembly, character, evidence, repres
             path=at_pointer(native,pointer)
             if len(supports)!=1 or not isinstance(path,dict) or not path.get("id") or path.get("closed") is not True:
                 fail("unscoped_character_plate_features","A feature needs its actual independent native K01 path correspondence")
+            if register_keys.intersection(set(path)-{"opacity"}) or path.get("visible",True) is not True:
+                fail("unscoped_character_plate_features","A transformed, masked or hidden prototype path cannot be treated as an isolated registered outline")
             features.append({"feature":feature,"path":deepcopy(path)})
+        native_extent=[native["width"],native["height"]];prototype_digest=digest(native)
+        calibration=_calibrated_registration(row.get("geometricRegistration"),allowed,source=root,prototype=prototype,
+            frame=native["frame"],extent=native_extent,form=form,prototype_digest=prototype_digest)
+        geometric=calibration["policy"] if calibration is not None else None
         catalog[root]={"schema":"asterion.character-plate-feature-correspondence/1","source":root,"prototypeEvidence":prototype,
-            "representation":identity,"prototypeDigest":digest(native),"form":form,"registration":registration,
-            "extent":[native["width"],native["height"]],"frame":native["frame"],"features":features,**numeric}
+            "representation":identity,"prototypeDigest":prototype_digest,"form":form,"registration":registration,
+            "extent":geometric["targetExtent"] if geometric is not None else native_extent,
+            "frame":geometric["targetFrame"] if geometric is not None else native["frame"],"features":features,**numeric}
+        if calibration is not None:
+            catalog[root].update(calibrationHandle=calibration["handle"],geometricRegistration=geometric)
     return catalog
 
 
@@ -270,13 +320,28 @@ def compile_plate_fit(policy, matching=None):
     policy_guard = Both(Q("gt",P("maximumRegions"),C(0)),Q("gt",P("maximumSegments"),C(0)),
         Q("gt",P("maximumSamples"),C(0)),Q("gt",P("minimumNormalDeterminant"),C(0.)),
         Q("gt",P("maximumHoldoutError"),C(0.)),Q("gt",Len(P("evidence")),C(0)))
+    from .owned.production_native import scoped_request
+    from .owned.resolver_native import const, get
+    from .knowledge_providers import Entries, Obj
+    item=V("item")
+    enrolled=At(item,C(1))
+    handle=V("handle")
+    accepted=G(request,"/unseededRegionSources",C([]))
+    calibrated=L([("handle",G(enrolled,"/calibrationHandle")),
+        ("query",{"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
+            id=get(handle,"/object"),pointer=const("/payload"))}),
+        ("only",At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+            G(V("query"),"/records"),"actual-exact-signed-Character-landmark-registration"),C(0))),
+    ],Merge(enrolled,R(verifiedCalibration=G(V("only"),"/value"))))
+    match_catalog=Obj(Map(Filter(Entries(C(matching or {})),Q("in",At(item,C(0)),accepted)),
+        List(At(item,C(0)),T(Q("eq",G(enrolled,"/calibrationHandle",C(None)),C(None)),enrolled,calibrated))))
     output=L([("admission",Require(policy_guard,C(True),"actual-native-plate-construction-policy")),
         ("observedRaster",Q("ne",G(request,"/rasterEvidence",C(None)),C(None))),
         ("vectorPolicy",Require(T(Q("eq",G(request,"/traceObservedRegions",C(False)),C(True)),
             Both(V("observedRaster"),Q("ne",G(V("policy"),"/regionDiscovery/vectorContours",C(None)),C(None))),
             C(True)),C(True),"actual-owned-independent-plate-vector-tracing")),
         ("source",T(V("observedRaster"),{"op":"media.observe-plate-contours",
-            "request":Merge(request,R(featureMatchCatalog=C(matching or {}))),"policy":V("policy")},request)),
+            "request":Merge(request,R(featureMatchCatalog=match_catalog)),"policy":V("policy")},request)),
         ("frame",G(V("source"),"/frame")),("regions",G(V("source"),"/regions")),
         ("regionObservations",G(V("source"),"/regionObservations",C([]))),
         ("fitted",T(Both(Q("eq",Len(V("regions")),C(0)),Q("gt",Len(V("regionObservations")),C(0))),C([]),

@@ -1293,6 +1293,14 @@ continuation. No other branch is merged or changed.
   crossing still requires opposed measured endpoint classifications
   and a sufficiently small independent bracket. Future fixtures not run.
 
+- K01 visible region correspondence now supports an independently
+  evidenced cross-frame similarity using exact signed original raster,
+  prototype and calibration identities. It fits supported scale and
+  translation, measures work/root/lineage-disjoint held-out landmarks,
+  and restricts candidate assignment to the verified convex support.
+  Coordinate and raster-edge ambiguity are retained. Future fixtures
+  not executed; no arbitrary camera extrapolation or canon write.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
