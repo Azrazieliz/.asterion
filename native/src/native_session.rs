@@ -502,6 +502,43 @@ impl NativeSession {
     // Context choices are session-local selections of existing, signed grants.
     // The human interface never creates a lease, supplies a path, or copies a
     // grant to a different receiver merely by choosing a Knowledge card.
+    // A contextual grant is an exact signed policy already present in the
+    // receiving manifest or enrolled by the trusted opening host. A file
+    // picker supplies bytes, never permission to query/invoke the source.
+    fn context_grants(&self,namespace:Option<&str>,b:&mut Budget<'_>)->Result<BTreeMap<(String,String),Value>>{
+        let mut grants=BTreeMap::new();let mut retained=0u64;
+        let mut add=|namespace:String,revision:String,manifest:String,policy:Value,b:&mut Budget<'_>|->Result<()>{
+            if policy["activeLease"].as_str().is_none_or(str::is_empty){return Ok(());}
+            let key=(namespace.clone(),revision.clone());
+            let request=json!({"namespace":namespace,"revision":revision,"manifestChunk":manifest,"policy":policy});
+            let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?;
+            retained=retained.checked_add(extent).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: exact contextual grant catalog")?;
+            b.charge(extent.div_ceil(32)+1,0)?;
+            if let Some(previous)=grants.insert(key,request.clone()){if previous!=request{return Err("E_AMBIGUOUS: multiple policies for an exact contextual source".into());}}
+            Ok(())
+        };
+        for pin in &self.source.reader.manifest().manifest.dependencies{
+            b.charge(1,0)?;let owner=pin.namespace.to_string();
+            if namespace.is_some_and(|wanted|wanted!=owner){continue;}
+            let extent=projected_bytes(&pin.policy,b.limits.memory_bytes,0)?;
+            if extent>b.limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: contextual manifest policy".into());}
+            add(owner,pin.revision.to_string(),pin.manifest_chunk.to_string(),projection(&pin.policy)?,b)?;
+        }
+        if let Some(config)=self.task_runtime.as_ref().and_then(|host|host.get("contextGrants")).filter(|v|!v.is_null()){
+            for grant in config.as_array().ok_or("E_TYPE: opening-host contextual source grants")?{
+                b.charge(1,0)?;
+                if grant["recipient"]["namespace"]!=self.source.namespace()||grant["recipient"]["revision"]!=self.source.revision(){continue;}
+                let owner=operative::field(grant,"namespace")?;let revision=operative::field(grant,"revision")?;
+                if namespace.is_some_and(|wanted|wanted!=owner){continue;}
+                NamespaceId::from_str(owner)?;Digest::from_str(revision)?;Digest::from_str(operative::field(grant,"manifestChunk")?)?;
+                let extent=crate::native_program::value_bytes(&grant["policy"],b.limits.memory_bytes,0)?;
+                if extent>b.limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: host contextual grant policy".into());}
+                add(owner.to_owned(),revision.to_owned(),operative::field(grant,"manifestChunk")?.to_owned(),grant["policy"].clone(),b)?;
+            }
+        }
+        Ok(grants)
+    }
+
     fn context_clips(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if self.output_only||!matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Executable(_)|Profile::Knowledge(2|5))){
             return Err("E_PERMISSION: contextual Knowledge selection belongs to a human production workspace".into());
@@ -527,13 +564,10 @@ impl NativeSession {
             if self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.contains_key(&key){
                 return Err("E_CONFLICT: this exact source is already selected; detach before selecting a different grant".into());
             }
-            let pin=self.source.reader.manifest().manifest.dependencies.iter().find(|pin|pin.namespace.to_string()==namespace&&pin.revision.to_string()==revision)
-                .ok_or("E_PERMISSION: no existing signed manifest dependency for this source")?;
-            let extent=projected_bytes(&pin.policy,b.limits.memory_bytes,0)?;
-            let retained=extent.checked_mul(8).and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: context grant selection")?;
-            if retained>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: context grant selection".into());}
-            b.charge(retained.div_ceil(32)+1,0)?;
-            let request=json!({"namespace":namespace,"revision":revision,"manifestChunk":pin.manifest_chunk.to_string(),"policy":projection(&pin.policy)?});
+            let mut grants=self.context_grants(Some(&namespace),b)?;
+            let request=grants.remove(&(namespace.clone(),revision.clone())).ok_or("E_PERMISSION: no enrolled signed context policy for this source")?;
+            let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?;
+            let _retained=self.reserve_external(extent.checked_mul(8).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: context grant selection")?)?;
             b.check()?;
             return self.attach_clip(&request,cancel);
         }
@@ -545,12 +579,12 @@ impl NativeSession {
         }).transpose()?;
         if !q["after"].is_null()&&after.is_none(){return Err("E_TYPE: context choice cursor".into());}
         let manifest=&self.source.reader.manifest().manifest;
+        let grants=self.context_grants(None,b)?;
+        let grant_bytes=grants.values().try_fold(0u64,|sum,value|->Result<u64>{sum.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)
+            .ok_or_else(||"E_LIMIT: context policy catalog".into())})?;
+        let _grant_memory=self.reserve_external(grant_bytes)?;
         let clips=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?;
-        let mut keys=BTreeSet::new();
-        for pin in &manifest.dependencies{
-            b.charge(1,0)?;keys.insert((pin.namespace.to_string(),pin.revision.to_string()));
-            if (keys.len()as u64).saturating_mul(512)>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: context choice index".into());}
-        }
+        let mut keys=grants.keys().cloned().collect::<BTreeSet<_>>();
         for (consumer,consumer_revision,namespace,revision) in clips.keys(){
             b.charge(1,0)?;
             if consumer==self.source.namespace()&&consumer_revision==self.source.revision(){
@@ -567,6 +601,18 @@ impl NativeSession {
             let attached=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.contains_key(&key);
             let mut row=json!({"namespace":namespace,"revision":revision,"selected":attached,"available":false,"state":"source-unavailable"});
             if let Ok(source)=self.source_at(&namespace,&revision){
+                let manifest_grant=manifest.dependencies.iter().any(|pin|pin.namespace.to_string()==namespace&&pin.revision.to_string()==revision);
+                if !attached&&!manifest_grant{
+                    if let Some(grant)=grants.get(&(namespace.clone(),revision.clone())){
+                        // No temporary query authority is exposed until the
+                        // owner selects and the actual lease book admits it.
+                        row["title"]=grant["policy"]["title"].clone();row["purpose"]=grant["policy"]["purpose"].clone();
+                        row["profile"]=json!(source.manifest().manifest.profile.map(|p|p.to_string()));
+                        row["state"]=json!("enrolled-grant-select-to-verify");
+                        row["available"]=json!(grant["manifestChunk"]==source.manifest().chunk_digest()?.to_string());
+                    }
+                    b.output(&row)?;entries.push(row);continue;
+                }
                 let extent=router.foreign_policy_extent(&namespace,&revision,b.limits.memory_bytes)?;
                 let reservation=extent.checked_mul(8).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: context policy")?;
                 if reservation>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: context policy".into());}
@@ -595,7 +641,8 @@ impl NativeSession {
             b.output(&row)?;entries.push(row);
         }
         let result=json!({"protocol":"asterion.context-clips/1","receiverRevision":self.source.revision(),"entries":entries,"after":next,"complete":next.is_none(),
-            "scope":"existing signed dependency or independently attached host grant","receiverUnchanged":true});
+            "scope":"existing signed dependency or independently enrolled host grant","receiverUnchanged":true,
+            "maximumAttachmentBytes":self.context_attachment_limit(),"attachmentAvailable":!grants.is_empty()});
         b.output(&result)?;Ok(result)
     }
     fn contextual_clips(&self,cancel:&AtomicBool)->Result<Vec<Value>>{
@@ -859,6 +906,7 @@ impl NativeSession {
             "nativeResultCorrection"=>self.result_correction(&q,&mut b,cancel.clone()),
             "nativeAudioCorrection"=>self.retained_audio_correction(&q,&mut b,cancel.clone()),
             "nativeContextClips"=>self.context_clips(&q,&mut b,cancel.clone()),
+            "nativeContextAttach"=>self.context_attach_source(&q,&mut b,cancel.clone()),
             "nativeTask"|"nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"=>{
                 if method!="nativeTask"&&!self.edit{return Err("E_PERMISSION: host session has no construction/publication authority".into());}
                 let added=crate::native_program::value_bytes(&q,b.limits.memory_bytes,0)?.checked_add(4096)
