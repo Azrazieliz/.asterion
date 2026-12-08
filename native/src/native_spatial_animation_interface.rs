@@ -88,6 +88,25 @@ impl NativeSession{
         }
         Ok(Some(Scope{native,construction,resource,retained,operation,steps,frames,durable,format}))
     }
+    // Freeze only the original presentation descriptor for the result
+    // observer. The task already captures its actual construction through
+    // the edit's source handle. Do not copy the full original encoded movie
+    // merely to compare the presentation extent after correction.
+    pub(super) fn capture_spatial_presentation(&self,scope:&Value,request:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        if request["nativeSpatialCorrection"]!=scope["edit"]||scope["edit"]["source"]["object"]!=scope["construction"]{
+            return Err("E_INTEGRITY: scoped spatial selection differs from the native request".into());
+        }
+        let id=operative::field(scope,"source")?;
+        let original=self.spatial_animation_scope(id,b,cancel)?.ok_or("E_SCOPE: actual retained spatial presentation")?;
+        if original.construction!=operative::field(scope,"construction")?||
+            original.resource!=operative::field(scope,"resource")?{
+            return Err("E_INTEGRITY: selected spatial presentation is not its actual retained source".into());
+        }
+        let result=json!({"source":id,"construction":original.construction,"frameCount":original.native["frameCount"],
+            "width":original.native["width"],"height":original.native["height"],"duration":original.native["duration"],
+            "mime":original.native["mime"]});
+        b.output(&result)?;Ok(result)
+    }
     pub(super) fn retained_spatial_animation_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if self.output_only||self.foreign_request(q)||q["hostView"]==true||q["outputView"]==true||!self.compute||
             self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(4))||
@@ -216,9 +235,12 @@ pub(super) fn verify_spatial_task_result(spec:&TaskSpec,result:&Value,b:&mut Bud
     let output=result["outputs"].as_array().filter(|rows|rows.len()==1).ok_or("E_INCOMPLETE: actual corrected spatial animation")?;
     let output=output[0].as_str().or_else(||output[0]["object"].as_str()).ok_or("E_INTEGRITY: corrected animation output handle")?;
     let native=rows.iter().find(|row|row["id"]==output&&row["type"]=="media:animation").ok_or("E_INTEGRITY: actual corrected animation object")?;
-    let original_output=capture["records"].get(operative::field(scope,"source")?).ok_or("E_INTEGRITY: selected original animation not captured")?;
+    let original_output=&spec.context["spatialPresentation"];
+    if original_output["source"]!=scope["source"]||original_output["construction"]!=scope["construction"]{
+        return Err("E_INTEGRITY: exact original spatial presentation was not captured by the host".into());
+    }
     for field in ["frameCount","width","height","duration","mime"]{
-        if native["payload"][field]!=original_output["payload"][field]{return Err("E_SCOPE: corrected spatial animation changed the retained presentation clock or extent".into());}
+        if native["payload"][field]!=original_output[field]{return Err("E_SCOPE: corrected spatial animation changed the retained presentation clock or extent".into());}
     }
     correction_witness(prior,&current["payload"],edit,b)?;Ok(())
 }

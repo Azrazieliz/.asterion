@@ -593,6 +593,9 @@ impl NativeSession{
             if contract.inputs.contains_key("selection"){supplied.insert("selection".into(),context["selection"].clone());}
             let request=Value::Object(contract.inputs.keys().map(|name|(name.clone(),supplied.remove(name).unwrap_or(Value::Null))).collect());
             operative::contracts::require_all(&contract.preconditions,&request,b)?;
+            if context["selection"]["retainedSpatialCorrection"]["schema"]=="asterion.retained-spatial-animation-correction/1"{
+                context["spatialPresentation"]=self.capture_spatial_presentation(&context["selection"]["retainedSpatialCorrection"],&request,b,&cancel)?;
+            }
             context["transientInputs"]=self.capture_task_inputs(&request,b)?;
             if request["documentAction"]=="revise-selected"&&context["selection"]["textRange"].is_object(){
                 let handle=&request["documentSource"];
@@ -829,6 +832,12 @@ impl NativeSession{
         let restored=self.restore_task_invocation(journal,spec,q,b,cancel)?;
         let candidates=self.methodology_candidate_handles(spec,&restored,b)?;
         let mut result=self.accept_restored_production_metered(&restored,b,cancel)?;
+        if spec.context["selection"]["retainedSpatialCorrection"]["schema"]=="asterion.retained-spatial-animation-correction/1"{
+            let construction=operative::field(&result,"construction")?;
+            let actual=self.generated.get(construction).ok_or("E_INTEGRITY: verified corrected spatial construction")?;
+            result["spatialCorrectionEvidence"]=actual["payload"]["spatialRevision"]["correction"].clone();
+            result["correction"]=spec.context["selection"]["retainedSpatialCorrection"].clone();
+        }
         if !candidates.is_empty(){result["methodologyCandidates"]=json!(candidates);}
         if self.source.reader.manifest().manifest.profile==Some(Profile::Executable(8))&&spec.entry.operation.starts_with("identify/task/")&&spec.context["variationAllowed"]==true{
             result["reinspection"]=json!({"task":spec.id,"namespace":self.source.namespace(),"revision":self.source.revision(),
