@@ -455,7 +455,7 @@ pub(crate) fn decode_image(raw:&[u8],format:image::ImageFormat,maximum_frame:usi
 // The requested window is expressed in EXIF-oriented source coordinates.
 #[path="owned_png_conditioning.rs"]
 mod png_conditioning;
-pub(crate) use png_conditioning::decode_png_conditioning;
+pub(crate) use png_conditioning::{ImageByteSource,decode_png_conditioning,decode_png_conditioning_source};
 
 fn schedule_json(raw:&[u8],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use serde::Deserialize;
