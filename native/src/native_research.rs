@@ -92,25 +92,54 @@ impl NativeSession{
         array(&p,"candidates",positive(c,"maximumCandidates",4096)?)?;
         // Each candidate and discovered series title is resolved through the
         // actual signed K07 indexes. These are alternatives, never decisions.
-        let mut missing=None;
-        for name in p["placement"]["names"].as_array().into_iter().flatten(){
-            let name=name.as_str().ok_or("E_TYPE: series name")?;
-            let key=operative::digest("research-series-lookup",&json!(name))?;
-            if s["seriesLookups"].get(&key).is_none(){missing=Some((key,name.to_owned(),true));break;}
+        let mut wanted=BTreeMap::<String,(String,String)>::new();
+        let mut series_keys=BTreeSet::new();
+        let mut related_keys=BTreeSet::new();
+        let mut candidate_keys=BTreeMap::<String,BTreeSet<String>>::new();
+        let lookup_key=|code:&str,name:&str|operative::digest("research-canonical-lookup",&json!({"namespace":code,"name":name}));
+        for name in array(&p["placement"],"names",4096)?{
+            let name=name.as_str().ok_or("E_TYPE: series name")?;let key=lookup_key("SE",name)?;
+            series_keys.insert(key.clone());wanted.insert(key,("SE".into(),name.into()));
         }
-        if missing.is_none(){
-            for row in array(&p,"candidates",4096)?{
-                let key=label(row,"key",64)?;if s["canonicalMatches"].get(&key).is_none(){missing=Some((key,label(row,"name",2048)?,false));break;}
+        for relation in array(&p["placement"],"relations",32768)?{
+            if relation["contested"]==true{continue;}
+            for side in ["subject","object"]{
+                let endpoint=&relation[side];let value=match endpoint["kind"].as_str(){
+                    Some("local-source-mention")=>endpoint["anchor"]["literal"].as_str(),
+                    Some("exact-literal"|"pinned-typed-value")=>endpoint["value"].as_str(),
+                    _=>None};
+                if let Some(name)=value{let key=lookup_key("SE",name)?;related_keys.insert(key.clone());wanted.insert(key,("SE".into(),name.into()));}
             }
         }
-        if let Some((key,name,series))=missing{
-            let result=self.research_catalog(c,if series{"SE"}else{"CH"},"resolve",&name,b)?;
-            if series{object(s,"seriesLookups")?.insert(key,result);let entries=s["seriesLookups"].as_object().into_iter().flat_map(|m|m.values()).flat_map(|v|v["entries"].as_array().into_iter().flatten()).cloned().collect::<Vec<_>>();
-                let mut unique=BTreeMap::new();for row in entries{unique.insert(label(&row,"series_code",128)?,row);}
-                let state=if unique.len()==1{"alternative"}else if unique.is_empty(){"missing"}else{"ambiguous"};
-                s["canonicalMatches"]["series"]=json!({"state":state,"entries":unique.into_values().collect::<Vec<_>>(),"revision":c["taxonomy"]["revision"]});
-            }else{object(s,"canonicalMatches")?.insert(key,result);}
-            return Ok(());
+        for row in array(&p,"candidates",4096)?{
+            let candidate=label(row,"key",64)?;
+            let mut names=BTreeSet::from([label(row,"name",2048)?]);
+            for alias in array(row,"aliases",4096)?{names.insert(alias.as_str().ok_or("E_TYPE: character alias")?.to_owned());}
+            for name in names{let key=lookup_key("CH",&name)?;candidate_keys.entry(candidate.clone()).or_default().insert(key.clone());wanted.insert(key,("CH".into(),name));}
+        }
+        if wanted.len()>16384{return Err("E_RESOURCE: canonical alias lookup frontier".into());}
+        for (key,(code,name)) in &wanted{
+            b.branch()?;
+            if s["seriesLookups"].get(key).is_none(){
+                let result=self.research_catalog(c,code,"resolve",name,b)?;
+                if result["revision"]!=c["taxonomy"]["revision"]||result["complete"]!=true{return Err("E_INTEGRITY: incomplete exact canonical alias lookup".into());}
+                object(s,"seriesLookups")?.insert(key.clone(),result);return Ok(());
+            }
+        }
+        let combine=|keys:&BTreeSet<String>|->Result<Value>{
+            let mut unique=BTreeMap::new();
+            for key in keys{for row in s["seriesLookups"][key]["entries"].as_array().ok_or("E_INTEGRITY: canonical lookup entries")?{
+                unique.insert(label(row,"canonicalId",128)?,row.clone());
+            }}
+            let state=if unique.len()==1{"alternative"}else if unique.is_empty(){"missing"}else{"ambiguous"};
+            Ok(json!({"state":state,"entries":unique.into_values().collect::<Vec<_>>(),"revision":c["taxonomy"]["revision"]}))
+        };
+        let mut matches=serde_json::Map::new();
+        matches.insert("series".into(),combine(&series_keys)?);
+        matches.insert("relatedSeries".into(),combine(&related_keys)?);
+        for (candidate,keys) in &candidate_keys{matches.insert(candidate.clone(),combine(keys)?);}
+        if s["canonicalMatches"]!=Value::Object(matches.clone()){
+            s["canonicalMatches"]=Value::Object(matches);return Ok(());
         }
         let digest=operative::digest("native-research-proposal",&p)?;
         if s["proposalDigest"]!=digest{s["placementDecision"]=Value::Null;}
