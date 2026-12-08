@@ -1,5 +1,5 @@
 """Resolve a retained K01 diffuse field and fresh, registered body checks."""
-from .knowledge_character_hidden_texture import hidden_texture_functions
+from .knowledge_character_hidden_texture import hidden_texture_functions, prepare_hidden_texture
 from .knowledge_providers import At, Both, C, Call, G, L, Len, Q, R, Require, V, fail, finite
 from .owned.production_native import scoped_request
 from .owned.resolver_native import const, get
@@ -8,10 +8,28 @@ from .owned.resolver_native import const, get
 _SCHEMA="asterion.character-retained-body-appearance-policy/1"
 _CAPTURE="asterion.character-assembled-bare-body-appearance-check/1"
 
+_DIRECT="asterion.character-direct-measured-bare-body-appearance-policy/1"
+
+
+def prepare_direct_body_appearance(raw,membership,authorized,occupied):
+    if any(raw.get(name) is not None for name in ("retainedField","retainedFieldDigest","produceFieldEvidenceRoot")):
+        fail("unscoped_character_body_appearance","Select one body source mode: direct observation, source-chart transfer, or retained-field reopening")
+    root=raw.get("fitFieldEvidenceRoot")
+    if not isinstance(root,str) or not 1<=len(root)<=256 or root not in authorized or root in occupied:
+        fail("unscoped_character_body_appearance","Name the allowed new measured-body resource identity, distinct from all originals")
+    scoped={"characterForm":membership["characterForm"],"registeredStateSha256":membership["registeredPoseSha256"]}
+    policy,captures=prepare_hidden_texture({**raw,"maximumChartQueries":1},authorized,{*occupied,root},scoped,
+        source_schema=_DIRECT,assembled_body=True)
+    policy.update(component=membership["component"],bareConfigurationSha256=membership["bareConfigurationSha256"],
+        fitFieldEvidenceRoot=root,captureSchema=_CAPTURE)
+    return policy,{"retainedField":None,"captures":captures}
+
 
 def prepare_body_appearance(raw,membership,authorized,already_used):
     if raw is None:
         return None,None
+    if isinstance(raw,dict) and raw.get("schema")==_DIRECT:
+        return prepare_direct_body_appearance(raw,membership,authorized,already_used)
     if not isinstance(raw,dict) or raw.get("schema")!=_SCHEMA:
         fail("unscoped_character_body_appearance","Independent body appearance requires an actual separate retained field and fresh same-state originals")
     seen=set(already_used)

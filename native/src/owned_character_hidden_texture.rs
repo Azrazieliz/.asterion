@@ -43,7 +43,7 @@ fn occupied_sources<'a>(request:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<B
 }
 pub(super) struct View<'a>{
     pub(super) root:&'a str,work:&'a str,capture:&'a Value,width:usize,height:usize,matrix:Matrix,
-    heldout:bool,pub(super) uncertainty:f64,radius:f64,
+    pub(super) heldout:bool,pub(super) uncertainty:f64,radius:f64,
 }
 impl<'a> View<'a>{
     pub(super) fn admit(v:&'a Value,request:&Value,policy:&Value,scope:&Value,occupied:&mut BTreeSet<&'a str>,
@@ -273,7 +273,7 @@ pub(super) fn visit_registered(view:&View<'_>,policy:&Value,vertices:&[Point],tr
     if observation_residency==0{b.live_bytes=base;}else{b.release(observation_residency);}
     result
 }
-fn collect<'a>(view:&View<'a>,policy:&Value,vertices:&[Point],triangles:&[[usize;3]],eligible:&[bool],
+pub(super) fn collect<'a>(view:&View<'a>,policy:&Value,vertices:&[Point],triangles:&[[usize;3]],eligible:&[bool],
     near:f64,encoded_remaining:&mut usize,collector:&mut texture::Collector<'a>,b:&mut Budget,c:&AtomicBool)->Result<(u64,Value)>{
     let scope=b.with_live_scope(|b|->Result<(u64,Value)>{
         let n=size(&policy["coverageSubdivisions"])?;
@@ -316,7 +316,7 @@ fn collect<'a>(view:&View<'a>,policy:&Value,vertices:&[Point],triangles:&[[usize
     Ok(scope)
 }
 
-fn check_chart_edges(field:&Value,triangles:&[[usize;3]],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn check_chart_edges(field:&Value,triangles:&[[usize;3]],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let charts=values(&field["charts"],triangles.len())?;
     let degree=size(&field["degree"])?;
     if !(2..=6).contains(&degree){return Err("E_LIMIT: actual editable chart degree for shared edges".into());}

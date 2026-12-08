@@ -7,10 +7,10 @@ from .owned.resolver_native import const, get
 _SCHEMA = "asterion.character-hidden-patch-texture-policy/1"
 
 
-def prepare_hidden_texture(source, authorized, geometry_roots, occlusion):
+def prepare_hidden_texture(source, authorized, geometry_roots, occlusion, *, source_schema=_SCHEMA, assembled_body=False):
     if source is None:
         return None, None
-    if occlusion is None or not isinstance(source, dict) or source.get("schema") != _SCHEMA:
+    if occlusion is None or not isinstance(source, dict) or source.get("schema") != source_schema:
         fail("unscoped_hidden_patch_texture", "Authorize same-state appearance originals separately from the hidden-patch geometry and target occluder")
 
     def natural(record, key, low, high):
@@ -39,7 +39,7 @@ def prepare_hidden_texture(source, authorized, geometry_roots, occlusion):
         return {key: value[key] for key in required + optional if value.get(key) is not None}
 
     policy = {
-        "schema": _SCHEMA,
+        "schema": source_schema,
         "characterForm": occlusion["characterForm"],
         "registeredStateSha256": occlusion["registeredStateSha256"],
         "calibrationSha256": digest(source.get("calibrationSha256")),
@@ -89,8 +89,9 @@ def prepare_hidden_texture(source, authorized, geometry_roots, occlusion):
             "maximumCoordinateErrorMetres": real(preview, "maximumCoordinateErrorMetres", 0., 0.1),
         }
 
-    seen = {*geometry_roots, occlusion["evidenceRoot"], occlusion["originalDepthRoot"], occlusion["sha256"],
-        policy["calibrationSha256"]}
+    seen = {*geometry_roots, policy["calibrationSha256"]}
+    if not assembled_body:
+        seen.update(occlusion[key] for key in ("evidenceRoot", "originalDepthRoot", "sha256"))
     handles = set()
     captures = source.get("captures")
     if not isinstance(captures, list) or not 3 <= len(captures) <= 24:
@@ -161,6 +162,10 @@ def hidden_texture_functions(policy, capture_specs, *, capture_schema="asterion.
     from_meta = lambda name, field: G(target, f"/native{name.title()}/{field}", C(None))
     exact_pins = [Q("eq", from_meta(name, field), G(cap, f"/{name}/{field}"))
         for name in ("color", "depth") for field in ("sourceRoot", "sha256", "encodedBytes")]
+    bare_scope = [
+        Q("eq", G(target, "/bareConfigurationSha256", C(None)), C(policy["bareConfigurationSha256"])),
+        Q("eq", G(target, "/captureSurfaceScope", C(None)), C("observed-opaque-bare-body-first-hit")),
+    ] if "bareConfigurationSha256" in policy else []
     record = {
         "parameters": ["textureCapture", "textureRequest"],
         "body": L([
@@ -181,7 +186,7 @@ def hidden_texture_functions(policy, capture_specs, *, capture_schema="asterion.
             Q("eq", Len(G(target, "/extent")), C(2)),
             Q("ge", At(G(target, "/extent"), C(0)), C(1)), Q("ge", At(G(target, "/extent"), C(1)), C(1)),
             Q("le", Z("mul", At(G(target, "/extent"), C(0)), At(G(target, "/extent"), C(1))), C(policy["maximumPixelsPerView"])),
-            *exact_pins), R(record=target, capturePin=G(cap, "/witness"), color=G(cap, "/color"), depth=G(cap, "/depth")),
+            *bare_scope, *exact_pins), R(record=target, capturePin=G(cap, "/witness"), color=G(cap, "/color"), depth=G(cap, "/depth")),
             "exact-scoped-hidden-patch-color-depth-capture")),
     }
     pair = V("registeredPair")

@@ -25,7 +25,10 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
         functions.update(body_rig_functions(enrollment["independentBody"]["rigBinding"],membership_rig))
     if membership_appearance is not None:
         functions.update(body_appearance_functions(enrollment["independentBody"]["retainedAppearance"],membership_appearance))
-    bind_appearance=Q("eq",G(V("request"),"/transferIndependentBodyAppearance",C(False)),C(True))
+    transfer_appearance=Q("eq",G(V("request"),"/transferIndependentBodyAppearance",C(False)),C(True))
+    fit_appearance=Q("eq",G(V("request"),"/fitIndependentBodyAppearance",C(False)),C(True))
+    direct_field="fitFieldEvidenceRoot" in enrollment.get("independentBody",{}).get("retainedAppearance",{})
+    bind_appearance=T(transfer_appearance,C(True),fit_appearance)
     appearance_bundle=T(bind_appearance,
         Call("hull.body-appearance.all",V("request")) if membership_appearance is not None else C(None),C(None))
     bind_rig=Q("eq",G(V("request"),"/bindIndependentBodyRig",C(False)),C(True))
@@ -102,6 +105,8 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
         ("bodyAppearanceScope",Require(Both(
             T(bind_appearance,Both(infer_membership,Q("eq",G(V("request"),"/composeIndependentBody",C(False)),C(True)),
                 C(membership_appearance is not None),
+                Q("eq",fit_appearance,C(direct_field)),
+                T(fit_appearance,Q("eq",transfer_appearance,C(False)),C(True)),
                 T(C("produceFieldEvidenceRoot" in enrollment.get("independentBody",{}).get("retainedAppearance",{})),
                     Q("eq",G(V("request"),"/inferTexture",C(False)),C(True)),C(True))),C(True)),
             T(Q("eq",G(V("request"),"/independentBodyTexturePreviewSubdivisions",C(None)),C(None)),C(True),

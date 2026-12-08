@@ -324,10 +324,14 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             ||pair_policy["independentBody"]["exactSeamJoining"].is_null())
         ||request["bindIndependentBodyRig"]==true&&(!separate||request["composeIndependentBody"]!=true||pair_policy["independentBody"]["rigBinding"].is_null())
         ||request["bindIndependentBodyRig"]!=true&&!request["bodyRigBinding"].is_null()
+        ||request["fitIndependentBodyAppearance"]==true&&(!separate||request["composeIndependentBody"]!=true
+            ||request["transferIndependentBodyAppearance"]==true
+            ||pair_policy["independentBody"]["retainedAppearance"]["fitFieldEvidenceRoot"].is_null())
         ||request["transferIndependentBodyAppearance"]==true&&(!separate||request["composeIndependentBody"]!=true
             ||pair_policy["independentBody"]["retainedAppearance"].is_null()
+            ||!pair_policy["independentBody"]["retainedAppearance"]["fitFieldEvidenceRoot"].is_null()
             ||(!pair_policy["independentBody"]["retainedAppearance"]["produceFieldEvidenceRoot"].is_null()&&request["inferTexture"]!=true))
-        ||request["transferIndependentBodyAppearance"]!=true&&(!request["bodyAppearanceBinding"].is_null()
+        ||request["fitIndependentBodyAppearance"]!=true&&request["transferIndependentBodyAppearance"]!=true&&(!request["bodyAppearanceBinding"].is_null()
             ||!request["independentBodyTexturePreviewSubdivisions"].is_null()){
         return Err("E_SCOPE: require exact enrolled independently controlled pairs for this actual equipped Character hull".into());
     }
