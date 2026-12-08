@@ -35,7 +35,10 @@ fn verify_retained_document_correction(spec:&TaskSpec,result:&Value,b:&mut Budge
     // records. Do not substitute current generated state, a rendered image,
     // a source caption or a later revision at restoration time.
     let captured=&spec.context["transientInputs"];
-    let Some(source)=captured["records"].get(id)else{return Ok(());};
+    let Some(source)=captured["records"].get(id)else{
+        if spec.context["retainedDocumentCorrection"]==true{return Err("E_INCOMPLETE: protected correction lost its captured retained source".into());}
+        return Ok(());
+    };
     if captured["namespace"]!=handle["namespace"]||captured["revision"]!=handle["revision"]||source["id"]!=id{
         return Err("E_INTEGRITY: protected correction source differs from its authenticated durable input".into());
     }
@@ -527,6 +530,15 @@ impl NativeSession{
             let request=Value::Object(contract.inputs.keys().map(|name|(name.clone(),supplied.remove(name).unwrap_or(Value::Null))).collect());
             operative::contracts::require_all(&contract.preconditions,&request,b)?;
             context["transientInputs"]=self.capture_task_inputs(&request,b)?;
+            if request["documentAction"]=="revise-selected"&&context["selection"]["textRange"].is_object(){
+                let handle=&request["documentSource"];
+                if handle["namespace"]==self.source.namespace()&&handle["revision"]==self.source.revision()&&
+                    handle["object"].as_str().is_some_and(|id|self.generated.contains_key(id)){
+                    let id=operative::field(handle,"object")?;
+                    if context["transientInputs"]["records"].get(id).is_none(){return Err("E_INCOMPLETE: retained document correction requires captured original".into());}
+                    context["retainedDocumentCorrection"]=json!(true);
+                }
+            }
             let(input_descriptors,input_files)=self.task_source_inputs(b)?;context["inputFiles"]=input_descriptors;
             context["clips"]=json!(self.clips.lock().map_err(|_|"E_INTERNAL: selected task clip registry")?.iter()
                 .filter(|((receiver,revision,_,_),_)|receiver==self.source.namespace()&&revision==self.source.revision())
@@ -766,7 +778,7 @@ impl NativeSession{
             return Err("E_INTEGRITY: retained output execution origin differs from the authenticated task checkpoint".into());
         }
         verify_retained_document_correction(spec,&checkpoint.native_state,b)?;
-    super::structural_correction::verify_drawing_result(spec,&checkpoint.native_state,b)?;
+        super::structural_correction::verify_drawing_result(spec,&checkpoint.native_state,b)?;
         let mut artifacts=BTreeMap::new();
         for id in &checkpoint.artifacts{let actual=journal.artifact_info(&spec.id,Some(checkpoint.stage),id,b)?;
             if artifacts.insert(actual.name.clone(),(id.clone(),actual)).is_some(){return Err("E_IDENTITY: duplicate retained task artifact name".into());}}
