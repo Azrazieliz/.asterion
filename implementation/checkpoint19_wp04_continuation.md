@@ -3295,3 +3295,17 @@ readback release precisely their local live reservations on error or
 cancellation while preserving already observed work/read charges.
 Future source covers corrupted source chunks and interrupted nested
 reservations. No D24 runtime or product gate is asserted.
+
+### Preserve independently reopened shading morphs on exact surface splits
+
+The existing E03 seam refinement can retain authored normal and tangent
+morph fields, including targets with no position deltas. The correction
+request separately grants `preserveShadingMorphs`; each actual render
+alias must carry an identical endpoint direction law and base frame.
+Atlas aliases are not collapsed, and tangent handedness is retained.
+The conventional observer reopens all base and morph accessor rows,
+then rederives the equal-direction triplet separately at each inserted
+vertex. Future source encodes and independently reopens a shading-only
+GLB, and rejects a false midpoint or handedness. An unequal-direction,
+nonlinear or independently animated frame still needs its own
+normalization-preserving remap and comparison.

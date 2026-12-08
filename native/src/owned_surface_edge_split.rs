@@ -110,6 +110,9 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     let preserve_morph=match edits[0].get("preservePositionMorphs"){
         None=>false,Some(v)=>v.as_bool().ok_or("E_SCOPE: explicit preserved affine position morph transfer")?,
     };
+    let preserve_shading=match edits[0].get("preserveShadingMorphs"){
+        None=>false,Some(v)=>v.as_bool().ok_or("E_SCOPE: explicit preservation of native directional morph coefficients")?,
+    };
     let cap=usize::try_from(exact_u64(&scope["maximumInsertedVertices"])?)?;
     if !(1..=2).contains(&cap){return Err("E_LIMIT: a manifold split needs up to two admitted render aliases".into());}
     let labels=rows(&selection[0],"faceLabels")?;
@@ -145,7 +148,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
         .map(Vec::as_slice).unwrap_or(&[]);
     let weights=part.get("morphWeights").or_else(||part.get("morph_weights"));
     let declared_weights=weights.map(|v|v.as_array().filter(|v|v.len()==targets.len()).ok_or("E_BINDING: original position morph weights")).transpose()?;
-    if preserve_morph!=!targets.is_empty()||targets.len()>256
+    if targets.len()>256
         ||part.get("morphTargets").zip(part.get("morph_targets")).is_some_and(|(a,z)|a!=z)
         ||part.get("morphWeights").zip(part.get("morph_weights")).is_some_and(|(a,z)|a!=z){
         return Err("E_SCOPE: preserve an actually authorized and unambiguous original native position-morph basis".into());
@@ -156,12 +159,30 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
             return Err("E_BINDING: finite portable weights of actual authored position morphs".into());
         }
     }
+    let mut has_shading=false;let mut position_count=0usize;
     for target in targets{
         b.charge(32,c)?;
-        if target.as_object().is_none_or(|m|m.keys().any(|key|!matches!(key.as_str(),"id"|"positions")))||
-            rows(target,"positions")?.len()!=n{
-            return Err("E_SCOPE: actual affine position morphs, not unverified tangent or normal remapping".into());
+        if target.as_object().is_none_or(|m|m.keys().any(|key|!matches!(key.as_str(),"id"|"positions"|"normals"|"tangents")))||
+            ["positions","normals","tangents"].iter().all(|&field|target.get(field).is_none()){
+            return Err("E_SCOPE: actual affine position or exact directional morph domains".into());
         }
+        if target.get("positions").is_some(){
+            if !preserve_morph||rows(target,"positions")?.len()!=n{
+                return Err("E_SCOPE: actual complete position morph requires explicit preservation authority".into());
+            }
+            position_count+=1;
+        }
+        for field in ["normals","tangents"]{
+            if target.get(field).is_some(){
+                if !preserve_shading||rows(target,field)?.len()!=n||rows(part,field)?.len()!=n{
+                    return Err("E_SCOPE: actual complete direction morph requires explicit preservation authority".into());
+                }
+                has_shading=true;
+            }
+        }
+    }
+    if preserve_morph!=(position_count!=0)||preserve_shading!=has_shading{
+        return Err("E_SCOPE: no actual authored morph of the requested position or shading kind".into());
     }
     let topology=rows(part,"topologyVertices")?;let uv_ids=rows(part,"uvVertices")?;let source_vertices=rows(part,"sourceVertexWeights")?;
     let vertex_normals=rows(part,"normals")?;let primary_uv=rows(part,"uv")?;
@@ -333,14 +354,31 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
         }
         for (slot,target) in targets.iter().enumerate(){
             b.charge(128,c)?;
-            let deltas=rows(target,"positions")?;
-            let endpoints=[finite::<3>(&deltas[a])?,finite::<3>(&deltas[z])?];
-            if morph_witnesses[slot].replace(endpoints).is_some_and(|prior|prior!=endpoints){
-                return Err("E_BINDING: original native morph disagrees at an actual seam alias of the selected edge".into());
+            if target.get("positions").is_some(){
+                let deltas=rows(target,"positions")?;
+                let endpoints=[finite::<3>(&deltas[a])?,finite::<3>(&deltas[z])?];
+                if morph_witnesses[slot].replace(endpoints).is_some_and(|prior|prior!=endpoints){
+                    return Err("E_BINDING: original native morph disagrees at an actual seam alias of the selected edge".into());
+                }
+                let midpoint=blend(endpoints[0],endpoints[1],b,c)?;
+                for &key in &morph_keys{
+                    push(&mut output[key][slot],"positions",json!(midpoint))?;
+                }
             }
-            let midpoint=blend(endpoints[0],endpoints[1],b,c)?;
-            for &key in &morph_keys{
-                push(&mut output[key][slot],"positions",json!(midpoint))?;
+            // The runtime normalizes transformed directional attributes at
+            // their vertices. An arithmetic midpoint between two different
+            // directions is not generally a midpoint of the posed field.
+            // Copy only exactly identical authored endpoint coefficients,
+            // separately for each real render alias and its own chart.
+            for field in ["normals","tangents"]{
+                if target.get(field).is_none(){continue;}
+                b.charge(96,c)?;b.reserve(1024)?;
+                let values=rows(target,field)?;
+                let first=finite::<3>(&values[a])?;let last=finite::<3>(&values[z])?;
+                if first!=last||first.iter().any(|v|!(*v as f32).is_finite()){
+                    return Err("E_CAPABILITY: different directional morph coefficients would change the posed shading field".into());
+                }
+                for &key in &morph_keys{push(&mut output[key][slot],field,values[a].clone())?;}
             }
         }
         aliases.insert(edge,index);new_topologies.push(next_topology);new_uvs.push(uv_id);
@@ -436,11 +474,12 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     output["sourceFaces"]=Value::Array(final_sources);
     if material.is_some(){output["faceMaterials"]=Value::Array(final_materials);}
     if ownership.is_some(){output["faceOwnership"]=Value::Array(final_owners);}
-    if preserve_morph{
+    if !targets.is_empty(){
         b.reserve(4096)?;
         if output["surfacePositionMorphRefinements"].is_null(){output["surfacePositionMorphRefinements"]=json!([]);}
         let record=json!({"schema":"asterion.native-affine-position-morph-refinement/1","priorTopologyEdge":selected,
-            "insertedTopologyVertex":next_topology,"targetCount":targets.len(),"actualRenderAliases":vertex_receipts});
+            "insertedTopologyVertex":next_topology,"targetCount":targets.len(),"actualRenderAliases":vertex_receipts,
+            "preservesExactDirectionalCoefficients":has_shading});
         push(output,"surfacePositionMorphRefinements",record)?;
     }
     if !result["extras"].is_null()&&!result["extras"].is_object(){return Err("E_TYPE: actual retained E03 export correspondence extension".into());}
@@ -460,7 +499,8 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
         {"component":target,"operation":"exact-topology-edge-midpoint-subdivision","priorTopologyEdge":selected,"newTopologyVertex":next_topology,
             "renderAliases":vertex_receipts,"changedFaceIncidence":edited_faces,"retainedFaceIndicesBeforeAfter":retained_faces,
             "actualSplitEdgeIncidences":[left,right],"positionField":"unchanged in native and conventional coordinates",
-            "protectedFeatureRefinement":refinement,"exactPreservedPositionMorphTargets":targets.len(),
+            "protectedFeatureRefinement":refinement,"exactPreservedPositionMorphTargets":position_count,
+            "preservedDirectionalMorphCoefficients":has_shading,
             "scope":"original feature locus protected; static straight edge and same-palette articulation only"}],
         "untargetedState":"original vertices and unselected face fields retained without recomputation","authority":"pinned-prior-native-surface"}))
 }
@@ -566,6 +606,26 @@ mod tests{
         assert_eq!(part["surfacePositionMorphRefinements"][0]["targetCount"],1);
         req["source"]["components"][1]["morphTargets"][0]["positions"][3][2]=json!(0.75);
         assert!(super::super::apply(&req,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn authored_shading_morphs_are_preserved_per_actual_seam_alias_only_when_their_endpoints_agree(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<27);
+        let mut req=request();
+        req["source"]["components"][1]["tangents"]=json!(vec![[1.,0.,0.,1.];6]);
+        req["source"]["components"][1]["morphTargets"]=json!([{"id":"fold",
+            "normals":[[0.,0.25,0.],[0.,0.25,0.],[0.,0.,0.],[0.5,0.,0.],[0.5,0.,0.],[0.,0.,0.]],
+            "tangents":[[0.,0.125,0.],[0.,0.125,0.],[0.,0.,0.],[0.,-0.125,0.],[0.,-0.125,0.],[0.,0.,0.]]
+        }]);
+        assert!(super::super::apply(&req,&mut b,&c).is_err());
+        req["scope"]["edgeSplits"][0]["preserveShadingMorphs"]=json!(true);
+        let output=super::super::apply(&req,&mut b,&c).unwrap();
+        let part=&output["asset"]["components"][1];
+        assert_eq!(part["morphTargets"][0]["normals"][6],json!([0.,0.25,0.]));
+        assert_eq!(part["morphTargets"][0]["normals"][7],json!([0.5,0.,0.]));
+        assert_eq!(part["morphTargets"][0]["tangents"][7],json!([0.,-0.125,0.]));
+        req["source"]["components"][1]["morphTargets"][0]["normals"][1][1]=json!(0.5);
+        assert!(super::super::apply(&req,&mut b,&c).unwrap_err().to_string().contains("different directional morph coefficients"));
     }
 
 }
