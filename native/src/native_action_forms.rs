@@ -20,8 +20,263 @@ fn vocal_selection(voice:&Value,selection:&Value)->Result<Option<(u64,u64,Value)
     Ok(Some((a,z,window["currentRequestedHz"].clone())))
 }
 
+fn vocal_selection(voice:&Value,selection:&Value)->Result<Option<(u64,u64,Value)>>{
+    let Some(window)=selection.get("vocalSampleWindow")else{return Ok(None);};
+    let path=selection["nativePath"].as_str().filter(|path|path.strip_prefix("/performance/units/")
+        .and_then(|index|index.parse::<usize>().ok()).is_some()).ok_or("E_SCOPE: selected exact retained phoneme")?;
+    let unit=voice["payload"].pointer(path).ok_or("E_REFERENT: selected exact retained phoneme")?;
+    let a=unit["startSample"].as_u64().ok_or("E_TYPE: exact retained phoneme start")?;
+    let z=unit["endSample"].as_u64().filter(|z|*z>a).ok_or("E_TYPE: exact retained phoneme end")?;
+    if window["start"]!=a||window["end"]!=z{return Err("E_CONFLICT: explicit timing differs from the selected exact phoneme".into());}
+    Ok(Some((a,z,window["currentRequestedHz"].clone())))
+}
+
+
+fn motion_driver_role(role:&str)->bool{
+    matches!(role,"asterion:motion/sample-times"|"asterion:motion/start")
+}
+
+fn period_pair(value:&Value)->Result<(u64,u64)>{
+    let pair=value.as_array().filter(|row|row.len()==2).ok_or("E_TYPE: exact positive Motion period pair")?;
+    let numerator=pair[0].as_u64().filter(|n|*n>0).ok_or("E_RANGE: Motion period numerator")?;
+    let denominator=pair[1].as_u64().filter(|n|*n>0).ok_or("E_RANGE: Motion period denominator")?;
+    Ok((numerator,denominator))
+}
+fn period_order(a:(u64,u64),b:(u64,u64))->std::cmp::Ordering{
+    (u128::from(a.0)*u128::from(b.1)).cmp(&(u128::from(b.0)*u128::from(a.1)))
+}
+fn period_bounds(driver:&Value)->Result<Option<((u64,u64),(u64,u64))>>{
+    let original=period_pair(&driver["period"])?;
+    if driver["periodInterval"].is_null(){return Ok(None);}
+    let interval=driver["periodInterval"].as_array().filter(|row|row.len()==2).ok_or("E_TYPE: actual Motion period interval")?;
+    let lower=period_pair(&interval[0])?;let upper=period_pair(&interval[1])?;
+    if period_order(lower,original).is_gt()||period_order(original,upper).is_gt(){
+        return Err("E_INTEGRITY: authored Motion period outside its interval".into());
+    }
+    Ok(Some((lower,upper)))
+}
+// Generate exact rational choices rather than a floating-point approximation
+// to the source-owned interval. The operation itself accepts any valid pair;
+// the finite slider is a convenient view, not a new domain restriction.
+fn motion_period_options(driver:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let Some((lower,upper))=period_bounds(driver)? else{return Ok(json!([]));};
+    fn reduce(mut n:u128,mut d:u128)->Option<(u64,u64)>{
+        if n==0||d==0{return None;}
+        let (mut a,mut c)=(n,d);while c!=0{let r=a%c;a=c;c=r;}
+        n/=a;d/=a;
+        // Exact transport in both Java and browser JSON; no rounded period
+        // is ever offered as though it were the authored rational.
+        if n>9_007_199_254_740_991||d>9_007_199_254_740_991{return None;}
+        Some((n as u64,d as u64))
+    }
+    let mut values=Vec::new();
+    for pair in [lower,period_pair(&driver["period"])?,upper]{
+        if let Some(value)=reduce(pair.0.into(),pair.1.into()){values.push(value);}
+    }
+    let lo=u128::from(lower.0)*u128::from(upper.1);
+    let hi=u128::from(upper.0)*u128::from(lower.1);
+    let common=u128::from(lower.1)*u128::from(upper.1);
+    if let Some(d)=common.checked_mul(100){
+        for i in 1..100u128{
+            b.charge(1,0)?;
+            if let Some(n)=lo.checked_mul(100-i).and_then(|a|hi.checked_mul(i).and_then(|c|a.checked_add(c))){
+                if let Some(value)=reduce(n,d){values.push(value);}
+            }
+        }
+    }
+    values.sort_by(|a,b|period_order(*a,*b));values.dedup();
+    let result=json!(values);b.output(&result)?;Ok(result)
+}
+
+// The producer, not the viewer, defines the selectable reference modes.
+// A selective edit is presented only by the retained-result correction
+// workflow, where the actual selected source and protected area are bound.
+pub(super) fn contextual_parameter_controls(payload:&Value,contract:&operative::contracts::Contract,
+        defaults:&serde_json::Map<String,Value>,fixed:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let mut controls=payload["parameterControls"].as_array().cloned().unwrap_or_default();
+    if let Some(declaration)=payload.pointer("/contextualOperations/nativeReferenceMode"){
+        let role=operative::field(declaration,"input")?;
+        if role!="nativeReferenceMode"||!contract.inputs.contains_key(role){
+            return Err("E_TYPE: reference mode is not a declared producer input".into());
+        }
+        let mut options=Vec::new();let mut seen=BTreeSet::new();
+        for row in declaration["choices"].as_array().ok_or("E_TYPE: actual reference choices")?{
+            b.charge(1,0)?;
+            let id=operative::field(row,"id")?;let label=operative::field(row,"label")?;
+            if !seen.insert(id)||!matches!(id,"reconstruction"|"creative-reference"|"selective-correction")||label.is_empty(){
+                return Err("E_TYPE: invalid or repeated native reference choice".into());
+            }
+            if id!="selective-correction"{options.push(json!({"value":id,"label":label}));}
+        }
+        if fixed.get(role).is_none(){
+            let default=defaults.get(role).unwrap_or(&declaration["default"]);
+            if !options.iter().any(|row|row["value"]==*default){
+                return Err("E_SCOPE: ordinary production default is not an admitted reference mode".into());
+            }
+            if controls.iter().any(|row|row["id"]==role){
+                return Err("E_TYPE: repeated reference mode parameter declaration".into());
+            }
+            controls.push(json!({"id":role,"label":"Reference use","type":"choice","options":options,"default":default}));
+        }
+    }
+    Ok(json!(controls))
+}
+pub(super) fn validate_contextual_parameter_choices(payload:&Value,inputs:&serde_json::Map<String,Value>,b:&mut Budget<'_>)->Result<()>{
+    if let Some(declaration)=payload.pointer("/contextualOperations/nativeReferenceMode"){
+        let role=operative::field(declaration,"input")?;
+        if role!="nativeReferenceMode"{return Err("E_TYPE: actual native reference input".into());}
+        let value=inputs.get(role).unwrap_or(&declaration["default"]);
+        let mut admitted=false;
+        for row in declaration["choices"].as_array().ok_or("E_TYPE: actual reference choices")?{
+            b.charge(1,0)?;if &row["id"]==value{admitted=true;}
+        }
+        if !admitted{return Err("E_SCOPE: reference use is not admitted by this producer".into());}
+        if value=="selective-correction"&&
+            (inputs.get("nativeProtection").is_none_or(Value::is_null)&&inputs.get("nativeEdit").is_none_or(Value::is_null)){
+            return Err("E_SCOPE: selective correction requires its actual protected source selection".into());
+        }
+    }
+    Ok(())
+}
+
 impl NativeSession{
-    pub(super) fn action_cooperation(&self,payload:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Vec<Value>,Vec<Value>)>{
+    // A clip's bound operation does not authorize unrelated profile reads.
+    // Read the precise K06 root through the already admitted query capability.
+    fn motion_driver_choices(&self,offer:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let namespace=operative::field(offer,"namespace")?;
+        let revision=operative::field(offer,"revision")?;
+        let source=PackageSnapshot::new(self.source_at(namespace,revision)?);
+        let id=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Motion profile export")?.object.to_string();
+        let record=self.action_record(&source,"objects",&id,offer,b,cancel)?;
+        let extent=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
+        let _retained=self.reserve_external(extent)?;
+        let drivers=record.pointer("/payload/data/motion/drivers").and_then(Value::as_object).ok_or("E_INCOMPLETE: actual Motion drivers")?;
+        if drivers.is_empty(){return Err("E_INCOMPLETE: Motion has no actual drivers".into());}
+        let mut result=Vec::new();
+        for(id,driver)in drivers{
+            b.charge(1,0)?;
+            if id.is_empty()||!driver.is_object(){return Err("E_TYPE: actual Motion driver declaration".into());}
+            let dependencies=driver.get("dependencies").cloned().unwrap_or_else(||json!([]));
+            if dependencies.as_array().is_none_or(|rows|rows.iter().any(|key|key.as_str().is_none_or(|key|!drivers.contains_key(key)))){
+                return Err("E_REFERENT: Motion driver dependency does not resolve in its pinned profile".into());
+            }
+            let intensity=if offer.pointer("/contract/inputs/intensities").is_some()&&driver.get("intensityVariation").is_some(){
+                let policy=&driver["intensityVariation"];
+                let interval=policy["interval"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual Motion intensity interval")?;
+                let lower=interval[0].as_f64().filter(|v|v.is_finite()&&*v>=0.0&&*v<=1.0).ok_or("E_RANGE: actual Motion intensity lower limit")?;
+                let upper=interval[1].as_f64().filter(|v|v.is_finite()&&*v>=1.0).ok_or("E_RANGE: actual Motion intensity upper limit")?;
+                if policy["mode"]!="harmonic-amplitude"||driver["basis"]!="harmonic"||
+                    !matches!(driver["effect"].as_str(),Some("displacement"|"soft-trajectory"|"opacity"|"flow"|"pigment"))||
+                    !driver["stateLaw"].is_null(){return Err("E_TYPE: actual source cannot vary this Motion law by harmonic intensity".into());}
+                if lower<upper{json!({"minimum":lower,"maximum":upper,"default":1.0,"mode":"harmonic-amplitude"})}else{Value::Null}
+            }else{Value::Null};
+            let choice=json!({"id":id,"label":driver["title"].as_str().or_else(||driver["name"].as_str()).unwrap_or(id),
+                "representation":driver["representation"],"target":driver["target"],"effect":driver["effect"],
+                "period":driver["period"],"periodInterval":driver["periodInterval"],"dependencies":dependencies,
+                "periodOptions":motion_period_options(driver,b)?,"intensityControl":intensity});
+            b.output(&choice)?;result.push(choice);
+        }
+        Ok(json!(result))
+    }
+    fn visual_knowledge_choices(&self,offer:&Value,role:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let namespace=operative::field(offer,"namespace")?;let revision=operative::field(offer,"revision")?;
+        let source=PackageSnapshot::new(self.source_at(namespace,revision)?);
+        let id=offer["readableProfileObject"].as_str().ok_or("E_PERMISSION: actual scoped Knowledge profile selection")?;
+        let record=self.action_record(&source,"objects",id,offer,b,cancel)?;
+        let extent=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
+        let _retained=self.reserve_external(extent)?;
+        let (profile,pointer)=match role{
+            "asterion:character/feature"=>(Profile::Knowledge(1),"/payload/data/character/features"),
+            "asterion:theme/version"=>(Profile::Knowledge(3),"/payload/data/theme/versions"),
+            _=>return Err("E_TYPE: actual visual Knowledge selection role".into())
+        };
+        if source.reader.manifest().manifest.profile!=Some(profile){return Err("E_TYPE: selected visual Knowledge derivative".into());}
+        let rows=record.pointer(pointer).and_then(Value::as_object).ok_or("E_INCOMPLETE: actual selectable visual Knowledge records")?;
+        let mut choices=Vec::new();
+        for (id,row) in rows{
+            b.charge(1,0)?;
+            if role=="asterion:character/feature"{
+                if !row["native"].is_object()&&row["native"].is_null(){continue;}
+                let label=row["title"].as_str().or_else(||row["canonicalLabel"].as_str()).or_else(||row["role"].as_str()).unwrap_or(id);
+                let character=&record["payload"]["data"]["character"];
+                let labels=character["identity"]["representations"].as_object();
+                let mut representations=BTreeMap::new();
+                for edge in character["correspondences"].as_array().into_iter().flatten(){
+                    b.charge(1,0)?;if edge["feature"]!=*id{continue;}
+                    let representation=operative::field(edge,"representation")?;
+                    let label=labels.and_then(|rows|rows.iter().find(|(_,value)|*value==representation).map(|(name,_)|name.as_str())).unwrap_or(representation);
+                    representations.entry(representation.to_owned()).or_insert_with(||label.to_owned());
+                }
+                let representations=representations.into_iter().map(|(id,label)|json!({"id":id,"label":label})).collect::<Vec<_>>();
+                let choice=json!({"id":id,"label":label,"role":row["role"],"representations":representations});
+                b.output(&choice)?;choices.push(choice);
+            }else{
+                let label=row.pointer("/identity/title").and_then(Value::as_str).unwrap_or(id);
+                let choice=json!({"id":id,"label":label});
+                b.output(&choice)?;choices.push(choice);
+            }
+        }
+        Ok(json!(choices))
+    }
+    // Mirror the owned K04 protection traversal: only active depiction
+    // records/anchors, never archived source copies or provenance fields.
+    fn style_feature_ids(native:&Value,b:&mut Budget<'_>,depth:u32,out:&mut BTreeSet<String>)->Result<()>{
+        if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: native Style layer depth".into());}
+        for field in ["paths","regions","controlPoints","semanticAnchors","parts"]{
+            for row in native[field].as_array().into_iter().flatten(){
+                b.charge(1,0)?;
+                if let Some(id)=row["feature"].as_str().filter(|id|!id.is_empty()){out.insert(id.to_owned());}
+            }
+        }
+        for id in native["features"].as_object().into_iter().flat_map(|rows|rows.keys()){
+            b.charge(1,0)?;out.insert(id.clone());
+        }
+        for layer in native["layers"].as_array().into_iter().flatten(){b.branch()?;Self::style_feature_ids(layer,b,depth+1,out)?;}
+        Ok(())
+    }
+    fn retained_style_subject<'a>(&'a self,handle:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<&'a Value>{
+        if self.output_only||self.foreign_request(handle)||handle["namespace"]!=self.source.namespace()||
+            handle["revision"]!=self.source.revision()||handle.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"object"))){
+            return Err("E_SCOPE: exact local retained Style subject required".into());
+        }
+        let id=operative::field(handle,"object")?;
+        let row=self.generated.get(id).ok_or("E_REFERENT: actual retained Style subject")?;
+        if row["type"]!="media:image"||!["paths","regions","controlPoints","semanticAnchors","parts","layers","features"].iter()
+            .any(|field|row["payload"][*field].as_array().is_some_and(|rows|!rows.is_empty())||row["payload"][*field].as_object().is_some_and(|rows|!rows.is_empty())){
+            return Err("E_TYPE: actual Style subject needs native depiction, not only raster samples".into());
+        }
+        self.retained_output_right(id,&row["payload"],"local")?;
+        self.check_output_retention(&row["payload"]["consumption"],"local",cancel)?;
+        let bytes=crate::native_program::value_bytes(&row["payload"],b.limits.memory_bytes,0)?;
+        if bytes>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: complete retained Style subject".into());}
+        b.charge(bytes.div_ceil(16)+1,0)?;
+        Ok(&row["payload"])
+    }
+    fn retained_style_choices(&self,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let mut choices=Vec::new();
+        for (id,row) in self.generated.iter(){
+            b.charge(1,0)?;if row["type"]!="media:image"{continue;}
+            let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id});
+            let native=match self.retained_style_subject(&handle,b,cancel){
+                Ok(native)=>native,Err(error)=>{if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_CANCEL"){return Err(error);}continue;}
+            };
+            let mut features=BTreeSet::new();Self::style_feature_ids(native,b,0,&mut features)?;
+            let choice=json!({"handle":handle,"label":native["title"],"resource":native["resource"],"mime":native["mime"],
+                "protectedFeatureChoices":features});
+            if choices.len()>=64{return Err("E_RESOURCE_EXHAUSTED: bounded retained Style subject choices".into());}
+            b.output(&choice)?;choices.push(choice);
+        }
+        Ok(json!(choices))
+    }
+    pub(super) fn materialize_style_subject(&self,payload:&Value,inputs:&mut serde_json::Map<String,Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        if payload["contextualOperations"]["styleSelection"].is_null(){return Ok(());}
+        let Some(selection)=inputs.get_mut("styleSelection").filter(|row|!row.is_null())else{return Ok(());};
+        if selection["subjectSource"].is_null(){return Ok(());}
+        let native=self.retained_style_subject(&selection["subjectSource"],b,cancel)?;
+        if !selection["subject"].is_null()&&selection["subject"]!=*native{return Err("E_CONFLICT: explicit Style subject differs from actual retained native depiction".into());}
+        selection["subject"]=native.clone();Ok(())
+    }
+    pub(super) fn action_cooperation(&self,payload:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Vec<Value>,Vec<Value>)>{
         let declared=payload["cooperationSlots"].as_array();
         if !payload["producerRole"].is_string()&&declared.is_none_or(Vec::is_empty){return Ok((Vec::new(),Vec::new()));}
         let available=self.contextual_clips_metered(cancel,b)?.into_iter().flat_map(|clip|clip["offers"].as_array().cloned().unwrap_or_default())
@@ -37,12 +292,16 @@ impl NativeSession{
             let related=declaration.get("requiredRelatedContracts").filter(|value|!value.is_null()).map(|value|value.as_object().ok_or("E_TYPE: related cooperation requirements")).transpose()?;
             let mut selected=Vec::new();
             for primary in available.iter().filter(|offer|offer["semanticRole"]==role&&
+                declaration["requiredProfile"].as_str().is_none_or(|profile|offer["profile"]==profile)&&
+                declaration["requiredOperation"].as_str().is_none_or(|operation|offer["operation"]==operation)&&
+                (declaration["profileObject"]!=true||offer["readableProfileObject"].is_string())&&
                 fingerprint.as_ref().is_none_or(|required|offer["binding"]["requirement"]==*required)&&
                 (declaration["requiresQuery"]!=true||offer["grantedOperations"].as_array().is_some_and(|operations|operations.iter().any(|operation|operation=="query")))){
                 let mut offer=primary.clone();let mut complete=true;
+                if declaration["profileObject"]==true{offer["object"]=primary["readableProfileObject"].clone();}
                 for(name,requirement)in related.into_iter().flatten(){
                     b.charge(1,0)?;
-                    if name.is_empty()||primary.get(name).is_some()||name=="drivers"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
+                    if name.is_empty()||offer.get(name).is_some()||name=="drivers"||name=="driverChoices"||name=="periods"||name=="intensities"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
                     let contract:operative::contracts::Contract=serde_json::from_value(requirement["requiredContract"].clone())?;
                     let wanted=contract.fingerprint()?;
                     let matches=available.iter().filter(|candidate|candidate["namespace"]==primary["namespace"]&&candidate["revision"]==primary["revision"]&&
@@ -53,18 +312,48 @@ impl NativeSession{
                     if matches.len()!=1{complete=false;break;}
                     offer[name]=cooperation_handle(matches[0]);
                 }
-                if complete{selected.push(offer);}
+                if complete{
+                    if motion_driver_role(role){
+                        offer["driverChoices"]=self.motion_driver_choices(&offer,b,cancel)?;
+                    }
+                    let contextual=match role{
+                        "asterion:character/feature"=>Some("characterSelections"),
+                        "asterion:theme/version"=>Some("themeSelection"),
+                        _=>None
+                    };
+                    if let Some(selection)=contextual{
+                        if payload["contextualOperations"][selection]["sourceSlot"]==id{
+                            if !offer["readableProfileObject"].is_string(){continue;}
+                            let choices=self.visual_knowledge_choices(&offer,role,b,cancel)?;
+                            if choices.as_array().is_none_or(Vec::is_empty){continue;}
+                            offer["knowledgeChoices"]=choices;
+                            if selection=="themeSelection"{
+                                // These are bounded caller search resources,
+                                // not a claim that any solution already exists.
+                                let branches=(b.limits.branches as u64).min(b.limits.work.saturating_sub(b.work)/1024).min(256);
+                                let frontier=(b.limits.memory_bytes/65536).min(256);
+                                if branches==0||frontier==0{continue;}
+                                offer["themeSearch"]=json!({"maximumBranches":branches,"maximumSolutions":1,
+                                    "maximumFrontierStates":frontier,"solutionIndex":0});
+                            }
+                        }
+                    }
+                    if role=="asterion:style/native"&&payload["contextualOperations"]["styleSelection"]["sourceSlot"]==id{
+                        offer["retainedSubjectChoices"]=self.retained_style_choices(b,cancel)?;
+                    }
+                    selected.push(offer);
+                }
             }
             slot["offers"]=json!(selected);
             b.output(&slot)?;slots.push(slot);
         }Ok((producers,slots))
     }
     pub(super) fn validate_action_cooperation(&self,payload:&Value,inputs:&serde_json::Map<String,Value>,contract:&operative::contracts::Contract,
-            b:&mut Budget<'_>,cancel:&AtomicBool)->Result<()>{
+            b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if payload["cooperationSlots"].as_array().is_none_or(Vec::is_empty){return Ok(());}
         let(_,slots)=self.action_cooperation(payload,b,cancel)?;
-        for slot in slots{
-            let id=operative::field(&slot,"id")?;
+        for slot in &slots{
+            let id=operative::field(slot,"id")?;
             if !contract.inputs.contains_key(id){return Err("E_INCOMPLETE: native cooperation slot is not an actual mechanism input".into());}
             let value=inputs.get(id).unwrap_or(&Value::Null);let selected=if slot["multiple"]==true{
                 if value.is_null(){Vec::new()}else{value.as_array().ok_or("E_TYPE: multiple native operation selections")?.iter().collect::<Vec<_>>()}
@@ -76,24 +365,163 @@ impl NativeSession{
             for selection in selected{
                 let fields=selection.as_object().ok_or("E_TYPE: native cooperation handle")?;
                 let related=slot["requiredRelatedContracts"].as_object();
-                if fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"operation"|"lease"|"lease_epoch"|"generation"|"selector"|"binding"|"drivers")&&!related.is_some_and(|requirements|requirements.contains_key(key))){
+                if fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"operation"|"lease"|"lease_epoch"|"generation"|"selector"|"binding"|"drivers"|"periods"|"intensities")&&!(key=="object"&&slot["profileObject"]==true)&&!related.is_some_and(|requirements|requirements.contains_key(key))){
                     return Err("E_PERMISSION: a cooperation choice cannot add producer inputs or host authority".into());
                 }
                 let key=(operative::field(selection,"namespace")?,operative::field(selection,"revision")?,operative::field(selection,"operation")?);
                 if !seen.insert(key){return Err("E_IDENTITY: duplicate native cooperation selection".into());}
-                let found=offered.iter().any(|offer|["namespace","revision","operation","lease","lease_epoch","generation","binding"].iter()
+                let found=offered.iter().find(|offer|["namespace","revision","operation","lease","lease_epoch","generation","binding"].iter()
                     .all(|field|selection.get(*field).is_some()&&selection[*field]==offer[*field])&&
+                    (slot["profileObject"]!=true||selection.get("object").is_some_and(|object|object==&offer["object"]))&&
                     selection.get("selector").is_none_or(|selector|selector.as_str().is_some_and(|value|value==offer["selector"].as_str().unwrap_or("")))&&
                     related.into_iter().flatten().all(|(name,_)|selection.get(name).is_some()&&selection[name]==offer[name]));
-                if !found{return Err("E_REVOKED: selected native cooperation is unavailable, stale or not exactly compatible".into());}
+                let found=found.ok_or("E_REVOKED: selected native cooperation is unavailable, stale or not exactly compatible")?;
                 if let Some(drivers)=selection.get("drivers"){
-                    if slot["semanticRole"]!="asterion:motion/sample-times"||drivers.as_array().is_none_or(|rows|rows.iter().any(|id|id.as_str().is_none_or(str::is_empty))){
-                        return Err("E_TYPE: selected source-owned Motion driver identifiers".into());
+                    if !motion_driver_role(operative::field(&slot,"semanticRole")?){
+                        return Err("E_TYPE: driver selection requires a Motion operation".into());
+                    }
+                    let rows=drivers.as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: select at least one source-owned Motion driver")?;
+                    let actual=found["driverChoices"].as_array().ok_or("E_INCOMPLETE: readable Motion driver selection")?;
+                    let mut keys=BTreeSet::new();
+                    for row in rows{
+                        let key=row.as_str().filter(|key|!key.is_empty()).ok_or("E_TYPE: actual Motion driver identifier")?;
+                        if !keys.insert(key)||!actual.iter().any(|driver|driver["id"]==key){
+                            return Err("E_REFERENT: unknown or repeated Motion driver in selected revision".into());
+                        }
+                    }
+                    for driver in actual.iter().filter(|driver|driver["id"].as_str().is_some_and(|id|keys.contains(id))){
+                        for dependency in driver["dependencies"].as_array().into_iter().flatten(){
+                            let id=dependency.as_str().ok_or("E_TYPE: Motion driver dependency identifier")?;
+                            if !keys.contains(id){return Err(format!("E_INCOMPLETE: selected Motion driver requires {id}").into());}
+                        }
+                    }
+                }
+                if let Some(periods)=selection.get("periods"){
+                    if !motion_driver_role(operative::field(&slot,"semanticRole")?){
+                        return Err("E_TYPE: exact period selection requires a Motion operation".into());
+                    }
+                    let periods=periods.as_object().ok_or("E_TYPE: selected Motion period map")?;
+                    let actual=found["driverChoices"].as_array().ok_or("E_INCOMPLETE: actual Motion period authority")?;
+                    for(id,value)in periods{
+                        b.charge(1,0)?;
+                        if selection["drivers"].as_array().is_some_and(|rows|!rows.iter().any(|row|row==id)){
+                            return Err("E_REFERENT: period selected for an omitted Motion driver".into());
+                        }
+                        let driver=actual.iter().find(|row|row["id"]==*id).ok_or("E_REFERENT: selected Motion period driver")?;
+                        let period=period_pair(value)?;
+                        let original=period_pair(&driver["period"])?;
+                        let (lower,upper)=period_bounds(driver)?.unwrap_or((original,original));
+                        if period_order(period,lower).is_lt()||period_order(period,upper).is_gt(){
+                            return Err("E_RANGE: period outside the selected source's exact authored interval".into());
+                        }
+                    }
+                }
+                if let Some(intensities)=selection.get("intensities"){
+                    if !motion_driver_role(operative::field(&slot,"semanticRole")?)||found.pointer("/contract/inputs/intensities").is_none(){
+                        return Err("E_TYPE: intensity selection requires an admitted intensity-aware Motion contract".into());
+                    }
+                    let actual=found["driverChoices"].as_array().ok_or("E_INCOMPLETE: actual Motion intensity authority")?;
+                    for(id,value)in intensities.as_object().ok_or("E_TYPE: selected Motion intensity map")?{
+                        b.charge(1,0)?;
+                        if selection["drivers"].as_array().is_some_and(|rows|!rows.iter().any(|row|row==id)){
+                            return Err("E_REFERENT: intensity selected for an omitted Motion driver".into());
+                        }
+                        let driver=actual.iter().find(|row|row["id"]==*id).ok_or("E_REFERENT: selected Motion intensity driver")?;
+                        let control=&driver["intensityControl"];
+                        let factor=value.as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: finite Motion intensity factor")?;
+                        let lower=control["minimum"].as_f64().ok_or("E_PERMISSION: this Motion driver has no authored intensity variation")?;
+                        let upper=control["maximum"].as_f64().ok_or("E_PERMISSION: this Motion driver has no authored intensity variation")?;
+                        if factor<lower||factor>upper{return Err("E_RANGE: intensity outside actual source-owned envelope".into());}
                     }
                 }
                 b.charge(crate::native_program::value_bytes(selection,b.limits.memory_bytes,0)?.div_ceil(32)+1,0)?;
             }
-        }Ok(())
+        }
+        self.validate_visual_knowledge_selections(payload,inputs,&slots,contract,b,cancel)?;
+        Ok(())
+    }
+    fn validate_visual_knowledge_selections(&self,payload:&Value,inputs:&serde_json::Map<String,Value>,slots:&[Value],
+        contract:&operative::contracts::Contract,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        for (role,slot_id) in [("characterSelections","characterSources"),("themeSelection","themeSource"),("styleSelection","styleKnowledgeSource")]{
+            let declaration=&payload["contextualOperations"][role];
+            if declaration.is_null(){continue;}
+            if declaration["input"]!=role||declaration["sourceSlot"]!=slot_id||!contract.inputs.contains_key(role)||!contract.inputs.contains_key(slot_id){
+                return Err("E_TYPE: visual Knowledge contextual declaration must bind actual producer roles".into());
+            }
+            let source=inputs.get(slot_id).unwrap_or(&Value::Null);
+            let selection=inputs.get(role).unwrap_or(&Value::Null);
+            let slot=slots.iter().find(|row|row["id"]==slot_id).ok_or("E_INCOMPLETE: actual visual Knowledge slot")?;
+            let offers=slot["offers"].as_array().ok_or("E_TYPE: actual scoped visual offers")?;
+            let offer_for=|handle:&Value|offers.iter().find(|offer|["namespace","revision","operation","lease","lease_epoch","generation","binding"].iter().all(|key|handle[*key]==offer[*key]));
+            if role=="characterSelections"{
+                let empty=Vec::new();
+                let sources=source.as_array().unwrap_or(&empty);
+                let selections=selection.as_array().ok_or("E_TYPE: selected Character feature list")?;
+                let mut seen=BTreeSet::new();
+                for chosen in selections{
+                    b.charge(1,0)?;
+                    if chosen.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"feature"|"representation"|"conditioningPaths")))||
+                        chosen["conditioningPaths"]!=json!([]){
+                        return Err("E_SCOPE: this feature selector admits complete exact Character correspondences".into());
+                    }
+                    let handle=sources.iter().find(|handle|handle["namespace"]==chosen["namespace"]&&handle["revision"]==chosen["revision"]).ok_or("E_SCOPE: feature selection requires its exact chosen Character source")?;
+                    let offer=offer_for(handle).ok_or("E_REVOKED: exact Character feature scope")?;
+                    let feature=operative::field(chosen,"feature")?;
+                    if !seen.insert((operative::field(chosen,"namespace")?,operative::field(chosen,"revision")?,feature)){
+                        return Err("E_REFERENT: repeated actual Character feature".into());
+                    }
+                    let row=offer["knowledgeChoices"].as_array().and_then(|rows|rows.iter().find(|row|row["id"]==feature)).ok_or("E_REFERENT: actual Character feature")?;
+                    if !chosen["representation"].is_null()&&row["representations"].as_array().is_none_or(|rows|!rows.iter().any(|r|r["id"]==chosen["representation"])){
+                        return Err("E_REFERENT: selected representation has no actual feature correspondence".into());
+                    }
+                }
+                if sources.iter().any(|handle|!selections.iter().any(|row|row["namespace"]==handle["namespace"]&&row["revision"]==handle["revision"])){
+                    return Err("E_INCOMPLETE: choose actual features of each selected Character".into());
+                }
+            }else if source.is_null(){
+                if !selection.is_null(){return Err("E_SCOPE: selected visual Knowledge has no actual source".into());}
+            }else if role=="themeSelection"{
+                let offer=offer_for(source).ok_or("E_REVOKED: exact Theme version scope")?;
+                let version=operative::field(selection,"version")?;
+                if offer["knowledgeChoices"].as_array().is_none_or(|rows|!rows.iter().any(|row|row["id"]==version)){
+                    return Err("E_REFERENT: choose an actual Theme version".into());
+                }
+                if selection.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"version"|"context"|"maximumBranches"|"maximumSolutions"|"maximumFrontierStates"|"solutionIndex"|"conditioningPaths"|"directRealization")))||
+                    selection["context"]!=json!({})||selection["conditioningPaths"]!=json!([])||selection["solutionIndex"]!=0||
+                    selection["maximumSolutions"]!=1||selection["directRealization"]!="conditioning"{
+                    return Err("E_SCOPE: this version selector requests its first verified feasible complete native state".into());
+                }
+                for name in ["maximumBranches","maximumFrontierStates"]{
+                    let cap=offer["themeSearch"][name].as_u64().ok_or("E_RESOURCE: actual Theme search grant")?;
+                    if selection[name].as_u64().is_none_or(|value|value==0||value>cap){
+                        return Err("E_RANGE: Theme search exceeds actual current task resource allowance".into());
+                    }
+                }
+            }else{
+                let offer=offer_for(source).ok_or("E_REVOKED: exact Art Style scope")?;
+                if selection.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"subject"|"subjectSource"|"subjectPath"|"protectedFeatures"|"conditioningPaths"|"directRealization")))||
+                    selection["subjectPath"]!=""||selection["conditioningPaths"]!=json!([])||selection["directRealization"]!="conditioning"{
+                    return Err("E_SCOPE: this Style selector uses the complete actual retained native subject or constructed Theme".into());
+                }
+                let protected=selection["protectedFeatures"].as_array().ok_or("E_TYPE: actual protected Style features")?;
+                if let Some(handle)=selection.get("subjectSource").filter(|row|!row.is_null()){
+                    let row=offer["retainedSubjectChoices"].as_array().and_then(|rows|rows.iter().find(|row|row["handle"]==*handle)).ok_or("E_SCOPE: choose an actual retained Style subject")?;
+                    let actual=self.retained_style_subject(handle,b,cancel)?;
+                    if !selection["subject"].is_null()&&selection["subject"]!=*actual{return Err("E_CONFLICT: supplied Style subject differs from its retained object".into());}
+                    let mut seen=BTreeSet::new();
+                    for feature in protected{
+                        let id=feature.as_str().ok_or("E_TYPE: protected native Style feature")?;
+                        if !seen.insert(id)||row["protectedFeatureChoices"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==id)){
+                            return Err("E_REFERENT: unknown or repeated protected native Style feature".into());
+                        }
+                    }
+                }else if !selection["subject"].is_null()||!protected.is_empty()||
+                    inputs.get("themeSource").is_none_or(Value::is_null)&&inputs.get("nativeConstruction").is_none_or(Value::is_null){
+                    return Err("E_INCOMPLETE: choose an actual retained native subject or constructed Theme; no arbitrary subject records".into());
+                }
+            }
+        }
+        Ok(())
     }
     pub(super) fn bind_action_document(&self,q:&Value,inputs:&mut serde_json::Map<String,Value>,contract:&operative::contracts::Contract,
             b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
@@ -112,10 +540,15 @@ impl NativeSession{
         let handle=Value::Object(handle);
         if inputs.get("documentSource").is_some_and(|value|!value.is_null()&&*value!=handle){return Err("E_CONFLICT: explicit document source differs from actual selected document".into());}
         let mut selected_units=Vec::new();
+        // A selected literal range is a protected correction, not permission
+        // to reconstruct the whole document. Bind the exact scalar interval
+        // to the existing native document and its original structural plan.
+        let mut selected_span=None;
         if let Some(range)=selection.get("textRange"){
             let range:operative::text::Selection=serde_json::from_value(range.clone())?;
             let(start,end,units)=operative::text::absolute_revision_range(&record,&range,b)?;
             selected_units=units;
+            selected_span=Some((start,end));
             if contract.inputs.contains_key("revisionEditSpans"){
                 let spans=json!([{"start":start,"end":end,"source":range.text}]);
                 if inputs.get("revisionEditSpans").is_some_and(|value|!value.is_null()&&value.as_array().is_none_or(|rows|!rows.is_empty())&&*value!=spans){
@@ -126,6 +559,65 @@ impl NativeSession{
         }
         if inputs.get("documentRevisionUnits").is_some_and(|value|value.as_array().is_none_or(|rows|!rows.is_empty())&&*value!=json!(selected_units)){
             return Err("E_CONFLICT: explicit revision units differ from selected actual text".into());}
+        if let Some((start,end))=selected_span{
+            if !["protectedSpans","documentPlan","documentRevisionUnits","documentSourcePointer"].iter().all(|role|contract.inputs.contains_key(*role)){
+                return Err("E_CAPABILITY: actual document producer lacks its protected structural revision contract".into());
+            }
+            if body["coordinateSystem"]!="unicode-scalar"{return Err("E_TYPE: actual document scalar coordinates".into());}
+            let text=body["text"].as_str().ok_or("E_TYPE: retained document text")?;
+            let mut extent=0u64;
+            for _ in text.chars(){extent=extent.checked_add(1).ok_or("E_LIMIT: retained document scalar extent")?;if extent%4096==0{b.charge(4096,0)?;}}
+            b.charge(extent%4096+1,0)?;
+            if start>=end||end>extent{return Err("E_SCOPE: selected document correction exceeds its literal source".into());}
+            let mut guards=match inputs.get("protectedSpans"){
+                None|Some(Value::Null)=>Vec::new(),
+                Some(Value::Array(rows))=>rows.clone(),
+                _=>return Err("E_TYPE: protected document source spans".into()),
+            };
+            // Preserve any earlier source protection and add the complement of
+            // the owner's exact selected interval using existing typed guards.
+            for historical in [&body["protected"],&body["structuralRevision"]["protected"]]{
+                if let Some(rows)=historical.as_array(){for row in rows{
+                    b.charge(1,0)?;
+                    let a=row["start"].as_u64().ok_or("E_INTEGRITY: previous protected scalar start")?;
+                    let z=row["end"].as_u64().ok_or("E_INTEGRITY: previous protected scalar end")?;
+                    if a>z||z>extent{return Err("E_INTEGRITY: previous protection exceeds the current source".into());}
+                    // Historical piece identifiers and original offsets belong
+                    // to the preceding revision. Retain its exact current
+                    // protection and literal witness, not its obsolete IDs.
+                    let mut guard=json!({"start":a,"end":z});
+                    if let Some(source)=row.get("source"){guard["source"]=source.clone();}
+                    if !guards.contains(&guard){guards.push(guard);}
+                }}
+            }
+            for(a,z)in [(0,start),(end,extent)]{
+                if a<z&&!guards.iter().any(|guard|guard["start"].as_u64()==Some(a)&&guard["end"].as_u64()==Some(z)){
+                    guards.push(json!({"start":a,"end":z}));
+                }
+            }
+            let mut plan=body["documentPlan"].clone();
+            let units=plan["units"].as_array_mut().ok_or("E_INCOMPLETE: actual source document outline")?;
+            let instruction=inputs.get("instruction").and_then(Value::as_str).unwrap_or("").trim();
+            // The producer already accepts the actual document plan. Retain
+            // every identity, order, dependency and evidence obligation. Only
+            // selected unit instructions may change; dependency rechecks and
+            // native literal guard validation still run in the producer.
+            for unit in units{
+                b.charge(1,0)?;
+                if selected_units.iter().any(|id|*id==unit["id"])&&!instruction.is_empty(){
+                    unit["instruction"]=json!(instruction);
+                }
+            }
+            if inputs.get("documentPlan").is_some_and(|given|!given.is_null()&&*given!=plan){
+                return Err("E_PERMISSION: localized document correction cannot replace the retained structural plan".into());
+            }
+            let guard_value=json!(guards);
+            let derived=crate::native_program::value_bytes(&plan,b.limits.memory_bytes,0)?.checked_add(
+                crate::native_program::value_bytes(&guard_value,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: protected document request")?;
+            b.charge(derived.div_ceil(32)+1,0)?;
+            inputs.insert("documentPlan".into(),plan);
+            inputs.insert("protectedSpans".into(),guard_value);
+        }
         inputs.insert("documentSource".into(),handle);inputs.insert("documentSourcePointer".into(),json!(root));
         inputs.insert("documentRevisionUnits".into(),json!(selected_units));
         // The entire retained document is read through its unchanged scope.
@@ -142,7 +634,7 @@ impl NativeSession{
         let records=result["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_PERMISSION: native action declaration is not readable in this scope")?;
         Ok(records[0].clone())
     }
-    fn ordinary_action_binding(&self,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(PackageSnapshot,Value,Value,Value,String)>{
+    pub(super) fn ordinary_action_binding(&self,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(PackageSnapshot,Value,Value,Value,String)>{
         let namespace=q["namespace"].as_str().unwrap_or(self.source.namespace());
         let revision=q["revision"].as_str().unwrap_or(self.source.revision());
         let source=PackageSnapshot::new(self.source_at(namespace,revision)?);
@@ -157,6 +649,561 @@ impl NativeSession{
         let extent=crate::native_program::value_bytes(&object,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(&mechanism,b.limits.memory_bytes,0)?)
             .filter(|value|*value<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: ordinary action declaration retention")?;
         b.charge(extent.div_ceil(32)+1,0)?;Ok((source,object,action,mechanism,operation))
+    }
+    // A matched visual study is a native operation over two actual producer
+    // calls. Derive controls from the signed underlying production action;
+    // nested request maps are never a free-form JSON or authority editor.
+    pub(super) fn visual_study_form(&self,source:&PackageSnapshot,payload:&Value,operation:&str,b:&mut Budget<'_>)->Result<Value>{
+        let Some(suffix)=operation.strip_prefix("study/visual/")else{return Ok(Value::Null);};
+        if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision(){
+            return Err("E_PERMISSION: open the study's actual producer before preparing its matched inputs".into());
+        }
+        let base_contract:operative::contracts::Contract=serde_json::from_value(payload["contextualOperations"]["baselineInputs"]["contract"].clone())?;
+        let candidate_contract:operative::contracts::Contract=serde_json::from_value(payload["contextualOperations"]["candidateInputs"]["contract"].clone())?;
+        let fingerprint=base_contract.fingerprint()?;
+        if !base_contract.effects.is_empty()||candidate_contract.fingerprint()?!=fingerprint{
+            return Err("E_TYPE: matched study requires the same read-only production contract".into());
+        }
+        let production=format!("produce/{suffix}");
+        let export=source.reader.manifest().manifest.exports.get(&production).ok_or("E_INCOMPLETE: actual matched study producer")?;
+        let mechanism=source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: matched producer mechanism")?;
+        let durable=mechanism["payload"]["continuationProtocol"]=="asterion.continuation/1";
+        let actual:operative::contracts::Contract=serde_json::from_value(if durable{mechanism["payload"]["requestContract"].clone()}else{mechanism["payload"]["contract"].clone()})?;
+        if actual.fingerprint()?!=fingerprint{
+            return Err("E_TYPE: matched study requires its exact independently exported production request contract".into());
+        }
+        if durable&&(payload["contextualOperations"]["baselineInputs"]["defaults"]!=mechanism["payload"]["requestDefaults"]||
+            payload["contextualOperations"]["candidateInputs"]["defaults"]!=mechanism["payload"]["requestDefaults"]){
+            return Err("E_INTEGRITY: durable study baseline and candidate defaults differ from actual producer".into());
+        }
+        let root=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: study producer profile")?;
+        let root=source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: study producer profile record")?;
+        let mut found=None;
+        for id in root["payload"]["content"]["executable.production"].as_array().into_iter().flatten(){
+            b.charge(1,0)?;
+            let record=source.record("objects",id.as_str().ok_or("E_TYPE: native production object")?,b)?.ok_or("E_REFERENT: native production declaration")?;
+            for action in record["payload"]["actions"].as_object().into_iter().flat_map(|actions|actions.values()){
+                if if durable{action["taskOperation"]!=production}else{action["operation"]!=production}{continue;}
+                if found.is_some(){return Err("E_AMBIGUOUS: matched producer has multiple production declarations".into());}
+                found=Some((record["payload"].clone(),action["inputs"].clone()));
+            }
+        }
+        let (producer,fixed)=found.ok_or("E_INCOMPLETE: actual production interface for matched study")?;
+        let mut defaults=serde_json::Map::new();
+        for row in [&mechanism["payload"]["inputDefaults"],&producer["inputDefaults"],&mechanism["payload"]["requestDefaults"],&fixed]{
+            if let Some(fields)=row.as_object(){for(name,value)in fields{
+                if actual.inputs.contains_key(name){defaults.insert(name.clone(),value.clone());}
+            }}
+        }
+        let declared=contextual_parameter_controls(&producer,&actual,&defaults,&fixed,b)?;
+        let mut controls=Vec::new();let mut paired=Vec::new();let mut seen=BTreeSet::new();
+        for control in declared.as_array().into_iter().flatten(){
+            let role=operative::field(control,"id")?;
+            if !actual.inputs.contains_key(role)||fixed.get(role).is_some()||matches!(role,"seed"|"revision"|"namespace"|"nativeInputs"|"nativeProtection"|"nativeEdit"|"instruction")||
+                payload["contextualOperations"]["changedInputRoles"]["choices"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==role)){
+                continue;
+            }
+            if !matches!(control["type"].as_str(),Some("number"|"integer"|"choice"|"boolean"|"text")){
+                continue;
+            }
+            if !seen.insert(role.to_owned()){return Err("E_TYPE: duplicate actual matched-study control".into());}
+            controls.push(control.clone());
+        }
+        // Production instruction is a legitimate producer input. It is not
+        // a substitute for the separately available signed visual controls.
+        if actual.inputs.contains_key("instruction")&&fixed.get("instruction").is_none()&&payload["contextualOperations"]["changedInputRoles"]["choices"].as_array().is_some_and(|rows|rows.iter().any(|row|row=="instruction")){
+            controls.push(json!({"id":"instruction","type":"text","label":"Production direction","default":"","maximumCharacters":8192}));
+        }
+        for control in &controls{
+            for side in ["Baseline","Candidate"]{
+                let role=operative::field(control,"id")?;
+                let mut field=control.clone();
+                field["id"]=json!(format!("study.{side}.{role}"));
+                field["label"]=json!(format!("{side}: {}",control["label"].as_str().unwrap_or(role)));
+                if let Some(value)=defaults.get(role){field["default"]=value.clone();}
+                paired.push(field);
+            }
+        }
+        let slots=if actual.inputs.contains_key("nativeInputs") {producer["inputSlots"].clone()}else{json!([])};
+        let result=json!({"producer":production,"contract":actual,"fingerprint":fingerprint,"defaults":defaults,
+            "controls":controls,"pairedControls":paired,"inputSlots":slots,"fixed":fixed,"durable":durable});
+        b.output(&result)?;Ok(result)
+    }
+
+    pub(super) fn bind_visual_study(&self,form:&Value,inputs:&mut serde_json::Map<String,Value>,namespace:&str,revision:&str,seed:&Value,b:&mut Budget<'_>)->Result<()>{
+        if form.is_null(){return Ok(());}
+        let contract:operative::contracts::Contract=serde_json::from_value(form["contract"].clone())?;
+        let controls=form["controls"].as_array().ok_or("E_TYPE: actual study controls")?;
+        let mut sides=Vec::new();
+        for side in ["baselineInputs","candidateInputs"]{
+            let selected=inputs.get(side).and_then(Value::as_object).ok_or("E_INCOMPLETE: prepare both sides of the actual study")?;
+            let mut values=form["defaults"].as_object().cloned().ok_or("E_TYPE: signed production defaults")?;
+            for (role,value) in selected{
+                b.charge(1,0)?;
+                if role=="nativeInputs"&&contract.inputs.contains_key(role)&&form["fixed"].get(role).is_none(){
+                    if !value.is_object(){return Err("E_TYPE: study originals must be actual named native input handles".into());}
+                }else{
+                    let control=controls.iter().find(|row|row["id"]==*role).ok_or("E_PERMISSION: study inputs must be chosen from its actual producer controls")?;
+                    let valid=match control["type"].as_str(){
+                        Some("number"|"integer")=>value.as_f64().is_some_and(|number|number.is_finite()&&
+                            (control["type"]!="integer"||number.fract()==0.0)&&
+                            control["minimum"].as_f64().is_none_or(|lower|number>=lower)&&
+                            control["maximum"].as_f64().is_none_or(|upper|number<=upper)),
+                        Some("choice")=>control["options"].as_array().is_some_and(|rows|rows.iter().any(|row|row["value"]==*value)),
+                        Some("boolean")=>value.is_boolean(),
+                        Some("text")=>value.as_str().is_some_and(|text|(text.chars().count()as u64)<=control["maximumCharacters"].as_u64().unwrap_or(8192)),
+                        _=>false
+                    };
+                    if !valid&&!(value.is_null()&&control["nullable"]==true){return Err("E_RANGE: actual matched-study control outside its signed domain".into());}
+                }
+                values.insert(role.clone(),value.clone());
+            }
+            if contract.inputs.contains_key("seed"){values.insert("seed".into(),seed.clone());}
+            if contract.inputs.contains_key("namespace"){values.insert("namespace".into(),json!(namespace));}
+            if contract.inputs.contains_key("revision"){values.insert("revision".into(),json!(revision));}
+            for role in contract.inputs.keys(){values.entry(role.clone()).or_insert(Value::Null);}
+            let values=Value::Object(values);
+            operative::contracts::require_all(&contract.preconditions,&values,b)?;
+            sides.push(values);
+        }
+        if sides[0]["nativeInputs"]!=sides[1]["nativeInputs"]{
+            return Err("E_SCOPE: matched study originals must be identical across both sides".into());
+        }
+        let changed=controls.iter().filter_map(|control|{
+            let role=control["id"].as_str()?;
+            (sides[0][role]!=sides[1][role]).then_some(role.to_owned())
+        }).collect::<Vec<_>>();
+        let historical=inputs.get("baselineSource").filter(|value|!value.is_null());
+        if let Some(handle)=historical{
+            if form["durable"]==true{return Err("E_SCOPE: this durable paired study uses its own exact current producer".into());}
+            if !changed.is_empty()||handle["namespace"]!=namespace||handle["revision"]==revision||handle["operation"]!=form["producer"]{
+                return Err("E_SCOPE: historical matched study requires the same producer and identical controls".into());
+            }
+        }else if changed.is_empty(){
+            return Err("E_INCOMPLETE: choose a different actual production control for the matched candidate".into());
+        }
+        // The native producer re-executes both inputs and independently
+        // retains the actual PNG and construction; no preview substitution.
+        inputs.insert("baselineInputs".into(),sides.remove(0));
+        inputs.insert("candidateInputs".into(),sides.remove(0));
+        inputs.insert("changedInputRoles".into(),json!(changed));
+        Ok(())
+    }
+
+    // The host chooses only an existing retained raster and a spatial scope.
+    // The file's enrolled visual localization and production operations still
+    // decide the actual edit; the explicit mask can only reduce their scope.
+    pub(super) fn result_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.output_only||self.foreign_request(q)||q["hostView"]==true||q["outputView"]==true||
+            q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){
+            return Err("E_PERMISSION: correction needs its exact locally owned producer view".into());
+        }
+        let profile=match self.source.reader.manifest().manifest.profile{
+            Some(Profile::Executable(1))=>"E01",Some(Profile::Executable(2))=>"E02",
+            _=>return Ok(json!({"available":false,"reason":"no-enrolled-raster-correction-contract"})),
+        };
+        let id=operative::field(q,"object")?;
+        let Some(record)=self.generated.get(id)else{return Ok(json!({"available":false,"reason":"not-a-retained-result"}))};
+        let native=&record["payload"];
+        if record["type"]!="media:image"||native["role"]!="executable.results"||native["mime"]!="image/png"{
+            return Ok(json!({"available":false,"reason":"not-a-retained-raster-result"}));
+        }
+        let resource=operative::field(native,"resource")?;
+        let construction=operative::field(native,"construction")?;
+        let actual=self.generated.get(construction).ok_or("E_INCOMPLETE: original retained construction")?;
+        let retained=&actual["payload"];
+        if actual["type"]!=format!("owned:{profile}-construction")||retained["profile"]!=profile||
+            retained["revision"]!=self.source.revision(){
+            return Ok(json!({"available":false,"reason":"this-construction-needs-its-own-structural-correction-contract"}));
+        }
+        let info=self.resource_info_bounded(resource,b)?;
+        if !self.artifacts.contains_key(resource)||info["mime"]!="image/png"||info["construction"]!=construction{
+            return Err("E_INTEGRITY: result does not bind its own actual retained raster".into());
+        }
+        for (identity,payload) in [(id,native),(construction,retained),(resource,&info)]{
+            self.retained_output_right(identity,payload,"local")?;
+            self.check_output_retention(&payload["consumption"],"local",&cancel)?;
+        }
+        let width=native["width"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual result width")?;
+        let height=native["height"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual result height")?;
+        let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual producer profile")?;
+        let root=self.source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual producer profile record")?;
+        let mut choices=Vec::new();
+        for object in root["payload"]["content"]["executable.production"].as_array().into_iter().flatten(){
+            b.charge(1,0)?;
+            let object=object.as_str().ok_or("E_TYPE: actual production object")?;
+            let declaration=self.source.record("objects",object,b)?.ok_or("E_REFERENT: production interface")?;
+            let payload=&declaration["payload"];
+            // The high-resolution producer owns sparse runs, source decoding,
+            // source extent admission and independently checked final PNG.
+            // A dense raster mask is neither required nor allowed here.
+            let tiled=payload.pointer("/contextualOperations/nativeEdit").unwrap_or(&Value::Null);
+            if tiled["schema"]=="asterion.image-region-correction/1"&&tiled["input"]=="nativeEdit"&&tiled["sourceRole"]=="source"&&
+                tiled["requiresOriginalExtent"]==true&&tiled["coordinateFrame"]=="EXIF-oriented-original-pixels"&&
+                self.task_runtime.as_ref().is_some_and(|host|host["taskGrant"]==true&&host["executionAuthorized"]==true){
+                for(action,signed)in payload["actions"].as_object().into_iter().flatten(){
+                    if signed["continuationProtocol"]!="asterion.continuation/1"||!signed["taskOperation"].is_string(){continue;}
+                    let binding=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":object,"action":action});
+                    let(_,_,signed,mechanism,_)=self.action_task_binding(&binding,b)?;
+                    let request=mechanism["payload"].get("requestContract").or_else(||signed.get("requestContract")).ok_or("E_INCOMPLETE: actual high-resolution request contract")?;
+                    let contract:operative::contracts::Contract=serde_json::from_value(request.clone())?;
+                    if !contract.effects.is_empty()||!["nativeInputs","nativeEdit","width","height","nativeReferenceMode","instruction","seed"].iter().all(|role|contract.inputs.contains_key(*role))||
+                        signed["inputs"].as_object().is_some_and(|fields|["nativeInputs","nativeEdit","width","height","nativeReferenceMode","nativeProtection","nativeConstruction","instruction","seed"].iter().any(|role|fields.contains_key(*role))){
+                        continue;
+                    }
+                    let source_slot=payload["inputSlots"].as_array().and_then(|slots|slots.iter().find(|slot|slot["id"]=="source"));
+                    if source_slot.and_then(|slot|slot["maxBytes"].as_u64()).is_none_or(|maximum|info["size"].as_u64().is_none_or(|size|size>maximum)){continue;}
+                    choices.push(json!({"object":object,"action":action,"title":payload["title"],"execution":"task","scope":"native-sparse-image-region-correction"}));
+                }
+            }
+            if retained["ownedOperations"]["edit_localization"].as_str().is_none(){continue;}
+            let capability=&payload["localizedCorrection"];
+            if capability["protocol"]!="asterion.native-raster-correction/1"||capability["width"].as_u64()!=Some(width)||
+                capability["height"].as_u64()!=Some(height)||capability["sourceRole"]!="source"||capability["protectionRole"]!="nativeProtection"{continue;}
+            let action=operative::field(capability,"action")?;
+            let binding=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":object,"action":action});
+            let(_,_,signed,mechanism,_)=self.ordinary_action_binding(&binding,b,&cancel)?;
+            let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+            if !contract.effects.is_empty()||!["nativeInputs","nativeProtection","nativeConstruction","instruction","seed"].iter().all(|role|contract.inputs.contains_key(*role))||
+                signed["inputs"].as_object().is_some_and(|fields|["nativeInputs","nativeProtection","nativeConstruction","instruction","seed"].iter().any(|role|fields.contains_key(*role))){
+                continue;
+            }
+            choices.push(json!({"object":object,"action":action,"title":declaration["payload"]["title"],"execution":"single","scope":"native-dense-raster-correction"}));
+        }
+        if q["operation"]=="prepare"{
+            let result=json!({"available":!choices.is_empty(),"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),
+                "width":width,"height":height,"choices":choices,"scope":"spatial-raster-correction","nativeStructuralPreservation":"not-claimed"});
+            b.output(&result)?;return Ok(result);
+        }
+        if q["operation"]!="invoke"{return Err("E_OPERATION: retained raster correction".into());}
+        if !self.compute{return Err("E_PERMISSION: native compute grant".into());}
+        let choice=choices.iter().find(|choice|choice["object"]==q["productionObject"]&&choice["action"]==q["action"])
+            .ok_or("E_PERMISSION: correction action was not enrolled by the actual producer")?;
+        let point=q["point"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: select a point in the actual retained image")?;
+        let x=point[0].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<width as f64).ok_or("E_RANGE: native image x")?;
+        let y=point[1].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<height as f64).ok_or("E_RANGE: native image y")?;
+        let radius=q["radius"].as_f64().filter(|v|v.is_finite()&&*v>=1.&&*v<=width.max(height)as f64).ok_or("E_RANGE: native correction radius")?;
+        let instruction=operative::field(q,"instruction")?.trim();
+        if instruction.is_empty(){return Err("E_TYPE: specify the requested precise correction".into());}
+        let retained_input=retained.pointer("/nativeConstruction/nativeConstruction").unwrap_or(&Value::Null);
+        if choice["execution"]=="task"{
+            // The same disk selection is represented as sorted disjoint
+            // half-open scanline runs. Memory scales with its height, not
+            // full image area. All exterior samples remain protected.
+            if width>i64::MAX as u64||height>i64::MAX as u64||width>9_007_199_254_740_991||height>9_007_199_254_740_991{
+                return Err("E_RANGE: native image extent not exactly representable in selection coordinates".into());
+            }
+            let start=((y-radius-0.5).ceil().max(0.0)as u64).min(height);
+            let stop=((y+radius-0.5).floor().max(-1.0)as i64+1).max(0)as u64;
+            let stop=stop.min(height);
+            let rows=stop.saturating_sub(start);
+            let memory=rows.checked_mul(512).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: actual sparse correction extent")?;
+            if memory>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: selected scanline runs".into());}
+            let _runs=self.reserve_external(memory)?;
+            let mut runs=Vec::new();runs.try_reserve_exact(usize::try_from(rows)?)?;
+            let radius2=radius*radius;
+            for row in start..stop{
+                b.charge(1,0)?;b.check()?;
+                let dy=row as f64+0.5-y;let remainder=radius2-dy*dy;
+                if remainder<0.0{continue;}
+                let half=remainder.sqrt();
+                let mut left=((x-half-0.5).ceil().max(0.0)as u64).min(width);
+                let mut right=((x+half-0.5).floor().max(-1.0)as i64+1).max(0)as u64;
+                right=right.min(width);
+                let inside=|column:u64|{let dx=column as f64+0.5-x;dx*dx+dy*dy<=radius2};
+                while left<right&&!inside(left){left+=1;b.charge(1,0)?;}
+                while right>left&&!inside(right-1){right-=1;b.charge(1,0)?;}
+                if left<right{runs.push(json!([row,left,right-left]));}
+            }
+            if runs.is_empty(){return Err("E_RANGE: correction does not contain any native sample".into());}
+            let edit=json!({"schema":"asterion.image-region-correction/1","regions":[],"protected":[],"maskRuns":runs,
+                "protectedRuns":[],"featherPixels":0,"localization":"explicit","feature":null});
+            let selection_digest=operative::digest("owned-native-image-selection/v1",&edit)?;
+            let request=json!({"operation":"start","namespace":self.source.namespace(),"revision":self.source.revision(),
+                "object":choice["object"],"action":choice["action"],"selection":{"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),"point":[x,y]},
+                "inputs":{"instruction":instruction,"width":width,"height":height,"nativeReferenceMode":"reconstruction",
+                    "nativeInputs":{"source":[{"object":resource,"namespace":self.source.namespace(),"revision":self.source.revision()}]},
+                    "nativeEdit":edit,"nativeProtection":null,"nativeConstruction":retained_input}});
+            let provenance=json!({"source":id,"construction":construction,"resource":resource,"point":[x,y],"radius":radius,
+                "selectionDigest":selection_digest,"scope":"native-sparse-image-region-correction","outsideRegion":"protected-exact-source-samples","canonicalPublication":false});
+            let mut result=self.action_task(&request,b,cancel)?;
+            result["correction"]=provenance;b.output(&result)?;return Ok(result);
+        }
+        let count=width.checked_mul(height).ok_or("E_LIMIT: actual protection mask extent")?;
+        let original_extent=crate::native_program::value_bytes(retained_input,b.limits.memory_bytes,0)?;
+        let bytes=count.checked_mul((std::mem::size_of::<Value>()as u64).max(32)).and_then(|n|n.checked_add(original_extent))
+            .and_then(|n|n.checked_mul(4)).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: native correction input extent")?;
+        if bytes>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: complete native protection mask and original construction".into());}
+        let _memory=self.reserve_external(bytes)?;
+        let mut values=Vec::new();values.try_reserve_exact(usize::try_from(count)?)?;
+        let radius2=radius*radius;
+        for row in 0..height{b.charge(width,0)?;b.check()?;
+            for column in 0..width{let dx=column as f64+0.5-x;let dy=row as f64+0.5-y;values.push(Value::Bool(dx*dx+dy*dy>radius2));}
+        }
+        if values.iter().all(|value|value==true){return Err("E_RANGE: correction does not contain any native sample".into());}
+        let request=json!({"operation":"invoke","namespace":self.source.namespace(),"revision":self.source.revision(),
+            "object":choice["object"],"action":choice["action"],"selection":{"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),"point":[x,y]},
+            "inputs":{"instruction":instruction,"nativeInputs":{"source":[{"object":resource,"namespace":self.source.namespace(),"revision":self.source.revision()}]},
+                "nativeProtection":{"shape":[height,width],"values":values},"nativeConstruction":retained_input}});
+        let provenance=json!({"source":id,"construction":construction,"resource":resource,"point":[x,y],"radius":radius,
+            "scope":"raster-samples","outsideRegion":"protected-decoded-source-samples","canonicalPublication":false});
+        let mut result=self.action_form(&request,b,cancel)?;
+        result["correction"]=provenance;b.output(&result)?;Ok(result)
+    }
+    fn audio_revision_candidate(&self,id:&str,role:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        b.charge(1,0)?;
+        let record=self.generated.get(id).ok_or("E_REFERENT: actual retained audio take")?;
+        if record["type"]!="media:audio"{return Err("E_TYPE: actual retained audio take".into());}
+        let native=&record["payload"];
+        let construction=operative::field(native,"construction")?;
+        let source=self.generated.get(construction).ok_or("E_REFERENT: retained audio native construction")?;
+        if role=="mixSource"&&(source["type"]!="owned:E05-construction"||source["payload"]["schema"]!="asterion.retained-e05-stems/1"||!native["sourceRole"].is_string())||
+            role=="voiceSource"&&(source["type"]!="owned:E06-construction"||!native["performance"].is_object()){
+            return Err("E_TYPE: retained audio take has no compatible operative construction".into());
+        }
+        self.retained_output_right(id,native,"local")?;self.check_output_retention(&native["consumption"],"local",cancel)?;
+        // Isolated exported stem rows do not carry the full mix sample
+        // count. Resolve the exact pre-master signal and its compatibility
+        // scope from the retained native Sound construction instead.
+        let (samples,compatibility)=if role=="mixSource"{
+            let body=&source["payload"];
+            let stems=body["stems"].as_array().ok_or("E_TYPE: actual retained pre-master stems")?;
+            let mut matching=None;
+            for stem in stems{b.charge(1,0)?;if stem["id"]==native["sourceRole"]{
+                if matching.replace(stem).is_some(){return Err("E_INTEGRITY: duplicate actual retained stem role".into());}
+            }}
+            let stem=matching.ok_or("E_INCOMPLETE: actual retained stem construction")?;
+            let shape=stem["signal"]["shape"].as_array().filter(|shape|shape.len()==3&&shape[0]==1&&shape[1].as_u64().is_some_and(|v|v>0)).ok_or("E_TYPE: actual pre-master sample shape")?;
+            let samples=shape[2].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual retained stem sample extent")?;
+            let mut events=Vec::new();
+            for event in body["score"]["events"].as_array().ok_or("E_TYPE: actual retained source events")?{
+                b.charge(1,0)?;if event["source"]==native["sourceRole"]{events.push(event);}
+            }
+            // These are the owning splice mechanism's compatibility
+            // conditions, not claims about its independent result witness.
+            let scope=json!({"sections":body["score"]["sections"],"source":stem["source"],"effects":stem["effects"],
+                "sourceBinding":stem["nativeSource"]["sourceBinding"],"physicalConstruction":stem["nativeSource"]["physicalConstruction"],
+                "events":events,"channels":shape[1]});
+            (samples,operative::digest("retained-sound-region-compatibility",&scope)?)
+        }else{
+            let samples=native["performance"]["sampleCount"].as_u64().or_else(||native["samples"].as_u64())
+                .filter(|n|*n>0).ok_or("E_TYPE: actual retained audio sample extent")?;
+            let identity=&native["identity"];
+            let scope=if identity.is_null(){json!({"namespace":self.source.namespace(),"revision":self.source.revision()})}
+                else{json!({"namespace":identity["namespace"],"revision":identity["revision"],"operation":identity["operation"]})};
+            (samples,operative::digest("retained-vocal-region-identity",&scope)?)
+        };
+        let rate=native["sampleRate"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual retained audio sample rate")?;
+        let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id});
+        let value=json!({"handle":handle,"construction":construction,"sourceRole":native["sourceRole"],"samples":samples,"rate":rate,
+            "compatibility":compatibility,"title":native["title"],"resource":native["resource"],"mime":native["mime"]});
+        b.output(&value)?;Ok(value)
+    }
+
+    fn audio_revision_alternatives(&self,base:&Value,role:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Vec<Value>>{
+        let mut choices=Vec::new();
+        for (id,record) in self.generated.iter(){
+            b.charge(1,0)?;
+            if record["type"]!="media:audio"||record["payload"]["construction"]==base["construction"]||
+                record["payload"]["sourceRole"]!=base["sourceRole"]||record["payload"]["sampleRate"]!=base["rate"]{continue;}
+            let alternate=match self.audio_revision_candidate(id,role,b,cancel){Ok(row)=>row,Err(error)=>{
+                if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_CANCELLED"){return Err(error);}
+                continue;
+            }};
+            if alternate["samples"]!=base["samples"]||alternate["compatibility"]!=base["compatibility"]{continue;}
+            if choices.len()>=64{return Err("E_RESOURCE_EXHAUSTED: exact retained audio candidate choices".into());}
+            let label=alternate["title"].as_str().filter(|title|!title.is_empty()).unwrap_or("Retained alternate take");
+            let short=id.chars().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<String>();
+            let option=json!({"value":alternate["handle"],"label":format!("{label} · {short}"),"resource":alternate["resource"],"mime":alternate["mime"]});
+            b.output(&option)?;choices.push(option);
+        }
+        Ok(choices)
+    }
+
+    fn prepare_audio_revision(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let id=operative::field(q,"object")?;
+        let profile=self.source.reader.manifest().manifest.profile;
+        let (role,flag)=match profile{
+            Some(Profile::Executable(5))=>("mixSource","selectedRetainedSoundRegion"),
+            Some(Profile::Executable(6))=>("voiceSource","selectedRetainedVocalRevision"),
+            _=>return Ok(json!({"choices":[]}))
+        };
+        let base=match self.audio_revision_candidate(id,role,b,&cancel){Ok(row)=>row,Err(_)=>return Ok(json!({"choices":[],"reason":"no exact retained base take"}))};
+        let candidates=self.audio_revision_alternatives(&base,role,b,&cancel)?;
+        if candidates.is_empty(){return Ok(json!({"choices":[],"reason":"Retain a distinct compatible alternate take first."}));}
+        let samples=base["samples"].as_u64().ok_or("E_TYPE: retained audio sample extent")?;
+        let mut selection=base["handle"].clone();
+        let mut fixed=serde_json::Map::new();fixed.insert(role.into(),base["handle"].clone());
+        if let Some(unit)=q["unit"].as_u64(){
+            if role!="voiceSource"{return Err("E_SCOPE: phoneme selection requires Voice".into());}
+            let record=self.generated.get(id).ok_or("E_REFERENT: retained Voice take")?;
+            let actual=record["payload"]["performance"]["units"].as_array().and_then(|rows|usize::try_from(unit).ok().and_then(|index|rows.get(index))).ok_or("E_REFERENT: actual selected phoneme")?;
+            let start=actual["startSample"].as_u64().ok_or("E_TYPE: selected phoneme start")?;
+            let end=actual["endSample"].as_u64().filter(|end|*end>start&&*end<=samples).ok_or("E_RANGE: selected phoneme end")?;
+            selection["nativePath"]=json!(format!("/performance/units/{unit}"));
+            selection["vocalSampleWindow"]=json!({"start":start,"end":end});
+            fixed.insert("startSample".into(),json!(start));fixed.insert("endSample".into(),json!(end));
+        }else if q["startSample"].is_number()||q["endSample"].is_number(){
+            let start=q["startSample"].as_u64().ok_or("E_TYPE: actual selection start sample")?;
+            let end=q["endSample"].as_u64().filter(|end|*end>start&&*end<=samples).ok_or("E_RANGE: actual selection end sample")?;
+            selection["audioSampleWindow"]=json!({"start":start,"end":end});
+            fixed.insert("startSample".into(),json!(start));fixed.insert("endSample".into(),json!(end));
+        }
+        let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual audio producer profile")?;
+        let root=self.source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual audio producer profile")?;
+        let mut enrolled=Vec::new();
+        for object in root["payload"]["content"]["executable.production"].as_array().into_iter().flatten(){
+            b.charge(1,0)?;let object=object.as_str().ok_or("E_TYPE: actual retained audio correction declaration")?;
+            let declaration=self.source.record("objects",object,b)?.ok_or("E_REFERENT: actual retained audio correction")?;
+            for(action,entry)in declaration["payload"]["actions"].as_object().into_iter().flatten(){
+                b.branch()?;if entry[flag]!=true{continue;}
+                let binding=json!({"operation":"prepare","namespace":self.source.namespace(),"revision":self.source.revision(),"object":object,"action":action,"selection":selection});
+                let(_,_,signed,mechanism,_)=self.ordinary_action_binding(&binding,b,&cancel)?;
+                let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+                if !contract.effects.is_empty()||![role,"revisionCandidate","startSample","endSample"].iter().all(|role|contract.inputs.contains_key(*role))||
+                    fixed.keys().any(|key|signed["inputs"].get(key).is_some_and(|value|value!=&fixed[key])){continue;}
+                if enrolled.len()>=32{return Err("E_RESOURCE_EXHAUSTED: actual audio correction choices".into());}
+                enrolled.push(binding);
+            }
+        }
+        let mut choices=Vec::new();
+        for binding in enrolled{
+            let previous=std::mem::replace(&mut self.view_state["selected"],selection.clone());
+            let prepared=self.action_form(&binding,b,cancel.clone());self.view_state["selected"]=previous;
+            let mut prompt=prepared?["actionPrompt"].clone();
+            let mut pinned=prompt["fixedInputs"].as_object().cloned().unwrap_or_default();
+            for(key,value)in &fixed{pinned.insert(key.clone(),value.clone());prompt["inputDefaults"][key]=value.clone();}
+            prompt["fixedInputs"]=Value::Object(pinned);prompt["selection"]=selection.clone();prompt["hideInstruction"]=json!(true);
+            let mut controls=prompt["parameterControls"].as_array().cloned().unwrap_or_default();
+            controls.retain(|control|!matches!(control["id"].as_str(),Some("revisionCandidate"|"startSample"|"endSample")));
+            if !fixed.contains_key("startSample"){
+                controls.push(json!({"id":"startSample","label":"Selection start sample","type":"integer","minimum":0,"maximum":samples-1,"default":0}));
+                controls.push(json!({"id":"endSample","label":"Selection end sample (exclusive)","type":"integer","minimum":1,"maximum":samples,"default":samples}));
+                prompt["inputDefaults"]["startSample"]=json!(0);prompt["inputDefaults"]["endSample"]=json!(samples);
+            }
+            controls.insert(0,json!({"id":"revisionCandidate","label":"Actual alternate retained take","type":"choice",
+                "options":candidates,"default":candidates[0]["value"]}));
+            prompt["inputDefaults"]["revisionCandidate"]=candidates[0]["value"].clone();
+            prompt["parameterControls"]=json!(controls);prompt["audioRevision"]=json!({"base":base,"scope":"selected samples only","alternates":candidates});
+            choices.push(prompt);
+        }
+        let result=json!({"choices":choices,"selection":selection,"scope":"actual-enrolled-two-take-audio-correction","canonicalPublication":false});
+        b.output(&result)?;Ok(result)
+    }
+
+    fn bind_audio_revision(&self,action:&Value,source:&PackageSnapshot,q:&Value,supplied:&mut serde_json::Map<String,Value>,
+        b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let role=if action["selectedRetainedSoundRegion"]==true{"mixSource"}
+            else if action["selectedRetainedVocalRevision"]==true{"voiceSource"}else{return Ok(());};
+        if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision(){return Err("E_SCOPE: exact local audio correction".into());}
+        let selected=q.get("selection").unwrap_or(&self.view_state["selected"]);
+        if self.foreign_request(selected)||selected["hostView"]==true||selected["outputView"]==true{return Err("E_PERMISSION: local retained audio correction".into());}
+        let id=operative::field(selected,"object")?;
+        let base=self.audio_revision_candidate(id,role,b,cancel)?;
+        if supplied.get(role).is_some_and(|value|!value.is_null()&&value!=&base["handle"]){return Err("E_CONFLICT: explicit original take differs from actual selection".into());}
+        let candidate=supplied.get("revisionCandidate").ok_or("E_INCOMPLETE: choose an actual alternate take")?;
+        let alternates=self.audio_revision_alternatives(&base,role,b,cancel)?;
+        if !alternates.iter().any(|row|&row["value"]==candidate){return Err("E_PERMISSION: alternate take is not an actual compatible retained candidate".into());}
+        let samples=base["samples"].as_u64().ok_or("E_TYPE: actual sample extent")?;
+        let start=supplied.get("startSample").and_then(Value::as_u64).ok_or("E_TYPE: actual correction start sample")?;
+        let end=supplied.get("endSample").and_then(Value::as_u64).filter(|end|*end>start&&*end<=samples).ok_or("E_RANGE: actual correction sample extent")?;
+        let record=self.generated.get(id).ok_or("E_REFERENT: actual retained audio source")?;
+        if let Some((a,z,_))=vocal_selection(record,selected)?{if start!=a||end!=z{return Err("E_CONFLICT: correction differs from actual retained vocal interval".into());}}
+        if let Some(window)=selected.get("audioSampleWindow"){if window["start"]!=start||window["end"]!=end{return Err("E_CONFLICT: correction differs from actual retained sample window".into());}}
+        supplied.insert(role.into(),base["handle"].clone());Ok(())
+    }
+
+    // Contextual admission of the producer's actual enrolled Sound/Voice
+    // correction. This is a form-selection boundary, not a DSP mechanism.
+    pub(super) fn retained_audio_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.output_only||self.foreign_request(q)||q["hostView"]==true||q["outputView"]==true||
+            q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision()||!self.compute{
+            return Ok(json!({"choices":[],"reason":"local-retained-audio-compute-authority-required"}));
+        }
+        if q["revisionMode"]==true{return self.prepare_audio_revision(q,b,cancel);}
+        let profile=self.source.reader.manifest().manifest.profile;
+        let id=operative::field(q,"object")?;
+        let Some(record)=self.generated.get(id)else{return Ok(json!({"choices":[]}))};
+        if record["type"]!="media:audio"{return Ok(json!({"choices":[]}));}
+        let native=&record["payload"];
+        let (flag,role,parameter)=match profile{
+            Some(Profile::Executable(5)) if q["event"].as_u64().is_some()=>("selectedRetainedSoundEvent","mixSource","eventLevel"),
+            Some(Profile::Executable(5)) if native["sourceRole"].is_string()=>("selectedRetainedSoundStem","mixSource","stemLevel"),
+            Some(Profile::Executable(6)) if native["performance"].is_object()=>("selectedRetainedVocalTake","voiceSource","targetHz"),
+            _=>return Ok(json!({"choices":[]})),
+        };
+        self.retained_output_right(id,native,"local")?;self.check_output_retention(&native["consumption"],"local",&cancel)?;
+        let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id});
+        let mut selection=handle.clone();let mut fixed=serde_json::Map::new();fixed.insert(role.into(),handle);
+        let mut current_pitch=Value::Null;
+        if flag=="selectedRetainedSoundEvent"{
+            let index=usize::try_from(q["event"].as_u64().ok_or("E_TYPE: actual selected score event")?)?;
+            let candidates=["/score/events","/nativeScore/score/events"];
+            let (path,event)=candidates.iter().find_map(|path|native.pointer(path).and_then(Value::as_array).and_then(|rows|rows.get(index)).map(|row|(format!("{path}/{index}"),row))).ok_or("E_REFERENT: exact retained score event")?;
+            let event_id=operative::field(event,"id")?;
+            if event["kind"]=="rest"||!event["nativeArtistEvent"].is_null()||
+                native["score"]["protectedArtistEventIds"].as_array().is_some_and(|ids|ids.iter().any(|id|id==event_id)){
+                return Ok(json!({"choices":[],"reason":"retained Artist material or rest is protected"}));
+            }
+            selection["nativePath"]=json!(path);fixed.insert("eventId".into(),json!(event_id));
+        }
+        if role=="voiceSource"{
+            let Some(index)=q["unit"].as_u64()else{return Ok(json!({"choices":[]}))};
+            let performance=&native["performance"];
+            let unit=performance["units"].as_array().and_then(|rows|usize::try_from(index).ok().and_then(|i|rows.get(i))).ok_or("E_REFERENT: exact retained voice unit")?;
+            let start=unit["startSample"].as_u64().ok_or("E_TYPE: actual phoneme start")?;
+            let end=unit["endSample"].as_u64().filter(|end|*end>start&&Some(*end)<=performance["sampleCount"].as_u64()).ok_or("E_RANGE: actual phoneme end")?;
+            for knot in performance["pitch"].as_array().into_iter().flatten(){
+                b.charge(1,0)?;let sample=knot["sample"].as_u64().ok_or("E_TYPE: retained vocal pitch clock")?;
+                if sample>start{break;}current_pitch=knot["valueHz"].clone();
+            }
+            if current_pitch.as_f64().is_none_or(|hz|!hz.is_finite()||hz<=0.){return Ok(json!({"choices":[],"reason":"no-retained-positive-pitch-at-selected-unit"}));}
+            selection["nativePath"]=json!(format!("/performance/units/{index}"));
+            selection["vocalSampleWindow"]=json!({"start":start,"end":end,"currentRequestedHz":current_pitch});
+            fixed.insert("startSample".into(),json!(start));fixed.insert("endSample".into(),json!(end));
+        }
+        let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual audio producer profile")?;
+        let root=self.source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual audio producer profile record")?;
+        let mut enrolled=Vec::new();
+        for object in root["payload"]["content"]["executable.production"].as_array().into_iter().flatten(){
+            b.charge(1,0)?;let object=object.as_str().ok_or("E_TYPE: actual audio production object")?;
+            let declaration=self.source.record("objects",object,b)?.ok_or("E_REFERENT: audio production declaration")?;
+            for(action,entry)in declaration["payload"]["actions"].as_object().into_iter().flatten(){
+                b.charge(1,0)?;if entry[flag]!=true{continue;}
+                let binding=json!({"operation":"prepare","namespace":self.source.namespace(),"revision":self.source.revision(),"object":object,"action":action,"selection":selection});
+                let(_,_,signed,mechanism,_)=self.ordinary_action_binding(&binding,b,&cancel)?;
+                let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+                if !contract.effects.is_empty()||!contract.inputs.contains_key(role)||!contract.inputs.contains_key(parameter)||
+                    fixed.keys().any(|key|!contract.inputs.contains_key(key)||signed["inputs"].get(key).is_some_and(|v|v!=&fixed[key])){continue;}
+                if declaration["payload"]["parameterControls"].as_array().is_none_or(|rows|!rows.iter().any(|row|row["id"]==parameter&&row["type"]=="number")){continue;}
+                if enrolled.len()>=32{return Err("E_RESOURCE_EXHAUSTED: exact audio correction actions".into());}
+                enrolled.push(binding);
+            }
+        }
+        let mut choices=Vec::new();
+        for binding in enrolled{
+            let previous=std::mem::replace(&mut self.view_state["selected"],selection.clone());
+            let prepared=self.action_form(&binding,b,cancel.clone());
+            self.view_state["selected"]=previous;
+            let mut prompt=prepared?["actionPrompt"].clone();
+            if !prompt.is_object(){return Err("E_INCOMPLETE: actual audio correction preparation".into());}
+            prompt["selection"]=selection.clone();
+            let mut pinned=prompt["fixedInputs"].as_object().cloned().unwrap_or_default();
+            for(key,value)in &fixed{pinned.insert(key.clone(),value.clone());prompt["inputDefaults"][key]=value.clone();}
+            prompt["fixedInputs"]=Value::Object(pinned);prompt["hideInstruction"]=json!(true);
+            if let Some(fields)=prompt["parameterControls"].as_array_mut(){
+                fields.retain(|field|field["id"]==parameter);
+                if role=="voiceSource"{if let Some(field)=fields.first_mut(){
+                    let hz=current_pitch.as_f64().ok_or("E_TYPE: actual retained pitch")?;
+                    if field["minimum"].as_f64().is_none_or(|min|hz>=min)&&field["maximum"].as_f64().is_none_or(|max|hz<=max){
+                        field["default"]=current_pitch.clone();prompt["inputDefaults"][parameter]=current_pitch.clone();
+                    }
+                }}
+            }
+            choices.push(prompt);
+        }
+        let result=json!({"choices":choices,"selection":selection,"scope":"actual-enrolled-audio-correction","canonicalPublication":false});
+        b.output(&result)?;Ok(result)
     }
     pub(super) fn action_form(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let(source,object,action,mechanism,operation)=self.ordinary_action_binding(q,b,&cancel)?;
@@ -173,9 +1220,11 @@ impl NativeSession{
         for defaults in [&mechanism["payload"]["inputDefaults"],&payload["inputDefaults"],&action["inputs"]]{
             if let Some(fields)=defaults.as_object(){for(name,value)in fields{supplied.insert(name.clone(),value.clone());}}
         }
+        let study=self.visual_study_form(&source,payload,&operation,b)?;
         if q["operation"]=="prepare"{
             let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
-            let mut controls=payload["parameterControls"].clone();
+            let mut controls=if study.is_null(){contextual_parameter_controls(payload,&contract,&supplied,&action["inputs"],b)?}else{study["pairedControls"].clone()};
+            let slots=if study.is_null(){payload["inputSlots"].clone()}else{study["inputSlots"].clone()};
             if action["selectedRetainedVocalTake"]==true{
                 let selected=&self.view_state["selected"];
                 if !self.foreign_request(selected){if let Some(voice)=selected["object"].as_str().and_then(|id|self.generated.get(id)){
@@ -192,8 +1241,8 @@ impl NativeSession{
                 }}
             }
             let result=json!({"actionPrompt":{"execution":"single","namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
-                "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":supplied,"contract":contract,
-                "parameterControls":controls,"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
+                "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":supplied,"contract":contract,"fixedInputs":action["inputs"],
+                "parameterControls":controls,"inputSlots":slots,"studyForm":!study.is_null(),"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
                 "selection":self.view_state["selected"]}});
             b.output(&result)?;return Ok(result);
         }
@@ -217,6 +1266,7 @@ impl NativeSession{
             let id=operative::field(selected,"object")?;
             let retained=self.generated.get(id).ok_or("E_REFERENT: select a retained Sound output")?;
             self.retained_output_right(id,&retained["payload"],"local")?;
+            self.check_output_retention(&retained["payload"]["consumption"],"local",&cancel)?;
             if retained["type"]!="media:audio"{return Err("E_SCOPE: select an actual retained Sound output".into());}
             if action["selectedRetainedSoundStem"]==true&&!retained["payload"]["sourceRole"].is_string(){
                 return Err("E_SCOPE: select an isolated stem, not the complete mix".into());
@@ -251,6 +1301,7 @@ impl NativeSession{
             let id=operative::field(selected,"object")?;
             let retained=self.generated.get(id).ok_or("E_REFERENT: select a retained vocal take")?;
             self.retained_output_right(id,&retained["payload"],"local")?;
+            self.check_output_retention(&retained["payload"]["consumption"],"local",&cancel)?;
             if retained["type"]!="media:audio"||!retained["payload"]["performance"].is_object(){
                 return Err("E_SCOPE: selected output is not an actual retained vocal take".into());
             }
@@ -269,7 +1320,11 @@ impl NativeSession{
             }
             supplied.insert("voiceSource".into(),handle);
         }
+        self.bind_audio_revision(&action,&source,q,&mut supplied,b,&cancel)?;
+        validate_contextual_parameter_choices(payload,&supplied,b)?;
         self.validate_action_cooperation(payload,&supplied,&contract,b,&cancel)?;
+        self.materialize_style_subject(payload,&mut supplied,b,&cancel)?;
+        if let Some(fixed)=action["inputs"].as_object(){for(name,value)in fixed{if supplied.get(name)!=Some(value){return Err("E_PERMISSION: contextual Style selection changed signed input".into());}}}
         let creative=action["mode"]=="creative"||mechanism["payload"]["mode"]=="creative";
         let context=json!({"schema":"asterion.action-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
             "owner":{"namespace":source.namespace(),"revision":source.revision()},"object":q["object"],"action":q["action"],
@@ -277,6 +1332,8 @@ impl NativeSession{
         let seed=if let Some(seed)=supplied.get("seed").filter(|value|!value.is_null()){seed.clone()}else if creative{
             let mut bytes=[0u8;32];getrandom::fill(&mut bytes).map_err(|error|format!("E_ENTROPY: {error}"))?;json!(bytes)
         }else{json!(operative::digest("native-ordinary-action-seed",&json!({"inputs":supplied,"context":context}))?)};
+        self.bind_visual_study(&study,&mut supplied,source.namespace(),source.revision(),&seed,b)?;
+        if let Some(fixed)=action["inputs"].as_object(){for(name,value)in fixed{if supplied.get(name)!=Some(value){return Err("E_PERMISSION: matched study changed signed action input".into());}}}
         let mut invocation=json!({"namespace":source.namespace(),"revision":source.revision(),"operation":operation,"inputs":supplied,
             "creative":creative,"seed":seed,"selection":context["selection"],"task":context["task"]});
         for key in ["lease","lease_epoch","generation"]{if let Some(value)=q.get(key){invocation[key]=value.clone();}}
