@@ -75,3 +75,76 @@ pub(super) fn proves(scope:Support,a:[Point;3],z:[Point;3],b:&mut Budget,c:&Atom
     }
     Ok(true)
 }
+
+/// The finite vertex pair defines a valid common normal when the two
+/// complete oriented support cones oppose along its actual relative
+/// vector. This is a geometric statement for the entire cell, even
+/// while the direction and length vary independently in world space.
+#[derive(Clone,Copy)]
+pub(super) struct MovingCorner{
+    pub anchors:[usize;2],pub direction:[Range;3],pub squared:Range,
+    pub thickness:Option<Ordering>,pub metric_threshold:Option<Ordering>,
+}
+fn strict_compare(squared:Range,radius:Range)->Option<Ordering>{
+    let band=radius.square();
+    if !squared.defined||!band.defined{return None;}
+    if squared.low>band.high{Some(Ordering::Greater)}
+    else if squared.high<band.low{Some(Ordering::Less)}
+    else{None}
+}
+
+pub(super) fn moving_corner(a:[Point;3],z:[Point;3],radii:[f64;2],metric:Option<f64>,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<MovingCorner>>{
+    if !all_defined(&a)||!all_defined(&z){return Ok(None);}
+    let total=Range::exact(radii[0]).add(Range::exact(radii[1]));
+    if !total.defined{return Ok(None);}
+    for (i,p) in a.into_iter().enumerate(){for (j,q) in z.into_iter().enumerate(){
+        b.charge(96,c)?;
+        let direction=subtract(q,p);
+        let squared=direction.into_iter().fold(Range::exact(0.),|sum,coordinate|sum.add(coordinate.square()));
+        if !squared.defined||squared.low<=0.{continue;}
+        let thickness=strict_compare(squared,total);
+        let metric_threshold=metric.and_then(|threshold|strict_compare(squared,Range::exact(threshold)));
+        if thickness.is_none()&&metric_threshold.is_none(){continue;}
+        let mut supported=true;
+        for (k,point) in a.into_iter().enumerate(){
+            if k==i{continue;}
+            let delta=dot(direction,subtract(point,p));
+            if !delta.defined||delta.high>0.{supported=false;break;}
+        }
+        if !supported{continue;}
+        for (k,point) in z.into_iter().enumerate(){
+            if k==j{continue;}
+            let delta=dot(direction,subtract(point,q));
+            if !delta.defined||delta.low<0.{supported=false;break;}
+        }
+        if supported{return Ok(Some(MovingCorner{anchors:[i,j],direction,squared,thickness,metric_threshold}));}
+    }}
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn actual_variable_world_distance_has_independent_nearest_support_and_no_boundary_law(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let point=|v:[f64;3]|v.map(Range::exact);
+        let first=[point([0.,0.,0.]),point([-0.5,-0.75,0.]),point([-0.5,0.,0.8])];
+        let last=[[
+            Range::interval(1.,1.05),Range::interval(0.15,0.2),Range::interval(0.1,0.15)],
+            point([1.5,0.4,0.]),point([1.6,0.1,0.75])];
+        let separated=moving_corner(first,last,[0.25,0.25],Some(1.25),&mut b,&c).unwrap().unwrap();
+        assert_eq!(separated.anchors,[0,0]);
+        assert_eq!(separated.thickness,Some(Ordering::Greater));
+        assert_eq!(separated.metric_threshold,Some(Ordering::Less));
+        assert!(separated.direction[0].high>separated.direction[0].low);
+        let overlapping=moving_corner(first,last,[0.625,0.625],Some(0.5),&mut b,&c).unwrap().unwrap();
+        assert_eq!(overlapping.thickness,Some(Ordering::Less));
+        assert_eq!(overlapping.metric_threshold,Some(Ordering::Greater));
+        assert!(moving_corner(first,last,[0.5,0.55],None,&mut b,&c).unwrap().is_none());
+        let mut shifted=last;shifted[1]=point([0.6,0.,0.]);
+        let changed=moving_corner(first,shifted,[0.25,0.25],Some(1.25),&mut b,&c).unwrap();
+        assert!(changed.is_none_or(|proof|proof.anchors!=[0,0]));
+    }
+}

@@ -1739,6 +1739,16 @@ continuation. No other branch is merged or changed.
   General nonconvex Boolean differences remain open. Future source
   fixtures were not executed.
 
+- The independent thick-surface observer now discovers finite corner
+  pairs that are actually nearest throughout a closed trajectory cell.
+  It separately bounds both opposing support cones for the full
+  time-varying world direction, then compares the moving distance
+  against physical thickness and any separately requested proximity
+  threshold. This resolves strict separation or overlap with a moving
+  gap where the original frozen-axis witness is insufficient. Ambiguous
+  contact, face/edge nearest switches and load authority remain separate.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
