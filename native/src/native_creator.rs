@@ -44,9 +44,15 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
         state["request"]["obligations"].as_array().is_none_or(|rows|rows.iter().any(|row|row.as_str().is_none_or(|key|!witnesses.contains_key(key)))){
         return Err("E_INCOMPLETE: a required independently observed construction obligation did not pass".into());
     }
-    if state["sourceEvidence"].as_array().is_some_and(|rows|rows.iter().any(|row|row["epistemic"]=="retained-original-native-construction"))&&
-        witnesses.get("original_character_preservation").is_none_or(|witness|witness["verdict"]!="true"){
-        return Err("E_INCOMPLETE: original Character construction has no independent preservation and operative-use witness".into());
+    if let Some(original)=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction"){
+        let preservation=&state["originalPreservation"];
+        if witnesses.get("original_character_preservation").is_none_or(|witness|witness["verdict"]!="true")||
+            preservation["schema"]!="asterion.original-character-operative-preservation/1"||preservation["complete"]!=true||
+            preservation["sourceRoot"]!=original["root"]||preservation["candidateRevision"]!=candidate["revision"]||
+            preservation["candidateSha256"]!=candidate["candidateSha256"]||
+            preservation["comparisons"].as_array().is_none_or(|rows|rows.is_empty()||rows.iter().any(|row|row["equal"]!=true)){
+            return Err("E_INCOMPLETE: original Character construction has no matching independent operative preservation witness".into());
+        }
     }
     if let Some(requirements)=state["inductionRequirements"].as_array(){
         if !requirements.is_empty(){
