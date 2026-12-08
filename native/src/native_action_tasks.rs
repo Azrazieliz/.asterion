@@ -451,7 +451,7 @@ impl NativeSession{
             }
             let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
             let request_contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"].get("requestContract").or_else(||action.get("requestContract")).ok_or("E_INCOMPLETE: owned task request contract")?.clone())?;
-            let parameter_controls=super::native_action_forms::contextual_parameter_controls(payload,&request_contract,&defaults,&action["inputs"],b)?;
+            let parameter_controls=super::action_forms::contextual_parameter_controls(payload,&request_contract,&defaults,&action["inputs"],b)?;
             let value=json!({"taskPrompt":{"namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":defaults,
                 "parameterControls":parameter_controls,"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,
@@ -502,7 +502,7 @@ impl NativeSession{
                     if supplied.get(name)!=Some(value){return Err("E_PERMISSION: contextual binding conflicts with its signed input".into());}
                 }
             }
-            super::native_action_forms::validate_contextual_parameter_choices(&object["payload"],&supplied,b)?;
+            super::action_forms::validate_contextual_parameter_choices(&object["payload"],&supplied,b)?;
             self.validate_action_cooperation(&object["payload"],&supplied,&contract,b,&cancel)?;
             let mut context=json!({"schema":"asterion.action-task-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
                 "object":q["object"],"action":q["action"],"selection":q.get("selection").unwrap_or(&self.view_state["selected"]),"task":q["taskContext"]});
