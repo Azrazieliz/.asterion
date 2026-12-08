@@ -321,3 +321,32 @@ fn a_short_footer_then_failed_syscall_keeps_both_attempts_and_uncertainty(){
     assert!(write_physical(&mut file,&[0;TRAILER_BYTES as usize],StoragePart::CommitFooter,&grant,Some(&mut started)).is_err());
     assert!(started);assert_eq!(file.calls,2);assert_eq!(reserved.get(),2*TRAILER_BYTES-7);
 }
+
+#[test]
+fn selective_result_cannot_keep_separately_admissible_chunks_under_one_small_grant(){
+    let fixture=fixture().unwrap();let cancel=AtomicBool::new(false);
+    let source=Reader::open(&fixture.path,ReadLimits::default(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let mut child=source.manifest().manifest.clone();child.parents=vec![source.revision()];
+    let key=SigningKey::from_bytes(&[7;32]);let mut writer=Writer::append(&fixture.path,ReadLimits::default(),source.revision(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let size=32usize<<10;
+    let first=writer.put(ChunkKind::NATIVE,&vec![0x11;size]).unwrap();
+    let second=writer.put(ChunkKind::NATIVE,&vec![0x22;size]).unwrap();
+    child.owned_roots.extend([first,second]);
+    writer.commit(SignedManifest::sign(child,AuthorityScope::publication(source.manifest().manifest.namespace,0),&key).unwrap(),
+        |signed|fixture.trust.authorize(signed),&cancel).unwrap();
+    drop(writer);
+    let reader=Reader::open(&fixture.path,ReadLimits::default(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let refs=BTreeSet::from([first,second]);
+    let raw=2*size as u64;
+    let map_memory=2*256+4096;
+    let available=map_memory+raw-1;
+    let paid=Cell::new(0u64);
+    let debit=|_,bytes|->Result<()>{paid.set(paid.get()+bytes);Ok(())};
+    assert!(matches!(selective_read_metered(&reader,&refs,raw,available,&cancel,&debit),
+        Err(error) if error.to_string().contains("simultaneous selective output buffers")));
+    assert_eq!(paid.get(),0); // whole-result admission occurs before either read
+    for digest in &refs{assert_eq!(reader.get_metered(*digest,available,&cancel,&debit).unwrap().bytes.len(),size);}
+    let before=paid.get();
+    let result=selective_read_metered(&reader,&refs,raw,available+size as u64+1,&cancel,&debit).unwrap();
+    assert_eq!(result.len(),2);assert_eq!(paid.get()-before,raw+2*RECORD_BYTES);
+}

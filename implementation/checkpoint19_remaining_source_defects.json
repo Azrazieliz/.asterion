@@ -320,7 +320,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "974790bd6792dba583f4c25312681ac238b92982",
+    "sourceCheckpointParent": "4d6a374886ec2637fab7f64fbbcbc8932c0babdf",
+    "selectiveReadAggregate": "Budget covers all simultaneously retained selected chunks and the next verifier allocation.",
     "physicalStorageWiring": "Native staging, publication and materialization now use the same physical write meter.",
     "physicalWriteTariffs": "Bound each submitted record and footer write without billing unreached phases.",
     "remoteHistoricalCompletion": "An explicit signed historical decision resolves retained vectors without claiming current state.",

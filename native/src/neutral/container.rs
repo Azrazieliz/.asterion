@@ -1238,14 +1238,50 @@ impl ChunkWrite for Writer {
 
 /// Verify only explicitly requested native regions/chunks. Dead role selection
 /// does not touch unselected media, parameter tensors or independent files.
-pub fn selective_read(reader: &Reader, references: &BTreeSet<Digest>, byte_budget: u64, cancel: &AtomicBool) -> Result<BTreeMap<Digest, Chunk>> {
-    let mut remaining = byte_budget; let mut output = BTreeMap::new();
-    for digest in references {
-        if cancel.load(Ordering::Acquire) { return Err("E_CANCELLED: selective consumption".into()); }
-        let reference = reader.reference(*digest)?;
-        remaining = remaining.checked_sub(reference.raw_bytes).ok_or("E_LIMIT: selective native byte budget")?;
-        output.insert(*digest, reader.get(*digest)?);
+/// The legacy byte allowance limits returned raw bytes, while the Reader's
+/// own live limit also caps the actual retained result and decode workspace.
+pub fn selective_read(reader:&Reader,references:&BTreeSet<Digest>,byte_budget:u64,cancel:&AtomicBool)->Result<BTreeMap<Digest,Chunk>>{
+    if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: selective consumption".into());}
+    if references.is_empty(){return Ok(BTreeMap::new());}
+    let selectors=(references.len()as u64).checked_mul(192).and_then(|n|n.checked_add(1024))
+        .ok_or("E_LIMIT: selective reference inventory workspace")?;
+    let scratch=reader.limits.live_decode_bytes.checked_sub(reader.resident_bytes()?).and_then(|n|n.checked_sub(selectors))
+        .ok_or("E_RESOURCE_EXHAUSTED: selective retained Reader and reference inventory")?;
+    selective_read_metered(reader,references,byte_budget,scratch,cancel,&|_,_|Ok(()))
+}
+
+/// A whole-result selection grant. `scratch` excludes caller-owned Reader
+/// and selector state; it includes the retained map, all previously returned
+/// buffers, and the next simultaneously decoded record. The raw-output
+/// allowance is independent of the shared work/physical-read debit.
+pub fn selective_read_metered(reader:&Reader,references:&BTreeSet<Digest>,byte_budget:u64,scratch:u64,cancel:&AtomicBool,
+    charge:&OpeningDebit<'_>)->Result<BTreeMap<Digest,Chunk>>{
+    if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: selective consumption".into());}
+    if references.is_empty(){return Ok(BTreeMap::new());}
+    if references.len()>reader.limits.directory_entries{return Err("E_LIMIT: selective result entries".into());}
+    let maximum=scratch.min(reader.limits.live_decode_bytes);
+    let map_memory=(references.len()as u64).checked_mul(256).and_then(|n|n.checked_add(4096))
+        .ok_or("E_LIMIT: selective accumulated result locator")?;
+    let buffer_budget=maximum.checked_sub(map_memory).ok_or("E_RESOURCE_EXHAUSTED: selective result metadata")?;
+    let mut declared_raw=0u64;
+    for digest in references{
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: selective consumption".into());}
+        charge(1,0)?;
+        declared_raw=declared_raw.checked_add(reader.reference(*digest)?.raw_bytes)
+            .filter(|n|*n<=byte_budget).ok_or("E_LIMIT: selective native byte budget")?;
     }
+    if declared_raw>buffer_budget{return Err("E_RESOURCE_EXHAUSTED: simultaneous selective output buffers".into());}
+    let mut retained=map_memory;
+    let mut output=BTreeMap::new();
+    for digest in references{
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: selective consumption".into());}
+        let available=maximum.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: selective decode workspace")?;
+        let chunk=reader.get_metered(*digest,available,cancel,charge)?;
+        retained=retained.checked_add(chunk.bytes.capacity()as u64).filter(|n|*n<=maximum)
+            .ok_or("E_RESOURCE_EXHAUSTED: actual selective output buffer retention")?;
+        output.insert(*digest,chunk);
+    }
+    if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: selective consumption".into());}
     Ok(output)
 }
 

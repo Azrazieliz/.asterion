@@ -111,3 +111,7 @@ The neutral writer charges prefix, payload and footer write attempts separately 
 ## ASRC-010: connect actual storage write accounting
 
 The real native write path charges physical record and footer attempts before each submission, and separately meters deduplication verification. Materialization sends the absolute maximum through each stage and bills its initial header only after opening the fresh target. It no longer reserves speculative locator bytes and refunds on success. A deferred fixture uses the exact independently generated physical extent.
+
+## ASRC-010: retained selective-read results
+
+The selected-reader path preflights its complete result map and raw extent, charges prior retained buffer capacity before the next decode, and leaves unselected payloads lazy. The public raw-byte semantics are retained and a caller can provide one physical read/work meter. Deferred combined-result/physical-read fixture source was authored only.
