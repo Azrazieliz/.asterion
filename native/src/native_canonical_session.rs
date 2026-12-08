@@ -164,7 +164,8 @@ impl NativeSession{
         budget.limits.memory_bytes=prior_memory;result
     }
 
-    fn maintain_canonical_inner(&mut self,expected:&str,action:&Value,budget:&mut Budget<'_>)->Result<Value>{
+    // Internal callers must establish the exact captured owner authorization before entering this transaction.
+    pub(super) fn maintain_canonical_inner(&mut self,expected:&str,action:&Value,budget:&mut Budget<'_>)->Result<Value>{
         let cancel=budget.cancellation();let namespace=self.source.reader.manifest().manifest.namespace;
         if let Some(publication)=&self.publication{
             if operative::transactions::Journal::open_readonly(&publication.journal)?.current_bounded(budget)?!=publication.vector{
