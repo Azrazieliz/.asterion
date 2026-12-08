@@ -186,19 +186,8 @@ def tiled_program(profile,namespace,plan,operations):
     # Split the actual channel-major native values using absolute coordinates,
     # including the identical replicated padding of the shared projection.
     tensor=V("tensor");source_band=V("sourceBand")
-    band_w=At(G(source_band,"/extent"),C(0))
     offset=Z("sub",V("tileX"),At(G(source_band,"/origin"),C(0)))
-    scalar_index=Z("add",Z("mul",Z("div",V("item"),C(width*height)),Z("mul",band_w,C(height))),
-        Z("add",Z("mul",Z("div",Z("rem",V("item"),C(width*height)),C(width)),band_w),
-            Z("add",offset,Z("rem",V("item"),C(width)))))
-    sliced=L([
-        ("channels",At(G(tensor,"/shape"),C(1))),
-        ("admission",Require(Both(Q("ge",offset,C(0)),Q("le",Z("add",offset,C(width)),band_w),
-            Q("eq",G(tensor,"/shape"),List(C(1),V("channels"),C(height),band_w)),
-            Q("eq",Len(G(tensor,"/values")),Z("mul",V("channels"),Z("mul",band_w,C(height))))),C(True),
-            "complete-bounded-original-band-and-tile-incidence"))],
-        Merge(tensor,R(shape=List(C(1),V("channels"),C(height),C(width)),
-            values=Map(Range(C(0),Z("mul",V("channels"),C(width*height))),At(G(tensor,"/values"),scalar_index)))))
+    sliced={"op":"image.tileSlice","tensor":tensor,"origin":List(offset,C(0)),"extent":C([width,height])}
     define("sliceSourceBand",["tensor","sourceBand","tileX"],sliced)
     local_band=V("sourceBand")
     exact=Require(Both(Q("ne",local_band,C(None)),same_extent,
