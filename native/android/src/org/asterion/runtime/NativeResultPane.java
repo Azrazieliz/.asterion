@@ -31,11 +31,14 @@ final class NativeResultPane {
     private boolean open=true;
     private AlertDialog dialog;
     private final Runnable dismissed;
+    private final java.util.function.Consumer<JSONObject> openText;
     private final ArrayList<Slot> slots=new ArrayList<>();
     private Slot playing;
+    private CheckBox linked;
+    private boolean compareVisible=false;
 
-    NativeResultPane(Context context,NativePackage file,ExecutorService worker,Failure failure,PackageView.OutputPicker picker,Runnable dismissed){
-        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.dismissed=dismissed;
+    NativeResultPane(Context context,NativePackage file,ExecutorService worker,Failure failure,PackageView.OutputPicker picker,Runnable dismissed,java.util.function.Consumer<JSONObject> openText){
+        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.dismissed=dismissed;this.openText=openText;
     }
     private static JSONObject pin(JSONObject h,String method)throws Exception{
         JSONObject q=new JSONObject().put("method",method).put("namespace",h.getString("namespace"))
@@ -72,11 +75,14 @@ final class NativeResultPane {
             Slot first=new Slot("Result A",0);slots.add(first);form.addView(first.root);
             if(objects.size()>1){
                 LinearLayout secondary=new LinearLayout(context);secondary.setOrientation(1);
-                CheckBox compare=new CheckBox(context);compare.setText("Compare another retained result");form.addView(compare);form.addView(secondary);
+                CheckBox compare=new CheckBox(context);compare.setText("Compare another retained result");form.addView(compare);
+                linked=new CheckBox(context);linked.setText("Link elapsed time · listen to one result at a time");linked.setVisibility(View.GONE);form.addView(linked);form.addView(secondary);
                 compare.setOnCheckedChangeListener((b,checked)->{
-                    if(checked){if(secondary.getChildCount()==0){Slot second=new Slot("Result B",1);slots.add(second);secondary.addView(second.root);}secondary.setVisibility(View.VISIBLE);}
-                    else{if(slots.size()>1)slots.get(1).pause();secondary.setVisibility(View.GONE);}
+                    compareVisible=checked;
+                    if(checked){if(secondary.getChildCount()==0){Slot second=new Slot("Result B",1);slots.add(second);secondary.addView(second.root);}secondary.setVisibility(View.VISIBLE);linked.setVisibility(View.VISIBLE);}
+                    else{if(slots.size()>1)slots.get(1).pause();secondary.setVisibility(View.GONE);linked.setVisibility(View.GONE);linked.setChecked(false);}
                 });
+                linked.setOnCheckedChangeListener((b,checked)->{if(checked&&slots.size()>1)syncPeer(playing==null?first:playing,()->{});});
             }
         }
         for(JSONObject artifact:artifacts){
@@ -91,6 +97,16 @@ final class NativeResultPane {
         for(Slot slot:slots){slot.pause();slot.clearFrame();}
         if(dialog!=null&&dialog.isShowing())dialog.dismiss();
         dismissed.run();
+    }
+    // Both representations are sampled on the same elapsed clock, without
+    // pretending different-duration results have corresponding phases.
+    private void syncPeer(Slot source,Runnable done){
+        if(!open||!compareVisible||linked==null||!linked.isChecked()||slots.size()!=2||!source.playable){done.run();return;}
+        Slot peer=slots.get(0)==source?slots.get(1):slots.get(0);
+        if(peer.presentation==null||!peer.playable||peer.duration<=0||peer==playing){done.run();return;}
+        peer.position=Math.max(0,Math.min(peer.duration-1,source.position));peer.updateClock();
+        if(peer.audible){done.run();return;}
+        peer.draw(false,done);
     }
     private final class Slot{
         static final int W=480,H=320;
@@ -111,6 +127,7 @@ final class NativeResultPane {
         final SeekBar seek=new SeekBar(context);
         final CheckBox loop=new CheckBox(context);
         final Button play=action("Play",()->toggle());
+        final Button read=action("Read actual written work",()->readText());
         final Runnable next=()->pump();
         double yaw=0,pitch=0,zoom=1,clipStart=0;
         long duration=0,position=0,anchorTime,anchorPosition;
@@ -130,7 +147,7 @@ final class NativeResultPane {
             selection.setSelection(index);root.addView(selection);
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
             root.addView(view,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
-            root.addView(detail);root.addView(selectedTarget);
+            root.addView(detail);root.addView(selectedTarget);read.setVisibility(View.GONE);root.addView(read);
             orbit.setOrientation(1);
             LinearLayout rotation=new LinearLayout(context), tilt=new LinearLayout(context), magnify=new LinearLayout(context);
             rotation.addView(action("Rotate left",()->{yaw-=.35;draw();}));rotation.addView(action("Rotate right",()->{yaw+=.35;draw();}));
@@ -244,7 +261,7 @@ final class NativeResultPane {
         }
         void load(int i){
             if(!open||i<0||i>=objects.size())return;
-            pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;
+            pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
             worker.execute(()->{try{
@@ -255,6 +272,7 @@ final class NativeResultPane {
                     duration=info.optLong("durationMs",0);animation=info.optInt("animation",-1);clipStart=info.optDouble("startSeconds",0);
                     detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native"));
                     if(mesh)configureMesh(info);orbit.setVisibility(mesh?View.VISIBLE:View.GONE);media.setVisibility(playable&&duration>0?View.VISIBLE:View.GONE);
+                    read.setVisibility(info.optBoolean("text")?View.VISIBLE:View.GONE);
                     JSONArray clips=info.optJSONArray("clips");
                     if(clips!=null&&clips.length()>1){ArrayList<String> labels=new ArrayList<>();for(int k=0;k<clips.length();k++){JSONObject c=clips.optJSONObject(k);labels.add(c==null?"Clip "+(k+1):c.optString("name","Clip "+(k+1)));}
                         clip.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));clip.setSelection(Math.max(0,animation));clip.setVisibility(View.VISIBLE);
@@ -286,7 +304,8 @@ final class NativeResultPane {
                 boolean finished=audio.finished();
                 ui.post(()->{if(!open||playing!=this||g!=generation)return;
                     position=finished?duration-1:Math.min(duration-1,Math.max(0,(long)tick*50));updateClock();
-                    if(finished){pause();return;}ui.postDelayed(next,30);
+                    if(finished){pause();syncPeer(this,()->{});return;}
+                    syncPeer(this,()->{if(open&&playing==this&&g==generation)ui.postDelayed(next,30);});
                 });
             }catch(Exception error){ui.post(()->{if(open&&playing==this&&g==generation){pause();failure.report(error);}});}});
         }
@@ -321,8 +340,21 @@ final class NativeResultPane {
                 });
             }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
         }
-        void draw(){
-            if(!open||currentHandle==null||presentation==null)return;
+        void readText(){
+            if(!open||presentation==null||!presentation.optBoolean("text")||currentHandle==null)return;
+            pause();final JSONObject handle=currentHandle;final int g=++generation;
+            worker.execute(()->{try{
+                JSONObject q=pin(handle,"nativeText").put("operation","read").put("object",handle.getString("object")).put("open",true).put("maximumCharacters",8192);
+                JSONObject text=new JSONObject(file.request(q.toString()));
+                if(!"asterion.native-text/1".equals(text.optString("protocol"))||!handle.getString("object").equals(text.getString("object"))||
+                    !handle.getString("namespace").equals(text.getString("namespace"))||!handle.getString("revision").equals(text.getString("revision")))throw new IOException("E_INTEGRITY: written result identity");
+                for(String key:new String[]{"outputView","hostView"})if(handle.has(key))text.put(key,handle.get(key));
+                ui.post(()->{if(open&&g==generation){close();openText.accept(text);}});
+            }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
+        }
+        void draw(){draw(true,()->{});}
+        void draw(boolean primary,Runnable completed){
+            if(!open||currentHandle==null||presentation==null){completed.run();return;}
             final JSONObject handle=currentHandle;final int g=++generation;final double y=yaw,p=pitch,z=zoom,start=clipStart;
             final int anim=animation;final long at=position;final boolean timed=playable&&!audible&&!mesh, isMesh=mesh;
             final JSONObject target=nativeTarget;final JSONArray selectedParts=isolation;final String displayMode=mode,axis=sectionAxis;
@@ -338,8 +370,14 @@ final class NativeResultPane {
                 if(timed)file.request(pin(handle,"mediaSeek").put("object",handle.getString("object")).put("milliseconds",at).toString());
                 int[] pixels=file.objectFrame(q.toString(),W,H);
                 Bitmap bitmap=Bitmap.createBitmap(pixels,W,H,Bitmap.Config.ARGB_8888);
-                ui.post(()->{if(open&&g==generation){clearFrame();frame=bitmap;displayedRequest=q;displayedTime=at;view.setImageBitmap(bitmap);if(playing==this&&!audible)ui.postDelayed(next,30);}else bitmap.recycle();});
-            }catch(Exception error){ui.post(()->{if(open&&g==generation){pause();detail.setText(String.valueOf(error.getMessage()));}});}});
+                ui.post(()->{
+                    if(open&&g==generation){
+                        clearFrame();frame=bitmap;displayedRequest=q;displayedTime=at;view.setImageBitmap(bitmap);
+                        Runnable finish=()->{if(primary&&open&&g==generation&&playing==this&&!audible)ui.postDelayed(next,30);completed.run();};
+                        if(primary)syncPeer(this,finish);else finish.run();
+                    }else{bitmap.recycle();completed.run();}
+                });
+            }catch(Exception error){ui.post(()->{if(open&&g==generation){pause();detail.setText(String.valueOf(error.getMessage()));}completed.run();});}});
         }
     }
     private void prepareExport(JSONObject handle){

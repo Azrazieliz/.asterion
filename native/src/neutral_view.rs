@@ -981,7 +981,7 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
                 let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;
                 asset.describe()["animation"]["clips"].as_array().is_some_and(|clips|!clips.is_empty())
             }else{image||audio};
-            let mut out=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"],"title":card["title"],"medium":card["medium"],"mesh":mesh,"image":image,"playable":false});
+            let mut out=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"],"title":card["title"],"medium":card["medium"],"mesh":mesh,"image":image,"text":crate::operative::text::available(native),"playable":false});
             if mesh{
                 let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;
                 let description=asset.describe();
@@ -993,7 +993,7 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             }
             if playable{
                 let info=media_info(s,snapshot,id,Some(0),grant,held,c)?;
-                for key in ["playable","durationMs","animation","startSeconds","clips","medium","timeUnit"]{if let Some(value)=info.get(key){out[key]=value.clone();}}
+                for key in ["playable","durationMs","animation","startSeconds","clips","medium","timeUnit","frames"]{if let Some(value)=info.get(key){out[key]=value.clone();}}
             }
             Ok(out)
         },

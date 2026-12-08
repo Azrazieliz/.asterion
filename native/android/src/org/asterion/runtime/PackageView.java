@@ -500,7 +500,7 @@ public final class PackageView extends View implements AutoCloseable {
             }catch(Exception e){post(()->taskError(e));}finally{audio.close();}});
             resultPane=new NativeResultPane(getContext(),file,worker,this::taskError,
                 (mime,name,selection)->{if(outputPicker==null){taskError(new IOException("The opening host has not connected its granted export destination picker."));return;}outputPicker.choose(mime,name,selection);},
-                ()->{resultPane=null;if(!closed)refresh();});
+                ()->{resultPane=null;if(!closed)refresh();},textPane::show);
             resultPane.open(output);
         }catch(Exception e){if(resultPane!=null)resultPane.close();resultPane=null;taskError(e);}
     }
