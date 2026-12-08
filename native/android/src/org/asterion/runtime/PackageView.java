@@ -176,7 +176,9 @@ public final class PackageView extends View implements AutoCloseable {
             android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(form);
             EditText instruction=new EditText(getContext());instruction.setMinLines(3);instruction.setContentDescription("Production request");
             instruction.setHint(descriptor.optString("instructionPlaceholder","Describe the result you want."));form.addView(instruction);
-            final boolean hiddenInstruction=descriptor.optBoolean("hideInstruction");
+            final JSONObject fixedInputs=descriptor.optJSONObject("fixedInputs");
+            final boolean fixedInstruction=fixedInputs!=null&&fixedInputs.has("instruction");
+            final boolean hiddenInstruction=descriptor.optBoolean("hideInstruction")||fixedInstruction;
             if(hiddenInstruction)instruction.setVisibility(View.GONE);
             JSONObject inputs=descriptor.optJSONObject("inputDefaults")==null?new JSONObject():new JSONObject(descriptor.getJSONObject("inputDefaults").toString());
             if(inputs.has("instruction")&&!inputs.isNull("instruction"))instruction.setText(inputs.getString("instruction"));
@@ -191,10 +193,13 @@ public final class PackageView extends View implements AutoCloseable {
             JSONObject method=descriptor.optJSONObject("methodologySelection");
             final NativeMethodologyPane methodology=method==null?null:new NativeMethodologyPane(getContext(),method,inputs);
             if(methodology!=null)form.addView(methodology.view());
-            JSONObject originals=new JSONObject();JSONArray slots=descriptor.optJSONArray("inputSlots");
+            JSONObject originals=inputs.optJSONObject("nativeInputs")==null?new JSONObject():new JSONObject(inputs.getJSONObject("nativeInputs").toString());JSONArray slots=descriptor.optJSONArray("inputSlots");
             if(slots!=null)for(int i=0;i<slots.length();i++){
                 final JSONObject slot=slots.getJSONObject(i);final String id=slot.getString("id");final android.widget.TextView selection=new android.widget.TextView(getContext());
-                android.widget.Button pick=new android.widget.Button(getContext());pick.setAllCaps(false);pick.setText("Choose "+slot.optString("label",id));
+                final boolean fixedNativeInputs=fixedInputs!=null&&fixedInputs.has("nativeInputs");
+                JSONArray previous=originals.optJSONArray(id);
+                if(previous!=null&&previous.length()>0)selection.setText(previous.length()+" retained original input(s)");
+                android.widget.Button pick=new android.widget.Button(getContext());pick.setAllCaps(false);pick.setText("Choose "+slot.optString("label",id));pick.setEnabled(!fixedNativeInputs);
                 pick.setOnClickListener(v->{
                     if(inputPicker==null){Toast.makeText(getContext(),"The opening host has not connected its granted document picker.",Toast.LENGTH_LONG).show();return;}
                     JSONArray allowed=slot.optJSONArray("acceptedMimeTypes");if(allowed==null)allowed=slot.optJSONArray("mimeTypes");
@@ -203,6 +208,8 @@ public final class PackageView extends View implements AutoCloseable {
                         pick.setEnabled(false);selection.setText("Capturing the selected original…");
                         worker.execute(()->{try{
                             JSONArray handles=new JSONArray();long maximum=slot.getLong("maxBytes");
+                            if(!slot.optBoolean("multiple")&&uris.size()!=1)throw new IOException("Choose one original for "+slot.optString("label",id));
+                            if(slot.has("maximumItems")&&uris.size()>slot.getInt("maximumItems"))throw new IOException("Too many originals for "+slot.optString("label",id));
                             for(android.net.Uri uri:uris){if(closed)return;String mime=getContext().getContentResolver().getType(uri);boolean admitted=types.length==0;
                                 for(String type:types)if(type.equals(mime)||(type.endsWith("/*")&&mime!=null&&mime.startsWith(type.substring(0,type.length()-1))))admitted=true;
                                 if(!admitted)throw new IOException("E_TYPE: the selected original does not match this native input slot");
@@ -212,18 +219,22 @@ public final class PackageView extends View implements AutoCloseable {
                         }catch(Exception e){post(()->{if(!closed){pick.setEnabled(true);selection.setText("Original selection was not completed");taskError(e);}});}});
                     });
                 });form.addView(pick);form.addView(selection);
+                if(!fixedNativeInputs){android.widget.Button clear=new android.widget.Button(getContext());clear.setAllCaps(false);clear.setText("Clear "+slot.optString("label",id));
+                    clear.setOnClickListener(v->{if(pick.isEnabled()){originals.remove(id);selection.setText("No original selected");}});form.addView(clear);}
             }
             JSONArray parameters=descriptor.optJSONArray("parameterControls");java.util.LinkedHashMap<String,View> controls=new java.util.LinkedHashMap<>();
             if(parameters!=null)for(int i=0;i<parameters.length();i++){
                 JSONObject field=parameters.getJSONObject(i);String id=field.getString("id");
+                if(fixedInputs!=null&&fixedInputs.has(id)){android.widget.TextView fixed=new android.widget.TextView(getContext());fixed.setText(field.optString("label",id)+": "+String.valueOf(fixedInputs.opt(id)));form.addView(fixed);continue;}
+                final Object initial=inputs.has(id)&&!inputs.isNull(id)?inputs.get(id):field.opt("default");
                 if(method!=null&&"count".equals(id)&&!method.isNull("fixedCount")){android.widget.TextView fixed=new android.widget.TextView(getContext());fixed.setText("Population: "+method.getLong("fixedCount"));form.addView(fixed);continue;}
                 android.widget.TextView label=new android.widget.TextView(getContext());label.setText(field.optString("label",id));form.addView(label);
                 View control;
                 if("choice".equals(field.optString("type"))){android.widget.Spinner choices=new android.widget.Spinner(getContext());JSONArray options=field.getJSONArray("options");java.util.ArrayList<String> labels=new java.util.ArrayList<>();int chosen=0;
-                    for(int j=0;j<options.length();j++){JSONObject option=options.getJSONObject(j);labels.add(option.optString("label",String.valueOf(option.get("value"))));if(option.get("value").equals(field.opt("default")))chosen=j;}
+                    for(int j=0;j<options.length();j++){JSONObject option=options.getJSONObject(j);labels.add(option.optString("label",String.valueOf(option.get("value"))));if(option.get("value").equals(initial))chosen=j;}
                     choices.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));choices.setSelection(chosen);control=choices;
-                }else if("boolean".equals(field.optString("type"))){android.widget.CheckBox value=new android.widget.CheckBox(getContext());value.setChecked(field.optBoolean("default"));control=value;
-                }else{EditText value=new EditText(getContext());value.setSingleLine(true);value.setText(field.has("default")?String.valueOf(field.opt("default")):"");
+                }else if("boolean".equals(field.optString("type"))){android.widget.CheckBox value=new android.widget.CheckBox(getContext());value.setChecked(Boolean.TRUE.equals(initial));control=value;
+                }else{EditText value=new EditText(getContext());value.setSingleLine(true);value.setText(initial==null||initial==JSONObject.NULL?"":String.valueOf(initial));
                     if("number".equals(field.optString("type"))||"integer".equals(field.optString("type")))value.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
                     control=value;}
                 control.setContentDescription(field.optString("label",id));controls.put(id,control);form.addView(control);
@@ -263,16 +274,17 @@ public final class PackageView extends View implements AutoCloseable {
                         if(value instanceof Number){double number=((Number)value).doubleValue();if(!Double.isFinite(number)||field.has("minimum")&&number<field.getDouble("minimum")||field.has("maximum")&&number>field.getDouble("maximum"))throw new IOException(field.optString("label",id)+": outside the native control range");}}
                     inputs.put(id,value);
                 }
-                inputs.put("instruction",instruction.getVisibility()==View.VISIBLE?instruction.getText().toString():"");
+                JSONObject contract=descriptor.optJSONObject("contract"),roles=contract==null?null:contract.optJSONObject("inputs");
+                if(!fixedInstruction&&(roles==null||roles.has("instruction")))inputs.put("instruction",instruction.getVisibility()==View.VISIBLE?instruction.getText().toString():"");
                 if(methodology!=null)methodology.bind(inputs);
-                if(!"nativeCollection".equals(descriptor.optString("hostOperation"))&&!"nativeCreator".equals(descriptor.optString("hostOperation")))inputs.put("nativeInputs",originals);
+                if(roles!=null&&roles.has("nativeInputs")&&(fixedInputs==null||!fixedInputs.has("nativeInputs")))inputs.put("nativeInputs",originals);
                 if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){
                     if(offers==null||offers.length()==0)throw new IOException("Attach a compatible native executable before construction.");
                     if(producers.getSelectedItemPosition()<0)throw new IOException("Choose a compatible native executable.");
                     JSONObject offer=offers.getJSONObject(producers.getSelectedItemPosition()),producer=new JSONObject(),values=new JSONObject();
                     for(String key:new String[]{"namespace","revision","operation","constructionRole","lease","lease_epoch","generation","binding"})if(offer.has(key))producer.put(key,offer.get(key));
-                    JSONObject roles=offer.getJSONObject("contract").getJSONObject("inputs"),defaults=offer.optJSONObject("inputs");
-                    for(java.util.Iterator<String> names=roles.keys();names.hasNext();){String name=names.next();if(name.equals(offer.getString("constructionRole"))||name.equals("instruction")||name.equals("seed")||name.equals("revision"))continue;
+                    JSONObject producerRoles=offer.getJSONObject("contract").getJSONObject("inputs"),defaults=offer.optJSONObject("inputs");
+                    for(java.util.Iterator<String> names=producerRoles.keys();names.hasNext();){String name=names.next();if(name.equals(offer.getString("constructionRole"))||name.equals("instruction")||name.equals("seed")||name.equals("revision"))continue;
                         if(name.equals("nativeInputs"))values.put(name,originals);else if(inputs.has(name))values.put(name,inputs.get(name));else if(defaults!=null&&defaults.has(name))values.put(name,defaults.get(name));else values.put(name,JSONObject.NULL);}
                     producer.put("inputs",values);inputs.put("producer",producer);
                 }
@@ -289,6 +301,16 @@ public final class PackageView extends View implements AutoCloseable {
                     if(!slot.optBoolean("multiple")&&selected.length()>1||slot.has("maximumSelections")&&selected.length()>slot.getInt("maximumSelections"))throw new IOException("Too many files selected for "+slot.optString("label",id));
                     inputs.put(id,slot.optBoolean("multiple")?selected:selected.length()==0?JSONObject.NULL:selected.get(0));
                 }
+                // Signed fixed inputs remain exactly as prepared. Filter UI-only
+                // fields against the actual ordinary/task request contract.
+                if(fixedInputs!=null)for(java.util.Iterator<String> names=fixedInputs.keys();names.hasNext();){String name=names.next();
+                    if(inputs.has(name)&&!java.util.Objects.equals(inputs.get(name),fixedInputs.get(name))&&!inputs.get(name).toString().equals(fixedInputs.get(name).toString()))throw new IOException("The form conflicts with a signed input: "+name);
+                    inputs.put(name,fixedInputs.get(name));}
+                if(roles!=null){JSONObject bound=new JSONObject();for(java.util.Iterator<String> names=roles.keys();names.hasNext();){String name=names.next();if(inputs.has(name))bound.put(name,inputs.get(name));}
+                    for(java.util.Iterator<String> names=inputs.keys();names.hasNext();){String name=names.next();if(!roles.has(name)&&fixedInputs!=null&&fixedInputs.has(name))bound.put(name,inputs.get(name));}
+                    // Preserve the local JSONObject captured by the listener.
+                    for(java.util.Iterator<String> names=inputs.keys();names.hasNext();){names.next();names.remove();}
+                    for(java.util.Iterator<String> names=bound.keys();names.hasNext();){String name=names.next();inputs.put(name,bound.get(name));}}
                 JSONObject request=new JSONObject().put("method",single?"derivativeAction":"derivativeTask").put("operation",single?"invoke":"start").put("namespace",descriptor.getString("namespace"))
                     .put("revision",descriptor.getString("revision")).put("expected",descriptor.getString("revision")).put("object",descriptor.getString("object")).put("action",descriptor.getString("action"))
                     .put("selection",descriptor.opt("selection")).put("inputs",inputs);

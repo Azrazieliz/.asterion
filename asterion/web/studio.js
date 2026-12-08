@@ -8,7 +8,17 @@ const el = (tag, text, className) => { const node = document.createElement(tag);
 const NS = "http://www.w3.org/2000/svg";
 const svg = (tag, attrs = {}) => { const node = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v); return node; };
 const state = { file: null, section: null, version: null, selection: null, card: null, generation: 0,
-  task: { selections: [], controls: {}, inputs: {}, parameters: {} }, disposers: [], expandedDisposers: [], lastResolution: null };
+  drafts: new Map(), methodDrafts: new Map(), disposers: [], expandedDisposers: [], lastResolution: null };
+function taskFor(card, name = "") {
+  const pin = nativePin(card), key = JSON.stringify([pin.namespace, pin.revision, pin.version || null, card.id, name]);
+  if (!state.drafts.has(key)) state.drafts.set(key, { selections: [], controls: {}, inputs: {}, parameters: {} });
+  return state.drafts.get(key);
+}
+function methodDraft(card) {
+  const pin = nativePin(card), key = JSON.stringify([pin.namespace, pin.revision, pin.version || null]);
+  if (!state.methodDrafts.has(key)) state.methodDrafts.set(key, { selections: [], controls: {}, selected: false });
+  return state.methodDrafts.get(key);
+}
 async function rpc(method, params = {}, signal) {
   const response = await fetch("/session", { method: "POST", headers: { "Content-Type": "application/json", "X-Asterion": token }, body: JSON.stringify({ method, params }), signal });
   const body = await response.json();
@@ -527,20 +537,22 @@ async function motionView(card, expanded) {
   box.append(valueView({ target: v.target || v.targets, effect: v.effect, frame: v.frame, period: v.period, contacts: v.contacts, variation: v.variation, closure: v.closureTolerance })); return box;
 }
 function taxonomy(card) {
+  const draft = methodDraft(card);
   const v = card.native, nodes = new Map([...entries(v.nodes), ...entries(v.entries || v.leaves)]), roots = v.roots || [], box = el("div", null, "card-body"), toolbar = el("div", null, "taxonomy-toolbar"), search = el("input", null, "search"), tree = el("div", null, "taxonomy-tree");
   search.type = "search"; search.placeholder = "Find a branch or concept"; search.setAttribute("aria-label", "Search this methodology taxonomy"); toolbar.append(search); box.append(toolbar, tree);
   function branch(id, chain, query) { if (chain.has(id)) throw new Error("A cyclic taxonomy relationship prevents traversal."); const node = nodes.get(id); if (!node) return null;
     const next = new Set(chain); next.add(id); const children = [...(node.children || []), ...(node.leaves || [])].map(c => branch(c, next, query)).filter(Boolean), matches = !query || [node.name, node.label, node.description, id].filter(Boolean).join(" ").toLocaleLowerCase().includes(query);
     if (!matches && !children.length) return null;
-    if (node.children || node.leaves || node.kind === "branch") { const item = el("details"); item.open = Boolean(query); item.append(el("summary", node.name || node.label || id), button("Select this branch", () => { state.task.selections.push({ branch: id, kind: "constrained", value: id }); return selectFeature(card, id); }, "taxonomy-leaf"), ...children); return item; }
-    const leaf = button(node.name || node.label || id, async b => { const current = state.task.selections.findIndex(s => s.leaf === id); if (current >= 0) state.task.selections.splice(current, 1); else state.task.selections.push({ leaf: id, kind: "fixed", value: id }); b.setAttribute("aria-pressed", String(current < 0)); await selectFeature(card, id); }, "taxonomy-leaf"); leaf.setAttribute("aria-pressed", String(state.task.selections.some(s => s.leaf === id))); return leaf;
+    if (node.children || node.leaves || node.kind === "branch") { const item = el("details"); item.open = Boolean(query); item.append(el("summary", node.name || node.label || id), button("Select this branch", () => { draft.selected = true; draft.selections.push({ kind: "constrained", value: id }); return selectFeature(card, id); }, "taxonomy-leaf"), ...children); return item; }
+    const leaf = button(node.name || node.label || id, async b => { const current = draft.selections.findIndex(s => s.kind === "fixed" && s.value === id); draft.selected = true; if (current >= 0) draft.selections.splice(current, 1); else draft.selections.push({ kind: "fixed", value: id }); b.setAttribute("aria-pressed", String(current < 0)); await selectFeature(card, id); }, "taxonomy-leaf"); leaf.disabled = node.eligible === false || (v.excludedLeaves || []).includes(id); leaf.setAttribute("aria-pressed", String(draft.selections.some(s => s.kind === "fixed" && s.value === id))); return leaf;
   }
-  const render = () => tree.replaceChildren(...roots.map(id => branch(id, new Set(), search.value.toLocaleLowerCase().trim())).filter(Boolean)); search.oninput = render; render(); toolbar.append(button("Wildcard ×", () => { state.task.selections.push({ wildcard: true, kind: "wildcard", value: "X" }); status("A wildcard was added to the current construction request."); })); return box;
+  const render = () => tree.replaceChildren(...roots.map(id => branch(id, new Set(), search.value.toLocaleLowerCase().trim())).filter(Boolean)); search.oninput = render; render(); toolbar.append(button("Wildcard ×", () => { draft.selected = true; draft.selections.push({ kind: "wildcard", value: "X" }); status("A wildcard was added to the current construction request."); })); return box;
 }
 function controls(card) {
+  const draft = methodDraft(card);
   const source = Array.isArray(card.native) ? card.native : card.native.controls || [card.native]; const box = el("div", null, "card-body"); for (const control of Array.isArray(source) ? source : Object.entries(source).map(([id, value]) => ({ id, ...value }))) {
-    const row = el("div", null, "control"), label = el("label", control.title || control.name || control.id), input = el("input"), output = el("output"); input.type = "range"; input.min = -100; input.max = 100; input.step = 1; input.value = state.task.controls[control.id] ?? 0; input.setAttribute("aria-label", label.textContent); output.textContent = input.value;
-    input.oninput = () => { state.task.controls[control.id] = Number(input.value); output.textContent = input.value; }; row.append(label, input, output); box.append(row); if (control.description) box.append(el("p", control.description, "copy"));
+    const row = el("div", null, "control"), label = el("label", control.title || control.name || control.id), input = el("input"), output = el("output"); input.type = "range"; input.min = -100; input.max = 100; input.step = 1; input.value = draft.controls[control.id] ?? 0; input.setAttribute("aria-label", label.textContent); output.textContent = input.value;
+    input.oninput = () => { draft.controls[control.id] = Number(input.value); output.textContent = input.value; }; row.append(label, input, output); box.append(row); if (control.description) box.append(el("p", control.description, "copy"));
   } return box;
 }
 async function textView(card) {
@@ -714,25 +726,35 @@ async function musicGrammar(card, expanded) {
   }
   return box;
 }
-async function invoke(card, action, inputs = {}) {
+async function invoke(card, action, inputs = {}, captured = null) {
   if (action.state !== "bound") throw new Error("The selected operation is not available in this file.");
   if (["nativeCreator", "nativeCollection"].includes(action.binding?.hostOperation)) return creatorForm(card, action, inputs);
+  const name = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
   const declaration = native(action.declaration) || {}, creative = (action.mode || action.binding?.mode || declaration.mode) === "creative",
     resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
-  const availableInputs = { ...(card.native?.inputDefaults || {}), ...(declaration.inputDefaults || {}), ...(declaration.requestDefaults || {}), ...(action.binding?.requestDefaults || {}), ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs,
-    selections: state.task.selections, controls: state.task.controls, nativeInputs: state.task.inputs, task: state.task, ...inputs };
+  const task = captured?.task || taskFor(card, name), selection = captured ? captured.selection : state.selection;
+  const fixed = captured?.fixed || action.binding?.inputs || {};
+  const roles = captured?.contract?.inputs || (resumable ? declaration.requestContract?.inputs : declaration.contract?.inputs);
+  const availableInputs = { ...(card.native?.inputDefaults || {}), ...(declaration.inputDefaults || {}), ...(declaration.requestDefaults || {}), ...(action.binding?.requestDefaults || {}),
+    ...(captured?.defaults || {}), ...task.parameters, ...inputs };
+  // Supply these optional typed roles only if the action's actual contract
+  // declares them, or the native request defaults already own that role.
+  for (const [key, value] of Object.entries({selections:task.selections, controls:task.controls, nativeInputs:task.inputs, task})) {
+    if (!Object.hasOwn(inputs,key) && (roles ? Object.hasOwn(roles,key) : Object.hasOwn(availableInputs,key))) availableInputs[key] = value;
+  }
+  for (const [key, value] of Object.entries(fixed)) {
+    if (Object.hasOwn(inputs,key) && JSON.stringify(inputs[key]) !== JSON.stringify(value)) throw new Error("The request conflicts with signed input "+words(key));
+    availableInputs[key] = value;
+  }
+  const boundInputs = roles ? Object.fromEntries(Object.keys(roles).filter(key => Object.hasOwn(availableInputs,key)).map(key => [key,availableInputs[key]])) : availableInputs;
   if (resumable) {
-    const name = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
     if (!name) throw new Error("This task action is not bound to the selected native object.");
     return rpc("derivativeTask", { ...nativePin(card), operation: "start", object: card.id, action: name,
-      inputs: availableInputs, selection: state.selection, taskContext: state.task });
+      inputs: boundInputs, selection, taskContext: task });
   }
-  const roles = declaration.contract?.inputs, boundInputs = roles ? Object.fromEntries(Object.keys(roles).filter(name => Object.hasOwn(availableInputs, name)).map(name => [name, availableInputs[name]])) : availableInputs;
-  const actionName = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
-  const result = actionName
-    ? await rpc("derivativeAction", { ...nativePin(card), operation: "invoke", object: card.id, action: actionName,
-      inputs: boundInputs, selection: state.selection, task: state.task })
-    : await rpc("derivativeInvoke", { ...nativePin(card), object: card.id, operation: action.operation, creative, inputs: boundInputs, selection: state.selection, task: state.task });
+  const result = name
+    ? await rpc("derivativeAction", { ...nativePin(card), operation: "invoke", object: card.id, action: name, inputs: boundInputs, selection, task })
+    : await rpc("derivativeInvoke", { ...nativePin(card), object: card.id, operation: action.operation, creative, inputs: boundInputs, selection, task });
   if (card.handle.namespace === state.file.namespace && result.revision && result.revision !== state.file.revision) await load(); return result;
 }
 async function contextualAction(card, action) {
@@ -760,25 +782,25 @@ function acceptsInput(slot, file) {
   const types = slot.acceptedMimeTypes || slot.mimeTypes || [], extensions = slot.extensions || [];
   return types.some(type => type === file.type || type.endsWith("/*") && file.type?.startsWith(type.slice(0, -1))) || extensions.some(ext => file.name?.toLocaleLowerCase().endsWith(ext.startsWith(".") ? ext.toLocaleLowerCase() : "." + ext.toLocaleLowerCase()));
 }
-function inputSlot(slot, card) {
+function inputSlot(slot, card, task) {
   const box = el("section", null, "native-input-slot"), title = el("h3", slot.label || words(slot.id)), list = el("div", null, "input-assets"), field = el("input"), message = el("output"), target = el("div", null, "input-drop-target");
   if (!slot.id || !(slot.acceptedMimeTypes?.length || slot.mimeTypes?.length || slot.extensions?.length)) throw new Error("This operation has an incomplete native input declaration.");
   field.type = "file"; field.multiple = slot.multiple === true; field.accept = [...(slot.acceptedMimeTypes || slot.mimeTypes || []), ...(slot.extensions || []).map(ext => ext.startsWith(".") ? ext : "." + ext)].join(","); field.hidden = true;
-  state.task.inputs[slot.id] ||= [];
-  const render = () => { list.replaceChildren(); for (const [index, handle] of state.task.inputs[slot.id].entries()) { const row = el("article", null, "input-asset"), details = el("div");
+  task.inputs[slot.id] ||= [];
+  const render = () => { list.replaceChildren(); for (const [index, handle] of task.inputs[slot.id].entries()) { const row = el("article", null, "input-asset"), details = el("div");
     details.append(el("strong", handle.filename || handle.label || slot.label), el("span", `${handle.mime} · ${(handle.size / 1048576).toFixed(2)} MiB`, "caption"));
     if (handle.mime?.startsWith("image/")) { const image = el("img"); image.src = mediaURL(handle, { handle }); image.alt = handle.filename || slot.label; row.append(image); }
     else if (handle.mime?.startsWith("audio/")) { const audio = el("audio"); audio.controls = true; audio.preload = "metadata"; audio.src = mediaURL(handle, { handle }); row.append(audio); }
-    row.append(details, button("Remove from task", () => { state.task.inputs[slot.id].splice(index, 1); render(); })); list.append(row); } };
+    row.append(details, button("Remove from task", () => { task.inputs[slot.id].splice(index, 1); render(); })); list.append(row); } };
   const importFiles = async files => { const selected = Array.from(files); if (!selected.length) return;
     if (!slot.multiple && selected.length !== 1) throw new Error(`${slot.label || words(slot.id)} accepts one file.`);
-    if (slot.maximumItems && selected.length + (slot.multiple ? state.task.inputs[slot.id].length : 0) > slot.maximumItems) throw new Error(`This input accepts at most ${slot.maximumItems} files.`);
+    if (slot.maximumItems && selected.length + (slot.multiple ? task.inputs[slot.id].length : 0) > slot.maximumItems) throw new Error(`This input accepts at most ${slot.maximumItems} files.`);
     for (const file of selected) { if (!acceptsInput(slot, file)) throw new Error(`${file.name} does not match the declared native input types.`); if (slot.maxBytes && file.size > slot.maxBytes) throw new Error(`${file.name} exceeds this input's declared resource limit.`); }
     const imported = []; target.setAttribute("aria-busy", "true");
     try { for (const file of selected) { message.textContent = `Importing ${file.name}…`; const response = await fetch("/import", { method: "POST", headers: { "X-Asterion": token, "X-Filename": encodeURIComponent(file.name), "Content-Type": file.type || "application/octet-stream" }, body: file }), body = await response.json();
       if (!response.ok || !body.ok) throw new Error(body.message || "The input file could not be imported."); const handle = body.result;
       if (!handle?.namespace || !handle.revision || !handle.object || !handle.resource || !handle.sha256) throw new Error("The imported resource has no exact native identity."); imported.push(handle); }
-      state.task.inputs[slot.id] = slot.multiple ? [...state.task.inputs[slot.id], ...imported] : imported; message.textContent = `${imported.length} ${imported.length === 1 ? "input is" : "inputs are"} ready for this task.`; render();
+      task.inputs[slot.id] = slot.multiple ? [...task.inputs[slot.id], ...imported] : imported; message.textContent = `${imported.length} ${imported.length === 1 ? "input is" : "inputs are"} ready for this task.`; render();
     } finally { target.removeAttribute("aria-busy"); } };
   field.onchange = () => { importFiles(field.files).catch(error); field.value = ""; };
   target.append(button(slot.chooseLabel || "Choose file", () => field.click()), el("span", "or drop a matching file here", "copy")); target.tabIndex = 0;
@@ -786,7 +808,7 @@ function inputSlot(slot, card) {
   target.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); field.click(); } };
   box.append(title); if (slot.description) box.append(el("p", slot.description, "copy")); box.append(field, target, message, list); render(); return box;
 }
-function taskParameters(declarations, parameters = state.task.parameters) {
+function taskParameters(declarations, parameters = {}) {
   const box = el("div", null, "task-parameters");
   for (const declaration of declarations || []) { if (!declaration.id) continue; const row = el("label", declaration.label || words(declaration.id)); let field;
     if (declaration.options) { field = el("select"); for (const option of declaration.options) { const choice = el("option", option.label || display(option.value ?? option)); choice.value = JSON.stringify(option.value ?? option); field.append(choice); }
@@ -913,9 +935,9 @@ async function durableCollection(initial, box, owner, expanded, automaticallyRun
   controls.append(proceed, pause, cancel, button("Refresh", async () => draw(await request("inspect"))), button("Inspect entries", async () => { after = null; entries.replaceChildren(); await page(); }), more); more.hidden = true;
   draw(initial); if (automaticallyRun && live && !latest.populationComplete && latest.status !== "cancelled") run().catch(error);
 }
-function nativeProducer(card) {
-  const file = card.fileView || state.file, semanticRole = card.native.producerRole, box = el("label", "Production executable", "producer-binding"), select = el("select"), note = el("p", null, "caption");
-  const candidates = file.contextualOffers || (file.clips || []).flatMap(clip => (clip.offers || []).map(offer => ({ ...clip, ...offer }))), unique = new Map();
+function nativeProducer(card, suppliedOffers = null, suppliedRole = null) {
+  const file = card.fileView || state.file, semanticRole = suppliedRole || card.native.producerRole, box = el("label", "Production executable", "producer-binding"), select = el("select"), note = el("p", null, "caption");
+  const candidates = suppliedOffers || file.contextualOffers || (file.clips || []).flatMap(clip => (clip.offers || []).map(offer => ({ ...clip, ...offer }))), unique = new Map();
   for (const offer of candidates) {
     const roles = offer.contract?.inputs || {}, constructionRole = offer.constructionRole || Object.keys(roles).find(name => roles[name].semantic_id === semanticRole);
     if (!constructionRole || roles[constructionRole]?.semantic_id !== semanticRole || !offer.namespace || !offer.revision || !offer.operation) continue;
@@ -1067,7 +1089,7 @@ async function operationOutputs(result, box, owner, expanded) {
   }
   return count;
 }
-function methodologySelection(descriptor, defaults = {}) {
+function methodologySelection(descriptor, defaults = {}, draft = null) {
   const box = el("section", null, "card-body"), search = el("input"), picker = el("select"), selected = el("div", null, "actions"), count = el("output");
   const choices = [], slots = [], scores = {};
   const walk = (id, parent, active) => {
@@ -1088,6 +1110,7 @@ function methodologySelection(descriptor, defaults = {}) {
   for (const row of defaults.selections || []) {
     const choice = row.kind === "wildcard" ? wildcard : choices.find(c => c.kind === row.kind && c.value === row.value);
     if (choice) slots.push(choice);
+    else throw new Error("A selected Methodology slot is unavailable at this exact revision: "+row.value);
   }
   let visible = [];
   search.type = "search"; search.placeholder = "Find a branch or leaf"; search.setAttribute("aria-label", "Find a Methodology concept");
@@ -1099,6 +1122,7 @@ function methodologySelection(descriptor, defaults = {}) {
   };
   const refresh = () => {
     count.textContent = slots.length + " selected concept slots";
+    if(draft){draft.selected = true; draft.selections = slots.map(({kind,value}) => ({kind,value}));}
     selected.replaceChildren(...slots.map((choice, index) => button(choice.label + " · Remove", () => { slots.splice(index, 1); refresh(); })));
   };
   search.oninput = filter;
@@ -1110,11 +1134,11 @@ function methodologySelection(descriptor, defaults = {}) {
   for (const [id, declaration] of Object.entries(descriptor.controls || {})) {
     const row = el("label", declaration.label || id, "control"), slider = el("input"), readout = el("output");
     const initial = defaults.controls?.[id] ?? declaration.default;
-    if (!Number.isInteger(initial) || initial < -100 || initial > 100) throw new Error("Saved score is outside the signed visual control range.");
-    slider.type = "range"; slider.min = -100; slider.max = 100; slider.step = 1; slider.value = initial;
+    if (!Number.isFinite(initial) || initial < -100 || initial > 100) throw new Error("Saved score is outside the signed visual control range.");
+    slider.type = "range"; slider.min = -100; slider.max = 100; slider.step = 0.1; slider.value = initial;
     slider.setAttribute("aria-label", declaration.label || id);
-    const change = () => { scores[id] = Number(slider.value); readout.textContent = slider.value; };
-    slider.oninput = change; change(); row.append(slider, readout); box.append(row);
+    scores[id] = initial; readout.textContent = String(initial);
+    slider.oninput = () => { scores[id] = Number(slider.value); if(draft)draft.controls[id]=scores[id]; readout.textContent = slider.value; }; row.append(slider, readout); box.append(row);
     if (declaration.description) box.append(el("p", declaration.description, "copy"));
   }
   return { box, bind() {
@@ -1124,38 +1148,76 @@ function methodologySelection(descriptor, defaults = {}) {
   }};
 }
 async function production(card, expanded) {
-  const box = el("div", null, "card-body"), v = card.native; if (v.description || v.purpose) box.append(el("p", v.description || display(v.purpose), "copy"));
-  const instructions = el("textarea", null, "task-instructions"); instructions.placeholder = v.instructionPlaceholder || "Describe the result you want."; instructions.setAttribute("aria-label", "Production request");
-  const output = el("div", null, "operation-result"), actions = el("div", null, "actions"), bound = Object.entries(card.actions || {}).filter(([, a]) => a.state === "bound");
-  let cooperation = v.cooperationSlots || [], method = null, parameterDeclarations = v.parameterControls || [];
-  if (bound.length && (cooperation.length || v.producerRole)) {
-    const [name, action] = bound[0], declaration = native(action.declaration) || {}, resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
-    const prepared = await rpc(resumable ? "derivativeTask" : "derivativeAction", { ...nativePin(card), operation: "prepare", object: card.id, action: name });
-    const descriptor = prepared.taskPrompt || prepared.actionPrompt;
-    cooperation = descriptor.cooperationSlots || [];
-    if (descriptor.methodologySelection) {
-      method = methodologySelection(descriptor.methodologySelection, descriptor.inputDefaults || {});
-      parameterDeclarations = parameterDeclarations.filter(p => p.id !== "count" || descriptor.methodologySelection.fixedCount == null);
-      box.append(method.box);
+  const box = el("div", null, "card-body"), v = card.native;
+  if (v.description || v.purpose) box.append(el("p", v.description || display(v.purpose), "copy"));
+  const output = el("div", null, "operation-result"), form = el("section", null, "production-form"), actions = el("div", null, "actions"),
+    bound = Object.entries(card.actions || {}).filter(([, a]) => a.state === "bound");
+  let generation = 0;
+  const renderResult = async result => { output.replaceChildren(); const rendered = await operationOutputs(result, output, card, expanded);
+    if (!rendered) output.append(valueView(result.observation || result.answer || { state: result.state, reason: result.reason, validation: result.validation })); };
+  const prepare = async (name, action) => {
+    const current = ++generation; form.replaceChildren(); form.setAttribute("aria-busy","true");
+    if (["nativeCreator","nativeCollection"].includes(action.binding?.hostOperation)) {
+      form.removeAttribute("aria-busy"); form.append(button(v.actionLabels?.[name] || words(name), async node => {
+        node.disabled = true; try { await renderResult(await creatorForm(card, action)); } finally { node.disabled = false; }
+      },"primary")); return;
     }
-  }
-  if (bound.length) { if (v.producerRole) box.append(nativeProducer(card)); card.taskCooperation = {}; for (const slot of cooperation) box.append(nativeCooperation(card, slot)); for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card));
-    box.append(taskParameters(parameterDeclarations));
-    const optional = el("details", null, "native-details"); optional.append(el("summary", "Add a written instruction (optional)"), instructions); box.append(optional);
-    for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
-    try { for (const slot of v.inputSlots || []) if (slot.required && !state.task.inputs[slot.id]?.length) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
-      const inputs = { instruction: optional.open ? instructions.value : "", ...cooperationInputs(card), ...(method ? method.bind() : {}) };
-      if (v.producerRole) { const offer = card.taskProducer; if (!offer) throw new Error("Choose an attached executable with the required native construction role.");
-        inputs.producer = { namespace: offer.namespace, revision: offer.revision, operation: offer.operation, constructionRole: offer.constructionRole, inputs: producerInputs(offer, state.task),
-          ...(offer.lease ? { lease: offer.lease, lease_epoch: offer.lease_epoch, generation: offer.generation } : {}), ...(offer.binding ? { binding: offer.binding } : {}) };
-        // The signed task context is not a writable form field. Native
-        // evidence is bound to the producer's actual nativeInputs role.
-        if (!method && !action.binding?.inputs?.context) inputs.context = { nativeInputs: state.task.inputs, selection: state.selection, parameters: state.task.parameters };
-      }
-      const result = await invoke(card, action, inputs); output.replaceChildren(); const rendered = await operationOutputs(result, output, card, expanded); if (!rendered) output.append(valueView(result.observation || result.answer || { state: result.state, reason: result.reason, validation: result.validation })); } finally { node.disabled = false; }
-  }, "primary")); box.append(actions, output); } else box.append(el("p", v.unavailabilityReason || "The file has no available production operation in this revision.", "copy"));
-  const history = retainedTasks(card, output, expanded); if (history) box.append(history);
-  if (state.file.profile.startsWith("E") && state.file.clips?.length) { const clips = el("details", null, "native-details"); clips.append(el("summary", "Knowledge in this task")); for (const clip of state.file.clips) { const row = el("div", null, "clipped-knowledge"); row.append(button(clip.title || clip.namespace, () => selectNative(clip.object || clip.namespace)), button("Detach", async () => { await rpc("clipDetach", { namespace: clip.namespace, revision: clip.revision }); await load(); })); clips.append(row); } box.append(clips); } return box;
+    const declaration = native(action.declaration) || {}, resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
+    const prepared = await rpc(resumable ? "derivativeTask" : "derivativeAction", { ...nativePin(card), operation:"prepare", object:card.id, action:name });
+    if(current!==generation||card.viewScope?.disposed)return;
+    const d = prepared.taskPrompt || prepared.actionPrompt;
+    if(!d || d.action!==name || d.object!==card.id || d.namespace!==nativePin(card).namespace || d.revision!==nativePin(card).revision)throw new Error("The prepared form does not belong to this exact operation.");
+    const fixed = d.fixedInputs || {}, defaults = d.inputDefaults || {}, task = taskFor(card,name), local = {...card, taskCooperation:{}, taskProducer:null};
+    const method = d.methodologySelection ? methodDraft(card) : null;
+    const ownMethod = method ? methodologySelection(d.methodologySelection, {...defaults,...(method.selected ? {selections:method.selections}:{}),controls:{...(defaults.controls||{}),...method.controls}},method) : null;
+    if(ownMethod)form.append(ownMethod.box);
+    const controls = (d.parameterControls || []).filter(p => !Object.hasOwn(fixed,p.id) && !(ownMethod && p.id==="count" && d.methodologySelection.fixedCount!=null));
+    for(const field of controls)if(!Object.hasOwn(task.parameters,field.id)&&Object.hasOwn(defaults,field.id))task.parameters[field.id]=defaults[field.id];
+    if(ownMethod && d.methodologySelection.fixedCount!=null)form.append(el("p","Population: "+d.methodologySelection.fixedCount,"caption"));
+    if(d.producerRole)form.append(nativeProducer(local,d.producers || [],d.producerRole));
+    for(const slot of d.cooperationSlots || [])form.append(nativeCooperation(local,slot));
+    for(const slot of d.inputSlots || []){
+      if(Object.hasOwn(fixed,"nativeInputs")){form.append(el("p",slot.label+": bound by this operation","caption"));continue;}
+      if(!Object.hasOwn(task.inputs,slot.id)&&Array.isArray(defaults.nativeInputs?.[slot.id]))task.inputs[slot.id]=defaults.nativeInputs[slot.id].slice();
+      form.append(inputSlot(slot,local,task));
+    }
+    form.append(taskParameters(controls,task.parameters));
+    const optional = el("details",null,"native-details"), instructions = el("textarea",null,"task-instructions");
+    instructions.placeholder=d.instructionPlaceholder||"Describe the result you want."; instructions.setAttribute("aria-label","Production request");
+    instructions.value=task.instruction ?? defaults.instruction ?? ""; optional.open=Boolean(instructions.value);
+    instructions.oninput=()=>task.instruction=instructions.value;
+    if(!d.hideInstruction && !Object.hasOwn(fixed,"instruction") && (d.contract?.inputs?.instruction || Object.hasOwn(defaults,"instruction"))){
+      optional.append(el("summary","Add a written instruction (optional)"),instructions);form.append(optional);
+    }
+    form.append(button(v.actionLabels?.[name] || words(name),async node=>{
+      node.disabled=true;
+      try{
+        for(const slot of d.inputSlots||[])if(slot.required&&!(Object.hasOwn(fixed,"nativeInputs")?fixed.nativeInputs?.[slot.id]:task.inputs[slot.id])?.length)throw new Error("Choose "+(slot.label||words(slot.id))+" before continuing.");
+        for(const field of controls){
+          const value=task.parameters[field.id];
+          if(["number","integer"].includes(field.type)&&(!Number.isFinite(value)||field.type==="integer"&&!Number.isInteger(value)||field.minimum!=null&&value<field.minimum||field.maximum!=null&&value>field.maximum))throw new Error("Set "+(field.label||words(field.id))+" within its native control range.");
+        }
+        const inputs={...cooperationInputs(local),...(ownMethod ? ownMethod.bind():{})};
+        if(!Object.hasOwn(fixed,"instruction")&&(d.contract?.inputs?.instruction||Object.hasOwn(defaults,"instruction")))inputs.instruction=optional.open?instructions.value:"";
+        if(d.producerRole){const offer=local.taskProducer;if(!offer)throw new Error("Choose an attached executable with the required native construction role.");
+          inputs.producer={namespace:offer.namespace,revision:offer.revision,operation:offer.operation,constructionRole:offer.constructionRole,inputs:producerInputs(offer,task),
+            ...(offer.lease?{lease:offer.lease,lease_epoch:offer.lease_epoch,generation:offer.generation}:{}),...(offer.binding?{binding:offer.binding}:{})};
+        }
+        await renderResult(await invoke(card,action,inputs,{task,selection:d.selection,contract:d.contract,fixed,defaults}));
+      }finally{node.disabled=false;}
+    },"primary"));
+    form.removeAttribute("aria-busy");
+  };
+  if(bound.length){
+    if(bound.length>1){const picker=el("select");picker.setAttribute("aria-label","Creation operation");
+      for(const [name] of bound){const option=el("option",v.actionLabels?.[name]||words(name));option.value=name;picker.append(option);}
+      picker.onchange=()=>{const row=bound.find(([name])=>name===picker.value);if(row)prepare(...row).catch(error);};
+      const label=el("label","Creation operation");label.append(picker);box.append(label);}
+    box.append(form,actions,output);await prepare(...bound[0]);
+  }else box.append(el("p",v.unavailabilityReason||"The file has no available production operation in this revision.","copy"));
+  const history=retainedTasks(card,output,expanded);if(history)box.append(history);
+  if(state.file.profile.startsWith("E")&&state.file.clips?.length){const clips=el("details",null,"native-details");clips.append(el("summary","Knowledge in this task"));for(const clip of state.file.clips){const row=el("div",null,"clipped-knowledge");row.append(button(clip.title||clip.namespace,()=>selectNative(clip.object||clip.namespace)),button("Detach",async()=>{await rpc("clipDetach",{namespace:clip.namespace,revision:clip.revision});await load();}));clips.append(row);}box.append(clips);}
+  return box;
 }
 function recognitionPageBrowser(card, pagePath, title) {
   const box = el("details", null, "native-details"), content = el("div"); box.append(el("summary", title), content);
@@ -1430,7 +1492,7 @@ async function load() {
 }
 function openSelection(mode) {
   const picker = by("file"); picker.value = ""; picker.onchange = async () => { if (!picker.files.length) return; try { status(mode === "/open" ? "Opening file…" : "Binding selected knowledge…"); const response = await fetch(mode, { method: "POST", headers: { "X-Asterion": token }, body: picker.files[0] }), reply = await response.json(); if (!response.ok || !reply.ok) throw new Error(reply.message || "The file could not be opened.");
-    if (mode === "/open") { state.version = null; state.section = null; state.task = { selections: [], controls: {}, inputs: {}, parameters: {} }; by("conversation-log").replaceChildren(); } await load(); } catch (reason) { error(reason); } }; picker.click();
+    if (mode === "/open") { state.version = null; state.section = null; state.drafts.clear(); state.methodDrafts.clear(); by("conversation-log").replaceChildren(); } await load(); } catch (reason) { error(reason); } }; picker.click();
 }
 async function ask(utterance, clarification, capturedContext, capturedPin) {
   const pin = capturedPin || nativePin(state.selection || state.file), context = capturedContext || { namespace: pin.namespace, revision: pin.revision, version: state.selection?.version || state.version, section: state.section, selection: state.selection, locale: navigator.language, units: "file-native" };

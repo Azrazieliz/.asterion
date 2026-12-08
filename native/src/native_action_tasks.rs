@@ -229,7 +229,9 @@ impl NativeSession{
             let value=json!({"taskPrompt":{"namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":defaults,
                 "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,
-                "cooperationSlots":cooperation,"methodologySelection":method_form,"selection":self.view_state["selected"]}});
+                "cooperationSlots":cooperation,"methodologySelection":method_form,
+                "fixedInputs":action["inputs"],"contract":mechanism["payload"].get("requestContract").or_else(||action.get("requestContract")).ok_or("E_INCOMPLETE: owned task request contract")?,
+                "selection":self.view_state["selected"]}});
             b.output(&value)?;return Ok(value);
         }
         let mut host=self.action_task_host(b)?;
