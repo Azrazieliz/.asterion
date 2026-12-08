@@ -8,13 +8,13 @@ struct MeteredWriter<'a,'b,'c>{writer:&'a mut Writer,budget:RefCell<&'b mut Budg
 impl ChunkRead for MeteredWriter<'_,'_,'_>{
     fn get(&self,hash:Digest)->Result<neutral::Chunk>{
         let reference=self.writer.reference(hash)?;let mut budget=self.budget.borrow_mut();
-        budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
+        budget.charge(reference.raw_bytes.div_ceil(64)+1,self.writer.read_reservation(hash)?)?;
         self.writer.get_bounded(hash,self.memory,budget.cancellation())
     }
     fn get_bounded(&self,hash:Digest,memory:u64,cancel:&AtomicBool)->Result<neutral::Chunk>{
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: staged content read".into());}
         let reference=self.writer.reference(hash)?;let mut budget=self.budget.borrow_mut();
-        budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
+        budget.charge(reference.raw_bytes.div_ceil(64)+1,self.writer.read_reservation(hash)?)?;
         self.writer.get_bounded(hash,self.memory.min(memory),budget.cancellation())
     }
 }
@@ -117,7 +117,10 @@ impl NativeSession{
         let mut writes=BTreeSet::new();
         for table in ["objects","assertions","relations","mechanisms"]{
             let mut map=MerkleMap{root:manifest.semantic_roots.get(table).copied()};
-            let values:Vec<_>=match &snapshot[table]{Value::Object(rows)=>rows.values().collect(),Value::Array(rows)=>rows.iter().collect(),_=>return Err("E_TYPE: complete staged semantic table views".into())};
+            let values:Box<dyn Iterator<Item=&Value>+'_>=match &snapshot[table]{
+                Value::Object(rows)=>Box::new(rows.values()),Value::Array(rows)=>Box::new(rows.iter()),
+                _=>return Err("E_TYPE: complete staged semantic table views".into())
+            };
             for record in values{
                 store.budget.borrow_mut().charge(1,0)?;
                 let id=SemanticId::from_str(operative::field(record,"id")?)?;
@@ -188,7 +191,7 @@ impl NativeSession{
             let revision=signed.manifest.digest()?;
             let metadata=writer.directory_resident_bytes()?;
             budget.charge(metadata.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: private locator publication work")?,0)?;
-            crate::native_storage::commit(&mut writer,signed,&self.trust,budget,writer_free,u64::MAX)?;
+            crate::native_storage::commit_in_workspace(&mut writer,signed,&self.trust,budget,writer_free,u64::MAX)?;
             Ok((crate::native_open::read_private(writer,&self.trust,budget)?,revision,writes))
         })?;
         drop(writer_reservation);

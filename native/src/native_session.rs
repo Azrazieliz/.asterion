@@ -1292,7 +1292,7 @@ impl NativeSession {
         }else{None};
         let checking_memory=budget.limits.memory_bytes;
         budget.charge(writer.directory_resident_bytes()?.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: native publication locator work")?,0)?;
-        crate::native_storage::commit(&mut writer,signed,&self.trust,budget,checking_memory,u64::MAX)?;drop(writer);drop(writer_memory);
+        crate::native_storage::commit_in_workspace(&mut writer,signed,&self.trust,budget,checking_memory,u64::MAX)?;drop(writer);drop(writer_memory);
         budget.limits.memory_bytes=phase_memory;
         if let Some(candidate)=joint_candidate{budget.output(&candidate)?;return Ok(candidate);}
         let namespace=self.source.namespace().to_owned();let committed_revision=revision.to_string();

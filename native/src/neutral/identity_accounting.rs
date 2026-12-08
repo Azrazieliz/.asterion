@@ -36,6 +36,23 @@ impl RevisionManifest{
         debit_value(&self.discovery,charge,0)
     }
     pub fn digest_metered(&self,charge:&Work<'_>)->Result<Digest>{self.debit_canonical(charge)?;self.digest()}
+    /// Conservative live envelope and canonical policy projection size.
+    /// This borrows all signed fields before any encode/clone can allocate.
+    pub fn workspace_bytes(&self,maximum:u64,charge:&Work<'_>)->Result<u64>{
+        self.debit_canonical(charge)?;
+        let mut total=8192u64;
+        let mut add=|bytes:u64|->Result<()>{total=total.checked_add(bytes).filter(|n|*n<=maximum)
+            .ok_or("E_RESOURCE_EXHAUSTED: revision manifest workspace")?;Ok(())};
+        add((self.parents.len()as u64).checked_mul(128).ok_or("E_LIMIT: manifest parents")?)?;
+        for(name,_)in &self.semantic_roots{add(name.len()as u64+512)?;}
+        for roots in [&self.owned_roots,&self.evidence_roots,&self.validation_receipts]{
+            add((roots.len()as u64).checked_mul(256).ok_or("E_LIMIT: manifest roots")?)?;
+        }
+        for dependency in &self.dependencies{add(1024)?;add(cbor::value_bytes(&dependency.policy,maximum)?)?;}
+        for(name,export)in &self.exports{add(name.len()as u64+1024)?;add(cbor::value_bytes(&export.policy,maximum)?)?;}
+        add(cbor::value_bytes(&self.discovery,maximum)?)?;drop(add);Ok(total)
+    }
+
 }
 impl ScopedSignature{
     pub fn sign_metered(digest:Digest,scope:AuthorityScope,key:&SigningKey,charge:&Work<'_>)->Result<Self>{
@@ -82,18 +99,9 @@ impl SignedManifest{
     /// The traversal borrows policy/discovery values and cannot allocate an
     /// unbounded manifest just to find out how large that manifest was.
     pub fn workspace_bytes(&self,maximum:u64,charge:&Work<'_>)->Result<u64>{
-        self.manifest.debit_canonical(charge)?;
-        let mut total=8192u64;
+        let mut total=self.manifest.workspace_bytes(maximum,charge)?;
         let mut add=|bytes:u64|->Result<()>{total=total.checked_add(bytes).filter(|n|*n<=maximum)
             .ok_or("E_RESOURCE_EXHAUSTED: signed manifest workspace")?;Ok(())};
-        add((self.manifest.parents.len()as u64).checked_mul(128).ok_or("E_LIMIT: manifest parents")?)?;
-        for(name,_)in &self.manifest.semantic_roots{add(name.len()as u64+512)?;}
-        for roots in [&self.manifest.owned_roots,&self.manifest.evidence_roots,&self.manifest.validation_receipts]{
-            add((roots.len()as u64).checked_mul(256).ok_or("E_LIMIT: manifest roots")?)?;
-        }
-        for dependency in &self.manifest.dependencies{add(1024)?;add(cbor::value_bytes(&dependency.policy,maximum)?)?;}
-        for(name,export)in &self.manifest.exports{add(name.len()as u64+1024)?;add(cbor::value_bytes(&export.policy,maximum)?)?;}
-        add(cbor::value_bytes(&self.manifest.discovery,maximum)?)?;
         for proof in &self.signatures{charge(1024)?;add(1024+proof.scope.purpose.len()as u64)?;
             add((proof.scope.propositions.len()as u64).checked_mul(256).ok_or("E_LIMIT: publication signature scope")?)?;
             add(cbor::value_bytes(&proof.scope.applicability,maximum)?)?;

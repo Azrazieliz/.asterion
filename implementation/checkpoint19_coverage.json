@@ -21061,7 +21061,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "9ff1a49229f7deee4fdedb2c08a16f9cdd04d2dc",
+    "sourceCheckpointParent": "43b4fdbc55093988c42159ad7dca7623c38e6573",
+    "signingMaterialization": "Signing and materialization now admit manifest, closure, locator and decoded buffers before work.",
     "evaluatorLeaseSettlement": "Independent evaluator charges survive failed or revoked output admission.",
     "nestedFailureWork": "Settle observed fuel, host work and reads even when nested invocations fail.",
     "ffiNonJsonLifetime": "C and JNI now meter raw response copies and commit frame interaction state afterward.",

@@ -63,3 +63,7 @@ Portable traps expose actual consumed fuel and host work. Native, symbolic and w
 ## ASRC-010: evaluator lease settlement
 
 The native semantic conformance path now settles measured evaluator work and reads before reporting a failure or a revocation that prevents promotion. Dependency and evaluation authority remain unchanged. No conformance execution ran.
+
+## ASRC-010: signing, staged codec and portable materialization workspace
+
+The native storage path bounds manifest/signature normalization before signing and verification, distinguishes a pre-reserved writer locator from fresh scratch, and uses the metered neutral publication API. Materialization admits root inventory, accurate physical reads, the live writer locator and decoded copy separately. The staged writer streams table traversal and charges physical reads. An oversized-signing fixture was authored only.

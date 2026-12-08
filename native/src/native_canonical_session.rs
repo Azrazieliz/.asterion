@@ -309,7 +309,7 @@ impl NativeSession{
         });
         budget.charge(writer.directory_resident_bytes()?.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: canonical locator publication work")?,0)?;
         let checking_memory=budget.limits.memory_bytes;
-        crate::native_storage::commit(&mut writer,signed,&self.trust,budget,checking_memory,u64::MAX)?;drop(writer);drop(writer_memory);
+        crate::native_storage::commit_in_workspace(&mut writer,signed,&self.trust,budget,checking_memory,u64::MAX)?;drop(writer);drop(writer_memory);
         if let Some(candidate)=joint_candidate{budget.output(&candidate)?;return Ok(candidate);}
         if let Some(publication)=&mut self.publication{
             let mut files=self.dependency_paths.clone();files.insert(namespace.to_string(),self.path.clone());
