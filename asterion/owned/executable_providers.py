@@ -513,6 +513,26 @@ class ExecutableNativeConstructor:
                             "kernel":"media.inverse-transport","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["inverse_fit"],["hypotheses","observations","protectedPaths","seed","state"],
                                 ["state","complete","phase","result","stageSteps","authority"],nullable=["state"])})
+                        calibration_operation="acquire/sensor-calibration/"+label
+                        calibration_inputs=["instruction","seed","revision","nativeInputs","calibrationRoot","calibrationFitPolicy"]
+                        plans.append({**plan,"operation":calibration_operation,"kind":"native-sensor-calibration",
+                            "inverse_profile":inverse,"sensor_transport":physical["transport"],
+                            "calibration_evidence":{root:row["sha256"] for root,row in actual.items() if isinstance(row.get("sha256"),str) and len(row["sha256"])==64},
+                            "entries":{"document_decode":native_entries["inverse_calibration_decode"],"export":native_entries["radiometry_export"]},
+                            "input_defaults":{},"contract":contract(calibration_operation,calibration_inputs,["artifacts","objects","outputs","construction","state"])})
+                        assembly.object("production/sensor-calibration/"+label,"owned:production-interface",{
+                            "title":"Measured spectral sensor calibration","description":"Fit an independently measured spectral basis and repeated exact original capture pairs; inspect source-work-disjoint response and temporal noise residuals before any separate asset promotion.",
+                            "actions":{"produce":{"operation":calibration_operation,"mode":"creative"}},
+                            "actionLabels":{"produce":"Fit calibration candidate"},
+                            "inputSlots":[{"id":"source","label":"Registered repeated original exposures","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
+                                "extensions":[],"required":True,"multiple":True,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]},
+                                {"id":"calibration","label":"Independent spectral/reference measurements and capture selection","acceptedMimeTypes":["application/json"],
+                                    "extensions":[".json"],"required":True,"multiple":False,"maxBytes":inverse["maximumCalibrationBytes"],"nativeRoles":["calibration"],
+                                    "nativeSelection":{"schema":"asterion.sensor-calibration-observations/1","fitAndHeldOutSourceWorks":True,"exactOriginalWindows":True}}],
+                            "contextualOperations":{"calibrationRoot":{"kind":"exact-authorized-evidence-root"},
+                                "calibrationFitPolicy":{"kind":"explicit-calibration-fit-policy","fields":["minimumValidPixels","minimumVariance","clippedLow","clippedHigh",
+                                    "maximumFitResponseRms","maximumHeldResponseRms","maximumFitNoiseRms","maximumHeldNoiseRms"]}},
+                            "parameterControls":[],"nativeStateRetained":True},role="executable.production")
                         inverse_operation="produce/inverse/"+label
                         inverse_defaults={**defaults,"calibration":None,"initialHypotheses":None,"physicalConstraints":[],"protectedPaths":[],"authorityChecks":[],
                             "outputCamera":None,"exposure":physical["display_exposure"],"toneMapping":physical["tone_mapping"]}
