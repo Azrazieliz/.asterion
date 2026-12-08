@@ -127,8 +127,13 @@ def style_source_functions(namespace, plan, operations):
     # Standalone originals are sampled from authenticated bounded tiles.
     # Grouping by tile avoids rescanning an original once per selected pixel.
     tile_side=64
+    original_pixels=policy.get("maximumOriginalPixels",policy["maximumNativeSourceBytes"])
+    if type(original_pixels) is not int or original_pixels<=0:
+        fail("unbounded_style_source","Actual original image pixel cap must be positive")
+    # Older policies retain their byte-bound numeric ceiling conservatively
+    # as a pixel-count cap. Acquired policies can declare a distinct extent.
     tile_plan={"extent":[tile_side,tile_side],"source_conditioning_channels":4,
-        "maximum_source_pixels":tile_side*tile_side,"maximum_source_bytes":policy["maximumNativeSourceBytes"]}
+        "maximum_source_pixels":original_pixels,"maximum_source_bytes":policy["maximumNativeSourceBytes"]}
     coordinate=V("coordinate")
     define("tileOrigin",["coordinate"],Map(C([0,1]),Z("mul",Z("div",At(coordinate,V("item")),C(tile_side)),C(tile_side))))
     info_query={"op":"native.query","request":scoped_request(V("handle"),operation=C("resourceInfo"),id=G(V("handle"),"/object"))}
