@@ -77,7 +77,8 @@ def acquire_vocal_identity(item, context, request, budget, *, operation=None, ex
                 if source_partitions.setdefault(scope,row["partition"])!=row["partition"]:
                     fail("evidence_leakage","Independent probe originals cannot supply both fit and held-out vocal evidence")
             handle=probe["resource"]
-            if not isinstance(handle,dict) or not {"namespace","revision","object","lease","lease_epoch","generation","selector"}<=handle.keys() +                    or any(key in handle for key in ("path","signingKeyFile","hostView","outputView")):
+            if (not isinstance(handle,dict) or not {"namespace","revision","object","lease","lease_epoch","generation","selector"}<=handle.keys()
+                    or any(key in handle for key in ("path","signingKeyFile","hostView","outputView"))):
                 fail("permission_denied","Nasal measurements require the actual query-scoped original probe")
             selected={key:handle[key] for key in ("namespace","revision","lease","lease_epoch","generation","selector")}
             info=backend._request({"method":"nativeQuery","operation":"resourceInfo","id":handle["object"],**selected},budget).get("info")

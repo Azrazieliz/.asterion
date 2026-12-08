@@ -258,6 +258,12 @@ def sound_program(namespace,plan,operations):
     reference=var("reference")
     captured=record(instruction=get(inputs,"/instruction"),voiceRequested=compare("ne",var("voice_provider"),const(None)))
     captures=branch(has_reference,merge(captured,record(originalSoundReference=const(True),referenceRole=reference_role)),captured)
+    candidate_score=get(var("candidate"),"/value")
+    candidate_mode=call("sound.mode-matches",candidate_score,var("sound_mode"))
+    candidate_reference=(call("sound.reference-admissible",candidate_score,has_reference,reference_role)
+        if "reference_window" in entries else const(True))
+    admitted_scores=filter_(get(var("decoded"),"/values"),"candidate",
+        {"op":"and","items":[candidate_mode,candidate_reference]})
     onset=[
         ("references",selected_references(inputs)),
         ("reference_admission",require({"op":"or","items":[const("reference_window" in entries),
@@ -272,10 +278,7 @@ def sound_program(namespace,plan,operations):
         ("decoded",branch({"op":"or","items":[compare("eq",var("native_score"),const(None)),var("artist_score")]},
             get(native_invocation(namespace,entries["structure"],record(context_tensor=get(var("encoded"),"/context"),context_mask=get(var("encoded"),"/mask"))),"/result"),const(None))),
         ("decoded",branch({"op":"or","items":[compare("eq",var("decoded"),const(None)),var("artist_score")]},
-            var("decoded"),merge(var("decoded"),record(values=filter_(get(var("decoded"),"/values"),"candidate",
-                {"op":"and","items":[call("sound.mode-matches",get(var("candidate"),"/value"),var("sound_mode")),
-                    call("sound.reference-admissible",get(var("candidate"),"/value"),has_reference,reference_role)
-                    if "reference_window" in entries else const(True)]})))))),
+            var("decoded"),merge(var("decoded"),record(values=admitted_scores)))),
         ("selected",branch({"op":"or","items":[compare("eq",var("native_score"),const(None)),var("artist_score")]},
             call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic",False)),
             record(value=get(var("native_score"),"/score"),tokens=const(None),origin=const("direct-independent-native-score")))),
