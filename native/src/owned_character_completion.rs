@@ -57,6 +57,10 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         request["frame"].as_str().is_none_or(str::is_empty){
         return Err("E_TYPE: scoped metric Character surface completion request".into());
     }
+    let occlusion_scope=policy.get("occludedViewVerification").filter(|v|!v.is_null());
+    if occlusion_scope.is_none()&&!request["occlusionCapture"].is_null(){
+        return Err("E_SCOPE: unrelated caller-supplied target depth cannot certify this hidden patch".into());
+    }
     let vertices=rows(request,"vertices")?;let faces=rows(request,"faces")?;
     let max_steps=count(policy,"maximumIterations")?;
     let residual_limit=positive(policy,"maximumEquationErrorMetres")?;
@@ -80,7 +84,9 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let mut appearance_worst=0f64;
     let mut chart=Vec::new();chart.try_reserve_exact(vertices.len())?;
     let mut positions=Vec::new();positions.try_reserve_exact(vertices.len())?;
-    let mut locked=vec![false;vertices.len()];
+    let mut locked=vec![false;vertices.len()];let mut outer=vec![false;vertices.len()];
+    let mut revealed=Vec::new();
+    let mut fit_media=BTreeSet::new();let mut check_media=BTreeSet::new();
     let mut check=BTreeMap::new();let mut fit_roots=BTreeSet::new();
     let mut fit_works=BTreeSet::new();let mut check_works=BTreeSet::new();
     let mut fit_capture=BTreeSet::new();let mut check_capture=BTreeSet::new();
@@ -99,10 +105,32 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         let work=vertex["sourceWork"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: exact metric source work")?;
         let lineage=rows(vertex,"captureLineage")?;
         let observed=tuple::<3>(&vertex["position"])?;
-        let captures=match vertex["visibility"].as_str(){
-            Some("boundary")=>{positions.push(observed);locked[i]=true;fit_roots.insert(root);fit_works.insert(work);&mut fit_capture}
-            Some("check")=>{positions.push([0.;3]);check.insert(i,(observed,root));check_works.insert(work);&mut check_capture}
-            _=>return Err("E_TYPE: explicit patch boundary, heldout support or occlusion".into()),
+        let role=vertex["visibility"].as_str();
+        if let Some(strict)=occlusion_scope{
+            let expected=match role{Some("boundary")=>"boundary",Some("revealed")=>"revealed-counterpart",Some("check")=>"independent-check",
+                _=>return Err("E_EVIDENCE: actual enrolled hidden patch measurement role".into())};
+            if vertex["measurementRole"]!=expected||vertex["observationCharacterForm"]!=strict["characterForm"]
+                ||vertex["observationComponent"]!=strict["component"]||vertex["observationRegisteredState"]!=strict["registeredStateSha256"]
+                ||vertex["observationFrame"]!=request["frame"]
+                ||!matches!(vertex["observationState"].as_str(),Some("measured-metric"|"triangulated-from-pinned-observations")){
+                return Err("E_EVIDENCE: acquired metric observations must retain their exact same-form registered state, frame and role".into());
+            }
+            let media=vertex["sourceMediaSha256"].as_str().filter(|v|v.len()==64&&v.bytes().all(|v|matches!(v,b'0'..=b'9'|b'a'..=b'f')))
+                .ok_or("E_EVIDENCE: exact original media capture of strict hidden patch metric observation")?;
+            if role==Some("check"){check_media.insert(media);}else{fit_media.insert(media);}
+        }
+        let captures=match role{
+            Some("boundary")=>{positions.push(observed);locked[i]=true;outer[i]=true;fit_roots.insert(root);fit_works.insert(work);&mut fit_capture},
+            Some("revealed") if occlusion_scope.is_some()=>{
+                positions.push(observed);locked[i]=true;fit_roots.insert(root);fit_works.insert(work);
+                b.reserve(1024)?;
+                revealed.push(json!({"vertex":i,"vertexId":name,"evidenceRoot":root,"sourceMediaSha256":vertex["sourceMediaSha256"],
+                    "acquisitionRevision":vertex["observationRevision"],"positionState":vertex["observationState"],
+                    "positionalAuthority":"same-form and same-state native metric counterpart from another observed view"}));
+                &mut fit_capture
+            },
+            Some("check")=>{positions.push([0.;3]);check.insert(i,(observed,root));check_works.insert(work);&mut check_capture},
+            _=>return Err("E_TYPE: explicit patch boundary, signed revealed counterpart, heldout support or occlusion".into()),
         };
         if infer_appearance{
             let observation=&vertex["appearance"];
@@ -122,8 +150,15 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         }
     }
     if check.values().any(|(_,source)|fit_roots.contains(source))||!fit_works.is_disjoint(&check_works)
-        ||!fit_capture.is_disjoint(&check_capture){
+        ||!fit_capture.is_disjoint(&check_capture)||!fit_media.is_disjoint(&check_media)
+        ||!fit_media.is_disjoint(&check_capture)||!check_media.is_disjoint(&fit_capture){
         return Err("E_EVIDENCE: a heldout surface root, work or original capture was reused for fitting".into());
+    }
+    if let Some(strict)=occlusion_scope{
+        if revealed.len()<count(strict,"minimumRevealedVertices")?{
+            return Ok(pending("unidentified-interior-without-independent-revealing-view-support",
+                json!({"revealedVertices":revealed.len(),"required":strict["minimumRevealedVertices"]})));
+        }
     }
     let mut adjacency=vec![BTreeMap::<usize,f64>::new();vertices.len()];
     let mut duplicates=BTreeSet::new();
@@ -165,13 +200,14 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
                 else if !visited[j]{visited[j]=true;queue.push(j);}
             }
         }
-        if boundary.len()<minimum||heldout_count==0{return Ok(pending("unidentified-component-without-actual-boundary-and-heldout-support",
-            json!({"start":start,"boundaryVertices":boundary.len(),"heldout":heldout_count}))); }
-        let mut iter=boundary.iter().copied();
+        let actual_boundary=boundary.iter().filter(|i|outer[**i]).count();
+        if actual_boundary<minimum||heldout_count==0{return Ok(pending("unidentified-component-without-actual-boundary-and-heldout-support",
+            json!({"start":start,"boundaryVertices":actual_boundary,"measuredInteriorAnchors":boundary.len()-actual_boundary,"heldout":heldout_count}))); }
+        let mut iter=boundary.iter().copied().filter(|i|outer[*i]);
         let a=iter.next().ok_or("E_INVARIANT: actual boundary coverage")?;
         let z=iter.find(|i|chart[*i]!=chart[a]).ok_or("E_GEOMETRY: collapsed patch boundary chart")?;
         let mut spans=false;
-        for i in boundary.iter().copied(){
+        for i in boundary.iter().copied().filter(|i|outer[*i]){
             if crate::native_geometry::orientation_2d([chart[a],chart[z],chart[i]],b,c)?!=Ordering::Equal{spans=true;break;}
         }
         if !spans{return Ok(pending("collinear-boundary-support",json!({"start":start}))); }
@@ -209,6 +245,14 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let tree=crate::native_geometry::Bvh::build(incidence.len(),4,|i|Ok(incidence[i].map(|j|positions[j])),b,c)?;
     let(tested,overlap)=tree.surface_intersections(&incidence,count(policy,"maximumValidationPairs")?,1,b,c)?;
     if !overlap.is_empty(){return Ok(pending("inferred-surface-self-intersection",json!({"facePair":overlap[0]})));}
+    let resident=tree.resident_bytes();drop(tree);b.release(resident);
+    let trapped=if let Some(strict)=occlusion_scope{
+        let observation=crate::owned_character_hull::verify_hidden_patch(request,strict,&positions,&incidence,&outer,b,c)?;
+        if observation["state"]!="independently-observed-target-foreground-over-supported-patch-interior"{
+            return Ok(pending("independent-target-occluder-does-not-support-the-actual-hidden-patch",observation));
+        }
+        observation
+    }else{Value::Null};
     let mut checked_appearance=Vec::new();
     if let Some((_,limit))=appearance_policy.filter(|_|appearance_ready){
         for (i,(known,root)) in &appearance_checks{
@@ -235,14 +279,16 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     }else{Value::Null};
     let field=if appearance_ready{json!({"schema":"asterion.character-surface-appearance/1","kind":"vertex-diffuse-albedo",
         "colorSpace":"linear-srgb","calibration":calibration,"valuePerVertex":appearance,
-        "interpolation":"barycentric","inferredVerticesNeverObserved":true,"observedBoundary":locked})}else{Value::Null};
+        "interpolation":"barycentric","inferredVerticesNeverObserved":true,"observedBoundary":outer,
+        "measuredCounterpartSupport":revealed})}else{Value::Null};
     let mut out=json!({"state":"inferred-supported-candidate","method":"positive-metric-chart-Dirichlet-extension",
         "canonicalMutation":false,"heldout":checks,"connectedUnknownRegions":checked_components,
+        "targetOcclusionVerification":trapped,"revealedCounterpartVertices":revealed,
         "inputAuthority":"arithmetic over supplied observations; exact signed record binding is checked by the enrolled K01 operation",
         "independentSurfaceObservation":{"nondegenerateFaces":faces.len(),"exactTestedPairs":tested,"selfIntersection":false},
         "representation":{"frame":request["frame"],"units":"m","faces":faces,"uv":chart,"vertices":positions,
             "vertexIds":vertices.iter().map(|v|&v["id"]).collect::<Vec<_>>(),
-            "observedBoundary":locked,"sourceEvidence":fit_roots,"inferredVerticesNeverObserved":true,"appearance":field,
+            "observedBoundary":outer,"directlyMeasuredOrAnchored":locked,"sourceEvidence":fit_roots,"inferredVerticesNeverObserved":true,"appearance":field,
             "colors":render_colors}});
     out["appearanceVerification"]=json!({"state":if appearance_ready{"inferred-supported-candidate"}else{appearance_reason},
         "maximumIndependentEquationResidual":if appearance_ready{Some(appearance_worst)}else{None},
@@ -277,6 +323,84 @@ mod tests{
         let unsupported=complete(&input,&policy,&mut b,&cancel).unwrap();
         assert_eq!(unsupported["reason"],"independent-surface-geometry-disagrees");
         assert!(unsupported["representation"].is_null());
+    }
+
+    #[test]
+    fn actual_revealed_counterpart_points_are_retained_only_behind_a_distinct_observed_foreground(){
+        use image::ImageEncoder;
+        use sha2::{Digest,Sha256};
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<28,1<<27);
+        let make_depth=|code:u16|{
+            let samples=(0..24*24).flat_map(|_|code.to_ne_bytes()).collect::<Vec<_>>();
+            let mut out=Vec::new();
+            image::codecs::png::PngEncoder::new(&mut out).write_image(&samples,24,24,image::ExtendedColorType::L16).unwrap();
+            let hash=format!("{:x}",Sha256::digest(&out));(out,hash)
+        };
+        let crown=|id:&str,chart:[f64;2],position:[f64;3],role:&str,source:&str,media:char|json!({
+            "id":id,"chart":chart,"position":position,"visibility":role,"evidence":source,"sourceMediaSha256":media.to_string().repeat(64),
+            "sourceWork":format!("work-{source}"),"captureLineage":[format!("capture-{source}")],"observationRevision":"signed-previous-metric-revision",
+            "observationCharacterForm":"canonical-cloak-form","observationComponent":"cloak","observationFrame":"part",
+            "observationState":"measured-metric","observationRegisteredState":"e".repeat(64),
+            "measurementRole":if role=="revealed"{"revealed-counterpart"}else if role=="check"{"independent-check"}else{"boundary"}}));
+        let root=10f64.sqrt();
+        let denominator=2./root+1./2f64.sqrt()+1.;
+        // The independent geometry fixture has analytic five-neighbor data,
+        // never inserted as an anchor. One actual revealed anchor is not
+        // coplanar with the old outer boundary.
+        let expected=[(4./root+2.)/denominator,(4./root+4./2f64.sqrt()+2.)/denominator,4.+0.01/denominator];
+        let (raw,hash)=make_depth(200);
+        let mut input=json!({"schema":"asterion.character-hidden-surface/1","frame":"part","component":"cloak","units":"m",
+            "vertices":[
+                crown("a",[0.,0.],[0.,0.,4.],"boundary","fit",'a'),
+                crown("b",[4.,0.],[4.,0.,4.],"boundary","fit",'a'),
+                crown("c",[4.,4.],[4.,4.,4.],"boundary","fit",'a'),
+                crown("d",[0.,4.],[0.,4.,4.],"boundary","fit",'a'),
+                crown("e",[1.,1.],[1.,1.,4.02],"revealed","revealed",'b'),
+                crown("f",[3.,1.],[3.,1.,4.],"revealed","revealed",'b'),
+                crown("g",[3.,3.],[3.,3.,4.],"revealed","revealed",'b'),
+                crown("h",[1.,3.],expected,"check","independent",'c')
+            ],"faces":[[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,7],[0,4,7],[4,5,6],[4,6,7]],
+            "occlusionCapture":{"schema":"asterion.character-hidden-patch-target-occluder/1","evidenceRoot":"target-record",
+                "characterForm":"canonical-cloak-form","registeredStateSha256":"e".repeat(64),"frame":"part","component":"cloak","units":"m","pixelConvention":"top-left-pixel-cell",
+                "observedOccluder":"opaque-nearer-surface-observed","sourceWork":"separate-foreground-work",
+                "captureLineage":["separate-foreground-capture"],"sourceMediaSha256":"d".repeat(64),
+                "camera":[[8,0,8,0],[0,8,8,0],[0,0,1,0]],"extent":[24,24],
+                "nativeDepth":{"schema":"asterion.character-calibrated-original-depth/1","captureRoot":"target-record",
+                    "frame":"part","component":"cloak","extent":[24,24],"pixelConvention":"top-left-pixel-cell","mime":"image/png",
+                    "kind":"first-visible-axial-depth-rounded","units":"m","sourceRoot":"original-depth","sha256":hash,
+                    "encodedBytes":raw.len(),"metresPerCode":0.01,"offsetMetres":0.0,"maximumAbsoluteErrorMetres":0.01,"invalidCodes":[0]},
+                "nativeDepthInput":{"nativeBytes":raw}}});
+        let mut policy=json!({"evidence":["fit","revealed","independent"],"maximumIterations":64,"maximumVertices":16,
+            "maximumFaces":24,"maximumEquationErrorMetres":1e-8,"maximumHeldoutErrorMetres":1e-5,
+            "minimumChartEdge":0.001,"minimumBoundaryAnchors":3,"maximumValidationPairs":128,
+            "occludedViewVerification":{"schema":"asterion.character-depth-patch-occlusion-policy/1","evidenceRoot":"target-record",
+                "originalDepthRoot":"original-depth","sha256":hash,"component":"cloak","characterForm":"canonical-cloak-form","registeredStateSha256":"e".repeat(64),
+                "encodedBytes":raw.len(),"maximumPixels":576,"maximumRasterComparisons":16384,"minimumRevealedVertices":2,
+                "minimumOccludedInteriorFaces":1,"minimumAxialDepthMetres":0.01,"minimumForegroundSeparationMetres":0.05,
+                "maximumPositionExpansionMetres":0.01,"projectionMarginPixels":0.01}});
+        let legitimate=complete(&input,&policy,&mut b,&cancel).unwrap();
+        assert_eq!(legitimate["state"],"inferred-supported-candidate");
+        assert_eq!(legitimate["representation"]["vertices"][4],json!([1.0,1.0,4.02]));
+        assert_eq!(legitimate["representation"]["observedBoundary"][4],false);
+        assert_eq!(legitimate["representation"]["directlyMeasuredOrAnchored"][4],true);
+        assert_eq!(legitimate["revealedCounterpartVertices"].as_array().unwrap().len(),3);
+        assert_eq!(legitimate["targetOcclusionVerification"]["checkedCompletelyInteriorFaces"].as_array().unwrap().len(),2);
+        assert_eq!(legitimate["targetOcclusionVerification"]["unobservedShapeProvedAsAnatomy"],false);
+
+        let mut coupled=input.clone();
+        coupled["occlusionCapture"]["captureLineage"]=json!(["capture-revealed"]);
+        assert!(complete(&coupled,&policy,&mut b,&cancel).unwrap_err().to_string().contains("share a capture lineage"));
+
+        let (wrong,new_hash)=make_depth(450);
+        input["occlusionCapture"]["nativeDepth"]["sha256"]=json!(new_hash);
+        input["occlusionCapture"]["nativeDepth"]["encodedBytes"]=json!(wrong.len());
+        input["occlusionCapture"]["nativeDepthInput"]=json!({"nativeBytes":wrong});
+        policy["occludedViewVerification"]["sha256"]=json!(new_hash);
+        policy["occludedViewVerification"]["encodedBytes"]=input["occlusionCapture"]["nativeDepth"]["encodedBytes"].clone();
+        let rejected=complete(&input,&policy,&mut b,&cancel).unwrap();
+        assert_eq!(rejected["reason"],"independent-target-occluder-does-not-support-the-actual-hidden-patch");
+        assert!(rejected["representation"].is_null());
     }
 
     #[test]

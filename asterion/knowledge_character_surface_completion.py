@@ -1,12 +1,12 @@
 """Install an independently sourced, explicitly inferred K01 patch operation."""
 from .knowledge_providers import (A, At, Both, C, Call, Filter, G, I, L, Len, Map, Merge, Program, Q, R, Require, T, V, Z,
     fail, finite, ordinary_contract)
-from .owned.production_native import scoped_request
+from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def completion_program(policy, witnesses):
-    functions = {}
+def completion_program(policy, witnesses, occlusion_capture=None):
+    functions = resource_functions() if occlusion_capture is not None else {}
     define = lambda name, args, body: functions.update({"completion."+name: {"parameters":args,"body":body}})
     root, request, vertex, source, row = map(V, ("root","request","vertex","source","row"))
     define("load",["root"],L([
@@ -15,19 +15,32 @@ def completion_program(policy, witnesses):
             id=get(V("handle"),"/object"),pointer=const("/payload"))}),
     ],G(At(Require(Both(G(V("found"),"/complete"),Q("eq",Len(G(V("found"),"/records")),C(1))),
         G(V("found"),"/records"),"exact-authorized-K01-metric-witness-record"),C(0)),"/value")))
+    strict_scope=C(policy.get("occludedViewVerification"))
+    role=T(Q("eq",G(vertex,"/visibility"),C("revealed")),C("revealed-counterpart"),
+        T(Q("eq",G(vertex,"/visibility"),C("check")),C("independent-check"),C("boundary")))
+    counterpart_media=G(source,"/sourceMediaSha256",C(None))
     define("validate",["vertex","source","request"],L([
         ("sourceScope",Require(Both(Q("eq",G(source,"/schema"),C("asterion.character-metric-observations/1")),
             Q("eq",G(source,"/evidenceRoot"),G(vertex,"/evidence")),Q("eq",G(source,"/frame"),G(request,"/frame")),
             Q("eq",G(source,"/units"),C("m")),Q("eq",G(source,"/units"),G(request,"/units")),
             Q("in",G(source,"/epistemic"),C(["measured-metric","triangulated-from-pinned-observations"])),
             Q("gt",Len(G(source,"/sourceWork")),C(0)),Q("gt",Len(G(source,"/captureLineage")),C(0)),
-            Q("gt",Len(G(source,"/acquisitionRevision")),C(0))),
+            Q("gt",Len(G(source,"/acquisitionRevision")),C(0)),
+            T(Q("eq",strict_scope,C(None)),Q("ne",G(vertex,"/visibility"),C("revealed")),
+                Both(Q("eq",G(source,"/characterForm",C(None)),G(strict_scope,"/characterForm")),
+                    Q("eq",G(source,"/component",C(None)),G(strict_scope,"/component")),
+                    Q("eq",G(request,"/component",C(None)),G(strict_scope,"/component")),
+                    Q("eq",G(source,"/registeredStateSha256",C(None)),G(strict_scope,"/registeredStateSha256")),
+                    Q("eq",G(source,"/measurementRole",C(None)),role),Q("ne",counterpart_media,C(None))))),
             C(True),"actual-scoped-metric-witness-frame-and-capture-lineage")),
         ("row",At(G(source,"/observations"),G(vertex,"/id"))),
         ("same",Require(Both(Q("eq",G(row,"/vertex"),G(vertex,"/id")),Q("eq",G(row,"/visibility"),C("observed")),
             Q("eq",Len(G(row,"/position")),C(3)),T(Q("eq",G(vertex,"/position",C(None)),C(None)),C(True),
                 Q("eq",G(vertex,"/position"),G(row,"/position")))),C(True),"caller-position-is-not-the-actual-authorized-metric-observation")),
     ],Merge(vertex,R(position=G(row,"/position"),sourceWork=G(source,"/sourceWork"),captureLineage=G(source,"/captureLineage"),
+        sourceMediaSha256=counterpart_media,measurementRole=G(source,"/measurementRole",C(None)),
+        observationCharacterForm=G(source,"/characterForm",C(None)),observationComponent=G(source,"/component",C(None)),
+        observationRegisteredState=G(source,"/registeredStateSha256",C(None)),observationFrame=G(source,"/frame"),
         observationRevision=G(source,"/acquisitionRevision"),observationState=G(source,"/epistemic"),
         appearance=T(Q("eq",G(request,"/inferAppearance",C(False)),C(True)),G(row,"/calibratedAppearance",C(None)),C(None))))))
     define("bind",["vertex","request"],T(Q("eq",G(vertex,"/visibility"),C("occluded")),vertex,
@@ -49,12 +62,46 @@ def completion_program(policy, witnesses):
     ],T(Q("eq",mode,C(None)),R(face=face,state=C("appearance-unresolved"),rgb=C(None)),
         R(face=face,state=C("inferred-surface-diffuse"),colorSpace=G(mode,"/colorSpace"),
             rgb=Map(C([0,1,2]),channel,"channel")))))
+    verified_occluder=C(None)
+    if occlusion_capture is not None:
+        view_handle=C(occlusion_capture["witness"])
+        pinned=C(occlusion_capture["depth"])
+        expected=C(occlusion_capture["encodedBytes"])
+        expected_sha=C(occlusion_capture["sha256"])
+        target=V("targetView")
+        verified_occluder=L([
+            ("lookup",{"op":"native.query","request":scoped_request(view_handle,operation=const("get"),kind=const("objects"),
+                id=get(view_handle,"/object"),pointer=const("/payload"))}),
+            ("targetView",G(At(Require(Both(G(V("lookup"),"/complete"),Q("eq",Len(G(V("lookup"),"/records")),C(1))),
+                G(V("lookup"),"/records"),"exact-independent-target-Character-occluder"),C(0)),"/value")),
+            ("scope",Require(Both(Q("eq",G(target,"/schema",C(None)),C("asterion.character-hidden-patch-target-occluder/1")),
+                Q("eq",G(target,"/evidenceRoot",C(None)),G(strict_scope,"/evidenceRoot")),
+                Q("eq",G(target,"/frame",C(None)),G(request,"/frame")),Q("eq",G(target,"/component",C(None)),G(request,"/component")),
+                Q("eq",G(target,"/characterForm",C(None)),G(strict_scope,"/characterForm")),
+                Q("eq",G(target,"/registeredStateSha256",C(None)),G(strict_scope,"/registeredStateSha256")),
+                Q("eq",G(target,"/nativeDepth/sourceRoot",C(None)),G(strict_scope,"/originalDepthRoot")),
+                Q("eq",G(target,"/nativeDepth/sha256",C(None)),expected_sha),
+                Q("eq",G(target,"/nativeDepth/encodedBytes",C(None)),expected),
+                Q("eq",G(target,"/nativeDepthInput",C(None)),C(None)),Q("eq",G(target,"/frontDepth",C(None)),C(None))),
+                C(True),"exact-signed-observed-foreground-not-caller-supplied-depth")),
+            ("preflight",G({"op":"native.query","request":scoped_request(pinned,operation=const("resourceInfo"),
+                id=get(pinned,"/object"))},"/info")),
+            ("extent",Require(Both(Q("eq",G(V("preflight"),"/size"),expected),Q("eq",G(V("preflight"),"/sha256"),expected_sha)),
+                C(True),"admitted-exact-original-foreground-raster-before-read")),
+            ("media",Call("read_animation_original",pinned)),
+            ("verifiedDepth",Require(Both(Q("eq",G(V("media"),"/resourcePin/sha256"),expected_sha),
+                Q("eq",G(V("media"),"/metadata/size"),expected),
+                Q("eq",{"op":"bytes.sha256","value":G(V("media"),"/bytes")},expected_sha)),
+                G(V("media"),"/bytes"),"authorized-signed-target-occluder-original-bytes")),
+        ],Merge(target,R(nativeDepthInput=V("verifiedDepth"))))
     measured = V("measured")
     return Program(L([
         ("request",I("/request")),
         ("limit",Require(Q("le",Len(G(request,"/vertices")),C(policy["maximumVertices"])),C(True),
             "bounded-actual-K01-witness-request")),
-        ("bound",Merge(request,R(vertices=Map(G(request,"/vertices"),Call("completion.bind",V("item"),request))))),
+        ("measuredVertices",Map(G(request,"/vertices"),Call("completion.bind",V("item"),request))),
+        ("observedOccluder",verified_occluder),
+        ("bound",Merge(request,R(vertices=V("measuredVertices"),occlusionCapture=V("observedOccluder")))),
         ("measured",{"op":"geometry.complete-character-surface","request":V("bound"),"policy":C(policy)}),
         ("samples",G(request,"/appearanceSamples",C([]))),
         ("appearance",T(Q("eq",G(measured,"/representation"),C(None)),C([]),
@@ -64,6 +111,50 @@ def completion_program(policy, witnesses):
     ],R(state=G(measured,"/state"),canonicalMutation=G(measured,"/canonicalMutation"),
         representation=G(measured,"/representation"),diagnostics=Merge(measured,R(appearanceSamples=V("appearance"))),
         sourceAuthority=C("exact-signed-metric-observation-records; fit and check capture lineages disjoint"))),functions)
+
+
+def _occluded_view_policy(spec, authorized, metric_evidence, character):
+    if spec is None:
+        return None, None
+    if not isinstance(spec,dict) or spec.get("schema")!="asterion.character-depth-patch-occlusion-policy/1":
+        fail("unscoped_character_patch_occlusion","Select an exact authorized original target-view occluder, not inferred hidden pixels")
+    target=spec.get("evidenceRoot")
+    original=spec.get("originalDepthRoot")
+    sha=spec.get("sha256")
+    state_sha=spec.get("registeredStateSha256")
+    form=character.get("identity",{}).get("canonicalForm")
+    component=spec.get("component")
+    if (not isinstance(target,str) or not isinstance(original,str) or target==original or target in metric_evidence or original in metric_evidence
+            or target not in authorized or original not in authorized or not isinstance(sha,str) or len(sha)!=64
+            or any(v not in "0123456789abcdef" for v in sha) or sha in metric_evidence
+            or not isinstance(state_sha,str) or len(state_sha)!=64 or any(v not in "0123456789abcdef" for v in state_sha)
+            or not isinstance(form,str) or not 0<len(form)<=256 or not isinstance(component,str) or not 0<len(component)<=256):
+        fail("unscoped_character_patch_occlusion","Target occluder, exact original depth and acquired metric geometry must have distinct authorized sources")
+    capture={"sha256":sha}
+    fields=("namespace","revision","object")
+    optional=("lease","lease_epoch","generation","selector","binding")
+    for key in ("witness","depth"):
+        handle=spec.get(key)
+        if (not isinstance(handle,dict) or any(not isinstance(handle.get(k),str) or not handle[k] for k in fields)
+                or handle["revision"]=="self" or not handle["object"].startswith(handle["namespace"]+":")):
+            fail("unscoped_character_patch_occlusion","Target camera and original depth need immutable exact signed object handles")
+        capture[key]={k:handle[k] for k in fields+optional if handle.get(k) is not None}
+    policy={"schema":spec["schema"],"evidenceRoot":target,"originalDepthRoot":original,"sha256":sha,"component":component,
+        "characterForm":form,"registeredStateSha256":state_sha}
+    for key,minimum,maximum in (("encodedBytes",1,128<<20),("maximumPixels",1,16_777_216),
+            ("maximumRasterComparisons",1,2**31),("minimumRevealedVertices",1,65536),("minimumOccludedInteriorFaces",1,65536)):
+        value=spec.get(key)
+        if type(value) is not int or not minimum<=value<=maximum:
+            fail("invalid_character_patch_occlusion","Actual target-depth proof requires explicit independent geometry and resource bounds",field=key)
+        policy[key]=value
+    for key,maximum in (("minimumAxialDepthMetres",1000.),("minimumForegroundSeparationMetres",10.),
+            ("maximumPositionExpansionMetres",1.),("projectionMarginPixels",8.)):
+        value=finite(spec.get(key))
+        if not 0<value<=maximum:
+            fail("invalid_character_patch_occlusion","Exact target-view verification needs finite positive calibrated conservative allowances",field=key)
+        policy[key]=value
+    capture["encodedBytes"]=policy["encodedBytes"]
+    return policy,capture
 
 
 def install_surface_completion(assembly, character, authorized):
@@ -102,5 +193,10 @@ def install_surface_completion(assembly, character, authorized):
             policy[key]=finite(source[key])
             if not 0<policy[key]<=3**0.5:
                 fail("invalid_character_surface_completion","Diffuse fitting needs calibrated positive linear RGB error bounds")
-    assembly.program("character.surface.complete",completion_program(policy,witnesses),
+    occlusion,capture=_occluded_view_policy(source.get("occludedViewVerification"),set(authorized),set(evidence),character)
+    if occlusion is not None:
+        if occlusion["minimumRevealedVertices"]>policy["maximumVertices"] or occlusion["minimumOccludedInteriorFaces"]>policy["maximumFaces"]:
+            fail("invalid_character_patch_occlusion","Strict independently observed hidden-context obligations exceed the admitted patch domain")
+        policy["occludedViewVerification"]=occlusion
+    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))

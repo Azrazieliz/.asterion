@@ -1409,6 +1409,15 @@ continuation. No other branch is merged or changed.
   cap is constructive, not observed anatomy or original evidence.
   Future finite and negative fixtures were not executed.
 
+- K01 now can constrain a private hidden surface patch with actually
+  measured alternate-view geometry, not only boundary completion, and
+  preserve an independently held-out metric check. The stricter signed
+  path reopens the distinct target view's original 16-bit depth raster
+  and verifies that the resolved interior and complete interior faces
+  remain behind measured foreground. Unknown depth, competing captures
+  and mixed boundary faces are not promoted to known hidden anatomy.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

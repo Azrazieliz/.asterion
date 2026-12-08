@@ -10,6 +10,13 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_character_reflectance_view.rs"]mod reflectance_view;
 #[path="owned_character_mask.rs"]mod mask;
 #[path="owned_character_depth.rs"]mod depth;
+#[path="owned_character_patch_occlusion.rs"]mod patch_occlusion;
+
+pub(crate) fn verify_hidden_patch(request:&Value,policy:&Value,vertices:&[[f64;3]],faces:&[[usize;3]],boundary:&[bool],
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    patch_occlusion::verify(request,policy,vertices,faces,boundary,b,c)
+}
+
 pub(crate) fn triangulate(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     triangulation::triangulate(request,policy,b,c)
 }
