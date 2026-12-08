@@ -227,6 +227,7 @@ fn original_plan(plan:&Value,b:&mut Budget<'_>)->Result<()>{
             return Err("E_EVALUATION: original geometry must be compared with the actual owned Character geometry operation".into());
         }
         if row.get("identities").is_some_and(|v|!v.is_object()){return Err("E_TYPE: explicit local identity relocation map".into());}
+        if let Some(correspondence)=row.get("correspondence").filter(|v|!v.is_null()){super::correspondence::validate(correspondence,b)?;}
         roles.insert(role);
     }
     for (role,reason) in unavailable{
@@ -300,8 +301,12 @@ fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<
         let expected=relocate_original(original,&identities,b,0)?;
         let expected_digest=operative::digest("original-character-operative-fragment",&expected)?;
         let actual_digest=operative::digest("original-character-operative-fragment",observed)?;
+        let correspondence=if let Some(policy)=row.get("correspondence").filter(|v|!v.is_null()){
+            super::correspondence::compare(&expected,observed,policy,b)?
+        }else{Value::Null};
+        let equal=if correspondence.is_null(){expected_digest==actual_digest}else{correspondence["equal"]==true&&correspondence["completeSourceCoverage"]==true};
         comparisons.push(json!({"role":row["role"],"sourcePointer":row["sourcePointer"],"task":row["task"],"outputPointer":row["outputPointer"],
-            "expectedDigest":expected_digest,"actualDigest":actual_digest,"equal":expected_digest==actual_digest}));
+            "expectedDigest":expected_digest,"actualDigest":actual_digest,"correspondence":correspondence,"equal":equal}));
     }
     let complete=comparisons.iter().all(|r|r["equal"]==true);
     Ok(json!({"schema":"asterion.original-character-operative-preservation/1","sourceRoot":source["root"],
@@ -309,6 +314,21 @@ fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<
         "unavailableSourceRoles":plan["unavailable"],"sourceCoverage":coverage,"resolvedPlanDigest":state["originalResolvedPlanDigest"],"complete":complete,"independentReviewRequired":true}))
 }
 
+fn correspondence_evidence(reviewer:&NativeSession,plan:&Value,b:&mut Budget<'_>)->Result<()>{
+    for row in plan["originalPreservation"]["bindings"].as_array().into_iter().flatten(){
+        if let Some(policy)=row.get("correspondence").filter(|v|!v.is_null()){
+            super::correspondence::validate(policy,b)?;
+            for root in super::correspondence::evidence_roots(policy)?{
+                b.charge(1,0)?;
+                if !reviewer.source.reader.manifest().manifest.evidence_roots.contains(&root){
+                    return Err("E_EVIDENCE: correspondence evidence must belong to the independently signed reviewer".into());
+                }
+                reviewer.source.reader.reference(root)?;
+            }
+        }
+    }
+    Ok(())
+}
 fn independent_measurement_binding(task:&Value)->Result<()>{
     let Some(binding)=task.get("independentMeasurement")else{return Ok(());};
     if binding.as_object().is_none_or(|fields|fields.len()!=2||!fields.contains_key("object")||!fields.contains_key("digest"))||
@@ -517,6 +537,7 @@ impl NativeSession{
         reviewer.check_output_retention(&result["dependencies"],"local",cancel)?;
         let selection=result["result"].get(operative::field(selector,"resultRole")?).ok_or("E_EVALUATION: original exercise selector result port")?;
         let resolved=selected_original_plan(&state["plan"],selection,&source["root"],configuration,&state["request"],b)?;
+        correspondence_evidence(&reviewer,&resolved,b)?;
         let coverage=original_source_coverage(&source["native"],&resolved,b)?;
         check_original_exercise_inputs(&resolved,&source["native"],b)?;
         let digest=operative::digest("original-character-resolved-review-plan",&resolved)?;
@@ -598,6 +619,7 @@ impl NativeSession{
         let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
         if !contract.effects.is_empty()||!contract.inputs.contains_key(operative::field(evaluator,"requestRole")?)||
             !contract.outputs.contains_key(operative::field(evaluator,"resultRole")?){return Err("E_EVALUATION: actual independent pure review ports do not match the opening grant".into());}
+        correspondence_evidence(&session,&plan,b)?;
         Ok((plan,digest))
     }
 
