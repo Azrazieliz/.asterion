@@ -69,7 +69,7 @@ impl NativeSession{
         Ok(configuration)
     }
     fn collection_scope(&self,configuration:&Value)->Result<String>{
-        let mut stable=configuration.clone();for key in ["evidenceHandoff","targetHandoff"]{stable.as_object_mut().ok_or("E_TYPE: host collection scope")?.remove(key);}
+        let mut stable=configuration.clone();for key in ["evidenceHandoff","targetHandoff","researchConstructionRenewal"]{stable.as_object_mut().ok_or("E_TYPE: host collection scope")?.remove(key);}
         operative::digest("native-collection-scope",&json!({"producer":self.source.namespace(),"revision":self.source.revision(),"configuration":stable}))
     }
     pub(super) fn collection_taxonomy(&self,configuration:&Value,revision:Option<&str>,write:bool,b:&mut Budget<'_>)->Result<(NativeSession,memory::Reservation)>{
