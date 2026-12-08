@@ -31,7 +31,17 @@ fn construction_facts(row:&Value)->Result<Value>{
     // Every actual identity, correction, approved selection, transformation,
     // alias, relationship and original evidence remains bound. K01-derived
     // recognition postings cannot feed the next construction of their source.
-    for key in ["revision","character","associationStatus","maintenance","attributes"]{entry.as_object_mut().ok_or("E_TYPE: canonical fact projection")?.remove(key);}Ok(entry)
+    for key in ["revision","character","associationStatus","maintenance","attributes"]{entry.as_object_mut().ok_or("E_TYPE: canonical fact projection")?.remove(key);}
+    // Preserve all actual external canonical facts but do not rebuild an
+    // unchanged Character after its own independently admitted association.
+    // The full signed source revision is still frozen separately in the job.
+    if entry["sourceRecord"]["canonicalNamespace"]=="CH"&&entry["sourceProvenance"]["source"]["contract"]=="asterion.nexus-corpus/1"{
+        entry["sourceRecord"]=external::external_facts(&entry)?;
+        let source=&entry["sourceProvenance"]["source"];
+        entry["sourceProvenance"]=json!({"source":{"contract":source["contract"],"providerPackage":source["providerPackage"],
+            "providerSigner":source["providerSigner"],"canonicalAuthority":source["canonicalAuthority"],"authorityEpoch":source["authorityEpoch"]}});
+    }
+    Ok(entry)
 }
 fn trust_value(trust:&TrustedKeys)->Value{json!({"trustedKeys":trust.keys.iter().map(|(owner,keys)|(owner.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
     "revokedKeys":trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>(),"minimumEpochs":trust.minimum_epoch.iter().map(|(owner,epoch)|(owner.to_string(),*epoch)).collect::<BTreeMap<_,_>>()})}
