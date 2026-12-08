@@ -28,7 +28,7 @@ struct Pointer{slot:usize,property:Property,input:usize,output:usize,mode:Mode}
 pub(super) struct Clip{
     pub name:String,pub core:Option<usize>,pub clock:Option<Value>,channels:Vec<Pointer>,
 }
-pub(super) struct Imported{pub core_json:Vec<u8>,pub clips:Vec<Clip>}
+pub(super) struct Imported{pub core_json:Vec<u8>,pub clips:Vec<Clip>,pub has_production_lens:bool}
 fn idx(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual GLB pointer accessor index")?)?)}
 fn list(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: actual GLB pointer array".into())}
 pub(super) fn might_have_pointers(json:&[u8])->bool{
@@ -43,11 +43,23 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
         if declarations("extensionsRequired"){return Err("E_TYPE: required material pointer extension was not declared used".into());}
         return Ok(None);
     }
+    let mut enrolled_production_slots=BTreeSet::new();
+    if let Some(nodes)=document["nodes"].as_array(){
+        for n in nodes{
+            check(c)?;
+            if n["name"]!=crate::owned_codec::view_camera_glb::DOLLY_ROOT{continue;}
+            if let Some(child)=n["children"].as_array().filter(|v|v.len()==1).and_then(|v|v[0].as_u64()).and_then(|n|usize::try_from(n).ok()).and_then(|i|nodes.get(i)){
+                if let Some(slot)=child["camera"].as_u64().filter(|_|child["name"]==crate::owned_codec::view_camera_glb::NAME){
+                    enrolled_production_slots.insert(slot);
+                }
+            }
+        }
+    }
     let raw_clips=document["animations"].as_array_mut().filter(|v|!v.is_empty()&&v.len()<=1024)
         .ok_or("E_LIMIT: actual GLB material pointer clips")?;
     let mut clips=Vec::new();let mut core=Vec::new();
     clips.try_reserve_exact(raw_clips.len())?;core.try_reserve_exact(raw_clips.len())?;
-    let mut used=false;
+    let mut used=false;let mut has_production_lens=false;
     for mut scene in std::mem::take(raw_clips){
         check(c)?;
         let name=scene["name"].as_str().unwrap_or("Animation").to_string();
@@ -70,7 +82,16 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
                 return Err("E_TYPE: actual GLB material pointer cannot also animate a node or another extension".into());
             }
             let pointer=target["extensions"][EXT]["pointer"].as_str().ok_or("E_TYPE: actual GLB material JSON pointer")?;
-            let (slot,field)=pointer.strip_prefix("/materials/").and_then(|v|v.split_once('/')).ok_or("E_UNSUPPORTED: native GLB pointer is not a material target")?;
+            if let Some((slot,field))=pointer.strip_prefix("/cameras/").and_then(|v|v.split_once('/')){
+                let index=slot.parse::<u64>()?;
+                if index.to_string()!=slot||field!="perspective/yfov"||!enrolled_production_slots.contains(&index)||has_production_lens{
+                    return Err("E_CAPABILITY: only the independently rebound active production perspective lens pointer is supported".into());
+                }
+                // The raw camera adapter owns the actual accessor checks.
+                // Do not mistake camera channels for material state.
+                has_production_lens=true;used=true;continue;
+            }
+            let (slot,field)=pointer.strip_prefix("/materials/").and_then(|v|v.split_once('/')).ok_or("E_UNSUPPORTED: native GLB pointer is not an owned material or camera target")?;
             let material=slot.parse::<usize>()?;
             if material.to_string()!=slot{return Err("E_TYPE: canonical GLB material pointer index".into());}
             let property=Property::parse(field)?;
@@ -93,7 +114,7 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
     for key in ["extensionsUsed","extensionsRequired"]{
         if let Some(registered)=document[key].as_array_mut(){registered.retain(|v|v!=EXT);}
     }
-    Ok(Some(Imported{core_json:serde_json::to_vec(&document)?,clips}))
+    Ok(Some(Imported{core_json:serde_json::to_vec(&document)?,clips,has_production_lens}))
 }
 
 #[derive(Clone)]

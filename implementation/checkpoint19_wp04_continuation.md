@@ -2265,9 +2265,13 @@ continuation. No other branch is merged or changed.
   clock intervals and adaptive geometry/occlusion cells. Failed
   enclosures stay unresolved. Native time-varying perspective angles
   now drive the actual lens and signed visibility over linear intervals
-  and exact STEP cuts. The optional conventional export abstains rather
-  than freezing those lens curves. Other intrinsics, third-party viewer
-  behavior and rendered-pixel equivalence remain distinct obligations.
+  and exact STEP cuts. Finite perspective curves now also round-trip
+  through standard `/cameras/{}/perspective/yfov` animation pointers:
+  exact authored clocks, admitted lens range and a directed native to
+  conventional projection-scale error are independently observed, and
+  native playback consumes the actual reopened optical samples.
+  Other intrinsics, third-party viewer behavior and rendered-pixel
+  equivalence remain distinct obligations.
 
 - E04 independent manifold force reactions now cover signed
   configuration/time-dependent symmetric positive kinetic metrics and

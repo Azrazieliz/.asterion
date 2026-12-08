@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool,Ordering};
 #[path="owned_codec_view_camera_path.rs"]mod path;
 
 pub(crate) const NAME:&str="Asterion authored production camera";
+pub(crate) const DOLLY_ROOT:&str="Asterion authored production camera dolly root";
 type Vec3=[f64;3];
 fn tuple<const N:usize>(v:&Value)->Result<[f64;N]>{
     let values=v.as_array().filter(|v|v.len()==N).ok_or("E_TYPE: conventional camera tuple")?;

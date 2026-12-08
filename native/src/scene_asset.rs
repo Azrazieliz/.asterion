@@ -398,6 +398,10 @@ impl Asset{
             let camera=if camera_candidate{crate::owned_codec::view_camera_glb::read_scene_camera(&raw_document,raw,scene.index(),c)?}else{None};
             (lights,camera)
         }else{(None,None)};
+        if pointer.as_ref().is_some_and(|p|p.has_production_lens)&&
+            portable_camera.as_ref().is_none_or(|v|v["cameraDolly"]["verticalFovDegrees"].is_null()){
+            return Err("E_BINDING: active native GLB read cannot ignore its required production lens animation".into());
+        }
         let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],
             "portableDirectionalLighting":portable_lighting,"portableProductionCamera":portable_camera,"binary":origin["binary"],"scene":{"index":scene.index(),"name":scene.name()},
             "scenes":doc.scenes().map(|s|json!({"index":s.index(),"name":s.name()})).collect::<Vec<_>>(),
