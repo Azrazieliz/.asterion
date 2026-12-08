@@ -205,3 +205,7 @@ The Android Vulkan instance and every created child use the same admitted alloca
 ### Android foreign host cache and qualification calls
 
 The actual Java cache importer/exporter holds a scoped shared-process credit before allocating its Java buffer and through JNI, digest, staging and cleanup. The separately retained driver cache owns its own exact credit. An unavailable or denied cache transfer no longer deletes intact persisted data. Independent qualification assembly admits the complete input/output workspace before conversion. These paths are source-only; pending JNI exceptions and pressure fixtures have not been executed.
+
+### Durable task persistence live overlap
+
+Persisting a task result now subtracts the actual live captured inputs, SQLite allowance, outcome tree and inline or streamed output ownership before calling admission and journal writers. An independent failure fixture checks exact observed work, restored outer limits and an unchanged historical checkpoint. Interrupted lease cleanup separately subtracts the retained lease/diagnostic; a task hash pass is charged before hashing. No fixture was executed.

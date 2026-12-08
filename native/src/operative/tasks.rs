@@ -552,6 +552,9 @@ impl Journal{
         let inline_bytes=outcome.outputs.iter().try_fold(0u64,|sum,value|sum.checked_add(value.bytes.len()as u64).ok_or("E_LIMIT: inline task output extent"))?;
         if output_bytes>call.resources.output_bytes||inline_bytes>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: stage output reservation".into());}
         for output in &outcome.outputs{if let Some(stream)=&output.stream{stream.authorize(call,&output.receipt)?;}}
+        // Both actual captured states remain owned while source validation,
+        // indexing, blob I/O and the checkpoint transaction are in flight.
+        b.with_memory_cap(memory-retained,|b|{
         a.outcome(call,&outcome,b)?;
         self.write(b,|db,policy,root,b|{
             let current=Self::lease_state(db,root,lease)?;
@@ -572,7 +575,9 @@ impl Journal{
                     // a failed check rolls back both references and publication.
                     stream.visit(b,|bytes,b|{chunks.push(put_blob(db,ChunkKind::NATIVE.0,bytes,policy,b)?);Ok(())})?;
                     stream.sha256().to_owned()
-                }else{for bytes in artifact.bytes.chunks(BLOB_BYTES){chunks.push(put_blob(db,ChunkKind::NATIVE.0,bytes,policy,b)?);}format!("{:x}",Sha256::digest(&artifact.bytes))};
+                }else{for bytes in artifact.bytes.chunks(BLOB_BYTES){chunks.push(put_blob(db,ChunkKind::NATIVE.0,bytes,policy,b)?);}
+                    b.charge((artifact.bytes.len()as u64).div_ceil(32)+1,0)?;
+                    format!("{:x}",Sha256::digest(&artifact.bytes))};
                 let record=Artifact{name:artifact.name.clone(),role:artifact.role.clone(),media_type:artifact.media_type.clone(),bytes:artifact.extent()?,sha256,chunks,receipt};
                 artifact_records.push(put_record(db,&serde_json::to_value(record)?,policy,b)?);
             }
@@ -590,6 +595,7 @@ impl Journal{
                 params![current.id,status,cp_hash,call.stage])?;
             db.execute("INSERT INTO events(task,record) VALUES(?1,?2)",params![current.id,receipt])?;
             required_state(db,&current.id)
+        })
         })
     }
     pub fn interrupt(&mut self,id:&str,action:&str,reason:&Value,cascade:bool,b:&mut Budget<'_>)->Result<Value>{
@@ -653,6 +659,11 @@ impl Journal{
         self.abandon_observed(lease,reason,&AttemptObservation::default(),b)
     }
     pub(crate) fn abandon_observed(&mut self,lease:&RunLease,reason:&Value,observation:&AttemptObservation,b:&mut Budget<'_>)->Result<TaskState>{
+        let retained=lease.call.host_resident_bytes()?.checked_add(crate::native_program::value_bytes(reason,b.limits.memory_bytes,0)?)
+            .ok_or("E_LIMIT: retained interrupted task")?;
+        let scratch=b.limits.memory_bytes.checked_sub(retained).filter(|n|*n>=64<<10)
+            .ok_or("E_RESOURCE_EXHAUSTED: interrupted task cleanup workspace")?;
+        b.with_memory_cap(scratch,|b|{
         self.write(b,|db,policy,root,b|{let current=Self::lease_state(db,root,lease)?;
             let status=match current.status.as_str(){"cancel_requested"=>"cancelled","invalidate_requested"=>"invalidated",_=>"paused"};
             // Keep the historical consumption independently of whether
@@ -662,6 +673,7 @@ impl Journal{
                 "idempotenceKey":lease.call.idempotence_key,"fence":current.fence,"partialOutputPromoted":false,
                 "consumption":observation.retention(&lease.call.resources)}),policy,b)?;
             db.execute("UPDATE tasks SET status=?2,worker=NULL,claim=NULL,reason=?3,work=0,memory=0,read_bytes=0,output_bytes=0,wall=0,cpu=0 WHERE id=?1",params![current.id,status,reason_hash])?;required_state(db,&current.id)
+        })
         })
     }
     pub fn recover(&mut self,after:Option<u64>,limit:u32,a:&dyn Admission,b:&mut Budget<'_>)->Result<Value>{

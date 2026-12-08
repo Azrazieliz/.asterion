@@ -167,3 +167,32 @@ fn one_explicit_source_withdrawal_revokes_collection_work_and_future_submissions
     let late=journal.submit(task("late-entry",0),&Boundary,&mut b)?;assert_eq!(late.status,"invalidated");
     let(_,history)=journal.historical_checkpoint("source-owner",Some(1),&mut b)?;assert_eq!(journal.read_artifact_at("source-owner",Some(1),&history.artifacts[0],0,1,&mut b)?,[7]);Ok(())
 }
+
+#[test]
+fn task_persistence_cannot_borrow_its_live_stage_outcome_or_database_bytes()->Result<()>{
+    struct PersistenceBoundary{limit:u64}
+    impl Admission for PersistenceBoundary{
+        fn validate(&self,spec:&TaskSpec,prior:Option<&Checkpoint>,b:&mut Budget<'_>)->Result<()>{Boundary.validate(spec,prior,b)}
+        fn rebase(&self,before:&TaskSpec,cp:&Checkpoint,spec:&TaskSpec,b:&mut Budget<'_>)->Result<()>{Boundary.rebase(before,cp,spec,b)}
+        fn outcome(&self,_:&StageCall,_:&StageOutcome,b:&mut Budget<'_>)->Result<()>{
+            b.charge(13,0)?;
+            assert_eq!(b.limits.memory_bytes,self.limit);
+            Err("E_RESOURCE_EXHAUSTED: independent persistence fault".into())
+        }
+    }
+    let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+    let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+    journal.submit(task("retained-stage",0),&Boundary,&mut b)?;
+    let lease=journal.claim_task("owner","retained-stage",&Boundary,&mut b)?.lease.ok_or("claim")?;
+    let result=outcome(&lease.call,StageStatus::Completed,&[1,2,3])?;
+    let peak=lease.call.host_resident_bytes()?+result.resident_bytes()?;
+    let before=b.work;let outer=b.limits.memory_bytes;
+    let fault=PersistenceBoundary{limit:lease.call.resources.memory_bytes.min(outer)-peak};
+    assert!(journal.complete(&lease,result,timing(),&fault,&mut b).is_err());
+    assert_eq!(b.work,before+13);
+    assert_eq!(b.limits.memory_bytes,outer);
+    assert_eq!(journal.historical_checkpoint("retained-stage",None,&mut b)?.1.stage,0);
+    journal.abandon(&lease,&json!({"cause":"admitted persistence rejected"}),&mut b)?;
+    assert_eq!(journal.state("retained-stage",&mut b)?["task"]["status"],"paused");
+    Ok(())
+}
