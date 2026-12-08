@@ -649,6 +649,15 @@ continuation. No other branch is merged or changed.
   moving frames. See `native/src/owned_mechanics_collision.rs`. Co-rotation,
   unrelated offset and singular-transform fixture source is authored, not run.
 
+- E04's fixed-normal oblique contact proof now extracts the actual additive
+  trajectory basis instead of assuming at most one time-dependent term. The
+  same exact dyadic normal is independently checked against each coefficient
+  field; vertices may deform differently and the plane may translate. Rounded
+  coefficient merges and a genuine normal component refuse the invariant.
+  Directed overlap and opposing orientation still run on the actual world
+  cells, and authorization remains independent. Source fixture covers two
+  independent laws including a nonlinear term, and an off-plane impostor.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

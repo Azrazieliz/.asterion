@@ -107,35 +107,81 @@ fn translated_local<const N:usize>(ids:[usize;N],sources:&[Value],b:&mut Budget,
     }
     Ok(translated.then_some(local))
 }
-fn scalar_motion_term(v:&Value)->Result<(f64,f64,Option<&Value>)>{
-    let (constant,term)=translation_term(v)?;
-    let Some(t)=term else{return Ok((constant,0.,None));};
-    if t["op"]=="mul"{
-        if let Some(args)=t["args"].as_array().filter(|v|v.len()==2){
-            match(literal(&args[0])?,literal(&args[1])?){
-                (Some(a),None)=>return Ok((constant,a,(a!=0.).then_some(&args[1]))),
-                (None,Some(z))=>return Ok((constant,z,(z!=0.).then_some(&args[0]))),
-                _=>{}
-            }
+// TwoSum accepts a coefficient reduction only when its residual is
+// exactly zero. Approximate addition could manufacture a false common plane.
+fn exact_sum(a:f64,z:f64)->Option<f64>{
+    let s=a+z;
+    if !s.is_finite(){return None;}
+    let v=s-a;
+    let residual=(a-(s-v))+(z-v);
+    (residual==0.).then_some(s)
+}
+type PlaneBasis<'a>=Vec<(&'a Value,[[f64;3];6],u64)>;
+fn plane_terms<'a>(expr:&'a Value,sign:f64,row:usize,axis:usize,depth:usize,maximum_depth:usize,
+    base:&mut [[f64;3];6],basis:&mut PlaneBasis<'a>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(1,c)?;
+    if depth>maximum_depth{return Ok(false);}
+    if let Some(value)=literal(expr)?{
+        let Some(sum)=exact_sum(base[row][axis],sign*value)else{return Ok(false);};
+        base[row][axis]=sum;return Ok(true);
+    }
+    if expr["op"]=="add"{
+        let Some(args)=expr["args"].as_array().filter(|v|!v.is_empty())else{return Ok(false);};
+        for child in args{
+            if !plane_terms(child,sign,row,axis,depth+1,maximum_depth,base,basis,b,c)?{return Ok(false);}
+        }
+        return Ok(true);
+    }
+    if let Some(args)=transform_args(expr,"sub",2){
+        return Ok(plane_terms(&args[0],sign,row,axis,depth+1,maximum_depth,base,basis,b,c)?&&
+            plane_terms(&args[1],-sign,row,axis,depth+1,maximum_depth,base,basis,b,c)?);
+    }
+    if let Some(args)=transform_args(expr,"neg",1){
+        return plane_terms(&args[0],-sign,row,axis,depth+1,maximum_depth,base,basis,b,c);
+    }
+    let mut term=expr;let mut scale=sign;
+    if let Some(args)=transform_args(expr,"mul",2){
+        match (literal(&args[0])?,literal(&args[1])?){
+            (Some(value),None)=>{term=&args[1];scale*=value;}
+            (None,Some(value))=>{term=&args[0];scale*=value;}
+            _=>{}
         }
     }
-    Ok((constant,1.,Some(t)))
+    if scale==0.{return Ok(true);}
+    let extent=crate::native_program::value_bytes(term,b.max_bytes,0)?;
+    for (known,coefficients,known_extent) in basis.iter_mut(){
+        b.charge(extent.checked_add(*known_extent).ok_or("E_LIMIT: exact plane basis comparison")?,c)?;
+        if *known!=term{continue;}
+        let Some(sum)=exact_sum(coefficients[row][axis],scale)else{return Ok(false);};
+        coefficients[row][axis]=sum;return Ok(true);
+    }
+    b.reserve(bytes(4,std::mem::size_of::<(&Value,[[f64;3];6],u64)>())?)?;
+    let mut coefficients=[[0.;3];6];coefficients[row][axis]=scale;
+    basis.push((term,coefficients,extent));Ok(true)
 }
-fn independently_common_plane(ids:[usize;6],sources:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
-    let mut basis:Option<&Value>=None;let mut baseline=[[0.;3];6];let mut coefficient=[[0.;3];6];
-    for (row,id) in ids.into_iter().enumerate(){for axis in 0..3{
-        let coordinate=&sources[id]["position"][axis];
-        let (constant,scale,term)=scalar_motion_term(coordinate)?;
-        let work=crate::native_program::value_bytes(coordinate,b.max_bytes,0)?;
-        let existing=match basis{Some(value)=>crate::native_program::value_bytes(value,b.max_bytes,0)?,None=>0};
-        b.charge(work.checked_add(existing).ok_or("E_LIMIT: exact coplanar motion basis work")?,c)?;
-        if let Some(term)=term{
-            match basis{Some(value)if value!=term=>return Ok(None),None=>basis=Some(term),_=>{}}
+fn independently_common_plane(ids:[usize;6],sources:&[Value],maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
+    let baseline=b.live_bytes;
+    let result=(||->Result<Option<usize>>{
+        let mut basis=Vec::new();let mut base=[[0.;3];6];
+        for (row,id) in ids.into_iter().enumerate(){for axis in 0..3{
+            if !plane_terms(&sources[id]["position"][axis],1.,row,axis,0,maximum_depth,&mut base,&mut basis,b,c)?{
+                return Ok(None);
+            }
+        }}
+        // The dyadic predicate uses the SAME exact normal from the unchanged
+        // baseline for all basis vectors, including coordinate, time and
+        // nonlinear source functions. These functions need not be correlated
+        // or equal across different basis slots.
+        let mut axis=None;
+        for (_,coefficients,_) in basis{
+            let candidate=crate::native_geometry::affine_common_plane(base,coefficients,b,c)?;
+            if candidate.is_none(){return Ok(None);}
+            if axis.is_some()&&candidate!=axis{return Err("E_INVARIANT: independently derived common plane changed baseline normal".into());}
+            axis=candidate;
         }
-        baseline[row][axis]=constant;coefficient[row][axis]=scale;
-    }}
-    if basis.is_none(){return Ok(None);}
-    crate::native_geometry::affine_common_plane(baseline,coefficient,b,c)
+        Ok(axis)
+    })();
+    b.live_bytes=baseline;result
 }
 
 // Recognize the actual surface.transform lowering, including a common
@@ -526,7 +572,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                         }
                     }else if all_defined(&a)&&all_defined(&z){
                         match affine_plane{Some(value)=>value,None=>{
-                            let value=independently_common_plane([a0,a1,a2,z0,z1,z2],sources,b,c)?;
+                            let value=independently_common_plane([a0,a1,a2,z0,z1,z2],sources,size(&program["maximumExpressionDepth"])?,b,c)?;
                             affine_plane=Some(value);value
                         }}
                     }else{None};
@@ -829,9 +875,37 @@ mod translated_contact_tests{
         assert_eq!(pair_result["intervals"][0]["coplanarContactWitness"]["exactCommonAffinePlane"],true);
         assert_eq!(pair_result["intervals"][0]["coplanarContactWitness"]["authorization"],"unresolved");
         sources[3]["position"][2]=json!(0.5);
-        assert!(independently_common_plane([0,1,2,3,4,5],&sources,&mut b,&c).unwrap().is_none());
+        assert!(independently_common_plane([0,1,2,3,4,5],&sources,12,&mut b,&c).unwrap().is_none());
     }
 
+
+    #[test]
+    fn exact_oblique_plane_survives_two_independent_tangential_deformations(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let x=json!({"op":"coordinate","index":0});
+        let y=json!({"op":"sin","args":[{"op":"coordinate","index":1}]});
+        let term=|v:&Value,f:f64|json!({"op":"mul","args":[f,v]});
+        let point=|[a,d,e]:[f64;3],s,t|json!({"position":[
+            {"op":"add","args":[a,term(&x,s)]},
+            {"op":"add","args":[d,term(&y,t)]},
+            {"op":"add","args":[e,term(&x,s),term(&y,t)]}
+        ]});
+        let mut sources=[point([0.,0.,0.],0.,0.),point([2.,0.,2.],0.,0.),point([0.,2.,2.],0.,0.),
+            point([0.25,0.25,0.5],1.,1.),point([0.25,0.75,1.],0.5,1.),point([0.75,0.25,1.],1.,0.5)];
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.,0.],previous_velocity:&[0.,0.],current:&[0.03125,0.03125],
+            current_velocity:&[0.,0.],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some("existing-normal-law"),&mut b,&c).unwrap();
+        assert_eq!(result["state"],"proved");
+        assert_eq!(result["intervals"][0]["parameter"],json!([0.,1.]));
+        assert_eq!(result["intervals"][0]["coplanarContactWitness"]["exactCommonAffinePlane"],true);
+        sources[3]["position"][2]["args"][2]["args"][0]=json!(1.125);
+        assert!(independently_common_plane([0,1,2,3,4,5],&sources,12,&mut b,&c).unwrap().is_none());
+        assert_eq!(exact_sum(1.,f64::EPSILON/2.),None);
+    }
 
     #[test]
     fn only_authorized_opposed_zero_thickness_face_pairs_are_admitted(){
