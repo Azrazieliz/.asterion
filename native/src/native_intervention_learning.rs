@@ -37,7 +37,7 @@ fn scope(root:&Value,path:&str,b:&mut Budget<'_>)->Result<Value>{
 fn parameter_digest(parameter:&Value)->Result<String>{operative::digest("native-search-parameter/v1",parameter)}
 
 // A correspondence is an owned, evidence-bound statement about two
-// actual scalar representations. A pointer match or similar numeric values
+// actual scalar or vector representations. A pointer match or similar numeric values
 // alone is never evidence of semantic identity. The canonical coordinate
 // is an authored parameter domain, not an artistic score or taxonomy.
 fn real(value:&Value)->Result<f64>{
@@ -53,6 +53,44 @@ fn valid_pointer(path:&str)->bool{
 }
 fn overlap(a:&str,z:&str)->bool{
     a==z||a.strip_prefix(z).is_some_and(|v|v.starts_with('/'))||z.strip_prefix(a).is_some_and(|v|v.starts_with('/'))
+}
+// The same authored scalar coordinate can be embedded in a finite native
+// vector. Its projection and update direction must be dual: the latter
+// changes that coordinate without replacing the vector's other degrees of
+// freedom. A zero, singular or non-finite map is never a correspondence.
+fn vector_map(variant:&Value)->Result<Option<(Vec<f64>,Vec<f64>)>>{
+    if variant.get("projection").is_none()&&variant.get("direction").is_none(){return Ok(None);}
+    let projection=variant["projection"].as_array().filter(|v|!v.is_empty()&&v.len()<=16)
+        .ok_or("E_TYPE: bounded semantic coordinate projection")?.iter().map(real).collect::<Result<Vec<_>>>()?;
+    let direction=variant["direction"].as_array().filter(|v|v.len()==projection.len())
+        .ok_or("E_TYPE: exact semantic coordinate update direction")?.iter().map(real).collect::<Result<Vec<_>>>()?;
+    let dual=projection.iter().zip(&direction).map(|(a,z)|a*z).sum::<f64>();
+    if !dual.is_finite()||(dual-1.0).abs()>1e-10{return Err("E_EVIDENCE: vector update direction must be dual to the authored projection".into());}
+    Ok(Some((projection,direction)))
+}
+fn project(value:&Value,variant:&Value)->Result<f64>{
+    let offset=real(&variant["offset"])?;
+    let mapped=if let Some((projection,_))=vector_map(variant)?{
+        let coordinates=value.as_array().filter(|a|a.len()==projection.len()).ok_or("E_TYPE: actual semantic vector extent")?;
+        let coordinates=coordinates.iter().map(real).collect::<Result<Vec<_>>>()?;
+        projection.iter().zip(coordinates).map(|(p,x)|p*x).sum::<f64>()+offset
+    }else{real(value)?*real(&variant["scale"])?+offset};
+    if !mapped.is_finite(){return Err("E_NUMERIC: non-finite semantic coordinate".into());}Ok(mapped)
+}
+fn update_coordinate(old:&Value,variant:&Value,coordinate:f64)->Result<Value>{
+    if let Some((projection,direction))=vector_map(variant)?{
+        let delta=coordinate-project(old,variant)?;
+        let coordinates=old.as_array().filter(|v|v.len()==projection.len()).ok_or("E_TYPE: actual semantic vector extent")?;
+        let updated=coordinates.iter().zip(direction).map(|(x,d)|{
+            let value=real(x)?+d*delta;
+            if !value.is_finite(){return Err("E_NUMERIC: non-finite semantic vector update".into());}Ok(json!(value))
+        }).collect::<Result<Vec<_>>>()?;
+        Ok(json!(updated))
+    }else{
+        let value=(coordinate-real(&variant["offset"])?)/real(&variant["scale"])?;
+        if !value.is_finite(){return Err("E_NUMERIC: non-finite semantic scalar update".into());}
+        Ok(json!(value))
+    }
 }
 fn alignment(parameter:&Value)->Result<Option<&Value>>{
     let Some(value)=parameter.get("semanticAlignment")else{return Ok(None);};
@@ -76,12 +114,15 @@ fn alignment(parameter:&Value)->Result<Option<&Value>>{
     let mut paths=Vec::<&str>::new();
     for variant in variants{
         let path=operative::field(variant,"path")?;let local=&variant["scope"];
-        if variant.as_object().is_none_or(|m|m.len()!=4)||!valid_pointer(path)||paths.iter().any(|p|overlap(p,path))||
+        let vector=vector_map(variant)?;
+        let shape=if vector.is_some(){variant.as_object().is_some_and(|m|m.len()==5&&m.keys().all(|k|matches!(k.as_str(),"path"|"scope"|"projection"|"direction"|"offset")))}
+            else{variant.as_object().is_some_and(|m|m.len()==4&&m.keys().all(|k|matches!(k.as_str(),"path"|"scope"|"scale"|"offset")))};
+        if !shape||!valid_pointer(path)||paths.iter().any(|p|overlap(p,path))||
             local.as_object().is_none_or(|m|m.keys().any(|k|!matches!(k.as_str(),"role"|"semanticType"|"semanticAnchor"|"unit"|"units"|"frame"|"coordinateFrame"|"representation")))||
             local["role"]!=canonical["role"]||local["semanticType"]!=canonical["semanticType"]||local["semanticAnchor"]!=canonical["semanticAnchor"]||
             !["unit","units"].iter().any(|k|local[*k].as_str().is_some_and(|v|!v.is_empty()))||
             !["frame","coordinateFrame"].iter().any(|k|local[*k].as_str().is_some_and(|v|!v.is_empty()))||
-            local["representation"].as_str().is_none_or(str::is_empty)||real(&variant["scale"])?==0.0{
+            local["representation"].as_str().is_none_or(str::is_empty)||(vector.is_none()&&real(&variant["scale"])?==0.0){
             return Err("E_EVIDENCE: semantic variant must bind actual identity, representation, local unit/frame and a nonzero affine coordinate map".into());
         }
         real(&variant["offset"])?;paths.push(path);
@@ -106,22 +147,39 @@ fn bindings(native:&Value,parameter:&Value,b:&mut Budget<'_>)->Result<Option<Val
     for variant in aligned["variants"].as_array().unwrap(){
         b.branch()?;let path=operative::field(variant,"path")?;
         let Some(value)=native.pointer(path)else{continue;};
-        let Ok(value_number)=real(value)else{return Ok(None);};
+        let Ok(mapped)=project(value,variant)else{return Ok(None);};
         let actual=scope(native,path,b)?;
         if actual!=variant["scope"]{return Ok(None);}
-        let scale=real(&variant["scale"])?;let offset=real(&variant["offset"])?;
-        let mapped=value_number*scale+offset;
         if !mapped.is_finite()||mapped<real(&parameter["minimum"])?-tolerance||mapped>real(&parameter["maximum"])?+tolerance||
             canonical.is_some_and(|prior:f64|(prior-mapped).abs()>tolerance){
             return Ok(None);
         }
         if canonical.is_none(){canonical=Some(mapped);}
-        values.push(json!({"path":path,"old":value,"scope":actual,"scale":scale,"offset":offset,"canonical":mapped}));
+        values.push(json!({"path":path,"old":value,"scope":actual,"variant":variant,"canonical":mapped}));
     }
     let digest=operative::digest("native-semantic-correspondence/v1",aligned)?;
     Ok(canonical.map(|old|json!({"old":old,"values":values,"scope":aligned["canonicalScope"],
         "alignmentDigest":digest,
         "evidence":aligned["evidence"],"tolerance":tolerance})))
+}
+// Discovery and learning consume the same actual source projection as
+// mutation. This digest binds the complete evidence-scoped mapping, not
+// merely an inferred equality between vector positions.
+pub(super) fn aligned_observation(native:&Value,path:&str,parameter:&Value,b:&mut Budget<'_>)->Result<Option<(f64,String)>>{
+    let Some(bound)=bindings(native,parameter,b)?else{return Ok(None);};
+    let Some(row)=bound["values"].as_array().unwrap().iter().find(|row|row["path"]==path)else{return Ok(None);};
+    Ok(Some((real(&row["canonical"])?,operative::field(&bound,"alignmentDigest")?.to_owned())))
+}
+pub(super) fn observation_catalog(parameters:&Value)->Result<BTreeMap<&str,&Value>>{
+    let rows=parameters.as_array().filter(|v|v.len()<=4096).ok_or("E_RESOURCE: aligned observation catalog")?;
+    let mut result=BTreeMap::new();
+    for parameter in rows{
+        if alignment(parameter)?.is_none(){return Err("E_TYPE: observed correspondence must be explicitly authored".into());}
+        for path in paths_for(parameter)?{
+            if result.len()>=4096||result.insert(path,parameter).is_some(){return Err("E_SCOPE: duplicate aligned observation path".into());}
+        }
+    }
+    Ok(result)
 }
 fn observed_scope(native:&Value,path:&str,parameter:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
     if alignment(parameter)?.is_some(){
@@ -148,14 +206,13 @@ pub(super) fn mutate_aligned(native:&Value,parameter:&Value,random:&Value,b:&mut
     let mut output=native.clone();let mut changes=Vec::new();
     for row in bound["values"].as_array().unwrap(){
         b.branch()?;let path=operative::field(row,"path")?;
-        let scale=real(&row["scale"])?;let offset=real(&row["offset"])?;
-        let value=(new-offset)/scale;
-        if !value.is_finite()||(value*scale+offset-new).abs()>real(&bound["tolerance"])?{
+        let value=update_coordinate(&row["old"],&row["variant"],new)?;
+        if (project(&value,&row["variant"])?-new).abs()>real(&bound["tolerance"])?{
             return Err("E_NUMERIC: representation cannot preserve the declared canonical coordinate".into());
         }
         let current=output.pointer_mut(path).ok_or("E_INTEGRITY: actual representation disappeared")?;
         if *current!=row["old"]{return Err("E_INTEGRITY: aligned source coordinate changed".into());}
-        *current=json!(value);
+        *current=value.clone();
         changes.push(json!({"path":path,"before":row["old"],"after":value,"scope":row["scope"]}));
     }
     let verified=bindings(&output,parameter,b)?.ok_or("E_INTEGRITY: aligned patch did not preserve all actual correspondences")?;
@@ -270,8 +327,15 @@ pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value
                 b.branch()?;
                 let path=operative::field(row,"path")?;
                 let Some(parameter)=by_path.get(path)else{continue;};
-                if row["declaredMeasurement"]!=false||row["scopeMetadataConsistent"]!=true||row["unavailableInterventions"]!=0||row["numericResponse"]["unknownCoefficients"]!=0||
-                    pointer(&candidate["native"],path).and_then(Value::as_f64).is_none(){continue;}
+                if row["declaredMeasurement"]!=false||row["scopeMetadataConsistent"]!=true||row["unavailableInterventions"]!=0||row["numericResponse"]["unknownCoefficients"]!=0{continue;}
+                if let Some(policy)=alignment(parameter)?{
+                    let Some((_,digest))=aligned_observation(&candidate["native"],path,parameter,b)?else{continue;};
+                    // Legacy scalar rows were actual local scalar
+                    // observations. Vector evidence must come from the
+                    // exact projected intervention lattice.
+                    let vector=policy["variants"].as_array().unwrap().iter().any(|v|v["path"]==path&&v.get("projection").is_some());
+                    if (vector||row.get("alignmentDigest").is_some())&&row["alignmentDigest"]!=digest{continue;}
+                }else if pointer(&candidate["native"],path).and_then(Value::as_f64).is_none(){continue;}
                 let Some(actual_scope)=observed_scope(&candidate["native"],path,parameter,b)?else{continue;};
                 let canonical_path=operative::field(parameter,"path")?;
                 // The exact authored role/path is necessary, but it does not
@@ -441,6 +505,25 @@ mod tests{
         let mut conflicting=native.clone();conflicting["centimetre"]["value"]=json!(50.0);
         let refused=mutate_aligned(&conflicting,&params[0],&json!(0.75),&mut b).unwrap();
         assert_eq!(refused["trace"]["applied"],false);assert_eq!(refused["native"],conflicting);
+    }
+    #[test]fn scalar_and_vector_coordinates_share_a_mutation_without_erasing_other_dimensions(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let canonical=json!({"role":"joint","semanticType":"coordinate","semanticAnchor":"joint-1","unit":"m","frame":"body"});
+        let mut scalar=canonical.clone();scalar["representation"]=json!("scalar");
+        let mut vector=canonical.clone();vector["representation"]=json!("vector");
+        let parameter=json!({"path":"/scalar/value","role":"joint","minimum":0.0,"maximum":2.0,"mode":"resample",
+            "semanticAlignment":{"canonicalScope":canonical,"tolerance":1e-8,"evidence":["a".repeat(64)],
+            "variants":[{"path":"/scalar/value","scope":scalar,"scale":1.0,"offset":0.0},
+                {"path":"/vector/value","scope":vector,"projection":[1.0,0.0],"direction":[1.0,0.0],"offset":0.0}]}});
+        scalar["value"]=json!(1.0);vector["value"]=json!([1.0,7.0]);
+        let native=json!({"scalar":scalar,"vector":vector});
+        assert_eq!(aligned_observation(&native,"/vector/value",&parameter,&mut b).unwrap().unwrap().0,1.0);
+        let mutated=mutate_aligned(&native,&parameter,&json!(0.75),&mut b).unwrap();
+        assert_eq!(mutated["native"]["vector"]["value"],json!([1.5,7.0]));
+        assert_eq!(mutated["native"]["scalar"]["value"],json!(1.5));
+        let mut bad=parameter.clone();bad["semanticAlignment"]["variants"][1]["direction"]=json!([0.0,1.0]);
+        assert!(alignment(&bad).is_err());
     }
     #[test]fn repeated_native_response_becomes_reusable_but_scope_and_conflict_do_not(){
         let cancel=std::sync::atomic::AtomicBool::new(false);
