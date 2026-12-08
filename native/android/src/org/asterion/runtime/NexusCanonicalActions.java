@@ -152,9 +152,10 @@ public final class NexusCanonicalActions {
                 if(active!=null&&active.optBoolean("completeSnapshot")&&revision.equals(active.optString("revision"))&&
                     authority.equals(active.optString("canonicalAuthority"))&&epoch.equals(active.optString("authorityEpoch"))&&
                     providerPackage.equals(active.optString("providerPackage"))&&providerSigner.equals(active.optString("providerSigner"))){
-                    // The newly requested read capability need not remain
-                    // open when the exact mirror is already complete.
-                    client.release(observed);return status.put("complete",true);
+                    // begin() can return an already retained grant; never
+                    // revoke a shared original/snapshot capability here.
+                    // Let the provider's existing grant lifetime govern it.
+                    return status.put("complete",true);
                 }
                 pin=store.canonicalSnapshot(queryDigest,binding.purposes,authority,epoch,revision);
                 if(pin==null||pin.getString("id").equals(observed.getString("id"))){store.retain(observed);pin=observed;}
