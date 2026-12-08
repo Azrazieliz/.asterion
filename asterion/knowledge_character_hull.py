@@ -7,6 +7,10 @@ from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
+def _reflectance_candidate_digest(value):
+    return {"op":"digest","domain":"K01-retained-controlled-reflectance-candidate/v1","value":value}
+
+
 def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, namespace=None, population=False):
     request = I("/request")
     item = V("source")
@@ -104,6 +108,10 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
         ("reflectancePolicy",Require(T(Q("eq",G(V("request"),"/inferRegionalReflectance",C(False)),C(True)),
             Both(C("reflectance" in policy.get("appearance",{})),Q("ne",G(V("request"),"/semanticLayer",C(None)),C(None))),
             C(True)),C(True),"actual-enrolled-controlled-photometry-and-exclusive-feature")),
+        ("reflectanceViewPolicy",Require(T(Q("eq",G(V("request"),"/regionalReflectanceView",C(None)),C(None)),C(True),
+            Both(C("view" in policy.get("appearance",{}).get("reflectance",{})),
+                Q("eq",G(V("request"),"/inferRegionalReflectance",C(False)),C(True)))),
+            C(True),"actual-enrolled-controlled-candidate-reflectance-view")),
         ("semanticsPolicy",Require(T(Q("eq",G(V("request"),"/semanticLayer",C(None)),C(None)),C(True),
             Q("in",G(V("request"),"/semanticLayer"),C(list(policy.get("appearance",{}).get("semanticRegions",{}).get("layers",{}))))),
             C(True),"actual-enrolled-K01-semantic-feature-layer")),
@@ -172,9 +180,12 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
                     Map(V("textureLocations"),Call("hull.sample-texture",V("texture"),V("item"))),
                     "bounded-K01-hull-owned-texture-query"))),
             ("studyBindings",Call("hull.study.resolve",V("hull"),G(request,"/studyBindings",C([])))),
+            ("material",G(V("hull"),"/representation/regionalReflectance",C(None))),
+            ("reflectanceCandidateDigest",T(Q("gt",G(V("material"),"/supportedRegions",C(0)),C(0)),
+                _reflectance_candidate_digest(G(V("hull"),"/representation")),C(None))),
         ],R(state=G(V("hull"),"/state"),representation=G(V("hull"),"/representation"),
             diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"),
-                textureSamples=V("textureSamples"),studyBindings=V("studyBindings"))),
+                textureSamples=V("textureSamples"),studyBindings=V("studyBindings"),reflectanceCandidateDigest=V("reflectanceCandidateDigest"))),
             canonicalMutation=C(False))),functions)
     components=G(request,"/components")
     grid=G(request,"/grid")
@@ -191,6 +202,41 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
         ("results",Map(V("requested"),one)),
         ("comparison",{"op":"geometry.compare-character-hulls","request":Merge(V("frame"),R(components=V("results")))}),
     ],R(state=G(V("comparison"),"/state"),components=V("results"),comparison=V("comparison"),canonicalMutation=C(False))),functions)
+
+
+def install_retained_reflectance_view(assembly, grant, policy, authorized):
+    """Reuse an exact enrolled acquired candidate rather than fitting on receipt."""
+    if grant is None:
+        return
+    if not isinstance(grant,dict) or grant.get("schema")!="asterion.character-retained-reflectance-view/1" or not policy:
+        fail("unscoped_character_reflectance","A retained material view needs the same controlled-view policy")
+    candidate=grant.get("candidate")
+    root=grant.get("evidenceRoot")
+    native_digest=grant.get("candidateDigest")
+    required=("namespace","revision","object")
+    optional=("lease","lease_epoch","generation","selector","binding")
+    if (not isinstance(candidate,dict) or not isinstance(root,str) or root not in authorized
+            or not isinstance(native_digest,str) or len(native_digest)!=64 or any(v not in "0123456789abcdef" for v in native_digest)
+            or any(not isinstance(candidate.get(key),str) or not candidate[key] for key in required)
+            or candidate["revision"]=="self" or not candidate["object"].startswith(candidate["namespace"]+":")):
+        fail("unscoped_character_reflectance","Select an exact authorized immutable candidate object before using its material")
+    pin={key:candidate[key] for key in required+optional if candidate.get(key) is not None}
+    pinned=C(pin)
+    field={"op":"native.query","request":scoped_request(pinned,operation=const("get"),kind=const("objects"),
+        id=get(pinned,"/object"),pointer=const("/payload"))}
+    assembled=Program(L([
+        ("query",field),
+        ("row",At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+            G(V("query"),"/records"),"exact-authorized-retained-Character-material-surface"),C(0))),
+        ("materialShell",G(V("row"),"/value")),
+        ("candidate",Require(Q("eq",_reflectance_candidate_digest(V("materialShell")),C(native_digest)),
+            V("materialShell"),"exact-retained-material-and-actual-shell-content-digest")),
+        ("view",{"op":"geometry.evaluate-character-reflectance","candidate":V("candidate"),"request":I("/request"),"policy":C(policy)}),
+    ],Merge(V("view"),R(source=R(namespace=C(pin["namespace"]),revision=C(pin["revision"]),object=C(pin["object"]),evidenceRoot=C(root),
+        candidateDigest=C(native_digest)),
+        receiverTrainingRequired=C(False),canonicalMutation=C(False)))))
+    assembly.program("character.surface.evaluate-reflectance",assembled,
+        ordinary_contract("character","surface-evaluate-reflectance",["request"],["state","samples","nativeMesh","source","receiverTrainingRequired","canonicalMutation"]))
 
 
 def install_silhouette_hull(assembly, character, authorized):
@@ -383,6 +429,12 @@ def install_silhouette_hull(assembly, character, authorized):
                 reflectance[key]=value
             if reflectance["maximumCalibratedChannelUncertainty"]>=min(reflectance["maximumFitChannelError"],reflectance["maximumHeldoutChannelError"]):
                 fail("invalid_character_hull","Independent reflectance bounds must exceed the uncertainty budget")
+            if measured.get("view") is not None:
+                view=measured["view"]
+                maximum_view_faces=view.get("maximumViewFaces") if isinstance(view,dict) else None
+                if type(maximum_view_faces) is not int or not 1<=maximum_view_faces<=reflectance["maximumRegionFaces"]:
+                    fail("invalid_character_hull","Native directional-material viewing needs an exact fitted-face resource grant")
+                reflectance["view"]={"maximumViewFaces":maximum_view_faces}
             color["reflectance"]=reflectance
         if appearance.get("texture") is not None:
             texture=appearance["texture"]
@@ -460,6 +512,9 @@ def install_silhouette_hull(assembly, character, authorized):
     study_binding=prepare_study_binding(source.get("studyBinding"),character,witnesses,authorized)
     if study_binding is not None and "semanticRegions" not in policy.get("appearance",{}):
         fail("invalid_character_study_binding","Independent study links need an actual enrolled world-surface semantic observation")
+    enrolled_view=policy.get("appearance",{}).get("reflectance",{}).get("view")
+    install_retained_reflectance_view(assembly,source.get("retainedReflectanceView"),
+        {**enrolled_view,"maximumShellFaces":policy["maximumFaces"]} if enrolled_view is not None else None,authorized)
     assembly.program("character.surface.infer-silhouette-hull",hull_program(policy,witnesses,originals=originals,depth_originals=depth_originals,
         study_binding=study_binding,namespace=assembly.namespace),
         ordinary_contract("character","surface-infer-silhouette-hull",["request"],["state","representation","diagnostics","canonicalMutation"]))

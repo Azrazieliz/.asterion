@@ -1145,6 +1145,14 @@ continuation. No other branch is merged or changed.
   it cannot satisfy a require-repeat request. Existing task codecs remain
   separate. Future exact-clock fixture not executed.
 
+- K01's controlled-light operator now consumes the actual retained
+  fitted pigment and lobe against signed shell geometry without refitting
+  or modifying the receiver. It evaluates real face radiance and provides
+  supported renderable facets while preserving the separately observed
+  angular envelopes. The operator abstains outside supported conditions;
+  no conventional GGX substitution, canonical publishing or scene-scale
+  reflection equivalence claim. Future fixtures not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

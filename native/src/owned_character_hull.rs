@@ -7,10 +7,48 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_character_triangulation.rs"]mod triangulation;
 #[path="owned_character_appearance.rs"]mod appearance;
 #[path="owned_character_texture_preview.rs"]mod texture_preview;
+#[path="owned_character_reflectance_view.rs"]mod reflectance_view;
 #[path="owned_character_mask.rs"]mod mask;
 #[path="owned_character_depth.rs"]mod depth;
 pub(crate) fn triangulate(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     triangulation::triangulate(request,policy,b,c)
+}
+
+// Consumes the actual exact-revision retained hull representation. The
+// file-owned wrapper resolves that capability; the request cannot supply
+// either arbitrary material coefficients or a competing scene/shell.
+pub(crate) fn evaluate_retained_reflectance(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(1,c)?;
+    if candidate["editableMeshCandidate"]!=true||candidate["units"]!="m"
+        ||candidate["shellVerification"]["state"]!="closed-oriented-manifold-grid-shell"{
+        return Err("E_SCOPE: require an actual verified native Character surface candidate".into());
+    }
+    let component=candidate["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: retained material component")?;
+    let frame=candidate["frame"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: retained material frame")?;
+    let positions=candidate["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: retained native Character geometry")?;
+    let incidence=candidate["triangles"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: retained native Character facets")?;
+    if incidence.len()>count(&policy["maximumShellFaces"])?||positions.len()>incidence.len().checked_mul(3).ok_or("E_LIMIT: retained material geometry")?{
+        return Err("E_LIMIT: retained native material geometry exceeds admitted shell extent".into());
+    }
+    let result=b.with_live_scope(|b|->Result<Value>{
+        let workspace=u64::try_from(positions.len())?.checked_mul(64).and_then(|n|n.checked_add(u64::try_from(incidence.len()).ok()?.checked_mul(64)?))
+            .ok_or("E_LIMIT: retained Character material geometry copy")?;
+        b.reserve(workspace)?;
+        let mut vertices=Vec::new();vertices.try_reserve_exact(positions.len())?;
+        for vertex in positions{b.charge(24,c)?;vertices.push(tuple::<3>(vertex)?);}
+        let mut triangles=Vec::new();triangles.try_reserve_exact(incidence.len())?;
+        for face in incidence{
+            b.charge(24,c)?;
+            let row=values(face,3)?;let ids=[count(&row[0])?,count(&row[1])?,count(&row[2])?];
+            if ids.iter().any(|i|*i>=vertices.len())||ids[0]==ids[1]||ids[1]==ids[2]||ids[2]==ids[0]{
+                return Err("E_INTEGRITY: actual verified material facet has invalid vertex incidence".into());
+            }
+            triangles.push(ids);
+        }
+        reflectance_view::evaluate(&candidate["regionalReflectance"],&vertices,&triangles,request,policy,component,frame,b,c)
+    })?;
+    let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(bytes)?;Ok(result)
 }
 
 type Point=[f64;3];
@@ -430,6 +468,11 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     let semantics=first_hit.get_mut("semanticRegions").map(Value::take).unwrap_or(Value::Null);
     let texture=first_hit.get_mut("texture").map(Value::take).unwrap_or(Value::Null);
     let reflectance=first_hit.get_mut("reflectance").map(Value::take).unwrap_or(Value::Null);
+    let reflectance_result=if request["regionalReflectanceView"].is_null(){Value::Null}else{
+        let view=&policy["appearance"]["reflectance"]["view"];
+        if !infer_reflectance||view.is_null(){return Err("E_SCOPE: regional reflectance view is not enrolled for this acquisition".into());}
+        reflectance_view::evaluate(&reflectance,&vertices,&triangles,&request["regionalReflectanceView"],view,component,frame,b,c)?
+    };
     let preview=if request["texturePreviewSubdivisions"].is_null(){Value::Null}else{
         if !infer_texture||policy["appearance"]["texture"]["preview"].is_null(){
             return Err("E_SCOPE: actual calibrated native texture preview not enrolled".into());
@@ -452,7 +495,7 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             "vertices":qualified_mesh.then_some(vertices),"triangles":qualified_mesh.then_some(triangles),
             "cellMetres":cell,"origin":origin,"grid":grid,"possibleCells":occupied,
             "epistemic":"silhouette-constrained-outer-envelope; concavities and voxel occupancy are not observed",
-            "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,"appearance":diffuse,"semanticRegions":semantics,"texture":texture,"texturePreview":preview,"regionalReflectance":reflectance,
+            "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,"appearance":diffuse,"semanticRegions":semantics,"texture":texture,"texturePreview":preview,"regionalReflectance":reflectance,"regionalReflectanceView":reflectance_result,
             "shellVerification":{"state":if qualified_mesh{"closed-oriented-manifold-grid-shell"}else{"unresolved-nonmanifold-grid-shell"},
                 "firstCounterexample":defect,"scope":"directed edge pairs and connected simple vertex links"},
             "qualification":"heldout conservative projection, not material or physical-solid certification"}}))

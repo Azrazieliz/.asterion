@@ -90,7 +90,7 @@ impl<'a> Capture<'a>{
     }
 }
 #[derive(Clone,Copy)]
-pub(super) struct Sample{diffuse:f64,cos_half:f64,rgb:Point,coverage:u8,error:f64}
+pub(super) struct Sample{diffuse:f64,cos_half:f64,light_cosine:f64,view_cosine:f64,rgb:Point,coverage:u8,error:f64}
 impl Sample{
     pub(super) fn at(capture:&Capture<'_>,vertices:&[Point],ids:[usize;3],weight:Point,localization:f64,rgb:Point,coverage:u8)
         ->Option<(Self,crate::native_geometry::Ray)>{
@@ -107,12 +107,13 @@ impl Sample{
         let h:Point=std::array::from_fn(|k|capture.light[k]+view[k]);
         let hlen=dot(h,h).sqrt();
         let half=unit(h)?;
-        if hlen<=ray_error||dot(normal,view)<=ray_error{return None;}
-        let diffuse=capture.intensity*dot(normal,capture.light);
+        let view_cosine=dot(normal,view);let light_cosine=dot(normal,capture.light);
+        if hlen<=ray_error||view_cosine<=ray_error{return None;}
+        let diffuse=capture.intensity*light_cosine;
         if diffuse<=1e-6{return None;}
         let cosine=dot(normal,half).clamp(0.,1.);
         let error=4.*ray_error/(hlen-ray_error)+128.*f64::EPSILON;
-        error.is_finite().then_some((Self{diffuse,cos_half:cosine,rgb,coverage,error},
+        error.is_finite().then_some((Self{diffuse,cos_half:cosine,light_cosine,view_cosine,rgb,coverage,error},
             crate::native_geometry::Ray{origin:location,direction:capture.light}))
     }
     fn basis(self,exponent:u32)->(f64,f64){
@@ -195,6 +196,7 @@ impl<'a> Collector<'a>{
         let supported=results.iter().filter(|r|r["state"]=="independently-tested-material-candidate").count();
         Ok(json!({"schema":"asterion.character-regional-reflectance/1","regions":results,"supportedRegions":supported,
             "state":if supported>0{"partially-identified-appearance"}else{"unresolved"},
+            "calibrationSha256":self.captures.first().map(|capture|capture.calibration),
             "modelScope":"Lambert diffuse per face and one isotropic neutral directional lobe under enrolled controlled unshadowed captures; each nominal first-hit point separately ray-checked for self-shadow; no transmission, anisotropy, composition, energy-conservation, or unobserved surface claim",
             "canonicalMutation":false}))
     }
@@ -227,10 +229,29 @@ impl<'a> Collector<'a>{
             ||*fit_error>self.settings.max_fit{return Ok(unresolved("unresolved-no-distinguishable-fitted-material-lobe"));}
         let Some((heldout,_,_))=self.errors(&faces,material,true,b,c)?else{return Ok(unresolved("unresolved-invalid-heldout-prediction"));};
         if heldout>self.settings.max_check{return Ok(unresolved("unresolved-independent-photometry-conflict"));}
-        let source=(0..faces.len()).map(|i|json!({"face":ids[i],"linearDiffuseAlbedo":material.diffuse[i],
-            "fitCaptures":faces[i].fit.iter().map(|r|&self.captures[r.capture]).map(|cap|json!({"root":cap.root,"originalSha256":cap.original,"photometrySha256":cap.photometry})).collect::<Vec<_>>(),
-            "heldoutCaptures":faces[i].check.iter().map(|r|&self.captures[r.capture]).map(|cap|json!({"root":cap.root,"originalSha256":cap.original,"photometrySha256":cap.photometry})).collect::<Vec<_>>()})
-        ).collect::<Vec<_>>();
+        let mut source=Vec::new();
+        for (i,face) in faces.iter().enumerate(){
+            // The operative candidate retains its acquired angular support.
+            // Separate fit/check extrema expose where the equation is an
+            // interpolating hypothesis, not a directly observed new view.
+            let extent=|rows:&[&Row],b:&mut Budget|->Result<Value>{
+                let mut low=[f64::INFINITY;4];let mut high=[f64::NEG_INFINITY;4];
+                for row in rows{
+                    for pixel in &row.samples{
+                        b.charge(16,c)?;
+                        let values=[pixel.cos_half,pixel.light_cosine,pixel.view_cosine,self.captures[row.capture].intensity];
+                        for k in 0..4{low[k]=low[k].min(values[k]);high[k]=high[k].max(values[k]);}
+                    }
+                }
+                Ok(json!({"halfCosine":[low[0],high[0]],"lightCosine":[low[1],high[1]],"viewCosine":[low[2],high[2]],
+                    "incidentRadianceScale":[low[3],high[3]]}))
+            };
+            let fit_envelope=extent(&face.fit,b)?;let check_envelope=extent(&face.check,b)?;
+            source.push(json!({"face":ids[i],"linearDiffuseAlbedo":material.diffuse[i],"fitAngularEnvelope":fit_envelope,
+                "independentCheckAngularEnvelope":check_envelope,
+                "fitCaptures":face.fit.iter().map(|r|&self.captures[r.capture]).map(|cap|json!({"root":cap.root,"originalSha256":cap.original,"photometrySha256":cap.photometry})).collect::<Vec<_>>(),
+                "heldoutCaptures":face.check.iter().map(|r|&self.captures[r.capture]).map(|cap|json!({"root":cap.root,"originalSha256":cap.original,"photometrySha256":cap.photometry})).collect::<Vec<_>>()}));
+        }
         Ok(json!({"state":"independently-tested-material-candidate","feature":region["feature"],"regionSeedFace":region["regionSeedFace"],"faces":ids,
             "fitWorstChannelWithUncertainty":fit_error,"heldoutWorstChannelWithUncertainty":heldout,
             "material":{"directionalLobeExponent":material.exponent,"neutralSpecularStrength":material.specular,"diffuseFaces":source},
@@ -285,7 +306,7 @@ mod tests{
                 if unseen_face&&i==4&&face==1{continue;}
                 let mut samples=Vec::new();
                 for coverage in [1,2,4]{
-                    let mut sample=Sample{diffuse:0.7,cos_half:cosines[i],rgb:[0.;3],coverage,error:0.};
+                    let mut sample=Sample{diffuse:0.7,cos_half:cosines[i],light_cosine:0.7,view_cosine:0.75,rgb:[0.;3],coverage,error:0.};
                     let intrinsic=if face==0{[0.3,0.5,0.7]}else{[0.4,0.1,0.2]};
                     let independently_illuminated=cosines[i]*cosines[i]*cosines[i];
                     sample.rgb=intrinsic.map(|v|0.7*(v+0.32*independently_illuminated*independently_illuminated)/std::f64::consts::PI);
