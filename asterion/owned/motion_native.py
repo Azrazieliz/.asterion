@@ -317,7 +317,7 @@ def spatial_motion_program(namespace,plan,operations):
     # The long-task entry uses the same admitted native proposal, but a
     # nonperiodic solve no longer has to complete before its first checkpoint.
     spatial_setup=bind(values[:-1],record(scene=var("scene"),motion=var("motion"),observations=var("observations"),
-        prior=var("prior_spatial"),edit=var("spatial_edit")))
+        prior=var("prior_spatial"),edit=var("spatial_edit"),baseEncoded=var("base_encoded")))
     correction=bind([
         ("context",call("construction.context",record(scene=var("scene"),previous=get(var("search"),"/current"),
             sourceRequest=inputs,motionSources=var("observations"),numericPolicy=const(profile["mechanics"])),
@@ -342,11 +342,7 @@ def spatial_motion_program(namespace,plan,operations):
         call("spatial.edit.verify",var("spatial_edit"),var("prior_spatial"),var("solved"),var("motion"),var("observations"),var("view")))
     if plan.get("kind")=="native-spatial-render-task":
         from .spatial_animation_continuation_native import spatial_continuation
-        prepare=bind(values+[("view",edit_view),
-            ("verified_edit",branch(get(var("candidate"),"/converged"),verified_edit,const(None)))],
-            record(scene=var("scene"),motion=var("motion"),solved=var("solved"),view=var("view"),verifiedEdit=var("verified_edit"),
-                observations=var("observations"),converged=get(var("candidate"),"/converged")))
-        return spatial_continuation(namespace,plan,entries,functions,prepare,spatial_setup)
+        return spatial_continuation(namespace,plan,entries,functions,spatial_setup,correction,profile["correction_steps"])
     from .animation_exports import selected_export
     render_values=[
         ("view",edit_view),
