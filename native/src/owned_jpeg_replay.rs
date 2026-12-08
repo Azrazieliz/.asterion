@@ -221,7 +221,7 @@ fn replay<S:ImageByteSource>(source:&mut S,original:&Frame,columns:usize,rows:us
                 0xe0..=0xef|0xfe=>{
                     let data=reader.segment(b,c)?;
                     if (marker==0xe1&&data.starts_with(b"Exif\0\0"))||(marker==0xee&&data.starts_with(b"Adobe"))||
-                        (marker==0xe0&&data.starts_with(b"JFIF\0")){
+                        (marker==0xe0&&data.starts_with(b"JFIF\0"))||(marker==0xe2&&data.starts_with(b"ICC_PROFILE\0")){
                         return Err("E_CONFLICT: presentation/color authority after JPEG scan".into());}
                 }
                 _=>return Err("E_CAPABILITY: unsupported marker between actual JPEG scans".into())
