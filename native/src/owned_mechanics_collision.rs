@@ -819,8 +819,8 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
     let affine=if local.is_none(){
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -1027,8 +1027,28 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                                 }
                             }
                         }
+                        if anchor_envelope.is_none()&&harmonic_envelope.is_none(){
+                            let normalized=match exact_normalized_support{
+                                Some(value)=>value,
+                                None=>{
+                                    let result=thickness_support::normalized(&triangles[first],&triangles[second],weights,sources,
+                                        size(&program["maximumExpressionDepth"])?,contact,b,c)?;
+                                    exact_normalized_support=Some(result);result
+                                }
+                            };
+                            if let Some(proof)=normalized{
+                                let position=|index|path.value(index,u,false);
+                                let velocity=|index|path.value(index,u,true);
+                                let state=interval::State{coordinate:&position,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+                                let evaluate=|term:&Value,b:&mut Budget|interval::evaluate(term,&state,program,b,c);
+                                if let Some(direction)=thickness_support::normalized_support(proof,world_a,world_z,evaluate,b,c)?{
+                                    admitted_thick=proof.relation==Ordering::Equal&&exact_sum(radii[0],radii[1]).is_some();
+                                    normalized_envelope=Some((proof,direction));
+                                }
+                            }
+                        }
                     }
-                    if anchor_envelope.is_none()&&harmonic_envelope.is_none(){
+                    if anchor_envelope.is_none()&&harmonic_envelope.is_none()&&normalized_envelope.is_none(){
                         attempted_feature_support=true;
                         moving_feature_envelope=thickness_support::moving_features(a,z,radii,contact,b,c)?;
                     }
@@ -1037,7 +1057,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                     // changes. The outward upper bound must be strictly
                     // below the exact combined radius throughout the cell.
                     let radius=Range::exact(radii[0]).add(Range::exact(radii[1]));
-                    if anchor_envelope.is_none()&&harmonic_envelope.is_none()&&moving_feature_envelope.and_then(|proof|proof.thickness).is_none()&&radius.defined&&radius.low>0.{
+                    if anchor_envelope.is_none()&&harmonic_envelope.is_none()&&normalized_envelope.is_none()&&moving_feature_envelope.and_then(|proof|proof.thickness).is_none()&&radius.defined&&radius.low>0.{
                         let threshold=Range::exact(radius.low).square();
                         if threshold.defined{
                             if let Some(proof)=proximity(a,z,radius.low,b,c)?{
@@ -1051,7 +1071,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
             }
             if let Some(gap)=contact{
                 if !zero_thickness&&!attempted_feature_support&&anchor_envelope.is_none()&&harmonic_envelope.is_none()
-                    &&exact_envelope.is_none()&&thick.as_ref().and_then(|p|p.metric_threshold).is_none(){
+                    &&normalized_envelope.is_none()&&exact_envelope.is_none()&&thick.as_ref().and_then(|p|p.metric_threshold).is_none(){
                     // A separation axis does not by itself prove the
                     // requested finite distance. Observe independently
                     // in world coordinates, not in an affine reference.
@@ -1080,6 +1100,9 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 }else if let Some(relation)=harmonic_envelope.and_then(|(proof,_)|proof.metric_threshold){
                     near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
                         "cause":"exact-rotating-signed-material-anchor-distance","metricThresholdMetres":gap}));
+                }else if let Some(relation)=normalized_envelope.and_then(|(proof,_)|proof.metric_threshold){
+                    near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
+                        "cause":"exact-normalized-source-vector-corner-distance","metricThresholdMetres":gap}));
                 }else if let Some(proof)=moving_feature_envelope.filter(|proof|proof.metric_threshold.is_some()){
                     near=Some(json!({"state":if proof.metric_threshold==Some(Ordering::Greater){"far"}else{"within-distance"},
                         "cause":"directed-time-varying-finite-feature-support-distance","metricThresholdMetres":gap,
@@ -1101,13 +1124,15 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
             ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Greater)
             ||anchor_envelope.is_some_and(|p|p.relation==Ordering::Greater)
             ||harmonic_envelope.is_some_and(|(p,_)|p.relation==Ordering::Greater)
+            ||normalized_envelope.is_some_and(|(p,_)|p.relation==Ordering::Greater)
             ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Greater));
         let thick_overlap=thick.as_ref().is_some_and(|p|p.thickness==Ordering::Less&&p.projected_open_area)
             ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Less)
             ||anchor_envelope.is_some_and(|p|p.relation==Ordering::Less)
             ||harmonic_envelope.is_some_and(|(p,_)|p.relation==Ordering::Less)
+            ||normalized_envelope.is_some_and(|(p,_)|p.relation==Ordering::Less)
             ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Less))||strict_moving_overlap.is_some();
-        let band_settled=thick_separated||admitted_thick||thick_overlap||exact_envelope.is_some()||anchor_envelope.is_some()||harmonic_envelope.is_some()
+        let band_settled=thick_separated||admitted_thick||thick_overlap||exact_envelope.is_some()||anchor_envelope.is_some()||harmonic_envelope.is_some()||normalized_envelope.is_some()
             ||thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area);
         let admitted_edge=moving_edge.is_some()&&admitted_constraint.is_some();
         let admitted_point=isolated_point.is_some_and(|(i,j,_)|
@@ -1146,7 +1171,8 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 else if thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area)
                     ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Equal)
                     ||anchor_envelope.is_some_and(|p|p.relation==Ordering::Equal)
-                    ||harmonic_envelope.is_some_and(|(p,_)|p.relation==Ordering::Equal){"proved-unadmitted-thickness-boundary-contact"}
+                    ||harmonic_envelope.is_some_and(|(p,_)|p.relation==Ordering::Equal)
+                    ||normalized_envelope.is_some_and(|(p,_)|p.relation==Ordering::Equal){"proved-unadmitted-thickness-boundary-contact"}
                 else if contact_patch.is_some(){"proved-coplanar-area-contact"}else if fixed_contact.is_some(){
                     if common_frame.is_some(){"proved-common-affine-boundary-contact"}
                     else if common_translation{"proved-co-translated-contact"}else{"proved-fixed-pose-contact"}
@@ -1199,6 +1225,13 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 "exactMaterialAnchorOffsetMetres":p.direction,"exactCoplanarVertices":p.exact_outward_plane_vertices,
                 "admittedConstraint":if admitted_thick{admitted_constraint}else{None},
                 "scope":"exact constant offset; independently directed outward support despite relative tangential deformation; no load claim"})),
+            "exactNormalizedAnchorEnvelope":normalized_envelope.map(|(p,v)|json!({
+                "signedCornerIncidence":p.anchors,"absoluteSourceGapMetres":p.gain.abs(),
+                "actualDirectionEnclosure":v.map(|d|[d.low,d.high]),
+                "gapVersusExactThicknessSum":match p.relation{Ordering::Less=>"less",Ordering::Equal=>"equal",Ordering::Greater=>"greater"},
+                "admittedConstraint":if admitted_thick{admitted_constraint}else{None},
+                "scope":"original nonlinear direction with exact self-normalizing length and independent finite outward support"
+            })),
             "exactRotatingAnchorEnvelope":harmonic_envelope.map(|(p,v)|json!({
                 "signedCornerIncidence":if p.weights.iter().all(|r|r.contains(&1.)){Some(p.anchors)}else{None},
                 "signedMaterialBarycentric":p.weights,"exactOutwardPlaneVertices":p.exact_outward_plane_vertices,
@@ -1700,6 +1733,36 @@ mod translated_contact_tests{
         sources[3]["position"][1]["args"][0]=json!(0.125);
         let changed=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert!(changed["intervals"].as_array().unwrap().iter().all(|row|row["exactRotatingAnchorEnvelope"].is_null()));
+    }
+
+    #[test]
+    fn exact_normalized_nonlinear_gap_does_not_require_a_common_rigid_scene_motion(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let point=|[x,y,z]:[f64;3]|json!({"position":[x,y,z]});
+        let q=json!({"op":"coordinate","index":0});
+        let nonlinear=json!({"op":"mul","args":[q,q]});
+        let directions=[json!(1.),q,nonlinear];
+        let norm=json!({"op":"sqrt","args":[{"op":"add","args":directions.iter().map(|d|
+            json!({"op":"mul","args":[d,d]})).collect::<Vec<_>>()}]});
+        let scaled=directions.iter().map(|d|json!({"op":"mul","args":[0.25,{"op":"div","args":[d,norm]}]})).collect::<Vec<_>>();
+        let mut sources=[point([0.,0.,0.]),point([-1.,-1.,0.]),point([-1.,0.,-1.]),
+            json!({"position":scaled}),point([1.,0.15,0.4]),point([1.,0.35,-0.4])];
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.125,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.125,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.125],current:&[0.125],current_velocity:&[0.125],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":32,"maximumDepth":6,"minimumParameterWidth":0.001,"contactObservationMetres":0.2});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let law=BoundaryLaw{id:"signed-arbitrary-normalized-thickness-support",vertex_anchors:Some((0,3)),anchor_rows:Some([[1.,0.,0.];2])};
+        let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert_eq!(proof["state"],"proved");
+        for row in proof["intervals"].as_array().unwrap(){
+            assert_eq!(row["exactNormalizedAnchorEnvelope"]["admittedConstraint"],law.id);
+            assert_eq!(row["exactNormalizedAnchorEnvelope"]["absoluteSourceGapMetres"],0.25);
+            assert_eq!(row["surfaceProximity"]["state"],"far");
+        }
+        sources[3]["position"][1]["args"][1]["args"][1]=json!(1.);
+        let invalid=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert!(invalid["intervals"].as_array().unwrap().iter().all(|row|row["exactNormalizedAnchorEnvelope"].is_null()));
     }
 
     #[test]

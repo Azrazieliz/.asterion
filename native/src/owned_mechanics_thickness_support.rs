@@ -430,3 +430,83 @@ pub(super) fn harmonic_support(proof:HarmonicAnchor,a:[Point;3],z:[Point;3],b:&m
     }
     Ok(Some(direction))
 }
+
+/// Exact signed fixed-length gap directed by an arbitrary admitted source
+/// vector, scaled by the square root of that same vector's squared norm.
+/// Unlike harmonic/isometric references this needs no shared rigid motion.
+#[derive(Clone,Copy)]
+pub(super) struct NormalizedAnchor<'a>{
+    pub anchors:[usize;2],pub operands:[Option<&'a Value>;3],pub gain:f64,
+    pub relation:Ordering,pub metric_threshold:Option<Ordering>,
+}
+pub(super) fn normalized<'a>(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources:&'a[Value],maximum_depth:usize,
+    threshold:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Option<NormalizedAnchor<'a>>>{
+    let one_hot=|row:[f64;3]|row.iter().position(|v|*v==1.).filter(|i|row.iter().enumerate().all(|(j,v)|i==&j||*v==0.));
+    let(Some(first),Some(second))=(one_hot(weights[0]),one_hot(weights[1]))else{return Ok(None);};
+    let baseline=b.live_bytes;
+    let result=(||->Result<_>{
+        let mut base=[[0.;3];6];let mut basis=Vec::new();
+        for (row,id) in a.vertices.into_iter().chain(z.vertices).enumerate(){
+            for axis in 0..3{
+                if !plane_terms(&sources[id]["position"][axis],1.,row,axis,0,maximum_depth,&mut base,&mut basis,b,c)?{return Ok(None);}
+            }
+        }
+        if anchor_difference(base,weights,b,c)?!=Some([0.;3]){return Ok(None);}
+        let mut gain=None;let mut norm=None;let mut operands=[None;3];
+        let same=|one:&Value,two:&Value,b:&mut Budget|->Result<bool>{
+            let left=crate::native_program::value_bytes(one,b.max_bytes,0)?;
+            let right=crate::native_program::value_bytes(two,b.max_bytes,0)?;
+            b.charge(left.checked_add(right).ok_or("E_LIMIT: exact normalized support expression binding")?,c)?;
+            Ok(one==two)
+        };
+        for (expr,coefficients,extent) in basis{
+            b.charge(extent,c)?;
+            let Some(vector)=anchor_difference(coefficients,weights,b,c)?else{return Ok(None);};
+            if vector==[0.;3]{continue;}
+            if expr["op"]!="div"{return Ok(None);}
+            let Some(inputs)=expr["args"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
+            let Some(axis)=vector.iter().position(|v|*v!=0.)else{return Ok(None);};
+            if vector.iter().enumerate().any(|(i,v)|i!=axis&&*v!=0.)||operands[axis].is_some()
+                ||gain.is_some_and(|g|g!=vector[axis]){
+                return Ok(None);
+            }
+            if let Some(first)=norm{if !same(first,&inputs[1],b)?{return Ok(None);}}else{norm=Some(&inputs[1]);}
+            gain=Some(vector[axis]);operands[axis]=Some(&inputs[0]);
+        }
+        let (Some(gain),Some(norm))=(gain,norm)else{return Ok(None);};
+        if norm["op"]!="sqrt"{return Ok(None);}
+        let Some([square])=norm["args"].as_array().map(Vec::as_slice)else{return Ok(None);};
+        if square["op"]!="add"{return Ok(None);}
+        let Some(values)=square["args"].as_array().filter(|v|v.len()==3)else{return Ok(None);};
+        for (i,key) in values.iter().enumerate(){
+            if let Some(actual)=operands[i]{
+                if key["op"]!="mul"{return Ok(None);}
+                let Some([first,second])=key["args"].as_array().map(Vec::as_slice)else{return Ok(None);};
+                if !same(first,actual,b)?||!same(second,actual,b)?{return Ok(None);}
+            }else if super::literal(key)?!=Some(0.){return Ok(None);}
+        }
+        let length=[gain.abs(),0.,0.];
+        let relation=exact_radius_distance_order(length,[a.radius,z.radius],b,c)?;
+        let metric_threshold=threshold.map(|v|exact_radius_distance_order(length,[v,0.],b,c)).transpose()?;
+        Ok(Some(NormalizedAnchor{anchors:[first,second],operands,gain,relation,metric_threshold}))
+    })();
+    b.live_bytes=baseline;result
+}
+pub(super) fn normalized_support(model:NormalizedAnchor<'_>,a:[Point;3],z:[Point;3],
+    mut evaluate:impl FnMut(&Value,&mut Budget)->Result<Range>,b:&mut Budget,c:&AtomicBool)->Result<Option<Point>>{
+    b.charge(264,c)?;
+    if !all_defined(&a)||!all_defined(&z){return Ok(None);}
+    let mut reference=[Range::exact(0.);3];
+    for (i,maybe) in model.operands.iter().enumerate(){
+        if let Some(operand)=maybe{reference[i]=evaluate(operand,b)?;}
+    }
+    let norm=super::super::interval::sqrt_range(squared_norm(reference),b,c)?;
+    if !norm.defined||norm.low<=0.{return Ok(None);}
+    let direction=reference.map(|v|v.mul(Range::exact(model.gain)).div(norm));
+    let [i,j]=model.anchors;
+    if !supports(direction,a[i],a.into_iter().enumerate().filter(|(k,_)|*k!=i).map(|(_,x)|x),true)
+        ||!supports(direction,z[j],z.into_iter().enumerate().filter(|(k,_)|*k!=j).map(|(_,x)|x),false){
+        return Ok(None);
+    }
+    Ok(Some(direction))
+}

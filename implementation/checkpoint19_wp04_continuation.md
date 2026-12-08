@@ -2140,6 +2140,14 @@ continuation. No other branch is merged or changed.
   multipliers. Unresolved stick/slip transitions, impulses, singular
   traction systems and ungranted frame semantics remain open.
 
+- E04's independent finite thickness proof now also recognizes an exact
+  signed fixed gap along an arbitrary source-normalized nonlinear
+  direction for enrolled corners. The numerator and norm-squared
+  expressions are rebound to the actual six vertex trajectories.
+  Full-cell nonzero norm and opposed support are independently checked,
+  without assuming rigid scene motion, constant angle, or a load law.
+  General feature-changing tangencies continue to require other proofs.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
