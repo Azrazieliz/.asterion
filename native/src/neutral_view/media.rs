@@ -116,8 +116,10 @@ pub(super) fn image_bounded(s:&NativeSession,value:&Value,time_ms:u64,c:&AtomicB
 pub(super) fn image_granted(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{image_in(grant,value,time_ms,c)}
 fn native_illustration(grant:&Grant<'_>,value:&Value,c:&AtomicBool)->Result<image::RgbaImage>{
     let work=grant.work_remaining()/2;let read_work=grant.work_remaining()-work;let io=grant.work_cap(read_work)?;
-    let(image,used,_)=rasterize_illustration_bounded(value,None,&|id,limit,c|grant.scoped_all(id,limit,c),c,grant.memory(),work)?;
-    drop(io);grant.charge(used)?;Ok(image)
+    let mut used=0;
+    let result=rasterize_illustration_observed(value,None,&|id,limit,c|grant.scoped_all(id,limit,c),c,grant.memory(),work,&mut used);
+    drop(io);grant.with_budget(|budget|budget.record_observed(used,0,true))?;
+    let(image,_)=result?;check(c)?;Ok(image)
 }
 fn image_in(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
     check(c)?;
@@ -164,6 +166,10 @@ fn decode_still(raw:&[u8],c:&AtomicBool)->Result<image::RgbaImage>{
     Ok(decode_still_bounded(raw,c,256<<20,1_000_000_000)?.0)
 }
 fn decode_still_bounded(raw:&[u8],c:&AtomicBool,maximum_memory:u64,maximum_work:u64)->Result<(image::RgbaImage,u64)>{
+    decode_still_observed(raw,c,maximum_memory,maximum_work,&|_|Ok(()))
+}
+fn decode_still_observed(raw:&[u8],c:&AtomicBool,maximum_memory:u64,maximum_work:u64,
+    admit:&dyn Fn(u64)->Result<()>)->Result<(image::RgbaImage,u64)>{
     check(c)?;
     let format=image::guess_format(&raw)?;
     if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg){return Err("E_CAPABILITY: native image decoder format".into());}
@@ -174,6 +180,7 @@ fn decode_still_bounded(raw:&[u8],c:&AtomicBool,maximum_memory:u64,maximum_work:
     let work=count.checked_mul(256).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(4)?)).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: bounded image decode work")?;
     let mut decoder=image::ImageReader::with_format(Cursor::new(&raw),format);
     let mut limits=image::Limits::default();limits.max_alloc=Some(decode);decoder.limits(limits);
+    check(c)?;admit(work)?;
     let result=decoder.decode()?.into_rgba8();check(c)?;
     if result.width()!=width||result.height()!=height{return Err("E_INTEGRITY: decoded image extent".into());}Ok((result,work))
 }
@@ -341,30 +348,44 @@ pub(super) fn rasterize_illustration(value:&Value,extent:Option<[u32;2]>,resolve
 }
 pub(super) fn rasterize_illustration_bounded(value:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,c:&AtomicBool,
     maximum_memory:u64,maximum_work:u64)->Result<(image::RgbaImage,u64,u64)>{
+    let mut work=0;
+    let(image,peak)=rasterize_illustration_observed(value,extent,resolve,c,maximum_memory,maximum_work,&mut work)?;
+    Ok((image,work,peak))
+}
+pub(super) fn rasterize_illustration_observed(value:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,
+    c:&AtomicBool,maximum_memory:u64,maximum_work:u64,work:&mut u64)->Result<(image::RgbaImage,u64)>{
     check(c)?;
     let width=u32::try_from(value["width"].as_u64().or_else(||value["extent"][0].as_u64()).ok_or("E_TYPE: native image width")?)?;
     let height=u32::try_from(value["height"].as_u64().or_else(||value["extent"][1].as_u64()).ok_or("E_TYPE: native image height")?)?;
     if u64::from(width)*u64::from(height)>67_108_864{return Err("E_LIMIT: native 2D extent".into());}
     let canvas_bytes=u64::from(width)*u64::from(height)*4;
     if canvas_bytes>maximum_memory{return Err("E_RESOURCE_EXHAUSTED: native raster canvas".into());}
-    let mut canvas=tiny_skia::Pixmap::new(width,height).ok_or("E_LIMIT: native 2D buffer")?;
-    if let Some(background)=value.get("background"){canvas.fill(color(background)?);}
     let output=extent.unwrap_or([width,height]);
     let output_pixels=u64::from(output[0]).checked_mul(u64::from(output[1])).filter(|n|*n>0&&*n<=67_108_864).ok_or("E_LIMIT: native raster export extent")?;
-    let mut work=u64::from(width)*u64::from(height);let mut live_bytes=canvas_bytes;let mut peak=live_bytes;
-    if work>maximum_work{return Err("E_RESOURCE_EXHAUSTED: raster initialization work".into());}
-    paint_layer(resolve,value,&mut canvas,0,&mut work,&mut live_bytes,&mut peak,maximum_memory,maximum_work,c)?;
+    let mut live_bytes=canvas_bytes;let mut peak=live_bytes;
+    *work=work.checked_add(canvas_bytes/4).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster initialization work")?;
+    let mut canvas=tiny_skia::Pixmap::new(width,height).ok_or("E_LIMIT: native 2D buffer")?;
+    if let Some(background)=value.get("background"){
+        let background=color(background)?;
+        *work=work.checked_add(canvas_bytes).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster background work")?;
+        canvas.fill(background);
+    }
+    paint_layer(resolve,value,&mut canvas,0,work,&mut live_bytes,&mut peak,maximum_memory,maximum_work,c)?;
     let mut bytes=canvas.take();
     // tiny-skia stores premultiplied channels; media interfaces expose straight
     // alpha so independent encoded exports and the host composite agree.
-    for pixel in bytes.chunks_exact_mut(4){let alpha=u32::from(pixel[3]);if alpha>0{for k in 0..3{pixel[k]=(u32::from(pixel[k])*255/alpha).min(255)as u8;}}}
+    for block in bytes.chunks_mut(64<<10){
+        check(c)?;*work=work.checked_add(block.len()as u64).filter(|n|*n<=maximum_work)
+            .ok_or("E_RESOURCE_EXHAUSTED: straight alpha conversion work")?;
+        for pixel in block.chunks_exact_mut(4){let alpha=u32::from(pixel[3]);if alpha>0{for k in 0..3{pixel[k]=(u32::from(pixel[k])*255/alpha).min(255)as u8;}}}
+    }
     let result=image::RgbaImage::from_raw(width,height,bytes).ok_or("E_INTEGRITY: native 2D buffer extent")?;
-    if output==[width,height]{return Ok((result,work,peak));}
+    if output==[width,height]{check(c)?;return Ok((result,peak));}
     // Resampling affects only the requested independent projection. The
     // native paths, layer stack and owned source pixels stay authoritative.
     let resample=live_bytes.checked_add(output_pixels*12).filter(|n|*n<=maximum_memory).ok_or("E_RESOURCE_EXHAUSTED: native raster resampling memory")?;peak=peak.max(resample);
-    work=work.checked_add(output_pixels.checked_mul(144).ok_or("E_LIMIT: resampling extent")?).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster resampling work")?;
-    check(c)?;let result=image::imageops::resize(&result,output[0],output[1],image::imageops::FilterType::Lanczos3);check(c)?;Ok((result,work,peak))
+    check(c)?;*work=work.checked_add(output_pixels.checked_mul(144).ok_or("E_LIMIT: resampling extent")?).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster resampling work")?;
+    let result=image::imageops::resize(&result,output[0],output[1],image::imageops::FilterType::Lanczos3);check(c)?;Ok((result,peak))
 }
 fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&Value,canvas:&mut tiny_skia::Pixmap,depth:usize,work:&mut u64,live_bytes:&mut u64,peak:&mut u64,maximum_memory:u64,maximum_work:u64,c:&AtomicBool)->Result<()>{
     use tiny_skia::Transform;
@@ -389,13 +410,19 @@ fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&V
     if let Ok(resource)=resource_id(value){
         let allowance=maximum_memory.checked_sub(*live_bytes).ok_or("E_LIMIT: native layer scratch")?;
         let raw=resolve(resource,usize::try_from(allowance.min(64<<20))?,c)?;
-        if raw.len()as u64>allowance{return Err("E_LIMIT: native layer resource resolver extent".into());}
+        if raw.capacity()as u64>allowance{return Err("E_LIMIT: native layer resource resolver extent".into());}
+        check(c)?;*work=work.checked_add((raw.len()as u64).div_ceil(16)+1).filter(|n|*n<=maximum_work)
+            .ok_or("E_RESOURCE_EXHAUSTED: raster source header work")?;
         let (w,h)=image::ImageReader::new(Cursor::new(&raw)).with_guessed_format()?.into_dimensions()?;
-        let scratch=(raw.len()as u64).checked_add(u64::from(w)*u64::from(h)*12).and_then(|n|n.checked_add(32<<20)).ok_or("E_LIMIT: native layer decode scratch")?;
+        let scratch=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(12)).and_then(|n|n.checked_add(raw.capacity()as u64))
+            .and_then(|n|n.checked_add(32<<20)).ok_or("E_LIMIT: native layer decode scratch")?;
         *live_bytes=live_bytes.checked_add(scratch).filter(|n|*n<=maximum_memory).ok_or("E_LIMIT: native layer decode memory")?;*peak=(*peak).max(*live_bytes);
         *work=work.checked_add(u64::from(w)*u64::from(h)*16).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster source work")?;
-        let(image,decode_work)=decode_still_bounded(&raw,c,scratch.checked_sub(raw.capacity()as u64).ok_or("E_LIMIT: raster source memory")?,maximum_work.saturating_sub(*work))?;
-        *work=work.checked_add(decode_work).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster decoder work")?;let mut rgba=image.into_raw();
+        let submitted=std::cell::Cell::new(0);
+        let decoded=decode_still_observed(&raw,c,scratch.checked_sub(raw.capacity()as u64).ok_or("E_LIMIT: raster source memory")?,
+            maximum_work.saturating_sub(*work),&|admitted|{submitted.set(admitted);Ok(())});
+        *work=work.checked_add(submitted.get()).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster decoder work")?;
+        let(image,_)=decoded?;let mut rgba=image.into_raw();
         for p in rgba.chunks_exact_mut(4){let alpha=u16::from(p[3]);for k in 0..3{p[k]=(u16::from(p[k])*alpha/255)as u8;}}
         let width=value["sourceWidth"].as_u64().map(u32::try_from).transpose()?;
         // The image header remains the authority for source extent.
@@ -798,6 +825,16 @@ mod deferred_media_contracts{
         let source=json!({"width":16,"height":16,"paths":[{"points":[[1,1],[14,14]],"width":2,"strokeColor":"#000000"}]});
         assert!(rasterize_illustration_bounded(&source,None,&|_,_,_|Err("unexpected dependency".into()),&AtomicBool::new(false),2<<20,128).is_err());
         assert!(rasterize_illustration_bounded(&source,None,&|_,_,_|Err("unexpected dependency".into()),&AtomicBool::new(true),2<<20,2_000_000).is_err());Ok(())
+    }
+    #[test]
+    fn cancelled_layer_keeps_admitted_raster_work_without_publishing(){
+        let value=json!({"width":2,"height":2,"resource":"scoped-original"});
+        let stop=AtomicBool::new(false);let mut work=0;
+        let result=rasterize_illustration_observed(&value,None,&|_,_,cancel|{
+            cancel.store(true,Ordering::Release);Err("E_CANCELLED: scoped original".into())
+        },&stop,2<<20,100,&mut work);
+        assert!(result.unwrap_err().to_string().starts_with("E_CANCELLED:"));
+        assert_eq!(work,4+1+16);
     }
     fn crc32(bytes:&[u8])->u32{let mut crc=!0u32;for byte in bytes{crc^=u32::from(*byte);for _ in 0..8{crc=(crc>>1)^(0xedb8_8320u32.wrapping_mul(crc&1));}}!crc}
     fn chunk(out:&mut Vec<u8>,kind:&[u8;4],body:&[u8]){out.extend((body.len()as u32).to_be_bytes());out.extend(kind);out.extend(body);let mut check=kind.to_vec();check.extend(body);out.extend(crc32(&check).to_be_bytes());}

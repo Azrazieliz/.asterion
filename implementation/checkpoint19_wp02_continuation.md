@@ -143,3 +143,7 @@ All direct symbolic-to-numerical evaluator call sites share the observed child w
 ## ASRC-010: ordinary native resource and illustration reads
 
 The common native resource read path, used by illustrations and scene textures, meters actual submitted bytes and prior codec work instead of charging logical slices and rehashing afterward. Empty ranges do not touch native data. A future signed fixture covers the physical read and failure-prefix receipts.
+
+## ASRC-010: illustration and media decoder failure work
+
+Native illustration validators and viewers retain admitted per-layer paint, conversion and decoder work when cancellation or a layer fails. Existing formats/drawing are unchanged; PNG/JPEG decode is pre-admitted. A future cancellation fixture verifies consumed work and absence of an output image.

@@ -299,9 +299,11 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             };
             let image_size=crate::native_program::value_bytes(native,budget.limits.memory_bytes,0)?;
             let available=compute_memory.checked_sub(image_size).ok_or("E_RESOURCE_EXHAUSTED: illustration source state")?;
-            let image=crate::neutral_view::rasterize_illustration_bounded(native,extent,&read,cancelled,available,remaining/3);
+            let mut work=0;
+            let image=crate::neutral_view::rasterize_illustration_observed(native,extent,&read,cancelled,available,remaining/3,&mut work);
             let read_receipt=reads.borrow();budget.record_observed(read_receipt.work,read_receipt.read_bytes,read_receipt.read_meter().is_some())?;drop(read_receipt);
-            let(image,work,_peak)=image?;budget.record_observed(work,0,true)?;
+            budget.record_observed(work,0,true)?;
+            let(image,_peak)=image?;
             let mut bytes=Vec::new();
             use image::ImageEncoder;
             struct Output<'a>{bytes:&'a mut Vec<u8>,maximum:usize,cancel:&'a AtomicBool}

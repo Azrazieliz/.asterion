@@ -25,6 +25,11 @@ pub fn rasterize_illustration_bounded(native:&Value,extent:Option<[u32;2]>,resol
     media::rasterize_illustration_bounded(native,extent,resolve,cancel,maximum_memory,maximum_work)
 }
 
+pub(crate) fn rasterize_illustration_observed(native:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,
+    maximum_memory:u64,maximum_work:u64,work:&mut u64)->Result<(image::RgbaImage,u64)>{
+    media::rasterize_illustration_observed(native,extent,resolve,cancel,maximum_memory,maximum_work,work)
+}
+
 #[path="neutral_view/editorial.rs"] pub(crate) mod editorial;
 
 const BG:[u8;3]=[16,25,30];const CARD:[u8;3]=[24,36,42];const LINE:[u8;3]=[47,65,70];

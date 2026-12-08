@@ -321,7 +321,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "7dddbee9ec511babad5945de4a3adfbdb6ee6ded",
+    "sourceCheckpointParent": "82e89ccaefdd661d2fb1220a2e4679ce77ac25e7",
+    "illustrationFailureWork": "Illustration raster and bounded decoder work survive failure without image publication.",
     "nativeVisualReadTariffs": "Connected resource slices charge actual physical I/O and codec work.",
     "directNumericalSettlement": "Direct evaluator paths settle measured numerical work before canceling output.",
     "acceleratorVisibleResidency": "Explicit Vulkan and HTP allocations obey shared residency and canceled submissions retain work.",
