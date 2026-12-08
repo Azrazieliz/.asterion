@@ -129,6 +129,13 @@ fn unary(op:&str,value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
 }
 
 pub(crate) fn sqrt_range(value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{unary("sqrt",value,b,c)}
+pub(crate) fn rotation_increment_enclosure(value:[Range;3],b:&mut Budget,c:&AtomicBool)->Result<[Range;4]>{
+    let half=value.map(|x|x.mul(Range::exact(0.5)));
+    let square=half.into_iter().fold(Range::exact(0.),|a,x|a.add(x.square()));
+    let (sin,cos)=(squared_angle(square,false,b,c)?,squared_angle(square,true,b,c)?);
+    Ok([half[0].mul(sin),half[1].mul(sin),half[2].mul(sin),cos])
+}
+
 pub(super) fn atan2_range(y:Range,x:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if !x.defined||!y.defined||x.low<=0.&&x.high>=0.&&y.low<=0.&&y.high>=0.{return Ok(Range::unknown());}
     if x.low<0.&&y.low<=0.&&y.high>=0.{return Ok(Range::interval(-pi().high,pi().high));}

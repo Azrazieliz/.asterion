@@ -18,6 +18,7 @@ fn unsupported(why:&'static str)->Box<dyn std::error::Error>{Box::new(Unavailabl
 fn index(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: mechanical GLB index")?)?)}
 #[path="owned_codec_mechanical_normals.rs"]mod normals;
 #[path="owned_codec_mechanical_axis_glb.rs"]mod axis_glb;
+#[path="owned_codec_mechanical_log_glb.rs"]mod log_glb;
 pub(super) fn exact_clock_key(key:&Value,time:f32,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     axis_glb::clock_is_exact(key,time,b,c)
 }
@@ -154,6 +155,7 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     b.reserve(extent)?;
     let mut groups=BTreeMap::<(usize,&str),[Option<usize>;4]>::new();
     let mut lifts=BTreeMap::<usize,(usize,&Value)>::new();
+    let mut log_joints=std::collections::BTreeSet::new();
     let mut surfaces=std::collections::BTreeSet::new();
     for (coordinate,bind) in bindings.iter().enumerate(){
         b.charge((joints.len()as u64).checked_mul(16).ok_or("E_LIMIT: mechanical GLB target lookup")?,c)?;
@@ -170,11 +172,17 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
             }
             continue;
         }
+        if bind["kind"]=="joint"&&matches!(bind["path"].as_str(),Some("rotation-log"|"rotation-log-factor")){
+            let id=bind["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual local rotation chart owner")?;
+            let mut ids=joints.iter().enumerate().filter(|(_,joint)|joint["id"]==id);
+            let (joint,_)=ids.next().ok_or("E_SCOPE: original local rotation chart joint")?;
+            if ids.next().is_some(){return Err("E_BINDING: an actual rotation chart must target one native joint".into());}
+            log_joints.insert(joint);continue;
+        }
         let (property,units)=match (bind["kind"].as_str(),bind["path"].as_str()){
             (Some("joint"),Some("translation"))=>("translation","m"),
             (Some("joint"),Some("scale"))=>("scale","unit"),
             (Some("joint"),Some("rotation"))=>("rotation","unit"),
-            (Some("joint"),Some("rotation-log"|"rotation-log-factor"))=>return Err(unsupported("actual native local rotation path must not be replaced by unverified quaternion interpolation")),
             _=>return Err(unsupported("world surface binding has no admitted conventional representation in this profile")),
         };
         let axis=index(&bind["axis"])?;
@@ -188,16 +196,26 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
         let axes=groups.entry((joint,property)).or_insert([None;4]);
         if axes[axis].replace(coordinate).is_some(){return Err("E_CONFLICT: repeated mechanical GLB joint axis".into());}
     }
-    if lifts.keys().any(|joint|groups.contains_key(&(*joint,"rotation"))){
-        return Err("E_BINDING: actual lifted GLB rotation and raw quaternion have conflicting owners".into());
+    if lifts.keys().any(|joint|groups.contains_key(&(*joint,"rotation"))||log_joints.contains(joint))
+        ||log_joints.iter().any(|joint|groups.contains_key(&(*joint,"rotation"))){
+        return Err("E_BINDING: actual native rotation forms have conflicting joint owners".into());
     }
-    let channels_count=groups.len().checked_add(lifts.len()).ok_or("E_LIMIT: mechanical GLB retained channels")?;
+    let channels_count=groups.len().checked_add(lifts.len()).and_then(|v|v.checked_add(log_joints.len()))
+        .ok_or("E_LIMIT: mechanical GLB retained channels")?;
     b.reserve(u64::try_from(byte_extent(&[channels_count,states.len(),1024])?)?)?;
     let mut channels=Vec::new();channels.try_reserve_exact(channels_count)?;
     for (joint,(coordinate,binding)) in lifts{
         let source=axis_glb::source(binding,coordinate,&joints[joint],source_times,&times,states,bindings.len(),cubic,b,c)?;
         let portable=axis_glb::samples(&source,b,c)?;
         channels.push(json!({"target":{"kind":"joint","id":joints[joint]["id"]},"path":"rotation",
+            "interpolation":"LINEAR","times":portable.times,"samples":portable.samples}));
+    }
+    for joint in log_joints{
+        let row=&joints[joint];
+        let (indices,radii,_)=log_glb::enroll(bindings,row,b,c)?.ok_or("E_BINDING: original rotation chart enrollment")?;
+        let source=log_glb::source(row,indices,radii,source_times,states,bindings.len(),cubic,b,c)?;
+        let portable=log_glb::lower(&source,b,c)?;
+        channels.push(json!({"target":{"kind":"joint","id":row["id"]},"path":"rotation",
             "interpolation":"LINEAR","times":portable.times,"samples":portable.samples}));
     }
     for ((joint,property),axes) in groups{
@@ -349,6 +367,39 @@ mod tests{
         mesh["timeline"]["times"][1]=alias.clone();mesh["timeline"]["duration"]=alias.clone();
         mesh["timeline"]["coordinatePath"]["segments"][0]["sourceClock"]["end"]=alias;
         assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn decoded_glb_reopens_actual_noncommuting_rotation_factors_on_the_native_clock(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let mut mesh=json!({"joints":[{"id":"wrist","translation":[0.,0.,0.],
+            "rotationLogFactors":[{"schema":"asterion.native-local-rotation-factor/1","factor":0,"maximumRadiusRadians":2.5},
+                                  {"schema":"asterion.native-local-rotation-factor/1","factor":1,"maximumRadiusRadians":2.5}]}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
+            "components":[{"id":"surface","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}],"materials":[],
+            "inverse_bind_matrices":[[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]],
+            "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,"coordinatePath":{
+                "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"cubic-hermite",
+                "states":[{"coordinates":[0.25,0.5],"velocity":[0.8,-0.4]},
+                          {"coordinates":[0.75,0.9],"velocity":[-0.1,0.7]}],
+                "bindings":[{"kind":"joint","id":"wrist","path":"rotation-log-factor","factor":0,"axis":0,"frame":"local","unit":"rad","maximumRadiusRadians":2.5},
+                            {"kind":"joint","id":"wrist","path":"rotation-log-factor","factor":1,"axis":1,"frame":"local","unit":"rad","maximumRadiusRadians":2.5}],
+                "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]}}});
+        let (bytes,witness)=super::super::glb(&mesh,&mut b,&c).unwrap();
+        let proof=&witness["independentLocalRotationChartBounds"][0];
+        assert_eq!(proof["nativeIntervalCount"],1);
+        assert!(proof["keyCount"].as_u64().unwrap()>2);
+        assert!(proof["maximumContinuousAngularErrorRadians"].as_f64().unwrap()<4e-5);
+        mesh["timeline"]["coordinatePath"]["bindings"][0]["factor"]=json!(1);
+        mesh["timeline"]["coordinatePath"]["bindings"][1]["factor"]=json!(0);
+        assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_err());
+        let single=&mut mesh["timeline"]["coordinatePath"]["bindings"];
+        for row in single.as_array_mut().unwrap(){
+            row["path"]=json!("rotation-log");row.as_object_mut().unwrap().remove("factor");
+        }
+        let (_,original_log)=super::super::glb(&mesh,&mut b,&c).unwrap();
+        assert_eq!(original_log["independentLocalRotationChartBounds"][0]["exactNativeClock"],true);
     }
 
     #[test]
@@ -1126,7 +1177,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         let mut animations=decoded.animations();
         let animation=animations.next().ok_or("E_EXPORT: actual decoded mechanical GLB has no animation")?;
         if animations.next().is_some(){return Err("E_EXPORT: ambiguous mechanical GLB timeline".into());}
-        let mut used=BTreeSet::new();let mut channel_ids=BTreeSet::new();let mut normal_bounds=Vec::new();let mut axis_observations=Vec::new();
+        let mut used=BTreeSet::new();let mut channel_ids=BTreeSet::new();let mut normal_bounds=Vec::new();let mut axis_observations=Vec::new();let mut log_observations=Vec::new();
         for channel in animation.channels(){
             b.charge(32,c)?;
             let target=channel.target();let node=target.node();
@@ -1161,6 +1212,24 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
                         _=>return Err("E_EXPORT: expected a conventional lifted rotation accessor".into()),
                     };
                     axis_observations.push(axis_glb::verify(&expected,&times,&received,id,b,c)?);
+                    continue;
+                }
+            }
+            if property=="rotation"{
+                if let Some((indices,radii,coordinates))=log_glb::enroll(bindings,joint,b,c)?{
+                    if channel.sampler().interpolation()!=Interpolation::Linear||
+                        bindings.iter().any(|row|row["kind"]=="joint"&&row["id"]==id&&matches!(row["path"].as_str(),Some("rotation"|"rotation-axis-lift")))||
+                        coordinates.into_iter().any(|coordinate|!used.insert(coordinate)){
+                        return Err("E_EXPORT: conflicting decoded native local rotation chart owners".into());
+                    }
+                    let source=log_glb::source(joint,indices,radii,keys,states,bindings.len(),cubic,b,c)?;
+                    let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+                    let clock=reader.read_inputs().ok_or("E_EXPORT: actual decoded local-chart GLB clock")?.collect::<Vec<_>>();
+                    let rotations=match reader.read_outputs(){
+                        Some(ReadOutputs::Rotations(values))=>values.into_f32().collect::<Vec<_>>(),
+                        _=>return Err("E_EXPORT: actual decoded local-chart rotation accessor".into()),
+                    };
+                    log_observations.push(log_glb::verify(&source,&clock,&rotations,id,b,c)?);
                     continue;
                 }
             }
@@ -1263,6 +1332,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             "method":"outward Bernstein cross/dot bounds; coverage is not a tolerance or lighting verdict",
             "bothGeometryProofsCoveredAllWorldMorphVertexSegments":complete_bound_coverage,
             "componentBounds":normal_bounds,"independentLiftedAxisRotationBounds":axis_observations,
+            "independentLocalRotationChartBounds":log_observations,
             "activeSceneAndPrimitiveMaterialsObserved":true,"materialRecordObservation":material_observation,
             "betweenKeyMaterialOrLightingEquivalence":false}))
     })();

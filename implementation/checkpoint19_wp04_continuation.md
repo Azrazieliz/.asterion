@@ -2019,6 +2019,20 @@ continuation. No other branch is merged or changed.
   arbitrary-axis, skin-normal and rendered-light equivalence remain
   separate. The future fixtures were not executed.
 
+- Reusable E04 local exponential rotation coordinates now lower both
+  a single arbitrary-axis chart and an owner-bound ordered two-factor
+  chart to ordinary GLB. The native source chord error uses full-interval
+  bounds on quaternion exponential derivatives; reopening measures the
+  actual decoded unit great-circle chord, endpoint error, exact clock
+  and signed winding before returning the alternate. Ordered factors
+  are not commuted, and chart-bound violations fail closed. No renderer
+  or device qualification was run.
+- In planar K06/E04, signed external force and soft targets may now act
+  simultaneously through one actual solver force sum. The independent
+  observer derives both contributions at the solved state and bounds
+  only the explicit external addends between steps. It does not imply
+  continuous soft-feedback balance.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
