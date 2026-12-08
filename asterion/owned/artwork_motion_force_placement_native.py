@@ -4,10 +4,10 @@ from __future__ import annotations
 from ..knowledge_motion import _rational
 from ..knowledge_motion_force_envelope import PORT as FORCE_ENVELOPE
 from ..knowledge_providers import (
-    A, At, Both, C, Call, Filter, Fold, G, L, Len, List, Map, Merge, Q, R, Range, Require, T, V, Z,
+    A, At, Both, C, Call, Either, Filter, Fold, G, L, Len, List, Map, Merge, Q, R, Range, Require, T, V, Z,
 )
 
-from .artwork_motion_soft_placement_native import soft_target
+from .artwork_motion_soft_placement_native import MIXED, soft_target
 
 
 EXTERNAL="time-only-external-force"
@@ -76,7 +76,8 @@ def force_placement_functions():
     owner_window=G(placement,"/sourceForceEnvelopes")
     identity=G(field,"/id")
     define("project",["field","placement","times"],L([
-        ("authority",Require(Both(external_force(field),Q("eq",G(field,"/coordinateBinding/scope"),C("receiver-native")),
+        ("authority",Require(Both(external_force(field),Q("in",G(placement,"/effectScope"),C([EXTERNAL,MIXED])),
+            Q("eq",G(field,"/coordinateBinding/scope"),C("receiver-native")),
             Q("gt",Len(phase),C(0)),Q("eq",Len(phase),Len(G(field,"/coordinateBinding/indices"))),
             Q("eq",G(field,"/forceExpressions"),Map(phase,G(V("item"),"/value"))),
             Q("eq",Len(G(field,"/samples")),Len(times)),
@@ -105,7 +106,10 @@ def force_placement_functions():
     k=V("coordinate")
     given=G(V("chosenField"),"/placement",C(None))
     soft=G(sampled,"/softTrajectoryPlacement",C(False))
-    field_eligible=lambda field:T(soft,soft_target(field),external_force(field))
+    external=G(sampled,"/externalForcePlacement",C(False))
+    mixed=Both(soft,external)
+    field_eligible=lambda field:Either(Both(soft,soft_target(field)),Both(external,external_force(field)))
+    chosen_soft=Q("eq",G(V("chosenField"),"/effect"),C("soft-trajectory"))
     sample_step=V("step")
     into=Z("sub",sample_step,G(given,"/firstFrame"))
     until=Z("sub",G(given,"/lastFrameExclusive"),sample_step)
@@ -117,7 +121,7 @@ def force_placement_functions():
         return L([("u",progress),("v",A("sub",C(1.0),V("u")))],
             A("add",A("mul",C(3.0),V("v"),V("u"),V("u")),A("mul",V("u"),V("u"),V("u"))))
     windowed_soft=G(given,"/windowedSoft",C(False))
-    windowed=T(soft,windowed_soft,G(given,"/windowedForce",C(False)))
+    windowed=T(chosen_soft,windowed_soft,G(given,"/windowedForce",C(False)))
     inside=Both(Q("gt",into,C(0)),Q("gt",until,C(0)))
     independently_expected_gain=T(windowed,
         T(inside,A("mul",G(given,"/strength"),
@@ -139,6 +143,7 @@ def force_placement_functions():
             Q("eq",G(V("field"),"/source"),G(V("receipt"),"/pin"))),V("selected"),
             "exact-independently-sampled-owner-force-field-receipt"),C(0))),
     ],Require(Both(field_eligible(V("sourceField")),Q("eq",Len(G(V("sourceField"),"/samples")),Len(times)),
+        Q("eq",G(V("sourceField"),"/effect"),G(V("field"),"/effect")),
         Q("eq",G(V("sourceField"),"/coordinateBinding"),G(V("field"),"/coordinateBinding"))),
         V("sourceField"),"unchanged-native-force-incidence-and-owner-clock")),"field")
     original_field = L([
@@ -156,9 +161,14 @@ def force_placement_functions():
         V("sourceField"),"continuous-force-source-must-bind-exact-retargeted-incidence-and-value-law"))
     force_placement=G(V("field"),"/placement",C(None))
     project_seconds=lambda key:_rational(G(force_placement,"/"+key),floating=True)
-    define("window-input",["sampled","coupledForces"],R(times=times,coupledForces=V("coupledForces"),laws=Map(fields,L([
-        ("owner",original_field),
-    ],R(source=G(V("owner"),"/forceExpressions"),indices=G(V("owner"),"/coordinateBinding/indices"),
+    law_index=V("lawIndex")
+    solver_ordinals=Map(G(V("owner"),"/coordinateBinding/indices"),
+        Z("add",C(1),Len(Filter(Range(C(0),law_index),
+            Q("in",V("incidence"),G(At(fields,V("item")),"/coordinateBinding/indices"))))),"incidence")
+    selected=Filter(Range(C(0),Len(fields)),external_force(At(fields,V("item"))))
+    define("window-input",["sampled","coupledForces"],R(times=times,coupledForces=V("coupledForces"),laws=Map(selected,L([
+        ("field",At(fields,law_index)),("owner",original_field),
+    ],Merge(R(source=G(V("owner"),"/forceExpressions"),indices=G(V("owner"),"/coordinateBinding/indices"),
         shift=T(Q("eq",force_placement,C(None)),C(0.0),project_seconds("sourceTimeShift")),
         identityClock=Q("eq",force_placement,C(None)),
         cubic=T(Q("eq",G(V("owner"),"/nativeDriver/basis"),C("periodic-cubic")),
@@ -170,11 +180,13 @@ def force_placement_functions():
                 derivatives=Map(G(V("owner"),"/phaseExpressions"),G(V("item"),"/derivative"))),C(None)),
         window=T(G(force_placement,"/windowedForce",C(False)),R(start=project_seconds("startSeconds"),
             stop=project_seconds("stopSeconds"),fadeIn=project_seconds("fadeInSeconds"),fadeOut=project_seconds("fadeOutSeconds"),
-            gain=G(force_placement,"/strength")),C(None)))),"field")))
+            gain=G(force_placement,"/strength")),C(None))),
+        T(soft,R(solverOrdinals=solver_ordinals),R()))),"lawIndex")))
     driver_channels=G(At(fields,V("fieldIndex")),"/coordinateBinding/indices")
     bindings=Fold(Range(C(0),Len(fields)),C([]),L([
         ("own",driver_channels),
-        ("entries",Map(Range(C(0),Len(V("own"))),R(field=V("fieldIndex"),local=V("local"),coordinate=At(V("own"),V("local"))),"local")),
+        ("entries",Map(Range(C(0),Len(V("own"))),R(field=V("fieldIndex"),local=V("local"),coordinate=At(V("own"),V("local")),
+            effect=G(At(fields,V("fieldIndex")),"/effect")),"local")),
     ],Require(Both(Q("gt",Len(V("own")),C(0)),Q("eq",Len({"op":"unique","value":V("own")}),Len(V("own"))),
         all_(V("own"),Both(Q("ge",V("item"),C(0)),Q("lt",V("item"),count_)))),
         {"op":"concat","args":[V("acc"),V("entries")]},"unique-independent-external-force-coordinate-incidence")),"fieldIndex")
@@ -213,13 +225,13 @@ def force_placement_functions():
         ("original",At(G(V("sourceSample"),"/value"),G(V("contribution"),"/local"))),
         ("shown",At(G(V("sample"),"/value"),G(V("contribution"),"/local"))),
         ("expected",A("mul",V("original"),V("expectedGain"))),
-    ],Require(Both(T(Both(soft,Q("eq",V("expectedGain"),C(0.0))),
+    ],Require(Both(T(Both(chosen_soft,Q("eq",V("expectedGain"),C(0.0))),
             Q("eq",G(V("sample"),"/gain",C(1.0)),C(0.0)),
             Q("le",A("abs",A("sub",G(V("sample"),"/gain",C(1.0)),V("expectedGain"))),C(1e-12))),
-        T(soft,Q("eq",V("shown"),V("original")),
+        T(chosen_soft,Q("eq",V("shown"),V("original")),
             Q("le",A("abs",A("sub",V("shown"),V("expected"))),
                 A("mul",C(1e-12),A("max",C(1e-12),A("abs",V("original"))))))),
-        T(soft,solved_force,R(force=V("expected"),scale=A("abs",V("expected")))),
+        T(chosen_soft,solved_force,R(force=V("expected"),scale=A("abs",V("expected")))),
         "retained-force-or-soft-target-sample-agrees-with-its-raw-owner-value-and-admitted-gain"))
     expected=Map(Range(C(0),count_),L([
         ("summands",Map(At(V("byCoordinate"),k),contribution,"contribution")),
@@ -243,6 +255,9 @@ def force_placement_functions():
         ("signedActuation",actuation),
         ("channels",expected),
     ],Fold(V("channels"),C(0.0),A("max",V("acc"),G(V("item"),"/scaledDifference"))))
+    shared=Filter(Range(C(0),count_),L([
+        ("effects",Map(At(V("byCoordinate"),k),G(V("item"),"/effect"))),
+    ],Both(Q("in",C("force"),V("effects")),Q("in",C("soft-trajectory"),V("effects")))),"coordinate")
     define("verify-cycle",["sampled","cycle","coordinates","forceScales","loads"],L([
         ("shape",Require(Both(Q("eq",Len(G(cycle,"/frames")),Z("sub",Len(times),C(1))),
             Q("eq",Len(V("forceScales")),count_),Q("gt",Len(fields),C(0)),all_(fields,field_eligible(V("item")))),C(True),
@@ -257,12 +272,15 @@ def force_placement_functions():
             "coupled-forces-must-match-independently-source-sampled-physical-laws")),
     ],Merge(R(state=C("checked-native-force-at-every-solved-step"),sourcePins=Map(G(sampled,"/calls"),G(V("item"),"/pin")),
         maximumScaledDifference=V("largest"),perStepMaximumScaledDifference=V("errors"),
-        forceEnvelopeVerification=T(soft,C("raw-pinned-target-jets-and-actual-solved-receiver-state"),
-            C("raw-pinned-owner-samples-and-independent-ordinal-Bernstein-taper")),
+        forceEnvelopeVerification=T(mixed,C("separate-pinned-external-loads-and-target-jets-at-one-actual-receiver-state"),
+            T(soft,C("raw-pinned-target-jets-and-actual-solved-receiver-state"),
+                C("raw-pinned-owner-samples-and-independent-ordinal-Bernstein-taper"))),
         actuatorLoadsRetained=Q("ne",V("loads"),C(None)),continuousDiscretizationErrorProved=C(False)),
         T(soft,Merge(R(retimedTargetOnly=C(True),receiverFeedbackPreserved=C(True),betweenStepForceBalanceProved=C(False)),
             T(Q("gt",Len(Filter(fields,G(V("item"),"/placement/windowedSoft",C(False)))),C(0)),
                 R(feedbackEnvelopeVerification=C("independent-ordinal-Bernstein-gain-and-gain-rate"),
-                    targetJetAttenuated=C(False),attenuationAppliesToBothFeedbackTerms=C(True)),R())),R()))))
+                    targetJetAttenuated=C(False),attenuationAppliesToBothFeedbackTerms=C(True)),R())),R()),
+        T(mixed,R(coupledPhysicalTerms=C("additive-external-loads-and-own-soft-feedback"),
+            sharedGeneralizedCoordinates=shared,externallyRetimedTermsHaveNoReceiverFeedback=C(True)),R()))))
 
     return f

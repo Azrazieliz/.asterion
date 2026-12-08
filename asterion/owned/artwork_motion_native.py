@@ -299,7 +299,7 @@ def _schedule_functions(functions, define, call, policy):
     from ..knowledge_providers import motion_program_functions
     from .artwork_motion_placement_native import placement_functions
     from .artwork_motion_force_placement_native import EXTERNAL, external_force
-    from .artwork_motion_soft_placement_native import SOFT, soft_target
+    from .artwork_motion_soft_placement_native import SOFT, MIXED, soft_target
     functions.update(motion_program_functions())
     functions.update(placement_functions(policy))
     frames = policy["frames"]
@@ -307,8 +307,10 @@ def _schedule_functions(functions, define, call, policy):
         raise OwnedFault("invalid_resource_profile", "Artwork needs an actual positive clock and cycle-search scope")
     placement=V("placement")
     placed=Q("ne",placement,C(None))
-    rephase_force=Q("eq",G(placement,"/effectScope",C(None)),C(EXTERNAL))
-    rephase_soft=Q("eq",G(placement,"/effectScope",C(None)),C(SOFT))
+    effects=G(placement,"/effectScope",C(None))
+    physical_scopes=C([EXTERNAL,SOFT,MIXED])
+    rephase_force=lambda field:Both(Q("in",effects,C([EXTERNAL,MIXED])),external_force(field))
+    rephase_soft=lambda field:Both(Q("in",effects,C([SOFT,MIXED])),soft_target(field))
     choices = Map(G(V("observation"), "/observation/result/fields"), L([
         ("choice", T(placed,Call("artwork.place.period-choice",V("field"),V("duration"),placement),
             Call("motion.period-choice", G(V("field"), "/nativeDriver"), V("duration"), C(policy["maximumCycles"]))))],
@@ -328,11 +330,12 @@ def _schedule_functions(functions, define, call, policy):
     bound_periods=V("selectedPeriods")
     placement_source_check=Both(Q("eq",Len(actual_fields),Len(V("choices"))),
         Q("eq",Len({"op":"unique","value":Map(actual_fields,actual_id)}),Len(V("choices"))),
-        _all(actual_fields,Both(T(rephase_force,external_force(actual_field),T(rephase_soft,soft_target(actual_field),
+        _all(actual_fields,Both(T(Q("in",effects,physical_scopes),
+            Either(rephase_force(actual_field),rephase_soft(actual_field)),
             Both(Q("eq",G(actual_field,"/effect"),C("displacement")),
             Q("eq",G(actual_field,"/nativeDriver/composition",C("exclusive")),C("additive")),
             Q("eq",G(actual_field,"/nativeDriver/stateLaw",C(None)),C(None)),
-            Q("eq",G(actual_field,"/observationPlan",C(None)),C(None))))),
+            Q("eq",G(actual_field,"/observationPlan",C(None)),C(None)))),
             Q("in",actual_id,{"op":"keys","value":bound_periods}),
             Q("eq",G(actual_field,"/nativeDriver/period"),At(bound_periods,actual_id)))))
     samples = L([("observation", At(V("sources"), V("sourceIndex"))),
@@ -349,8 +352,8 @@ def _schedule_functions(functions, define, call, policy):
             R(source=G(V("observation"), "/source"), pin=G(V("observation"), "/pin"), invocation=V("called"),
                 correspondence=V("correspondence"), choices=V("choices"),placement=placement,
                 fields=Map(G(V("sampled"), "/fields"), Merge(T(placed,
-                    T(rephase_force,Call("artwork.placeForce.project",V("field"),placement,V("times")),
-                        T(rephase_soft,Call("artwork.placeSoft.project",V("field"),placement,V("times")),
+                    T(rephase_force(V("field")),Call("artwork.placeForce.project",V("field"),placement,V("times")),
+                        T(rephase_soft(V("field")),Call("artwork.placeSoft.project",V("field"),placement,V("times")),
                             Call("artwork.place.project-field",V("field"),placement,V("times")))),V("field")), R(sourceIndex=V("sourceIndex"),
                     mapping=At(G(V("correspondence"), "/bindings"), G(V("field"), "/id")))), "field")),
             "actual-retargeted-Motion-samples-and-complete-artwork-clock"))
@@ -364,13 +367,13 @@ def _schedule_functions(functions, define, call, policy):
         ("admittedPlacements",Call("artwork.place.admit",V("placements"),V("artwork"),V("sources"),V("duration"),V("count"),V("delay"))),
         ("calls", Map(Range(C(0), Len(V("sources"))), samples, "sourceIndex")),
         ("fields",_flat(Map(V("calls"),G(V("item"),"/fields")))),
-        ("forcePlacement",Q("gt",Len(Filter(V("admittedPlacements"),Q("eq",G(V("item"),"/effectScope"),C(EXTERNAL)))),C(0))),
-        ("softPlacement",Q("gt",Len(Filter(V("admittedPlacements"),Q("eq",G(V("item"),"/effectScope"),C(SOFT)))),C(0))),
+        ("physicalPlacement",Q("gt",Len(Filter(V("admittedPlacements"),Q("in",G(V("item"),"/effectScope"),physical_scopes))),C(0))),
+        ("forcePlacement",Both(V("physicalPlacement"),Q("gt",Len(Filter(V("fields"),external_force(V("item")))),C(0)))),
+        ("softPlacement",Both(V("physicalPlacement"),Q("gt",Len(Filter(V("fields"),soft_target(V("item")))),C(0)))),
         ("compatible",Require(T(Q("eq",Len(V("admittedPlacements")),C(0)),C(True),
-            T(V("forcePlacement"),_all(V("fields"),external_force(V("item"))),
-            T(V("softPlacement"),_all(V("fields"),soft_target(V("item"))),
+            T(V("physicalPlacement"),_all(V("fields"),Either(external_force(V("item")),soft_target(V("item")))),
                 _all(V("fields"),Both(Q("eq",Q("in",G(V("item"),"/effect"),C(["force","soft-trajectory","hard-contact"])),C(False)),
-                    Q("eq",G(V("item"),"/nativeDriver/stateLaw",C(None)),C(None))))))),C(True),
+                    Q("eq",G(V("item"),"/nativeDriver/stateLaw",C(None)),C(None)))))),C(True),
             "actual-retargeted-planar-placements-do-not-overlay-untransformed-physical-laws"))],
         Merge(R(duration=V("duration"), times=V("times"), calls=V("calls"),
             fields=V("fields"),placements=V("admittedPlacements"),externalForcePlacement=V("forcePlacement"),

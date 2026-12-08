@@ -9,6 +9,7 @@ from ..knowledge_providers import (
 
 
 SOFT="time-only-soft-target"
+MIXED="mixed-additive-physical-motion"
 
 
 def soft_target(field):
@@ -63,7 +64,7 @@ def soft_placement_functions():
                 gain=G(V("gainJet"),"/gain"),gainDerivative=G(V("gainJet"),"/derivative"))),
             "soft-target-samples-retain-the-actual-shifted-owner-clock-and-receiver-incidence"))
     projection=L([
-        ("authority",Require(Both(soft_target(field),Q("eq",G(placement,"/effectScope"),C(SOFT)),
+        ("authority",Require(Both(soft_target(field),Q("in",G(placement,"/effectScope"),C([SOFT,MIXED])),
             T(windowed,Both(Q("ne",grant,C(None)),Q("in",identity,{"op":"keys","value":owner_envelopes}),
                 Q("eq",G(grant,"/schema"),C(SOFT_SCHEMA)),Q("eq",G(grant,"/method"),C(SOFT_METHOD)),
                 Q("eq",grant,At(owner_envelopes,identity))),

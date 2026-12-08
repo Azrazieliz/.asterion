@@ -148,6 +148,8 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     let mut written=Vec::new();written.try_reserve_exact(extent)?;written.resize(extent,1usize);
     let mut hulls=Vec::new();hulls.try_reserve_exact(extent)?;hulls.resize(extent,Some((Range::exact(0.),Range::exact(0.))));
     let mut source_certificates=Vec::new();
+    let scoped=!laws[0]["solverOrdinals"].is_null();
+    let mut selected_count=0usize;
     b.reserve(bytes(laws.len(),256)?)?;source_certificates.try_reserve_exact(laws.len())?;
     for law in laws{
         b.charge(12,c)?;
@@ -158,6 +160,10 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         }else{Some(real(&law["shift"])?) };
         let source=law["source"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: original continuous force components")?;
         let mapped=law["indices"].as_array().filter(|v|v.len()==source.len()).ok_or("E_TYPE: actual retargeted force incidence")?;
+        let positions=if scoped{Some(law["solverOrdinals"].as_array().filter(|v|v.len()==source.len())
+            .ok_or("E_TYPE: all scoped forces must bind the actual summed force ordinal")?)}
+        else if law["solverOrdinals"].is_null(){None}
+        else{return Err("E_TYPE: cannot mix whole-force and subset force evidence".into());};
         let cubic=if law["cubic"].is_null(){None}else{
             Some(cubic::Cubic::bind(&law["cubic"],clock,&cells,shift.unwrap_or(0.),source.len(),b,c)?)};
         let mut verified=true;
@@ -170,8 +176,11 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
             let sum=coupled[index]["args"].as_array().filter(|_|coupled[index]["op"]=="add").ok_or("E_INTEGRITY: actual additive force tree")?;
             if !constant(sum.first().ok_or("E_INTEGRITY: missing native force zero base")?,0.)?{
                 return Err("E_INTEGRITY: actual force zero base changed".into());}
-            let actual=sum.get(*next).ok_or("E_INTEGRITY: source force omitted from actual coupled expression")?;
-            *next+=1;
+            let position=if let Some(row)=positions{size(&row[component])?}else{*next};
+            if position<*next{return Err("E_INTEGRITY: duplicate or reordered source ordinal in actual coupled force".into());}
+            let actual=sum.get(position).ok_or("E_INTEGRITY: source force omitted from actual coupled expression")?;
+            *next=position.checked_add(1).ok_or("E_LIMIT: actual source force ordinal")?;
+            selected_count=selected_count.checked_add(1).ok_or("E_LIMIT: actual retained force count")?;
             let source_body=if let Some(window)=policy{
                 let node=operands(actual,"mul",2)?;
                 // Constant-size independent recognition, not trusting a
@@ -218,12 +227,18 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
                 "exactProjectedAuthoredEndpointPhaseCloses":field.complete_support&&field.exact_periodic_endpoint_phase,
                 "untaperedSourceOnly":true})}else{Value::Null}}));
     }
-    for (index,(sum,last)) in coupled.iter().zip(written).enumerate(){
+    let mut actual_count=0usize;
+    for (sum,last) in coupled.iter().zip(written){
         b.charge(8,c)?;
-        let row=operands(sum,"add",last)?;
-        if !constant(&row[0],0.)?||hulls.get(index).is_none(){
-            return Err("E_INTEGRITY: missing or unbound actual coupled external force term".into());}
+        let row=if scoped{sum["args"].as_array().filter(|v|sum["op"]=="add"&&v.len()>=last)
+            .map(Vec::as_slice).ok_or("E_INTEGRITY: selected forces must come from the actual additive sum")?}
+        else{operands(sum,"add",last)?};
+        if !constant(&row[0],0.)?{
+            return Err("E_INTEGRITY: missing actual coupled external force zero base".into());}
+        actual_count=actual_count.checked_add(row.len()-1).ok_or("E_LIMIT: actual coupled force extent")?;
     }
+    let omitted=actual_count.checked_sub(selected_count).ok_or("E_INTEGRITY: source force ordinals exceed the actual sum")?;
+    if scoped&&omitted==0{return Err("E_INTEGRITY: scoped force observer must not impersonate a whole-sum proof".into());}
     let proved=hulls.iter().all(Option::is_some);
     let channels=hulls.into_iter().enumerate().map(|(index,hull)|match hull{
         Some((force,rate))=>json!({"coordinate":index,"force":[force.low,force.high],"timeDerivative":[rate.low,rate.high]}),
@@ -233,7 +248,9 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         "continuousPhysicalIntegrationProved":false,"actualSolverExpressionBound":true,
         "roundoffProved":false,"functionSemantics":"real-extension-of-retained-binary64-expression",
         "clockPolicy":"exact-rational-step-order-with-outward-binary64-numerical-domain",
-        "scope":"sum-of-placed-source-external-forces-excludes-separate-actuator-loads",
+        "scope":if scoped{"specified-external-addends-of-actual-coupled-solver-excludes-soft-feedback-and-actuator-loads"}
+            else{"sum-of-placed-source-external-forces-excludes-separate-actuator-loads"},
+        "unexaminedCoupledAddendCount":omitted,
         "checkedStepCount":cells.len(),"channels":channels,"sources":source_certificates}}))
 }
 
@@ -268,6 +285,20 @@ mod tests{
             assert!(real(&f[0]).unwrap()<=f_actual&&f_actual<=real(&f[1]).unwrap());
             assert!(real(&df[0]).unwrap()<=d_actual&&d_actual<=real(&df[1]).unwrap());
         }
+    }
+    #[test]fn mixed_force_observer_binds_the_external_addend_at_its_real_solver_ordinal(){
+        let mut input=fixture();
+        input["coupledForces"][0]["args"].as_array_mut().unwrap().insert(1,
+            args("mul",vec![lit(-3.),json!({"op":"coordinate","index":0})]));
+        input["laws"][0]["solverOrdinals"]=json!([2]);
+        let mut b=budget();let c=AtomicBool::new(false);
+        let program=json!({"maximumExpressionDepth":30,"maximumExpressionNodes":2048});
+        let observed=observe(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(observed["observation"]["state"],"proved");
+        assert_eq!(observed["observation"]["unexaminedCoupledAddendCount"],1);
+        assert!(observed["observation"]["scope"].as_str().unwrap().contains("excludes-soft-feedback"));
+        input["laws"][0]["solverOrdinals"]=json!([1]);
+        assert!(observe(&program,&input,&mut b,&c).is_err());
     }
     #[test]fn endpoint_agreement_cannot_authorize_an_extra_unbound_force(){
         let mut input=fixture();

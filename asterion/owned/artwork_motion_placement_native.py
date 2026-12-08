@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from ..knowledge_motion import _rational
 from ..knowledge_providers import (
-    A, At, Both, C, Call, Filter, G, L, Len, List, Map, Merge, Obj, Q, R, Require, T, V, Z,
+    A, At, Both, C, Call, Either, Filter, G, L, Len, List, Map, Merge, Obj, Q, R, Require, T, V, Z,
 )
 from ..knowledge_motion_force_envelope import (
     PORT as FORCE_ENVELOPE, SCHEMA as FORCE_ENVELOPE_SCHEMA, METHOD as FORCE_ENVELOPE_METHOD,
@@ -11,7 +11,7 @@ from ..knowledge_motion_force_envelope import (
     KEYS as ENVELOPE_KEYS,
 )
 from .artwork_motion_force_placement_native import DISPLACEMENT, EXTERNAL, external_force, force_placement_functions
-from .artwork_motion_soft_placement_native import SOFT, soft_target, soft_placement_functions
+from .artwork_motion_soft_placement_native import SOFT, MIXED, soft_target, soft_placement_functions
 
 
 PORT="nativeMotionPlacements"
@@ -65,8 +65,8 @@ def placement_functions(policy):
     grant_roots=G(grant,"/evidence")
     min_in=G(grant,"/minimumFadeIn")
     min_out=G(grant,"/minimumFadeOut")
-    def enrolled(port,schema,method,code):
-        return Map(source_fields,L([
+    def enrolled(port,schema,method,in_scope,code):
+        return Map(Filter(source_fields,in_scope(V("item"))),L([
             ("ownerEnvelope",G(At(signed_drivers,driver_id),"/"+port,C(None))),
         ],Require(Both(Q("ne",grant,C(None)),_keys(grant,ENVELOPE_KEYS),
             Q("eq",G(grant,"/schema"),C(schema)),Q("eq",G(grant,"/method"),C(method)),
@@ -86,23 +86,25 @@ def placement_functions(policy):
             C(True),"actual-clip-source-and-frame-aligned-nonempty-C1-gain-envelope")),
         ("source",Require(Both(*(Q("eq",G(owner,"/"+key),G(source_handle,"/"+key)) for key in _SOURCE_KEYS),
             Q("ne",G(owner,"/revision"),C("self"))),owner,"planar-placement-binds-the-exact-selected-independent-Motion")),
-        ("force",Both(Q("gt",Len(source_fields),C(0)),_each(source_fields,external_force(V("item"))))),
-        ("soft",Both(Q("gt",Len(source_fields),C(0)),_each(source_fields,soft_target(V("item"))))),
+        ("physical",Both(Q("gt",Len(source_fields),C(0)),
+            _each(source_fields,Either(external_force(V("item")),soft_target(V("item")))))),
+        ("force",Both(V("physical"),Q("gt",Len(Filter(source_fields,external_force(V("item")))),C(0)))),
+        ("soft",Both(V("physical"),Q("gt",Len(Filter(source_fields,soft_target(V("item")))),C(0)))),
         ("windowedForce",Both(V("force"),Q("eq",plain,C(False)))),
         ("windowedSoft",Both(V("soft"),Q("eq",plain,C(False)))),
-        ("envelope",Require(T(Both(T(V("force"),C(True),V("soft")),plain),C(True),taper),C(True),
+        ("envelope",Require(T(Both(V("physical"),plain),C(True),taper),C(True),
             "actual-trimmed-clip-needs-nonoverlapping-positive-C1-fades")),
         ("fadeInSeconds",_rational(delay,scale=fade_in)),("fadeOutSeconds",_rational(delay,scale=fade_out)),
-        ("sourceEnvelopes",T(V("windowedForce"),Obj(enrolled(FORCE_ENVELOPE,FORCE_ENVELOPE_SCHEMA,FORCE_ENVELOPE_METHOD,
+        ("sourceEnvelopes",T(V("windowedForce"),Obj(enrolled(FORCE_ENVELOPE,FORCE_ENVELOPE_SCHEMA,FORCE_ENVELOPE_METHOD,external_force,
             "every-trimmed-force-driver-needs-the-same-pinned-canonical-and-sampled-source-envelope")),C({}))),
-        ("softEnvelopes",T(V("windowedSoft"),Obj(enrolled(SOFT_ENVELOPE,SOFT_ENVELOPE_SCHEMA,SOFT_ENVELOPE_METHOD,
+        ("softEnvelopes",T(V("windowedSoft"),Obj(enrolled(SOFT_ENVELOPE,SOFT_ENVELOPE_SCHEMA,SOFT_ENVELOPE_METHOD,soft_target,
             "every-trimmed-soft-target-needs-an-exact-pinned-feedback-gain-envelope")),C({}))),
         ("phase",normalized(phase)),("speed",normalized(speed)),
         ("valid",Require(Both(Q("ge",G(V("phase"),"/numerator"),C(0)),Q("lt",V("phase"),duration),
             Q("gt",G(V("speed"),"/numerator"),C(0))),C(True),"positive-exact-receiver-speed-and-in-period-phase-origin")),
         ("offset",_rational(duration,offset=_rational(delay,scale=Z("sub",C(0),first)))),
     ],Merge(row,R(source=V("source"),sourcePin=G(At(sources,source_index),"/pin"),phaseOffset=V("phase"),speed=V("speed"),
-        effectScope=T(V("force"),C(EXTERNAL),T(V("soft"),C(SOFT),C(DISPLACEMENT))),
+        effectScope=T(V("force"),T(V("soft"),C(MIXED),C(EXTERNAL)),T(V("soft"),C(SOFT),C(DISPLACEMENT))),
         sourceTimeShift=_rational(V("offset"),offset=V("phase")),fadeInSeconds=V("fadeInSeconds"),fadeOutSeconds=V("fadeOutSeconds"),
         phaseOriginConvention=C("shifted-effective-source-seconds-at-activation-plus-one-complete-global-cycle"),
         receiverAuthorityChanged=C(False)),T(V("windowedForce"),R(windowedForce=C(True),sourceForceEnvelopes=V("sourceEnvelopes"),
@@ -113,20 +115,18 @@ def placement_functions(policy):
     sources_have_no_physics=_each(sources,_each(G(V("source"),"/observation/result/fields"),Both(
         Q("eq",Q("in",G(V("driver"),"/effect"),C(["force","soft-trajectory","hard-contact"])),C(False)),
         Q("eq",G(V("driver"),"/nativeDriver/stateLaw",C(None)),C(None))),"driver"),"source")
-    all_external=_each(sources,_each(G(V("source"),"/observation/result/fields"),external_force(V("driver")),"driver"),"source")
-    all_soft=_each(sources,_each(G(V("source"),"/observation/result/fields"),soft_target(V("driver")),"driver"),"source")
+    physical_scopes=C([EXTERNAL,SOFT,MIXED])
+    all_physical=_each(sources,_each(G(V("source"),"/observation/result/fields"),
+        Either(external_force(V("driver")),soft_target(V("driver"))),"driver"),"source")
     define("admit",["placements","artwork","sources","duration","count","delay"],L([
         ("amount",Require(Q("le",Len(placements),Len(sources)),Len(placements),"bounded-planar-placement-count")),
         ("rows",Map(placements,call("admit-row",row,sources,duration,count,delay),"row")),
-        ("forcePlacements",Len(Filter(V("rows"),Q("eq",G(V("item"),"/effectScope"),C(EXTERNAL))))),
-        ("softPlacements",Len(Filter(V("rows"),Q("eq",G(V("item"),"/effectScope"),C(SOFT))))),
+        ("physicalPlacements",Len(Filter(V("rows"),Q("in",G(V("item"),"/effectScope"),physical_scopes)))),
         ("physicalScope",Require(T(Q("eq",V("amount"),C(0)),C(True),
-            T(Q("gt",V("forcePlacements"),C(0)),Both(Q("eq",V("forcePlacements"),V("amount")),
-                Q("ne",G(art,"/dynamics",C(None)),C(None)),all_external),
-            T(Q("gt",V("softPlacements"),C(0)),Both(Q("eq",V("softPlacements"),V("amount")),
-                Q("ne",G(art,"/dynamics",C(None)),C(None)),all_soft),
-                Both(Q("eq",G(art,"/dynamics",C(None)),C(None)),sources_have_no_physics)))),C(True),
-            "owned-physical-placement-needs-homogeneous-external-forces-or-soft-targets-without-other-state-laws")),
+            T(Q("gt",V("physicalPlacements"),C(0)),Both(Q("eq",V("physicalPlacements"),V("amount")),
+                Q("ne",G(art,"/dynamics",C(None)),C(None)),all_physical),
+                Both(Q("eq",G(art,"/dynamics",C(None)),C(None)),sources_have_no_physics))),C(True),
+            "owned-additive-physical-placement-cannot-admit-a-hard-contact-or-hidden-state-law")),
     ],Require(Q("eq",Len({"op":"unique","value":Map(V("rows"),G(V("item"),"/sourceIndex"))}),Len(V("rows"))),
         V("rows"),"one-explicit-placement-per-selected-Motion-source")))
     define("for-source",["placements","sourceIndex"],L([
@@ -138,13 +138,13 @@ def placement_functions(policy):
     interval=G(driver,"/periodInterval",C(None))
     period=lambda time:Call("motion.rational-period",time)
     define("period-choice",["field","duration","placement"],L([
-        ("eligible",Require(T(Q("eq",G(placement,"/effectScope"),C(EXTERNAL)),
-            Both(external_force(field),Q("ne",interval,C(None))),
-            T(Q("eq",G(placement,"/effectScope"),C(SOFT)),
-            Both(soft_target(field),Q("ne",interval,C(None))),
+        ("eligible",Require(T(Q("in",G(placement,"/effectScope"),physical_scopes),
+            Both(Q("ne",interval,C(None)),Either(
+                Both(Q("in",G(placement,"/effectScope"),C([EXTERNAL,MIXED])),external_force(field)),
+                Both(Q("in",G(placement,"/effectScope"),C([SOFT,MIXED])),soft_target(field)))),
             Both(Q("eq",G(field,"/effect"),C("displacement")),
             Q("eq",G(driver,"/composition",C("exclusive")),C("additive")),Q("eq",G(driver,"/stateLaw",C(None)),C(None)),
-            Q("eq",G(field,"/observationPlan",C(None)),C(None))))),C(True),
+            Q("eq",G(field,"/observationPlan",C(None)),C(None)))),C(True),
             "placement-requires-enrolled-additive-displacement-or-explicit-physical-target-period-authority")),
         ("original",period(G(driver,"/period"))),
         ("effective",Call("motion.ratio",V("original"),G(placement,"/speed"))),

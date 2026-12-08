@@ -307,9 +307,11 @@ def functions(namespace, operation, policy, observe_force_window=None):
         call("dynamic-realize",V("artwork"),V("sampled"),G(V("prepared"),"/constraints"),V("cycle"),
             G(V("prepared"),"/loads"),G(V("prepared"),"/externalForceWindow",C(None)))))
     soft_placement=G(V("sampled"),"/softTrajectoryPlacement",C(False))
+    external_placement=G(V("sampled"),"/externalForcePlacement",C(False))
+    mixed_placement=Both(external_placement,soft_placement)
     define("dynamic-realize",["artwork","sampled","constraints","cycle","loads","forceWindow"],L([("states",states),
         ("placedForceObservation",T(Both(G(V("cycle"),"/converged"),Either(
-            G(V("sampled"),"/externalForcePlacement",C(False)),soft_placement)),
+            external_placement,soft_placement)),
             Call("artwork.placeForce.verify-cycle",V("sampled"),V("cycle"),Z("mul",G(V("artwork"),"/pointCount"),C(2)),
                 G(V("artwork"),"/dynamics/forceScale"),V("loads")),C(None)))],
         Merge(R(frames=Map(V("states"), Merge(V("state"), R(constraints=V("constraints"),points=Map(Range(C(0), G(V("artwork"), "/pointCount")),
@@ -321,5 +323,7 @@ def functions(namespace, operation, policy, observe_force_window=None):
                 Merge(V("placedForceObservation"),R(continuousSourceWindow=V("forceWindow")))),
             trajectory=C("actual-native-generalized-planar-cubic-hermite"), physicalModelValidity=C("requires-independent-material-and-force-evidence"),
             endpointIsObservation=C(True), empiricalAcceptance=C("required")),
-            T(soft_placement,R(softTrajectoryPlacementObservation=V("placedForceObservation")),R()))))
+            T(mixed_placement,R(mixedPhysicalPlacementObservation=T(Q("eq",V("placedForceObservation"),C(None)),C(None),
+                Merge(V("placedForceObservation"),R(continuousExternalContributionWindow=V("forceWindow"))))),
+                T(soft_placement,R(softTrajectoryPlacementObservation=V("placedForceObservation")),R())))))
     return result
