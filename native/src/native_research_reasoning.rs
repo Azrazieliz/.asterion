@@ -7,7 +7,7 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use unicode_normalization::UnicodeNormalization;
 
-const ROLES:[&str;14]=["title","alias","franchise","parent","sequel","prequel","adaptation","spinOff","continuity","roster","affiliation","classification","transformation","identity"];
+const ROLES:[&str;15]=["title","alias","franchise","parent","sequel","prequel","adaptation","spinOff","continuity","roster","affiliation","classification","transformation","identity","portraitAttribution"];
 fn label(v:&Value)->Option<&str>{v.as_str().filter(|s|!s.trim().is_empty()&&s.len()<=2048&&!s.chars().any(char::is_control))}
 fn normalize(s:&str)->String{s.nfc().collect::<String>().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")}
 fn bounded(v:&Value,key:&str,max:u64)->Result<usize>{Ok(usize::try_from(v[key].as_u64().filter(|n|*n>0&&*n<=max).ok_or("E_RESOURCE: research policy extent")?)?)}
@@ -76,6 +76,23 @@ fn edge_scope<'a>(policy:&'a Value,claims:&'a [Value],comparisons:&[Value],b:&mu
 fn graph_evidence(edge:&Edge<'_>)->Value{
     json!({"role":edge.role,"sourceSha256":edge.source,"anchor":edge.claim["anchor"],"subject":edge.left,"object":edge.right,
         "contested":edge.contested,"sourceAssertion":edge.claim["assertion"],"lineage":edge.claim["lineageEvidence"]})
+}
+// A portrait association requires an actual E07 asserted relation with
+// a literal content digest or an exact acquired original locator. A title,
+// search snippet, filename or approximate name match cannot supply it.
+fn portrait_reference(edge:&Edge<'_>)->Option<&str>{
+    if edge.role!="portraitAttribution"||edge.contested||edge.claim["lineageEvidence"]["status"]!="pinned"{return None;}
+    if !matches!(edge.right["kind"].as_str(),Some("exact-literal"|"pinned-typed-value")){return None;}
+    let v=label(&edge.right["value"])?;
+    if v.len()==64&&v.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))||
+        v.starts_with("https://")||v.starts_with("http://"){Some(v)}else{None}
+}
+fn same_attributed_identity(member:&Edge<'_>,portrait:&Edge<'_>)->bool{
+    // Cross-source co-reference is established only by an exact pinned
+    // identity. Unpinned references must bind the same original mention.
+    if let (Some(a),Some(b))=(identity(member.right),identity(portrait.left)){return a==b;}
+    member.source==portrait.source&&member.right["kind"]=="local-source-mention"&&
+        portrait.left["kind"]=="local-source-mention"&&member.right["anchor"].is_object()&&member.right["anchor"]==portrait.left["anchor"]
 }
 fn add_goal(goals:&mut Vec<Value>,seen:&mut BTreeSet<String>,subject:&str,role:&str,kind:&str,policy:&Value,b:&mut Budget<'_>)->Result<()>{
     let phrases=policy["queryPhrases"].as_object().ok_or("E_TYPE: owned research query vocabulary")?;
@@ -201,6 +218,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         let name=endpoint(members[0].right).ok_or("E_EVIDENCE: actual roster member")?;
         let key=digest("research-provisional-character",&json!({"series":objective["seriesScope"],"member":group}),b)?;
         let mut aliases=BTreeSet::new();let mut affiliations=BTreeSet::new();let mut continuities=BTreeSet::new();let mut classes=BTreeSet::new();
+        let mut portrait_attributions=Vec::new();let mut portrait_conflicts=Vec::new();
         let mut evidence=members.iter().map(|e|graph_evidence(e)).collect::<Vec<_>>();
         let mut source_pins=members.iter().map(|e|e.source.to_owned()).collect::<BTreeSet<_>>();
         let mut lineages=BTreeSet::new();let mut pinned_ids=BTreeSet::new();let mut conflicts=Vec::new();let mut transforms=Vec::new();
@@ -213,6 +231,20 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         for e in &edges{
             b.charge(1,0)?;
             if !members.iter().any(|m|same(m.right,e.left)){continue;}
+            if e.role=="portraitAttribution"{
+                if e.contested{
+                    // Retain even a possible contradictory mention as
+                    // unresolved; never promote an image over a dispute.
+                    portrait_conflicts.push(graph_evidence(e));
+                }else if members.iter().any(|m|same_attributed_identity(m,e)){
+                    if let Some(reference)=portrait_reference(e){
+                        let mut row=graph_evidence(e);row["exactReference"]=json!(reference);
+                        row["identityBinding"]=json!(if identity(e.left).is_some(){"pinned-correspondence"}else{"exact-original-mention"});
+                        portrait_attributions.push(row);
+                    }
+                }
+                continue;
+            }
             if !matches!(e.role,"alias"|"affiliation"|"classification"|"continuity"|"transformation"|"identity"){continue;}
             if e.contested{conflicts.push(graph_evidence(e));continue;}
             if let Some(value)=endpoint(e.right){match e.role{
@@ -225,6 +257,9 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         for (role,missing) in [("alias",aliases.is_empty()),("affiliation",affiliations.is_empty()),("classification",classes.len()!=1),
             ("continuity",continuities.is_empty()),("transformation",transforms.is_empty()),("identity",pinned_ids.len()!=1)]{
             if missing||conflicts.iter().any(|r|r["role"]==role){add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),role,"text",policy,b)?;}
+        }
+        if (portrait_attributions.is_empty()||!portrait_conflicts.is_empty())&&policy["queryPhrases"].get("portraitAttribution").is_some(){
+            add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),"portraitAttribution","text",policy,b)?;
         }
         add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),"portrait","image",policy,b)?;
         let existing=catalog.get(&key).cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
@@ -252,6 +287,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         let mut candidate=json!({"key":key,"name":name,"aliases":aliases,"affiliations":affiliations,"classification":if classes.len()==1{json!(classes.first())}else{Value::Null},
             "classificationAlternatives":classes,"continuity":continuities,"franchise":objective["seriesScope"],"transformations":transforms,"identityConfidence":identity_confidence,
             "identityAlternatives":pinned_ids,"visualConfidence":visual,"portraits":portraits,"canonicalMatches":existing,
+            "portraitAttributions":portrait_attributions,"portraitAttributionConflicts":portrait_conflicts,
             "evidence":evidence,"sourcePins":source_pins,"independentLineages":lineages,"unresolved":conflicts,"previouslyExcluded":previously_excluded,"possiblePriorExclusion":possible_exclusion,
             "decision":"undecided","ownerAuthorized":false});
         candidate["recommendation"]=if previously_excluded{json!({"suggestion":"exclude","reason":"prior-owner-exclusion","ownerAuthorized":false})}else if possible_exclusion{json!({"suggestion":"undecided","reason":"possible-prior-owner-exclusion-review-required","ownerAuthorized":false})}else{preference(&candidate,preferences)};
@@ -284,10 +320,15 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
                 let relevance=subject.split_whitespace().filter(|token|metadata.contains(token)).count();
                 let domain=hit["sourceGroup"].as_str().unwrap_or("");
                 let reuse=acquired.iter().filter(|v|v["sourceGroup"]==domain).count();
-                ranked.push((relevance,std::cmp::Reverse(reuse),std::cmp::Reverse(locator),hit));
+                // Source-derived exact original references take precedence over
+                // metadata resemblance, but retrieval never verifies them.
+                let attributed=goal["role"]=="portrait"&&candidates.iter().any(|candidate|
+                    goal["subject"]==format!("{reference} {}",candidate["name"].as_str().unwrap_or(""))&&
+                    candidate["portraitAttributions"].as_array().is_some_and(|rows|rows.iter().any(|r|r["exactReference"]==locator)));
+                ranked.push((attributed,relevance,std::cmp::Reverse(reuse),std::cmp::Reverse(locator),hit));
             }
-            ranked.sort_by(|a,b|(b.0,b.1,b.2).cmp(&(a.0,a.1,a.2)));
-            if let Some((_,_,_,hit))=ranked.first(){
+            ranked.sort_by(|a,b|(b.0,b.1,b.2,b.3).cmp(&(a.0,a.1,a.2,a.3)));
+            if let Some((_,_,_,_,hit))=ranked.first(){
                 next=json!({"kind":"acquire","goal":goal["key"],"media":goal["kind"],"locator":hit["locator"],"discoveryPin":result["pin"],"hit":hit["id"]});
                 break 'goals;
             }
