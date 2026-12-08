@@ -292,7 +292,7 @@ pub struct NativeSession {
     external_memory:Arc<std::sync::atomic::AtomicU64>,
 }
 impl NativeSession {
-    fn opening_limits(options:&Value)->Result<Limits>{
+    pub(super) fn opening_limits(options:&Value)->Result<Limits>{
         if let Some(value)=options.get("budget"){Ok(serde_json::from_value::<Limits>(value.clone())?)}
         else{let mut limits=Limits::default();limits.work=100_000_000;Ok(limits)}
     }

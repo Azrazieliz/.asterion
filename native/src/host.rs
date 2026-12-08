@@ -43,6 +43,12 @@ fn get(id: u64) -> Result<Arc<Host>> {
         .ok_or_else(|| "E_HANDLE: closed".into())
 }
 pub fn open(path: &str, options: &Value) -> Result<u64> {
+    open_scoped(path,options,None)
+}
+fn open_scoped(path:&str,options:&Value,mut opening:Option<(&mut crate::operative::Budget<'_>,u64)>)->Result<u64>{
+    // Format probing reads at most its fixed 32-byte prefix. Admit it before
+    // opening (and before the legacy create path could mutate its target).
+    if let Some((budget,_))=opening.as_mut(){budget.charge(1,32)?;}
     if let Some(create) = options.get("create") {
         if !create.is_object() || options["edit"] != true {
             return Err("E_PERMISSION: explicit edit grant required for creation".into());
@@ -56,7 +62,17 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
         crate::Package::create_blank(Path::new(path), id, profile)?;
     }
     let s=if crate::native_session::recognizes(Path::new(path))?{
-        HostSession::Native(crate::native_session::NativeSession::open(Path::new(path),options)?)
+        let native=match opening{
+            Some((b,owner_memory))=>{
+                let mut native=crate::native_session::NativeSession::open_metered(Path::new(path),options,b)?;
+                // FFI copies disappear at the end of open. They narrow only
+                // the admitted opening workspace, not every future request.
+                native.host_limits.memory_bytes=owner_memory;
+                native
+            },
+            None=>crate::native_session::NativeSession::open(Path::new(path),options)?,
+        };
+        HostSession::Native(native)
     }else{
         let dependencies = options
             .get("dependencies")
@@ -83,6 +99,27 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
         }),
     );
     Ok(id)
+}
+/// Native FFI open spends one grant from conversion/parse through the actual
+/// trusted neutral open. This leaves the legacy package reader contractual
+/// behavior unchanged and does not treat it as native metered I/O.
+pub(crate) fn open_wire(explicit_path:Option<&str>,bytes:&[u8],source_memory:u64,transfer_work:u64)->Result<u64>{
+    let cancel=AtomicBool::new(false);
+    let mut parse=crate::operative::Limits::default();
+    parse.memory_bytes=parse.memory_bytes.checked_sub(source_memory).ok_or("E_RESOURCE_EXHAUSTED: FFI open input and JSON parser")?;
+    parse.work=parse.work.checked_sub(transfer_work).ok_or("E_RESOURCE_EXHAUSTED: FFI open conversion and parser work")?;
+    let(options,parser_work)=parse_json_metered(bytes,parse,&cancel)?;
+    let path=explicit_path.or_else(||options.get("path").and_then(Value::as_str)).ok_or("E_TYPE: host package path")?;
+    let limits=crate::native_session::NativeSession::opening_limits(&options)?;
+    let memory=limits.memory_bytes;
+    // The native opener already counts the actual options tree. Reserve the
+    // extra wire, transfer and small handle-encoding copies exactly once.
+    let wire_memory=(bytes.len()as u64).checked_add(source_memory)
+        .and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: wire open workspace")?;
+    let available=memory.checked_sub(wire_memory).filter(|n|*n>=65536).ok_or("E_RESOURCE_EXHAUSTED: FFI wire and native open workspace")?;
+    let mut budget=crate::operative::Budget::new(limits,&cancel);
+    budget.charge(parser_work.checked_add(transfer_work).and_then(|n|n.checked_add(8)).ok_or("E_LIMIT: FFI open work")?,0)?;
+    budget.with_memory_cap(available,|b|open_scoped(path,&options,Some((b,memory))))
 }
 #[cfg(target_os="android")]
 pub(crate) fn bind_embedded_library(id:u64,port:crate::native_session::library_port::EmbeddedLibrary)->Result<()>{
@@ -497,8 +534,7 @@ pub extern "C" fn ast_abi_version() -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn ast_open(data: *const u8, len: usize) -> AstBuffer {
     guard(|| {
-        let q=parse_control(input(data,len)?.as_bytes())?;
-        let id = open(q["path"].as_str().ok_or("E_TYPE")?, &q)?;
+        let id=open_wire(None,input(data,len)?.as_bytes(),0,0)?;
         Ok(serde_json::to_vec(&json!({"handle":id}))?)
     })
 }
@@ -899,6 +935,15 @@ mod deferred_control_admission_tests{
         assert_eq!(complete["revision"],"a".repeat(64));
         assert_eq!(budget.read_bytes,13);assert_eq!(budget.work,135);
         assert!(budget.output_bytes>800);assert!(budget.output_bytes<=COMPLETION_WIRE+800);
+        Ok(())
+    }
+
+    #[test]
+    fn native_wire_open_cannot_reuse_the_ingress_work_grant()->Result<()>{
+        let bad=serde_json::to_vec(&json!({"budget":{"work":1,"read_bytes":10000,
+            "output_bytes":1024,"memory_bytes":1000000,"depth":64,"branches":10}}))?;
+        let refused=open_wire(Some("unopened-fixture-path"),&bad,4096,7).unwrap_err();
+        assert!(refused.to_string().contains("E_RESOURCE_EXHAUSTED"));
         Ok(())
     }
 

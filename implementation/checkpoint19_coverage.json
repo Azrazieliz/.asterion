@@ -21064,7 +21064,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "bfe087f47c5162bced226cb5802ce3068e22bc04",
+    "sourceCheckpointParent": "56b89d52b2af5c078fcd8c2c9f2553c1c43774ee",
+    "physicalOpenFfi": "String conversion, parsing, format probing and native opening share one host grant.",
     "standaloneEngineCompletion": "Actual engine output denial preserves known durable file, task and evolution completions.",
     "standaloneDurableWire": "Reply interruption cannot erase a confirmed standalone durable outcome.",
     "selectiveReadAggregate": "Budget covers all simultaneously retained selected chunks and the next verifier allocation.",

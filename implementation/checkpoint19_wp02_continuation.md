@@ -123,3 +123,7 @@ The standalone host admits a compact completion envelope and wire room before mu
 ## ASRC-010/011: durable outcome through engine publication tails
 
 Connected construction/staging/publication and task/evolution request tails admit bounded completion space before effects and use exact compact results when richer reporting fails after durable promotion. Fallible candidate profile inspection happens before replacing its target. The source fixture models output cancellation after the effect without refunding resource charges.
+
+## ASRC-010: C/JNI native opening grant
+
+The actual C and JNI open paths account for initial conversion, bounded format probing and typed NativeSession opening under one request. Temporary copies narrow actual opening capacity without permanently reducing the requested session ceiling. A deferred low-work fixture rejects before probing I/O; no build or runtime work ran.

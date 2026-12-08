@@ -53,9 +53,15 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_open0(
     opts: JString,
 ) -> jlong {
     boundary(env, |e| {
+        let(path_memory,path_work)=string_extent(e,&path,64<<10)?;
+        let(opts_memory,opts_work)=string_extent(e,&opts,4<<20)?;
+        let memory=path_memory.checked_add(opts_memory).ok_or("E_LIMIT: JNI open inputs")?;
+        let work=path_work.checked_add(opts_work).ok_or("E_LIMIT: JNI open input conversion")?;
+        let opening=crate::operative::Limits::default();
+        if memory>opening.memory_bytes||work>opening.work{return Err("E_RESOURCE_EXHAUSTED: JNI open conversion".into());}
         let path=bounded_string(e,&path,64<<10)?;
         let opts=bounded_string(e,&opts,4<<20)?;
-        Ok(host::open(&path, &host::parse_control(opts.as_bytes())?)? as jlong)
+        Ok(host::open_wire(Some(&path),opts.as_bytes(),memory,work)? as jlong)
     })
 }
 #[no_mangle]
