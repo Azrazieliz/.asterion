@@ -36,7 +36,7 @@ def _request(value,replacement):
     return {key:_request(child,replacement) for key,child in value.items()}
 
 
-def tiled_program(profile,namespace,plan,operations):
+def tiled_program(profile,namespace,plan,operations,*,embedded=False):
     p=tiling_policy(plan["high_resolution"],plan["extent"],plan["codec_factor"])
     entries={key:operations[name] for key,name in plan["entries"].items()}
     if not {"context","construction_labels","construction_fields","flow","flow_source","codec","tile_retain","edit_tile_retain","tiles_export","hires_source_decode","source_codec","edit_localization"}<=entries.keys():
@@ -47,7 +47,7 @@ def tiled_program(profile,namespace,plan,operations):
     call=lambda name,*args:Call("hires."+name,*args)
     invoke=lambda name,inputs:G(native_invocation(namespace,entries[name],inputs),"/result")
     height,width=plan["extent"];factor=plan["codec_factor"];overlap=p["overlapPixels"];sx,sy=width-overlap,height-overlap
-    latent=plan["latent_shape"];channels,lh,lw=latent[1:];context=V("taskContext");captured=I("/request")
+    latent=plan["latent_shape"];channels,lh,lw=latent[1:];context=V("taskContext");captured=V("selectedRequest") if embedded else I("/request")
     # A compatible clipped or imported source is read through the existing
     # immutable resource grant. PNG/JPEG/WebP conditioning transfers only the bounded
     # tensor and original digest, not a JSON tree of the compressed original.
@@ -72,11 +72,13 @@ def tiled_program(profile,namespace,plan,operations):
             maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]) if extent is None else extent,conditioningChannels=C(plan["source_conditioning_channels"]),
             window=C(None),origin=origin,outputCanvas=canvas)
 
-    defaults={name:T(Q("eq",G(captured,"/"+name,C(None)),C(None)),C(value),G(captured,"/"+name)) for name,value in plan["request_defaults"].items()}
-    define("request",[],Merge(captured,R(**defaults)));request=call("request")
-    state=V("state");prior=G(context,"/continuation",C(None));first=Q("eq",prior,C(None))
+    incoming=V("captured")
+    defaults={name:T(Q("eq",G(incoming,"/"+name,C(None)),C(None)),C(value),G(incoming,"/"+name)) for name,value in plan["request_defaults"].items()}
+    define("request",["captured"],Merge(incoming,R(**defaults)));request=V("request")
+    state=V("state");prior=V("selectedContinuation") if embedded else G(context,"/continuation",C(None));first=Q("eq",prior,C(None))
     scope={"op":"digest","domain":"owned-authenticated-native-high-resolution/v1","value":R(entry=G(context,"/entry"),operation=C(plan["operation"]),request=request,
-        context=G(context,"/context"),pins=G(context,"/pins"),dependencies=G(context,"/dependencyFingerprints"),policy=C(p),numericPolicy=G(context,"/numericPolicy"))}
+        context=G(context,"/context"),pins=G(context,"/pins"),dependencies=G(context,"/dependencyFingerprints"),policy=C(p),numericPolicy=G(context,"/numericPolicy"),
+        studySide=V("studySide") if embedded else C(None))}
     integer=lambda v:G({"op":"rational","value":v},"/numerator")
     maximum=lambda a,b:T(Q("gt",a,b),a,b)
     minimum=lambda a,b:T(Q("lt",a,b),a,b)
@@ -242,7 +244,7 @@ def tiled_program(profile,namespace,plan,operations):
             correctionCandidateConstructed=V("active"),featureLocalizationRetained=Both(V("active"),feature_mode),localReferenceConditioned=Q("ne",V("localReference"),C(None))))],
         R(state=Merge(state,R(index=Z("add",G(state,"/index"),C(1)),editSource=V("editSource"),tiles=Concat(G(state,"/tiles"),List(V("tile"))),
             artifacts=Concat(G(state,"/artifacts"),List(V("artifact"))))),artifact=V("artifact")))
-    define("step",["state","scope","sourceBand"],step)
+    define("step",["state","scope","sourceBand","request"],step)
     handles=G(context,"/artifacts/artifacts")
     blocks=Map(G(state,"/tiles"),L([
         ("artifacts",Filter(G(state,"/artifacts"),Q("eq",G(V("item"),"/id"),G(V("tile"),"/id")))),
@@ -259,7 +261,7 @@ def tiled_program(profile,namespace,plan,operations):
         tileExtent=C([width,height]),overlap=C(overlap),tiles=V("blocks"),
         edit=T(Q("eq",G(state,"/edit",C(None)),C(None)),C(None),Merge(G(state,"/edit"),G(state,"/editSource"))))))),
         ("result",_request(final,request))],Merge(V("result"),R(artifacts=Concat(G(V("result"),"/artifacts"),G(state,"/artifacts")))))
-    stage=L([("scope",scope),("request",request),
+    stage=L([("request",call("request",captured)),("scope",scope),
         ("state",T(first,call("initialize",request),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.high-resolution-continuation/1")),Q("eq",G(prior,"/scope"),V("scope"))),
             G(prior,"/image"),"authenticated-image-continuation-and-exact-dependency-scope"))),
         ("complete",Both({"op":"not","value":first},Q("eq",G(state,"/index"),G(state,"/count")))),
@@ -268,13 +270,18 @@ def tiled_program(profile,namespace,plan,operations):
                 maximum(C(1),Z("add",C(1),Z("div",maximum(C(0),Z("sub",Z("div",C(p["maximumPixels"]),C(height)),C(width))),C(sx)))))),C(1)))),
         ("sourceBand",T(Q("gt",V("batchCount"),C(0)),call("sourceBand",state,V("batchCount")),C(None))),
         ("step",Fold(Range(C(0),V("batchCount")),R(state=state,artifact=C(None)),
-            call("step",G(V("acc"),"/state"),V("scope"),V("sourceBand")))),
+            call("step",G(V("acc"),"/state"),V("scope"),V("sourceBand"),request))),
         ("result",T(V("complete"),finish,R(state=C("high-resolution-candidate-in-progress"),objects=C([]),outputs=C([]),
             artifacts=G(V("step"),"/state/artifacts"),completedTiles=G(V("step"),"/state/index"),totalTiles=G(state,"/count"))))],
         R(protocol=C("asterion.continuation/1"),status=T(V("complete"),C("completed"),C("yielded")),
             phase=T(V("complete"),C("complete-native-tiled-image"),T(first,C("retained-global-image-composition"),C("retained-native-image-detail-band"))),
             nativeState=V("result"),continuation=T(V("complete"),C(None),R(schema=C("asterion.high-resolution-continuation/1"),scope=V("scope"),image=G(V("step"),"/state"))),
             retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))
+    if embedded:
+        # The outer study checks the one live task authority. Its selected
+        # side, request and prior state are explicit inputs to this stage,
+        # not a forged nested taskContext or a second scheduling service.
+        return functions,stage
     authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),Q("eq",G(context,"/protocol"),C("asterion.task-context/1")),Q("eq",G(context,"/authenticated"),C(True)),
         Q("eq",G(context,"/entry/mechanism"),C(plan["mechanism_identity"])),Q("eq",G(context,"/entry/namespace"),C(namespace)),
         Q("eq",G(context,"/entry/revision"),G(captured,"/revision")),Q("eq",G(context,"/request"),I("/request")),Q("eq",G(context,"/context"),I("/context")),
