@@ -338,6 +338,7 @@ impl Axis{
     fn center(&self,dest:usize)->f64{self.begin as f64+(dest as f64+0.5)*self.ratio-0.5}
     fn destinations(&self,source:usize)->std::ops::Range<usize>{
         if source<self.begin||source>=self.end{return 0..0;}
+        if self.ratio==1.{let index=source-self.begin;return index..index+1;}
         let s=source as f64+0.5-self.begin as f64;let support=3.*self.scale;
         // A conservative one-index margin avoids excluding a nonzero tap
         // due to floating-point rounding; weight() discards zero support.
@@ -346,6 +347,7 @@ impl Axis{
         first.min(self.output)..end.min(self.output)
     }
     fn weight(&self,source:usize,dest:usize)->f64{
+        if self.ratio==1.{return if source==self.begin+dest{1.}else{0.};}
         lanczos((source as f64-self.center(dest))/self.scale)/self.normal[dest]
     }
 }
