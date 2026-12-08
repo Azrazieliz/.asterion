@@ -137,7 +137,7 @@ fn mask_at(runs:&[MaskRun],x:usize,y:usize)->u16{
     let r=runs[at-1];if r.y==y&&x<r.end{r.weight}else{0}
 }
 struct EditSelection{regions:Vec<Rect>,protected:Vec<Rect>,mask:Vec<MaskRun>,protected_mask:Vec<MaskRun>,
-    feather:usize,source_depth:usize,srgb_intent:Option<u8>,profile:Option<(Vec<u8>,image_color::ColorTransform)>,feature:bool,reserved:u64}
+    feather:usize,source_depth:usize,srgb_intent:Option<u8>,profile:Option<(Vec<u8>,image_color::ColorTransform)>,png_color:Option<(image_color::PngColor,image_color::ColorTransform)>,feature:bool,reserved:u64}
 impl EditSelection{
     fn parse(value:&Value,canvas:[usize;2],bitdepth:usize,b:&mut Budget<'_>)->Result<Self>{
         if value["schema"]!="asterion.image-region-correction/1"{return Err("E_TYPE: explicit native image region correction".into());}
@@ -185,7 +185,12 @@ impl EditSelection{
             let transform=image_color::ColorTransform::new(&raw)?;
             Some((raw,transform))
         };
-        Ok(Self{regions,protected,mask,protected_mask,feather,source_depth,srgb_intent,profile,feature,reserved})
+        let png_color=if value["pngColor"].is_null(){None}else{
+            if profile.is_some()||srgb_intent.is_some(){return Err("E_CONFLICT: exact correction original PNG color authority".into());}
+            let color=image_color::PngColor::from_descriptor(&value["pngColor"])?;
+            b.charge(4096,0)?;Some((color,image_color::ColorTransform::new_png(color)?))
+        };
+        Ok(Self{regions,protected,mask,protected_mask,feather,source_depth,srgb_intent,profile,png_color,feature,reserved})
     }
     fn coverage(&self,x:usize,y:usize,b:&mut Budget<'_>)->Result<f64>{
         b.charge(u64::try_from(self.regions.len().checked_add(self.protected.len()).ok_or("E_LIMIT: selection work")?)?,0)?;
@@ -280,7 +285,8 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
             b.charge(u64::try_from(raw.len())?.checked_mul(32).ok_or("E_LIMIT: exact source ICC compression work")?,0)?;
             let profile=image_color::png_chunk_data(raw)?;
             chunk(b"iCCP",&profile,&mut writer,b)?;
-        }else if let Some(intent)=edit.srgb_intent{chunk(b"sRGB",&[intent],&mut writer,b)?;}
+        }else if let Some((color,_))=&edit.png_color{let(gamma,chrm)=color.chunks();chunk(b"gAMA",&gamma,&mut writer,b)?;chunk(b"cHRM",&chrm,&mut writer,b)?;}
+        else if let Some(intent)=edit.srgb_intent{chunk(b"sRGB",&[intent],&mut writer,b)?;}
     }
     else{chunk(b"sRGB",&[0],&mut writer,b)?;}
     let compression=count(&program["compressionLevel"])?;if compression>9{return Err("E_TYPE: actual PNG zlib compression level".into());}
@@ -302,7 +308,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
                 }
                 if coverage>0.&&(!edit.feature||classification==Some(1)){
                     let mut rgba=proposed.map(|n|f64::from(n)/65535.);
-                    if edit.srgb_intent.is_some()||edit.profile.is_some(){for i in 0..3{rgba[i]=linear(rgba[i]);}}
+                    if edit.srgb_intent.is_some()||edit.profile.is_some()||edit.png_color.is_some(){for i in 0..3{rgba[i]=linear(rgba[i]);}}
                     for i in 0..3{rgba[i]*=rgba[3];}
                     for i in 0..4{color[i]+=rgba[i]*w;}total+=w;values.push(rgba);
                 }
@@ -318,7 +324,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         if let(Some(edit),Some(base))=(&edit,original){
             if exact.is_none()&&coverage<1.{
                 let mut rgba=base.map(|n|f64::from(n)/65535.);
-                if let Some((_,transform))=&edit.profile{
+                if let Some(transform)=edit.profile.as_ref().map(|(_,t)|t).or_else(||edit.png_color.as_ref().map(|(_,t)|t)){
                     b.charge(1024,0)?;
                     let rgb=transform.linear([rgba[0],rgba[1],rgba[2]])?;
                     rgba[..3].copy_from_slice(&rgb);
@@ -330,7 +336,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         let mut encoded_rgb=[0.;3];
         if exact.is_none()&&color[3]>0.{
             let linear_rgb=[color[0]/color[3],color[1]/color[3],color[2]/color[3]];
-            encoded_rgb=if let Some((_,transform))=edit.as_ref().and_then(|e|e.profile.as_ref()){
+            encoded_rgb=if let Some(transform)=edit.as_ref().and_then(|e|e.profile.as_ref().map(|(_,t)|t).or_else(||e.png_color.as_ref().map(|(_,t)|t))){
                 b.charge(1024,0)?;
                 transform.source(linear_rgb)?
             }else if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){
@@ -359,6 +365,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let blend=if edit.as_ref().is_some_and(|e|e.profile.is_some()){"ICC-managed-extended-linear-srgb-premultiplied-alpha-partition-of-unity"}else if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){"untagged-source-code-value-premultiplied-alpha-partition-of-unity"}else{"linear-srgb-premultiplied-alpha-partition-of-unity"};
     let edit_metadata=edit.as_ref().map(|e|json!({"sourceBitDepth":e.source_depth,"srgbIntent":e.srgb_intent,
         "iccProfileSha256":e.profile.as_ref().map(|(raw,_)|{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))}),
+        "pngColorSha256":e.png_color.as_ref().map(|(v,_)|v.digest()),
         "localization":if e.feature{"acquired-feature"}else{"explicit"},"overlapFeatureClassificationChecked":e.feature,
         "protectedOrUnaffectedPixels":preserved,"selectedPixels":corrected,"protectedSourceCodesWrittenDirectly":true,
         "overlappingSourceCodesCheckedExactly":true,"independentOriginalComparison":"pending"}));
