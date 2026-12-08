@@ -2314,8 +2314,11 @@ continuation. No other branch is merged or changed.
   Hermite solver knots can now retain both velocities of a signed impulse:
   exact approaching and separating finite-envelope cells, native cubic
   raster, and signed spatial events all use the correct one-sided state.
-  The conventional alternate abstains until its actual two separate
-  tangents are verified. Automatic collision-time insertion, frictional
+  The conventional GLB uses separate incoming/outgoing Hermite slots for
+  direct translation, scale, and raw quaternion controls. The independent
+  decoder compares each whole segment with the correct start and end
+  derivatives. Changed derived surface and nonlinear rotation tangents
+  still abstain until their separate bases are independently verified. Automatic collision-time insertion, frictional
   discontinuities and periodic impact behavior remain open.
 
 ## Open entry points

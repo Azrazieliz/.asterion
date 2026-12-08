@@ -100,13 +100,26 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
         return Err(unsupported("the source duration must equal the final exported key"));
     }
     let states=row(&track["states"])?;
-    if states.iter().any(|state|state.get("outgoingVelocity").is_some()){
-        return Err(unsupported("one-sided interior impact tangents require their separately verified conventional cubic channels"));
-    }
     let segments=row(&track["segments"])?;
     let bindings=row(&track["bindings"])?;
     if states.len()!=source_times.len()||segments.len()!=states.len()-1||bindings.is_empty(){
         return Err("E_SHAPE: mechanical GLB states, clock, and coordinate bindings".into());
+    }
+    for state in states{
+        b.charge(1,c)?;
+        let Some(right)=state.get("outgoingVelocity") else {continue};
+        if !cubic{return Err(unsupported("physical one-sided tangents require the actual native cubic trajectory"));}
+        let left=row(&state["velocity"])?;let right=row(right)?;
+        if left.len()!=bindings.len()||right.len()!=bindings.len(){
+            return Err("E_SHAPE: complete source impact derivative extent".into());
+        }
+        for (coordinate,binding) in bindings.iter().enumerate(){
+            b.charge(24,c)?;
+            if number(&left[coordinate])?!=number(&right[coordinate])?&&(binding["kind"]=="component"||
+                matches!(binding["path"].as_str(),Some("rotation-axis-lift"|"rotation-log"|"rotation-log-factor"))){
+                return Err(unsupported("the derived surface or nonlinear rotation alternative needs independently reopened one-sided derivative bases"));
+            }
+        }
     }
     b.reserve(u64::try_from(byte_extent(&[source_times.len(),32])?)?)?;
     b.charge(u64::try_from(byte_extent(&[source_times.len(),128])?)?,c)?;
@@ -228,27 +241,27 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
         let defaults=if rotation&&joints[joint]["rotation"].is_null(){None}else{Some(row(&joints[joint][property])?)};
         let defaults=defaults.unwrap_or(&[]);
         if (!rotation||!defaults.is_empty())&&defaults.len()!=width{return Err("E_TYPE: complete default mechanical joint components".into());}
-        let mut values=Vec::new();let mut tangents=Vec::new();
-        values.try_reserve_exact(states.len())?;tangents.try_reserve_exact(states.len())?;
+        let mut values=Vec::new();let mut incoming=Vec::new();let mut outgoing=Vec::new();
+        values.try_reserve_exact(states.len())?;incoming.try_reserve_exact(states.len())?;outgoing.try_reserve_exact(states.len())?;
         for state in states{
-            b.charge(96,c)?;
+            b.charge(112,c)?;
             let q=row(&state["coordinates"])?;let v=row(&state["velocity"])?;
-            if q.len()!=bindings.len()||v.len()!=bindings.len(){return Err("E_SHAPE: mechanical GLB coordinate state width".into());}
-            let mut value=[0f32;4];let mut tangent=[0f32;4];
+            let right=row(state.get("outgoingVelocity").unwrap_or(&state["velocity"]))?;
+            if q.len()!=bindings.len()||v.len()!=bindings.len()||right.len()!=bindings.len(){return Err("E_SHAPE: mechanical GLB coordinate state width".into());}
+            let mut value=[0f32;4];let mut tangent=[0f32;4];let mut after=[0f32;4];
             for axis in 0..width{
                 value[axis]=if let Some(i)=axes[axis]{number(&q[i])? as f32}
                     else if let Some(default)=defaults.get(axis){number(default)? as f32}
                     else if rotation&&axis==3{1.}else{0.};
-                if let Some(i)=axes[axis]{tangent[axis]=number(&v[i])? as f32;}
-                if !value[axis].is_finite()||!tangent[axis].is_finite(){return Err(unsupported("coordinate or derivative is outside binary32"));}
+                if let Some(i)=axes[axis]{tangent[axis]=number(&v[i])? as f32;after[axis]=number(&right[i])? as f32;}
+                if !value[axis].is_finite()||!tangent[axis].is_finite()||!after[axis].is_finite(){return Err(unsupported("coordinate or derivative is outside binary32"));}
                 if property=="scale"&&value[axis]<=0.{return Err(unsupported("GLB scale key must be positive"));}
             }
             if rotation&&(value.iter().map(|v|f64::from(*v).powi(2)).sum::<f64>()-1.).abs()>1e-5{
                 return Err(unsupported("rotation keys need a common admitted unit-quaternion parameterization"));
             }
-            values.push(value);tangents.push(tangent);
+            values.push(value);incoming.push(tangent);outgoing.push(after);
         }
-        let(mut incoming,mut outgoing)=(tangents.clone(),tangents);
         if cubic{
             for (i,factor) in clock_scales.iter().enumerate(){
                 b.charge(16,c)?;
@@ -403,6 +416,38 @@ mod tests{
         }
         let (_,original_log)=super::super::glb(&mesh,&mut b,&c).unwrap();
         assert_eq!(original_log["independentLocalRotationChartBounds"][0]["exactNativeClock"],true);
+    }
+
+    #[test]
+    fn actual_glb_keeps_distinct_cubic_tangents_at_an_interior_impact(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<26);
+        let a=json!({"numerator":0,"denominator":1});let m=json!({"numerator":1,"denominator":1});
+        let z=json!({"numerator":2,"denominator":1});
+        let mut mesh=json!({"joints":[{"id":"body","translation":[2.,3.,4.]}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
+            "components":[{"id":"surface","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}],
+            "materials":[],"inverse_bind_matrices":[[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]],
+            "timeline":{"channels":[],"cloth":[],"times":[a,m,z],"duration":z,"coordinatePath":{
+                "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"cubic-hermite",
+                "states":[{"coordinates":[2.],"velocity":[-1.]},
+                          {"coordinates":[1.],"velocity":[-1.],"outgoingVelocity":[0.5]},
+                          {"coordinates":[1.5],"velocity":[0.5]}],
+                "bindings":[{"kind":"joint","id":"body","path":"translation","axis":0,"frame":"local","unit":"m"}],
+                "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":m,"units":"s"}},
+                            {"startTime":1.,"dt":1.,"sourceClock":{"start":m,"end":z,"units":"s"}}]}}});
+        let bytes=super::super::glb(&mesh,&mut b,&c).unwrap().0;
+        let conventional=gltf::Gltf::from_slice(&bytes).unwrap();
+        let animation=conventional.animations().next().unwrap();
+        let channel=animation.channels().find(|row|row.target().property()==gltf::animation::Property::Translation).unwrap();
+        let reader=channel.reader(|buffer|if buffer.index()==0{conventional.blob.as_deref()}else{None});
+        let Some(gltf::animation::util::ReadOutputs::Translations(values))=reader.read_outputs() else {panic!("translation sampler")};
+        let rows=values.collect::<Vec<_>>();
+        assert_eq!(rows[3],[-1.,0.,0.]);
+        assert_eq!(rows[4],[1.,3.,4.]);
+        assert_eq!(rows[5],[0.5,0.,0.]);
+        assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_ok());
+        mesh["timeline"]["coordinatePath"]["states"][1]["outgoingVelocity"][0]=json!(-1.);
+        assert!(verify_binary(&mesh,&bytes,&mut b,&c).is_err());
     }
 
     #[test]
@@ -1272,6 +1317,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             };
             if values.len()!=byte_extent(&[states.len(),span])?{return Err("E_EXPORT: decoded mechanical key/derivative extent changed".into());}
             let actual=|key:usize,slot:usize,axis:usize|f64::from(values[key*span+slot][axis]);
+            let outgoing_field=|key:usize|if states[key].get("outgoingVelocity").is_some(){"outgoingVelocity"}else{"velocity"};
             let expected=|key:usize,axis:usize,field:&str|->Result<f64>{
                 match axes[axis]{
                     Some(index)=>number(row(&states[key][field])?.get(index).ok_or("E_SHAPE: source mechanical state extent")?),
@@ -1296,7 +1342,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
                     if cubic&&!rotation&&i+1<states.len(){
                         let (source,encoded,_)=segment_scale(keys,&times,i)?;
                         let z=actual(i+1,centre,axis);let y=expected(i+1,axis,"coordinates")?;
-                        compare(a+encoded*actual(i,2,axis)/3.,x+source*expected(i,axis,"velocity")?/3.)?;
+                        compare(a+encoded*actual(i,2,axis)/3.,x+source*expected(i,axis,outgoing_field(i))?/3.)?;
                         compare(z-encoded*actual(i+1,0,axis)/3.,y-source*expected(i+1,axis,"velocity")?/3.)?;
                     }
                 }
@@ -1309,7 +1355,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
                     for axis in 0..4{
                         a[axis]=expected(i,axis,"coordinates")?;
                         z[axis]=expected(i+1,axis,"coordinates")?;
-                        before[axis]=if cubic{expected(i,axis,"velocity")?}else{(z[axis]-a[axis])/native_dt};
+                        before[axis]=if cubic{expected(i,axis,outgoing_field(i))?}else{(z[axis]-a[axis])/native_dt};
                         after[axis]=if cubic{expected(i+1,axis,"velocity")?}else{before[axis]};
                     }
                     let source_controls=quaternion_controls(a,z,before,after,native_dt);
