@@ -53,9 +53,29 @@ def review_policy(value):
             if set(row) != {"id","role","match","sourcePrefix","disposition","reason"} or not isinstance(row["reason"], str) or not row["reason"].strip():
                 raise OwnedFault("invalid_original_review", "Context disposition requires an actual independent reason")
             continue
-        if row.get("disposition") != "compare" or set(row) != {"id","role","match","sourcePrefix","disposition","outputPrefix","identities","task"}:
+        base_fields = {"id","role","match","sourcePrefix","disposition","outputPrefix","identities","task"}
+        if row.get("disposition") != "compare" or not base_fields <= set(row) or set(row) - base_fields - {"correspondence"}:
             raise OwnedFault("invalid_original_review", "Actual comparison binding required")
         pointer(row["outputPrefix"])
+        if "correspondence" in row:
+            correspondence = row["correspondence"]
+            if (not isinstance(correspondence, dict) or set(correspondence) != {"schema","evidence","rules"}
+                    or correspondence["schema"] != "asterion.native-preservation-correspondence/1"
+                    or not isinstance(correspondence["evidence"], list) or not correspondence["evidence"]
+                    or any(root not in value["evidence"] for root in correspondence["evidence"])
+                    or not isinstance(correspondence["rules"], list) or not 1 <= len(correspondence["rules"]) <= 4096):
+                raise OwnedFault("invalid_original_review", "Representation correspondence requires independent evidence and a bounded total map")
+            # The native verifier validates exact disjoint mappings, complete
+            # source coverage, invertibility and actual measured residuals.
+            for mapping in correspondence["rules"]:
+                if not isinstance(mapping, dict) or set(mapping) != {"sourcePointer","targetPointer","law"}:
+                    raise OwnedFault("invalid_original_review", "Explicit source and target native correspondence required")
+                for name in ("sourcePointer","targetPointer"):
+                    if mapping[name] != "":
+                        pointer(mapping[name])
+                if not isinstance(mapping["law"], dict) or mapping["law"].get("kind") not in (
+                        "exact", "keyed-rows", "semantic-symbol", "affine-coordinate"):
+                    raise OwnedFault("invalid_original_review", "Unknown independent correspondence law")
         task = row["task"]
         if (not isinstance(task, dict) or set(task) - {"derivative","operation","inputs","inputBindings","seed","maximumWork","memoryBytes","maximumDepth","maximumBranches"}
                 or task.get("derivative") != "K01" or not isinstance(task.get("operation"), str)
@@ -98,7 +118,7 @@ def selector_program(policy):
     task_id = concat(const("original-preservation/"),get(rule,"/id"))
     suffix = {"op":"text.slice","value":path,"start":length(prefix),"end":length(path)}
     compare_binding = record(role=get(fragment,"/role"),sourcePointer=path,task=task_id,
-        outputPointer=concat(get(rule,"/outputPrefix"),suffix),identities=get(rule,"/identities"))
+        outputPointer=concat(get(rule,"/outputPrefix"),suffix),identities=get(rule,"/identities"),correspondence=get(rule,"/correspondence",None))
     context_binding = require(compare("eq",get(fragment,"/contextEligible"),const(True)),
         record(sourcePointer=path,sourceDigest=get(fragment,"/digest"),reason=get(rule,"/reason")),
         "actual-context-eligible-original-fragment")
