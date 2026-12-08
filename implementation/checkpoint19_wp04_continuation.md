@@ -1184,6 +1184,14 @@ continuation. No other branch is merged or changed.
   certification or conventional embedded repeat. Protected pixels either
   stay exact or the request fails. Future fixtures were not executed.
 
+- E03 now welds two explicitly selected coincident open native boundary
+  rings within one component while retaining separate UV/render domains,
+  actual skin, attributes, and source topology lineage. Its independent
+  pre/post edge and vertex-link checks reject unplanned chords, duplicate
+  faces and nonmanifold joins. Existing decoded export gate still applies.
+  Noncoincident bridges and arbitrary Boolean edits remain outside this
+  operation. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

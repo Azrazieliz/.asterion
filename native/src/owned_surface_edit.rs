@@ -6,6 +6,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_topology_edit.rs"]mod topology_edit;
 #[path="owned_surface_local_collapse.rs"]mod local_collapse;
 #[path="owned_surface_edge_split.rs"]mod edge_split;
+#[path="owned_surface_boundary_weld.rs"]mod boundary_weld;
 
 fn rows<'a>(v:&'a Value,k:&str)->Result<&'a[Value]>{
     Ok(v[k].as_array().ok_or("E_TYPE: actual scoped surface array")?)
@@ -352,6 +353,10 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if scope["mode"]=="simplify-patch"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: local geometric simplification cannot import replacement geometry".into());}
         return local_collapse::simplify(source,scope,&request["surfaceRequirements"],b,c);
+    }
+    if scope["mode"]=="weld-boundaries"{
+        if !request["proposal"].is_null(){return Err("E_SCOPE: exact boundary welding cannot import replacement geometry".into());}
+        return boundary_weld::apply(source,scope,&request["surfaceRequirements"],b,c);
     }
     if scope["mode"]=="split-edge"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: exact edge splitting cannot import replacement geometry".into());}
