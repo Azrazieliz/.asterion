@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-08 23:24 UTC)
+## Current source continuation (2026-12-08 23:32 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `78c5d7ba8e0295fba76bd13c30bc57d32a6cc708`.
+this update: `d65d49ae6469d391b29b161c28f1527b86088094`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3107,3 +3107,19 @@ fixtures distinguish intentional external work from gain manufactured
 by advection and exercise the same exact stage join. This is a scoped
 mechanical-energy observable, not general fluid coupling or proof of
 all thermodynamic behavior.
+
+### Preserve actual position morphs through exact topological subdivision
+
+Scoped E03 midpoint refinement can explicitly preserve an existing linear
+position-morph basis. It proves identical signed native morph endpoints
+for both retained render aliases of a seam, blends each actual position
+coefficient under native and binary32 exactness, and keeps target order,
+weights and original topology authority. Normal/tangent morphs, other
+nonlinear pose channels and unsupported attachments still require their
+own remaps. Independent conventional opening enumerates every actual
+position-delta accessor and default weight, then rederives the exact
+midpoint for every retained render alias from the reopened values. Even
+a substituted midpoint copied into both native metadata and conventional
+coefficients fails the independent affine check. Future fixture source
+covers no-grant, conflicting original seam, substituted targets and
+weights. No runtime or creative acceptance was performed.

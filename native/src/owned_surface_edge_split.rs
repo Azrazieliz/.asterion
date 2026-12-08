@@ -107,6 +107,9 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     let preserve_chain=match edits[0].get("preserveFeatureChain"){
         None=>false,Some(v)=>v.as_bool().ok_or("E_SCOPE: explicit native retained feature refinement")?,
     };
+    let preserve_morph=match edits[0].get("preservePositionMorphs"){
+        None=>false,Some(v)=>v.as_bool().ok_or("E_SCOPE: explicit preserved affine position morph transfer")?,
+    };
     let cap=usize::try_from(exact_u64(&scope["maximumInsertedVertices"])?)?;
     if !(1..=2).contains(&cap){return Err("E_LIMIT: a manifold split needs up to two admitted render aliases".into());}
     let labels=rows(&selection[0],"faceLabels")?;
@@ -125,7 +128,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     }
     let (part_index,part)=found.ok_or("E_SCOPE: pinned split component is absent")?;
     for (value,keys) in [(source,&["timeline","animations","motion","poseChannels"][..]),
-        (part,&["morphTargets","morph_targets","morphWeights","morph_weights","poses","poseChannels","poseSamples","finalWorldDeformation","mechanicalTrajectory","vertexDeltas"][..])]{
+        (part,&["poses","poseChannels","poseSamples","finalWorldDeformation","mechanicalTrajectory","vertexDeltas"][..])]{
         for key in keys{
             if nonempty(&value[*key]){return Err("E_CAPABILITY: current scoped split does not remap an authored dynamic vertex field".into());}
         }
@@ -136,6 +139,30 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
         return Err("E_CAPABILITY: use an explicit authority-preserving remap for retained semantic surface locators".into());
     }
     let positions=rows(part,"vertices")?;let n=positions.len();let faces=rows(part,"triangles")?;
+    let morph_keys=["morphTargets","morph_targets"].into_iter().filter(|k|part.get(*k).is_some()).collect::<Vec<_>>();
+    let morph_scope=part.get("morphTargets").or_else(||part.get("morph_targets"));
+    let targets=morph_scope.map(|v|v.as_array().ok_or("E_SCOPE: exact original native morph catalog")).transpose()?
+        .map(Vec::as_slice).unwrap_or(&[]);
+    let weights=part.get("morphWeights").or_else(||part.get("morph_weights"));
+    let declared_weights=weights.map(|v|v.as_array().filter(|v|v.len()==targets.len()).ok_or("E_BINDING: original position morph weights")).transpose()?;
+    if preserve_morph!=!targets.is_empty()||targets.len()>256
+        ||part.get("morphTargets").zip(part.get("morph_targets")).is_some_and(|(a,z)|a!=z)
+        ||part.get("morphWeights").zip(part.get("morph_weights")).is_some_and(|(a,z)|a!=z){
+        return Err("E_SCOPE: preserve an actually authorized and unambiguous original native position-morph basis".into());
+    }
+    for w in declared_weights.into_iter().flatten(){
+        b.charge(12,c)?;
+        if !w.as_f64().is_some_and(|v|v.is_finite()&&(v as f32).is_finite()){
+            return Err("E_BINDING: finite portable weights of actual authored position morphs".into());
+        }
+    }
+    for target in targets{
+        b.charge(32,c)?;
+        if target.as_object().is_none_or(|m|m.keys().any(|key|!matches!(key.as_str(),"id"|"positions")))||
+            rows(target,"positions")?.len()!=n{
+            return Err("E_SCOPE: actual affine position morphs, not unverified tangent or normal remapping".into());
+        }
+    }
     let topology=rows(part,"topologyVertices")?;let uv_ids=rows(part,"uvVertices")?;let source_vertices=rows(part,"sourceVertexWeights")?;
     let vertex_normals=rows(part,"normals")?;let primary_uv=rows(part,"uv")?;
     if [topology,uv_ids,source_vertices,vertex_normals,primary_uv].iter().any(|row|row.len()!=n){
@@ -176,6 +203,8 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
             }
         }
     }
+    b.reserve(u64::try_from(targets.len())?.checked_mul(1024).ok_or("E_LIMIT: actual retained split morph witnesses")?)?;
+    let mut morph_witnesses=vec![None;targets.len()];
     let mut incidents=BTreeMap::<usize,([usize;3],usize,[usize;2])>::new();
     let mut edge_directions=BTreeSet::new();let mut seen_roles=BTreeSet::new();
     let mut canonical_positions=None;let mut canonical_sources=None;let mut canonical_skin=None;
@@ -302,6 +331,18 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
                 }
             }else{push(output,"colors",array_blend_4(colors,b)?)?;}
         }
+        for (slot,target) in targets.iter().enumerate(){
+            b.charge(128,c)?;
+            let deltas=rows(target,"positions")?;
+            let endpoints=[finite::<3>(&deltas[a])?,finite::<3>(&deltas[z])?];
+            if morph_witnesses[slot].replace(endpoints).is_some_and(|prior|prior!=endpoints){
+                return Err("E_BINDING: original native morph disagrees at an actual seam alias of the selected edge".into());
+            }
+            let midpoint=blend(endpoints[0],endpoints[1],b,c)?;
+            for &key in &morph_keys{
+                push(&mut output[key][slot],"positions",json!(midpoint))?;
+            }
+        }
         aliases.insert(edge,index);new_topologies.push(next_topology);new_uvs.push(uv_id);
         vertex_receipts.push(json!({"previousRenderEdge":edge,"renderVertex":index,"topologyVertex":next_topology,"uvVertex":uv_id}));
     }
@@ -395,6 +436,13 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     output["sourceFaces"]=Value::Array(final_sources);
     if material.is_some(){output["faceMaterials"]=Value::Array(final_materials);}
     if ownership.is_some(){output["faceOwnership"]=Value::Array(final_owners);}
+    if preserve_morph{
+        b.reserve(4096)?;
+        if output["surfacePositionMorphRefinements"].is_null(){output["surfacePositionMorphRefinements"]=json!([]);}
+        let record=json!({"schema":"asterion.native-affine-position-morph-refinement/1","priorTopologyEdge":selected,
+            "insertedTopologyVertex":next_topology,"targetCount":targets.len(),"actualRenderAliases":vertex_receipts});
+        push(output,"surfacePositionMorphRefinements",record)?;
+    }
     if !result["extras"].is_null()&&!result["extras"].is_object(){return Err("E_TYPE: actual retained E03 export correspondence extension".into());}
     result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":
         rows(&result,"components")?.iter().map(|part|{
@@ -403,13 +451,16 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
             if !part["surfaceFeatureRefinements"].is_null(){
                 row["refinedFeatures"]=part["surfaceFeatureRefinements"].clone();
             }
+            if !part["surfacePositionMorphRefinements"].is_null(){
+                row["positionMorphRefinements"]=part["surfacePositionMorphRefinements"].clone();
+            }
             row
         }).collect::<Vec<_>>()});
     Ok(json!({"asset":result,"changedVertices":0,"insertedVertices":aliases.len(),"topologyChanges":[
         {"component":target,"operation":"exact-topology-edge-midpoint-subdivision","priorTopologyEdge":selected,"newTopologyVertex":next_topology,
             "renderAliases":vertex_receipts,"changedFaceIncidence":edited_faces,"retainedFaceIndicesBeforeAfter":retained_faces,
             "actualSplitEdgeIncidences":[left,right],"positionField":"unchanged in native and conventional coordinates",
-            "protectedFeatureRefinement":refinement,
+            "protectedFeatureRefinement":refinement,"exactPreservedPositionMorphTargets":targets.len(),
             "scope":"original feature locus protected; static straight edge and same-palette articulation only"}],
         "untargetedState":"original vertices and unselected face fields retained without recomputation","authority":"pinned-prior-native-surface"}))
 }
@@ -496,6 +547,25 @@ mod tests{
         let mut failed=req;
         failed["surfaceRequirements"]["components"][0]["featureEdges"][0]["allowExactEdgeSubdivision"]=json!(false);
         assert!(super::super::apply(&failed,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn retained_position_morph_basis_is_affine_in_both_actual_seam_aliases(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<27);
+        let mut req=request();
+        req["source"]["components"][1]["morphTargets"]=json!([{"id":"fold",
+            "positions":[[0.,0.,0.],[0.,0.,0.5],[0.,0.,0.],[0.,0.,0.5],[0.,0.,0.],[0.,0.,0.]]}]);
+        req["source"]["components"][1]["morphWeights"]=json!([0.25]);
+        assert!(super::super::apply(&req,&mut b,&c).is_err());
+        req["scope"]["edgeSplits"][0]["preservePositionMorphs"]=json!(true);
+        let result=super::super::apply(&req,&mut b,&c).unwrap();
+        let part=&result["asset"]["components"][1];
+        assert_eq!(part["morphTargets"][0]["positions"][6],json!([0.,0.,0.25]));
+        assert_eq!(part["morphTargets"][0]["positions"][7],json!([0.,0.,0.25]));
+        assert_eq!(part["morphWeights"],json!([0.25]));
+        assert_eq!(part["surfacePositionMorphRefinements"][0]["targetCount"],1);
+        req["source"]["components"][1]["morphTargets"][0]["positions"][3][2]=json!(0.75);
+        assert!(super::super::apply(&req,&mut b,&c).is_err());
     }
 
 }

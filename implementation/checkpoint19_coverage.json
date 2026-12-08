@@ -21368,7 +21368,11 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "7e5723e545a0fff6fb6a4474f25b4b3b9a6d84d7",
+      "current_verified_checkpoint_before_source_update": "d65d49ae6469d391b29b161c28f1527b86088094",
+      "direct_2d_original_occlusion_footprint": "15d87e07ffdb6a4081804be5f94542f66b153d69",
+      "protected_native_feature_chains_and_reopened_observation": "55e9b05404624420da79c351ce8b83f5a679bb67",
+      "native_pose_bound_diffuse_environment": "78c5d7ba8e0295fba76bd13c30bc57d32a6cc708",
+      "liquid_energy_source_and_dissipation_observation": "d65d49ae6469d391b29b161c28f1527b86088094",
       "authored_nonperiodic_liquid_recovery": "7e5723e545a0fff6fb6a4474f25b4b3b9a6d84d7",
       "registered_native_surface_differential_reconstruction": "37307f530de4cf2bb65efcc209479b3500067c95",
       "stationary_original_baffles_and_independent_compartment_ledgers": "319a5eca5e81300789443aca2c51142f8b952c2d",
