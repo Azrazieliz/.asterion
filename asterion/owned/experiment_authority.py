@@ -31,6 +31,9 @@ HOST_METHODS = {
         "/evaluationGrant", "/executionAuthorized", "/maximumCases", "/maximumRecordBytes", "/maximumInvocationWork"}),
     "derivativeTask": frozenset(),
     "derivativeAction": frozenset(),
+    # Future exact-original visual trials use the genuine native importer.
+    # The protected independent host, never the trial, supplies the path.
+    "nativeImport": frozenset({"/path", "/sourceReceipt"}),
     "nativeExperience": frozenset({"/publicationGrant"}),
     "nativeLearningCycle": frozenset(),
     # Automated trials may inspect a separately collected owner review. Human
@@ -47,6 +50,7 @@ OPERATIONS = {
     "nativeConformance": {"evaluate"},
     "derivativeTask": {"prepare", "start", "run", "pause", "resume", "cancel", "recover", "list", "state", "result"},
     "derivativeAction": {"prepare", "invoke"},
+    "nativeImport": {None},
     "nativeExperience": {"policy", "capture", "learn", "abstract", "observe", "observeResume", "observeState", "observeResult"},
     "nativeLearningCycle": {"start", "advance", "inspect", "cancel"},
     "nativeReview": {"result"},
@@ -57,6 +61,9 @@ READ_ONLY = {
     "nativeEvolution": {"allocation", "inspect", "review"},
     "derivativeTask": {"prepare", "list", "state", "result"},
     "derivativeAction": {"prepare", "invoke"},
+    # This consumes read authority and creates only session-owned input state.
+    # It never grants a canonical write or external publication.
+    "nativeImport": {None},
     "nativeExperience": {"learn", "abstract", "observeState"}, "nativeLearningCycle": {"inspect"},
     "nativeReview": {"result"},
 }
@@ -117,6 +124,8 @@ class ExperimentCapability:
             fail("An experiment capability must bind one implemented native operation")
         if type(self.maximum_calls) is not int or self.maximum_calls <= 0 or not isinstance(self.bindings, dict):
             fail("Each experiment capability needs an explicit bounded call allocation")
+        if self.method == "nativeImport" and "/path" not in self.bindings:
+            fail("An exact original-media trial requires a protected host-selected source path")
         root = None if writable_root is None else Path(writable_root).resolve(strict=True)
         if self.mutates and (root is None or not root.is_dir()):
             fail("Owner and durable task effects require a host-created disposable fixture directory")
@@ -139,6 +148,13 @@ class ExperimentCapability:
         self.validate(writable_root)
         if request.get("method") != self.method or request.get("operation") != self.operation:
             fail("A trial cannot retarget its exact host capability")
+        if self.method == "nativeImport":
+            size, maximum, sha = request.get("expectedBytes"), request.get("maximumBytes"), request.get("expectedSha256")
+            if (type(size) is not int or size <= 0 or type(maximum) is not int or maximum < size
+                    or not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{64}", sha) is None):
+                fail("A frozen original-media trial must pin exact size, byte digest and read extent")
+            if not isinstance(request.get("mime"), str) or not isinstance(request.get("filename"), str):
+                fail("A frozen original-media trial must pin its actual conventional media type and name")
         # Sensitive top-level fields remain forbidden even if this particular
         # operation would ignore them. Nested domain payloads retain their own
         # legitimate fields; only actual native path-bearing slots are checked.
