@@ -81,9 +81,14 @@ def revision_functions(namespace, entries, bounds):
         ("handles", get(var("inputs"), "/nativeInputs/source", [])),
         ("direct", get(var("inputs"), "/originalText", None)),
         ("single", require({"op": "and", "items": [compare("le", length(var("handles")), const(1)),
-            branch(compare("eq", var("direct"), const(None)), const(True), compare("eq", length(var("handles")), const(0))]}, const(True), "single-exact-source-document")),
+            branch(compare("eq", var("direct"), const(None)), const(True), compare("eq", length(var("handles")), const(0)))]}, const(True), "single-exact-source-document")),
     ], branch(compare("eq", length(var("handles")), const(0)), branch(compare("eq", var("direct"), const(None)), const(None), record(text=var("direct"), source=const(None))), bind([
-        ("handle", at(var("handles"), const(0))), ("loaded", call("read_resource", var("handle"))),
+        ("handle", at(var("handles"), const(0))),
+        ("info",get({"op":"native.query","request":scoped_request(var("handle"),operation=const("resourceInfo"),
+            id=get(var("handle"),"/object"))},"/info")),
+        ("extent",require(compare("le",get(var("info"),"/size"),const(limits["maximum_source_bytes"])),const(True),
+            "exact-document-source-grant-before-reading-original-bytes")),
+        ("loaded", call("read_resource", var("handle"))),
         ("mime", require(compare("in", get(var("loaded"), "/metadata/mime"), const(["text/plain", "text/markdown"])), const(True), "owned-text-source-codec")),
         ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("loaded"), "/bytes"))), "/result")),
     ], record(text=get(var("decoded"), "/text"), source=var("loaded"))))))

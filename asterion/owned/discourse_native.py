@@ -23,6 +23,33 @@ def discourse_program(namespace,plan,operations):
     functions={**uuid_functions(),**value_functions(),**narrative_functions(plan["discourse_limits"]),**revision_functions(namespace,entries,plan["revision_limits"])}
     functions.update(semantic_functions(namespace,entries,plan))
     functions.update(discourse_search_functions(namespace,entries,plan))
+    functions["discourse.memory"]=function(["inputs"],bind([
+        ("handle",get(var("inputs"),"/memoryHandle",None)),
+    ],branch(compare("eq",var("handle"),const(None)),
+        get(var("inputs"),"/nativeMemory",{"entities":{},"assertions":{},"events":{}}),bind([
+            ("selected",{"op":"native.query","request":scoped_request(var("handle"),operation=const("get"),kind=const("objects"),
+                id=get(var("handle"),"/object"),pointer=get(var("inputs"),"/memoryPointer"))}),
+        ],get(require({"op":"and","items":[get(var("selected"),"/complete"),compare("eq",length(get(var("selected"),"/records")),const(1))]},
+            at(get(var("selected"),"/records"),const(0)),"actual-pinned-narrative-memory"),"/value")))))
+    inputs={"op":"input","path":""}
+    if plan.get("reading_only"):
+        body=bind([
+            ("source",call("revision.source",inputs)),
+            ("literal",get(require(compare("ne",var("source"),const(None)),var("source"),"reading-requires-an-actual-literal-source"),"/text")),
+            ("memory",call("discourse.memory",inputs)),
+            ("perspective",call("perspective.scope",var("memory"),get(inputs,"/narrativePerspective",None))),
+            ("scope",merge(var("memory"),record(narrativePerspective=var("perspective")))),
+            ("parse",call("semantic.parse",var("literal"),var("scope"),get(inputs,"/interpretationFocus",""),
+                get(inputs,"/permittedAmbiguities",[]))),
+        ],record(
+            status=branch(compare("gt",get(var("parse"),"/ambiguity/distinctMeanings"),const(1)),const("multiple-supported-readings"),
+                branch(get(var("parse"),"/compatible"),const("one-supported-reading"),const("insufficient-compatible-evidence"))),
+            interpretation=var("parse"),perspective=var("perspective"),
+            literalIdentity={"op":"digest","domain":"owned-E07-interpretation-literal","value":var("literal")},
+            source=get(var("source"),"/source/handle",None),
+            nativeMemoryRevision={"op":"digest","domain":"owned-E07-interpretation-memory","value":var("memory")},
+            canonicalWrite=const(False),executedRequestedOperation=const(False)))
+        return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":body}
     functions["plan_schema"]=function(["memory"],call("narrative.schema",var("memory")))
     functions["judge_claim"]=function(["text","claim","event","context","mask"],bind([
         ("tokens",get(native_invocation(namespace,entries["claim_tokens"],record(captured=record(text=var("text"),claim=var("claim"),time=get(var("event"),"/time")))),"/result/tokens")),
@@ -35,7 +62,6 @@ def discourse_program(namespace,plan,operations):
     ],record(claim=var("claim"),event=get(var("event"),"/id"),probabilities=var("probabilities"),
         status=branch(compare("ge",at(var("probabilities"),var("winner")),const(calibration["acceptance_probability"])),at(const(["entailed","contradicted","unknown"]),var("winner")),const("unknown")),
         calibration=const(calibration["calibration_revision"]),canonical_acceptance=const(False),source=const("owned-semantic-inference"))))
-    inputs={"op":"input","path":""}
     learned_document=bind([
         ("documents",get(native_invocation(namespace,entries["document"],record(context_tensor=get(var("condition"),"/context"),context_mask=get(var("condition"),"/mask"))),"/result")),
     ],call("choose",var("documents"),get(inputs,"/seed"),get(inputs,"/deterministic",False)))
@@ -57,12 +83,7 @@ def discourse_program(namespace,plan,operations):
             {"op":"and","items":[grammar_mode,const("grammar_tree" in entries),compare("eq",var("source_document"),const(None))]}]},const(True),
             "requested-owned-realization-mode-available")),
 
-        ("memory",get(inputs,"/nativeMemory",{"entities":{},"assertions":{},"events":{}})),
-        ("memory_handle",get(inputs,"/memoryHandle",None)),
-        ("memory",branch(compare("eq",var("memory_handle"),const(None)),var("memory"),bind([
-            ("selected",{"op":"native.query","request":scoped_request(var("memory_handle"),operation=const("get"),kind=const("objects"),id=get(var("memory_handle"),"/object"),pointer=get(inputs,"/memoryPointer"))}),
-        ],get(require({"op":"and","items":[get(var("selected"),"/complete"),compare("eq",length(get(var("selected"),"/records")),const(1))]},
-            at(get(var("selected"),"/records"),const(0)),"actual-pinned-narrative-memory"),"/value")))),
+        ("memory",call("discourse.memory",inputs)),
         ("perspective",call("perspective.scope",var("memory"),get(inputs,"/narrativePerspective",None))),
         ("captured",record(instruction=get(inputs,"/instruction"),nativeMemory=var("memory"),
             sourceText=branch(compare("eq",var("source_document"),const(None)),const(None),get(var("source_document"),"/text")),

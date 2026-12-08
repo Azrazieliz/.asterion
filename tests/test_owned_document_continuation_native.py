@@ -190,6 +190,27 @@ class NativeDocumentContinuationTests(unittest.TestCase):
             replay([{**start,"time":3},end])
         self.assertIn("actor-visible-reasons",str(failed.exception))
 
+    def test_material_ambiguity_is_not_decoder_order_or_deliberate_ambiguity(self):
+        from asterion.owned.semantic_ambiguity_native import ambiguity_functions
+        from asterion.owned.semantic_native import semantic_source_functions
+        functions={**semantic_source_functions({"length_normalized_log_probability_coefficients":[0.,1.]}),**ambiguity_functions()}
+        text="She left."
+        literal={"start":0,"end":3,"text":"She"}
+        def candidate(identity,order):
+            return {"supportedInterpretation":True,"check":{"compatible":True},"reading":{"clauses":[{
+                "span":{"start":0,"end":len(text),"text":text},"commitment":"asserted","speaker":None,
+                "claims":[],"mentions":[{"span":literal,"alternatives":order,"selected":identity}]}]}}
+        def compare(left,right,permissions=()):
+            return self.invoke(call("semantic.material-ambiguity",const(text),const([left,right]),const(list(permissions))),
+                extra_functions=functions)
+        first=candidate("mira",["mira","sol"])
+        self.assertEqual(compare(first,candidate("mira",["sol","mira"]))["distinctMeanings"],1)
+        other=candidate("sol",["sol","mira"])
+        ambiguous=compare(first,other)
+        self.assertEqual(ambiguous["distinctMeanings"],2)
+        self.assertTrue(all(row["span"]==literal for row in ambiguous["counterexamples"]))
+        self.assertEqual(compare(first,other,[{**literal,"entities":["sol","mira"]}])["distinctMeanings"],1)
+
 class NativeDocumentStructuralTests(NativeDocumentContinuationTests):
     """Independent literal/correspondence checks; not literary acceptance."""
     def structure(self, expression):

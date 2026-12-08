@@ -40,6 +40,8 @@ def semantic_functions(namespace, entries, plan):
     limits = semantic_limits(plan["semantic_limits"])
     calibration = parser_calibration(plan["semantic_parser_calibration"])
     f = semantic_source_functions(calibration)
+    from .semantic_ambiguity_native import ambiguity_functions
+    f.update(ambiguity_functions())
     label = const({"type": "string", "minLength": 1, "maxLength": limits["maximum_label_bytes"]})
     scalar = record(oneOf=array(label, const({"type": "number", "maxDigits": 20}), const({"type": "boolean"}), const({"type": "null"})))
     position = record(type=const("integer"), minimum=const(0), maximum=length(var("text")), maxDigits=const(20))
@@ -150,7 +152,10 @@ def semantic_functions(namespace, entries, plan):
             "initial":const({"readings":[],"counterexamples":[],"trace":[]}),
             "body":call("semantic.parse-step",var("acc"),var("text"),var("memory"),var("instruction"),var("permissions"))}),
         ("readings", require(compare("gt",length(get(var("state"),"/readings")),const(0)),get(var("state"),"/readings"),"actual-source-grounded-duplex-reading-unavailable")),
-    ], record(readings=var("readings"),complete=const(True),compatible=all_(var("readings"),"reading",both(get(var("reading"),"/check/compatible"),get(var("reading"),"/supportedInterpretation"))),
+        ("ambiguity",call("semantic.material-ambiguity",var("text"),var("readings"),var("permissions"))),
+    ], record(readings=var("readings"),complete=const(True),ambiguity=var("ambiguity"),compatible=both(
+        compare("eq",get(var("ambiguity"),"/distinctMeanings"),const(1)),
+        all_(var("readings"),"reading",both(get(var("reading"),"/check/compatible"),get(var("reading"),"/supportedInterpretation")))),
         calibration=const(calibration["revision"]),modelScope=const(calibration.get("scope")),canonicalAcceptance=const(False),parseRepair=get(var("state"),"/trace"))))
     f.update(repair_functions(namespace, entries, limits))
     return f
@@ -187,7 +192,8 @@ def repair_functions(namespace, entries, limits):
     ], merge(var("span"), record(start=integer("add", get(var("span"), "/start"), var("delta")), end=integer("add", get(var("span"), "/end"), var("delta")))))))
     f["semantic.repair"] = function(["state", "memory", "instruction", "seed"], bind([
         ("text", get(var("state"), "/text")), ("semantic", get(var("state"), "/semantic")),
-        ("counterexamples", {"op": "fold", "value": get(var("semantic"), "/readings"), "itemName": "reading", "initial": const([]), "body": concat(var("acc"), get(var("reading"), "/check/counterexamples"))}),
+        ("counterexamples", {"op": "fold", "value": get(var("semantic"), "/readings"), "itemName": "reading",
+            "initial": get(var("semantic"),"/ambiguity/counterexamples",[]), "body": concat(var("acc"), get(var("reading"), "/check/counterexamples"))}),
         ("actual", require(compare("gt", length(var("counterexamples")), const(0)), const(True), "semantic-uncertainty-needs-evidence-not-text-fabrication")),
         ("stateIdentity", {"op":"digest", "domain":"owned-semantic-correction-state", "value":record(text=var("text"),counterexamples=var("counterexamples"))}),
         ("progress", require(negate(compare("in",var("stateIdentity"),get(var("state"),"/history"))),const(True),"semantic-correction-repeated-its-actual-state")),

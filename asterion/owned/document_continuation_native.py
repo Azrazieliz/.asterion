@@ -238,7 +238,10 @@ def document_functions(bounds):
             ("checked", call("semantic.check", get(var("passage"), "/text"), get(var("reading"), "/reading"), var("semantic_memory"), get(var("passage"), "/permissions", []))),
         ], require(get(var("checked"), "/compatible"), merge(var("reading"), record(check=var("checked"))),
             "cross-passage-causal-change-contradicts-retained-literal-text")))),
-    ], merge(var("passage"), record(semantic=merge(get(var("passage"), "/semantic"), record(readings=var("readings")))))))
+        ("ambiguity",call("semantic.material-ambiguity",get(var("passage"),"/text"),var("readings"),get(var("passage"),"/permissions",[]))),
+        ("unambiguous",require(compare("eq",get(var("ambiguity"),"/distinctMeanings"),const(1)),const(True),
+            "retained-passage-no-longer-has-one-supported-meaning")),
+    ], merge(var("passage"), record(semantic=merge(get(var("passage"), "/semantic"), record(readings=var("readings"),ambiguity=var("ambiguity")))))))
     f["document.context-passages"] = function(["passages", "unit"], bind([
         ("selected", filter_(var("passages"), "passage", any_(compare("in", get(var("passage"), "/id"), get(unit, "/dependsOn")),
             compare("eq", get(var("passage"), "/id"), get(unit, "/parent")),

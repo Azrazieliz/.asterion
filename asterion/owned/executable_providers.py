@@ -1027,6 +1027,17 @@ class ExecutableNativeConstructor:
                 native_entries["export_docx"]=codec(prefix+"docx","docx",input_="text",maximumTextBytes=document_text_bound,
                     maximumParagraphs=continuation["maximum_document_bytes"]+2*continuation["maximum_units"]+1,
                     maximumOutputBytes=document_text_bound*64+continuation["maximum_units"]*512+16384)
+                reading_operation="interpret/retained-reading/"+label
+                reading_defaults={key:defaults[key] for key in ("nativeInputs","originalText","nativeMemory","memoryHandle","memoryPointer",
+                    "narrativePerspective","permittedAmbiguities")}
+                reading_defaults["interpretationFocus"]=""
+                reading_contract=contract(reading_operation,list(reading_defaults),
+                    ["status","interpretation","perspective","literalIdentity","source","nativeMemoryRevision","canonicalWrite","executedRequestedOperation"],
+                    nullable=("originalText","memoryHandle","narrativePerspective","interpretationFocus"))
+                reading_contract["outputs"]["interpretation"].update(semantic_id="asterion:linguistics/contextual-reading-alternatives",
+                    native_type="asterion:grounded-duplex-interpretation")
+                plans.append({**plan,"operation":reading_operation,"mode":"deterministic","reading_only":True,
+                    "input_defaults":reading_defaults,"contract":reading_contract})
                 document_task_operation="produce/document-task/"+label
                 plans.append({**plan,"operation":document_task_operation,"mode":"deterministic","continuation_protocol":"asterion.continuation/1","request_contract":plan["contract"],
                     "input_defaults":{},"request_defaults":defaults,
@@ -1372,6 +1383,7 @@ class ExecutableNativeConstructor:
         if item.derivative=="E07":
             assembly.data["factualSourceInterpretationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-factual-source"]
             assembly.data["factualReconciliationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-factual-reconciliation"]
+            assembly.data["groundedReadingOperations"]=[plan["operation"] for plan in plans if plan.get("reading_only")]
         if item.derivative in ("E08","E09"):
             assembly.data["recognitionCalibrationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-recognition-calibration"]
         if item.derivative in ("E06","E09"):
