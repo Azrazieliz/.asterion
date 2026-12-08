@@ -233,7 +233,7 @@ fn sequential_coefficients<S:ImageByteSource>(frame:&Frame,scan:Scan,predictor:&
     let ac=frame.ac[scan.ac].as_ref().ok_or("E_INVARIANT: JPEG AC table")?;
     let n=dc.symbol(bits,b,c)?;
     *predictor=predictor.checked_add(bits.receive(n,b,c)?).ok_or("E_LIMIT: JPEG DC predictor")?;
-    if !(-32768..=32767).contains(predictor){return Err("E_INTEGRITY: JPEG sequential DC coefficient range".into());}
+    if !(-32768..=32767).contains(&*predictor){return Err("E_INTEGRITY: JPEG sequential DC coefficient range".into());}
     let mut coef=[0i32;64];coef[0]=*predictor;
     let mut k=1usize;
     while k<64{
@@ -390,6 +390,39 @@ pub(crate) fn decode_jpeg_conditioning(raw:&[u8],maximum:usize,window:Option<[u3
 #[cfg(test)]
 mod future_tests{
     use super::*;
+    fn segment(raw:&mut Vec<u8>,marker:u8,data:&[u8]){
+        raw.extend_from_slice(&[0xff,marker]);raw.extend_from_slice(&((data.len()+2)as u16).to_be_bytes());raw.extend_from_slice(data);
+    }
+    fn progressive_fixture()->Vec<u8>{
+        let mut raw=vec![0xff,0xd8];
+        let mut quant=vec![0];quant.extend_from_slice(&[16;64]);segment(&mut raw,0xdb,&quant);
+        segment(&mut raw,0xc2,&[8,0,8,0,16,1,1,0x11,0]);
+        let mut huff=vec![0,1];huff.extend_from_slice(&[0;15]);huff.push(0);
+        huff.extend_from_slice(&[0x10,1,1]);huff.extend_from_slice(&[0;14]);huff.extend_from_slice(&[1,0]);
+        segment(&mut raw,0xc4,&huff);
+        // Two zero DC blocks, then distinct first and successive AC scans.
+        segment(&mut raw,0xda,&[1,1,0,0,0,0]);raw.push(0x3f);
+        segment(&mut raw,0xda,&[1,1,0,1,1,1]);raw.push(0x6f);
+        segment(&mut raw,0xda,&[1,1,0,1,1,0x10]);raw.push(0xa7);
+        segment(&mut raw,0xda,&[1,1,0,2,63,0]);raw.push(0xaf);
+        raw.extend_from_slice(&[0xff,0xd9]);raw
+    }
+    #[test]
+    fn progressive_ac_successive_approximation_matches_independent_decoder()->Result<()>{
+        let raw=progressive_fixture();
+        let independent=image::load_from_memory_with_format(&raw,image::ImageFormat::Jpeg)?.into_rgba8();
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<30);
+        let(actual,extent,selected)=decode_jpeg_conditioning(&raw,128,None,[16,8],&mut b,&cancel)?;
+        assert_eq!(extent,(16,8));assert_eq!(selected,[0,0,16,8]);
+        assert_ne!(actual.get_pixel(0,0),actual.get_pixel(7,0));
+        assert_ne!(actual.get_pixel(8,0),actual.get_pixel(15,0));
+        for (a,z) in actual.pixels().zip(independent.pixels()){
+            for channel in 0..4{assert!(i16::from(a[channel]).abs_diff(i16::from(z[channel]))<=2);}
+        }
+        let mut truncated=raw;truncated.pop();
+        assert!(decode_jpeg_conditioning(&truncated,128,None,[4,4],&mut Budget::new(1<<20,1<<30),&cancel).is_err());
+        Ok(())
+    }
     #[test]
     fn bounded_sequential_jpeg_matches_independent_gray_decode()->Result<()>{
         use image::ImageEncoder;
