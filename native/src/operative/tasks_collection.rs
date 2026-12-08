@@ -73,6 +73,7 @@ impl Journal{
              CREATE TABLE IF NOT EXISTS collection_targets(taxonomy TEXT NOT NULL,identity TEXT NOT NULL,namespace TEXT UNIQUE NOT NULL,record TEXT NOT NULL,bytes INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(taxonomy,identity)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS collection_evidence(owner TEXT NOT NULL,root TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(owner,root)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS collection_sweep_census(run TEXT NOT NULL PRIMARY KEY,revision TEXT NOT NULL,record TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS collection_rebases(run TEXT NOT NULL,identity TEXT NOT NULL,previous_task TEXT NOT NULL,next_task TEXT UNIQUE NOT NULL,record TEXT NOT NULL,retained_workspace INTEGER NOT NULL,
                 PRIMARY KEY(run,identity,previous_task)) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS collection_stage_fairness ON tasks(status,stage,ordinal);
@@ -291,6 +292,30 @@ impl Journal{
         let mut query=self.db.prepare("SELECT status,count FROM collection_counts WHERE run=?1 AND count>0")?;
         let rows=query.query_map([id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?;let mut values=BTreeMap::new();
         for row in rows{b.charge(1,0)?;let(status,count)=row?;values.insert(status,count);}Ok(serde_json::to_value(values)?)
+    }
+    pub(crate) fn collection_census(&self,id:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+        b.charge(1,0)?;
+        let record:Option<String>=self.db.query_row("SELECT record FROM collection_sweep_census WHERE run=?1",[id],|r|r.get(0)).optional()?;
+        record.as_deref().map(|record|read_record(&self.db,record,&self.policy,b)).transpose()
+    }
+    pub(crate) fn collection_bind_census(&mut self,id:&str,revision:&str,census:&Value,b:&mut Budget<'_>)->Result<Value>{
+        hash(revision)?;
+        self.write(b,|db,p,_,b|{
+            let current=run(db,id,p,b)?;
+            if current["enumerated"]!=true||census["body"]["run"]!=id||census["body"]["revision"]!=revision||
+                census["body"]["frozenEntries"]!=current["entries"]||census["body"]["scope"]!=current["scope"]{
+                return Err("E_INTEGRITY: current collection census must bind the exact enumerated scope".into());
+            }
+            let record=put_record(db,census,p,b)?;
+            let previous:Option<(String,String)>=db.query_row("SELECT revision,record FROM collection_sweep_census WHERE run=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            if previous.as_ref().is_some_and(|(pin,old)|pin==revision&&old==&record){return run(db,id,p,b);}
+            if previous.is_none(){charge_row(db,1024,p,b)?;}
+            db.execute("INSERT INTO collection_sweep_census(run,revision,record) VALUES(?1,?2,?3) ON CONFLICT(run) DO UPDATE SET revision=excluded.revision,record=excluded.record",params![id,revision,record])?;
+            // This also invalidates old, pre-census sweeps for the same
+            // revision. Historical signed audit records remain retained.
+            db.execute("UPDATE collection_runs SET sweep_revision=?2,sweep_after=NULL,sweep_verified=0 WHERE id=?1",params![id,revision])?;
+            run(db,id,p,b)
+        })
     }
     pub(crate) fn collection_sweep_start(&mut self,id:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
         hash(revision)?;self.write(b,|db,p,_,b|{let current=run(db,id,p,b)?;if current["enumerated"]!=true{return Err("E_INCOMPLETE: canonical enumeration must finish before final association inspection".into());}
