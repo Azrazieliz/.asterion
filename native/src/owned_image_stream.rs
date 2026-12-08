@@ -362,7 +362,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     if edit.is_some()&&corrected==0{return Err("E_SCOPE: correction selection contains no unprotected pixels".into());}
     chunk(b"IEND",&[],&mut writer,b)?;let extent=source.extent;
     let reserved=source.reserved.checked_add(edit.as_ref().map_or(0,|e|e.reserved)).ok_or("E_LIMIT: image stream memory settlement")?;
-    let blend=if edit.as_ref().is_some_and(|e|e.profile.is_some()){"ICC-managed-extended-linear-srgb-premultiplied-alpha-partition-of-unity"}else if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){"untagged-source-code-value-premultiplied-alpha-partition-of-unity"}else{"linear-srgb-premultiplied-alpha-partition-of-unity"};
+    let blend=if edit.as_ref().is_some_and(|e|e.profile.is_some()){"ICC-managed-extended-linear-srgb-premultiplied-alpha-partition-of-unity"}else if edit.as_ref().is_some_and(|e|e.png_color.is_some()){"PNG-color-managed-extended-linear-srgb-premultiplied-alpha-partition-of-unity"}else if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){"untagged-source-code-value-premultiplied-alpha-partition-of-unity"}else{"linear-srgb-premultiplied-alpha-partition-of-unity"};
     let edit_metadata=edit.as_ref().map(|e|json!({"sourceBitDepth":e.source_depth,"srgbIntent":e.srgb_intent,
         "iccProfileSha256":e.profile.as_ref().map(|(raw,_)|{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))}),
         "pngColorSha256":e.png_color.as_ref().map(|(v,_)|v.digest()),
