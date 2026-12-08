@@ -80,7 +80,6 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
     let rows=|value:&Value,key:&str|value.get(key).and_then(Value::as_array).map(Vec::len)
         .ok_or("E_INTEGRITY: exact measured partial body incidence");
     if !(2..=5).contains(&stages.len()){return Err("E_BINDING: bounded independent joined Character chart sources".into());}
-    let primary=stages[0];
     let maps=evidence["actualIndependentFaceSources"].as_array().ok_or("E_BINDING: exact partial chart source map")?;
     let mesh=&evidence["geometry"];
     let triangles=mesh["triangles"].as_array().ok_or("E_BINDING: exact partial chart triangles")?;
@@ -99,7 +98,7 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
     };
     b.reserve(u64::try_from(maps.len())?.checked_mul(384).ok_or("E_LIMIT: actual source location rebind worksets")?)?;
     let mut ids=Vec::new();let mut result=Vec::new();let mut seen=BTreeSet::new();
-    let mut complete_partitions=BTreeMap::<usize,Vec<[Point;3]>>::new();
+    let mut complete_partitions=BTreeMap::<(usize,usize),Vec<[Point;3]>>::new();
     let mut links=[0u8;5];
     for (refs,merged) in maps.iter().zip(triangles){
         b.charge(96,c)?;
@@ -123,15 +122,15 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
             }
             match row["relation"].as_str(){
                 Some("exact-original-triangle")=>{
-                    if complete_partitions.contains_key(&old)&&side==0||!seen.insert((side,old))
+                    if complete_partitions.contains_key(&(side,old))||!seen.insert((side,old))
                         ||!(0..3).any(|i|actual==[expected[i],expected[(i+1)%3],expected[(i+2)%3]]){
                         return Err("E_BINDING: partial body chart face did not carry its exact original oriented verified observations".into());
                     }
                 },
-                Some("exact-oriented-partition-of-original") if side==0=>{
-                    if seen.contains(&(0,old)){return Err("E_BINDING: a primary chart cannot carry both a complete face and its subdivided copies".into());}
+                Some("exact-oriented-partition-of-original")=>{
+                    if seen.contains(&(side,old)){return Err("E_BINDING: an original chart cannot carry both a complete face and its subdivided copies".into());}
                     b.reserve(192)?;
-                    complete_partitions.entry(old).or_default().push(actual);
+                    complete_partitions.entry((side,old)).or_default().push(actual);
                 },
                 _=>return Err("E_BINDING: unsupported claimed partial chart geometry relation".into()),
             }
@@ -146,11 +145,12 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
         ids.push(count(&refs[0]["actualFaceEvidence"]["sourceCandidateFace"])?);
         result.push(Value::Array(refs.clone()));
     }
-    for (old,subdivision) in complete_partitions{
+    for ((side,old),subdivision) in complete_partitions{
         b.charge(96,c)?;
-        let face=primary["geometry"]["triangles"].as_array().and_then(|r|r.get(old)).ok_or("E_BINDING: exact source surface partition index")?;
-        if !crate::native_geometry::exact_planar_partition(triangle(&primary["geometry"],face)?,&subdivision,b,c)?||!seen.insert((0,old)){
-            return Err("E_BINDING: original primary body triangle is not completely and exactly covered by its measured refined children".into());
+        let original=&stages[side]["geometry"];
+        let face=original["triangles"].as_array().and_then(|r|r.get(old)).ok_or("E_BINDING: exact source surface partition index")?;
+        if !crate::native_geometry::exact_planar_partition(triangle(original,face)?,&subdivision,b,c)?||!seen.insert((side,old)){
+            return Err("E_BINDING: original body triangle is not completely and exactly covered by its measured refined children".into());
         }
     }
     let total=stages.iter().try_fold(0usize,|sum,input|->Result<usize>{

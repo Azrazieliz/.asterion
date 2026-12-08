@@ -870,6 +870,25 @@ mod tests{
         forged["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["actualIndependentFaceSources"][1][1]["actualPatchFace"]=json!(1);
         assert!(super::super::super::independent_body::compose(&json!([]),&forged,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut budget,&c).is_err());
+
+        let mut refined=observed.clone();
+        let third=&mut refined["alternateFitCharts"][1]["patches"][0];
+        third["geometry"]["vertices"].as_array_mut().unwrap().push(json!([0.375,0.5,1.0]));
+        third["actualSourceVertexRays"].as_array_mut().unwrap().push(json!({"worldCoordinateL1UncertaintyMetres":0.001}));
+        third["geometry"]["triangles"]=json!([[0,1,4],[1,2,4],[2,0,4],[0,3,1]]);
+        third["actualFaceEvidence"]=json!([{"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":9},
+            {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":10},
+            {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":11},
+            {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":12}]);
+        let rebuilt=select_supplement(&refined["patches"],refined["alternateFitCharts"].as_array().unwrap(),
+            128,128,0.001,None,true,&mut budget,&c).unwrap();
+        assert_eq!(rebuilt["partialExactSupportMerges"][0]["evidence"]["independentlyRetessellatedSourceDomains"],1);
+        refined["multiViewSupplement"]=rebuilt;
+        let body=super::super::super::independent_body::compose(&json!([]),&refined,&json!({"frame":"body"}),
+            &json!({"characterForm":"observed"}),&policy,&mut budget,&c).unwrap();
+        assert_eq!(body["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),5);
+        assert_eq!(body["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][1][0]["relation"],
+            "exact-oriented-partition-of-original");
     }
     #[test]
     fn exact_renumbering_keeps_one_body_patch_and_retains_independent_geometry_correspondence(){

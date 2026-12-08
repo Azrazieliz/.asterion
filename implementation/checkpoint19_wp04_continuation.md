@@ -2337,8 +2337,11 @@ continuation. No other branch is merged or changed.
   manifold, and the full surface intersection enumeration passes. The body
   composer rebinds every original face and verifies connected source coverage;
   unverified and conflicting third views still leave all alternatives intact.
-  Existing two-chart complete retessellation support is retained. General
-  non-exact, incomplete or multiway retessellated overlap is not resolved.
+  Multiway nested retessellation now chooses only directly measured leaf
+  triangles and independently proves complete oriented partitions for each
+  replaced original face, including alternate-chart parents. General non-exact
+  overlap, incomplete coverage and intersecting non-nested triangulations are
+  not resolved.
 
 ## Open entry points
 

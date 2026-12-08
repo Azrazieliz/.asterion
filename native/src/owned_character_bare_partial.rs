@@ -193,7 +193,6 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
         let mut faces_by_key=BTreeMap::<[MetricPosition;3],usize>::new();
         let mut support=Vec::<Vec<(usize,usize)>>::new();
         let mut oriented=Vec::new();
-        let mut chart_links=[0u8;5];
         let mut probes=0usize;
         for (which,(proof,_)) in charts.iter().enumerate(){
             for (face,&tri) in proof.oriented.iter().enumerate(){
@@ -202,16 +201,64 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
                 let exact=canonical_triangle(tri);
                 if faces_by_key.contains_key(&canonical_triangle([tri[0],tri[2],tri[1]])){return Ok(None);}
                 if let Some(&owner)=faces_by_key.get(&exact){
-                    for &(other,_) in &support[owner]{
-                        if other==which{return Ok(None);}
-                        chart_links[which]|=1<<other;chart_links[other]|=1<<which;
-                    }
+                    if support[owner].iter().any(|&(side,_)|side==which){return Ok(None);}
                     support[owner].push((which,face));
                 }else{
                     faces_by_key.insert(exact,oriented.len());oriented.push(tri);
                     support.push(vec![(which,face)]);
                 }
             }
+        }
+        // Recognize exact nested triangulations without manufacturing a
+        // polygon intersection or averaging data. A retained leaf must be
+        // present, oriented, in an original chart. Every removed parent must
+        // be tiled completely by the actual final leaves, not merely touched
+        // by a third source or covered by an intermediate subdivision.
+        let metric=oriented.iter().map(|v|v.map(exact_point)).collect::<Vec<_>>();
+        let bounds=metric.iter().map(|tri|std::array::from_fn::<_,3,_>(|k|
+            [tri.iter().map(|v|v[k]).fold(f64::INFINITY,f64::min),
+             tri.iter().map(|v|v[k]).fold(f64::NEG_INFINITY,f64::max)])).collect::<Vec<_>>();
+        let mut contains=vec![Vec::<usize>::new();metric.len()];
+        for a in 0..metric.len(){for z in 0..metric.len(){
+            b.charge(16,c)?;
+            if a==z||(0..3).any(|k|bounds[z][k][0]<bounds[a][k][0]||bounds[z][k][1]>bounds[a][k][1]){continue;}
+            if probes==threshold{return Ok(None);}
+            probes+=1;
+            let mut inside=true;
+            for point in metric[z]{
+                if crate::native_geometry::exact_triangle_weights(point,metric[a],b,c)?.is_none(){inside=false;break;}
+            }
+            if inside{b.reserve(24)?;contains[a].push(z);}
+        }}
+        let mut ancestry=vec![Vec::<(usize,usize,bool)>::new();metric.len()];
+        let mut refinements=0usize;
+        for (a,children) in contains.iter().enumerate(){
+            b.charge(u64::try_from(children.len())?.saturating_add(1),c)?;
+            if children.is_empty(){continue;}
+            let leaves=children.iter().copied().filter(|&z|contains[z].is_empty()).collect::<Vec<_>>();
+            if leaves.is_empty()||probes==threshold{return Ok(None);}
+            probes+=1;
+            let coverage=leaves.iter().map(|&z|metric[z]).collect::<Vec<_>>();
+            if !crate::native_geometry::exact_planar_partition(metric[a],&coverage,b,c)?{return Ok(None);}
+            refinements+=1;
+            for z in leaves{
+                for &(which,face) in &support[a]{b.reserve(32)?;ancestry[z].push((which,face,true));}
+            }
+        }
+        let mut chart_links=[0u8;5];
+        let mut selected=Vec::new();let mut references=Vec::new();
+        let mut extension=0usize;let mut shared=0usize;
+        for (slot,mut sources) in ancestry.into_iter().enumerate(){
+            if !contains[slot].is_empty(){continue;}
+            for &(which,face) in &support[slot]{b.reserve(32)?;sources.push((which,face,false));}
+            sources.sort_unstable();
+            if sources.windows(2).any(|v|v[0].0==v[1].0){return Ok(None);}
+            let mut incident=0u8;
+            for &(which,_,_) in &sources{incident|=1<<which;}
+            for &(which,_,_) in &sources{chart_links[which]|=incident;}
+            if incident&1==0{extension+=1;}
+            if support[slot].len()>1{shared+=1;}
+            selected.push(oriented[slot]);references.push(sources);
         }
         let mut reachable=1u8;
         for _ in 0..charts.len(){
@@ -220,11 +267,9 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
             }
         }
         if reachable!=(1u8<<charts.len())-1{return Ok(None);}
-        let extension=support.iter().filter(|rows|rows[0].0!=0).count();
         if extension==0{return Ok(None);}
-        let shared=support.iter().filter(|rows|rows.len()>1).count();
         let mut indices=BTreeMap::new();let mut vertices=Vec::new();let mut faces=Vec::new();
-        for tri in oriented{
+        for tri in selected{
             let mut face=[0;3];
             for (i,key) in tri.into_iter().enumerate(){
                 b.charge(32,c)?;
@@ -243,23 +288,24 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
         };
         if !hits.is_empty(){return Ok(None);}
         let mut provenance=Vec::new();
-        for rows in support{
+        for rows in references{
             let mut actual=Vec::new();
-            for (which,face) in rows{
+            for (which,face,subdivided) in rows{
                 b.charge(64,c)?;
                 let input=charts[which].1;
                 let evidence=&input["actualFaceEvidence"][face];
                 let bytes=crate::native_program::value_bytes(evidence,b.max_bytes.saturating_sub(b.live_bytes),0)?;
                 b.reserve(bytes.checked_add(1024).ok_or("E_LIMIT: original multiway measured face proof")?)?;
                 actual.push(json!({"inputChart":which,"actualPatchFace":face,"sourceFitPair":input["sourceFitPair"],
-                    "sourceFitBareSha256":input["sourceFitBareSha256"],"actualFaceEvidence":evidence,"relation":"exact-original-triangle"}));
+                    "sourceFitBareSha256":input["sourceFitBareSha256"],"actualFaceEvidence":evidence,
+                    "relation":if subdivided{"exact-oriented-partition-of-original"}else{"exact-original-triangle"}}));
             }
             provenance.push(actual);
         }
         Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface",
             "geometry":{"vertices":vertices,"triangles":faces,"frame":first.frame,"units":"m","closed":false},
             "originalRegionSeed":first.region,"actualIndependentFaceSources":provenance,
-            "exactSharedOrientedFaces":shared,"independentlyRetessellatedPrimaryFaces":0,"actualUniqueExtensionFaces":extension,
+            "exactSharedOrientedFaces":shared,"independentlyRetessellatedSourceDomains":refinements,"actualUniqueExtensionFaces":extension,
             "boundaryEdges":boundary,"actualSurfacePairsInspected":tested,"actualOrientedSupportProbes":probes,
             "actualCombinedProofPairWork":probes.checked_add(tested).ok_or("E_LIMIT: multi-chart total geometric proof")?,
             "averagedCount":0,"inventedFaces":0,"retainsAllOriginalCharts":true,"originalChartCount":charts.len()})))
