@@ -32,7 +32,7 @@ fn retain(work:&Work,name:&str,value:&Value,b:&mut Budget<'_>)->Result<()>{
     work.admit_growth(bytes.len()as u64,b)?;
     input_store::retain_output(b,bytes.len()as u64)?;
     operative::durable::create_immutable(&work.root.join(name),&bytes)?;
-    operative::durable::sync_directory(&work.root)
+    operative::durable::sync_directory(&work.root)?;Ok(())
 }
 fn bind_intent(body:&Value,spec:&TaskSpec,configuration:&Value,owner:&str,revision:&str)->Result<()>{
     let context=task_body(spec);
@@ -67,7 +67,7 @@ fn receipt_body(intent:&Value,receipt:&Value)->Result<Value>{
         "providerSigner":request["providerSigner"],"canonicalAuthority":mutation["canonicalAuthority"],
         "authorityEpoch":mutation["authorityEpoch"],"receipt":receipt}))
 }
-fn external_facts(row:&Value)->Result<Value>{
+pub(super) fn external_facts(row:&Value)->Result<Value>{
     let source=&row["sourceRecord"];
     if source["canonicalNamespace"]!="CH"||!source["payload"].is_object(){return Err("E_INTEGRITY: exact external CH source record missing".into());}
     let mut value=source.clone();
