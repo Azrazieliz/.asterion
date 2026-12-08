@@ -315,6 +315,10 @@ public final class PackageView extends View implements AutoCloseable {
                 .setNegativeButton("Close",null).setPositiveButton(protectedCorrection?"Correct":"Start",null);
             if(!single)builder.setNeutralButton("Retained tasks",(d,w)->showRetainedTasks(descriptor.optString("object",null),null));
             AlertDialog dialog=builder.create();
+            if(!protectedCorrection&&(cooperation!=null&&cooperation.length()>0||descriptor.has("producerRole")&&!descriptor.isNull("producerRole"))){
+                android.widget.Button knowledge=new android.widget.Button(getContext());knowledge.setAllCaps(false);knowledge.setText("Choose contextual Knowledge");
+                knowledge.setOnClickListener(v->showContextClips(descriptor,single,dialog,null));form.addView(knowledge,0);
+            }
             dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
                 if(slots!=null)for(int i=0;i<slots.length();i++){JSONObject slot=slots.getJSONObject(i);if(slot.optBoolean("required")&&(originals.optJSONArray(slot.getString("id"))==null||originals.getJSONArray(slot.getString("id")).length()==0))throw new IOException("Choose "+slot.optString("label",slot.getString("id")));}
                 if(parameters!=null)for(int i=0;i<parameters.length();i++){JSONObject field=parameters.getJSONObject(i);String id=field.getString("id"),type=field.optString("type");View control=controls.get(id);if(control==null)continue;Object value;
@@ -390,6 +394,55 @@ public final class PackageView extends View implements AutoCloseable {
                 dialog.dismiss();if(single)runAction(request);else render(request.toString());
             }catch(Exception e){taskError(e);}}));dialog.show();
         }catch(Exception e){taskError(e);}
+    }
+    private void showContextClips(JSONObject descriptor,boolean single,AlertDialog production,JSONArray after){
+        if(closed||!production.isShowing())return;
+        worker.execute(()->{try{
+            JSONObject request=new JSONObject().put("method","nativeContextClips").put("operation","list").put("expected",descriptor.getString("revision")).put("limit",12);
+            if(after!=null)request.put("after",after);
+            JSONObject page=new JSONObject(file.request(request.toString()));
+            if(!"asterion.context-clips/1".equals(page.getString("protocol"))||!descriptor.getString("revision").equals(page.getString("receiverRevision")))throw new IOException("The receiving workspace revision changed.");
+            post(()->{if(closed||!production.isShowing())return;try{
+                android.widget.LinearLayout content=new android.widget.LinearLayout(getContext());content.setOrientation(1);
+                android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(content);
+                android.widget.TextView intro=new android.widget.TextView(getContext());
+                intro.setText("Only existing signed source grants are selectable. Changing a selection refreshes this production form; unsaved form controls will reset.");content.addView(intro);
+                AlertDialog choices=new AlertDialog.Builder(getContext()).setTitle("Contextual Knowledge").setView(scroll).setNegativeButton("Close",null).create();
+                JSONArray entries=page.getJSONArray("entries");
+                if(entries.length()==0){android.widget.TextView empty=new android.widget.TextView(getContext());
+                    empty.setText("No source grants on this page. The opening host must first supply a pinned source and its signed authority.");content.addView(empty);}
+                for(int i=0;i<entries.length();i++){
+                    final JSONObject entry=entries.getJSONObject(i);
+                    android.widget.TextView info=new android.widget.TextView(getContext());
+                    String title=entry.isNull("title")?entry.getString("namespace"):entry.optString("title");
+                    info.setText(title+" · "+entry.optString("profile","Source")+"\n"+entry.optString("purpose",entry.optString("state"))+
+                        "\n"+(entry.optBoolean("selected")?"In context":"Not in context")+"\n"+entry.optString("revision"));
+                    info.setTextIsSelectable(true);content.addView(info);
+                    final boolean selected=entry.optBoolean("selected");
+                    android.widget.Button choose=new android.widget.Button(getContext());choose.setAllCaps(false);choose.setText(selected?"Detach from task context":"Select for task context");
+                    choose.setEnabled(selected||entry.optBoolean("available"));content.addView(choose);
+                    choose.setOnClickListener(v->{choose.setEnabled(false);worker.execute(()->{try{
+                        JSONObject command=new JSONObject().put("method","nativeContextClips").put("operation",selected?"detach":"select").put("expected",descriptor.getString("revision"))
+                            .put("sourceNamespace",entry.getString("namespace")).put("sourceRevision",entry.getString("revision"));
+                        JSONObject changed=new JSONObject(file.request(command.toString()));
+                        if(selected?!changed.optBoolean("detached"):!changed.optBoolean("attached"))throw new IOException("The selected source context did not change.");
+                        JSONObject refresh=new JSONObject().put("method",single?"derivativeAction":"derivativeTask").put("operation","prepare")
+                            .put("namespace",descriptor.getString("namespace")).put("revision",descriptor.getString("revision")).put("expected",descriptor.getString("revision"))
+                            .put("object",descriptor.getString("object")).put("action",descriptor.getString("action")).put("selection",descriptor.opt("selection"));
+                        JSONObject prepared=new JSONObject(file.request(refresh.toString()));
+                        JSONObject form=prepared.optJSONObject(single?"actionPrompt":"taskPrompt");
+                        if(form==null)throw new IOException("The actual production operation could not be refreshed.");
+                        post(()->{if(!closed){choices.dismiss();production.dismiss();editTask(form);}});
+                    }catch(Exception e){post(()->{if(!closed){choices.dismiss();production.dismiss();taskError(e);refresh();}});}});});
+                }
+                JSONArray next=page.optJSONArray("after");
+                if(next!=null){android.widget.Button more=new android.widget.Button(getContext());more.setAllCaps(false);more.setText("Next sources");
+                    more.setOnClickListener(v->{choices.dismiss();showContextClips(descriptor,single,production,next);});content.addView(more);}
+                if(after!=null){android.widget.Button first=new android.widget.Button(getContext());first.setAllCaps(false);first.setText("First sources");
+                    first.setOnClickListener(v->{choices.dismiss();showContextClips(descriptor,single,production,null);});content.addView(first);}
+                choices.show();
+            }catch(Exception e){taskError(e);}});
+        }catch(Exception e){post(()->taskError(e));}});
     }
     private void runAction(JSONObject request){
         if(closed)return;
