@@ -1964,8 +1964,15 @@ continuation. No other branch is merged or changed.
   coordinates are not dyadic. An explicit metric tolerance can admit a
   finite portable projection only after independent bounds, uniqueness,
   orientation, parity, and manifold checks on the actual reopened data.
-  Unsupported textured or protected retessellation stays fail-closed.
-  Future fixtures were not executed.
+  A separately admitted original-appearance path partitions true donor
+  seams with exact planes, samples each output corner from exact source
+  triangle rational coefficients, retains original material and texture
+  assignments, and checks measured continuous UV and normalized-normal
+  bounds. Independent GLB reopening checks the actual accessors, source
+  patch identity, material image closure and each atlas separately.
+  Reversed cavity faces require their own authorized untextured material;
+  arbitrary protected retessellation remains fail-closed. Future
+  fixtures were not executed.
 
 ## Open entry points
 
@@ -1982,8 +1989,10 @@ continuation. No other branch is merged or changed.
   planar Boolean construction handles independently oriented
   intersecting boundaries using exact rational vertices and an
   independently verified, explicitly bounded portable projection.
-  Arbitrary protected or textured boundary retessellation, general
-  deforming caps, and broader source-driven topology/acquisition remain.
+  Retained source texture/normal routes cover admissible original
+  triangle patches. Arbitrary protected topology, unsupported material
+  payloads or discontinuities, general deforming caps, and broader
+  source-driven topology/acquisition remain.
 - K01 / ASRC-012: `native/src/owned_plate_observation.rs` and K01 native
   surface completion now isolate actual body/equipment, reconstruct some
   independently evidenced hidden content and bind some measured alternate

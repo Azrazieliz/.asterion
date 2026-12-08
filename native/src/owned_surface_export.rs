@@ -403,8 +403,11 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             if decoded["document"]["meshes"][index]["name"]!=component["id"]{return Err("E_EXPORT: stable component identity changed".into());}
             let (part,indices)=material_partition(component,&per_mesh[index],b,c)?;
             let positions=array(&part["vertices"])?;if positions.len()>p.output_vertices{return Err("E_LIMIT: actual decoded output vertex extent".into());}
-            equal_numbers(&part["vertices"],&component["vertices"],coordinate_error,b,c)?;equal_numbers(&part["normals"],&component["normals"],normal_error,b,c)?;
-            equal_numbers(&part["uv"],&component["uv"],uv_error,b,c)?;
+            let retained_appearance=trim_pending&&component["id"]==trim["component"]&&
+                trim["schema"]=="asterion.native-planar-solid-boolean/1"&&trim["retainedOriginalTextureAndNormalPort"]==true;
+            equal_numbers(&part["vertices"],&component["vertices"],coordinate_error,b,c)?;
+            equal_numbers(&part["normals"],&component["normals"],if retained_appearance{0.}else{normal_error},b,c)?;
+            equal_numbers(&part["uv"],&component["uv"],if retained_appearance{0.}else{uv_error},b,c)?;
             let original=array(&component["triangles"])?;
             let(si,sw)=skin(part,positions.len(),joints.len(),&p,b,c)?;
             let expected_indices=array(&component["joint_indices"])?;let expected_weights=array(&component["weights"])?;
@@ -444,14 +447,53 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             if uv_ids.len()!=coordinate_uv.len(){return Err("E_EXPORT: actual UV seam identity extent".into());}
             let mut unique=BTreeMap::new();for(i,id)in uv_ids.iter().enumerate(){let id=count(id)?;
                 if let Some(previous)=unique.insert(id,coordinate_uv[i].clone()){if previous!=coordinate_uv[i]{return Err("E_EXPORT: one retained UV vertex acquired inconsistent coordinates".into());}}}
-            let mut triangles=Vec::new();let mut shared=Vec::new();for row in indices.chunks_exact(3){let mut points=[[0.;3];3];let mut ids=[0usize;3];
+            // Independent originally separate atlas domains do not become
+            // overlapping charts merely because they now share one solid.
+            // Source donor domains below are rederived from the pinned
+            // original triangles by verify_reopened_trim before publication.
+            let mut domains=[Vec::new(),Vec::new(),Vec::new()];
+            let mut shared=[Vec::new(),Vec::new(),Vec::new()];
+            let mut chart_scopes=Vec::new();
+            if retained_appearance{
+                let face_count=indices.len()/3;
+                b.reserve(bytes(face_count,std::mem::size_of::<usize>())?)?;
+                chart_scopes.try_reserve_exact(face_count)?;
+                for row in array(&component["constructedFaceDomains"])?{
+                    b.charge(16,c)?;
+                    let first=count(&row["firstFace"])?;let extent=count(&row["faceCount"])?;
+                    if first!=chart_scopes.len()||extent==0||first.checked_add(extent).is_none_or(|v|v>face_count){
+                        return Err("E_EXPORT: exact independent original atlas face incidence".into());
+                    }
+                    let source=&row["originalAppearance"];
+                    let domain=if source.is_null(){2}else{
+                        let source=count(&source["sourcePart"])?;
+                        if source>1{return Err("E_EXPORT: unknown original atlas domain".into());}source
+                    };
+                    chart_scopes.resize(first+extent,domain);
+                }
+                if chart_scopes.len()!=face_count{return Err("E_EXPORT: unbound reopened native texture face".into());}
+            }
+            b.reserve(bytes(indices.len()/3,std::mem::size_of::<([[f64;3];3],[usize;3])>()*2)?)?;
+            for (face,row) in indices.chunks_exact(3).enumerate(){
+                b.charge(16,c)?;
+                let mut points=[[0.;3];3];let mut ids=[0usize;3];let scope=chart_scopes.get(face).copied().unwrap_or(0);
                 for corner in 0..3{let i=count(&row[corner])?;let uv=vector::<2>(coordinate_uv.get(i).ok_or("E_EXPORT: actual UV face incidence")?)?;points[corner]=[uv[0],uv[1],0.];ids[corner]=count(&uv_ids[i])?;}
                 let direction=crate::native_geometry::orientation_2d(points.map(|v|[v[0],v[1]]),b,c)?;
-                if direction==std::cmp::Ordering::Equal||(p.positive_uv||component["uvMode"]=="recovered")&&direction!=std::cmp::Ordering::Greater{return Err("E_EXPORT: quantized UV orientation or degeneracy".into());}triangles.push(points);shared.push(ids);
+                if direction==std::cmp::Ordering::Equal||(p.positive_uv||component["uvMode"]=="recovered")&&direction!=std::cmp::Ordering::Greater{return Err("E_EXPORT: quantized UV orientation or degeneracy".into());}
+                domains[scope].push(points);shared[scope].push(ids);
             }
-            let mut tested=0;if p.unique_uv||component["uvMode"]=="recovered"{let hierarchy=crate::native_geometry::Bvh::build(triangles.len(),8,|i|Ok(triangles[i]),b,c)?;
-                let proof=hierarchy.surface_intersections(&shared,p.pairs,1,b,c);b.release(hierarchy.resident_bytes());let(n,findings)=proof?;tested=n;
-                if !findings.is_empty(){return Err("E_EXPORT: independently decoded UVs overlap".into());}}
+            let mut tested=0usize;
+            if p.unique_uv||component["uvMode"]=="recovered"{
+                for (triangles,identities) in domains.iter().zip(&shared){
+                    if triangles.is_empty(){continue;}
+                    let hierarchy=crate::native_geometry::Bvh::build(triangles.len(),8,|i|Ok(triangles[i]),b,c)?;
+                    let remaining=p.pairs.checked_sub(tested).ok_or("E_BUDGET: aggregate independent UV domain pairs")?;
+                    let proof=hierarchy.surface_intersections(identities,remaining,1,b,c);
+                    b.release(hierarchy.resident_bytes());let(n,findings)=proof?;
+                    tested=tested.checked_add(n).ok_or("E_LIMIT: observed decoded UV domain pairs")?;
+                    if !findings.is_empty(){return Err("E_EXPORT: independently decoded UVs overlap within one actual original atlas".into());}
+                }
+            }
             let component_id=component["id"].as_str().ok_or("E_TYPE: exact final decoded component")?;
             let observed_depth=if let Some(row)=depth_rows.remove(component_id){
                 let extra=bytes(mesh.vertices.len(),std::mem::size_of::<[f64;3]>())?

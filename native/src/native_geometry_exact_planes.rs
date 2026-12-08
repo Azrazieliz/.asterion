@@ -88,6 +88,42 @@ impl RationalVertex{
             Ok(point)
         })
     }
+    pub(crate) fn barycentric(&self,triangle:[&Self;3],plane:&RationalPlane,b:&mut Budget,c:&AtomicBool)->Result<Option<[[f64;2];3]>>{
+        let axis=plane.dominant().0;
+        work(b,c,|m|{
+            if plane.signed(self,m)?.sign()!=Sign::NoSign{return Ok(None);}
+            let (i,j)=((axis+1)%3,(axis+2)%3);
+            // Twice projected area as determinant of three homogeneous
+            // points; multiplying by their common denominators is exact.
+            let det=|row:[&Self;3],m:&mut Arithmetic<'_>|->Result<(BigInt,BigInt)>{
+                let [x,y,z]=row;
+                let one=m.mul(&x.numerators[i],&y.numerators[j])?;
+                let two=m.mul(&x.numerators[j],&y.numerators[i])?;
+                let a=m.sub(&one,&two)?;let a=m.mul(&a,&z.denominator)?;
+                let one=m.mul(&y.numerators[i],&z.numerators[j])?;
+                let two=m.mul(&y.numerators[j],&z.numerators[i])?;
+                let t=m.sub(&one,&two)?;let t=m.mul(&t,&x.denominator)?;
+                let one=m.mul(&z.numerators[i],&x.numerators[j])?;
+                let two=m.mul(&z.numerators[j],&x.numerators[i])?;
+                let u=m.sub(&one,&two)?;let u=m.mul(&u,&y.denominator)?;
+                let sum=m.add(&a,&t)?;let numerator=m.add(&sum,&u)?;
+                let denominator=m.mul(&x.denominator,&y.denominator)?;
+                Ok((numerator,m.mul(&denominator,&z.denominator)?))
+            };
+            let (area,scale)=det(triangle,m)?;
+            if area.sign()==Sign::NoSign{return Err("E_GEOMETRY: actual rational donor triangle is degenerate".into());}
+            let mut out=[[0.;2];3];
+            for v in 0..3{
+                let mut child=triangle;child[v]=self;
+                let (area_child,scale_child)=det(child,m)?;
+                if area_child.sign()!=Sign::NoSign&&area_child.sign()!=area.sign(){return Ok(None);}
+                let top=m.mul(&abs(&area_child),&scale)?;
+                let bottom=m.mul(&abs(&area),&scale_child)?;
+                out[v]=m.display(&top,&bottom)?.bounds();
+            }
+            Ok(Some(out))
+        })
+    }
     pub(crate) fn orientation(a:&Self,z:&Self,q:&Self,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
         if axis>=3{return Err("E_TYPE: true rational planar projection axis".into());}
         work(b,c,|m|{
@@ -123,6 +159,20 @@ impl RationalPlane{
             let offset=m.dot(&normal,&a)?;
             if e<0{for v in &mut normal{*v=m.shift(v,e.unsigned_abs()as usize)?;}}
             Self::normalized(normal,offset,m)
+        })
+    }
+    pub(crate) fn edge_partition(&self,edge:[Point;2],b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if edge.iter().flatten().any(|v|!v.is_finite()){
+            return Err("E_TYPE: finite actual original texture edge".into());
+        }
+        work(b,c,|m|{
+            let e=exponent(edge.into_iter().flatten().chain([1.]));
+            let a=m.vector(edge[0],e)?;let z=m.vector(edge[1],e)?;
+            let between=m.vector_sub(&z,&a)?;
+            let mut partition=m.cross(&self.normal,&between)?;
+            let offset=m.dot(&partition,&a)?;
+            if e<0{for x in &mut partition{*x=m.shift(x,e.unsigned_abs()as usize)?;}}
+            Self::normalized(partition,offset,m)
         })
     }
     pub(crate) fn axis(axis:usize,level:f64,b:&mut Budget,c:&AtomicBool)->Result<Self>{
