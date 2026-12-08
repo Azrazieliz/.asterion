@@ -83,3 +83,11 @@ Ordinary durable task execution retains observed work, read, produced bytes and 
 ## ASRC-010/011: bounded roll-forward reporting
 
 Recovery counts retained paths, the accumulating response and raw-to-typed transition representations against one workspace. If full reporting no longer fits after a durable finish, retain exact historical completion and emit a small deferred-report notice instead of retrying or claiming rollback. The future fixture exercises exact finite reporting budget and replay.
+
+## ASRC-010/011: common-decision reader workspace
+
+A common-version read admits the signed decision's canonical hash/signature and retained proposal map before processing participants. Previous response and comparison vectors reduce the next participant's workspace; the stable second collect uses the remaining grant. Concurrent head movement still requires resolving a new decision. This does not claim remote delivery or all allocator/codec memory complete.
+
+### Still open
+
+ASRC-010: account for remaining helper/accelerator and third-party codec scratch, exact live retained bytes in the less-used direct paths, and standalone output availability after a known-durable mutation. ASRC-011: finish authenticated remote multi-authority delivery and recovery faults, broader replay and revocation boundary reconciliation, and independent cross-owner fault fixture coverage. Source fixtures are unexecuted by instruction; physical memory, storage, crash-restart and acceptance behavior remain deferred. WP03 has not started.

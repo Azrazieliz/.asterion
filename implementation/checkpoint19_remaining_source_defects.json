@@ -317,7 +317,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "54ec81c278bc9882b910794926582e24ae8b6222",
+    "sourceCheckpointParent": "1fcf643ada7dc5dc81d95814d321130657728753",
+    "coherentReaderWorkspace": "Coherent reads reserve both encoded response and second-pass comparison vectors.",
     "boundedRecoveryReporting": "Journal recovery meters overlapping envelopes and returns compact deferred-report notices.",
     "taskFailureReceipts": "Durable task failure retains observed usage without promoting outputs.",
     "selectedCodecBudgets": "Selected closure, materialization and transaction reads debit physical attempts and codec work.",

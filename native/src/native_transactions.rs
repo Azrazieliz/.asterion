@@ -287,6 +287,22 @@ fn admission(q:&Value)->Result<PackageAdmission>{
 /// stores. Local CURRENT files alone cannot turn partial decision delivery
 /// into a coherent cross-store view. This operation never rolls a store forward
 /// and never chooses an unconfigured transport or a supposedly latest time.
+fn coherent_free(memory:u64,held:&[u64])->Result<u64>{
+    let held=held.iter().try_fold(0u64,|sum,bytes|sum.checked_add(*bytes).ok_or("E_LIMIT: coherent reader retained state"))?;
+    memory.checked_sub(held).filter(|bytes|*bytes>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: simultaneous coherent reader workspace".into())
+}
+fn coherent_map_memory(values:&BTreeMap<String,String>)->Result<u64>{
+    values.iter().try_fold(4096u64,|sum,(key,value)|sum.checked_add(key.capacity()as u64+value.capacity()as u64+256).ok_or_else(||"E_LIMIT: coherent head vector".into()))
+}
+fn coherent_value_digest(domain:&str,value:&Value,b:&mut Budget<'_>)->Result<String>{
+    let (size,encoded)=crate::native_program::canonical_extent(value,b.limits.memory_bytes,0)?;
+    if size.checked_mul(2).and_then(|n|n.checked_add(8192)).is_none_or(|n|n>b.limits.memory_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: coherent canonical hash workspace".into());
+    }
+    b.charge(encoded.checked_mul(2).ok_or("E_LIMIT: coherent canonical hash work")?,0)?;
+    operative::digest(domain,value)
+}
+
 fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Value>{
     use crate::operative::{contracts,transactions::Decision};
     fn available<T>(value:Result<T>)->Result<T>{value.map_err(|error|{
@@ -297,26 +313,48 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
     let transaction=operative::field(q,"transaction")?;
     let coordinator_journal=available(Journal::open_readonly(operative::field(q,"coordinatorJournal")?))?;
     if !coordinator_journal.has_coordinator_decision(transaction)?{return Err("E_PENDING: no durable common decision is available for this current read".into());}
-    let common=coordinator_journal.coordinator_decision_bounded(transaction,b)?;let coordinator=operative::field(&common,"coordinator")?;
-    if !root.coordinators.contains(coordinator){return Err("E_AUTHORITY: common-decision coordinator is not granted".into());}
-    verify_statement(&root.trust,coordinator,"coordinator-decision",&common["body"],&common["proof"])?;
-    if common["body"]["transaction"]!=transaction{return Err("E_INTEGRITY: common decision transaction".into());}
-    match common["body"]["decision"].as_str(){Some("commit")=>{},Some("abort")=>return Err("E_ABORTED: common transaction has no current candidate publication".into()),_=>return Err("E_INTEGRITY: common decision kind".into())}
-    let proposals:BTreeMap<String,String>=serde_json::from_value(common["body"]["proposals"].clone())?;
-    let votes:BTreeMap<String,String>=serde_json::from_value(common["body"]["votes"].clone())?;
-    if proposals.is_empty()||proposals!=votes{return Err("E_INTEGRITY: common COMMIT lacks every exact prepare vote".into());}
+    let available_memory=b.limits.memory_bytes;
+    let common=coordinator_journal.coordinator_decision_bounded(transaction,b)?;
+    let raw_common_bytes=crate::native_program::value_bytes(&common,available_memory,0)?;
+    let common_free=coherent_free(available_memory,&[raw_common_bytes,raw_common_bytes])?;
+    let coordinator=operative::field(&common,"coordinator")?.to_owned();
+    if !root.coordinators.contains(&coordinator){return Err("E_AUTHORITY: common-decision coordinator is not granted".into());}
+    let (proposals,common_digest)=b.with_memory_cap(common_free,|b|{
+        let statement=&common["body"];let proof=&common["proof"];
+        let (size,encoded)=crate::native_program::canonical_extent(statement,common_free,0)?;
+        if size.checked_mul(2).and_then(|n|n.checked_add(8192)).is_none_or(|n|n>common_free){
+            return Err("E_RESOURCE_EXHAUSTED: coherent signed decision canonical projection".into());
+        }
+        let proof_size=crate::native_program::value_bytes(proof,common_free,0)?;
+        b.charge(encoded.checked_mul(2).and_then(|n|n.checked_add(proof_size)).and_then(|n|n.checked_add(6_400_000))
+            .ok_or("E_LIMIT: coherent decision verification")?,0)?;
+        verify_statement(&root.trust,&coordinator,"coordinator-decision",statement,proof)?;
+        if statement["transaction"]!=transaction{return Err("E_INTEGRITY: common decision transaction".into());}
+        match statement["decision"].as_str(){Some("commit")=>{},Some("abort")=>return Err("E_ABORTED: common transaction has no current candidate publication".into()),_=>return Err("E_INTEGRITY: common decision kind".into())}
+        let declared=statement["proposals"].as_object().filter(|entries|!entries.is_empty()).ok_or("E_INTEGRITY: common COMMIT lacks participants")?;
+        if statement["votes"]!=statement["proposals"]{
+            return Err("E_INTEGRITY: common COMMIT lacks every exact prepare vote".into());
+        }
+        let proposals:BTreeMap<String,String>=declared.iter().map(|(key,value)|value.as_str().map(|digest|(key.clone(),digest.to_owned()))
+            .ok_or_else(||"E_TYPE: coherent prepare vote digest".into())).collect::<Result<_>>()?;
+        Ok((proposals,coherent_value_digest("coherent-common-decision",&common,b)?))
+    })?;
+    drop(common);
+    let common_memory=coherent_map_memory(&proposals)?.checked_add(coordinator.capacity()as u64+8192).ok_or("E_LIMIT: retained common decision")?;
     let supplied=q["participants"].as_object().ok_or("E_TYPE: explicit current-reader participant bindings")?;
     if supplied.len()!=proposals.len()||supplied.keys().any(|id|!proposals.contains_key(id)){return Err("E_SCOPE: current-reader participants differ from the signed common decision".into());}
-    let common_digest=operative::digest("coherent-common-decision",&common)?;
     let mut participants=serde_json::Map::new();let mut heads=BTreeMap::<String,String>::new();let mut observations=Vec::new();let mut retained=0u64;
     for(id,expected)in &proposals{
+        let live_heads=coherent_map_memory(&heads)?;
+        let next_memory=coherent_free(available_memory,&[common_memory,retained,live_heads])?;
+        b.with_memory_cap(next_memory,|b|{
         b.charge(1,0)?;let configuration=supplied.get(id).ok_or("E_PENDING: required current-reader participant is unavailable")?;
         let journal_path=configuration["journal"].as_str().ok_or("E_PENDING: required participant journal is not bound")?;
         let journal=Journal::open_readonly(journal_path).map_err(|error|format!("E_PENDING: required participant {id} cannot be read: {error}"))?;
         let raw=journal.prepared_bounded(transaction,b)?.ok_or("E_PENDING: required participant has no durable exact prepare")?;
-        if operative::digest("prepared-proposal",&raw)?!=*expected{return Err("E_INTEGRITY: current-reader prepared proposal differs from common decision".into());}
+        if coherent_value_digest("prepared-proposal",&raw,b)?!=*expected{return Err("E_INTEGRITY: current-reader prepared proposal differs from common decision".into());}
         let proposal:Proposal=serde_json::from_value(raw)?;
-        if proposal.id!=transaction||proposal.coordinator.as_deref()!=Some(coordinator){return Err("E_AUTHORITY: common decision is not the prepared owner-authorized coordinator".into());}
+        if proposal.id!=transaction||proposal.coordinator.as_deref()!=Some(coordinator.as_str()){return Err("E_AUTHORITY: common decision is not the prepared owner-authorized coordinator".into());}
         let files=configuration["files"].as_object().ok_or("E_PENDING: required participant source files are not bound")?.iter()
             .map(|(namespace,path)|Ok((namespace.clone(),PathBuf::from(path.as_str().ok_or("E_TYPE: participant source path")?)))).collect::<Result<BTreeMap<_,_>>>()?;
         let authority=PackageAdmission{files,trust:root.trust.clone(),coordinators:root.coordinators.clone(),independent_evaluators:root.independent_evaluators.clone(),participant:id.clone()};
@@ -354,15 +392,32 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
         }
         let view=json!({"vector":vector,"proposalDigest":expected,"decision":"commit","heads":proposal.heads,
             "footprint":footprint,"materialized":true});
-        retained=retained.checked_add(crate::native_program::value_bytes(&view,b.limits.memory_bytes,0)?).filter(|n|*n<=b.limits.memory_bytes/3).ok_or("E_RESOURCE_EXHAUSTED: coherent reader retained vectors")?;
+        let view_bytes=crate::native_program::value_bytes(&view,b.limits.memory_bytes,0)?;
+        let comparison_bytes=coherent_map_memory(&vector.heads)?;
+        let added=view_bytes.checked_add(comparison_bytes).and_then(|n|n.checked_add(journal_path.len()as u64+id.len()as u64+1024))
+            .ok_or("E_LIMIT: simultaneous response and comparison vectors")?;
+        coherent_free(next_memory,&[added])?;
+        retained=retained.checked_add(added).ok_or("E_LIMIT: coherent reader retained vectors")?;
         participants.insert(id.clone(),view);observations.push((journal,vector));
+        Ok(())})?;
     }
     // Two collections of unchanged monotone local vectors establish one
     // coherent read interval. A concurrent publication causes retry, never a
     // composite assembled from different decisions or local epochs.
-    for(journal,expected)in observations{b.charge(1,0)?;if journal.current_bounded(b)?!=expected{return Err("E_CONFLICT: participant advanced during coherent current resolution".into());}}
-    let reread=coordinator_journal.coordinator_decision_bounded(transaction,b)?;
-    if operative::digest("coherent-common-decision",&reread)?!=common_digest{return Err("E_CONFLICT: common decision changed during coherent read".into());}
+    let verification_memory=coherent_free(available_memory,&[common_memory,retained,coherent_map_memory(&heads)?])?;
+    b.with_memory_cap(verification_memory,|b|{
+        for(journal,expected)in observations{
+            b.charge(1,0)?;
+            if journal.current_bounded(b)?!=expected{return Err("E_CONFLICT: participant advanced during coherent current resolution".into());}
+        }
+        let reread=coordinator_journal.coordinator_decision_bounded(transaction,b)?;
+        let reread_bytes=crate::native_program::value_bytes(&reread,verification_memory,0)?;
+        let digest_memory=coherent_free(verification_memory,&[reread_bytes])?;
+        if b.with_memory_cap(digest_memory,|b|coherent_value_digest("coherent-common-decision",&reread,b))?!=common_digest{
+            return Err("E_CONFLICT: common decision changed during coherent read".into());
+        }
+        Ok(())
+    })?;
     let mut response=serde_json::Map::new();response.insert("status".into(),json!("coherent_current"));response.insert("transaction".into(),json!(transaction));
     response.insert("coordinator".into(),json!(coordinator));response.insert("commonDecisionDigest".into(),Value::String(common_digest));
     response.insert("participants".into(),Value::Object(participants));response.insert("heads".into(),serde_json::to_value(&heads)?);
@@ -484,6 +539,10 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
 #[cfg(test)]
 mod local_publication_confirmation_fixtures{
     use super::*;
+    #[test]fn response_and_comparison_vectors_must_share_the_same_headroom(){
+        assert_eq!(coherent_free(1<<20,&[128<<10,512<<10]).unwrap(),384<<10);
+        assert!(coherent_free(1<<20,&[128<<10,512<<10,340<<10]).is_err());
+    }
     #[test]fn a_retained_candidate_or_other_transaction_is_not_common_publication(){
         let parent=HeadVector{epoch:4,heads:BTreeMap::from([("owner".into(),"before".into())]),transaction:None};
         let id=local_publication_id("participant",&parent,"owner","candidate").unwrap();
