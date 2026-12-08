@@ -78,3 +78,6 @@ Base: `908f0a907c56f36f59e9bdd60b8324a01cfb03ff`. Dedicated branch: `implementat
 
 ### WP08-14 — Private E09 candidate inspection
 - Added a separately retained, memory-accounted ephemeral read-only preview of the actual frozen materialized candidate. Validates the signed job scope, exact staging location, digest, byte extent, manifest, derivative, revision and profile object; no registered publication map or lease authority is changed. K07 remains machine-facing. Native and browser inspection use the existing derivative view; the controls show independent witness verdicts and retained uncertainty, never protected evaluator truth. No source execution/build/test performed. WP07-dependent original-character promotion and owner admission remain separate obligations.
+
+### WP08-15 — Visual numerical operation controls
+- Android and browser expose paired visual range adjustment and precise input for actual finite native parameter ranges, never invented amplitude/target controls. Exact initial values remain unchanged until the owner adjusts them, and direct numeric entry is not restricted to the visual scale. Browser Laboratory, retained document correction, Artist audition and Creator forms reject invalid controls before invoking their actual mechanisms. No source execution, test, build or empirical acceptance performed.

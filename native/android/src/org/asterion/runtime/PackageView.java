@@ -245,6 +245,33 @@ public final class PackageView extends View implements AutoCloseable {
                     if("number".equals(field.optString("type"))||"integer".equals(field.optString("type")))value.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
                     control=value;}
                 control.setContentDescription(field.optString("label",id));controls.put(id,control);form.addView(control);
+                // Only expose a range declared by the real operation. Keep
+                // the precise typed field so the visual scale never narrows
+                // the admitted numerical domain or silently changes a default.
+                String numericType=field.optString("type");
+                double minimum=field.optDouble("minimum",Double.NaN),maximum=field.optDouble("maximum",Double.NaN);
+                if(control instanceof EditText&&("number".equals(numericType)||"integer".equals(numericType))&&Double.isFinite(minimum)&&Double.isFinite(maximum)&&maximum>minimum&&Double.isFinite(maximum-minimum)){
+                    final boolean integer="integer".equals(numericType);
+                    final double lo=integer?Math.ceil(minimum):minimum,hi=integer?Math.floor(maximum):maximum;
+                    if(hi>lo&&(!integer||Math.abs(lo)<=9007199254740991d&&Math.abs(hi)<=9007199254740991d)){
+                        final int steps=integer&&hi-lo<1000?(int)(hi-lo):1000;
+                        EditText exact=(EditText)control;android.widget.SeekBar range=new android.widget.SeekBar(getContext());range.setMax(steps);
+                        range.setContentDescription(field.optString("label",id)+" visual adjustment");
+                        final Runnable synchronize=()->{try{double value=Double.parseDouble(exact.getText().toString().trim());
+                            if(Double.isFinite(value)&&value>=lo&&value<=hi){range.setEnabled(true);range.setProgress((int)Math.round((value-lo)/(hi-lo)*steps));}else range.setEnabled(false);
+                        }catch(NumberFormatException ignored){range.setEnabled(false);}};
+                        range.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+                            public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user){if(user){double value=progress==steps?hi:lo+(hi-lo)*progress/steps;
+                                exact.setText(integer?Long.toString(Math.round(value)):Double.toString(value));}}
+                            public void onStartTrackingTouch(android.widget.SeekBar bar){}
+                            public void onStopTrackingTouch(android.widget.SeekBar bar){}
+                        });
+                        exact.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+                            public void onTextChanged(CharSequence s,int start,int before,int count){synchronize.run();}
+                            public void afterTextChanged(android.text.Editable editable){}});
+                        synchronize.run();form.addView(range);
+                    }
+                }
             }
             JSONArray offers=descriptor.optJSONArray("producers");android.widget.Spinner producers=new android.widget.Spinner(getContext());
             if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){

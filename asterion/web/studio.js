@@ -621,7 +621,7 @@ async function textView(card) {
         instruction.placeholder=d.instructionPlaceholder||"Describe the change to this selected passage.";instruction.setAttribute("aria-label","Selected text correction");
         fields.append(taskParameters((d.parameterControls||[]).filter(p=>!Object.hasOwn(fixed,p.id)),parameters),instruction,
           button("Correct",async submit=>{
-            if(!instruction.value.trim())throw new Error("Describe the change to the selected passage.");
+            validateTaskFields(fields);if(!instruction.value.trim())throw new Error("Describe the change to the selected passage.");
             submit.disabled=true;
             try{
               const inputs={...defaults,...parameters,instruction:instruction.value,...fixed};
@@ -799,7 +799,7 @@ async function musicGrammar(card, expanded) {
   const action = card.actions?.["Audition composition"];
   if (action?.state === "bound") { const parameters = {}, output = el("div", null, "operation-result"); box.append(nativeProducer(card), taskParameters(era.parameterControls, parameters));
     box.append(button("Construct and hear an original passage", async node => { node.disabled = true;
-      try { for (const name of ["bars", "tonic", "ticksPerBeat", "tempoBeatsPerMinute"]) if (!Number.isFinite(parameters[name])) throw new Error(`Set ${words(name)} using this era's native musical units.`);
+      try { validateTaskFields(box);for (const name of ["bars", "tonic", "ticksPerBeat", "tempoBeatsPerMinute"]) if (!Number.isFinite(parameters[name])) throw new Error(`Set ${words(name)} using this era's native musical units.`);
         const offer = card.taskProducer; if (!offer) throw new Error("Attach and select a Sound executable with the native score role.");
         const producer = { namespace: offer.namespace, revision: offer.revision, operation: offer.operation, constructionRole: offer.constructionRole,
           inputs: producerInputs(offer, { inputs: {}, parameters }), ...(offer.lease ? { lease: offer.lease, lease_epoch: offer.lease_epoch, generation: offer.generation } : {}), ...(offer.binding ? { binding: offer.binding } : {}) },
@@ -900,13 +900,27 @@ function taskParameters(declarations, parameters = {}) {
       if (parameters[declaration.id] !== undefined || declaration.default !== undefined) field.value = JSON.stringify(parameters[declaration.id] ?? declaration.default);
       field.onchange = () => parameters[declaration.id] = JSON.parse(field.value);
     } else if (declaration.type === "number" || declaration.type === "integer") { field = el("input"); field.type = "number"; if (declaration.minimum !== undefined) field.min = declaration.minimum; if (declaration.maximum !== undefined) field.max = declaration.maximum; field.step = declaration.step || (declaration.type === "integer" ? 1 : "any"); field.value = parameters[declaration.id] ?? declaration.default ?? "";
-      field.oninput = () => { if (field.checkValidity() && field.value !== "") parameters[declaration.id] = Number(field.value); else delete parameters[declaration.id]; }; }
+      field.required = !declaration.nullable;
+      let range=null;const lo=declaration.minimum,hi=declaration.maximum;
+      const update=()=>{const valid=field.checkValidity()&&field.value!==""&&Number.isFinite(field.valueAsNumber);
+        if(valid)parameters[declaration.id]=field.valueAsNumber;else if(declaration.nullable&&field.value==="")parameters[declaration.id]=null;else delete parameters[declaration.id];
+        if(range){range.disabled=!valid;if(valid)range.value=field.value;}};
+      if(Number.isFinite(lo)&&Number.isFinite(hi)&&hi>lo&&Number.isFinite(hi-lo)){
+        range=el("input");range.type="range";range.min=lo;range.max=hi;range.step=field.step;range.setAttribute("aria-label",(declaration.label||words(declaration.id))+" visual adjustment");
+        range.oninput=()=>{field.value=range.value;update();};row.append(range);
+      }
+      field.oninput=update;update(); }
     else if (declaration.type === "boolean") { field = el("input"); field.type = "checkbox"; field.checked = parameters[declaration.id] ?? declaration.default ?? false; field.onchange = () => parameters[declaration.id] = field.checked; }
     else if (declaration.type === "text") { field = el(declaration.multiline ? "textarea" : "input"); if (!declaration.multiline) field.type = "text"; field.value = parameters[declaration.id] ?? declaration.default ?? ""; field.oninput = () => { const tooLong=declaration.maximumCharacters!=null&&[...field.value].length>declaration.maximumCharacters; field.setCustomValidity(tooLong?"Exceeds the native text extent.":""); parameters[declaration.id] = declaration.nullable&&field.value===""?null:field.value; }; }
     else continue;
     if (declaration.default !== undefined && parameters[declaration.id] === undefined) parameters[declaration.id] = declaration.default;
     row.append(field); if (declaration.units) row.append(el("span", declaration.units, "caption")); box.append(row);
   } return box;
+}
+function validateTaskFields(root){
+  for(const field of root.querySelectorAll(".task-parameters input,.task-parameters select,.task-parameters textarea")){
+    if(!field.disabled&&!field.reportValidity())throw new Error("Complete the selected native operation controls before continuing.");
+  }
 }
 async function creatorForm(card, action, supplied = {}) {
   const name = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
@@ -933,7 +947,7 @@ async function creatorForm(card, action, supplied = {}) {
     const finish = value => { if (!settled) { settled = true; dialog.close(); dialog.remove(); resolve(value); } };
     controls.append(button("Start construction", async node => {
       node.disabled = true;
-      try { const result = await rpc("derivativeAction", { ...nativePin(card), operation: "invoke", object: card.id, action: name,
+      try { validateTaskFields(form);const result = await rpc("derivativeAction", { ...nativePin(card), operation: "invoke", object: card.id, action: name,
           inputs: { ...values, instruction: instructions.value }, selection: state.selection }); finish(result); }
       catch (problem) { node.disabled = false; error(problem); }
     }, "primary"), button("Close", () => finish({ state: "cancelled", canonicalWrite: false })));
@@ -1373,10 +1387,11 @@ async function production(card, expanded) {
     form.append(button(v.actionLabels?.[name] || words(name),async node=>{
       node.disabled=true;
       try{
+        validateTaskFields(form);
         for(const slot of d.inputSlots||[])if(slot.required&&!(Object.hasOwn(fixed,"nativeInputs")?fixed.nativeInputs?.[slot.id]:task.inputs[slot.id])?.length)throw new Error("Choose "+(slot.label||words(slot.id))+" before continuing.");
         for(const field of controls){
           const value=task.parameters[field.id];
-          if(["number","integer"].includes(field.type)&&(!Number.isFinite(value)||field.type==="integer"&&!Number.isInteger(value)||field.minimum!=null&&value<field.minimum||field.maximum!=null&&value>field.maximum))throw new Error("Set "+(field.label||words(field.id))+" within its native control range.");
+          if(["number","integer"].includes(field.type)&&!(field.nullable&&value===null)&&(!Number.isFinite(value)||field.type==="integer"&&!Number.isInteger(value)||field.minimum!=null&&value<field.minimum||field.maximum!=null&&value>field.maximum))throw new Error("Set "+(field.label||words(field.id))+" within its native control range.");
         }
         const inputs={...cooperationInputs(local),...(ownMethod ? ownMethod.bind():{})};
         if(!Object.hasOwn(fixed,"instruction")&&(d.contract?.inputs?.instruction||Object.hasOwn(defaults,"instruction")))inputs.instruction=optional.open?instructions.value:"";
