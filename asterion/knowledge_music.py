@@ -679,6 +679,8 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
     families = keyed(construction["motifFamilies"])
     roles = compile_arrangement(era, functions, prefix)
     from .knowledge_music_placement import event_placement
+    from .knowledge_music_vocal import vocal_treatments
+    vocal_treatment = vocal_treatments(era, roles)
     section_placement = era["arrangement"].get("sectionPlacementLearning") is not None
     motif_transform_functions(era, functions, prefix)
     resolution = era["rhythmTicksPerBeat"]
@@ -805,7 +807,8 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
             arrangement=Merge(V("assignment"), R(motifs=G(V("selected"), "/motifs"), factorSum={"op": "numeric.sum", "values": G(V("selected"), "/factors")},
                 search=R(algorithm=C("owned-hierarchical-semi-Markov-factor-beam"), beamWidth=V("capacity"), globalOptimumClaimed=C(False)),
                 originality=G(V("selected"), "/originality"), signalChainsRealized=C(False),
-                **({"sectionPlacements": V("sectionPlacements")} if section_placement else {})))))
+                **({"sectionPlacements": V("sectionPlacements")} if section_placement else {}),
+                **({"vocalTreatment": C(vocal_treatment)} if vocal_treatment else {})))))
     from_form = Filter(beam, Q("eq", G(V("item"), "/pendingMotif"), C(None))) if supplied_motif else beam
     result = L([("assignment", Call(prefix + ".assign")), ("rawBeam", from_form), ("compositions", accepted)],
         R(found=Q("gt", Len(V("compositions")), C(0)), score=T(Q("gt", Len(V("compositions")), C(0)), score, C(None)),

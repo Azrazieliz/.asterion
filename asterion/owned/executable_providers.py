@@ -210,7 +210,7 @@ class ExecutableNativeConstructor:
                 defaults["duration"]=profile["duration"]
                 defaults.update(nativeArtwork=None, motionSources=[], outputFormat="apng")
             elif item.derivative=="E05":
-                defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto",referenceRole=None,referenceWindow=None)
+                defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto",referenceRole=None,referenceWindow=None,voiceLyrics=[])
             elif item.derivative=="E06":
                 defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True,deliveryMode="auto",locale=None,pronunciationContext=[])
             elif item.derivative=="E07":

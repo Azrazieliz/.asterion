@@ -134,7 +134,7 @@ def artist_functions(namespace,plan):
         ("source_roles",filter_(get(var("proposal"),"/sources"),"source",compare("in",get(var("source"),"/id"),var("roles")))),
     ],merge(var("proposal"),record(events=var("retained_events"),sources=var("source_roles"),sections=var("sections"),
         renderExtent=record(sampleRate=const(plan["sample_rate"]),formSamples=var("form_samples"),tailSamples=var("tail_samples"),sampleCount=var("sample_count"),tailAuthority=clock),
-        nativeArtistAuthority=native,protectedArtistEventIds=map_(var("retained_events"),"event",get(var("event"),"/id")),
+        nativeArtistAuthority=native,artistVocalRoles=const([]),protectedArtistEventIds=map_(var("retained_events"),"event",get(var("event"),"/id")),
         signalGraph=branch(compare("eq",get(score,"/signalChains/graph",None),const(None)),get(var("proposal"),"/signalGraph",None),get(score,"/signalChains/graph")),
         canonicalAuthorityChanged=const(False),receiverAdaptation=const(False)))))
     return functions
@@ -142,6 +142,7 @@ def artist_functions(namespace,plan):
 
 def sound_program(namespace,plan,operations):
     from .construction_native import native_functions, condition_bindings
+    from .sound_artist_vocal_native import artist_vocal_functions
     from .sound_voice_native import binding_functions
     entries={key:operations[name] for key,name in plan["entries"].items()}
     required={"context","structure","score_tokens","structure_context","flow","codec","export","export_flac","mix","master","gain","filter","convolve","resample","impulse_decode","signal_graph"}
@@ -149,7 +150,7 @@ def sound_program(namespace,plan,operations):
     if type(plan["channels"]) is not int or not 1<=plan["channels"]<=8:
         raise OwnedFault("incompatible_plan","Sound source profile needs an admitted 1–8 channel conventional output domain")
     functions={**uuid_functions(),**value_functions(),**resource_functions(),**structural_functions(plan),**sound_mode_functions(),
-        **artist_functions(namespace,plan),**native_functions(namespace,plan,entries),**binding_functions()}
+        **artist_functions(namespace,plan),**native_functions(namespace,plan,entries),**binding_functions(),**artist_vocal_functions()}
     from .acoustics_native import acoustic_functions
     functions.update(acoustic_functions(namespace,plan,entries))
     zero_state=array(map_({"op":"range","start":const(0),"end":get(var("state"),"/signal/shape/1")},"channel",const(0.)),
@@ -283,9 +284,13 @@ def sound_program(namespace,plan,operations):
             call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic",False)),
             record(value=get(var("native_score"),"/score"),tokens=const(None),origin=const("direct-independent-native-score")))),
         ("score",call("score_clock",branch(var("artist_score"),call("artist.realize-score",var("native_score"),get(var("selected"),"/value")),get(var("selected"),"/value")))),
+        ("lyrics",get(inputs,"/voiceLyrics",[])),
+        ("lyrics_scope",require({"op":"or","items":[var("artist_score"),compare("eq",var("lyrics"),const([]))]},const(True),"Artist-lyrics-require-direct-Artist-score")),
+        ("score",call("sound.artist-lyrics",var("score"),var("native_score"),var("lyrics"),var("voice_provider"))),
         ("mode_admission",require(call("sound.mode-matches",var("score"),var("sound_mode")),const(True),"native-sound-score-conflicts-with-selected-mode")),
         ("processing",branch(var("artist_score"),call("artist.processing",var("native_score"),var("score"),get(inputs,"/processing",{})),call("processing.roles",var("score"),get(inputs,"/processing",{})))),
-        ("source_bindings",branch(var("artist_score"),get(var("native_score"),"/score/arrangement/sourceOperators",{}),const({}))),
+        ("source_bindings",branch(var("artist_score"),call("sound.artist-source-operators",var("score"),
+            get(var("native_score"),"/score/arrangement/sourceOperators",{})),const({}))),
         ("source_bindings",call("sound.source-bindings",var("score"),var("source_bindings"),var("voice_provider"))),
         ("source_bindings",call("processing.roles",var("score"),var("source_bindings"))),
         ("reference",branch(has_reference,call("sound.reference-latent",at(references,const(0)),var("score"),reference_role,
