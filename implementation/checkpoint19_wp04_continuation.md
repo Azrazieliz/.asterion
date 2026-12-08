@@ -2168,6 +2168,14 @@ continuation. No other branch is merged or changed.
   contact only; negative baseline, unbound directions and penetration
   do not inherit this proof.
 
+- Multiple actual signed geometrical contact laws can now share one
+  native triangle pair only over disjoint explicitly enrolled exact
+  parameter windows of its retained solver interval. Each window
+  independently checks its own actual material anchor, geometry and
+  signed authority. Unenrolled gaps use no contact permission. The
+  aggregate temporal proof grant is not reset when a law changes;
+  actual changing support without an enrolled/passing law stays open.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

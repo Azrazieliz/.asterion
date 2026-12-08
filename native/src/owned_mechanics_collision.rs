@@ -860,10 +860,24 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
 }
 fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
     law:Option<BoundaryLaw<'_>>,collar_fraction:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let limit=size(&policy["maximumIntervals"])?;
+    if limit==0{return Err("E_TYPE: actual continuous collision partition policy".into());}
+    pair_window(first,second,triangles,sources,path,time,program,policy,law,collar_fraction,[0.,1.],limit,b,c)
+}
+fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
+    law:Option<BoundaryLaw<'_>>,collar_fraction:Option<f64>,window:[f64;2],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let admitted_constraint=law.map(|law|law.id);
     let contact=contact_gap(policy)?;
-    let limit=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
-    if limit==0||depth==0||depth>53||width<=0.||width>1.{return Err("E_TYPE: actual continuous collision partition policy".into());}
+    let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
+    if depth==0||depth>53||width<=0.||width>1.||!(0.0<=window[0]&&window[0]<window[1]&&window[1]<=1.0){
+        return Err("E_TYPE: actual continuous collision partition policy and signed cell".into());
+    }
+    if limit==0{
+        b.reserve(2048)?;
+        return Ok(json!({"triangles":[first,second],"intervals":[{"parameter":window,
+            "classification":"unresolved-aggregate-temporal-contact-grant"}],"coverageComplete":true,
+            "parameter":window,"testedTemporalCells":0,"state":"unresolved"}));
+    }
     let extent=limit.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: collision interval extent")?;
     b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: collision interval/output admission")?)?;
     let [a0,a1,a2]=triangles[first].vertices;let[z0,z1,z2]=triangles[second].vertices;
@@ -873,7 +887,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
     let affine=if local.is_none(){
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;
     while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
@@ -1329,12 +1343,74 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 "continuousLoadTransferProved":false})),
             "surfaceProximity":near.or_else(||contact.map(|_|json!({"state":"unresolved"}))),"paddingRule":"sum-of-actual-triangle-thicknesses-times-axis-L1-upper-bound-or-exact-parallel-gap"}));
     }
-    b.reserve(4096)?;Ok(json!({"triangles":[first,second],"intervals":records,"coverageComplete":true,"state":if proved{"proved"}else if penetration{"violating"}else{"unresolved"}}))
+    b.reserve(4096)?;Ok(json!({"triangles":[first,second],"intervals":records,"coverageComplete":true,
+        "parameter":window,"testedTemporalCells":count,"state":if proved{"proved"}else if penetration{"violating"}else{"unresolved"}}))
 }
 
-fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeMap<(usize,usize),BoundaryLaw<'a>>>{
-    let mut admitted=std::collections::BTreeMap::new();
-    if policy["allowBoundSurfaceContact"]!=true{return Ok(admitted);}
+#[derive(Clone,Copy)]
+struct TimedLaw<'a>{law:BoundaryLaw<'a>,range:[f64;2]}
+fn pair_with_laws(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
+    laws:&[TimedLaw<'_>],joined:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if laws.is_empty(){return pair_with_join(first,second,triangles,sources,path,time,program,policy,None,joined,b,c);}
+    if laws.len()==1&&laws[0].range==[0.,1.]{
+        return pair_with_join(first,second,triangles,sources,path,time,program,policy,Some(laws[0].law),joined,b,c);
+    }
+    let extent=laws.len().checked_mul(2).and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: admitted finite contact handoff windows")?;
+    let limit=size(&policy["maximumIntervals"])?;
+    if limit==0{return Err("E_TYPE: actual continuous collision partition policy".into());}
+    b.reserve(bytes(extent,192)?)?;
+    let mut windows=Vec::new();windows.try_reserve_exact(extent)?;
+    let mut cursor=0.;
+    for &entry in laws{
+        b.charge(12,c)?;
+        let [a,z]=entry.range;
+        if !(cursor<=a&&a<z&&z<=1.){return Err("E_SCOPE: contact laws overlap or leave the actual retained source clock".into());}
+        if cursor<a{windows.push(([cursor,a],None));}
+        windows.push(([a,z],Some(entry.law)));cursor=z;
+    }
+    if cursor<1.{windows.push(([cursor,1.],None));}
+    let mut tested=0usize;let mut intervals=Vec::new();let mut handoff=Vec::new();let mut proved=true;let mut violating=false;
+    for (window,law) in windows{
+        b.charge(32,c)?;
+        let remainder=limit.checked_sub(tested).ok_or("E_INVARIANT: aggregate actual collision window work")?;
+        let saved=b.live_bytes;
+        let mut result=pair_window(first,second,triangles,sources,path,time,program,policy,law,joined,window,remainder,b,c)?;
+        tested=tested.checked_add(size(&result["testedTemporalCells"])?).ok_or("E_LIMIT: actual collision handoff proof work")?;
+        proved&=result["state"]=="proved";violating|=result["state"]=="violating";
+        b.reserve(1024)?;
+        let identity=json!({"parameter":window,"admittedConstraint":law.map(|one|one.id),"state":result["state"]});
+        let retained=result["intervals"].take();
+        let wanted=super::held(&retained,b,c)?.checked_add(super::held(&identity,b,c)?).ok_or("E_LIMIT: retained actual contact handoff receipt")?;
+        drop(result);b.live_bytes=saved;
+        b.reserve(wanted.checked_add(256).ok_or("E_LIMIT: remaining contact handoff certificate")?)?;
+        let Value::Array(values)=retained else{return Err("E_INVARIANT: collision handoff produced no actual directed intervals".into());};
+        intervals.extend(values);handoff.push(identity);
+    }
+    b.reserve(4096)?;
+    Ok(json!({"triangles":[first,second],"intervals":intervals,"coverageComplete":true,"parameter":[0.,1.],
+        "testedTemporalCells":tested,"authorizedBoundaryLawWindows":handoff,
+        "state":if proved{"proved"}else if violating{"violating"}else{"unresolved"}}))
+}
+fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeMap<(usize,usize),Vec<TimedLaw<'a>>>>{
+    let mut admitted=std::collections::BTreeMap::<(usize,usize),Vec<TimedLaw<'a>>>::new();
+    if policy["allowBoundSurfaceContact"]!=true{
+        if !policy["contactLawWindows"].is_null(){return Err("E_SCOPE: timed boundary contact windows need signed bound-contact admission".into());}
+        return Ok(admitted);
+    }
+    let mut windows=BTreeMap::new();
+    if let Some(raw)=super::optional(policy,"contactLawWindows"){
+        let rows=raw.as_array().filter(|v|!v.is_empty()&&v.len()<=4096).ok_or("E_SCOPE: bounded exact contact law windows")?;
+        for row in rows{
+            b.charge(24,c)?;b.reserve(128)?;
+            if row.as_object().is_none_or(|v|v.len()!=3){return Err("E_TYPE: exact signed contact law window fields".into());}
+            let name=row["constraint"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual timed contact law identity")?;
+            let a=real(&row["startParameter"])?;let z=real(&row["endParameter"])?;
+            if !(0.<=a&&a<z&&z<=1.)||windows.insert(name,[a,z]).is_some(){
+                return Err("E_SCOPE: exact unique signed boundary contact time window".into());
+            }
+        }
+    }
+    let mut identities=BTreeSet::new();
     let constraints=inputs["constraints"].as_array().ok_or("E_TYPE: actual owned contact constraints")?;
     for constraint in constraints{
         if !super::friction::independently_admits_boundary(constraint,&inputs["collisionGeometry"],b,c)?{continue;}
@@ -1356,8 +1432,17 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
         let anchor_rows=anchor_row(&anchors["first"]["barycentric"]).zip(anchor_row(&anchors["second"]["barycentric"]))
             .map(|(i,j)|if first<second{[i,j]}else{[j,i]});
         b.reserve(256)?;
-        if admitted.insert((first.min(second),first.max(second)),BoundaryLaw{id:identity,vertex_anchors,anchor_rows}).is_some(){
-            return Err("E_SCOPE: multiple authored laws claim the same admitted contact pair".into());
+        if !identities.insert(identity){return Err("E_SCOPE: duplicate actual allowed contact constraint identifier".into());}
+        let range=windows.remove(identity).unwrap_or([0.,1.]);
+        let law=BoundaryLaw{id:identity,vertex_anchors,anchor_rows};
+        admitted.entry((first.min(second),first.max(second))).or_default().push(TimedLaw{law,range});
+    }
+    if !windows.is_empty(){return Err("E_SCOPE: a contact window did not bind an actual authorized geometry/constraint pair".into());}
+    for lanes in admitted.values_mut(){
+        b.charge(u64::try_from(lanes.len())?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: enrolled boundary law window ordering")?,c)?;
+        lanes.sort_unstable_by(|a,z|a.range[0].total_cmp(&z.range[0]));
+        if lanes.windows(2).any(|p|p[0].range[1]>p[1].range[0]){
+            return Err("E_SCOPE: two actual boundary contact laws overlap on the same pair clock".into());
         }
     }
     Ok(admitted)
@@ -1423,11 +1508,11 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
             (None,Some([zl,zr]))=>{pending.push((first,zr));pending.push((first,zl));},
             (None,None)=>{let before=tested;for ia in a.start..a.end{for iz in z.start..z.end{let left=hierarchy.order[ia];let right=hierarchy.order[iz];if first==second&&left>=right{continue;}tested=tested.checked_add(1).ok_or("E_LIMIT: actual collision pair counter")?;
                 if tested>pairs{return Err("E_BUDGET: full collision pair coverage exceeds declared work; no complete certificate emitted".into());}
-                let baseline=b.live_bytes;let first=left.min(right);let second=left.max(right);let permission=admitted.get(&(first,second)).copied();
+                let baseline=b.live_bytes;let first=left.min(right);let second=left.max(right);let permission=admitted.get(&(first,second)).map(Vec::as_slice).unwrap_or(&[]);
                 let component=triangle_source[first]["source"]["component"].as_str();
                 let joined=component.filter(|id|triangle_source[second]["source"]["component"].as_str()==Some(*id))
                     .and_then(|id|collars.get(id).copied());
-                let result=pair_with_join(first,second,&triangles,vertices_source,path,time,program,policy,permission,joined,b,c)?;
+                let result=pair_with_laws(first,second,&triangles,vertices_source,path,time,program,policy,permission,joined,b,c)?;
                 complete&=result["state"]=="proved";violating|=result["state"]=="violating";b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;pair_results.push(result);
             }}if cells.len()>=maximum_cells{return Err("E_BUDGET: collision coverage terminal extent".into());}cells.push(json!({"nodes":[first,second],"classification":"explicit-primitive-pairs","primitivePairCount":tested-before}));},
         }
@@ -1454,6 +1539,36 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn actual_contact_handoff_uses_only_each_signed_law_window_and_shared_work_grant(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let point=|[x,y,z]:[f64;3]|json!({"position":[x,y,z]});
+        let sources=[point([0.,0.,0.]),point([2.,0.,0.]),point([0.,2.,0.]),
+            point([0.25,0.25,0.25]),point([0.25,1.25,0.25]),point([1.25,0.25,0.25])];
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.125,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.125,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.],current_velocity:&[0.],dt:1.,cubic:false};
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let mut policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
+        let mut lanes=[TimedLaw{law:BoundaryLaw{id:"first-contact-anchor",vertex_anchors:None,anchor_rows:Some([[0.5,0.25,0.25],[0.5,0.25,0.25]])},range:[0.,0.5]},
+            TimedLaw{law:BoundaryLaw{id:"second-contact-anchor",vertex_anchors:None,anchor_rows:Some([[0.5,0.125,0.375],[0.5,0.375,0.125]])},range:[0.5,1.]}];
+        let verified=pair_with_laws(0,1,&triangles,&sources,&path,0.,&program,&policy,&lanes,None,&mut b,&c).unwrap();
+        assert_eq!(verified["state"],"proved");
+        assert_eq!(verified["authorizedBoundaryLawWindows"][0]["admittedConstraint"],"first-contact-anchor");
+        assert_eq!(verified["authorizedBoundaryLawWindows"][1]["admittedConstraint"],"second-contact-anchor");
+        policy["maximumIntervals"]=json!(1);
+        let incomplete=pair_with_laws(0,1,&triangles,&sources,&path,0.,&program,&policy,&lanes,None,&mut b,&c).unwrap();
+        assert_eq!(incomplete["testedTemporalCells"],1);
+        assert_eq!(incomplete["state"],"unresolved");
+        policy["maximumIntervals"]=json!(8);
+        lanes[1].range[0]=0.75;
+        let gap=pair_with_laws(0,1,&triangles,&sources,&path,0.,&program,&policy,&lanes,None,&mut b,&c).unwrap();
+        assert_eq!(gap["authorizedBoundaryLawWindows"][1]["admittedConstraint"],Value::Null);
+        assert_ne!(gap["state"],"proved");
+        lanes[1].range[0]=0.25;
+        assert!(pair_with_laws(0,1,&triangles,&sources,&path,0.,&program,&policy,&lanes,None,&mut b,&c).is_err());
+    }
+
     #[test]
     fn directed_proximity_finds_an_interior_face_witness_without_accepting_contact(){
         let point=|p:[f64;3]|p.map(Range::exact);
