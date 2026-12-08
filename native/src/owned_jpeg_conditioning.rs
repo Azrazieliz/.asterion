@@ -2,7 +2,7 @@
 //! strips, the shared destination projection and bounded entropy metadata
 //! are retained. The immutable compressed original is never replaced.
 //! Arithmetic and lossless coding processes are not advertised as supported.
-use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,exif_orientation,ExactPngTile}};
+use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_orientation,ExactPngTile}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -343,6 +343,10 @@ mod replay;
 use replay::replay_conditioning;
 pub(crate) fn decode_jpeg_conditioning_source(source:&mut impl ImageByteSource,maximum:usize,
     window:Option<[u32;4]>,output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
+    decode_jpeg_projection(source,maximum,window,output,None,b,c)
+}
+pub(crate) fn decode_jpeg_projection(source:&mut impl ImageByteSource,maximum:usize,
+    window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     b.reserve(SCRATCH)?;
     let result=(||->Result<_>{
         let hash=digest(source,b,c)?;
@@ -357,14 +361,14 @@ pub(crate) fn decode_jpeg_conditioning_source(source:&mut impl ImageByteSource,m
         let strip_bytes=frame.components.iter().try_fold(0usize,|acc,comp|add(acc,amount(amount(columns,comp.h*8)?,comp.v*8)?))?;
         if frame.progressive||frame.scan.len()!=frame.components.len(){
             drop(reader);
-            let image=replay_conditioning(source,&frame,columns,rows,mh,mv,strip_bytes,selected,out,b,c)?;
+            let image=replay_conditioning(source,&frame,columns,rows,mh,mv,strip_bytes,selected,out,grid,b,c)?;
             return Ok((image,(u32::try_from(dw)?,u32::try_from(dh)?),selected,hash));
         }
         let reservation=u64::try_from(add(amount(strip_bytes,3)?,ScanlineProjection::allocation(out)?)?)?;
         let retained=u64::try_from(amount(pixels,4)?)?;
         b.reserve(reservation)?;
         let decoded=(||->Result<RgbaImage>{
-            let mut projection=ScanlineProjection::new([frame.width,frame.height],frame.orientation,selected.map(|v|v as usize),out,b,c)?;
+            let mut projection=ScanlineProjection::new([frame.width,frame.height],frame.orientation,selected.map(|v|v as usize),out,grid,b,c)?;
             let(mut previous,mut current,mut next)=(make_strip(&frame,columns)?,make_strip(&frame,columns)?,make_strip(&frame,columns)?);
             let mut predictors=vec![0;frame.components.len()];
             let mut bits=Bits{reader:&mut reader,value:0,left:0};let basis=basis();
