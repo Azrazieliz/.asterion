@@ -232,6 +232,35 @@ pub(crate) fn exact_metric_plane_crossing(normal:Point,offset:f64,edge:[Point;2]
     b.release(EXACT_SCRATCH);result
 }
 
+/// Retain an exact intersection point even when the parameter itself is
+/// not binary64-representable. Geometry-only plane arrangements need the
+/// metric point, not interpolated source attributes at a rounded parameter.
+pub(crate) fn exact_metric_edge_point(normal:Point,offset:f64,edge:[Point;2],b:&mut Budget,c:&AtomicBool)->Result<Option<Point>>{
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<Option<Point>>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let (n,o,e)=plane_fields(normal,offset,&edge,0.,&mut a)?;
+        let p=a.vector(edge[0],e)?;let z=a.vector(edge[1],e)?;
+        let pd=a.dot(&n,&p)?;let zd=a.dot(&n,&z)?;
+        let pd=a.sub(&pd,&o)?;let zd=a.sub(&zd,&o)?;
+        if !opposite(pd.sign(),zd.sign()){return Ok(None);}
+        let left=if zd.sign()==Sign::Plus{zd.clone()}else{-&zd};
+        let right=if pd.sign()==Sign::Plus{pd.clone()}else{-&pd};
+        let denominator=a.add(&left,&right)?;
+        let mut point=[0.;3];
+        for i in 0..3{
+            let one=a.mul(&p[i],&left)?;let two=a.mul(&z[i],&right)?;
+            let numerator=a.add(&one,&two)?;
+            let ratio=if e<0{let den=a.shift(&denominator,e.unsigned_abs()as usize)?;a.display(&numerator,&den)?}
+                else{let num=a.shift(&numerator,e as usize)?;a.display(&num,&denominator)?};
+            if ratio.lower!=ratio.upper{return Ok(None);}
+            point[i]=ratio.value;
+        }
+        Ok(Some(point))
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 /// Exact coplanar nonnegative barycentric coordinates, projected only
 /// after proving the actual finite input has a nonzero signed area.
 pub(crate) fn exact_triangle_weights(point:Point,triangle:Triangle,b:&mut Budget,c:&AtomicBool)->Result<Option<[[f64;2];3]>>{

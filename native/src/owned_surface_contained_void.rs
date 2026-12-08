@@ -458,6 +458,7 @@ pub(crate) fn verify_reopened(witness:&Value,component:&Value,positions:&[Value]
 }
 
 #[path="owned_surface_rectilinear_boolean.rs"]pub(super) mod rectilinear;
+#[path="owned_surface_plane_boolean.rs"]pub(super) mod plane_boolean;
 
 #[cfg(test)]
 mod fixtures{

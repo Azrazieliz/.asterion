@@ -379,9 +379,14 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
              expected.pointer("/extras/asterionSolidDifference")!=Some(trim)){
             return Err("E_EXPORT: conventional solid difference lost its exact source witness".into());
         }
-        if trim["schema"]=="asterion.native-rectilinear-solid-boolean/1"{
-            let retained=expected.pointer("/extras/asterionRectilinearBoolean").ok_or("E_BINDING: original solid Boolean witness")?;
-            if decoded.pointer("/document/extras/asterionRectilinearBoolean")!=Some(retained){
+        let boolean_witness=match trim["schema"].as_str(){
+            Some("asterion.native-rectilinear-solid-boolean/1")=>Some("asterionRectilinearBoolean"),
+            Some("asterion.native-planar-solid-boolean/1")=>Some("asterionPlanarSolidBoolean"),
+            _=>None,
+        };
+        if let Some(key)=boolean_witness{
+            let retained=expected["extras"].get(key).ok_or("E_BINDING: original solid Boolean witness")?;
+            if decoded["document"]["extras"].get(key)!=Some(retained){
                 return Err("E_EXPORT: conventional solid Boolean omitted its retained source geometry witness".into());
             }
             let facts=retained.as_object().ok_or("E_BINDING: actual Boolean geometry witness")?;

@@ -9,13 +9,13 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 pub(in crate::owned_surface_edit) const SCHEMA:&str="asterion.native-rectilinear-solid-boolean/1";
 type Vertex=[usize;3];
 #[derive(Clone,Copy)]
-enum Op{Union,Difference,Intersection}
+pub(super) enum Op{Union,Difference,Intersection}
 impl Op{
-    fn parse(value:&Value)->Result<Self>{match value.as_str(){
+    pub(super) fn parse(value:&Value)->Result<Self>{match value.as_str(){
         Some("union")=>Ok(Self::Union),Some("difference")=>Ok(Self::Difference),Some("intersection")=>Ok(Self::Intersection),
         _=>Err("E_TYPE: actual rectilinear Boolean operation".into()),
     }}
-    fn select(self,bits:u8)->bool{match self{Self::Union=>bits!=0,Self::Difference=>bits==1,Self::Intersection=>bits==3}}
+    pub(super) fn select(self,bits:u8)->bool{match self{Self::Union=>bits!=0,Self::Difference=>bits==1,Self::Intersection=>bits==3}}
 }
 #[derive(Clone,Copy)]
 struct Frame{origin:Point,source_to_grid:[Point;3],grid_to_source:[Point;3]}
@@ -130,7 +130,7 @@ impl Grid{
         Some(self.cell(next))
     }
 }
-fn hierarchy(domain:&Domain,maximum_pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<Bvh>{
+pub(super) fn hierarchy(domain:&Domain,maximum_pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<Bvh>{
     prove_closed_count(&domain.topology,Some(1),b,c)?;
     if shell_orientation(&domain.triangles,b,c)?!=Ordering::Greater{
         return Err("E_GEOMETRY: actual original rectilinear shell is not outward oriented".into());
@@ -140,13 +140,13 @@ fn hierarchy(domain:&Domain,maximum_pairs:usize,b:&mut Budget,c:&AtomicBool)->Re
     if !hits.is_empty(){return Err("E_GEOMETRY: the source rectilinear solid self-intersects".into());}
     Ok(tree)
 }
-fn inside(tree:&Bvh,p:Point,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+pub(super) fn inside(tree:&Bvh,p:Point,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     match tree.strict_oriented_shell_location(p,&DIRECTIONS,true,b,c)?.0{
         ShellLocation::Inside=>Ok(true),ShellLocation::Outside=>Ok(false),
         ShellLocation::Unresolved=>Err("E_UNIDENTIFIED: actual exact arrangement cell has no independently resolved shell parity".into()),
     }
 }
-fn sources(original:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<(usize,usize,Domain,Domain)>{
+pub(super) fn sources(original:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<(usize,usize,Domain,Domain)>{
     let components=rows(original,"components")?;
     let a=find(components,"id",id(scope,"component")?,b,c)?;
     let z=find(components,"id",id(scope,"cutter")?,b,c)?;
@@ -194,7 +194,7 @@ fn faces(grid:&Grid,bits:&[u8],op:Op,maximum:usize,b:&mut Budget,c:&AtomicBool)-
     if out.is_empty(){return Err("E_SCOPE: actual regularized operation removes the complete selected visible solid".into());}
     Ok(out)
 }
-fn role_labels(scope:&Value)->Result<[&str;3]>{
+pub(super) fn role_labels(scope:&Value)->Result<[&str;3]>{
     let row=rows(scope,"boundaryRoles")?;
     if row.len()!=3{return Err("E_SCOPE: explicit target, cutter and coincident boundary roles".into());}
     let read=|i:usize|row[i].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual nonempty Boolean surface role");
@@ -202,7 +202,7 @@ fn role_labels(scope:&Value)->Result<[&str;3]>{
     if result[0]==result[1]||result[0]==result[2]||result[1]==result[2]{return Err("E_SCOPE: distinct actual Boolean boundary roles".into());}
     Ok(result)
 }
-fn choices(scope:&Value,original:&Value,target:&Value,cutter:&Value,b:&mut Budget,c:&AtomicBool)->Result<[u64;3]>{
+pub(super) fn choices(scope:&Value,original:&Value,target:&Value,cutter:&Value,b:&mut Budget,c:&AtomicBool)->Result<[u64;3]>{
     let declared=rows(scope,"boundaryMaterials")?;
     if declared.len()!=3{return Err("E_SCOPE: explicit materials for each actual Boolean face role".into());}
     let result=[integer(&declared[0])?,integer(&declared[1])?,integer(&declared[2])?];
@@ -224,7 +224,7 @@ fn choices(scope:&Value,original:&Value,target:&Value,cutter:&Value,b:&mut Budge
     Ok(result)
 }
 
-fn scope_limit(scope:&Value,key:&str)->Result<usize>{
+pub(super) fn scope_limit(scope:&Value,key:&str)->Result<usize>{
     let maximum=count(&scope[key])?;
     if maximum==0{return Err("E_LIMIT: actual positive rectilinear Boolean grant".into());}
     Ok(maximum)
@@ -241,7 +241,7 @@ fn source_bits(grid:&Grid,a:&Bvh,z:&Bvh,b:&mut Budget,c:&AtomicBool)->Result<Vec
     }
     Ok(bits)
 }
-fn topology_checked(indices:&[[u64;3]],expected:&Value,b:&mut Budget,c:&AtomicBool)->Result<[usize;3]>{
+pub(super) fn topology_checked(indices:&[[u64;3]],expected:&Value,b:&mut Budget,c:&AtomicBool)->Result<[usize;3]>{
     let found=prove_closed_count(indices,None,b,c)?;
     if expected["connectedComponents"].as_u64()!=Some(found[0]as u64)
         ||expected["boundaryLoops"].as_u64()!=Some(found[1]as u64)||expected["genusSum"].as_u64()!=Some(found[2]as u64){
@@ -311,7 +311,7 @@ fn prepare_part(target:&Value,grid:&Grid,quads:&[Quad],scope:&Value,material:[u6
     if geometry.get("faces").is_some(){geometry["faces"]=geometry["triangles"].clone();}
     Ok((geometry,result))
 }
-fn exact_digest(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+pub(super) fn exact_digest(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     let extent=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     let held=extent.checked_mul(4).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: exact rectilinear provenance digest")?;
     b.reserve(held)?;let result=(||->Result<_>{b.charge(extent,c)?;crate::operative::digest("E03-retained-rectilinear-solid/v1",value)})();

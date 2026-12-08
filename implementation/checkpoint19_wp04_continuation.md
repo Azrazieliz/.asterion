@@ -1952,6 +1952,17 @@ continuation. No other branch is merged or changed.
   nonrectilinear boundary intersections remain open. Future source
   fixtures were not executed.
 
+- E03 now includes source-plane arrangement Booleans for independently
+  oriented closed planar inputs. The operator discovers actual face
+  planes, splits convex chambers with exact edge-plane points, tests
+  source volume occupancy, and retains only outward boundary polygons
+  between selected/unselected chambers. Independent conventional
+  reopening checks exact triangle winding, actual original-cell parity,
+  material authority and topology against both pinned solids. This
+  is not restricted to rectilinear input. Nonrepresentable world
+  intersections and unsupported textured or protected retessellation
+  remain explicit no-publication gates. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
@@ -1963,9 +1974,12 @@ continuation. No other branch is merged or changed.
   factorization, projection or independent swept-proof subcell remains.
 - E03: `native/src/owned_surface_convex_trim.rs` and
   `native/src/owned_surface_cap_arrangement.rs` now cover signed convex
-  intersection and disconnected/hole-preserving caps. Arbitrary nonconvex
-  Boolean solids, general deforming caps, broader source-driven topology and
-  acquisition of unobserved surfaces remain.
+  intersection and disconnected/hole-preserving caps. Exact finite
+  planar Boolean construction now handles independently oriented
+  intersecting boundaries where the world intersection is representable.
+  Robust rounded/non-dyadic Boolean export, arbitrary protected or textured
+  boundary retessellation, general deforming caps, and broader
+  source-driven topology/acquisition remain.
 - K01 / ASRC-012: `native/src/owned_plate_observation.rs` and K01 native
   surface completion now isolate actual body/equipment, reconstruct some
   independently evidenced hidden content and bind some measured alternate
