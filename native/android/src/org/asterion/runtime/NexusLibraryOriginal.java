@@ -4,6 +4,8 @@ import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
 import java.io.Closeable;
 import java.io.IOException;
 import java.security.MessageDigest;
@@ -18,7 +20,10 @@ public final class NexusLibraryOriginal implements Closeable {
     private final JSONObject descriptor;
     private final CancellationSignal signal;
     private final LiveCheck check;
+    private static final int PIPE_POLL_MS=100;
     private final long extent;
+    // Keep a single waiter per original; regular seekable media need no poll.
+    private final StructPollfd[] pipeWait;
     private boolean closed,descriptorBorrowed;
     private long sequentialOffset;
     private boolean end;
@@ -26,6 +31,13 @@ public final class NexusLibraryOriginal implements Closeable {
         this.fd=fd;this.descriptor=NexusCorpusClient.copy(descriptor);this.signal=signal;this.check=check;
         extent=descriptor.isNull("originalBytes")?-1:descriptor.getLong("originalBytes");
         NexusCorpusClient.require(extent>=-1,"E_SCHEMA: original extent");
+        int mode=Os.fstat(fd.getFileDescriptor()).st_mode;
+        if(OsConstants.S_ISFIFO(mode)||OsConstants.S_ISSOCK(mode)){
+            StructPollfd waiter=new StructPollfd();
+            waiter.fd=fd.getFileDescriptor();
+            waiter.events=(short)OsConstants.POLLIN;
+            pipeWait=new StructPollfd[]{waiter};
+        }else pipeWait=null;
         long stat=fd.getStatSize();
         NexusCorpusClient.require(stat<0||extent<0||stat==extent,"E_STALE: live original extent changed");
     }
@@ -33,11 +45,13 @@ public final class NexusLibraryOriginal implements Closeable {
         try{JSONObject out=NexusCorpusClient.copy(descriptor);out.remove("uri");return out;}
         catch(Exception e){throw new IOException("E_SCHEMA: original descriptor",e);}
     }
-    private void live()throws IOException {
-        NexusCorpusClient.require(!closed&&!Thread.currentThread().isInterrupted()&&
-            descriptor.optLong("expiresAtEpochMs")>System.currentTimeMillis(),"E_EXPIRED: live original closed, cancelled or expired");
-        if(signal!=null)signal.throwIfCanceled();check.check();
+    private void liveLifetime()throws IOException {
+        NexusCorpusClient.require(!closed&&descriptor.optLong("expiresAtEpochMs")>System.currentTimeMillis(),
+            "E_EXPIRED: live original closed or expired");
+        NexusCorpusClient.require(!Thread.currentThread().isInterrupted()&&(signal==null||!signal.isCanceled()),
+            "E_CANCELLED: live original read cancelled");
     }
+    private void live()throws IOException {liveLifetime();check.check();}
     /** Local/native decoder can consume the actual open descriptor. Ownership
      * stays here and the descriptor must not outlive this scope. */
     public synchronized int descriptor()throws IOException {live();NexusCorpusClient.require(sequentialOffset==0&&!end,"E_STATE: cannot borrow a partially consumed original");descriptorBorrowed=true;return fd.getFd();}
@@ -53,8 +67,39 @@ public final class NexusLibraryOriginal implements Closeable {
         sequentialOffset+=n;live();return n;
     }
     private int readSequential(byte[] target,int offset,int length)throws IOException {
-        try{return Os.read(fd.getFileDescriptor(),target,offset,length);}
-        catch(ErrnoException e){throw new IOException("E_UNAVAILABLE: original stream",e);}
+        try{
+            if(pipeWait!=null){
+                // CancellationSignal can stop provider open, not a blocking OS
+                // read after a pipe is returned. Wait in bounded slices before
+                // reading; this synchronized reader is the sole pipe consumer.
+                while(true){
+                    liveLifetime();
+                    pipeWait[0].revents=0;
+                    int ready;
+                    try{ready=Os.poll(pipeWait,PIPE_POLL_MS);}
+                    catch(ErrnoException interrupted){
+                        if(interrupted.errno==OsConstants.EINTR)continue;
+                        throw interrupted;
+                    }
+                    if(ready==0)continue;
+                    int events=pipeWait[0].revents;
+                    NexusCorpusClient.require((events&(OsConstants.POLLERR|OsConstants.POLLNVAL))==0,
+                        "E_UNAVAILABLE: original pipe signalled an error");
+                    NexusCorpusClient.require((events&(OsConstants.POLLIN|OsConstants.POLLHUP))!=0,
+                        "E_UNAVAILABLE: original pipe did not signal readable bytes or EOF");
+                    live();
+                    break;
+                }
+            }
+            int n=Os.read(fd.getFileDescriptor(),target,offset,length);
+            if(n==0){
+                // Android reliable pipes carry provider errors separately from
+                // their data stream. A transport failure is never clean EOF.
+                fd.checkError();
+                live();
+            }
+            return n;
+        }catch(ErrnoException e){throw new IOException("E_UNAVAILABLE: original stream",e);}
     }
     private static void bounds(byte[] target,int offset,int length)throws IOException {
         NexusCorpusClient.require(target!=null&&offset>=0&&length>=0&&offset<=target.length-length&&length<=2*1024*1024,"E_RESOURCE: bounded original read buffer");
