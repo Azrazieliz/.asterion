@@ -971,6 +971,36 @@ class PortableKnowledgeTests(unittest.TestCase):
         result = self.invoke(Program(body, functions), {}, ["candidates"])
         self.assertEqual(result["candidates"], [])
 
+    def test_artist_motif_search_skips_infeasible_rewrites_without_losing_valid_branches(self):
+        era = authored_musical_factors()["eras"]["authored"]
+        family = deepcopy(era["construction"]["motifFamilies"]["authored"])
+        family["tessitura"] = [60, 72]
+        functions = musical_math()
+        motif_transform_functions(era, functions, "authored")
+        motif = {"identity": "authored-motif", "events": [{
+            "identity": "authored-note", "degree": 0, "pitch": 60, "role": "lead",
+            "startTick": 0, "durationTicks": 4, "anchor": True,
+            "articulation": "authored-held", "velocity": 0.5,
+        }]}
+        harmony = [{"state": "tonic", "startTick": 0, "durationTicks": 4,
+                    "native": {"pitchClasses": [0, 4, 7]}}]
+        choices = [
+            {"weight": 100, "steps": [{"kind": "augment", "numerator": 1, "denominator": 3},
+                                      {"kind": "retain"}]},
+            {"weight": 100, "steps": [{"kind": "fragment", "indices": [1]}]},
+            {"weight": 100, "steps": [{"kind": "closure", "indices": [0], "minimumDegree": 1, "maximumDegree": 1}]},
+            {"weight": 1, "steps": [{"kind": "retain"}]},
+        ]
+        body = R(candidates=Call("authored.develop", C(motif), C(choices), C(family), C(4),
+                                C(60), C(4), C(harmony), C(9), C(0.0)))
+        candidates = self.invoke(Program(body, functions), {}, ["candidates"])["candidates"]
+        self.assertEqual(len(candidates), 1)
+        candidate = candidates[0]
+        self.assertEqual(candidate["relation"]["transformation"], choices[-1])
+        self.assertEqual(candidate["relation"]["source"], "authored-motif")
+        self.assertEqual(candidate["events"][0]["pitch"], 60)
+        self.assertEqual(candidate["events"][0]["durationTicks"], 4)
+
     def test_artist_owned_source_window_retains_absolute_phase_and_float64_samples(self):
         artist = authored_musical_factors()
         artist["identity"] = {"name": "Authored mathematical source"}

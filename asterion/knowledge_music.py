@@ -294,13 +294,18 @@ def motif_transform_functions(era, functions, prefix="music"):
     inversion = by_degree(Z("sub", Z("mul", C(2), G(V("operator"), "/pivotDegree")), G(V("event"), "/degree")))
     displacement = Map(V("events"), Merge(V("event"), R(startTick=Z("add", G(V("event"), "/startTick"),
         Call("music.convert-ticks", G(V("operator"), "/ticks"), C(era["rhythmTicksPerBeat"]), V("resolution"))))), "event")
-    augmented = Map(V("events"), L([("start", Z("mul", G(V("event"), "/startTick"), G(V("operator"), "/numerator"))),
-        ("duration", Z("mul", G(V("event"), "/durationTicks"), G(V("operator"), "/numerator")))],
-        Require(Both(Q("gt", G(V("operator"), "/numerator"), C(0)), Q("gt", G(V("operator"), "/denominator"), C(0)),
-            Q("eq", Z("rem", V("start"), G(V("operator"), "/denominator")), C(0)),
-            Q("eq", Z("rem", V("duration"), G(V("operator"), "/denominator")), C(0))),
-            Merge(V("event"), R(startTick=Z("div", V("start"), G(V("operator"), "/denominator")),
-                durationTicks=Z("div", V("duration"), G(V("operator"), "/denominator")))), "lossless-motif-augmentation")), "event")
+    all_items = lambda rows, condition, name="item": Q("eq", Len(Filter(rows, condition, name)), Len(rows))
+    numerator, denominator = G(V("operator"), "/numerator"), G(V("operator"), "/denominator")
+    representable = all_items(V("events"), Both(*(
+        Q("eq", Z("rem", Z("mul", G(V("event"), path), numerator), denominator), C(0))
+        for path in ("/startTick", "/durationTicks"))), "event")
+    augmented = T(Both(Q("gt", numerator, C(0)), Q("gt", denominator, C(0)), representable),
+        Map(V("events"), Merge(V("event"), R(
+            startTick=Z("div", Z("mul", G(V("event"), "/startTick"), numerator), denominator),
+            durationTicks=Z("div", Z("mul", G(V("event"), "/durationTicks"), numerator), denominator))), "event"), C(None))
+    indices = G(V("operator"), "/indices")
+    valid_indices = Both(Q("gt", Len(indices), C(0)), all_items(indices, Both(
+        Q("ge", V("item"), C(0)), Q("lt", V("item"), Len(V("events"))))))
     fragment = L([("selected", Map(G(V("operator"), "/indices"), At(V("events"), V("item")))),
         ("origin", G(At(V("selected"), C(0)), "/startTick"))],
         Map(V("selected"), Merge(V("event"), R(startTick=Z("sub", G(V("event"), "/startTick"), V("origin")))), "event"))
@@ -309,19 +314,27 @@ def motif_transform_functions(era, functions, prefix="music"):
           events=Concat(G(V("acc"), "/events"), List(Merge(V("event"), R(startTick=G(V("acc"), "/elapsed")))))))), "/events")
     # Changed closure is computed against the actual selected target harmony;
     # it is not an interval copied from the work that supplied the grammar.
-    closure = Map(Range(C(0), Len(V("events"))), L([("event", At(V("events"), V("eventIndex")))],
-        T(Q("in", V("eventIndex"), G(V("operator"), "/indices")), L([
-            ("chord", At(Filter(V("harmony"), Both(Q("le", G(V("item"), "/startTick"), G(V("event"), "/startTick")),
-                Q("gt", Z("add", G(V("item"), "/startTick"), G(V("item"), "/durationTicks")), G(V("event"), "/startTick")))), C(0))),
-            ("candidates", Filter(Map(Range(G(V("operator"), "/minimumDegree"), Z("add", G(V("operator"), "/maximumDegree"), C(1))),
-                R(degree=V("item"), pitch=pitch(V("item")), factors=List(A("abs", A("sub", pitch(V("item")), G(V("event"), "/pitch")))))),
-                Q("in", Call("music.class", G(V("item"), "/pitch"), V("tonic"), C(period)), G(V("chord"), "/native/pitchClasses"))))],
-            Require(Q("gt", Len(V("candidates")), C(0)), L([("chosen", At(Call("music.rank", V("candidates"), C(1)), C(0)))],
-                Merge(V("event"), R(degree=G(V("chosen"), "/degree"), pitch=G(V("chosen"), "/pitch"), harmony=G(V("chord"), "/state")))),
-                "actual-harmonic-motif-closure")), V("event"))), "eventIndex")
+    chord_at_event = Filter(V("harmony"), Both(
+        Q("le", G(V("item"), "/startTick"), G(V("event"), "/startTick")),
+        Q("gt", Z("add", G(V("item"), "/startTick"), G(V("item"), "/durationTicks")), G(V("event"), "/startTick"))))
+    closure_interval = Range(G(V("operator"), "/minimumDegree"), Z("add", G(V("operator"), "/maximumDegree"), C(1)))
+    closure_candidates = Filter(Map(closure_interval, R(
+        degree=V("item"), pitch=pitch(V("item")),
+        factors=List(A("abs", A("sub", pitch(V("item")), G(V("event"), "/pitch")))))),
+        Q("in", Call("music.class", G(V("item"), "/pitch"), V("tonic"), C(period)), G(V("chord"), "/native/pitchClasses")))
+    close_with_chord = L([("chord", At(V("chords"), C(0))), ("candidates", closure_candidates)],
+        T(Q("gt", Len(V("candidates")), C(0)),
+            L([("chosen", At(Call("music.rank", V("candidates"), C(1)), C(0)))], Merge(V("event"), R(
+                degree=G(V("chosen"), "/degree"), pitch=G(V("chosen"), "/pitch"), harmony=G(V("chord"), "/state")))),
+            C(None)))
+    closure_event = L([("event", At(V("events"), V("eventIndex")))], T(Q("in", V("eventIndex"), indices),
+        L([("chords", chord_at_event)], T(Q("eq", Len(V("chords")), C(1)), close_with_chord, C(None))), V("event")))
+    closure = L([("closed", Map(Range(C(0), Len(V("events"))), closure_event, "eventIndex"))],
+        T(Q("in", C(None), V("closed")), C(None), V("closed")))
     body = Require(C(False), C(None), "unknown-owned-motif-transformation")
     for kind, operation in reversed([("retain", V("events")), ("transpose", transpose), ("invert", inversion), ("displace", displacement),
-            ("augment", augmented), ("fragment", fragment), ("resequence", sequence), ("closure", closure)]):
+            ("augment", augmented), ("fragment", T(valid_indices, fragment, C(None))),
+            ("resequence", T(valid_indices, sequence, C(None))), ("closure", T(valid_indices, closure, C(None)))]):
         body = T(Q("eq", G(V("operator"), "/kind"), C(kind)), operation, body)
     define("transform", ["events", "operator", "tonic", "resolution", "harmony"], body)
     anchors = Filter(G(V("family"), "/anchors"), Either(
@@ -353,19 +366,24 @@ def motif_transform_functions(era, functions, prefix="music"):
         L([("states", Map(Range(C(0), Len(V("events"))), event_state, "eventIndex"))],
             R(valid=Q("eq", Len(Filter(V("states"), G(V("item"), "/valid"))), Len(V("events"))), events=Map(V("states"), G(V("item"), "/event")),
               factors=Fold(V("states"), C([]), Concat(V("acc"), G(V("item"), "/factors"))))))
+    # A branch with nonrepresentable clocks, unavailable indices or no target
+    # chord tone does not poison other transformations or other feasible forms.
     transformed = Fold(G(V("transformation"), "/steps"), G(V("motif"), "/events"),
-        Call(prefix + ".transform", V("acc"), V("item"), V("tonic"), V("resolution"), V("harmony")))
+        T(Q("eq", V("acc"), C(None)), C(None),
+            Call(prefix + ".transform", V("acc"), V("item"), V("tonic"), V("resolution"), V("harmony"))))
     event_domain = Both(Q("ge", G(V("event"), "/startTick"), C(0)),
         Q("gt", G(V("event"), "/durationTicks"), C(0)), Q("le", Z("add", G(V("event"), "/startTick"), G(V("event"), "/durationTicks")), V("length")),
         Q("ge", G(V("event"), "/pitch"), At(G(V("family"), "/tessitura"), C(0))),
-        Q("le", G(V("event"), "/pitch"), At(G(V("family"), "/tessitura"), C(1))))
+        Q("le", G(V("event"), "/pitch"), At(G(V("family"), "/tessitura"), C(1))),
+        Either(Q("ne", G(V("family"), "/metricGridPolicy"), C("exact")), Q("eq",
+            Z("rem", Z("mul", G(V("event"), "/startTick"), C(era["rhythmTicksPerBeat"])), V("resolution")), C(0))))
     valid_events = Q("eq", Len(Filter(V("events"), event_domain, "event")), Len(V("events")))
     ordered = Q("eq", Len(Filter(Range(C(1), Len(V("events"))), Q("ge", G(At(V("events"), V("item")), "/startTick"),
         Z("add", G(At(V("events"), Z("sub", V("item"), C(1))), "/startTick"), G(At(V("events"), Z("sub", V("item"), C(1))), "/durationTicks"))))),
         T(Q("gt", Len(V("events")), C(0)), Z("sub", Len(V("events")), C(1)), C(0)))
     define("develop", ["motif", "transformations", "family", "length", "tonic", "resolution", "harmony", "seed", "temperature"],
         Fold(V("transformations"), C([]), Concat(V("acc"), L([("events", transformed)],
-            T(Both(Q("gt", Len(V("events")), C(0)), valid_events, ordered), L([
+            T(Both(Q("ne", V("events"), C(None)), Q("gt", Len(V("events")), C(0)), valid_events, ordered), L([
                 ("rechecked", Call(prefix + ".recheck-motif", V("events"), V("family"), V("length"), V("tonic"), V("resolution"), V("harmony")))],
                 T(G(V("rechecked"), "/valid"), List(R(events=G(V("rechecked"), "/events"), elapsed=V("length"),
                 degree=G(At(G(V("rechecked"), "/events"), Z("sub", Len(V("events")), C(1))), "/degree"),
