@@ -184,7 +184,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
-                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.pairedStatistics"|
+                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.latentTile"|"image.pairedStatistics"|
                     
                     "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
@@ -709,6 +709,51 @@ impl Machine<'_,'_,'_>{
                 let mut result=json!({"shape":[1,channels,th,tw],"values":out});
                 if let Some(format)=tensor.get("sampleFormat"){result["sampleFormat"]=self.memory.copy(format)?;}
                 result
+            }
+            "image.latentTile"=>{
+                // Globally indexed bilinear projection of an actual retained
+                // overview latent. Source evaluated once; no copied full
+                // latent tree per scalar and no independent local overview.
+                let tensor=self.eval(&e["tensor"],scope,depth+1)?;
+                let origin=self.eval(&e["origin"],scope,depth+1)?;
+                let canvas=self.eval(&e["canvas"],scope,depth+1)?;
+                let extent=self.eval(&e["extent"],scope,depth+1)?;
+                let factor=self.eval(&e["factor"],scope,depth+1)?;
+                let integer=|v:&Value|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual unsigned latent geometry")?)?)};
+                let pair=|v:&Value|->Result<[usize;2]>{let row=list(v)?;if row.len()!=2{return Err("E_TYPE: actual latent coordinate pair".into());}Ok([integer(&row[0])?,integer(&row[1])?])};
+                let [x,y]=pair(&origin)?;let [cw,ch]=pair(&canvas)?;let [tw,th]=pair(&extent)?;let factor=integer(&factor)?;
+                let shape=list(&tensor["shape"])?;
+                if shape.len()!=4||shape[0]!=1||cw==0||ch==0||x>=cw||y>=ch||tw==0||th==0||factor==0{
+                    return Err("E_TYPE: actual globally indexed overview tile geometry".into());
+                }
+                let channels=integer(&shape[1])?;let lh=integer(&shape[2])?;let lw=integer(&shape[3])?;
+                if channels==0||lh==0||lw==0{return Err("E_TYPE: positive overview latent extent".into());}
+                let plane=lh.checked_mul(lw).ok_or("E_LIMIT: overview plane")?;
+                let count=plane.checked_mul(channels).ok_or("E_LIMIT: overview tensor")?;
+                let values=list(&tensor["values"])?;if values.len()!=count{return Err("E_INTEGRITY: complete overview latent".into());}
+                let n=tw.checked_mul(th).and_then(|v|v.checked_mul(channels)).ok_or("E_LIMIT: latent tile extent")?;
+                let ex=tw.checked_mul(factor).and_then(|v|v.checked_add(x)).ok_or("E_LIMIT: latent tile horizontal coordinates")?;
+                let ey=th.checked_mul(factor).and_then(|v|v.checked_add(y)).ok_or("E_LIMIT: latent tile vertical coordinates")?;
+                if [ex,ey,cw,ch,lw,lh].iter().any(|v|(*v as u64)>9_007_199_254_740_991){return Err("E_NUMERIC: latent coordinate conversion".into());}
+                self.memory.reserve(u64::try_from(n)?.checked_mul(VALUE_BYTES).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: latent tile result memory")?)?;
+                self.account_memory_work()?;self.budget.charge(u64::try_from(n)?.checked_mul(48).ok_or("E_LIMIT: latent tile projection work")?,0)?;
+                let project=|origin:usize,step:usize,canvas:usize,latent:usize|->(usize,usize,f64){
+                    let pos=((origin as f64+factor as f64*(step as f64+0.5))/canvas as f64*latent as f64-0.5).clamp(0.,latent as f64-1.);
+                    let low=libm::floor(pos) as usize;(low,(low+1).min(latent-1),pos-low as f64)
+                };
+                let mut out=Vec::new();out.try_reserve_exact(n)?;
+                for c in 0..channels{for row in 0..th{
+                    self.budget.check()?;
+                    let (y0,y1,dy)=project(y,row,ch,lh);
+                    for col in 0..tw{
+                        let(x0,x1,dx)=project(x,col,cw,lw);
+                        let sample=|xx:usize,yy:usize|numeric(&values[c*plane+yy*lw+xx]);
+                        let result=(1.-dx)*(1.-dy)*sample(x0,y0)?+dx*(1.-dy)*sample(x1,y0)?
+                            +(1.-dx)*dy*sample(x0,y1)?+dx*dy*sample(x1,y1)?;
+                        out.push(finite(result)?);
+                    }
+                }}
+                json!({"shape":[1,channels,th,tw],"values":out})
             }
             "image.pairedStatistics"=>{
                 // Registered repeated capture differences, not spatial texture
