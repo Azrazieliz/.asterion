@@ -4,6 +4,7 @@
 use super::{bytes,continuous::Path,interval::{Range,State,evaluate},real,size,Budget,Result,Value};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
+#[path="owned_mechanics_axis_friction.rs"]mod axis_friction;
 
 #[derive(Clone,Copy)]struct AxisGap<'a>{id:&'a str,threshold:f64,sign:f64}
 fn coordinate(value:&Value)->Result<Option<usize>>{
@@ -54,6 +55,9 @@ fn unknown(reason:&str,b:&mut Budget)->Result<Option<Value>>{
 }
 pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(policy)=super::optional(&program["continuous"],"forceBalance")else{return Ok(None);};
+    if policy["schema"]=="asterion.native-axis-friction-balance-policy/1"{
+        return axis_friction::observe(program,inputs,path,time,policy,b,c);
+    }
     if policy["schema"]!="asterion.native-axis-force-balance-policy/1"{
         return Err("E_TYPE: actual independent continuous axis-force policy".into());
     }

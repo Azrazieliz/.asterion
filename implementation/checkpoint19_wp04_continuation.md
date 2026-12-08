@@ -1240,6 +1240,14 @@ continuation. No other branch is merged or changed.
   rather than silently dropping them. Arbitrary texture methods
   and lighting equivalence remain open. Future fixtures not run.
 
+- E04 now independently derives continuous Coulomb stick or sliding
+  reactions for an explicitly admitted fixed Cartesian contact frame
+  with diagonal inertia and an exact stationary hard normal. It checks
+  the actual authored tangent and normal expressions, the static cone
+  or opposition to real slipping velocity, and signed force balance.
+  General moving geometric frames, coupled inertia and impacts remain
+  separate. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
