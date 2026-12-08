@@ -1,0 +1,158 @@
+//! Generic media projection over an already authorized immutable resource.
+//! The caller supplies the existing native resource reader and grant. This
+//! module cannot resolve a package, source, selector, lease, or host path.
+use crate::{owned_inference,owned_video::{ImageByteSource,decode_png_conditioning_source},operative::Budget,Result};
+use serde_json::{json,Value};
+
+const MAX_BLOCK:usize=1<<20;
+struct CachedResource<'a,'b,F>{
+    length:usize,block:usize,cache_start:usize,cache:Vec<u8>,
+    read_cap:u64,budget:&'a mut Budget<'b>,read:F,
+}
+impl<'a,'b,F> ImageByteSource for CachedResource<'a,'b,F>
+where F:FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>{
+    fn len(&self)->usize{self.length}
+    fn read_at(&mut self,mut offset:usize,mut out:&mut[u8])->Result<()>{
+        if offset.checked_add(out.len()).is_none_or(|end|end>self.length){
+            return Err("E_RANGE: bounded original resource range".into());
+        }
+        while !out.is_empty(){
+            self.budget.check()?;
+            if self.cache.is_empty()||offset<self.cache_start||offset-self.cache_start>=self.cache.len(){
+                // Discard the old block before admitting a new native read.
+                // The resource reader itself charges its authenticated
+                // physical chunk, not merely the selected logical slice.
+                self.cache=Vec::new();
+                let start=offset/self.block*self.block;
+                let end=start.saturating_add(self.block).min(self.length);
+                let read=&mut self.read;
+                let bytes=self.budget.with_memory_cap(self.read_cap,|budget|
+                    read(u64::try_from(start)?,u64::try_from(end)?,budget))?;
+                if bytes.len()!=end-start{return Err("E_INTEGRITY: exact native source range".into());}
+                self.cache_start=start;self.cache=bytes;
+            }
+            let start=offset-self.cache_start;
+            let take=(self.cache.len()-start).min(out.len());
+            self.budget.charge(u64::try_from(take)?.div_ceil(16)+1,0)?;
+            out[..take].copy_from_slice(&self.cache[start..start+take]);
+            offset+=take;out=&mut out[take..];
+        }
+        Ok(())
+    }
+}
+fn positive(v:&Value,key:&str)->Result<u64>{
+    v[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_TYPE: explicit bounded source {key}").into())
+}
+fn extent<const N:usize>(v:&Value,name:&str)->Result<[u32;N]>{
+    let array=v.as_array().filter(|a|a.len()==N).ok_or_else(||format!("E_TYPE: {name}"))?;
+    let mut result=[0u32;N];
+    for(i,x)in array.iter().enumerate(){result[i]=u32::try_from(x.as_u64().ok_or("E_TYPE: integer image coordinate")?)?;}
+    Ok(result)
+}
+pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
+    read:impl FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>)->Result<Value>{
+    b.check()?;
+    if q["codec"]!="png"||info["mime"]!="image/png"{
+        return Err("E_UNSUPPORTED: bounded authenticated resource codec".into());
+    }
+    let size=positive(info,"size")?;
+    if size>positive(q,"maximumSourceBytes")?{
+        return Err("E_RESOURCE_EXHAUSTED: exact original compressed extent".into());
+    }
+    let expected=info["sha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit()))
+        .ok_or("E_INTEGRITY: immutable original SHA-256 required")?;
+    let maximum=usize::try_from(positive(q,"maximumPixels")?)?;
+    let output=extent::<2>(&q["conditioningExtent"],"conditioned image [width,height]")?;
+    if output.contains(&0){return Err("E_TYPE: positive conditioned image extent".into());}
+    let window=if q["window"].is_null(){None}else{Some(extent::<4>(&q["window"],"oriented source window [x,y,width,height]")?)};
+    let channels=positive(q,"conditioningChannels")?;
+    if !matches!(channels,3|4){return Err("E_TYPE: native image conditioning channels".into());}
+    let elements=u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|n|n.checked_mul(channels))
+        .ok_or("E_LIMIT: source conditioning tensor extent")?;
+    let retained=elements.checked_mul(64).ok_or("E_LIMIT: source conditioning result memory")?;
+    // Disjoint ceilings for the actual source reader (including its cache)
+    // and the live decoder/result. The caller has already accounted the
+    // enclosing resource descriptor and query envelope.
+    let available=b.limits.memory_bytes;
+    let read_cap=available/3;
+    let numeric_cap=available.checked_sub(read_cap).ok_or("E_RESOURCE_EXHAUSTED: image source memory partition")?;
+    let block=usize::try_from((MAX_BLOCK as u64).min(read_cap/8).min(b.limits.output_bytes))?;
+    if block==0||read_cap<131072{return Err("E_RESOURCE_EXHAUSTED: bounded original range cache".into());}
+    let work_limit=b.limits.work;
+    let remaining=work_limit.checked_sub(b.work).ok_or("E_INVARIANT: remaining source work")?;
+    // Keep source-read accounting and numerical work disjoint. Both are
+    // reconciled even when an unsupported, corrupt or revoked input fails.
+    let read_work=remaining/2;
+    let mut numeric=owned_inference::Budget::new(numeric_cap,remaining-read_work);
+    let cancel=b.cancellation();
+    numeric.reserve(retained)?;
+    b.limits.work=b.work.checked_add(read_work).ok_or("E_LIMIT: source read work ceiling")?;
+    let outcome=(||->Result<Value>{
+        let mut source=CachedResource{length:usize::try_from(size)?,block,cache_start:0,cache:Vec::new(),
+            read_cap,budget:b,read};
+        let(image,(width,height),selected,digest)=decode_png_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?;
+        let rgba_bytes=u64::from(output[0])*u64::from(output[1])*4;
+        if !digest.eq_ignore_ascii_case(expected){
+            drop(image);numeric.release(rgba_bytes);
+            return Err("E_INTEGRITY: authenticated original SHA-256 mismatch".into());
+        }
+        let converted=(||->Result<Vec<f32>>{
+            numeric.charge(elements,cancel)?;
+            let mut values=Vec::new();values.try_reserve_exact(usize::try_from(elements)?)?;
+            for channel in 0..channels as usize{for pixel in image.pixels(){
+                values.push(f32::from(pixel[channel])/127.5-1.0);
+            }}
+            Ok(values)
+        })();
+        drop(image);numeric.release(rgba_bytes);
+        let values=converted?;
+        Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
+            "sourceSha256":digest,"native":{"mime":"image/png","width":width,"height":height,
+                "originalResourcePreserved":true,"presentationOrientationApplied":true,
+                "colorSpace":"actual decoded source code values; original color-profile bytes retained",
+                "conditioning":{"width":output[0],"height":output[1],"channels":channels,"filter":"lanczos3",
+                    "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
+                    "implementation":"authenticated-range-png-scanline-adam7","fullOriginalDecodedCanvasRetained":false,
+                    "fullOriginalCompressedProjectionRetained":false,"canonicalRepresentationReplaced":false}}}))
+    })();
+    b.limits.work=work_limit;
+    b.record_observed(numeric.work,0,true)?;
+    let value=outcome?;
+    b.check()?;
+    Ok(value)
+}
+
+#[cfg(test)]
+mod future_tests{
+    use super::*;
+    use crate::operative::Limits;
+    use sha2::{Digest,Sha256};
+    use std::{cell::Cell,sync::atomic::AtomicBool};
+    #[test]
+    fn exact_range_only_and_forged_source_digest()->Result<()>{
+        use image::ImageEncoder;
+        let mut bytes=Vec::new();
+        let pixels=vec![71u8;32*16*4];
+        image::codecs::png::PngEncoder::new(&mut bytes).write_image(&pixels,32,16,image::ExtendedColorType::Rgba8)?;
+        let digest=format!("{:x}",Sha256::digest(&bytes));
+        let info=json!({"size":bytes.len(),"mime":"image/png","sha256":digest});
+        let q=json!({"codec":"png","maximumSourceBytes":65536,"maximumPixels":512,"conditioningExtent":[7,5],"conditioningChannels":4,"window":null});
+        let cancel=AtomicBool::new(false);
+        let reads=Cell::new(0);
+        let mut budget=Budget::new(Limits{work:100_000_000,read_bytes:1<<20,output_bytes:1<<20,memory_bytes:8<<20,depth:32,branches:1000},&cancel);
+        let result=condition(&q,&info,&mut budget,|a,z,b|{
+            assert!(z-a<=MAX_BLOCK as u64);reads.set(reads.get()+1);
+            b.charge(z-a,z-a)?;Ok(bytes[a as usize..z as usize].to_vec())
+        })?;
+        assert_eq!(result["sourceSha256"],info["sha256"]);
+        assert_eq!(result["pixels"]["shape"],json!([1,4,5,7]));
+        assert!(reads.get()>0&&budget.read_bytes>0&&budget.work>0);
+        let mut bad=info;bad["sha256"]=json!("0".repeat(64));
+        let previous=budget.work;
+        assert!(condition(&q,&bad,&mut budget,|a,z,b|{
+            b.charge(z-a,z-a)?;Ok(bytes[a as usize..z as usize].to_vec())
+        }).is_err());
+        assert!(budget.work>previous);
+        Ok(())
+    }
+}
