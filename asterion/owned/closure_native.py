@@ -58,7 +58,7 @@ def tree_functions():
     return functions
 
 
-def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
+def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivative):
     """Compile actual identities/programs/bytes; all source assets are owned pins."""
     from .package import native_dispatch_relocation
     if not isinstance(asset_catalog, dict):
@@ -133,6 +133,15 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
         value=record(op=const("attempt"),value=get(var("fit"),"/program/body")))),body=record(op=const("if"),
             condition=const(get(var("retainedVoiceAttempt"),"/accepted")),then=const(get(var("retainedVoiceAttempt"),"/value")),
             **{"else":fallback_ast}))
+    # An induced-program request selects a mechanism observation identity only.
+    # The native kernel reconstructs the executable law from the granted signed
+    # records, not from any generated expression, tolerance or claimed score.
+    functions["closure.induce-program"] = function(["row"],require(and_(
+        compare("eq",get(var("row"),"/kernel"),const("native.program")),
+        compare("eq",get(var("row"),"/contract/effects"),const([]))),
+        {"op":"mechanism.induce","evidence":get(invocation_inputs,"/evidence"),
+            "mechanism":get(var("row"),"/program/nativeInduction"),"derivative":const(derivative),
+            "contract":get(var("row"),"/contract")}, "pure-owned-observed-mechanism-induction"))
     functions["closure.fit-program"] = function(["row"],bind([("program",get(var("row"),"/program"))],
         branch(compare("eq",keys(var("program")),const(["nativeFitProgram"])),bind([
             ("fit",at(call("closure.fit-catalog"),get(var("program"),"/nativeFitProgram"))),
@@ -143,7 +152,9 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
             compare("ne",get(var("retained"),"/publicOperation",None),const(None))),
             require(compare("eq",get(var("fit"),"/contract"),get(var("retained"),"/publicContract")),
                 merge(get(var("fit"),"/program"),record(body=retained_body,retainedVocalBinding=get(var("retained"),"/bindingDigest"))),
-                "same-native-performance-meaning-for-retained-vocal-continuation"),get(var("fit"),"/program"))),var("program"))))
+                "same-native-performance-meaning-for-retained-vocal-continuation"),get(var("fit"),"/program"))),
+        branch(compare("eq",keys(var("program")),const(["nativeInduction"])),
+            call("closure.induce-program",var("row")),var("program")))))
     functions["closure.fit-resource"] = function(["name"],bind([
         ("sample",get(at(call("closure.fit-resources"),var("name")),"/resource")),("bytes",get(var("sample"),"/bytes")),
         ("size",{"op":"bytes.length","bytes":var("bytes")}),("sha",{"op":"bytes.sha256","bytes":var("bytes")}),
@@ -199,11 +210,15 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
             compare("gt",length(call("closure.retained-voice")),const(0))),record(seed=var("seed"),key=get(var("row"),"/key"),mechanism=var("id")),
             record(seed=var("seed"), key=get(var("row"), "/key"))), "stream": "E09-owned-program"}),
         ("source_program",call("closure.fit-program",var("row"))),
-        ("assets", {"op": "unique", "value": call("closure.assets", var("source_program"))}),
+        ("assets", branch(compare("eq",keys(get(var("row"),"/program")),const(["nativeInduction"])),const([]),
+            {"op": "unique", "value": call("closure.assets", var("source_program"))})),
         ("acquired", map_(var("assets"), "asset", call("closure.asset", var("asset"), var("source_revision")))),
         ("learned", compare("in", get(var("row"), "/kernel"), const(list(LEARNED)))),
         ("weights", require(branch(var("learned"), compare("gt", length(var("assets")), const(0)), const(True)), const(True), "actual-owned-learned-closure-parameters")),
-        ("program", call("closure.bind-value", var("source_program"), var("ids"))),
+        # Do not reinterpret measured literal values or alter an evidence-bound
+        # induced program via proposal relocation markers.
+        ("program", branch(compare("eq",keys(get(var("row"),"/program")),const(["nativeInduction"])),
+            var("source_program"),call("closure.bind-value", var("source_program"), var("ids")))),
         ("contract", call("closure.bind-value", get(var("row"), "/contract"), var("ids"))),
         ("contract_valid", require(and_(compare("eq", get(var("contract"), "/owner_revision"), const("self")),
             compare("eq", get(var("contract"), "/numeric_policy"), const("strict-reference-v1"))), const(True), "actual-self-bound-operation-contract")),
@@ -235,7 +250,7 @@ def full_file_program(namespace, plan, operations):
     decoder = operations[plan["entries"]["construction"]]
     catalog = plan["construction_asset_catalog"]
     functions = {**value_functions(), **tree_functions(), **closure_functions(namespace,
-        asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"])}
+        asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"], derivative=derivative)}
     if derivative == "K01":
         from .character_reconstruction_profile import character_profile_functions
         functions.update(character_profile_functions())
@@ -259,7 +274,7 @@ def full_file_program(namespace, plan, operations):
         ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=inputs,
             availableAssets=call("closure.catalog"), availableResources=call("closure.media-catalog"),
             fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),retainedVocalKnowledge=var("retained_voice"),
-            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
+            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","inducedProgram":"nativeInduction","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
         ("profile", require(compare("eq", get(proposal, "/derivative"), const(derivative)), const(True), "actual-construction-derivative")),
@@ -282,7 +297,11 @@ def full_file_program(namespace, plan, operations):
             const(True),"actual-sourced-native-fit-envelopes")),
         ("fit_uses",map_(get(proposal,"/mechanisms"),"mechanism",record(key=get(var("mechanism"),"/key"),
             fits={"op":"unique","value":branch(compare("eq",get(var("mechanism"),"/kernel"),const("native.program")),
-                bind([("program",call("closure.fit-program",var("mechanism")))],call("closure.reachable-fits",var("program"),get(var("program"),"/body"),const([]))),
+                branch(compare("eq",keys(get(var("mechanism"),"/program")),const(["nativeInduction"])),const([]),
+                    bind([("program",call("closure.fit-program",var("mechanism")))],concat(
+                        branch(compare("eq",keys(get(var("mechanism"),"/program")),const(["nativeFitProgram"])),
+                            array(get(var("mechanism"),"/program/nativeFitProgram")),const([])),
+                        call("closure.reachable-fits",var("program"),get(var("program"),"/body"),const([]))))),
                 call("closure.fits",get(var("mechanism"),"/program")))}))),
         ("used_fits",{"op":"unique","value":flat(map_(var("fit_uses"),"use",get(var("use"),"/fits")))}),
         ("used_fit_resources",{"op":"unique","value":concat(call("closure.resource-fits",array(get(proposal,"/content"),get(proposal,"/objects"))),
