@@ -910,6 +910,14 @@ continuation. No other branch is merged or changed.
   This is a sampled observation, not continuous normal or pixel-lighting
   equivalence. See `native/src/scene_pose_surface_observation.rs`; fixture not run.
 
+- E04 correction/qualification audit tightened existing paths: short
+  corrections must preserve the signed actual source identity and cannot
+  widen a missing predecessor editable mask; source-free productions now
+  retain explicit protection for later revisions. Motion-protected
+  samples compare actual binary64 content. Standalone seam observation
+  now requires an actual packet-timed video container and matching track,
+  with bounded decoder memory cleanup on failure. No tests were run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

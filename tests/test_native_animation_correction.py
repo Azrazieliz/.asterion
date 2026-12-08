@@ -48,3 +48,33 @@ class NativeAnimationCorrection(unittest.TestCase):
         request["proposed"]["values"][0]=9
         with self.assertRaisesRegex(Exception,"Motion-bound appearance proposal changes protected"):
             self.invoke(program,request,["result"])
+
+    def test_short_standalone_protection_is_retained_and_missing_history_fails_closed(self):
+        from asterion.owned.animation_correction_native import animation_correction_functions
+        functions=animation_correction_functions("authored-short-correction",{"operation":"produce/short","extent":[2,1,2]})
+        mask_program=Program(R(editable=Call("animation.short-permissions",I("/nativeEditable"),I("/protection"))),functions)
+        provenance={"kind":"standalone"}
+        shape=[1,1,2,1,2]
+        request={"proposed":{"shape":shape,"values":[1,1,1,1]},
+            "durations":[{"numerator":1,"denominator":1}]*2,"edit":{"firstFrame":0,"lastFrameExclusive":2,
+                "region":{"shape":[1,2],"values":[True,True]}},"nativeEditable":None,
+            "protection":{"shape":[1,2],"values":[False,True]},"currentProtection":None,
+            "authority":provenance,"prior":{"schema":"asterion.native-animation-state/1","operation":"produce/short",
+                "motionBound":False,"motionSignature":None,"sourceBinding":provenance,
+                "media":{"shape":shape,"values":[0,0,0,0]}}}
+        request["prior"]["durations"]=request["durations"]
+        request["edit"]["source"]={"namespace":"authored-short-correction","revision":"previous","object":"prior"}
+        request["prior"]["editable"]=self.invoke(mask_program,request,["editable"])["editable"]
+        self.assertEqual(request["prior"]["editable"],[True,False])
+        correct=Program(R(result=Call("animation.correct",I("/proposed"),I("/durations"),I("/edit"),I("/nativeEditable"),
+            I("/currentProtection"),I("/nativeEditable"),I("/nativeEditable"),I("/prior"),I("/authority"))),functions)
+        result=self.invoke(correct,request,["result"])["result"]
+        self.assertEqual(result["media"]["values"],[1,0,1,0])
+        self.assertEqual(result["editable"],[True,False])
+        request["prior"]["sourceBinding"]={"kind":"original-artwork","sha256":"a"*64}
+        with self.assertRaisesRegex(Exception,"compatible-independent-native-presentation-and-exact-clock"):
+            self.invoke(correct,request,["result"])
+        request["prior"]["sourceBinding"]=provenance
+        del request["prior"]["editable"]
+        with self.assertRaisesRegex(Exception,"lacks the signed prior editable domain"):
+            self.invoke(correct,request,["result"])

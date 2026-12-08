@@ -418,6 +418,11 @@ pub(crate) fn observe_original_loop(decoded:&Value,inputs:&Value,policy:&Value,
     if probe["schema"]!="asterion.planar-loop-boundary-observation/1"||probe["terminalRole"]!="independently-observed-terminal"{
         return Err("E_TYPE: actual independent original terminal witness contract".into());
     }
+    let source=&decoded["native"]["source"];
+    if !matches!(source["container"].as_str(),Some("quicktime"|"webm"|"ivf"))
+        ||!inputs["track"].is_null()&&inputs["track"]!=source["track"]{
+        return Err("E_TYPE: observed loop requires an actual packet-timed video track".into());
+    }
     let frames=&decoded["frames"];
     let shape=frames["shape"].as_array().filter(|v|v.len()==5&&v[0]==1).ok_or("E_TYPE: original signed-unit raster tensor")?;
     let channels=count(&shape[1])?;let samples=count(&shape[2])?;let height=count(&shape[3])?;let width=count(&shape[4])?;
@@ -492,6 +497,8 @@ pub(crate) fn observe_original_loop(decoded:&Value,inputs:&Value,policy:&Value,
     let measured=product(&[plane,channels])?;
     b.reserve(16<<10)?;
     Ok(json!({"schema":"asterion.planar-loop-observation/1","sourceSha256":decoded["sourceSha256"],"shape":[height,width,channels],
+        "decode":{"container":source["container"],"codec":source["codec"],"track":source["track"],
+            "pixelRepresentation":decoded["native"]["pixelRepresentation"]},
         "clock":{"start":clock[initial],"terminal":clock[terminal],"units":"s",
             "sourceFrameIndices":[initial,initial+1,initial+2,terminal-2,terminal-1,terminal],"terminalDistinctSample":true,
             "actualSelectedProbeTimes":[clock[initial],clock[initial+1],clock[initial+2],clock[terminal-2],clock[terminal-1],clock[terminal]]},
@@ -530,6 +537,9 @@ mod tests{
         let correct=crate::owned_codec::decode(&decoder,&json!({"bytes":closed["bytes"],"loopWitness":witness}),&mut b,&c).unwrap();
         let correct=&correct["observation"];
         assert_eq!(correct["sourceSha256"],closed["sha256"]);
+        assert_eq!(correct["decode"]["container"],"quicktime");
+        assert_eq!(correct["decode"]["codec"],"png");
+        assert_eq!(correct["decode"]["track"],1);
         assert_eq!(correct["velocityEvidence"],"two-scale one-sided quadratic raster estimate from actual exact-clock source samples");
         assert_eq!(correct["clock"]["sourceFrameIndices"],json!([0,1,2,5,6,7]));
         assert_eq!(correct["positionDifference"]["maximum"],0.);
@@ -544,6 +554,12 @@ mod tests{
         let mut fake=witness;
         fake["terminalTime"]=json!({"numerator":0,"denominator":1});
         assert!(crate::owned_codec::decode(&decoder,&json!({"bytes":open["bytes"],"loopWitness":fake}),&mut b,&c).is_err());
+        let (_,input)=recording([96,112]);
+        let scheduled=crate::owned_codec::encode(&json!({"schema":"asterion.codec/1","format":"apng",
+            "input":"media","layout":"RGBA8"}),&input,&mut b,&c).unwrap();
+        let scheduled_inputs=json!({"bytes":scheduled["bytes"],"loopWitness":fake});
+        let error=crate::owned_codec::decode(&decoder,&scheduled_inputs,&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("packet-timed original capture"));
     }
 
     #[test]

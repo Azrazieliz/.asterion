@@ -819,9 +819,15 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         "audio"=>audio_decode(program,inputs,bytes,b,c),
         "video"=>if let Some(policy)=program.get("loopObservation"){
             let baseline=b.live_bytes;
-            let decoded=crate::owned_video::decode(program,inputs,&bytes,b,c)?;
-            let result=crate::owned_animation_windows::observe_original_loop(&decoded,inputs,policy,b,c);
-            drop(decoded);b.live_bytes=baseline;
+            let byte_storage=u64::try_from(bytes.len())?;
+            let result=(||->Result<Value>{
+                if bytes.starts_with(b"GIF")||bytes.starts_with(b"\x89PNG\r\n\x1a\n")||bytes.starts_with(b"PK"){
+                    return Err("E_TYPE: packet-timed original capture, not scheduled animation media".into());
+                }
+                let decoded=crate::owned_video::decode(program,inputs,&bytes,b,c)?;
+                crate::owned_animation_windows::observe_original_loop(&decoded,inputs,policy,b,c)
+            })();
+            drop(bytes);b.live_bytes=baseline;b.release(byte_storage);
             let output=json!({"observation":result?});
             let retained=crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.charge(retained.div_ceil(16)+1,c)?;b.reserve(retained)?;Ok(output)
@@ -1034,6 +1040,9 @@ pub(crate) fn splice_animation(request:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         if field.is_null(){Ok(None)}else{Ok(Some(bits(field,plane)?))}
     };
     let earlier=optional("earlierEditable")?;let current=optional("currentEditable")?;
+    if request["requirePriorEditable"]==true&&earlier.is_none(){
+        return Err("E_SCOPE: short animation correction lacks the signed prior editable domain".into());
+    }
     let admitted=count.checked_add(plane.checked_mul(2).ok_or("E_LIMIT: animation correction masks")?)
         .and_then(|n|n.checked_mul(64)).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: animation correction output")?;
     b.reserve(u64::try_from(admitted)?)?;
@@ -1059,10 +1068,11 @@ pub(crate) fn splice_animation(request:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         // on the actual proposal. Check rather than modifying that raster
         // after verification, so its native correspondence and receipts
         // continue to describe the actual published result.
-        if request["observeOnly"]==true&&!writable&&old!=new{
+        let observe=request["observeOnly"]==true;
+        if observe&&!writable&&number(old)?.to_bits()!=number(new)?.to_bits(){
             return Err("E_SCOPE: Motion-bound appearance proposal changes protected or unaffected native pixels".into());
         }
-        let sample=if writable{new}else{old};
+        let sample=if writable||observe{new}else{old};
         number(sample)?;
         values.push(sample.clone());
     }

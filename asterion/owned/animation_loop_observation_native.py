@@ -8,7 +8,6 @@ conditioner or authorization to emit repeat-capable productions.
 """
 from __future__ import annotations
 
-import math
 from copy import deepcopy
 
 from ..knowledge_providers import A, At, Both, C, Call, Concat, Filter, Fold, G, I, L, Len, List, Map, Program, Q, R, Require, T, V
@@ -37,21 +36,23 @@ def observation_policy(raw):
     if minimum>policy["maximumHistories"]:
         raise OwnedFault("invalid_loop_observation_policy","Admitted histories cannot cover all independent partitions")
     codec=policy.get("codec",{})
-    if set(codec)!=set(CODEC_LIMITS) or any(type(codec[n]) is not int or codec[n]<1 for n in CODEC_LIMITS):
+    if not isinstance(codec,dict) or set(codec)!=set(CODEC_LIMITS) or any(type(codec[n]) is not int or codec[n]<1 for n in CODEC_LIMITS):
         raise OwnedFault("invalid_loop_observation_policy","Actual original decoder pixel, packet and metadata caps are mandatory")
     if codec["maximumFrames"]<6 or codec["maximumFramePixels"]>codec["maximumPixels"]:
         raise OwnedFault("invalid_loop_observation_policy","Video admission cannot contain both disjoint endpoint probes")
     def metric(value):
-        return type(value) in (int,float) and math.isfinite(value) and value>=0
+        # Reject malformed enormous JSON integers without leaking a host
+        # OverflowError from their float conversion.
+        return type(value) in (int,float) and 0<=value<=float.fromhex("0x1.fffffffffffffp+1023")
     for name in ("minimumProbeSeconds","maximumProbeSeconds","maximumStencilCondition",
                  "maximumStencilDisagreement","minimumObservedActivity"):
         if not metric(policy.get(name)):
             raise OwnedFault("invalid_loop_observation_policy","Actual measured clock, stencil, and activity bounds are required",field=name)
-    if not 0<policy["minimumProbeSeconds"]<policy["maximumProbeSeconds"] or policy["maximumStencilCondition"]<1 or policy["minimumObservedActivity"]>2:
+    if not 0<policy["minimumProbeSeconds"]<policy["maximumProbeSeconds"] or policy["maximumStencilCondition"]<1 or not 0<policy["minimumObservedActivity"]<=2:
         raise OwnedFault("invalid_loop_observation_policy","Actual original-raster witness time or normalized sample domain differs")
     for key in ("maximumEnvelope","fitSlack"):
         table=policy.get(key,{})
-        if set(table)!=set(METRICS) or any(not metric(table[n]) for n in METRICS):
+        if not isinstance(table,dict) or set(table)!=set(METRICS) or any(not metric(table[n]) for n in METRICS):
             raise OwnedFault("invalid_loop_observation_policy","All sampled seam calibration metrics require explicit bounds",field=key)
     if any(policy["fitSlack"][n]>policy["maximumEnvelope"][n] for n in METRICS):
         raise OwnedFault("invalid_loop_observation_policy","Fit slack cannot exceed the enrolled maximum envelope")
@@ -131,6 +132,14 @@ def acquisition_program(namespace,plan,operations):
     pin=G(capture,"/scope")
     resource=G(descriptor,"/originalResource")
     access=lambda operation,**fields: {"op":"native.query","request":scoped_request(pin,operation=C(operation),id=resource,**fields)}
+    decoded_container=G(V("observation"),"/decode/container")
+    declared_mime=G(V("metadata"),"/mime")
+    requested_track=G(descriptor,"/track",C(None))
+    # The general shared decoder also accepts APNG, GIF and owner-timed Ugoira.
+    # None can enter this captured-video clock simply by carrying a video MIME.
+    same_container=T(Q("eq",decoded_container,C("quicktime")),Q("in",declared_mime,C(["video/quicktime","video/mp4"])),
+        T(Q("eq",decoded_container,C("webm")),Q("eq",declared_mime,C("video/webm")),
+            Both(Q("eq",decoded_container,C("ivf")),Q("eq",declared_mime,C("video/x-ivf")))))
     define("observe-history",["capture"],L([
         ("descriptor",G(capture,"/descriptor")),
         ("metadata",G(access("resourceInfo"),"/info")),
@@ -152,10 +161,12 @@ def acquisition_program(namespace,plan,operations):
                 terminalRole=G(descriptor,"/terminalRole"),height=G(descriptor,"/height"),width=G(descriptor,"/width"),
                 firstFrame=G(descriptor,"/firstFrame"),terminalFrame=G(descriptor,"/terminalFrame"),
                 firstTime=G(descriptor,"/firstTime"),terminalTime=G(descriptor,"/terminalTime")))),"/result/observation")),
-    ],Require(Q("eq",G(V("observation"),"/sourceSha256"),clip_sha),
+    ],Require(Both(Q("eq",G(V("observation"),"/sourceSha256"),clip_sha),same_container,
+        T(Q("eq",requested_track,C(None)),C(True),Q("eq",G(V("observation"),"/decode/track"),requested_track))),
         R(capturePin=G(capture,"/capturePin"),descriptorDigest=G(capture,"/recordDigest"),
             partition=partition,referenceClassification=classification,referencePin=G(capture,"/referencePin"),
-            referenceDecisionDigest=G(capture,"/decisionDigest"),originalSha256=clip_sha,observation=V("observation")),"actual-render-observation-bound-to-original-history")))
+            referenceDecisionDigest=G(capture,"/decisionDigest"),originalSha256=clip_sha,observation=V("observation")),
+        "actual-video-container-track-and-render-observation-bound-to-original-history")))
 
     history=V("history")
     identity_keys=List(R(kind=C("work"),value=G(descriptor,"/captureWork")),

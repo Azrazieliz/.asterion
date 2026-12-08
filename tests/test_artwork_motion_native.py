@@ -211,7 +211,7 @@ class NativeArtworkAlgebra(unittest.TestCase):
 
     def test_native_kinematic_cut_locks_adjacent_derivatives_and_nonselected_regions(self):
         from asterion.owned.animation_correction_native import animation_correction_functions
-        functions = animation_correction_functions("authored-regression", {"operation": "produce/planar"})
+        functions = animation_correction_functions("authored-regression", {"operation": "produce/planar", "extent": [4,1,1]})
         program = Program(R(result=Call("animation.check-kinematic", I("/boundary"), I("/old"), I("/edit"))),
                           {"animation.check-kinematic": functions["animation.check-kinematic"]})
         frame = {"points": [[0., 0.], [1., 1.]], "velocity": [0., 0., 0., 0.], "constraintDigest": "unchanged"}
