@@ -1216,12 +1216,16 @@ impl NativeSession {
         Ok(snapshot)
     }
     fn publish(&mut self,snapshot:&Value,expected:&str,budget:&mut Budget<'_>)->Result<Value> {
-        let cancel=budget.cancellation();
         let held=crate::native_program::value_bytes(snapshot,budget.limits.memory_bytes,0)?;
         let _snapshot=self.reserve_external(held)?;
         let available=self.available_memory()?;
-        budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(held).map(|memory|memory.min(available))
+        let memory=budget.limits.memory_bytes.checked_sub(held).map(|memory|memory.min(available))
             .filter(|memory|*memory>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: publication snapshot and actual native writer")?;
+        // The snapshot reservation persists through commit/reopen, while a
+        // failed attempt must not mutate the caller's ambient memory ceiling.
+        budget.with_memory_cap(memory,|budget|self.publish_reserved(snapshot,expected,budget))
+    }
+    fn publish_reserved(&mut self,snapshot:&Value,expected:&str,budget:&mut Budget<'_>)->Result<Value>{
         let limits=edit::read_limits(budget.limits.memory_bytes/2)?;
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: host signing capability unavailable")?;
         if let Some(publication)=&self.publication{
@@ -1234,10 +1238,11 @@ impl NativeSession {
         }else{None};
         let writer_ceiling=(limits.directory_entries as u64).checked_mul(512).and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: publication locator workspace")?;
         let writer_memory=self.reserve_external(writer_ceiling)?;
+        let phase_memory=budget.limits.memory_bytes;
+        budget.limits.memory_bytes=phase_memory.checked_sub(writer_ceiling).filter(|bytes|*bytes>=1<<20)
+            .ok_or("E_RESOURCE_EXHAUSTED: publication writer and record transformation")?;
         let mut writer=crate::native_open::append(&self.path,limits,storage_revision.unwrap_or(Digest::from_str(expected)?),
             storage_revision.map(|_|Digest::from_str(expected)).transpose()?,&self.trust,budget)?;
-        budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(writer_ceiling).filter(|bytes|*bytes>=1<<20)
-            .ok_or("E_RESOURCE_EXHAUSTED: publication writer and record transformation")?;
         let(signed,writes)=self.write_snapshot(&mut writer,snapshot,expected,budget)?;
         let revision=signed.manifest.digest()?;
         let admission=&snapshot["stagedBehaviorAdmission"];
@@ -1263,6 +1268,7 @@ impl NativeSession {
         let checking_memory=budget.limits.memory_bytes;
         budget.charge(writer.directory_resident_bytes()?.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: native publication locator work")?,0)?;
         crate::native_storage::commit(&mut writer,signed,&self.trust,budget,checking_memory,u64::MAX)?;drop(writer);drop(writer_memory);
+        budget.limits.memory_bytes=phase_memory;
         if let Some(candidate)=joint_candidate{budget.output(&candidate)?;return Ok(candidate);}
         if let Some(publication)=&mut self.publication{
             let mut files=self.dependency_paths.clone();files.insert(self.source.namespace().into(),self.path.clone());

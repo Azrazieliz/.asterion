@@ -314,5 +314,11 @@
       "native/src/canonical_legacy_projection.rs",
       "native/src/native_registration.rs"
     ]
+  },
+  "wp02": {
+    "state": "source-in-progress",
+    "sourceCheckpointParent": "1d7ac7c466d3b03d137258216600a643f2a3b22b",
+    "stagedEditMemory": "Private validation and authoritative publication now reserve held snapshots and writer workspaces before nested verification, indexing, structural decoding, signing and closure work. Scoped ceilings unwind on success or error without refunding resource counters. ASRC-010 and ASRC-011 remain open; no qualification ran.",
+    "continuation": "implementation/checkpoint19_wp02_continuation.md"
   }
 }

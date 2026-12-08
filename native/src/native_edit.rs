@@ -55,7 +55,9 @@ fn records_digest(snapshot:&Value,transients:&BTreeMap<String,Value>,budget:&mut
 
 impl NativeSession{
     /// Common deterministic writer for private validation and authoritative
-    /// publication. Both paths must produce the identical signed revision.
+    /// publication. Both callers reserve the resident snapshot(s) and writer
+    /// before entering this method; all nested decoders/signing share the free
+    /// budget. Both paths must produce the identical signed revision.
     pub(super) fn write_snapshot(&self,writer:&mut Writer,snapshot:&Value,expected:&str,budget:&mut Budget<'_>)->Result<(SignedManifest,BTreeSet<String>)>{
         use sha2::Digest as _;
         if expected!=self.source.revision()||snapshot["namespace"]!=self.source.namespace(){return Err("E_STALE: snapshot publication parent or owner".into());}
@@ -66,8 +68,8 @@ impl NativeSession{
         }
         writer.inherit_semantic_admission(&self.source.reader)?;
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: host signing capability unavailable")?;
-        let retained=crate::native_program::value_bytes(snapshot,budget.limits.memory_bytes,0)?;
-        let memory=budget.limits.memory_bytes.checked_sub(retained).filter(|bytes|*bytes>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: staged snapshot and writer memory")?;
+        let memory=budget.limits.memory_bytes;
+        if memory<1<<20{return Err("E_RESOURCE_EXHAUSTED: staged writer transformation workspace".into());}
         let cancel=budget.cancellation();
         let mut store=MeteredWriter{writer,budget:RefCell::new(budget),memory:memory/2};
         if let Some(chunks)=snapshot.get("chunks"){
@@ -150,22 +152,29 @@ impl NativeSession{
         if !required.is_empty()&&!self.compute{return Err("E_PERMISSION: actual staged program validation requires the host's execution grant".into());}
         let extent=crate::native_program::value_bytes(candidate,budget.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(before,budget.limits.memory_bytes,0)?)
             .filter(|bytes|*bytes<=budget.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: retained before/candidate staging context")?;
-        let memory=budget.limits.memory_bytes.checked_sub(extent).filter(|bytes|*bytes>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: actual candidate staging reservation")?;
-        let limits=read_limits(memory)?;let parent=self.path.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let _context_reservation=self.reserve_external(extent)?;
+        let available=self.available_memory()?;
+        let memory=budget.limits.memory_bytes.checked_sub(extent).map(|free|free.min(available))
+            .filter(|bytes|*bytes>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: actual candidate staging reservation")?;
+        let limits=read_limits(memory/2)?;let parent=self.path.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let copied_metadata=self.source.reader.resident_bytes()?;
         let writer_ceiling=(limits.directory_entries as u64).checked_mul(256).and_then(|bytes|bytes.checked_add(copied_metadata)).ok_or("E_LIMIT: private writer metadata ceiling")?;
         let writer_reservation=self.reserve_external(writer_ceiling)?;
-        let mut writer=crate::native_open::private(self.source.reader.clone(),parent,limits,&self.trust,budget)?;
-        let(signed,writes)=self.write_snapshot(&mut writer,candidate,self.source.revision(),budget)?;
-        let revision=signed.manifest.digest()?;
-        let metadata=writer.directory_resident_bytes()?;
-        budget.charge(metadata.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: private locator publication work")?,0)?;
-        let checking_memory=memory.checked_sub(metadata).filter(|bytes|*bytes>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: private writer and closure-check workspace")?;
-        crate::native_storage::commit(&mut writer,signed,&self.trust,budget,checking_memory,u64::MAX)?;
-        let reader=crate::native_open::read_private(writer,&self.trust,budget)?;
+        let writer_free=memory.checked_sub(writer_ceiling).filter(|bytes|*bytes>=1<<20)
+            .ok_or("E_RESOURCE_EXHAUSTED: private writer and closure-check workspace")?;
+        let (reader,revision,writes)=budget.with_memory_cap(writer_free,|budget|{
+            let mut writer=crate::native_open::private(self.source.reader.clone(),parent,limits,&self.trust,budget)?;
+            let(signed,writes)=self.write_snapshot(&mut writer,candidate,self.source.revision(),budget)?;
+            let revision=signed.manifest.digest()?;
+            let metadata=writer.directory_resident_bytes()?;
+            budget.charge(metadata.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: private locator publication work")?,0)?;
+            crate::native_storage::commit(&mut writer,signed,&self.trust,budget,writer_free,u64::MAX)?;
+            Ok((crate::native_open::read_private(writer,&self.trust,budget)?,revision,writes))
+        })?;
         drop(writer_reservation);
         let resident=reader.resident_bytes()?;
-        let scope=self.staged_read_scope(&reader,budget,memory.checked_sub(resident).ok_or("E_RESOURCE_EXHAUSTED: private staged read scope")?)?;
+        let read_scope_memory=memory.checked_sub(resident).ok_or("E_RESOURCE_EXHAUSTED: private staged read scope")?;
+        let scope=budget.with_memory_cap(read_scope_memory,|budget|self.staged_read_scope(&reader,budget,read_scope_memory))?;
         let scope_bytes=scope.as_ref().map(|value|value.resident_bytes()).unwrap_or(0);
         let private_retention=resident.checked_add(scope_bytes).ok_or("E_LIMIT: private validation retention")?;
         let _private_memory=self.reserve_external(private_retention)?;
@@ -177,13 +186,12 @@ impl NativeSession{
         // session frontiers as if they were part of the candidate's closure.
         router.transients.clear();router.continuations=Arc::new(Mutex::new(BTreeMap::new()));
         let execution_memory=memory.checked_sub(private_retention).filter(|bytes|*bytes>1<<20).ok_or("E_RESOURCE_EXHAUSTED: staged reader, read scope and execution memory")?;
-        let prior_memory=budget.limits.memory_bytes;budget.limits.memory_bytes=execution_memory;
-        let read=self.snapshot_source_bounded(&pinned,None,budget);budget.limits.memory_bytes=prior_memory;let snapshot=read?;
+        let snapshot=budget.with_memory_cap(execution_memory,|budget|self.snapshot_source_bounded(&pinned,None,budget))?;
         let snapshot_bytes=crate::native_program::value_bytes(&snapshot,execution_memory,0)?;
-        budget.limits.memory_bytes=execution_memory.checked_sub(snapshot_bytes).filter(|bytes|*bytes>=65536)
+        let structural_memory=execution_memory.checked_sub(snapshot_bytes).filter(|bytes|*bytes>=65536)
             .ok_or("E_RESOURCE_EXHAUSTED: private profile state and structural validation")?;
-        let admitted=crate::derivatives::validate_bounded(&snapshot,&json!({"method":"derivativeValidate"}),budget);
-        budget.limits.memory_bytes=prior_memory;let admission=admitted?;
+        let admission=budget.with_memory_cap(structural_memory,|budget|
+            crate::derivatives::validate_bounded(&snapshot,&json!({"method":"derivativeValidate"}),budget))?;
         if admission["state"]!="structurally-admissible"{return Err(format!("E_PENDING: actual staged derivative profile is incomplete: {admission}").into());}
         drop(snapshot);
         let mut invocation_limits=budget.limits.clone();invocation_limits.work=invocation_limits.work.saturating_sub(budget.work);

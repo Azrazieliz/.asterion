@@ -116,6 +116,17 @@ impl<'a> Budget<'a> {
         Self { limits, work: 0, read_bytes: 0, output_bytes: 0, branches: 0, cancel,reads:None }
     }
     pub fn with_reads(limits:Limits,cancel:&'a AtomicBool,reads:Arc<ReadMeter>)->Self{let mut budget=Self::new(limits,cancel);budget.reads=Some(reads);budget}
+    /// Lend only the free portion of the ambient memory ceiling to one
+    /// phase. Restore the ceiling on success or error without refunding work,
+    /// reads, output or shared-meter reservations already consumed.
+    pub(crate) fn with_memory_cap<T>(&mut self,maximum:u64,work:impl FnOnce(&mut Self)->Result<T>)->Result<T>{
+        self.check()?;
+        let previous=self.limits.memory_bytes;
+        self.limits.memory_bytes=previous.min(maximum);
+        let result=work(self);
+        self.limits.memory_bytes=previous;
+        result
+    }
     pub fn read_meter(&self)->Option<Arc<ReadMeter>>{self.reads.clone()}
     /// Actual parameter loaders precharge the shared meter before I/O while
     /// borrowing the numerical engine. This records their local receipt once.
@@ -340,4 +351,29 @@ pub fn reverse_impact(changed:&BTreeSet<String>, dependencies:&BTreeMap<String,B
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod scoped_memory_fixtures{
+    use super::*;
+    #[test]fn failed_nested_scope_restores_memory_but_never_refunds_work_or_reads(){
+        let cancel=AtomicBool::new(false);
+        let limits=Limits::default();let maximum=limits.memory_bytes;
+        let meter=Arc::new(ReadMeter::new(limits.read_bytes));
+        let mut budget=Budget::with_reads(limits,&cancel,meter.clone());
+        let response:Result<()>=budget.with_memory_cap(maximum/2,|outer|{
+            assert_eq!(outer.limits.memory_bytes,maximum/2);
+            let failure:Result<()>=outer.with_memory_cap(maximum/4,|inner|{
+                assert_eq!(inner.limits.memory_bytes,maximum/4);
+                inner.charge(7,11)?;
+                Err("injected first phase failure".into())
+            });
+            assert!(failure.is_err());
+            assert_eq!(outer.limits.memory_bytes,maximum/2);
+            assert_eq!(outer.work,7);assert_eq!(outer.read_bytes,11);
+            Err("injected outer abort".into())
+        });
+        assert!(response.is_err());assert_eq!(budget.limits.memory_bytes,maximum);
+        assert_eq!(budget.work,7);assert_eq!(budget.read_bytes,11);assert_eq!(meter.used(),11);
+    }
 }
