@@ -2490,6 +2490,13 @@ continuation. No other branch is merged or changed.
   reaction over every solver cell. It does not infer grasp stability or
   torque from proximity.
 
+- E03 separately signed feature edges may now keep their actual unsplit
+  original IDs/endpoints while their incident triangles receive exact
+  oriented complete subdivisions. The independent verifier requires that
+  each original side still owns the unchanged edge exactly once and that
+  its old surface/appearance partition remains fully present. Existing
+  stricter edge and contact grants are unchanged.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

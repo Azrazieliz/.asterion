@@ -136,7 +136,7 @@ pub(super) fn verify(target:&Value,part:&Value,positions:&[Value],indices:&[Valu
     let labels=rows(target,"faceLabels")?;
     let mut present=BTreeSet::new();
     let mut partitions=BTreeMap::<usize,(bool,Vec<[[f64;3];3]>)>::new();
-    let mut protected=BTreeSet::new();let mut edges=BTreeSet::new();
+    let mut protected=BTreeSet::new();let mut edges=BTreeMap::new();
     for row in rows(authority,"protectedVertices")?{
         b.charge(8,c)?;b.reserve(64)?;
         if !protected.insert(u64v(row)?){return Err("E_BINDING: repeated protected vertex requirement".into());}
@@ -148,9 +148,15 @@ pub(super) fn verify(target:&Value,part:&Value,positions:&[Value],indices:&[Valu
     for row in rows(authority,"featureEdges")?.iter().chain(rows(authority,"nativeSurfaceFeatures")?){
         b.charge(16,c)?;b.reserve(128)?;
         let e=incidence(row)?;
-        protected.extend(e);edges.insert(e);
+        let allow=match row.get("allowIncidentSubdivision"){
+            None=>false,Some(v)=>v.as_bool().ok_or("E_SCOPE: actual signed protected incident-facet subdivision")?,
+        };
+        protected.extend(e);
+        edges.entry(e).and_modify(|prior:&mut bool|*prior&=allow).or_insert(allow);
     }
     let mut protected_faces=BTreeMap::new();
+    let mut subdivisible_incidence=BTreeMap::<usize,Vec<[u64;2]>>::new();
+    let mut seen_subdivided_edges=BTreeSet::<(usize,[u64;2])>::new();
     let mut support_counts=BTreeMap::<[u64;2],usize>::new();
     for (i,triangle) in rows(target,"topologyFaces")?.iter().enumerate(){
         b.charge(16,c)?;
@@ -160,11 +166,19 @@ pub(super) fn verify(target:&Value,part:&Value,positions:&[Value],indices:&[Valu
             b.reserve(192)?;present.insert(label);partitions.insert(i,(allowed,Vec::new()));
             if !allowed{protected.extend(triple);}
         }
+        let mut incident=Vec::new();
         for j in 0..3{
             let mut edge=[triple[j],triple[(j+1)%3]];edge.sort_unstable();
-            if !edges.contains(&edge){continue;}
+            if !edges.contains_key(&edge){continue;}
             b.reserve(256)?;
             *support_counts.entry(edge).or_default()+=1;
+            incident.push(edge);
+        }
+        if incident.is_empty(){continue;}
+        if incident.iter().all(|edge|edges[edge])&&partitions.get(&i).is_none_or(|(allow,_)|*allow){
+            partitions.entry(i).or_insert_with(||(true,Vec::new()));
+            subdivisible_incidence.insert(i,incident);
+        }else{
             let point=|id:u64|original.by_id.get(&id).copied().ok_or("E_BINDING: actual original protected triangle vertex is absent");
             let source=[point(triple[0])?,point(triple[1])?,point(triple[2])?];
             protected_faces.insert(oriented(source),i);
@@ -217,6 +231,18 @@ pub(super) fn verify(target:&Value,part:&Value,positions:&[Value],indices:&[Valu
                     }
                     b.reserve(192)?;
                     group.push(triangle.map(|p|p.map(f64::from_bits)));
+                    if let Some(source)=original_id{
+                        if let Some(edges)=subdivisible_incidence.get(&source){
+                            let ids=[u64v(&top[count(&raw[0])?])?,u64v(&top[count(&raw[1])?])?,u64v(&top[count(&raw[2])?])?];
+                            for &edge in edges{
+                                b.charge(24,c)?;
+                                if ids.contains(&edge[0])&&ids.contains(&edge[1])&&
+                                    !seen_subdivided_edges.insert((source,edge)){
+                                    return Err("E_EXPORT: subdivided original facet duplicated its actual protected boundary edge".into());
+                                }
+                            }
+                        }
+                    }
                 }else if regions.labels.contains_key(output_label){
                     return Err("E_EXPORT: material from outside the original protected surface reused its role label".into());
                 }
@@ -238,6 +264,9 @@ pub(super) fn verify(target:&Value,part:&Value,positions:&[Value],indices:&[Valu
         }
     }
     if !protected_faces.is_empty(){return Err("E_SCOPE: selected Boolean retessellates a protected edge neighborhood".into());}
+    if subdivisible_incidence.iter().any(|(source,edges)|edges.iter().any(|edge|!seen_subdivided_edges.contains(&(*source,*edge)))){
+        return Err("E_EXPORT: the actual original protected edge was cut, split or omitted by its incident facets".into());
+    }
     let mut subdivided=0usize;
     let original_faces=rows(target,"triangles")?;
     let original_positions=rows(target,"vertices")?;
@@ -253,11 +282,37 @@ pub(super) fn verify(target:&Value,part:&Value,positions:&[Value],indices:&[Valu
         if group.len()>1{subdivided+=1;}
     }
     let mut receipt=json!({"protectedOriginalVertices":protected.len(),"protectedOriginalEdges":edges.len(),
-        "untouchedOriginalIncidentTriangles":true});
+        "untouchedOriginalIncidentTriangles":subdivisible_incidence.is_empty(),
+        "enrolledExactIncidentSubdivisionDomains":subdivisible_incidence.len(),"originalProtectedEdgesRemainUnsplit":true});
     if !regions.ids.is_empty(){
         receipt["protectedSurfaceRegions"]=json!(regions.ids.len());
         receipt["exactProtectedSurfaceCoverage"]=json!(partitions.len());
         receipt["protectedOriginalFacetsSubdivided"]=json!(subdivided);
     }
     Ok(receipt)
+}
+
+#[cfg(test)]
+mod future_feature_preservation_fixtures{
+    use super::*;
+    #[test]
+    fn exact_incident_subdivision_never_splits_the_actual_signed_feature_edge(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<24);
+        let target=json!({"vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,-1.,0.]],
+            "triangles":[[0,1,2],[1,0,3]],"topologyVertices":[0,1,2,3],"topologyFaces":[[0,1,2],[1,0,3]],
+            "sourceVertexWeights":[[[0,1.]],[[1,1.]],[[2,1.]],[[3,1.]]],"faceLabels":["front","back"]});
+        let part=json!({"vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,-1.,0.],[0.25,0.25,0.]],
+            "topologyVertices":[0,1,2,3,4],"sourceVertexWeights":[[[0,1.]],[[1,1.]],[[2,1.]],[[3,1.]],[[4,1.]]],
+            "faceLabels":["front","front","front","back"],
+            "constructedFaceDomains":[{"firstFace":0,"faceCount":3,"originalAppearance":{"sourcePart":0,"sourceTriangle":0}},
+                {"firstFace":3,"faceCount":1,"originalAppearance":{"sourcePart":0,"sourceTriangle":1}}]});
+        let mut grant=json!({"protectedVertices":[],"nativeSurfaceFeatures":[],
+            "featureEdges":[{"vertices":[0,1],"allowIncidentSubdivision":true}]});
+        let indices=json!([0,1,4,1,2,4,2,0,4,1,0,3]);
+        let result=verify(&target,&part,rows(&part,"vertices").unwrap(),indices.as_array().unwrap(),&grant,&BTreeSet::new(),&mut b,&c).unwrap();
+        assert_eq!(result["enrolledExactIncidentSubdivisionDomains"],2);
+        assert_eq!(result["originalProtectedEdgesRemainUnsplit"],true);
+        grant["featureEdges"][0]["allowIncidentSubdivision"]=json!(false);
+        assert!(verify(&target,&part,rows(&part,"vertices").unwrap(),indices.as_array().unwrap(),&grant,&BTreeSet::new(),&mut b,&c).is_err());
+    }
 }
