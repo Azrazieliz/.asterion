@@ -564,6 +564,23 @@ mod future_tests{
         for(y,row)in image.rows().enumerate(){for(x,pixel)in row.enumerate(){assert_eq!(pixel.0,[(x+3)as u8,(y+5)as u8,91,255]);}}
     }
     #[test]
+    fn exact_rgba16_tile_retains_transparent_rgb_orientation_and_edge_padding(){
+        let samples=[[11u16,2222,33333,0],[65535,1234,222,49123],[112,3344,55,7],[43210,98,9876,65535]];
+        let mut rows=Vec::new();
+        for row in samples.chunks(2){rows.push(0);for pixel in row{for value in pixel{rows.extend_from_slice(&value.to_be_bytes());}}}
+        let mut exif=b"II".to_vec();exif.extend_from_slice(&42u16.to_le_bytes());exif.extend_from_slice(&8u32.to_le_bytes());
+        exif.extend_from_slice(&1u16.to_le_bytes());exif.extend_from_slice(&0x112u16.to_le_bytes());exif.extend_from_slice(&3u16.to_le_bytes());
+        exif.extend_from_slice(&1u32.to_le_bytes());exif.extend_from_slice(&6u16.to_le_bytes());exif.extend_from_slice(&0u16.to_le_bytes());
+        exif.extend_from_slice(&0u32.to_le_bytes());
+        let raw=png(2,2,16,6,0,&[(b"sRGB",&[2]),(b"eXIf",&exif)],&rows);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<30);
+        let tile=decode_png_exact_tile(&mut SliceSource(&raw),100,[1,0],[2,3],&mut b,&c).unwrap();
+        assert_eq!(tile.extent,[2,2]);assert_eq!(tile.depth,16);assert_eq!(tile.srgb_intent,Some(2));
+        assert!(!tile.other_color_metadata);
+        assert_eq!(tile.pixels,vec![samples[0],samples[0],samples[1],samples[1],samples[1],samples[1]]);
+        assert_eq!(b.live_bytes,48);
+    }
+    #[test]
     fn conditioning_rejects_excess_expansion_and_preserves_failed_work(){
         let raw=png(1,1,8,6,0,&[],&[0,1,2,3,4,5]);
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<30);
