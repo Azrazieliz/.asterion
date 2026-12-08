@@ -223,10 +223,16 @@ fn subimage<S:ImageByteSource>(bits:&mut Bits<'_,S>,width:usize,height:usize,b:&
     })();
     if result.is_err(){b.release(bytes);}result
 }
-fn entropy<S:ImageByteSource>(bits:&mut Bits<'_,S>,width:usize,height:usize,main:bool,
-    mut emit:impl FnMut(usize,u32,&mut Budget,&AtomicBool)->Result<()>,b:&mut Budget,c:&AtomicBool)->Result<()>{
-    let before=b.live_bytes;
-    let result=(||->Result<()>{
+/// Pull-based entropy state also allows compressed ALPH to advance in
+/// lockstep with the separately coded color plane. A backward reference may
+/// cross rows; only its remaining run and bounded history are retained.
+struct Entropy{
+    width:usize,total:usize,at:usize,cache_bits:usize,cache:Vec<u32>,history:Vec<u32>,
+    meta:Option<Vec<u32>>,meta_bits:usize,meta_width:usize,tables:Vec<Group>,
+    copy_left:usize,copy_distance:usize,
+}
+impl Entropy{
+    fn new<S:ImageByteSource>(bits:&mut Bits<'_,S>,width:usize,height:usize,main:bool,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let total=amount(width,height)?;if total==0{return Err("E_TYPE: VP8L coded extent".into());}
         let cache_bits=if bits.bits(1,b,c)?!=0{
             let n=bits.bits(4,b,c)? as usize;if !(1..=11).contains(&n){return Err("E_TYPE: VP8L color cache bits".into());}n
@@ -238,8 +244,6 @@ fn entropy<S:ImageByteSource>(bits:&mut Bits<'_,S>,width:usize,height:usize,main
             let groups=image.iter().map(|&v|((v>>8)&0xffff)as usize).max().ok_or("E_INTEGRITY: VP8L entropy image")?+1;
             (Some(image),n,w,groups)
         }else{(None,0,0,1)};
-        // Prefix-code storage is bounded by the actual alphabet and group
-        // incidence. No pixel-count-sized decoded main image is allocated.
         let group_bytes=add(std::mem::size_of::<Group>(),amount(280+cache_size+3*256+40,2)?)?;
         b.reserve(u64::try_from(amount(groups,group_bytes)?)?)?;
         let mut tables=Vec::new();tables.try_reserve_exact(groups)?;
@@ -249,36 +253,48 @@ fn entropy<S:ImageByteSource>(bits:&mut Bits<'_,S>,width:usize,height:usize,main
         }
         let history_size=total.min(MAX_HISTORY);
         b.reserve(u64::try_from(amount(add(history_size,cache_size)?,4)?)?)?;
-        let mut history=filled(history_size,0u32)?;let mut cache=filled(cache_size,0u32)?;
-        let mut at=0usize;
-        let mut publish=|at:usize,value:u32,history:&mut[u32],cache:&mut[u32],b:&mut Budget,c:&AtomicBool|->Result<()>{
-            b.charge(32,c)?;
-            history[at%history_size]=value;
-            if cache_bits!=0{cache[(value.wrapping_mul(0x1e35a7bd)>>(32-cache_bits))as usize]=value;}
-            emit(at,value,b,c)
-        };
-        while at<total{
+        Ok(Self{width,total,at:0,cache_bits,history:filled(history_size,0u32)?,cache:filled(cache_size,0u32)?,
+            meta,meta_bits,meta_width,tables,copy_left:0,copy_distance:0})
+    }
+    fn next<S:ImageByteSource>(&mut self,bits:&mut Bits<'_,S>,b:&mut Budget,c:&AtomicBool)->Result<u32>{
+        if self.at>=self.total{return Err("E_INTEGRITY: VP8L entropy extent".into());}
+        let history_size=self.history.len();
+        let value=if self.copy_left>0{
+            self.copy_left-=1;self.history[(self.at-self.copy_distance)%history_size]
+        }else{
             b.charge(96,c)?;
-            let group=if let Some(meta)=&meta{
-                let index=((at/width)>>meta_bits)*meta_width+((at%width)>>meta_bits);
+            let group=if let Some(meta)=&self.meta{
+                let index=((self.at/self.width)>>self.meta_bits)*self.meta_width+((self.at%self.width)>>self.meta_bits);
                 ((meta[index]>>8)&0xffff)as usize
             }else{0};
-            let t=&tables[group];let symbol=t.green.symbol(bits,b,c)?;
+            let t=self.tables.get(group).ok_or("E_INTEGRITY: VP8L entropy group")?;
+            let symbol=t.green.symbol(bits,b,c)?;
             if symbol<256{
                 let r=t.red.symbol(bits,b,c)?;let z=t.blue.symbol(bits,b,c)?;let a=t.alpha.symbol(bits,b,c)?;
-                let value=pack(u8::try_from(a)?,u8::try_from(r)?,symbol as u8,u8::try_from(z)?);
-                publish(at,value,&mut history,&mut cache,b,c)?;at+=1;
+                pack(u8::try_from(a)?,u8::try_from(r)?,symbol as u8,u8::try_from(z)?)
             }else if symbol<280{
                 let count=prefix(symbol-256,bits,b,c)?;let code=t.distance.symbol(bits,b,c)?;
-                let dist=distance(prefix(code,bits,b,c)?,width)?;
-                if dist==0||dist>at||dist>history_size||add(at,count)?>total{return Err("E_INTEGRITY: VP8L bounded LZ77 reference".into());}
-                for _ in 0..count{
-                    let value=history[(at-dist)%history_size];publish(at,value,&mut history,&mut cache,b,c)?;at+=1;
-                }
+                let dist=distance(prefix(code,bits,b,c)?,self.width)?;
+                if dist==0||dist>self.at||dist>history_size||add(self.at,count)?>self.total{return Err("E_INTEGRITY: VP8L bounded LZ77 reference".into());}
+                self.copy_left=count-1;self.copy_distance=dist;
+                self.history[(self.at-dist)%history_size]
             }else{
-                let value=*cache.get(symbol-280).ok_or("E_INTEGRITY: VP8L color cache selector")?;
-                publish(at,value,&mut history,&mut cache,b,c)?;at+=1;
+                *self.cache.get(symbol-280).ok_or("E_INTEGRITY: VP8L color cache selector")?
             }
+        };
+        b.charge(32,c)?;
+        self.history[self.at%history_size]=value;
+        if self.cache_bits!=0{self.cache[(value.wrapping_mul(0x1e35a7bd)>>(32-self.cache_bits))as usize]=value;}
+        self.at+=1;Ok(value)
+    }
+}
+fn entropy<S:ImageByteSource>(bits:&mut Bits<'_,S>,width:usize,height:usize,main:bool,
+    mut emit:impl FnMut(usize,u32,&mut Budget,&AtomicBool)->Result<()>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let before=b.live_bytes;
+    let result=(||->Result<()>{
+        let mut state=Entropy::new(bits,width,height,main,b,c)?;
+        while state.at<state.total{
+            let at=state.at;let value=state.next(bits,b,c)?;emit(at,value,b,c)?;
         }
         Ok(())
     })();
