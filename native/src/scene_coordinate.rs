@@ -7,11 +7,24 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[derive(Clone)]struct JointBinding{node:usize,property:Property,axis:usize,coordinate:usize}
 #[derive(Clone)]pub(super) struct Track{
     coordinates:Vec<Vec<f64>>,velocities:Vec<Vec<f64>>,dt:Vec<f64>,times:Vec<f64>,cubic:bool,
-    joints:Vec<JointBinding>,surfaces:BTreeMap<(usize,usize),Vec<[usize;3]>>,dimension:usize,
+    joints:Vec<JointBinding>,log_joints:BTreeMap<usize,[Option<usize>;3]>,surfaces:BTreeMap<(usize,usize),Vec<[usize;3]>>,dimension:usize,
 }
 fn real(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: actual retained mechanical scalar".into())}
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual coordinate identity index")?)?)}
 fn reserve(bytes:&mut usize,amount:usize,limit:usize)->Result<()>{*bytes=bytes.checked_add(amount).filter(|v|*v<=limit).ok_or("E_LIMIT: retained coordinate trajectory memory")?;Ok(())}
+fn chart_rotation(base:[f32;4],delta:[f64;3])->Result<[f32;4]>{
+    let [x,y,z]=delta.map(|v|v*0.5);
+    let half=x.hypot(y).hypot(z);
+    if !half.is_finite()||half>=std::f64::consts::FRAC_PI_2{
+        return Err("E_SCOPE: retained local rotation exceeds its single finite logarithm chart".into());
+    }
+    let sinc=if half==0.{1.}else{libm::sin(half)/half};
+    let [x,y,z,w]=[x*sinc,y*sinc,z*sinc,libm::cos(half)];
+    let [a,b,c,d]=base.map(f64::from);
+    let result=[d*x+a*w+b*z-c*y,d*y+b*w+c*x-a*z,d*z+c*w+a*y-b*x,d*w-a*x-b*y-c*z];
+    if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual local rotation-log playback".into());}
+    Ok(result.map(|v|v as f32))
+}
 impl Track{
     pub fn load(value:&Value,times:&[f64],exact_times:&Value,parts:&[&Value],instances:&[Instance],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Self>{
         if value["schema"]!="asterion.mechanical-coordinate-trajectory/1"{return Err("E_TYPE: actual native coordinate trajectory schema".into());}
@@ -36,10 +49,19 @@ impl Track{
             if step<=0.||segment["sourceClock"]["units"]!="s"||segment["sourceClock"]["start"]!=exact[index]||segment["sourceClock"]["end"]!=exact[index+1]
                 ||real(&segment["startTime"])?!=times[index]||projected_start!=times[index]||step!=projected_dt{return Err("E_CLOCK: actual coordinate segment must bind the same exact retained source interval".into());}dt.push(step);
         }
-        let mut joints=Vec::new();joints.try_reserve_exact(bindings.len())?;let mut surfaces=BTreeMap::<(usize,usize),Vec<[usize;3]>>::new();let mut used=BTreeSet::new();
+        let mut joints=Vec::new();joints.try_reserve_exact(bindings.len())?;let mut log_joints=BTreeMap::<usize,[Option<usize>;3]>::new();let mut surfaces=BTreeMap::<(usize,usize),Vec<[usize;3]>>::new();let mut used=BTreeSet::new();
         for(coordinate,binding)in bindings.iter().enumerate(){admit(64)?;let axis=index(&binding["axis"])?;
             match binding["kind"].as_str(){
                 Some("joint")=>{let id=binding["id"].as_str().ok_or("E_IDENTITY: mechanical joint binding")?;let node=joint_start+*names.get(id).ok_or("E_SCOPE: mechanical joint binding")?;if node>=nodes.len(){return Err("E_SCOPE: actual mechanical rig node".into());}
+                    if binding["path"]=="rotation-log"{
+                        if axis>=3||binding["frame"]!="local"||binding["unit"]!="rad"{
+                            return Err("E_UNITS: actual local rotation-log coordinates in radians".into());
+                        }
+                        if log_joints.entry(node).or_insert([None;3])[axis].replace(coordinate).is_some(){
+                            return Err("E_CONFLICT: repeated actual native rotation-log coordinate".into());
+                        }
+                        continue;
+                    }
                     let property=match binding["path"].as_str(){Some("translation")=>Property::Translation,Some("rotation")=>Property::Rotation,Some("scale")=>Property::Scale,_=>return Err("E_CAPABILITY: actual mechanical joint coordinate kind".into())};
                     if axis>=if property==Property::Rotation{4}else{3}||binding["frame"]!="local"||binding["unit"]!=if property==Property::Translation{"m"}else{"unit"}{return Err("E_UNITS: actual mechanical local joint coordinate".into());}
                     if !used.insert((node,property as u8,axis)){return Err("E_CONFLICT: repeated actual mechanical joint coordinate".into());}joints.push(JointBinding{node,property,axis,coordinate});
@@ -56,9 +78,12 @@ impl Track{
                 },_=>return Err("E_CAPABILITY: retained mechanical coordinate target".into()),
             }
         }
+        if joints.iter().any(|b|b.property==Property::Rotation&&log_joints.contains_key(&b.node)){
+            return Err("E_CONFLICT: actual joint cannot use both raw rotation and a local log chart".into());
+        }
         if surfaces.values().any(|rows|rows.iter().flatten().any(|value|*value==usize::MAX)){return Err("E_INCOMPLETE: final world surface requires its complete actual vertex/axis correspondence".into());}
         admit(times.len()as u64)?;
-        Ok(Self{coordinates,velocities,dt,times:times.to_vec(),cubic,joints,surfaces,dimension})
+        Ok(Self{coordinates,velocities,dt,times:times.to_vec(),cubic,joints,log_joints,surfaces,dimension})
     }
     pub fn sample(&self,time:f64,c:&AtomicBool)->Result<Vec<f64>>{
         check(c)?;let lower=self.times.partition_point(|t|*t<=time).saturating_sub(1).min(self.times.len()-1);let upper=(lower+1).min(self.times.len()-1);
@@ -76,14 +101,43 @@ impl Track{
             let node=nodes.get_mut(binding.node).ok_or("E_SCOPE: retained mechanical joint")?;let value=value as f32;
             match binding.property{Property::Translation=>node.translation[binding.axis]=value,Property::Rotation=>node.rotation[binding.axis]=value,Property::Scale=>node.scale[binding.axis]=value,
                 Property::Weights=>return Err("E_INVARIANT: a surface coordinate cannot become a morph-weight binding".into())}
-        }Ok(())
+        }
+        for (&node,indices) in &self.log_joints{
+            let target=nodes.get_mut(node).ok_or("E_SCOPE: actual retained rotation-log joint")?;
+            let mut raw=[0.;3];
+            for (i,key) in indices.iter().enumerate(){
+                if let Some(key)=key{raw[i]=*coordinates.get(*key).ok_or("E_SCOPE: actual retained rotation-log coordinate")?;}
+            }
+            target.rotation=chart_rotation(target.rotation,raw)?;
+        }
+        Ok(())
     }
-    pub fn joint_properties(&self)->impl Iterator<Item=(usize,Property)>+'_ {self.joints.iter().map(|binding|(binding.node,binding.property))}
+    pub fn joint_properties(&self)->impl Iterator<Item=(usize,Property)>+'_ {
+        self.joints.iter().map(|binding|(binding.node,binding.property))
+            .chain(self.log_joints.keys().map(|node|(*node,Property::Rotation)))
+    }
     pub fn surface(&self,node:usize,primitive:usize)->Option<&[[usize;3]]>{self.surfaces.get(&(node,primitive)).map(Vec::as_slice)}
     pub fn scratch_bytes(&self)->Result<usize>{self.dimension.checked_mul(8).ok_or_else(||"E_LIMIT: actual coordinate frame workspace".into())}
     pub fn resident(&self,retained:&mut RetainedScene)->Result<()>{
         retained.vec(&self.coordinates)?;for row in &self.coordinates{retained.vec(row)?;}retained.vec(&self.velocities)?;for row in &self.velocities{retained.vec(row)?;}
         retained.vec(&self.dt)?;retained.vec(&self.times)?;retained.vec(&self.joints)?;
+        retained.add((self.log_joints.len()as u64).checked_mul(192).ok_or("E_LIMIT: actual rotation-log map retention")?)?;
         retained.add((self.surfaces.len()as u64).checked_mul(256).ok_or("E_LIMIT: actual coordinate map retention")?)?;for rows in self.surfaces.values(){retained.vec(rows)?;}Ok(())
+    }
+}
+
+#[cfg(test)]
+mod log_chart_fixtures{
+    use super::*;
+    #[test]
+    fn actual_rotating_playback_composes_the_local_log_with_a_retained_reference(){
+        let root=[0.,0.,0.,1.];
+        assert_eq!(chart_rotation(root,[0.,0.,0.]).unwrap(),root);
+        let q=chart_rotation(root,[0.,0.,std::f64::consts::FRAC_PI_2]).unwrap();
+        assert!((q[2]-std::f32::consts::FRAC_1_SQRT_2).abs()<1e-6);
+        assert!(chart_rotation(root,[0.,0.,std::f64::consts::PI]).is_err());
+        let y=chart_rotation(root,[0.,std::f64::consts::FRAC_PI_2,0.]).unwrap();
+        let product=chart_rotation(y,[0.,0.,std::f64::consts::FRAC_PI_2]).unwrap();
+        assert!(product.into_iter().all(|v|(v-0.5).abs()<1e-6));
     }
 }

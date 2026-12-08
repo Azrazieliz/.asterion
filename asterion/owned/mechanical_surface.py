@@ -7,6 +7,8 @@ source construction of the portable owned program, not a host scene model.
 """
 from __future__ import annotations
 
+import math
+
 from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,concat,merge,require,function
 from .production_native import arithmetic,integer,length
 from .construction_native import range_,flat,fold,and_,kind_is
@@ -67,8 +69,41 @@ def surface_functions():
         original=call("surface.rotation",joint) if path=="rotation" else get(joint,"/"+path,[0.,0.,0.] if path=="translation" else [1.,1.,1.])
         return call("surface.coordinate",var("index"),record(kind=const("joint"),id=get(joint,"/id"),path=const(path),axis=const(axis),frame=const("local"),unit=const(unit)),
             at(original,const(axis)))
+    log=array(*(call("surface.coordinate",var("index"),record(kind=const("joint"),id=get(joint,"/id"),
+        path=const("rotation-log"),axis=const(axis),frame=const("local"),unit=const("rad")),const(0.)) for axis in range(3)))
+    raw=array(*(joint_value("rotation",axis,"unit") for axis in range(4)))
+    coordinate_terms=lambda value:{"op":"filter","value":value,"itemName":"value",
+        "body":compare("eq",get(var("value"),"/op"),const("coordinate"))}
+    has_log=compare("gt",length(coordinate_terms(var("log"))),const(0))
+    zero_rotation=const([0.,0.,0.,1.])
+    functions["surface.rotation-log"]=function(["joint","index"],bind([("log",log)],
+        branch(has_log,var("log"),const(None))))
+    a0,a1,a2,a3=(at(var("reference"),const(i)) for i in range(4))
+    x0,x1,x2,x3=(at(var("increment"),const(i)) for i in range(4))
+    mul=lambda a,z:term("mul",a,z)
+    plus=lambda *args:term("add",*args)
+    neg=lambda v:term("neg",v)
+    product=array(plus(mul(a3,x0),mul(a0,x3),mul(a1,x2),neg(mul(a2,x1))),
+        plus(mul(a3,x1),mul(a1,x3),mul(a2,x0),neg(mul(a0,x2))),
+        plus(mul(a3,x2),mul(a2,x3),mul(a0,x1),neg(mul(a1,x0))),
+        plus(mul(a3,x3),neg(mul(a0,x0)),neg(mul(a1,x1)),neg(mul(a2,x2))))
+    from_log=bind([
+        ("distinct",require(compare("eq",length(coordinate_terms(var("raw"))),const(0)),const(True),
+            "one-local-joint-rotation-representation-per-retained-track")),
+        ("half",map_(var("log"),"coordinate",mul(scalar(const(0.5)),var("coordinate")))),
+        ("norm2",record(op=const("add"),args=map_(var("half"),"coordinate",mul(var("coordinate"),var("coordinate"))))),
+        ("increment",concat(map_(var("half"),"coordinate",mul(var("coordinate"),term("sinc-sqrt",var("norm2")))),
+            array(term("cos-sqrt",var("norm2"))))),
+        ("rotation",call("surface.rotation",joint)),
+        ("reference",map_(var("rotation"),"coordinate",scalar(var("coordinate")))),
+    ],branch(compare("eq",var("rotation"),zero_rotation),var("increment"),product))
+    functions["surface.raw-joint-rotation"]=function(["joint","index"],bind([
+        ("log",log),("raw",raw),
+    ],branch(has_log,from_log,var("raw"))))
     functions["surface.joint-envelope"] = function(["joint","index"],record(
-        id=get(joint,"/id"),rawRotation=array(*(joint_value("rotation",axis,"unit") for axis in range(4))),
+        id=get(joint,"/id"),rawRotation=call("surface.raw-joint-rotation",joint,var("index")),
+        rotationLog=call("surface.rotation-log",joint,var("index")),
+        rotationLogMaximumRadians=get(joint,"/rotationChartLimitRadians",math.pi),
         scale=array(*(joint_value("scale",axis,"unit") for axis in range(3))),
         translation=array(*(joint_value("translation",axis,"m") for axis in range(3))),
         hingeAxis=get(joint,"/axis",None),hingeLimits=get(joint,"/limits",None),
@@ -81,7 +116,7 @@ def surface_functions():
         array(term("mul",two,term("add",term("mul",x,y),term("mul",z,w))),term("sub",one,term("mul",two,term("add",term("mul",x,x),term("mul",z,z)))),term("mul",two,term("sub",term("mul",y,z),term("mul",x,w)))),
         array(term("mul",two,term("sub",term("mul",x,z),term("mul",y,w))),term("mul",two,term("add",term("mul",y,z),term("mul",x,w))),term("sub",one,term("mul",two,term("add",term("mul",x,x),term("mul",y,y))))))
     functions["surface.local-joint"] = function(["joint","index"],bind([
-        ("raw",array(*(joint_value("rotation",axis,"unit") for axis in range(4)))),
+        ("raw",call("surface.raw-joint-rotation",joint,var("index"))),
         ("norm",term("sqrt",record(op=const("add"),args=map_(var("raw"),"item",term("mul",var("item"),var("item")))))),
         ("q",map_(var("raw"),"item",term("div",var("item"),var("norm")))),
         ("rotation",rotation),("scale",array(*(joint_value("scale",axis,"unit") for axis in range(3)))),

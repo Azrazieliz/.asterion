@@ -160,6 +160,7 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
             (Some("joint"),Some("translation"))=>("translation","m"),
             (Some("joint"),Some("scale"))=>("scale","unit"),
             (Some("joint"),Some("rotation"))=>("rotation","unit"),
+            (Some("joint"),Some("rotation-log"))=>return Err(unsupported("local rotation-log path must not be replaced by unverified quaternion interpolation")),
             _=>return Err(unsupported("world surface binding has no admitted conventional representation in this profile")),
         };
         let axis=index(&bind["axis"])?;

@@ -1308,6 +1308,14 @@ continuation. No other branch is merged or changed.
   preserves the captured grant selector and binding on every read.
   Future compatibility fixtures not run.
 
+- E04 now supports actual local rotation-log joint coordinates in
+  radians, with one retained base orientation and a native exponential
+  map shared by collision lowering and viewport playback. The full
+  solver interval must stay within its admitted chart; directed
+  speed bounds and single-axis acceleration checks use real physical
+  derivatives. Unsupported conventional GLB interpolation and multi-chart
+  crossings remain unavailable. Future fixtures not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

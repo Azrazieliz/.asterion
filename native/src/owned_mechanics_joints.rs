@@ -125,12 +125,25 @@ fn source_derivatives<const N:usize>(expressions:&Value,state:&State<'_>,b:&mut 
     }
     Ok(Some(result))
 }
+fn single_axis_log(value:&Value)->bool{
+    value.as_array().is_some_and(|row|row.len()==3&&row.iter().filter(|v|{
+        !(v.as_f64()==Some(0.)||v["op"]=="constant"&&v["value"].as_f64()==Some(0.))
+    }).count()<=1)
+}
 fn velocity_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'_>,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
     let mut verdict=Verdict::Proved;
     if !envelope["maximumAngularSpeedRadiansPerSecond"].is_null(){
         let limit=real(&envelope["maximumAngularSpeedRadiansPerSecond"])?;
         if limit<=0.{return Err("E_TYPE: positive authored angular joint rate".into());}
-        let result=if let Some(dq)=source_derivatives::<4>(&joint["rawRotation"],state,b,c)?{
+        let result=if !joint["rotationLog"].is_null(){
+            if let Some(rate)=source_derivatives::<3>(&joint["rotationLog"],state,b,c)?{
+                // The exponential rotation-vector Jacobian never expands
+                // angular speed relative to the chart velocity. Equality
+                // is exact when motion is restricted to one fixed axis.
+                let bounded=inside(norm_sq(rate).sub(Range::exact(limit).square()),f64::NEG_INFINITY,0.);
+                if bounded==Verdict::Violating&&!single_axis_log(&joint["rotationLog"]){Verdict::Unresolved}else{bounded}
+            }else{Verdict::Unresolved}
+        }else if let Some(dq)=source_derivatives::<4>(&joint["rawRotation"],state,b,c)?{
             let (spin,_)=conjugate_product(q,dq);
             let scaled=norm_sq(spin).mul(Range::exact(4.));
             // Normalization derivative removes the radial quaternion
@@ -169,23 +182,31 @@ fn acceleration_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'
     if !envelope["maximumAngularAccelerationRadiansPerSecondSquared"].is_null(){
         let limit=real(&envelope["maximumAngularAccelerationRadiansPerSecondSquared"])?;
         if limit<=0.{return Err("E_TYPE: positive authored joint angular acceleration".into());}
-        let velocity=source_derivatives::<4>(&joint["rawRotation"],state,b,c)?;
-        let second_derivative=source_derivatives::<4>(&joint["rawRotation"],&second,b,c)?;
-        let bounded=if let (Some(dq),Some(ddq))=(velocity,second_derivative){
-            b.charge(96,c)?;
-            let norm=norm_sq(q);
-            if !norm.defined||norm.low<=1e-24{Verdict::Unresolved}else{
-                let (spin,_)=conjugate_product(q,dq);
-                let (spin_rate,_)=conjugate_product(q,ddq); // conjugate(dq)*dq is purely real.
-                let norm_rate=Range::exact(2.).mul(dot(q,dq));
-                let numerator=std::array::from_fn::<_,3,_>(|k|spin_rate[k].mul(norm).sub(spin[k].mul(norm_rate)));
-                let squared=norm_sq(numerator).mul(Range::exact(4.));
-                // Omega = 2*spin/norm. Comparing the derivative's squared
-                // magnitude cross-multiplies the positive denominator.
-                let bound=Range::exact(limit).square().mul(norm.square().square());
-                inside(squared.sub(bound),f64::NEG_INFINITY,0.)
-            }
-        }else{Verdict::Unresolved};
+        let bounded=if !joint["rotationLog"].is_null(){
+            if single_axis_log(&joint["rotationLog"]){
+                if let Some(rate)=source_derivatives::<3>(&joint["rotationLog"],&second,b,c)?{
+                    inside(norm_sq(rate).sub(Range::exact(limit).square()),f64::NEG_INFINITY,0.)
+                }else{Verdict::Unresolved}
+            }else{Verdict::Unresolved}
+        }else{
+            let velocity=source_derivatives::<4>(&joint["rawRotation"],state,b,c)?;
+            let second_derivative=source_derivatives::<4>(&joint["rawRotation"],&second,b,c)?;
+            if let (Some(dq),Some(ddq))=(velocity,second_derivative){
+                b.charge(96,c)?;
+                let norm=norm_sq(q);
+                if !norm.defined||norm.low<=1e-24{Verdict::Unresolved}else{
+                    let (spin,_)=conjugate_product(q,dq);
+                    let (spin_rate,_)=conjugate_product(q,ddq); // conjugate(dq)*dq is purely real.
+                    let norm_rate=Range::exact(2.).mul(dot(q,dq));
+                    let numerator=std::array::from_fn::<_,3,_>(|k|spin_rate[k].mul(norm).sub(spin[k].mul(norm_rate)));
+                    let squared=norm_sq(numerator).mul(Range::exact(4.));
+                    // Omega = 2*spin/norm. Comparing the derivative's squared
+                    // magnitude cross-multiplies the positive denominator.
+                    let bound=Range::exact(limit).square().mul(norm.square().square());
+                    inside(squared.sub(bound),f64::NEG_INFINITY,0.)
+                }
+            }else{Verdict::Unresolved}
+        };
         verdict=verdict.add(bounded);
     }
     Ok(verdict)
@@ -199,6 +220,20 @@ fn evaluate_joint(joint:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Res
     let norm=norm_sq(quaternion);
     let mut result=inside(norm,1e-24,f64::INFINITY);
     for value in scale{result=result.add(inside(value,f64::MIN_POSITIVE,f64::INFINITY));}
+    if !joint["rotationLog"].is_null(){
+        let radius=real(&joint["rotationLogMaximumRadians"])?;
+        if radius<=0.||radius>std::f64::consts::PI{
+            return Err("E_TYPE: actual admitted single local rotation-log chart radius".into());
+        }
+        let log=expression::<3>(&joint["rotationLog"],state,program,b,c)?;
+        // Do not infer quaternion branch continuity from matching
+        // sampled orientations on opposite sides of its logarithm.
+        let margin=Range::exact(radius).square().sub(norm_sq(log));
+        let chart=if !margin.defined{Verdict::Unresolved}
+            else if margin.low>0.{Verdict::Proved}
+            else if margin.high<=0.{Verdict::Violating}else{Verdict::Unresolved};
+        result=result.add(chart);
+    }
     let envelope=&joint["authoredEnvelope"];
     if !envelope.is_null(){
         if envelope["schema"]!="asterion.native-joint-envelope/1"{
@@ -357,6 +392,24 @@ mod anatomical_envelope_tests{
         assert_eq!(verify(&program,&inputs,&path,0.,&mut b,&c).unwrap().unwrap()["state"],"proved");
     }
 
+    #[test]
+    fn chart_checks_actual_between_key_excursions_and_signed_one_axis_velocity(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let program=json!({"maximumExpressionNodes":128,"maximumExpressionDepth":12,
+            "continuous":{"maximumIntervals":128,"maximumDepth":8,"minimumParameterWidth":0.001}});
+        let mut inputs=json!({"collisionGeometry":{"jointEnvelopes":[{"id":"log-joint","rawRotation":[0.,0.,0.,1.],
+            "translation":[0.,0.,0.],"scale":[1.,1.,1.],"rotationLog":[{"op":"coordinate","index":0},0.,0.],
+            "rotationLogMaximumRadians":1.,"authoredEnvelope":{"schema":"asterion.native-joint-envelope/1",
+                "maximumAngularSpeedRadiansPerSecond":2.}}]}});
+        let q0=[0.];let q1=[0.5];let v=[0.];
+        let linear=Path{previous:&q0,previous_velocity:&v,current:&q1,current_velocity:&v,dt:1.,cubic:false};
+        assert_eq!(verify(&program,&inputs,&linear,0.,&mut b,&c).unwrap().unwrap()["state"],"proved");
+        inputs["collisionGeometry"]["jointEnvelopes"][0]["authoredEnvelope"]["maximumAngularSpeedRadiansPerSecond"]=json!(0.1);
+        assert_eq!(verify(&program,&inputs,&linear,0.,&mut b,&c).unwrap().unwrap()["state"],"violating");
+        inputs["collisionGeometry"]["jointEnvelopes"][0]["authoredEnvelope"]=Value::Null;
+        let outside=Path{previous:&q0,previous_velocity:&[8.],current:&q0,current_velocity:&[-8.],dt:1.,cubic:true};
+        assert_eq!(verify(&program,&inputs,&outside,0.,&mut b,&c).unwrap().unwrap()["state"],"violating");
+    }
     #[test]
     fn relative_swing_and_twist_are_independently_admitted_and_quaternion_sign_invariant(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
