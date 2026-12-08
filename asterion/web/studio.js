@@ -1404,7 +1404,8 @@ function contextKnowledge(card) {
     const result=await rpc("nativeContextClips",request);
     if(current!==generation||card.viewScope?.disposed)return;
     if(result.protocol!=="asterion.context-clips/1"||result.receiverRevision!==pin.revision)throw new Error("The receiving workspace revision changed.");
-    content.replaceChildren(el("p","Select existing source grants for this task. Changing the context refreshes the production form.","copy"));
+    content.replaceChildren(el("p","Select independently authorized source grants for this task. Changing context refreshes the production form.","copy"));
+    if(result.attachmentAvailable&&result.maximumAttachmentBytes>0)content.append(button("Attach independent Asterion file",()=>openSelection("/link",pin.revision,result.maximumAttachmentBytes)));
     if(!result.entries?.length)content.append(el("p","No source grants on this page. Attach an independently authorized Knowledge file using the host's file selection.","caption"));
     for(const entry of result.entries||[]){
       const row=el("div",null,"clipped-knowledge"), details=el("div",null,"copy");
@@ -1775,9 +1776,17 @@ async function load() {
   for (const section of file.sections) { const node = button(section.title, () => showSection(section.id)); node.dataset.section = section.id; by("sections").append(node); }
   const id = file.sections.some(s => s.id === state.section) ? state.section : file.sections[0]?.id; if (id) await showSection(id); selectionCaption(); status();
 }
-function openSelection(mode) {
-  const picker = by("file"); picker.value = ""; picker.onchange = async () => { if (!picker.files.length) return; try { status(mode === "/open" ? "Opening file…" : "Binding selected knowledge…"); const response = await fetch(mode, { method: "POST", headers: { "X-Asterion": token }, body: picker.files[0] }), reply = await response.json(); if (!response.ok || !reply.ok) throw new Error(reply.message || "The file could not be opened.");
-    if (mode === "/open") { state.version = null; state.section = null; state.drafts.clear(); state.methodDrafts.clear(); by("conversation-log").replaceChildren(); } await load(); } catch (reason) { error(reason); } }; picker.click();
+function openSelection(mode,revision=state.file?.revision,maximumBytes=null) {
+  const picker = by("file"); picker.value = ""; picker.onchange = async () => { if (!picker.files.length) return; try {
+    if(mode==="/link"&&revision!==state.file?.revision)throw new Error("The receiving workspace revision changed.");
+    if(maximumBytes!==null&&picker.files[0].size>maximumBytes)throw new Error("Selected file exceeds the actual contextual source byte grant.");
+    status(mode === "/open" ? "Opening file…" : "Binding selected knowledge…");
+    const headers={"X-Asterion":token,...(mode==="/link"&&revision?{"X-Receiver-Revision":revision}:{})};
+    const response=await fetch(mode,{method:"POST",headers,body:picker.files[0]}),reply=await response.json();
+    if(!response.ok||!reply.ok)throw new Error(reply.message||"The file could not be opened.");
+    if(mode==="/link"&&state.file?.native&&(!reply.result?.attached||reply.result.recipient?.revision!==revision))throw new Error("The exact contextual source was not admitted.");
+    if (mode === "/open") { state.version = null; state.section = null; state.drafts.clear(); state.methodDrafts.clear(); by("conversation-log").replaceChildren(); } await load();
+  } catch(reason){error(reason);} }; picker.click();
 }
 async function ask(utterance, clarification, capturedContext, capturedPin) {
   const pin = capturedPin || nativePin(state.selection || state.file), context = capturedContext || { namespace: pin.namespace, revision: pin.revision, version: state.selection?.version || state.version, section: state.section, selection: state.selection, locale: navigator.language, units: "file-native" };
