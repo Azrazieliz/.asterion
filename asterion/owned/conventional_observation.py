@@ -73,7 +73,7 @@ def _frames(raw, mime, request, budget, owner):
 def _audio(raw, request, budget, owner):
     with decode_audio(raw, budget, maximum_frames=limit(request, "maximumFrames"),
                       maximum_channels=limit(request, "maximumChannels")) as actual:
-        result = {"decoder": "independent-libsndfile/1", **actual}
+        result = {"decoder": "independent-libsndfile/1", **actual, "originFrame": 0}
         if "truePeakPhases" in request:
             result["reconstructionPeak"] = frozen_true_peak(actual, request["truePeakPhases"], budget)
         owner.claim(result)

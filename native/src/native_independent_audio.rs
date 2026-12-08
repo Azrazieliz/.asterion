@@ -165,8 +165,10 @@ pub(super) fn pitch(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->R
 }
 
 pub(super) fn stem_sum(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
-    if truth["linearMix"]!=true||truth["commonOriginFrame"].as_u64().is_none(){return Ok(None);}
+    let Some(origin)=truth["commonOriginFrame"].as_u64().filter(|_|truth["linearMix"]==true)else{return Ok(None);};
     let mix_value=&actual["mix"];
+    let Some(mix_origin)=mix_value["originFrame"].as_u64()else{return Ok(None);};
+    if mix_origin!=origin{return Err("E_INCOMPATIBLE: independently decoded mix origin differs from the frozen selection".into());}
     let components=list(&actual["components"])?;let expected=list(&truth["components"])?;
     if expected.is_empty()||expected.len()>count(&spec["maximumChecks"])?||components.len()!=expected.len(){
         return Err("E_INTEGRITY: independently enumerated complete stem set required".into());
@@ -187,6 +189,8 @@ pub(super) fn stem_sum(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)
         let mut matches=components.iter().filter(|row|row["id"]==id);
         let row=matches.next().ok_or("E_INTEGRITY: an independently required playable component is missing")?;
         if matches.next().is_some(){return Err("E_INTEGRITY: ambiguous independently selected stem".into());}
+        let Some(stem_origin)=row["audio"]["originFrame"].as_u64()else{return Ok(None);};
+        if stem_origin!=origin{return Err("E_INCOMPATIBLE: independently decoded stem origin differs from the frozen selection".into());}
         if row["audio"]["frames"].as_u64()!=Some(frames as u64)||row["audio"]["channels"].as_u64()!=Some(channels as u64){
             return Err("E_INCOMPATIBLE: independently decoded stem/mix frame or channel extent".into());
         }
@@ -205,6 +209,24 @@ pub(super) fn stem_sum(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)
 mod future_audio_observations{
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn linear_stems_need_an_observed_common_selection_origin()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let track=|samples:Vec<f64>|json!({"originFrame":0,"sampleRate":8000,"channels":1,"frames":3,"audio":
+            {"shape":[3,1],"dtype":"float64","values":samples}});
+        let mut actual=json!({"mix":track(vec![0.5,-0.5,0.]),"components":[{"id":"a","audio":track(vec![0.5,0.,0.])},
+            {"id":"b","audio":track(vec![0.,-0.25,0.])}]});
+        let truth=json!({"linearMix":true,"commonOriginFrame":0,"components":[{"id":"a","gain":1.},{"id":"b","gain":2.}]});
+        let spec=json!({"channel":0,"maximumElements":9,"maximumChecks":2,"scale":1.});
+        assert_eq!(stem_sum(&actual,&truth,&spec,&mut b)?.unwrap().loss,0.);
+        actual["components"][1]["audio"]["originFrame"]=Value::Null;
+        assert!(stem_sum(&actual,&truth,&spec,&mut b)?.is_none());
+        actual["components"][1]["audio"]["originFrame"]=json!(1);
+        assert!(stem_sum(&actual,&truth,&spec,&mut b).is_err());
+        Ok(())
+    }
 
     #[test]
     fn pitch_is_measured_from_pcm_and_silence_cannot_certify_expected_voicing()->Result<()>{
