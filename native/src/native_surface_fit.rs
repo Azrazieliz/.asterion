@@ -84,6 +84,49 @@ fn valid(p:&[V3],original:&[V3],faces:&[Face],policy:&Policy,budget:&mut Budget,
     }
     Ok(true)
 }
+#[derive(Clone,Copy,Default)]
+struct Support{gram:[[f64;3];3],fit:usize,heldout:usize,worst_fit:f64,worst_heldout:f64}
+fn local_support(p:&[V3],fit:&[Observation],heldout:&[Observation],cameras:&[Camera],depth:f64,rank:f64,
+    fit_limit:f64,held_limit:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    b.reserve(u64::try_from(p.len())?.checked_mul(1024).ok_or("E_LIMIT: actual per-vertex fit proof state")?)?;
+    let mut support=vec![Support::default();p.len()];
+    for (measured,independent) in [(fit,false),(heldout,true)]{
+        for o in measured{
+            b.charge(96,c)?;
+            let Some((image,jac))=project(p[o.vertex],&cameras[o.view],depth)else{continue;};
+            let row=&mut support[o.vertex];
+            let error=((image[0]-o.image[0])/o.sigma[0]).hypot((image[1]-o.image[1])/o.sigma[1]);
+            if independent{row.heldout+=1;row.worst_heldout=row.worst_heldout.max(error);continue;}
+            row.fit+=1;row.worst_fit=row.worst_fit.max(error);
+            for axis in 0..2{
+                // Numerical rank is about angular support, not how small a
+                // user made the nominal sigma. Normalize each observed row.
+                let n=length(jac[axis]);if !n.is_finite()||n<=0.{continue;}
+                let unit=mul(jac[axis],1./n);
+                for i in 0..3{for j in 0..3{row.gram[i][j]+=unit[i]*unit[j];}}
+            }
+        }
+    }
+    let mut rows_out=Vec::new();rows_out.try_reserve_exact(p.len())?;
+    for (vertex,row) in support.into_iter().enumerate(){
+        b.charge(64,c)?;
+        let trace=(0..3).map(|k|row.gram[k][k]).sum::<f64>();
+        let normalized=row.gram.map(|v|if trace>0.{mul(v,1./trace)}else{[0.;3]});
+        let rank_ratio=dot(normalized[0],cross(normalized[1],normalized[2])).max(0.);
+        let classification=if row.fit==0{"unobserved"}
+            else if row.fit<2||!rank_ratio.is_finite()||rank_ratio<rank{"rank-deficient"}
+            else if row.worst_fit>fit_limit{"fitting-point-disagrees"}
+            else if row.heldout==0{"fit-only"}
+            else if row.worst_heldout>held_limit{"heldout-point-disagrees"}
+            else{"heldout-point-supported"};
+        rows_out.push(json!({"vertex":vertex,"state":classification,
+            "fitViews":row.fit,"heldoutViews":row.heldout,"normalizedFitRankDeterminant":rank_ratio,
+            "worstFitSigma":(row.fit>0).then_some(row.worst_fit),
+            "worstHeldoutSigma":(row.heldout>0).then_some(row.worst_heldout)}));
+    }
+    Ok(rows_out)
+}
+
 fn witness(reason:&str,fit:f64,held:f64,steps:usize)->Value{json!({"state":"unresolved","reason":reason,
     "fitRmsSigma":fit,"heldoutRmsSigma":held,"acceptedIterations":steps,"canonicalWrite":false})}
 
@@ -200,6 +243,22 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
     let (_,fit_rms,fit_max)=evaluation(&p,&original,&fit,&cameras,&edges,&policy,None,budget,cancel)?.ok_or("E_GEOMETRY: invalid final fit projection")?;
     let (_,held_rms,held_max)=evaluation(&p,&original,&heldout,&cameras,&[],&policy,None,budget,cancel)?.ok_or("E_GEOMETRY: invalid held-out projection")?;
     if fit_rms>policy.fit_rms||held_rms>policy.held_rms{return Ok(witness("independent reprojection tolerance not satisfied",fit_rms,held_rms,steps));}
+    let rank=request.get("minimumLocalRankDeterminant").map(positive).transpose()?.unwrap_or(1e-9);
+    if rank>1./27.{return Err("E_TYPE: normalized local projection rank bound exceeds its attainable range".into());}
+    let fit_vertex=request.get("maximumLocalFitErrorSigma").map(positive).transpose()?.unwrap_or(policy.fit_rms);
+    let held_vertex=request.get("maximumLocalHeldoutErrorSigma").map(positive).transpose()?.unwrap_or(policy.held_rms);
+    let vertex_support=local_support(&p,&fit,&heldout,&cameras,policy.depth,rank,fit_vertex,held_vertex,budget,cancel)?;
+    let mut component_support=Vec::new();
+    for component in components{
+        let id=component["id"].as_str().ok_or("E_TYPE: actual support component identity")?;
+        let (offset,count)=offsets[id];budget.charge(u64::try_from(count)?,cancel)?;
+        let actual=&vertex_support[offset..offset+count];
+        let supported=actual.iter().filter(|row|row["state"]=="heldout-point-supported").count();
+        let mut rows=Vec::new();rows.try_reserve_exact(count)?;
+        for (index,row) in actual.iter().enumerate(){let mut row=row.clone();row["vertex"]=json!(index);rows.push(row);}
+        component_support.push(json!({"component":id,"supportedVertices":supported,"vertexCount":count,
+            "unresolvedVertices":count-supported,"vertices":rows}));
+    }
     let mut normals=vec![[0.;3];n];
     for f in &faces{budget.charge(24,cancel)?;let nv=normal(&p,f.vertices);for i in f.vertices{normals[i]=add(normals[i],nv);}}
     for v in &mut normals{budget.charge(6,cancel)?;let l=length(*v);if !l.is_finite()||l<=policy.area{return Err("E_TOPOLOGY: unresolved fitted vertex normal".into());}*v=mul(*v,1./l);}
@@ -208,8 +267,32 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
         let (offset,n)=offsets[c["id"].as_str().ok_or("E_TYPE: component identity")?];
         c["vertices"]=json!(&p[offset..offset+n]);c["normals"]=json!(&normals[offset..offset+n]);
     }
-    Ok(json!({"state":"fitted","asset":result,"fitRmsSigma":fit_rms,"heldoutRmsSigma":held_rms,"fitMaximumSigma":fit_max,"heldoutMaximumSigma":held_max,
+    Ok(json!({"state":"fitted","asset":result,"pointSupport":component_support,
+        "pointSupportScope":"calibrated fitting and heldout ray geometry; unobserved topology is not established","fitRmsSigma":fit_rms,"heldoutRmsSigma":held_rms,"fitMaximumSigma":fit_max,"heldoutMaximumSigma":held_max,
         "acceptedIterations":steps,"termination":stop,"fitViews":fit_views,"heldoutViews":held_views,"fitObservations":fit.len(),"heldoutObservations":heldout.len(),
         "topologyChanged":false,"skinWeightsChanged":false,"canonicalWrite":false,"epistemic":"constrained-image-derived-candidate",
         "visibilityEstablished":false,"globalOptimalityEstablished":false,"selfIntersectionEstablished":false}))
+}
+
+
+#[cfg(test)]
+mod local_geometric_support{
+    use super::*;
+    #[test]
+    fn one_good_average_cannot_hide_a_point_without_independent_ray_support(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let point=[1.,2.,3.];
+        let cameras=[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,0.,1.]],
+            [[1.,0.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]],
+            [[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]];
+        let witness=|vertex,view,image|Observation{vertex,view,image,sigma:[1.,1.]};
+        let fit=[witness(0,0,[1.,2.]),witness(0,1,[1.,3.]),
+            witness(1,0,[1.,2.]),witness(1,1,[1.,3.]),witness(2,0,[1.,2.])];
+        let held=[witness(0,2,[2.,3.]),witness(1,2,[12.,3.]),witness(2,2,[2.,3.])];
+        let output=local_support(&[point;4],&fit,&held,&cameras,0.01,1e-9,1.,1.,&mut b,&c).unwrap();
+        assert_eq!(output[0]["state"],"heldout-point-supported");
+        assert_eq!(output[1]["state"],"heldout-point-disagrees");
+        assert_eq!(output[2]["state"],"rank-deficient");
+        assert_eq!(output[3]["state"],"unobserved");
+    }
 }

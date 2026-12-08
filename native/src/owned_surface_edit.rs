@@ -166,8 +166,19 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if revised.len()!=parts.len(){return Err("E_SCOPE: a local edit cannot alter the independent component universe".into());}
     b.charge(size,c)?;let mut result=source.clone();
     let mut changed=0usize;
+    let independent=scope["requireIndependentlyObservedVertices"]==true;
+    let point_support=if independent{Some(rows(request,"pointSupport")?)}else{None};
     for (i,((before,after),editable))in parts.iter().zip(revised).zip(&domains).enumerate(){
         if before["id"]!=after["id"]{return Err("E_SCOPE: local edit cannot change component identity or order".into());}
+        let support=if let Some(source)=point_support{
+            b.charge(u64::try_from(source.len())?.checked_mul(16).ok_or("E_LIMIT: actual scoped ray result lookup")?,c)?;
+            let mut matching=source.iter().filter(|entry|entry["component"]==before["id"]);
+            let selected=matching.next().ok_or("E_EVIDENCE: selected geometry has no independent point support result")?;
+            if matching.next().is_some(){return Err("E_EVIDENCE: ambiguous selected geometry ray proof".into());}
+            let support=rows(selected,"vertices")?;
+            if support.len()!=editable.len(){return Err("E_EVIDENCE: incomplete scoped surface point support".into());}
+            Some(support)
+        }else{None};
         for key in ["vertices","normals"]{
             let prior=rows(before,key)?;let new=rows(after,key)?;
             if prior.len()!=editable.len()||new.len()!=editable.len(){return Err("E_SCOPE: exact local vertex and normal incidence required".into());}
@@ -184,7 +195,12 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
                     continue;
                 }
                 if z.iter().any(|v|v.as_f64().is_none_or(|x|!x.is_finite())){return Err("E_NUMERIC: finite edited surface vector".into());}
-                if key=="vertices"&&a.iter().zip(z).any(|(x,y)|x.as_f64()!=y.as_f64()){changed+=1;}
+                if key=="vertices"&&a.iter().zip(z).any(|(x,y)|x.as_f64()!=y.as_f64()){
+                    if support.is_some_and(|rows|rows[j]["vertex"].as_u64()!=Some(j as u64)||rows[j]["state"]!="heldout-point-supported"){
+                        return Err("E_EVIDENCE: scoped geometry revision changes a point without independently held-out geometric support".into());
+                    }
+                    changed+=1;
+                }
                 result["components"][i][key][j]=new[j].clone();
             }
         }

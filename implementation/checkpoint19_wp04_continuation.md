@@ -576,6 +576,13 @@ continuation. No other branch is merged or changed.
   a candidate without moving it. This recovers observed concavity support,
   not hidden occluded geometry or complete reflectance.
 
+- E03 now separates point-local geometric support from pooled fit error.
+  It derives rank from actual calibrated projection gradients, preserves
+  held-out error separately, and labels unobserved, rank-deficient or
+  contradicted points. A scoped correction can require actual held-out
+  support per changed vertex without mistaking prior-regularized geometry
+  for independent measurements.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

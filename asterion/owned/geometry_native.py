@@ -46,8 +46,8 @@ def surface_program(namespace,plan,operations):
     prior=var("prior_surface")
     edited=compare("ne",prior,const(None))
     scope=var("edit_scope")
-    scope_operation=lambda proposal: {"op":"geometry.scope-surface-edit","request":record(source=get(prior,"/asset"),
-        scope=scope,proposal=proposal)}
+    scope_operation=lambda proposal, point_support=None: {"op":"geometry.scope-surface-edit","request":record(source=get(prior,"/asset"),
+        scope=scope,proposal=proposal,pointSupport=const([]) if point_support is None else point_support)}
     values=[
         ("edit_scope",get(inputs,"/nativeSurfaceCorrection",None)),
         ("prior_surface",branch(compare("eq",scope,const(None)),const(None),call("surface.edit.source",scope))),
@@ -115,7 +115,8 @@ def surface_program(namespace,plan,operations):
             record(state=branch(compare("eq",var("view_count"),const(0)),branch(compare("eq",var("solid_reconstruction"),const(None)),const("original-construction"),const("depth-reconstructed")),get(var("reference_acquisition"),"/state"))))),
         ("explicit_fit",require(branch({"op":"or","items":[var("fit_requested"),var("geometric_edit")]},compare("eq",get(var("surface_fit"),"/state"),const("fitted")),
             const(True)),const(True),"requested-independent-reprojection-fit-required-before-export")),
-        ("native_edit",branch(edited,scope_operation(branch(var("material_edit"),const(None),get(var("surface_fit"),"/asset"))),const(None))),
+        ("native_edit",branch(edited,scope_operation(branch(var("material_edit"),const(None),get(var("surface_fit"),"/asset")),
+            get(var("surface_fit"),"/pointSupport",[])),const(None))),
         ("fitted_asset",branch(edited,get(var("native_edit"),"/asset"),
             branch(compare("eq",get(var("surface_fit"),"/state"),const("fitted")),get(var("surface_fit"),"/asset"),var("proposed_asset")))),
         ("rig_requirements",branch(edited,get(prior,"/rigRequirements"),
@@ -150,7 +151,8 @@ def surface_program(namespace,plan,operations):
         surfaceFit=record(state=get(var("surface_fit"),"/state"),fitRmsSigma=get(var("surface_fit"),"/fitRmsSigma",None),
             heldoutRmsSigma=get(var("surface_fit"),"/heldoutRmsSigma",None),fitViews=get(var("surface_fit"),"/fitViews",[]),
             heldoutViews=get(var("surface_fit"),"/heldoutViews",[]),termination=get(var("surface_fit"),"/termination",None),
-            acceptedIterations=get(var("surface_fit"),"/acceptedIterations",0),request=get(inputs,"/surfaceFit",None)),
+            acceptedIterations=get(var("surface_fit"),"/acceptedIterations",0),pointSupport=get(var("surface_fit"),"/pointSupport",[]),
+            request=get(inputs,"/surfaceFit",None)),
         surfaceSourceAsset=var("rigged_asset"),surfacePreparation=var("surface_preparation"),surfaceRequirements=var("surface_requirements"),exportVerification=var("export_verification"),
         rigAcquisition=var("rig_acquisition"),rigRequirements=var("rig_requirements"),postRetopologyRigVerification=var("rig_verification"),
         solidReconstruction=var("solid_reconstruction"),depthSources=var("depth_sources"),
