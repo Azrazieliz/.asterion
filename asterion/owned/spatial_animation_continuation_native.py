@@ -140,11 +140,16 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                     Call("motion.prepare-solve",G(base,"/scene"),V("admitted"),G(base,"/observations")),
                     Call("motion.prepare-receiver",G(base,"/scene"),V("admitted"),G(base,"/observations"))))],
               T(Q("ne",G(V("admitted"),"/liquidChannel",C(None)),C(None)),
+                T(G(V("admitted"),"/periodic"),
                 L([("liquidSolved",Call("motion.solve",G(base,"/scene"),V("admitted"),G(base,"/observations")))],
                     R(schema=solve_schema,setup=setup_fields,planned=Merge(V("ready"),R(initial=G(V("liquidSolved"),"/initial"))),frames=G(V("liquidSolved"),"/frames"),
                         definitions=Map(G(V("liquidSolved"),"/definitions"),Merge(V("item"),R(collisionGeometry=C(None)))),
                         clock=G(V("admitted"),"/duration"),current=G(V("liquidSolved"),"/solution/state"),
                         liquidConservation=G(V("liquidSolved"),"/solution/conservation"),failed=C(None))),
+                L([("liquidSource",Call("motion.liquid-source",G(V("ready"),"/motion"),G(base,"/observations"),V("ready")))],
+                    R(schema=solve_schema,setup=setup_fields,planned=V("ready"),frames=C([]),definitions=C([]),
+                        clock=C({"numerator":0,"denominator":1}),current=G(V("ready"),"/initial"),liquidSource=V("liquidSource"),
+                        liquidFrontier=C(None),liquidConservation=C(None),failed=C(None)))),
                 T(G(V("admitted"),"/periodic"),
                 Require(G(V("ready"),"/controlReady"),
                     R(schema=cycle_schema,setup=setup_fields,planned=V("ready"),frontier=C(None),solved=C(None),failed=C(None)),
@@ -200,6 +205,28 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     ],T(V("completed"),Merge(state,R(frontier=C(None),solved=V("solution"),
         failed=T(G(V("solution"),"/converged"),C(None),R(state=C("unclosed-periodic-spatial-shooting"),result=V("solution"))))),
         Merge(state,R(frontier=G(V("trial"),"/frontier"))))))
+    define("advance-liquid",["state"],L([
+        ("index",Len(G(state,"/frames"))),
+        ("step",At(G(state,"/planned/motion/steps"),V("index"))),
+        ("definition",Call("motion.step-definition",G(state,"/planned/motion"),V("step"),G(state,"/clock"),
+            G(state,"/setup/observations"),G(state,"/planned/receiverState"))),
+        ("native",invoke("mechanical_fluid_stage",R(source=G(state,"/liquidSource"),frontier=G(state,"/liquidFrontier")))),
+        ("frame",Require(Both(G(V("native"),"/frame/converged"),
+            Q("eq",G(V("native"),"/frame/integration/sourceClock/start"),G(state,"/clock")),
+            Q("eq",G(V("native"),"/frame/integration/sourceClock/end"),G(V("step"),"/time"))),
+            G(V("native"),"/frame"),"actual-retained-liquid-source-window-and-complete-swept-verification")),
+        ("complete",Q("eq",Len(G(state,"/planned/motion/steps")),
+            Z("add",V("index"),C(1)))),
+        ("joined",Require(Both(Q("eq",V("complete"),G(V("native"),"/complete")),
+            T(V("complete"),Both(Q("ne",G(V("native"),"/conservation"),C(None)),Q("eq",G(V("native"),"/frontier"),C(None))),
+                Both(Q("eq",G(V("native"),"/frontier/schema"),C("asterion.native-liquid-window-frontier/1")),
+                    Q("eq",G(V("native"),"/frontier/clock"),G(V("step"),"/time")),
+                    Q("eq",G(V("native"),"/frontier/state"),G(V("frame"),"/state"))))),
+            V("native"),"exact-native-liquid-flux-stage-completion-or-original-clock-frontier")),
+    ],Merge(state,R(frames=Concat(G(state,"/frames"),List(V("frame"))),
+        definitions=Concat(G(state,"/definitions"),List(Merge(V("definition"),R(collisionGeometry=C(None))))),
+        clock=G(V("step"),"/time"),current=G(V("frame"),"/state"),liquidFrontier=G(V("joined"),"/frontier"),
+        liquidConservation=G(V("joined"),"/conservation")))))
     coupled_staging="mechanical_step_stage" in entries
     current_inputs=Merge(V("definition"),R(state=G(state,"/current")))
     ordinary=invoke("mechanical_step",current_inputs)
@@ -210,7 +237,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         definitions=Concat(G(state,"/definitions"),List(Merge(V("definition"),R(collisionGeometry=C(None))))),clock=G(V("step"),"/time"),
         current=G(V("computed"),"/state"),failed=T(G(V("computed"),"/converged"),C(None),R(index=V("index"),result=V("computed"))))
     if coupled_staging:finalize_fields["forceFrontier"]=C(None)
-    define("advance-solve",["state"],L([
+    define("advance-mechanics",["state"],L([
         ("index",Len(G(state,"/frames"))),
         ("motion",G(state,"/planned/motion")),
         ("step",At(G(V("motion"),"/steps"),V("index"))),
@@ -224,6 +251,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                 G(V("nativeStep"),"/frontier"),"authenticated-intermediate-actual-coupled-force-step")))),
             Merge(state,R(failed=R(index=V("index"),state=C("selected-native-Motion-field-unresolved"),
                 controlReceipts=G(V("definition"),"/controlReceipts")))))))
+    define("advance-solve",["state"],T(Q("ne",G(state,"/liquidSource",C(None)),C(None)),
+        call("advance-liquid",state),call("advance-mechanics",state)))
     define("prepared-spatial",["state","captured","solved"],L([
         ("setup",G(state,"/setup")),("motion",G(state,"/planned/motion")),
         ("view",T(Q("ne",G(V("captured"),"/view",C(None)),C(None)),G(V("captured"),"/view"),T(Q("ne",G(V("setup"),"/prior"),C(None)),G(V("setup"),"/prior/view"),G(V("motion"),"/view")))),

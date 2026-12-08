@@ -17,7 +17,7 @@ class GeneratedSpatialFrontier(unittest.TestCase):
         plan = {"extent": [4, 8, 8], "spatial_long_render": {"maximumFrames": 16, "maximumEncodedFrameBytes": 4096},
                 "operation": "fixture/long-spatial", "mechanism_identity": "fixture", "request_defaults": {}}
         entries = {name: "fixture/" + name for name in (
-            "mechanical_cycle_stage", "mechanical_step", "spatial_render", "spatial_frame_png",
+            "mechanical_cycle_stage", "mechanical_fluid_stage", "mechanical_step", "spatial_render", "spatial_frame_png",
             "spatial_frames_mov", "spatial_frames_ugoira", "spatial_frames_apng")}
         def fn(parameters, body):
             return {"parameters": parameters, "body": body}
@@ -48,7 +48,7 @@ class GeneratedSpatialFrontier(unittest.TestCase):
         plan = {"extent":[4,8,8],"spatial_long_render":{"maximumFrames":16,"maximumEncodedFrameBytes":4096},
                 "operation":"fixture/long-spatial","mechanism_identity":"fixture","request_defaults":{}}
         entries = {name:"fixture/"+name for name in (
-            "mechanical_cycle_stage","mechanical_step","spatial_render","spatial_frame_png",
+            "mechanical_cycle_stage","mechanical_fluid_stage","mechanical_step","spatial_render","spatial_frame_png",
             "spatial_frames_mov","spatial_frames_ugoira","spatial_frames_apng")}
         def fn(parameters,body):
             return {"parameters":parameters,"body":body}

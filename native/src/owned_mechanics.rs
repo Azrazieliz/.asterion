@@ -123,6 +123,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
         }else{integration::stage(program,inputs,budget,cancel)},
         Some("periodic-cycle")=>cycle::solve(program,inputs,budget,cancel),
         Some("conserved-liquid-channel")=>fluid::animate(program,inputs,budget,cancel),
+        Some("conserved-liquid-channel-stage")=>fluid::stage(program,inputs,budget,cancel),
         Some("periodic-cycle-stage")=>cycle::stage(program,inputs,budget,cancel),
         Some("observe-spatial-events")=>spatial_events::observe(program,inputs,budget,cancel),
         Some("schedule-spatial-actions")=>spatial_events::schedule(program,inputs,budget,cancel),

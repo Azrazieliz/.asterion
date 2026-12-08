@@ -765,6 +765,13 @@ class ExecutableNativeConstructor:
                         if "long_render" in spatial:
                             from .spatial_animation_continuation_native import spatial_render_policy
                             long_render=spatial_render_policy(spatial["long_render"],extent)
+                            native_entries["mechanical_fluid_stage"]=prefix+"journal-conserved-liquid-window"
+                            codecs.append({"operation":native_entries["mechanical_fluid_stage"],"program":{
+                                **spatial["mechanics"],"fluid":fluid_policy,"schema":"asterion.mechanics/1",
+                                "numericPolicy":"strict-reference-v1","operation":"conserved-liquid-channel-stage"},
+                                "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                "contract":contract(native_entries["mechanical_fluid_stage"],["source","frontier"],
+                                    ["complete","frame","frontier","conservation"],nullable=["frontier","conservation"])})
                             native_entries["mechanical_cycle_stage"]=prefix+"journal-periodic-shooting"
                             codecs.append({"operation":native_entries["mechanical_cycle_stage"],"program":{
                                 **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",

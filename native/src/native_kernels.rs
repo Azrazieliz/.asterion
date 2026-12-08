@@ -326,6 +326,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         if program["operation"]=="periodic-cycle-stage"&&task.is_none(){
             return Err("E_PERMISSION: a period replay frontier requires the authenticated native task journal".into());
         }
+        if program["operation"]=="conserved-liquid-channel-stage"&&task.is_none(){
+            return Err("E_PERMISSION: a liquid replay frontier requires the authenticated native task journal".into());
+        }
         let value=crate::owned_mechanics::execute(program,&q["inputs"],&mut numeric,cancelled)?;
         return Ok(value);
     }

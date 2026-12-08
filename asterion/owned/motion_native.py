@@ -326,11 +326,11 @@ def realization_functions(namespace,plan,entries):
     functions["motion.flatten-solver-frames"] = function(["frames"],fold(var("frames"),"frame",const([]),
         concat(var("acc"),branch(compare("eq",get(var("frame"),"/segmentFrames",None),const(None)),
             array(var("frame")),get(var("frame"),"/segmentFrames")))))
-    liquid_native=get(native_invocation(namespace,entries["mechanical_fluid"],record(
+    liquid_source=record(
         channel=get(motion,"/liquidChannel"),times=concat(array(const({"numerator":0,"denominator":1})),
             map_(get(motion,"/steps"),"step",get(var("step"),"/time"))),
         trajectory=get(motion,"/trajectory"),periodic=get(motion,"/periodic"),coordinates=length(get(motion,"/bindings")),
-        bindings=get(motion,"/bindings"),initial=initial,collisionGeometry=get(var("prepared"),"/collisionGeometry"),collidingNativeSurface=const(True))),"/result")
+        bindings=get(motion,"/bindings"),initial=initial,collisionGeometry=get(var("prepared"),"/collisionGeometry"),collidingNativeSurface=const(True))
     liquid_admission=require(and_(compare("eq",length(var("sources")),const(0)),compare("eq",length(get(motion,"/constraints")),const(0)),
         compare("eq",length(get(motion,"/spatialActionPrograms",[])),const(0)),
         compare("eq",get(motion,"/initialContactImpact",None),const(None)),
@@ -347,8 +347,10 @@ def realization_functions(namespace,plan,entries):
             compare("eq",get(var("step"),"/boundaryContactImpact",None),const(None)),
             compare("eq",get(var("step"),"/discoverContactImpact",None),const(None)),
             all_(get(var("step"),"/forces"),"force",compare("eq",var("force"),const(0.)))))),
-        liquid_native,"independent-direct-liquid-transport-cannot-conflict-with-other-authored-force-or-contact-authority")
-    functions["motion.liquid-solution"] = function(["motion","sources","prepared"],liquid_admission)
+        liquid_source,"independent-direct-liquid-transport-cannot-conflict-with-other-authored-force-or-contact-authority")
+    functions["motion.liquid-source"] = function(["motion","sources","prepared"],liquid_admission)
+    functions["motion.liquid-solution"] = function(["motion","sources","prepared"],
+        get(native_invocation(namespace,entries["mechanical_fluid"],call("motion.liquid-source",motion,var("sources"),var("prepared"))),"/result"))
     functions["motion.solve"] = function(["scene","motion","sources"],bind([
         ("prepared",call("motion.prepare-solve",var("scene"),motion,var("sources"))),
         ("motion",get(var("prepared"),"/motion")),
@@ -411,7 +413,8 @@ def spatial_motion_program(namespace,plan,operations):
     required={"context","construction_labels","construction_fields","spatial_scene","spatial_plan","mechanical_step","mechanical_cycle","spatial_render","spatial_events",
         "spatial_glb","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov","mechanical_fluid","spatial_action_schedule"}
     if plan.get("kind")=="native-spatial-render-task":
-        required |= {"spatial_frame_png","spatial_frames_apng","spatial_frames_mov","spatial_frames_ugoira","mechanical_cycle_stage"}
+        required |= {"spatial_frame_png","spatial_frames_apng","spatial_frames_mov","spatial_frames_ugoira",
+            "mechanical_cycle_stage","mechanical_fluid_stage"}
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Native spatial animation lacks an actual owned planning/constraint/render/export path")
     profile=plan["spatial_profile"]

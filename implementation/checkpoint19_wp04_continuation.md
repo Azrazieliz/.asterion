@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-08 23:17 UTC)
+## Current source continuation (2026-12-08 23:24 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `23c09555d1e4d0a21c21be5c27434a56215c3994`.
+this update: `eebd96ebfe8219fa5341db983b469742fd9fb5bd`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3023,3 +3023,22 @@ target-occluder proofs still gate output. Future source covers a retained
 nonplanar feature, contradictory holdout and capture reuse. Unpaired
 topology, general changing articulation and features without real
 reference and check evidence remain unresolved.
+
+### Authored nonperiodic liquid recovery at exact source keys
+
+The long E04 spatial renderer now enters a task-only native liquid stage
+for an authored nonperiodic liquid plan rather than integrating the
+whole clip before its first checkpoint. Each committed stage binds
+the exact original plan and absolute clock, runs one actual physical
+window, independently checks its full posed geometry, and returns the
+next checkpoint. Volume, tracer and compartment checks still compare
+every numerical update with the **original** initial field after resume.
+The cumulative substep bound persists; retained liquid/dye/visibility
+keys and directed reaction intervals join only with consistent original
+incidence and matching endpoints. The staged route republishes complete
+conservation and material time series only after the last window.
+Future tests compare staged and uninterrupted paths, cancellation,
+material tracks, and rejection of a changed plan. Recovery within an
+individual source window, and periodic liquid warm-pass/closure recovery,
+remain source-open. Existing non-liquid and independently native artwork
+animation paths are unchanged.

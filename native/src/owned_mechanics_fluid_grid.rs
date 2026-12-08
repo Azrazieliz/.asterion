@@ -202,7 +202,7 @@ fn separate_totals(water:&[Cell],labels:&[usize],sums:&mut [[interval::Range;2]]
     Ok(())
 }
 
-pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,b:&mut Budget,c:&AtomicBool)
+pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)
     ->Result<(Value,Vec<Value>,Value)>{
     let grid=&config["grid"];
     if grid["schema"]!="asterion.native-conserved-shallow-liquid-rectangular-grid/1"||
@@ -237,12 +237,18 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
     }
     b.reserve(bytes(n,1024)?.checked_add(8192).ok_or("E_LIMIT: simultaneously retained actual liquid grid fluxes")?)?;
     let mut entry=values.iter().map(cell).collect::<Result<Vec<_>>>()?;
-    let original=totals(&entry,area,b,c)?;
+    let reference_values=if let Some(source)=reference{
+        b.reserve(bytes(n,64)?)?;
+        Some(source.as_array().filter(|v|v.len()==n).ok_or("E_BINDING: original staged liquid grid extent")?
+            .iter().map(cell).collect::<Result<Vec<_>>>()?)
+    }else{None};
+    let reference=reference_values.as_deref().unwrap_or(&entry);
+    let original=totals(reference,area,b,c)?;
     let (partitions,groups)=compartments(rows,columns,wrapped,baffles,b,c)?;
     b.reserve(bytes(groups,128)?)?;
     let mut partition_original=vec![[interval::Range::exact(0.);2];groups];
     let mut partition_updated=partition_original.clone();
-    separate_totals(&entry,&partitions,&mut partition_original,area,b,c)?;
+    separate_totals(reference,&partitions,&mut partition_original,area,b,c)?;
     let mut total_steps=0usize;let mut cycles=0usize;
     let horizontal=columns.checked_add(1).and_then(|v|v.checked_mul(rows)).ok_or("E_LIMIT: actual grid horizontal face count")?;
     let vertical=rows.checked_add(1).and_then(|v|v.checked_mul(columns)).ok_or("E_LIMIT: actual grid vertical face count")?;
@@ -376,7 +382,7 @@ mod future_grid_channel_fixtures{
             "accelerationMetresPerSecondSquared":[0.],"initialState":[[0.25,0.,0.125,0.03],[0.25,0.,0.125,0.03],
                 [0.125,0.,0.,0.],[0.125,0.,0.,0.]]});
         let program=json!({"fluid":{"maximumCells":16,"maximumSubsteps":64}});
-        let (_,frames,evidence)=solve(&program,&config,&clock,&[0.;4],false,&BarrierMap::new(),&mut b,&c).unwrap();
+        let (_,frames,evidence)=solve(&program,&config,&clock,&[0.;4],false,&BarrierMap::new(),None,&mut b,&c).unwrap();
         assert!(frames[0]["state"][2][0].as_f64().unwrap()>0.125);
         assert!(frames[0]["state"][2][2].as_f64().unwrap()>0.);
         assert!(frames[0]["state"][2][3].as_f64().unwrap()>0.);
@@ -404,14 +410,14 @@ mod future_grid_channel_fixtures{
         });
         let barriers=bind_barriers(&config,&geometry,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap();
         let program=json!({"fluid":{"maximumCells":16,"maximumSubsteps":64}});
-        let (_,frames,receipt)=solve(&program,&config,&clock,&[0.;4],false,&barriers,&mut b,&c).unwrap();
+        let (_,frames,receipt)=solve(&program,&config,&clock,&[0.;4],false,&barriers,None,&mut b,&c).unwrap();
         assert_eq!(frames[0]["state"],config["initialState"]);
         assert_eq!(receipt["independentlyRecountedLiquidCompartments"],2);
         assert!(receipt["stationaryBaffleReactionImpulsePerDensity"][0][0].as_f64().unwrap()>0.);
         let mut forged=geometry.clone();forged["triangles"][1]["vertices"]=json!([0,1,3]);
         assert!(bind_barriers(&config,&forged,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).is_err());
         let mut overflow=config;overflow["initialState"][0][0]=json!(1.25);
-        assert!(solve(&program,&overflow,&clock,&[0.;4],false,&barriers,&mut b,&c).is_err());
+        assert!(solve(&program,&overflow,&clock,&[0.;4],false,&barriers,None,&mut b,&c).is_err());
     }
 
 }
