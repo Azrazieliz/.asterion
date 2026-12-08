@@ -58,6 +58,11 @@ class TrainingPlan:
             raise OwnedFault("invalid_training_plan","Acoustic continuation acquisition needs an actual positive prior-audio prefix and the owned audio field")
 
 
+def flow_training_coordinates(target, noise, time):
+    """The actual rectified-flow interpolation and velocity target (D26)."""
+    return (1 - time) * noise + time * target, target - noise
+
+
 def spectral_loss(actual, expected):
     """Independent multiresolution waveform objective over declared sample state."""
     loss = actual.new_zeros(())
@@ -286,7 +291,7 @@ def loss_for(model, sample, plan, generator):
         noise = torch.randn(target.shape, device=target.device, dtype=target.dtype, generator=generator)
         time = torch.rand(target.shape[0], device=target.device, generator=generator)
         broadcast = time.reshape(-1, *([1] * (target.ndim - 1)))
-        state = (1 - broadcast) * noise + broadcast * target
+        state, target_velocity = flow_training_coordinates(target, noise, broadcast)
         source = flow.codec.encode(sample["source"]).detach() if "source" in sample else None
         if plan.media_root == "surface_texture":
             predicted = flow(state, time, native, source=source, native_mask=native_mask)
@@ -296,7 +301,7 @@ def loss_for(model, sample, plan, generator):
             predicted = model(state, time, native, sample["phones"].long(), sample["identity"], source=source, native_mask=native_mask)
         else:
             predicted = flow(state, time, native, source=source, native_mask=native_mask)
-        loss = F.mse_loss(predicted, target - noise)
+        loss = F.mse_loss(predicted, target_velocity)
         reconstructed = flow.codec.decode(latent, media.shape[2:])
         loss = loss + plan.codec_weight * reconstruction_loss(reconstructed, media, flow.dimensions)
         if plan.audio_prefix_samples:

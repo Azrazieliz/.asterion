@@ -179,6 +179,9 @@ class ExperimentFile:
     writable_root: Path | None = None
     allowed_effects: frozenset[str] = frozenset()
     operation_capabilities: dict[str, ExperimentCapability] = field(default_factory=dict)
+    # Independently prepared, read-only physical package variants. Neither
+    # their paths nor their authority may be supplied by a trial request.
+    closure_variants: dict[str, Path] = field(default_factory=dict)
 
     def validate(self):
         path = self.path.resolve(strict=True)
@@ -200,6 +203,12 @@ class ExperimentFile:
             if capability.method in {"nativeExperience", "nativeLearningCycle"} and capability.mutates:
                 if self.options.get("edit") is not True or not path.is_relative_to(self.writable_root.resolve(strict=True)):
                     fail("permission_denied", "Owned memory and promotion trials require a disposable writable owner file")
+        for name, variant in self.closure_variants.items():
+            if not isinstance(name, str) or not name or not isinstance(variant, Path):
+                fail("invalid_experiment", "Independent closure variants require host-selected file bindings")
+            target = variant.resolve(strict=True)
+            if not target.is_file() or target.samefile(path):
+                fail("invalid_experiment", "A closure omission requires a separate actual package copy")
         return path
 
 
@@ -320,7 +329,7 @@ class NativeExperimentSession:
             fail("invalid_experiment", "Trial files must be separate host-granted exact bindings")
         self.library = library
         self.files = MappingProxyType({role: replace(file, options=deepcopy(file.options),
-            operation_capabilities={name: replace(capability, bindings=deepcopy(capability.bindings))
+            closure_variants=dict(file.closure_variants), operation_capabilities={name: replace(capability, bindings=deepcopy(capability.bindings))
                 for name, capability in file.operation_capabilities.items()}) for role, file in files.items()})
         self.primary, self.grant, self.budget = primary, grant, budget
         self.phase_grants = frozenset(phase_grants)
@@ -589,6 +598,66 @@ class NativeExperimentSession:
             reader.unchanged_source()
             return result
 
+    def closure_variant_observation(self, role, name, omitted):
+        """Read a separately allocated physical variant of the exact signed file.
+
+        The independent owner prepares the deletion copy in the later test
+        phase. This observer never writes, repairs, substitutes, or opens an
+        invalid copy for native execution. It proves actual locator absence,
+        not loss of an unrelated cache or a requested failure flag.
+        """
+        file = self.files[role]
+        if (not isinstance(name, str) or name not in file.closure_variants
+                or not isinstance(omitted, str) or len(omitted) != 64
+                or any(c not in "0123456789abcdef" for c in omitted)):
+            fail("invalid_experiment", "Closure omission must select its frozen host copy and exact chunk digest")
+        limits = ReaderLimits(read_bytes=self.grant.read_bytes, closure_bytes=self.grant.read_bytes)
+        authority = {"trusted_keys": file.options["trustedKeys"], "revoked_keys": file.options.get("revokedKeys", ()),
+                     "minimum_epoch": file.options.get("minimumEpochs", {}), "revision": self.revisions[role]}
+        target = bytes.fromhex(omitted)
+        original_path = self.paths[role]
+        variant_path = file.closure_variants[name].resolve(strict=True)
+        if variant_path.samefile(original_path):
+            fail("invalid_experiment", "Closure omission copy aliases the live file")
+        with original_path.open("rb") as source, variant_path.open("rb") as variant, \
+                IndependentPackageReader(source, self.budget, limits=limits, **authority) as baseline, \
+                IndependentPackageReader(variant, self.budget, limits=limits, **authority) as changed:
+            before, after = baseline.report(), changed.report()
+            for field in ("namespace", "revision", "profile", "signedManifestChunk", "authority"):
+                if before[field] != after[field]:
+                    fail("stale_receipt", "Closure omission changed the actual signed authority")
+            if before["authority"] != "authorized-for-observation":
+                fail("untrusted_experiment", "Closure omission requires actual owner authority")
+            prior, current = baseline.selected.directory, changed.selected.directory
+            self.budget.charge(work=len(prior) + len(current))
+            if (target not in prior or target in current or len(prior) != len(current) + 1
+                    or any(key != target and key not in current for key in prior)):
+                fail("invalid_closure_variant", "Actual locator difference must be exactly the independently selected omission")
+            with baseline.chunk(target) as payload:
+                kind, size = payload.kind, len(payload.data)
+            original = baseline.closure()
+            try:
+                remaining = changed.closure()
+            except OwnedFault as error:
+                if error.code != "missing_closure" or error.details.get("digest") != omitted:
+                    raise
+                remaining = None
+                missing_required = True
+            else:
+                missing_required = False
+                if remaining["closureDigest"] != original["closureDigest"]:
+                    fail("invalid_closure_variant", "A non-required omission changed the actual required closure")
+            baseline.unchanged_source()
+            changed.unchanged_source()
+            return {"namespace": before["namespace"], "revision": before["revision"],
+                    "signedManifestChunk": before["signedManifestChunk"], "omittedDigest": omitted,
+                    "omittedKind": kind, "omittedRawBytes": size, "actualLocatorAbsent": True,
+                    "requiredClosureRejected": missing_required,
+                    "requiredClosureUnchanged": not missing_required,
+                    "baselineClosureDigest": original["closureDigest"],
+                    "variantClosureDigest": None if remaining is None else remaining["closureDigest"],
+                    "nativeExecutionObserved": False}
+
     def _recovery_plan(self, experiment, steps, store, binding):
         recovery = experiment.get("recovery")
         if recovery is None:
@@ -632,7 +701,7 @@ class NativeExperimentSession:
         # and clip policies; its independently observed preparation prefix
         # is retained before the native journal admits that task.
         for step in steps[:position]:
-            if step.get("kind", "request") == "closure":
+            if step.get("kind", "request") in {"closure", "closureVariant"}:
                 continue
             method = step.get("request", {}).get("method")
             if step.get("kind", "request") != "request" or method not in INSPECTION | {"nativeImport", "clipAttach", "clipDetach"}:
@@ -1070,6 +1139,11 @@ class NativeExperimentSession:
                     elif kind == "closure":
                         result = self.closure_observation(role, include_replay=step.get("includeReplay", False))
                         observation = {"operation": "independent_closure_read", "implementation": "asterion.independent-python-reader/1"}
+                    elif kind == "closureVariant":
+                        if set(step) != {"id", "kind", "file", "variant", "omittedDigest"}:
+                            fail("invalid_experiment", "A closure variant may not replace its host allocation")
+                        result = self.closure_variant_observation(role, step["variant"], step["omittedDigest"])
+                        observation = {"operation": "independent_physical_closure_omission", "executionEffectsObserved": False}
                     elif kind == "threeReaders":
                         if self.reader_configuration is None:
                             fail("unavailable_independent_reader", "The host did not grant the three actual reader implementations")

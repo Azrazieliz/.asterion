@@ -146,7 +146,7 @@ def result_path(identity, pointer=""):
 
 
 def flat_image_trial(action_object, *, instruction, seed, extent, limits, maximum_bytes,
-                     regions, knowledge=None, immutable=("visual",), identity="D24"):
+                     regions, knowledge=None, immutable=("visual",), identity="D24", prefix=()):
     """Actual image-native generation, with no supplied plate or spatial route.
 
     Knowledge clips, when required, are exact host-admitted native bindings.
@@ -166,7 +166,7 @@ def flat_image_trial(action_object, *, instruction, seed, extent, limits, maximu
     values.update(instruction=name(instruction), seed=seed, width=w, height=h,
                   nativeInputs={}, nativeConstruction=None, nativeEdit=None,
                   nativeReferenceMode="creative-reference")
-    experiment = task_steps(action_object, values, limits)
+    experiment = task_steps(action_object, values, limits, prefix=prefix)
     if "visual" not in immutable:
         fail("The executable receiver must be independently checked for immutability")
     experiment["immutableReceivers"] = list(immutable)
@@ -1117,3 +1117,73 @@ def factorial_visual_trials(action_object, *, base_inputs, factor_levels, maximu
             "truth": {"FactorialImage": {"extent": list(extent), "regions": deepcopy(regions_by_cell[index])},
                 "FactorialCell": {"index": index, "levels": cell["levels"], "cellCount": len(cells)}}})
     return trials
+
+def d26_learned_visual_trial(action_object, *, knowledge, instruction, seed, extent, regions, limits,
+                            maximum_bytes, model_weight, style_body, optional_cache, source_pins):
+    """Actual unfamiliar Knowledge through the owned global image-native model.
+
+    The omission copies are independently host-allocated physical variants
+    of the same signed files. Their paths never enter the recipe. A missing
+    required byte is tested by the actual independent package reader.
+    """
+    required = {"characterSources", "characterSelections", "styleKnowledgeSource", "styleSelection"}
+    if not isinstance(knowledge, dict) or not required <= set(knowledge) or any(not knowledge[key] for key in required):
+        fail("D26 must use actual independently authored unfamiliar Character and learned Style Knowledge")
+    if not isinstance(source_pins, dict) or set(source_pins) != {"character", "style"}:
+        fail("D26 requires separately frozen unfamiliar Knowledge source pins")
+    for pin in source_pins.values():
+        if (not isinstance(pin, dict) or set(pin) != {"namespace", "revision"} or not isinstance(pin["namespace"], str)
+                or not pin["namespace"] or not isinstance(pin["revision"], str) or not re.fullmatch(r"[0-9a-f]{64}", pin["revision"])):
+            fail("D26 must select actual pinned unfamiliar Knowledge")
+    omissions = (("missing-weight", "visual", model_weight), ("missing-style-body", "style", style_body),
+                 ("missing-cache", "visual", optional_cache))
+    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for _, _, value in omissions) or model_weight == optional_cache:
+        fail("D26 requires actual independent learned-body, parameter and optional-cache digests")
+    prefix = [{"id": "owned-" + role, "kind": "closure", "file": role}
+              for role in ("visual", "character", "style")]
+    prefix.extend({"id": key, "kind": "closureVariant", "file": role, "variant": key, "omittedDigest": value}
+                  for key, role, value in omissions)
+    immutable = ("visual", "character", "style") + (("theme",) if knowledge.get("themeSource") else ())
+    result = flat_image_trial(action_object, instruction=instruction, seed=seed, extent=extent,
+                              regions=regions, limits=limits, maximum_bytes=maximum_bytes, knowledge=knowledge,
+                              immutable=immutable, identity="D26", prefix=prefix)
+    result["truth"]["D26Pins"] = deepcopy(source_pins)
+    result["truth"]["D26Omissions"] = {key: value for key, _, value in omissions}
+    result["truth"]["worked"] = {"D26": numerical_references("D26")}
+    return result
+
+
+def d26_visual_instruments(*, extent, regions, export_policy, max_input_bytes, maximum_elements):
+    """Independent byte-closure and actual learned visual observations only.
+
+    The optional-cache omission proves survival of the required byte closure.
+    Actual inference with the absent cache, authorized acquisition lineage,
+    objective and artistic evidence remain separate qualification observations.
+    """
+    args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes, "maximum_elements": maximum_elements}
+    result = [exact_measure("D26/owned_global_learned_closure", "", [
+        eq(result_path("owned-visual", "/materialized"), True),
+        eq(result_path("owned-style", "/materialized"), True),
+        eq(result_path("output", "/records/0/payload/native2D"), True)], **args),
+        exact_measure("D26/immutable_receiver", "/native_state", [eq("/receiverUnchanged", True)], **args)]
+    for key in ("missing-weight", "missing-style-body"):
+        result.append(exact_measure("D26/" + key, result_path(key), [
+            truth_check("/omittedDigest", "/D26Omissions/" + key),
+            eq("/actualLocatorAbsent", True), eq("/requiredClosureRejected", True), nonzero("/omittedRawBytes")], **args))
+    result.append(exact_measure("D26/required_closure_without_cache", result_path("missing-cache"), [
+        truth_check("/omittedDigest", "/D26Omissions/missing-cache"), eq("/actualLocatorAbsent", True),
+        eq("/requiredClosureUnchanged", True), relative_equal("/baselineClosureDigest", "/variantClosureDigest")], **args))
+    root = result_path("construction", "/records/0/payload/knowledgeCooperation")
+    checks = []
+    for path, role, contract in (("/characters/0/invocation", "character", "asterion.character.correspondence/1"),
+                                 ("/style/invocation", "style", "asterion.style.apply/1")):
+        checks.extend([eq(path + "/contract", contract),
+            truth_check(path + "/source/namespace", "/D26Pins/" + role + "/namespace"),
+            truth_check(path + "/source/revision", "/D26Pins/" + role + "/revision")])
+    result.append(exact_measure("D26/unfamiliar_knowledge", root, [*checks, eq("/receiverTrainingRequired", False),
+        eq("/canonicalMutation", False)], **args))
+    result.append(exact_measure("D26/actual_complete_png", "/independentVisual/images/flat", [
+        eq("/extent", list(extent)), eq("/extentMatches", True), eq("/mediaType", "image/png"),
+        *[eq("/regions/" + name(key).replace("~", "~0").replace("/", "~1") + "/paletteCriterionMet", True)
+          for key in regions]], **args))
+    return result
