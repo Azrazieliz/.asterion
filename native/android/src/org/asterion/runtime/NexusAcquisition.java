@@ -66,8 +66,9 @@ public final class NexusAcquisition {
     public static NativePackage open(File file,JSONObject ownerOptions,NexusCorpusClient client,NexusCorpusStore store,JSONObject corpusSnapshots,
             String providerPackage,String providerSigner,int pageSize,long sourceChunkBytes,long maximumCacheBytes,long maximumSourceWork,int maximumOpenOriginals)throws IOException {
         NexusCorpusClient.require(client!=null&&client.matchesProvider(providerPackage,providerSigner),"E_AUTHORITY: exact acquisition provider binding");
-        JSONObject options=openingOptions(ownerOptions,store,corpusSnapshots,providerPackage,providerSigner,pageSize,sourceChunkBytes,maximumCacheBytes,maximumSourceWork,client.isEmbedded());
-        NativePackage runtime=client.isEmbedded()?NativePackage.openEmbedded(file,options.toString(),client):new NativePackage(file,options.toString());
+        NexusCorpusClient.require(!client.isEmbedded(),"E_PERMISSION: embedded acquisition requires an exact observed selection; ordinary Library reading is independent");
+        JSONObject options=openingOptions(ownerOptions,store,corpusSnapshots,providerPackage,providerSigner,pageSize,sourceChunkBytes,maximumCacheBytes,maximumSourceWork,false);
+        NativePackage runtime=new NativePackage(file,options.toString());
         try{runtime.bindNexusAcquisition(new NexusAcquisition(client,store,corpusSnapshots,pageSize,maximumOpenOriginals,maximumCacheBytes));return runtime;}
         catch(IOException failure){runtime.close();throw failure;}
     }
@@ -158,7 +159,7 @@ public final class NexusAcquisition {
         NexusCorpusClient.require(pageSize>0&&pageSize<=256&&maximumPages>0&&maximumPages<=128&&
             maximumVerifications>0&&maximumVerifications<=64,"E_RESOURCE: bounded embedded discovery and verification activation");
     }
-    private static void validateSnapshotKey(String snapshotRequestId)throws IOException{
+    static void validateSnapshotKey(String snapshotRequestId)throws IOException{
         NexusCorpusClient.require(snapshotRequestId!=null&&snapshotRequestId.matches(
             "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
             "E_SCHEMA: exact embedded verified snapshot request");
@@ -224,7 +225,7 @@ public final class NexusAcquisition {
                 .put("snapshotRequestId",snapshotRequestId);
             if(mime!=null&&!mime.isEmpty())query.put("mime",mime);
             JSONObject pin=client.begin(query,new JSONArray().put("library_read"));
-            store.retain(pin);return pin;
+            store.retainObservedSnapshot(inventory,pin,query);return pin;
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: immutable embedded verified snapshot",e);}
     }
 

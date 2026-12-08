@@ -30,4 +30,19 @@ public final class NexusPreparedSelectionTest extends AndroidTestCase {
         try{NexusAcquisition.preparedBinding(another);fail("Retargeted frontier accepted");}
         catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_INTEGRITY:"));}
     }
+    public void testVerifiedProviderQueryMustBindTheExactInventoryCollection()throws Exception{
+        JSONObject observed=new JSONObject().put("collectionId","collection-A");
+        JSONObject query=new JSONObject().put("collectionId","collection-A").put("verifiedOnly",true)
+            .put("snapshotRequestId","321b90c7-6aa6-4d00-930d-d3d2c2d7b75a").put("mime","image/*");
+        JSONObject pin=new JSONObject().put("queryDigest",NexusCorpusClient.sha256(query))
+            .put("purposes",new org.json.JSONArray().put("library_read"));
+        NexusCorpusStore.validateObservedQuery(observed,pin,query);
+        JSONObject other=new JSONObject(observed.toString()).put("collectionId","collection-B");
+        try{NexusCorpusStore.validateObservedQuery(other,pin,query);fail("Overlapping second collection accepted");}
+        catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_SCOPE:"));}
+        JSONObject weakened=new JSONObject(query.toString()).put("verifiedOnly",false);
+        pin.put("queryDigest",NexusCorpusClient.sha256(weakened));
+        try{NexusCorpusStore.validateObservedQuery(observed,pin,weakened);fail("Unverified snapshot admitted");}
+        catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_SCOPE:"));}
+    }
 }
