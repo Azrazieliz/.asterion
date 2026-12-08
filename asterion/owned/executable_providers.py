@@ -171,6 +171,17 @@ class ExecutableNativeConstructor:
             plans.append({**base,"operation":"acquire/native/E08/"+label,"kind":"native-recognition-calibration","derivative":"E08",
                 "entries":{},"calibration_policy":acquired,"mode":"deterministic","input_defaults":{},"contract":reconstruction_contract("E08")})
 
+        def portrait_research_calibration(base,label):
+            from .recognition_calibration_native import calibration_policy
+            from .knowledge_reconstruction_native import reconstruction_contract
+            full=assets["recognition_calibration_acquisition"]
+            banks={key:value for key,value in full["banks"].items() if value.get("target")=="portrait"}
+            if not banks:
+                return
+            acquired=calibration_policy({**full,"banks":banks},portrait_only=True)
+            plans.append({**base,"operation":"acquire/native/E09/portrait/"+label,"kind":"native-recognition-calibration","derivative":"E09",
+                "entries":{},"calibration_policy":acquired,"mode":"deterministic","input_defaults":{},"contract":reconstruction_contract("E09")})
+
         def flow(name, profile, native_count, *, root="", source=False):
             shapes={"state":profile["latent_shape"],"time":[1],"native":[1,native_count,spec.context_width],"native_mask":[1,1,1,native_count]}
             if source:
@@ -831,6 +842,7 @@ class ExecutableNativeConstructor:
                 language_acquisition(plan,label,prefix+"source-text")
                 gesture_acquisition(plan,label,prefix+"source-audio")
                 recognition_calibration(plan,label)
+                portrait_research_calibration(plan,label)
                 vocal = vocal_policy(assets["vocal_identity_acquisition"])
                 if not set(vocal["calibration"]["evidence"]) <= set(item.evidence_roots):
                     raise OwnedFault("permission_denied", "Vocal fitting calibration is outside the actual E09 acquisition evidence")
@@ -1077,7 +1089,7 @@ class ExecutableNativeConstructor:
                 for modality in ("image","audio","video","geometry","text")}
             assembly.data["vocalAcquisitionOperations"] = [plan["operation"] for plan in plans if plan.get("kind") == "native-vocal-acquisition"]
             assembly.data["nativeReconstructionOperations"] = {derivative:[plan["operation"] for plan in plans
-                if plan.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction","native-linguistic-acquisition","native-gesture-acquisition","native-recognition-calibration") and plan["derivative"] == derivative] for derivative in ("K01","K04","K05","K06","E06","E07","E08")}
+                if plan.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction","native-linguistic-acquisition","native-gesture-acquisition","native-recognition-calibration") and plan["derivative"] == derivative] for derivative in ("K01","K04","K05","K06","E06","E07","E08","E09")}
         resolver_native={"namespace":assembly.namespace,"records":assembly.records,"content":assembly.content,
                          "data":assembly.data,"operations":assembly.operations}
         resolver=self.resolver(item,resolver_native,context) if callable(self.resolver) else deepcopy(self.resolver)
