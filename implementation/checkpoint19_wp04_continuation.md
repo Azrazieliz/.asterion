@@ -1509,6 +1509,14 @@ continuation. No other branch is merged or changed.
   tolerance conditions remain binding. Future qualification source was
   authored, not executed.
 
+- E03 now composes exact native half-space edits into a signed convex
+  polyhedral solid intersection. It derives every affected face from the
+  actual intermediate asset under the original authorized role scope,
+  permits only its own new cap roles as additional inputs, and checks
+  every authorized plane against final decoded geometry and oriented
+  seams. General nonconvex Boolean difference/union and unrepresentable
+  cuts are not claimed. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -340,7 +340,9 @@ fn local_refinement(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Res
 }
 
 pub(crate) fn verify_reopened_trim(cut:&Value,component:&Value,positions:&[Value],indices:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    halfspace_trim::verify_reopened(cut,component,positions,indices,b,c)
+    if cut["schema"]=="asterion.native-convex-solid-trim/1"{
+        halfspace_trim::verify_reopened_convex(cut,component,positions,indices,b,c)
+    }else{halfspace_trim::verify_reopened(cut,component,positions,indices,b,c)}
 }
 pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
@@ -357,6 +359,10 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if scope["mode"]=="simplify-patch"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: local geometric simplification cannot import replacement geometry".into());}
         return local_collapse::simplify(source,scope,&request["surfaceRequirements"],b,c);
+    }
+    if scope["mode"]=="trim-convex-solid"{
+        if !request["proposal"].is_null(){return Err("E_SCOPE: convex solid trim cannot import replacement geometry".into());}
+        return halfspace_trim::apply_convex(source,scope,&request["surfaceRequirements"],&request["rigRequirements"],b,c);
     }
     if scope["mode"]=="trim-halfspace"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: exact half-space trim cannot import replacement geometry".into());}

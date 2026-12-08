@@ -8,6 +8,8 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 type Point=[f64;3];
 type Edge=[u64;2];
 #[path="owned_surface_plane_cap.rs"]mod plane_cap;
+#[path="owned_surface_convex_trim.rs"]mod convex_trim;
+pub(super) use convex_trim::{apply_convex,verify_reopened_convex};
 fn uid(v:&Value)->Result<u64>{v.as_u64().ok_or_else(||"E_TYPE: actual immutable surface index".into())}
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(uid(v)?)?)}
 fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&v.abs()<=f32::MAX as f64).ok_or_else(||"E_TYPE: representable finite trim attribute".into())}
@@ -150,6 +152,9 @@ fn ordered_paths(edges:&[[u64;2]],b:&mut Budget,c:&AtomicBool)->Result<Vec<Value
 }
 
 pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    apply_internal(source,scope,requirements,rig,true,b,c)
+}
+fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,require_final_topology:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
     let cut=&scope["halfspace"];let name=id(cut,"component")?;
     let regions=rows(scope,"regions")?;
@@ -473,7 +478,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
         if (!prior[key].is_null()||i==0)&&prior[key].as_u64()!=Some(u64::try_from(before[i])?){
             return Err("E_INTEGRITY: actual prior topology differs from pinned accepted source".into());
         }
-        if cut["expectedResultTopology"][key].as_u64()!=Some(u64::try_from(after[i])?){
+        if require_final_topology&&cut["expectedResultTopology"][key].as_u64()!=Some(u64::try_from(after[i])?){
             return Err("E_SCOPE: actual trim topology differs from explicitly authorized result".into());
         }
         updated_requirement["components"][requirement_index][key]=json!(after[i]);
@@ -754,6 +759,33 @@ mod tests{
         let proof=verify_reopened(&request["scope"]["halfspace"],mesh,&positions,&indices,&mut b,&c).unwrap();
         assert_eq!(proof["capVerification"]["connectedPlanarSections"],1);
         assert_eq!(proof["capVerification"]["sectionBoundaryLoops"],2);
+    }
+    #[test]
+    fn convex_solid_intersection_reopens_every_authorized_plane_and_retains_constructed_lineage(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);let mut request=rigid_closed_cube();
+        let mut x=request["scope"]["halfspace"].clone();
+        x.as_object_mut().unwrap().remove("affectedFaces");
+        let mut y=x.clone();y["axis"]=json!("y");y["planeMetres"]=json!(0.5);
+        y["cap"]["faceLabel"]=json!("intersecting-cut");
+        y["cap"]["uvRectangle"]=json!([[0.5,0.5],[0.75,0.75]]);
+        let mut redundant=y.clone();redundant["axis"]=json!("z");redundant["planeMetres"]=json!(2.);
+        redundant["cap"]["faceLabel"]=json!("redundant-plane");
+        request["scope"]=json!({"schema":"asterion.surface-correction/1","mode":"trim-convex-solid","maximumInsertedVertices":72,
+            "regions":[{"component":"surface","faceLabels":["shell"]}],"convex":{"schema":"asterion.native-convex-solid-trim/1",
+                "component":"surface","maximumPlanes":3,"planes":[x,y,redundant],
+                "expectedResultTopology":{"connectedComponents":1,"boundaryLoops":0,"genusSum":0}}});
+        let reply=super::super::apply(&request,&mut b,&c).unwrap();
+        assert_eq!(reply["topologyChanges"][0]["effectiveConstructiveCuts"],2);
+        let mesh=&reply["asset"]["components"][0];
+        let mut positions=rows(mesh,"vertices").unwrap().iter().map(|p|json!(f32d(vector::<3>(p).unwrap()))).collect::<Vec<_>>();
+        let indices=rows(mesh,"triangles").unwrap().iter().flat_map(|f|f.as_array().unwrap().iter().cloned()).collect::<Vec<_>>();
+        let convex=&request["scope"]["convex"];
+        let proof=verify_reopened_convex(convex,mesh,&positions,&indices,&mut b,&c).unwrap();
+        assert_eq!(proof["planes"][0]["visibleCap"],true);
+        assert_eq!(proof["planes"][1]["visibleCap"],true);
+        assert_eq!(proof["planes"][2]["visibleCap"],false);
+        positions[0][1]=json!(1.);
+        assert!(verify_reopened_convex(convex,mesh,&positions,&indices,&mut b,&c).is_err());
     }
     #[test]
     fn exact_oblique_cut_survives_binary32_reopening_and_rejects_moved_seam(){
