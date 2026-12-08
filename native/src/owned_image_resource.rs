@@ -65,15 +65,16 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let output=extent::<2>(&q["conditioningExtent"],"conditioned image [width,height]")?;
     if output.contains(&0){return Err("E_TYPE: positive conditioned image extent".into());}
     let window=if q["window"].is_null(){None}else{Some(extent::<4>(&q["window"],"oriented source window [x,y,width,height]")?)};
-    let exact=match q.get("mode").and_then(Value::as_str){None|Some("conditioning")=>false,Some("exact-source-tile")=>true,
+    let exact=match q.get("mode"){None=>false,Some(v) if v=="conditioning"=>false,Some(v) if v=="exact-source-tile"=>true,
         _=>return Err("E_TYPE: actual image source projection mode".into())};
     let origin=if exact{Some(extent::<2>(&q["origin"],"oriented exact source tile origin")?)}else{None};
     if exact&&window.is_some(){return Err("E_TYPE: exact source tiles do not resample a window".into());}
     let channels=positive(q,"conditioningChannels")?;
     if !matches!(channels,3|4){return Err("E_TYPE: native image conditioning channels".into());}
-    let elements=u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|n|n.checked_mul(channels))
-        .ok_or("E_LIMIT: source conditioning tensor extent")?;
-    let result_elements=if exact{elements.checked_add(u64::from(output[0])*u64::from(output[1])*4).ok_or("E_LIMIT: exact source tile result extent")?}else{elements};
+    let pixels=u64::from(output[0]).checked_mul(u64::from(output[1])).ok_or("E_LIMIT: source conditioning pixel extent")?;
+    if pixels>u64::try_from(maximum)?{return Err("E_RESOURCE_EXHAUSTED: source conditioning output pixel grant".into());}
+    let elements=pixels.checked_mul(channels).ok_or("E_LIMIT: source conditioning tensor extent")?;
+    let result_elements=if exact{pixels.checked_mul(channels+4).ok_or("E_LIMIT: exact source tile result extent")?}else{elements};
     let retained=result_elements.checked_mul(64).ok_or("E_LIMIT: source conditioning result memory")?;
     // Disjoint ceilings for the actual source reader (including its cache)
     // and the live decoder/result. The caller has already accounted the
@@ -97,7 +98,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             read_cap,budget:b,read};
         if let Some(origin)=origin{
             let tile=decode_png_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?;
-            let retained_bytes=u64::from(output[0])*u64::from(output[1])*8;
+            let retained_bytes=pixels.checked_mul(8).ok_or("E_LIMIT: exact source tile allocation")?;
             let result=(||->Result<Value>{
                 if !tile.digest.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: exact source tile digest mismatch".into());}
                 numeric.charge(result_elements,cancel)?;
@@ -119,7 +120,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             drop(tile);numeric.release(retained_bytes);return result;
         }
         let(image,(width,height),selected,digest)=decode_png_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?;
-        let rgba_bytes=u64::from(output[0])*u64::from(output[1])*4;
+        let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: conditioned image allocation")?;
         if !digest.eq_ignore_ascii_case(expected){
             drop(image);numeric.release(rgba_bytes);
             return Err("E_INTEGRITY: authenticated original SHA-256 mismatch".into());
