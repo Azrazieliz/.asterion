@@ -6,6 +6,7 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{io::{Cursor,Write},sync::atomic::AtomicBool};
 #[path="owned_document_codec.rs"]mod document;
+#[path="owned_codec_mechanical_glb.rs"]mod mechanical_glb;
 
 fn integer(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or_else(||format!("E_TYPE: codec {key}"))?)?)}
 fn number(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: finite media sample".into())}
@@ -368,14 +369,9 @@ fn mesh_normals(vertices:&[f32],faces:&Value)->Result<Vec<f32>>{
 }
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     b.charge(1,c)?;
-    // The existing conventional encoder consumes explicit GLB-compatible
-    // tracks, not the general retained coordinate solver path. Producing a
-    // well-formed file while discarding that path would falsely advertise
-    // equivalent animation, even if some legacy channels happen to exist.
-    if mesh.pointer("/timeline/coordinatePath").is_some_and(|path|!path.is_null()){
-        return Err("E_CAPABILITY: equivalent GLB encoding of the retained mechanical coordinate path is not yet available".into());
-    }
+    let mechanical_channels=mechanical_glb::lower(mesh,b,c)?;
     let mut normalized=mesh.clone();
+    if let Some(channels)=mechanical_channels{normalized["timeline"]["channels"]=channels;}
     if let Some(components)=mesh["components"].as_array(){
         normalized["parts"]=json!(components.iter().map(|component|{
             let mut part=component.clone();part["name"]=component["id"].clone();part["faces"]=component["triangles"].clone();
@@ -799,6 +795,7 @@ mod wp04_glb_source_tests {
         for channels in [json!([]),json!([{"target":{"kind":"joint","id":"wrist"}}])] {
             let source=json!({"timeline":{"channels":channels,"coordinatePath":{
                 "schema":"asterion.mechanical-coordinate-trajectory/1",
+                "interpolation":"unhandled-source-path",
                 "states":[{"coordinates":[0.]},{"coordinates":[1.]}]
             }}});
             let error=glb(&source,&mut budget,&c).unwrap_err();

@@ -1,0 +1,141 @@
+//! Lower representable local mechanical trajectories to ordinary glTF TRS
+//! channels. Retained generalized coordinates remain the source of truth.
+//! Unsupported surface/quaternion paths never become stationary exports.
+use super::{byte_extent,glb_times,number,Budget,Result,Value};
+use serde_json::json;
+use std::{collections::BTreeMap,sync::atomic::AtomicBool};
+
+fn unsupported(why:&str)->Box<dyn std::error::Error>{
+    format!("E_CAPABILITY: equivalent GLB encoding of the retained mechanical coordinate path: {why}").into()
+}
+fn index(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: mechanical GLB index")?)?)}
+fn row(value:&Value)->Result<&[Value]>{value.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: mechanical GLB array".into())}
+
+pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let timeline=&mesh["timeline"];
+    let track=&timeline["coordinatePath"];
+    if track.is_null(){return Ok(None);}
+    if track["schema"]!="asterion.mechanical-coordinate-trajectory/1"{
+        return Err(unsupported("unrecognized trajectory contract"));
+    }
+    let cubic=match track["interpolation"].as_str(){
+        Some("linear")=>false,Some("cubic-hermite")=>true,_=>return Err(unsupported("unrecognized interpolation")),
+    };
+    if !row(&timeline["channels"])?.is_empty()||!row(&timeline["cloth"])?.is_empty(){
+        return Err(unsupported("mixed conventional and coordinate channels need a unified authority check"));
+    }
+    let source_times=row(&timeline["times"])?;
+    if source_times.len()<2||source_times.last()!=Some(&timeline["duration"]){
+        return Err(unsupported("the source duration must equal the final exported key"));
+    }
+    let states=row(&track["states"])?;
+    let segments=row(&track["segments"])?;
+    let bindings=row(&track["bindings"])?;
+    if states.len()!=source_times.len()||segments.len()!=states.len()-1||bindings.is_empty(){
+        return Err("E_SHAPE: mechanical GLB states, clock, and coordinate bindings".into());
+    }
+    b.reserve(u64::try_from(byte_extent(&[source_times.len(),32])?)?)?;
+    b.charge(u64::try_from(byte_extent(&[source_times.len(),128])?)?,c)?;
+    let times=glb_times(&timeline["times"])?;
+    for (i,key) in source_times.iter().enumerate(){
+        b.charge(1,c)?;
+        let n=key["numerator"].as_u64().ok_or("E_CLOCK: native GLB rational numerator")?;
+        let d=key["denominator"].as_u64().filter(|v|*v!=0).ok_or("E_CLOCK: native GLB rational denominator")?;
+        if f64::from(times[i])!=(n as f64/d as f64){
+            return Err(unsupported("this profile requires keys exactly representable in the GLB float clock"));
+        }
+    }
+    if times[0]!=0.{return Err("E_CLOCK: mechanical GLB timeline origin".into());}
+    for (i,segment) in segments.iter().enumerate(){
+        b.charge(32,c)?;
+        let(start,dt)=crate::owned_mechanics::clock_projection(&source_times[i],&source_times[i+1])?;
+        if start!=f64::from(times[i])||dt!=f64::from(times[i+1])-f64::from(times[i])
+            ||number(&segment["startTime"])?!=start||number(&segment["dt"])?!=dt
+            ||segment["sourceClock"]["units"]!="s"||segment["sourceClock"]["start"]!=source_times[i]
+            ||segment["sourceClock"]["end"]!=source_times[i+1]{
+            return Err(unsupported("numerical Hermite and GLB clocks do not coincide"));
+        }
+    }
+    let joints=row(&mesh["joints"])?;
+    let extent=u64::try_from(byte_extent(&[bindings.len(),192])?)?;
+    b.reserve(extent)?;
+    let mut groups=BTreeMap::<(usize,&str),[Option<usize>;3]>::new();
+    for (coordinate,bind) in bindings.iter().enumerate(){
+        b.charge((joints.len()as u64).checked_mul(16).ok_or("E_LIMIT: mechanical GLB target lookup")?,c)?;
+        let (property,units)=match (bind["kind"].as_str(),bind["path"].as_str()){
+            (Some("joint"),Some("translation"))=>("translation","m"),
+            (Some("joint"),Some("scale"))=>("scale","unit"),
+            _=>return Err(unsupported("surface or quaternion binding has no admitted conventional representation in this profile")),
+        };
+        let axis=index(&bind["axis"])?;
+        if axis>=3||bind["frame"]!="local"||bind["unit"]!=units{
+            return Err("E_UNITS: mechanical GLB local joint coordinate".into());
+        }
+        let id=bind["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: mechanical GLB joint identity")?;
+        let mut ids=joints.iter().enumerate().filter(|(_,joint)|joint["id"]==id);
+        let (joint,_)=ids.next().ok_or("E_SCOPE: mechanical GLB joint does not exist")?;
+        if ids.next().is_some(){return Err("E_SCOPE: ambiguous mechanical GLB joint identity".into());}
+        let axes=groups.entry((joint,property)).or_insert([None;3]);
+        if axes[axis].replace(coordinate).is_some(){return Err("E_CONFLICT: repeated mechanical GLB joint axis".into());}
+    }
+    b.reserve(u64::try_from(byte_extent(&[groups.len(),states.len(),if cubic{768}else{256}])?)?)?;
+    let mut channels=Vec::new();channels.try_reserve_exact(groups.len())?;
+    for ((joint,property),axes) in groups{
+        let defaults=row(&joints[joint][property])?;
+        if defaults.len()!=3{return Err("E_TYPE: complete default mechanical joint components".into());}
+        let mut values=Vec::new();let mut tangents=Vec::new();
+        values.try_reserve_exact(states.len())?;tangents.try_reserve_exact(states.len())?;
+        for state in states{
+            b.charge(64,c)?;
+            let q=row(&state["coordinates"])?;let v=row(&state["velocity"])?;
+            if q.len()!=bindings.len()||v.len()!=bindings.len(){return Err("E_SHAPE: mechanical GLB coordinate state width".into());}
+            let mut value=[0f32;3];let mut tangent=[0f32;3];
+            for axis in 0..3{
+                value[axis]=number(match axes[axis]{Some(i)=>&q[i],None=>&defaults[axis]})? as f32;
+                if let Some(i)=axes[axis]{tangent[axis]=number(&v[i])? as f32;}
+                if !value[axis].is_finite()||!tangent[axis].is_finite(){return Err(unsupported("coordinate or derivative is outside binary32"));}
+                if property=="scale"&&value[axis]<=0.{return Err(unsupported("GLB scale key must be positive"));}
+            }
+            values.push(value);tangents.push(tangent);
+        }
+        if cubic&&property=="scale"{
+            // Positivity of every Bernstein control guarantees that the
+            // encoded cubic cannot introduce a zero or reflected scale.
+            for i in 0..times.len()-1{
+                b.charge(24,c)?;
+                let width=f64::from(times[i+1])-f64::from(times[i]);
+                for axis in 0..3{
+                    if f64::from(values[i][axis])+width*f64::from(tangents[i][axis])/3.<=0.
+                        ||f64::from(values[i+1][axis])-width*f64::from(tangents[i+1][axis])/3.<=0.{
+                        return Err(unsupported("strictly positive cubic scale could not be bounded"));
+                    }
+                }
+            }
+        }
+        let samples=if cubic{json!(values.into_iter().zip(tangents).map(|(value,tangent)|[tangent,value,tangent]).collect::<Vec<_>>())}else{json!(values)};
+        channels.push(json!({"target":{"kind":"joint","id":joints[joint]["id"]},"path":property,
+            "interpolation":if cubic{"CUBICSPLINE"}else{"LINEAR"},"samples":samples}));
+    }
+    Ok(Some(Value::Array(channels)))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn lowering_retains_cubic_derivatives_and_unbound_axes(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<21);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let mut mesh=json!({"joints":[{"id":"wrist","translation":[2.,3.,4.]}],
+            "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,"coordinatePath":{
+                "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"cubic-hermite",
+                "states":[{"coordinates":[2.],"velocity":[4.]},{"coordinates":[2.],"velocity":[-4.]}],
+                "bindings":[{"kind":"joint","id":"wrist","path":"translation","axis":0,"frame":"local","unit":"m"}],
+                "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]
+            }}});
+        let actual=lower(&mesh,&mut b,&c).unwrap().unwrap();
+        assert_eq!(actual[0]["samples"],json!([[[4.,0.,0.],[2.,3.,4.],[4.,0.,0.]],[[-4.,0.,0.],[2.,3.,4.],[-4.,0.,0.]]]));
+        mesh["timeline"]["coordinatePath"]["bindings"][0]["kind"]=json!("component");
+        assert!(lower(&mesh,&mut b,&c).is_err());
+    }
+}

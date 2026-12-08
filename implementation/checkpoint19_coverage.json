@@ -4629,6 +4629,7 @@
         "native/src/native_session.rs",
         "native/src/native_snapshot.rs",
         "native/src/owned_codec.rs",
+        "native/src/owned_codec_mechanical_glb.rs",
         "native/src/owned_gif.rs",
         "native/src/owned_inference.rs",
         "native/src/owned_mechanics.rs",
@@ -4658,7 +4659,7 @@
         "tests/test_native_gif_output.py"
       ],
       "omissions": [
-        "Native E04 now selects its retained mechanics timeline explicitly and binds all posed indexed primitives to the collision geometry at render samples, including observed world-coordinate agreement within explicit tolerances. Between-sample coordinate agreement and independently decoded export binding are open. Direct GLB conversion rejects unhandled coordinate paths and E04 withholds that alternate until motion equivalence is implemented. Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain."
+        "Native E04 now selects its retained mechanics timeline explicitly and binds all posed indexed primitives to the collision geometry at render samples, including observed world-coordinate agreement within explicit tolerances. Between-sample coordinate agreement and independently decoded export binding are open. Direct GLB has source lowering for representable translation/scale tracks; quaternion, surface and remaining clock cases are not lowered. E04 withholds the alternate until independent motion equivalence is connected. Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain."
       ],
       "key": "E04.1@753",
       "runtime_verified": false,

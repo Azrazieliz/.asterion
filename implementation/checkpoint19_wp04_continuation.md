@@ -54,6 +54,13 @@ continuation. No other branch is merged or changed.
   A first witness is reported separately from the no-hit exhaustive result;
   neither supplies contact intent, solid containment or a posed-scene proof.
 
+- The direct GLB codec now lowers local translation and positive scale
+  from representable linear/cubic mechanical tracks to conventional channels,
+  reconstructing untouched axes and retaining Hermite tangents. Unsupported
+  components, quaternion paths and unrepresentable clocks still fail closed.
+  E04 still does not advertise an alternate until decoded-byte equivalence
+  is independently checked. See `native/src/owned_codec_mechanical_glb.rs`.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
