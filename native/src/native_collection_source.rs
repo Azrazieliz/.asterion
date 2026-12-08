@@ -12,7 +12,7 @@ fn evidence_roots(configuration:&Value,entry:&Value)->Result<Vec<String>>{
     for root in configuration["sharedEvidence"].as_array().into_iter().flatten().chain(entry["evidence"].as_array().into_iter().flatten()){insert(root)?;}
     if roots.is_empty(){return Err("E_EVIDENCE: actual Character has no available canonical reconstruction evidence".into());}Ok(roots.into_iter().collect())
 }
-fn stable_descriptor(value:&Value)->Value{
+pub(super) fn stable_descriptor(value:&Value)->Value{
     let mut result=value.clone();if let Some(resource)=result["resource"].as_object_mut(){resource.retain(|key,_|!matches!(key.as_str(),"lease"|"lease_epoch"|"generation"));}
     if let Some(fields)=result.as_object_mut(){fields.retain(|key,_|!matches!(key.as_str(),"notBefore"|"expires"|"rightsReceipt"));}result
 }
