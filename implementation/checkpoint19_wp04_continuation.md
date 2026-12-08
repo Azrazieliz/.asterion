@@ -384,6 +384,15 @@ continuation. No other branch is merged or changed.
   encoded-GIF read remains bounded as a whole; the streamed large-animation
   route remains APNG.
 
+- Native PNG-in-MOV playback now shares the existing exact container sample
+  table parser while reading only verified top-level headers, the actual
+  metadata atom, and the selected PNG packet. It validates owned track,
+  sample offsets and exact contiguous presentation intervals; native preview
+  no longer needs the entire movie or an external player. Other MOV codecs,
+  authored edit lists, presentation gaps and fragmented tracks remain explicit
+  alternative codec obligations. Future source verifies a fractional frame cut
+  and finite playback.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

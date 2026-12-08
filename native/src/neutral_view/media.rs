@@ -148,6 +148,9 @@ fn image_in(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<ima
         return video(grant,if value["codec"]=="vp8"{value}else{&value["media"]},time_ms,c);
     }
     let id=resource_id(value)?;
+    if value["mime"]=="video/quicktime"||value["format"]=="mov"{
+        return movie_in(grant,id,&value["track"],Some(time_ms),c)?.1.ok_or_else(||"E_INVARIANT: actual selected native MOV raster".into());
+    }
     let source=Resource::with_grant(grant,id)?;let length=source.size;
     if length>=6&&matches!(grant.read(id,0,6)?.as_slice(),b"GIF87a"|b"GIF89a"){
         let raw=grant.all(id,64<<20,c)?;let _raw=grant.hold(raw.capacity()as u64+64)?;
@@ -610,6 +613,17 @@ fn apng_read<R:io::BufRead+Seek>(source:R,timeline:&PngTimeline,time_ms:u64,c:&A
     }
     Err("E_INTEGRITY: APNG missing selected frame".into())
 }
+fn movie_in(grant:&Grant<'_>,resource:&str,track:&Value,at:Option<u64>,c:&AtomicBool)->Result<(Value,Option<image::RgbaImage>)>{
+    let source=Resource::with_grant(grant,resource)?;let length=source.size;
+    let maximum=grant.memory().checked_sub(grant.memory()/4).ok_or("E_RESOURCE_EXHAUSTED: movie decode workspace")?;
+    let reserved=grant.hold(maximum)?;
+    let mut numeric=crate::owned_inference::Budget::new(maximum,grant.work_remaining());
+    let observed=crate::owned_video::movie_preview(source,length,at,track,
+        usize::try_from(maximum/3)?,usize::try_from(maximum/64)?,&mut numeric,c);
+    drop(reserved);
+    grant.charge(numeric.work)?;
+    observed
+}
 fn is_ugoira(value:&Value)->bool{value["format"]=="ugoira"||value["mime"]=="application/ugoira"||
     value["frames"].as_array().is_some_and(|a|a.first().is_some_and(|f|f["file"].is_string()))}
 struct Archive<'a>{inner:zip::ZipArchive<BufReader<Resource<'a>>>,_held:MemoryScope<'a>}
@@ -900,6 +914,10 @@ pub(super) fn info_granted(grant:&Grant<'_>,snapshot:&Value,id:&str,c:&AtomicBoo
                 grant.charge(timeline.denominator.bits().div_ceil(8)*16+64)?;
                 out["playable"]=json!(true);out["durationMs"]=json!(timeline.duration_ms()?);
                 out["frames"]=json!(timeline.delays.len());out["playCount"]=json!(timeline.plays);out["medium"]=json!("animation");}
+        }else if mime=="video/quicktime"||value["format"]=="mov"{
+            let (timeline,_)=movie_in(grant,resource,&value["track"],None,c)?;
+            out["playable"]=json!(true);out["durationMs"]=timeline["durationMs"].clone();out["frames"]=timeline["frames"].clone();
+            out["playCount"]=timeline["playCount"].clone();out["medium"]=json!("video");out["sourceClock"]=timeline["duration"].clone();
         }else if mime=="image/gif"{
             let raw=grant.all(resource,64<<20,c)?;let _raw=grant.hold(raw.capacity()as u64+64)?;
             let mut decode=crate::owned_inference::Budget::new(grant.memory(),grant.work_remaining());

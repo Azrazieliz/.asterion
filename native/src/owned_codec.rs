@@ -1000,3 +1000,22 @@ pub(crate) fn splice_animation(request:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     result["editable"]=Value::Array(editable);
     Ok(result)
 }
+
+#[cfg(test)]
+mod native_mov_playback_tests{
+    use super::*;
+    #[test]
+    fn png_in_mov_playback_selects_the_actual_track_clock_and_reads_only_one_picture(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<23);
+        let bytes=movie(&[vec![255,0,0,255],vec![0,255,0,255]],1,1,
+            &json!([{"numerator":1,"denominator":24},{"numerator":1,"denominator":12}]),&mut b,&c).unwrap();
+        let picture=|time|crate::owned_video::movie_preview(std::io::Cursor::new(&bytes),bytes.len()as u64,Some(time),&Value::Null,
+            1<<20,64,&mut Budget::new(1<<24,1<<23),&c).unwrap();
+        assert_eq!(picture(41).1.unwrap().get_pixel(0,0).0,[255,0,0,255]);
+        let (info,green)=picture(42);
+        assert_eq!(info["durationMs"],125);
+        assert_eq!(green.unwrap().get_pixel(0,0).0,[0,255,0,255]);
+        assert_eq!(picture(999).1.unwrap().get_pixel(0,0).0,[0,255,0,255]);
+    }
+}

@@ -150,6 +150,12 @@ fn movie_packets(bytes:&[u8],inputs:&Value,maximum:usize,b:&mut Budget,c:&Atomic
     b.reserve(8192)?;
     let top=atoms(bytes,0,bytes.len(),b,c)?;let moov=top.iter().find(|value|&value.kind==b"moov").copied().ok_or("E_TYPE: actual movie metadata")?;
     if top.iter().any(|value|&value.kind==b"moof"){return Err("E_CAPABILITY: fragmented movie sample indexing is not available in this decoder".into());}
+    let mut media=vector(top.len(),b)?;
+    media.extend(top.iter().filter(|v|&v.kind==b"mdat").map(|v|(v.start,v.end)));
+    movie_sample_table(bytes,moov,&media,bytes.len(),inputs,maximum,b,c)
+}
+fn movie_sample_table(bytes:&[u8],moov:Atom,media:&[(usize,usize)],movie_extent:usize,inputs:&Value,maximum:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<(Vec<Packet>,Value)>{
     let mut tracks=Vec::new();
     for track in atoms(bytes,moov.start,moov.end,b,c)?.into_iter().filter(|value|&value.kind==b"trak"){
         let mdia=child(bytes,track,b"mdia",b,c)?;let h=full(bytes,child(bytes,mdia,b"hdlr",b,c)?)?;
@@ -212,8 +218,11 @@ fn movie_packets(bytes:&[u8],inputs:&Value,maximum:usize,b:&mut Budget,c:&Atomic
     }
     let mut packets=vector(count,b)?;let(mut sample,mut mapping,mut clock)=(0usize,0usize,0u64);
     for (index,position)in positions.iter().enumerate(){while mapping+1<mappings.len()&&mappings[mapping+1].0<=index+1{mapping+=1;}let mut at=*position;
-        for _ in 0..mappings[mapping].1{b.charge(1,c)?;if sample>=count{return Err("E_TYPE: excess movie samples".into());}let size=sizes[sample];span(bytes,at,size)?;
-            if !top.iter().any(|atom|&atom.kind==b"mdat"&&at>=atom.start&&at.checked_add(size).is_some_and(|end|end<=atom.end)){return Err("E_SCOPE: movie sample leaves actual media data".into());}
+        for _ in 0..mappings[mapping].1{b.charge(1,c)?;if sample>=count{return Err("E_TYPE: excess movie samples".into());}let size=sizes[sample];
+            let finish=at.checked_add(size).filter(|n|*n<=movie_extent).ok_or("E_TRUNCATED: actual movie packet range")?;
+            b.charge(u64::try_from(media.len())?.checked_mul(4).ok_or("E_LIMIT: actual packet range ownership work")?,c)?;
+            if size==0||!media.iter().any(|(start,end)|at>=*start&&finish<=*end){
+                return Err("E_SCOPE: movie sample leaves actual media data".into());}
             packets.push(Packet{start:at,size,time:Time::new(i128::from(clock)+i128::from(presentation[sample]),u128::from(scale))?,duration:Some(Time::new(i128::from(durations[sample]),u128::from(scale))?)});
             at=at.checked_add(size).ok_or("E_LIMIT: movie offset")?;clock=clock.checked_add(u64::from(durations[sample])).ok_or("E_LIMIT: movie clock")?;sample+=1;}}
     if sample!=count||clock!=duration{return Err("E_CLOCK: complete actual movie sample coverage differs from its declared duration".into());}
@@ -1599,4 +1608,74 @@ mod native_gif_playback_tests{
         assert_eq!(gif_preview(bytes,50_000,&mut b,&cancel).unwrap().get_pixel(0,0).0,[255,0,0,255]);
         assert!(gif_preview(&bytes[..bytes.len()-1],0,&mut b,&cancel).is_err());
     }
+}
+
+/// Bounded native playback of the same PNG-in-MOV track supported by export.
+/// Only atom headers, the actual movie index and the chosen PNG sample are
+/// read through the caller's authenticated resource reader.
+pub(crate) fn movie_preview(mut source:impl Read+Seek,length:u64,requested:Option<u64>,track:&Value,
+    max_metadata:usize,max_frame_pixels:usize,b:&mut Budget,c:&AtomicBool)->Result<(Value,Option<RgbaImage>)>{
+    b.charge(0,c)?;
+    let mut cursor=0u64;let mut header=None;let mut media=Vec::<(usize,usize)>::new();
+    while cursor<length{
+        b.charge(32,c)?;
+        if cursor.checked_add(8).is_none_or(|end|end>length){return Err("E_TRUNCATED: actual movie atom header".into());}
+        source.seek(SeekFrom::Start(cursor))?;let mut bytes=[0u8;8];source.read_exact(&mut bytes)?;
+        let size=u64::from(u32::from_be_bytes(bytes[..4].try_into()?));
+        let (extent,head)=if size==0{(length-cursor,8)}else if size==1{
+            if length-cursor<16{return Err("E_TRUNCATED: actual movie extended atom header".into());}
+            let mut tail=[0u8;8];source.read_exact(&mut tail)?;(u64::from_be_bytes(tail),16)
+        }else{(size,8)};
+        let end=cursor.checked_add(extent).filter(|n|extent>=head&&*n<=length).ok_or("E_ENCODING: actual movie atom boundary")?;
+        match &bytes[4..]{
+            b"moov"=>{
+                let amount=usize::try_from(extent-head)?;
+                if header.is_some()||amount==0||amount>max_metadata{return Err("E_LIMIT: actual bounded movie metadata".into());}
+                header=Some((cursor+head,amount));
+            }
+            b"mdat"=>{reserve_items(&mut media,1,b)?;media.push((usize::try_from(cursor+head)?,usize::try_from(end)?));}
+            b"moof"=>return Err("E_CAPABILITY: exact fragmented movie playback is not supported by this track reader".into()),
+            _=>{}
+        }
+        cursor=end;
+    }
+    let (offset,amount)=header.ok_or("E_TRUNCATED: actual movie metadata not found")?;
+    b.reserve(u64::try_from(amount)?.checked_add(8192).ok_or("E_LIMIT: actual movie metadata buffer")?)?;
+    let mut metadata=vec![0u8;amount];source.seek(SeekFrom::Start(offset))?;
+    for chunk in metadata.chunks_mut(65536){b.charge(u64::try_from(chunk.len())?,c)?;source.read_exact(chunk)?;}
+    let (packets,kind)=movie_sample_table(&metadata,Atom{kind:*b"moov",start:0,end:metadata.len()},
+        &media,usize::try_from(length)?,&json!({"track":track}),100_000,b,c)?;
+    // The production route writes zero-based contiguous presentation clocks.
+    // A genuine gap or overlap must be explicitly understood, not filled
+    // with an invented frame or silently reordered.
+    let mut end=Time::new(0,1)?;
+    for packet in &packets{
+        b.charge(128,c)?;
+        let delta=packet.duration.filter(|duration|duration.n>0).ok_or("E_CLOCK: actual movie positive frame duration")?;
+        if end.sub(packet.time)?.n!=0{return Err("E_CAPABILITY: actual movie timeline requires a presentation gap/overlap policy".into());}
+        end=end.add(delta)?;
+    }
+    let to_ms=u128::try_from(end.n)?.checked_mul(1000).ok_or("E_LIMIT: actual movie duration projection")?.div_ceil(end.d);
+    let extent=kind["sampleExtent"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual movie canvas")?;
+    let w=u32::try_from(extent[0].as_u64().ok_or("E_TYPE: actual movie width")?)?;
+    let h=u32::try_from(extent[1].as_u64().ok_or("E_TYPE: actual movie height")?)?;
+    let pixels=usize::try_from(u64::from(w)*u64::from(h))?;
+    if pixels==0||pixels>max_frame_pixels{return Err("E_LIMIT: native movie frame canvas".into());}
+    let view=json!({"frames":packets.len(),"width":w,"height":h,"durationMs":u64::try_from(to_ms)?,
+        "duration":end.value()?,"codec":"png","playCount":1,"track":kind["track"]});
+    let image=if let Some(milliseconds)=requested{
+        let at=Time::new(i128::from(milliseconds),1000)?;
+        let mut selected=packets.first().ok_or("E_ENCODING: actual movie has no samples")?;
+        for packet in &packets{
+            b.charge(64,c)?;
+            if at.sub(packet.time)?.n<0{break;}
+            selected=packet;
+        }
+        if selected.size>max_metadata{return Err("E_LIMIT: actual compressed movie sample extent".into());}
+        b.reserve(u64::try_from(selected.size)?)?;
+        let mut bytes=vec![0u8;selected.size];source.seek(SeekFrom::Start(u64::try_from(selected.start)?))?;
+        for chunk in bytes.chunks_mut(65536){b.charge(u64::try_from(chunk.len())?,c)?;source.read_exact(chunk)?;}
+        Some(decode_image(&bytes,image::ImageFormat::Png,pixels,pixels,Some((w,h)),b,c)?)
+    }else{None};
+    Ok((view,image))
 }
