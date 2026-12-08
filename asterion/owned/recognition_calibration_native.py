@@ -12,6 +12,7 @@ from .knowledge_reconstruction_native import G,All,Unique,Flat
 from .production_native import scoped_request
 
 TARGETS=("mask","observation","identity","knownness","partition")
+OPTIONAL_TARGETS=("portrait",)
 
 def calibration_policy(value):
     if not isinstance(value,dict):
@@ -21,10 +22,10 @@ def calibration_policy(value):
         if type(policy.get(key)) is not int or policy[key]<=0:
             fail("invalid_calibration_policy","Calibration needs a positive bounded source activation",field=key)
     banks=policy.get("banks")
-    if not isinstance(banks,dict) or not banks or {bank.get("target") for bank in banks.values()}!=set(TARGETS):
+    if not isinstance(banks,dict) or not banks or any(not isinstance(bank,dict) for bank in banks.values()) or not set(TARGETS)<={bank.get("target") for bank in banks.values()}<=set(TARGETS+OPTIONAL_TARGETS):
         fail("incomplete_calibration_policy","Mask, canonical observations, identity, knownness and partition calibration require actual acquisition banks")
     for name,bank in banks.items():
-        if not isinstance(name,str) or not name or not isinstance(bank,dict) or bank.get("target") not in TARGETS:
+        if not isinstance(name,str) or not name or not isinstance(bank,dict) or bank.get("target") not in TARGETS+OPTIONAL_TARGETS:
             fail("invalid_calibration_policy","Calibration bank identity and actual mechanism target required")
         for field in ("producerPointer","sourcePointer","labelPointer","referenceSourcePointer","workPointer","groupsPointer","rootsPointer","referenceKind"):
             if not isinstance(bank.get(field),str) or not bank[field]:
@@ -33,7 +34,7 @@ def calibration_policy(value):
         if not isinstance(features,list) or not features or any(not isinstance(path,str) or not path.startswith("/") for path in features):
             fail("invalid_calibration_policy","Calibration features must select actual retained numeric predictions")
         target=bank["target"]
-        if len(features)!={"mask":1,"observation":1,"knownness":1,"identity":2,"partition":4}[target]:
+        if len(features)!={"mask":1,"observation":1,"knownness":1,"identity":2,"partition":4,"portrait":3}[target]:
             fail("invalid_calibration_policy","Acquired likelihood features must match the existing native consumer",target=target)
         transforms=bank.get("featureTransforms")
         if not isinstance(transforms,list) or len(transforms)!=len(features) or any(t not in ("identity","logit-probability") for t in transforms):
@@ -42,6 +43,14 @@ def calibration_policy(value):
             fail("invalid_calibration_policy","Canonical attribute calibration is bound to the actual family ID")
         if not isinstance(bank.get("consumerPolicy"),dict):
             fail("invalid_calibration_policy","Retain the actual consumer's projection, visibility, support and comparison policy")
+        if target=="portrait":
+            consumer=bank["consumerPolicy"]
+            if (features != ["/payload/features/featureCosine","/payload/features/meanFamilyJaccard","/payload/features/sharedFamilyFraction"]
+                    or transforms != ["identity"]*3
+                    or consumer.get("comparisonSchema")!="asterion.portrait-comparison/1"
+                    or not isinstance(consumer.get("taxonomyRevision"),str) or not consumer["taxonomyRevision"]
+                    or any(type(consumer.get(field)) is not int or consumer[field]<=0 for field in ("minimumCommonFamilies","minimumReferenceWorks"))):
+                fail("invalid_calibration_policy","Cross-original identity requires exact separate feature and support calibration")
         numerical=bank.get("numerical",{})
         if numerical.get("dimensions")!=len(features):
             fail("invalid_calibration_policy","Calibration feature shape must match its actual numerical solver")
@@ -96,7 +105,9 @@ def compile_recognition_calibration(namespace,plan,operations):
         T(Q("eq",V("target"),C("observation")),Merge(scalar,R(minimum_supported_probability=positive,supportedFamilies=List(G(V("bank"),"/family")))),
         T(Q("eq",V("target"),C("knownness")),Merge(scalar,R(minimum_known_probability=positive,maximum_unknown_probability=negative)),
         T(Q("eq",V("target"),C("identity")),R(logistic_coefficients=coefficients,minimum_identity_probability=positive,maximum_unknown_probability=negative),
-            R(logistic_coefficients=coefficients,minimum_duplicate_probability=positive,maximum_distinct_probability=negative)))))
+            T(Q("eq",V("target"),C("portrait")),R(schema=C("asterion.portrait-reference-calibration/1"),logistic_coefficients=coefficients,
+                minimum_same_probability=positive,maximum_distinct_probability=negative),
+                R(logistic_coefficients=coefficients,minimum_duplicate_probability=positive,maximum_distinct_probability=negative))))))
     define("calibration.consumer",["bank","fit"],L([("target",G(V("bank"),"/target"))],Merge(G(V("bank"),"/consumerPolicy"),parameters,
         R(revision=G(V("fit"),"/revision"),evidence=G(G(V("fit"),"/calibration"),"/evidence"),independent=G(G(V("fit"),"/calibration"),"/independent"),
             producer=G(G(V("fit"),"/calibration"),"/producer"),independenceScope=G(G(V("fit"),"/calibration"),"/independenceScope"),
