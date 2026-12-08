@@ -3,7 +3,183 @@
 //! editable form inputs or values passed into an owned file mechanism.
 use super::*;
 
+// Only host-enrolled routes are selectable. Route selection is not a
+// capability to open any other Creator, source checkpoint or target file.
+fn promotion_selection_equal(left:&Value,right:&Value)->bool{
+    ["namespace","revision","task","checkpoint","stage","index"].iter().all(|key|left.get(*key).is_some_and(|value|right.get(*key)==Some(value)))
+}
+
 impl NativeSession{
+    pub(in crate::native_session) fn original_character(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.output_only||self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(2))||
+            self.source.reader.authority()!=AuthorityState::Authorized||q["namespace"]!=self.source.namespace()||
+            q["revision"]!=self.source.revision()||q["expected"]!=self.source.revision(){
+            return Err("E_PERMISSION: open the exact authorized original Methodology before promoting a retained candidate".into());
+        }
+        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"namespace"|"revision"|"expected"|
+            "selection"|"route"|"identity"|"consumerRevision"|"budget"))){
+            return Err("E_PERMISSION: original promotion accepts only the selected construction and authorized destination".into());
+        }
+        let operation=operative::field(q,"operation")?;
+        if !matches!(operation,"prepare"|"start"|"inspect"|"advance"|"cancel"|"preview"){
+            return Err("E_OPERATION: original Character construction".into());
+        }
+        let selection=&q["selection"];
+        if selection["namespace"]!=self.source.namespace()||selection["revision"]!=self.source.revision()||
+            selection["task"].as_str().is_none_or(str::is_empty)||selection["checkpoint"].as_str().is_none_or(str::is_empty)||
+            selection["stage"].as_u64().is_none()||selection["index"].as_u64().is_none(){
+            return Err("E_SCOPE: exact selected retained Methodology candidate".into());
+        }
+        // The signed K02 purpose is inspected rather than inferring the
+        // methodology from an output image or a host-supplied label alone.
+        let export=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: original Methodology profile")?;
+        let profile_id=export.object.to_string();
+        let profile=self.source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: original Methodology profile record")?;
+        if profile["payload"]["data"]["methodology"]["purpose"]["title"]!="Character Creation"{
+            if operation=="prepare"{return Ok(json!({"available":false,"reason":"The selected Methodology is not Character Creation."}));}
+            return Err("E_TYPE: Character promotion requires the actual Character Creation Methodology".into());
+        }
+        let Some(config)=self.task_runtime.as_ref().and_then(|host|host.get("originalCharacter")).filter(|v|v["grant"]==true)else{
+            if operation=="prepare"{return Ok(json!({"available":false,"reason":"No independently authorized File Creator route for this result."}));}
+            return Err("E_PERMISSION: original Character host handoff grant is absent".into());
+        };
+        let routes=config["routes"].as_object().ok_or("E_TYPE: original Character route catalog")?;
+        if routes.len()>256{return Err("E_RESOURCE: original Character route frontier".into());}
+        let mut available=Vec::new();
+        for(key,route)in routes{
+            b.branch()?;
+            if !promotion_selection_equal(&route["selection"],selection){continue;}
+            let creator=&route["creator"];
+            let configuration=&creator["options"]["taskRuntime"]["creator"];
+            let source_key=operative::field(route,"evidenceKey")?;
+            let source=super::evidence::actual_source(configuration,source_key,self.now)?;
+            let target_key=operative::field(route,"target")?;
+            let target=configuration["targets"].get(target_key).ok_or("E_PERMISSION: exact original Character target grant")?;
+            if configuration["retainedMethodologyGrant"]!=true||configuration["constructionGrant"]!=true||configuration["executionAuthorized"]!=true||
+                source["kind"]!="retained-methodology-candidate"||source["methodologyKind"]!="Character Creation"||
+                !promotion_selection_equal(&source["selection"],selection)||source["digest"]!=route["digest"]||
+                source["resource"]["object"]!=profile_id||source["resource"]["namespace"]!=self.source.namespace()||
+                source["resource"]["revision"]!=self.source.revision()||source["sourceFile"]!=self.path.to_str().ok_or("E_PATH: exact source file")?||
+                target["expectedRevision"].is_null()==false||target["reuseCandidate"].is_null()==false||
+                target["derivatives"].as_array().is_none_or(|rows|!rows.iter().any(|row|row=="K01"))||
+                target["publicationGrant"]!=true{
+                return Err("E_PERMISSION: original promotion route differs from its independent source or new target authority".into());
+            }
+            Digest::from_str(operative::field(route,"digest")?)?;
+            let identity=target["identity"].as_str().or_else(||target["canonicalIdentity"].as_str());
+            available.push(json!({"route":key,"title":route["title"].as_str().unwrap_or(key),"identity":identity,
+                "identityFixed":identity.is_some(),"creatorNamespace":creator["namespace"],"creatorRevision":creator["revision"]}));
+        }
+        if operation=="prepare"{
+            let result=json!({"protocol":"asterion.original-character/1","available":!available.is_empty(),"selection":selection,"routes":available,
+                "canonicalAllocation":false,"requiresIndependentPreservation":true});
+            b.output(&result)?;return Ok(result);
+        }
+        let route_key=operative::field(q,"route")?;
+        let selected=available.iter().find(|row|row["route"]==route_key).ok_or("E_PERMISSION: selected original Character route is not authorized")?;
+        let route=routes[route_key].clone();let selected=selected.clone();
+        let route_bytes=crate::native_program::value_bytes(&route,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: original Character host route")?;
+        let _route_memory=self.reserve_external(route_bytes)?;
+        let identity=operative::field(q,"identity")?.trim();
+        if identity.is_empty()||identity.chars().count()>256||identity.chars().any(char::is_control)||
+            selected["identity"].as_str().is_some_and(|fixed|fixed!=identity){
+            return Err("E_IDENTITY: actual new Character name differs from the authorized target".into());
+        }
+        if operation=="start"{
+            let (retained,_)=self.retained_methodology_source(selection,b,cancel.clone())?;
+            if retained["root"]!=route["digest"]{return Err("E_STALE: selected original design digest differs from its grant".into());}
+        }
+        let creator=&route["creator"];let mut options=creator["options"].clone();
+        if options["compute"]!=true||options["edit"]!=true||options["inspectUntrusted"]==true||options["create"].is_object(){
+            return Err("E_AUTHORITY: independent existing File Creator opening capability is required".into());
+        }
+        // Preserve the host trust roots of this workspace. The route cannot
+        // replace revocations or trust roots from the current K02 session.
+        for(key,value)in trust_options(&self.trust).as_object().ok_or("E_TYPE: actual host trust")?{options[key]=value.clone();}
+        options["revision"]=creator["revision"].clone();options["observedTime"]=json!(self.now);
+        options["accelerationQualifications"]=(*self.acceleration_qualifications).clone();
+        let requested=Self::opening_limits(&options)?;
+        let mut remaining=b.limits.clone();remaining.work=remaining.work.saturating_sub(b.work);remaining.read_bytes=remaining.read_bytes.saturating_sub(b.read_bytes);
+        remaining.output_bytes=remaining.output_bytes.saturating_sub(b.output_bytes);remaining.branches=remaining.branches.saturating_sub(b.branches);
+        remaining.memory_bytes=remaining.memory_bytes.min(self.available_memory()?);
+        let limits=requested.intersection(&remaining);
+        if limits.memory_bytes<8<<20{return Err("E_RESOURCE_EXHAUSTED: original Character Creator workspace".into());}
+        options["budget"]=serde_json::to_value(&limits)?;
+        let _child_memory=self.reserve_external(limits.memory_bytes)?;
+        let mut local=Budget::new(limits,&cancel);
+        let executed=(||->Result<(Value,Option<Box<NativeSession>>,bool)>{
+            let mut child=NativeSession::open_metered(Path::new(operative::field(creator,"path")?),&options,&mut local)?;
+            if child.source.namespace()!=operative::field(creator,"namespace")?||child.source.revision()!=operative::field(creator,"revision")?{
+                return Err("E_STALE: exact independently authorized Creator identity changed".into());
+            }
+            let configuration=child.creator_configuration()?;let creator_profile=child.creator_profile(&mut local)?;
+            let binding=&route["action"];
+            let object_id=operative::field(binding,"object")?;let action_name=operative::field(binding,"action")?;
+            if creator_profile["payload"]["content"]["executable.production"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==object_id)){
+                return Err("E_PERMISSION: promotion requires an actual File Creator production action".into());
+            }
+            let object=child.source.record("objects",object_id,&mut local)?.ok_or("E_INCOMPLETE: actual File Creator action object")?;
+            let action=object["payload"]["actions"].get(action_name).ok_or("E_REFERENT: exact authorized File Creator action")?;
+            let owned=operative::field(action,"operation")?;
+            if action["hostOperation"]!="nativeCreator"||action["derivative"]!="K01"||
+                creator_profile["payload"]["data"]["portableProviderOperations"]["K01"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==owned))||
+                !child.source.reader.manifest().manifest.exports.contains_key(owned){
+                return Err("E_PERMISSION: exact signed K01 construction action is not owned by the selected Creator".into());
+            }
+            let target_key=operative::field(&route,"target")?;let evidence_key=operative::field(&route,"evidenceKey")?;
+            if action["inputs"]["target"].as_str().is_some_and(|fixed|fixed!=target_key){return Err("E_PERMISSION: signed action fixes another destination".into());}
+            let target=&configuration["targets"][target_key];
+            if target["canonicalIdentity"].as_str().is_some_and(|fixed|fixed!=identity){return Err("E_IDENTITY: target identity changed".into());}
+            let mut objective=target["objectiveDefaults"].clone();
+            if !objective.is_object(){return Err("E_PERMISSION: exact independent Character profile contract and export policy are required".into());}
+            objective["namespace"]=target["namespace"].clone();objective["identity"]=json!(identity);objective["original"]=json!(true);
+            objective["goals"]=json!({"retainedOriginalConstruction":route["digest"],"preserveSelectedConstruction":true});
+            let mut request=json!({"target":target_key,"derivative":"K01","identity":identity,"mode":"original","objective":objective,
+                "evidence":[evidence_key],"obligations":target["obligations"],"operation":owned});
+            if let Some(fitter)=action.get("reconstructionOperation").filter(|v|v.is_string()){request["reconstructionOperation"]=fitter.clone();}
+            request["seed"]=json!(operative::digest("native-original-character-seed",&request)?);
+            let digest=operative::digest("native-creator-work-request",&request)?;
+            let job=format!("original-character-{}",&digest[..40]);
+            if operation!="start"{
+                let work=Work::open(&configuration,&job,false)?;
+                let saved=work.load(child.source.namespace(),&child.trust,&mut local)?.ok_or("E_UNAVAILABLE: no started original Character job for this selection and name")?;
+                if saved["request"]!=request||saved["requestDigest"]!=digest{return Err("E_STALE: selected original Character job differs from its frozen request".into());}
+            }
+            let mut envelope=json!({"operation":operation,"job":job});if operation=="start"{envelope["request"]=request;}
+            let mut result=child.creator(&envelope,&mut local,cancel.clone())?;
+            let preview=operation=="preview";
+            let retained_view=if preview{child.candidate_preview.take()}else if result["published"]==true{
+                let namespace=operative::field(&result["targetFile"],"namespace")?;
+                child.registered_views.remove(namespace)
+            }else{None};
+            // Reopen only through the attenuated target inspection path. Do
+            // not retain the Creator's privileged session in the K02 viewer.
+            let view=if let Some(view)=retained_view{
+                let mut inspect=trust_options(&view.trust);inspect["compute"]=json!(false);inspect["edit"]=json!(false);
+                inspect["revision"]=json!(view.source.revision());inspect["caller"]=json!("original-character-inspection");
+                inspect["budget"]=serde_json::to_value(&view.host_limits.intersection(&local.limits))?;
+                let target=NativeSession::open_metered(&view.path,&inspect,&mut local)?;
+                if target.source.namespace()!=view.source.namespace()||target.source.revision()!=view.source.revision()||target.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(1)){
+                    return Err("E_STALE: original Character inspection escaped the admitted independent target".into());
+                }
+                Some(Box::new(target))
+            }else{None};
+            result["promotion"]=json!({"route":route_key,"selection":selection,"identity":identity});
+            result["canonicalAllocation"]=json!(false);
+            local.output(&result)?;Ok((result,view,preview))
+        })();
+        settle(&local,b)?;
+        let(result,view,preview)=executed?;
+        if let Some(view)=view{
+            let extent=view.resident_bytes()?;if extent>self.available_memory()?.saturating_add(limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: original Character inspection view".into());}
+            drop(_child_memory);
+            if preview{self.candidate_preview=Some(view);}else{
+                let namespace=view.source.namespace().to_owned();self.registered_views.insert(namespace,view);
+            }
+            self.resident_bytes()?;
+        }
+        Ok(result)
+    }
     pub(in crate::native_session) fn creator_conversation_actions(&self,utterance:&str,b:&mut Budget<'_>)->Result<BTreeMap<String,Value>>{
         if self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(9))||!self.compute||!self.edit||self.signing.is_none()||
             self.task_runtime.as_ref().is_none_or(|runtime|runtime["creator"]["executionAuthorized"]!=true||runtime["creator"]["constructionGrant"]!=true){return Ok(BTreeMap::new());}
