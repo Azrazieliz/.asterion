@@ -17,13 +17,16 @@ from .construction_native import native_functions
 
 def tiling_policy(value,extent,factor):
     counts=("maximumPixels","maximumTiles","overlapPixels","cacheBlocks","compressionLevel")
-    if not isinstance(value,dict) or set(value)!=set(counts)|{"bitDepth","maximumOverlapRms","maximumOverlapAbsolute"} or any(type(value[k]) is not int or value[k]<=0 for k in counts):
+    if not isinstance(value,dict) or set(value)-{"maximumSourceTilesPerStage"}!=set(counts)|{"bitDepth","maximumOverlapRms","maximumOverlapAbsolute"} or any(type(value[k]) is not int or value[k]<=0 for k in counts):
         raise OwnedFault("invalid_resource_profile","High-resolution construction needs actual complete resource and overlap bounds")
     if value["bitDepth"] not in (8,16) or value["compressionLevel"]>9 or value["overlapPixels"]>=min(extent) or any(n%factor for n in [*extent,value["overlapPixels"]]):
         raise OwnedFault("invalid_resource_profile","High-resolution tile incidence must match the actual codec scale and conventional precision")
     if any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or value[k]<0 for k in ("maximumOverlapRms","maximumOverlapAbsolute")):
         raise OwnedFault("invalid_resource_profile","Actual independently calibrated overlap error must be finite and nonnegative")
-    return dict(value)
+    batch=value.get("maximumSourceTilesPerStage",2)
+    if type(batch) is not int or not 1<=batch<=8:
+        raise OwnedFault("invalid_resource_profile","Original-source tile batch must be between one and eight")
+    return {**value,"maximumSourceTilesPerStage":batch}
 
 
 def _request(value,replacement):
@@ -55,18 +58,18 @@ def tiled_program(profile,namespace,plan,operations):
         return resource("conditionImage",codec=codec,maximumSourceBytes=C(plan["maximum_source_bytes"]),
             maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]),
             conditioningChannels=C(plan["source_conditioning_channels"]),window=window)
-    def exact_tile(codec,origin):
+    def exact_tile(codec,origin,extent=None):
         return resource("conditionImage",codec=codec,mode=C("exact-source-tile"),
             maximumSourceBytes=C(plan["maximum_source_bytes"]),maximumPixels=C(p["maximumPixels"]),
-            conditioningExtent=C([width,height]),conditioningChannels=C(plan["source_conditioning_channels"]),
+            conditioningExtent=C([width,height]) if extent is None else extent,conditioningChannels=C(plan["source_conditioning_channels"]),
             window=C(None),origin=origin)
     # Never silently fall through to complete original decoding. The admitted
     # native source codecs have actual bounded resource implementations.
     codec_for=lambda mime:T(Q("eq",mime,C("image/png")),C("png"),T(Q("eq",mime,C("image/jpeg")),C("jpeg"),
         Require(Q("eq",mime,C("image/webp")),C("webp"),"supported-bounded-original-image-codec")))
-    def scaled_tile(codec,origin,canvas):
+    def scaled_tile(codec,origin,canvas,extent=None):
         return resource("conditionImage",codec=codec,mode=C("scaled-source-tile"),maximumSourceBytes=C(plan["maximum_source_bytes"]),
-            maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]),conditioningChannels=C(plan["source_conditioning_channels"]),
+            maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]) if extent is None else extent,conditioningChannels=C(plan["source_conditioning_channels"]),
             window=C(None),origin=origin,outputCanvas=canvas)
 
     defaults={name:T(Q("eq",G(captured,"/"+name,C(None)),C(None)),C(value),G(captured,"/"+name)) for name,value in plan["request_defaults"].items()}
@@ -159,30 +162,54 @@ def tiled_program(profile,namespace,plan,operations):
         ("x",A("max",C(0.),A("min",C(lw-1.),A("sub",A("mul",A("div",A("add",V("x"),A("mul",C(factor),A("add",Z("rem",V("pixel"),C(lw)),C(.5)))),G(state,"/width")),C(lw)),C(.5))))),
         ("y",A("max",C(0.),A("min",C(lh-1.),A("sub",A("mul",A("div",A("add",V("y"),A("mul",C(factor),A("add",Z("div",V("pixel"),C(lw)),C(.5)))),G(state,"/height")),C(lh)),C(.5)))))],
         call("sample",G(state,"/overview"),V("channel"),V("x"),V("y"))),"element"))
-    # Read each correction tile at the actual original resolution. The
-    # model sees native source detail; final masked composition is a separate
-    # retained-source operation, independent of the model's locality claims.
+    # Decode one contiguous band for several neighboring detail tiles.
+    # This avoids reopening the entropy stream for every overlapping tile.
+    # A band is admitted and used only within one authenticated task stage;
+    # neither its decoded canvas nor a duplicate source authority persists.
     edit=G(state,"/edit",C(None))
-    exact=L([("handle",G(state,"/source/handle")),
-        ("original",exact_tile(codec_for(G(state,"/source/native/mime")),List(V("x"),V("y"))))],
-        Require(Both(Q("eq",G(V("original"),"/sourceSha256"),G(state,"/source/sha256")),
-            Q("eq",G(V("original"),"/native/width"),G(state,"/width")),
-            Q("eq",G(V("original"),"/native/height"),G(state,"/height")),
-            Q("eq",G(V("original"),"/native/otherColorMetadata"),C(False)),
-            Q("le",G(V("original"),"/native/sourceBitDepth"),C(p["bitDepth"]))),
-            V("original"),"authenticated-exact-source-samples-and-admitted-color-precision"))
-    # Reconstruction uses local reference pixels at the requested global
-    # scale; creative-reference uses the independent global composition.
     source=G(state,"/source",C(None))
+    has_local_reference=Both(Q("ne",source,C(None)),Q("eq",G(state,"/referenceMode"),C("reconstruction")))
     same_extent=Both(Q("eq",G(source,"/native/width"),G(state,"/width")),Q("eq",G(source,"/native/height"),G(state,"/height")))
-    reference_detail=L([("handle",G(source,"/handle")),
-        ("local",T(same_extent,exact_tile(codec_for(G(source,"/native/mime")),List(V("x"),V("y"))),
-            scaled_tile(codec_for(G(source,"/native/mime")),List(V("x"),V("y")),List(G(state,"/width"),G(state,"/height")))))],
-        Require(Both(Q("eq",G(V("local"),"/sourceSha256"),G(source,"/sha256")),
-            Q("eq",G(V("local"),"/native/width"),G(source,"/native/width")),
-            Q("eq",G(V("local"),"/native/height"),G(source,"/native/height"))),G(V("local"),"/pixels"),"authenticated-reference-local-detail"))
-    detail_condition=T(Q("eq",source,C(None)),C(None),T(Q("eq",G(state,"/referenceMode"),C("reconstruction")),
-        T(Q("eq",edit,C(None)),reference_detail,G(V("exact"),"/pixels")),C(None)))
+    band_width=Z("add",C(width),Z("mul",Z("sub",V("batchCount"),C(1)),C(sx)))
+    band_origin=List(Z("mul",Z("rem",G(state,"/index"),G(state,"/columns")),C(sx)),Z("mul",Z("div",G(state,"/index"),G(state,"/columns")),C(sy)))
+    band=L([("handle",G(source,"/handle")),
+        ("origin",band_origin),("extent",List(band_width,C(height))),
+        ("decoded",T(same_extent,exact_tile(codec_for(G(source,"/native/mime")),V("origin"),V("extent")),
+            scaled_tile(codec_for(G(source,"/native/mime")),V("origin"),List(G(state,"/width"),G(state,"/height")),V("extent")))),
+        ("decoded",Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(source,"/sha256")),
+            Q("eq",G(V("decoded"),"/native/width"),G(source,"/native/width")),
+            Q("eq",G(V("decoded"),"/native/height"),G(source,"/native/height"))),
+            V("decoded"),"authenticated-reference-local-source-band"))],
+        R(origin=V("origin"),extent=V("extent"),decoded=V("decoded")))
+    define("sourceBand",["state","batchCount"],T(has_local_reference,band,C(None)))
+
+    # Split the actual channel-major native values using absolute coordinates,
+    # including the identical replicated padding of the shared projection.
+    tensor=V("tensor");source_band=V("sourceBand")
+    band_w=At(G(source_band,"/extent"),C(0))
+    offset=Z("sub",V("tileX"),At(G(source_band,"/origin"),C(0)))
+    scalar_index=Z("add",Z("mul",Z("div",V("item"),C(width*height)),Z("mul",band_w,C(height))),
+        Z("add",Z("mul",Z("div",Z("rem",V("item"),C(width*height)),C(width)),band_w),
+            Z("add",offset,Z("rem",V("item"),C(width)))))
+    sliced=L([
+        ("channels",At(G(tensor,"/shape"),C(1))),
+        ("admission",Require(Both(Q("ge",offset,C(0)),Q("le",Z("add",offset,C(width)),band_w),
+            Q("eq",G(tensor,"/shape"),List(C(1),V("channels"),C(height),band_w)),
+            Q("eq",Len(G(tensor,"/values")),Z("mul",V("channels"),Z("mul",band_w,C(height))))),C(True),
+            "complete-bounded-original-band-and-tile-incidence"))],
+        Merge(tensor,R(shape=List(C(1),V("channels"),C(height),C(width)),
+            values=Map(Range(C(0),Z("mul",V("channels"),C(width*height))),At(G(tensor,"/values"),scalar_index)))))
+    define("sliceSourceBand",["tensor","sourceBand","tileX"],sliced)
+    local_band=V("sourceBand")
+    exact=Require(Both(Q("ne",local_band,C(None)),same_extent,
+            Q("eq",G(local_band,"/decoded/native/otherColorMetadata"),C(False)),
+            Q("le",G(local_band,"/decoded/native/sourceBitDepth"),C(p["bitDepth"]))),
+        R(sourceSha256=G(local_band,"/decoded/sourceSha256"),native=G(local_band,"/decoded/native"),
+            pixels=call("sliceSourceBand",G(local_band,"/decoded/pixels"),local_band,V("x")),
+            sourcePixels=call("sliceSourceBand",G(local_band,"/decoded/sourcePixels"),local_band,V("x"))),
+        "authenticated-exact-source-samples-and-admitted-color-precision")
+    detail_condition=T(Q("eq",local_band,C(None)),C(None),
+        T(Q("eq",edit,C(None)),call("sliceSourceBand",G(local_band,"/decoded/pixels"),local_band,V("x")),G(V("exact"),"/pixels")))
     overlaps=Both(Q("lt",At(region,C(0)),Z("add",V("x"),C(width))),
         Q("lt",V("x"),Z("add",At(region,C(0)),At(region,C(2)))),
         Q("lt",At(region,C(1)),Z("add",V("y"),C(height))),
@@ -225,7 +252,7 @@ def tiled_program(profile,namespace,plan,operations):
             correctionCandidateConstructed=V("active"),featureLocalizationRetained=Both(V("active"),feature_mode),localReferenceConditioned=Q("ne",V("localReference"),C(None))))],
         R(state=Merge(state,R(index=Z("add",G(state,"/index"),C(1)),editSource=V("editSource"),tiles=Concat(G(state,"/tiles"),List(V("tile"))),
             artifacts=Concat(G(state,"/artifacts"),List(V("artifact"))))),artifact=V("artifact")))
-    define("step",["state","scope"],step)
+    define("step",["state","scope","sourceBand"],step)
     handles=G(context,"/artifacts/artifacts")
     blocks=Map(G(state,"/tiles"),L([
         ("artifacts",Filter(G(state,"/artifacts"),Q("eq",G(V("item"),"/id"),G(V("tile"),"/id")))),
@@ -234,7 +261,7 @@ def tiled_program(profile,namespace,plan,operations):
             Q("eq",G(V("item"),"/sha256"),G(V("tile"),"/sha256")),Q("eq",G(V("item"),"/bytes"),G(V("artifact"),"/size")))))],
         R(retained=At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),"journal-authenticated-exact-generated-image-tile"),C(0)))),"tile")
     final=native_result(profile,namespace,plan,payload=R(width=G(state,"/width"),height=G(state,"/height"),native2D=C(True),nativeTiles=G(state,"/tiles")),
-        construction=R(scope=V("scope"),overview=G(state,"/overview"),source=G(state,"/source"),tiles=G(state,"/tiles"),tileExtent=C([width,height]),
+        construction=R(scope=V("scope"),overview=G(state,"/overview"),source=G(state,"/source"),tiles=G(state,"/tiles"),tileExtent=C([width,height]),sourceTraversal=C("bounded-horizontal-band-per-stage"),maximumSourceTilesPerStage=C(p["maximumSourceTilesPerStage"]),
             overlap=C(overlap),referenceMode=G(state,"/referenceMode"),editSelection=G(state,"/edit",C(None)),editSourceMetadata=G(state,"/editSource",C(None)),globalNativeConditioning=G(state,"/condition/retained"),knowledgeCooperation=G(state,"/knowledge/retained"),exportVerification=G(V("png"),"/metadata"),
             acquisition=C(plan["acquisition"]),monolithicInferenceEquivalenceAsserted=C(False),independentHighResolutionIdentityAndArtisticAcceptance=C("pending")),
         encoded=V("png"),format_="png",medium="media:image")
@@ -246,11 +273,16 @@ def tiled_program(profile,namespace,plan,operations):
         ("state",T(first,call("initialize",request),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.high-resolution-continuation/1")),Q("eq",G(prior,"/scope"),V("scope"))),
             G(prior,"/image"),"authenticated-image-continuation-and-exact-dependency-scope"))),
         ("complete",Both({"op":"not","value":first},Q("eq",G(state,"/index"),G(state,"/count")))),
-        ("step",T(Either(first,V("complete")),R(state=state,artifact=C(None)),call("step",state,V("scope")))),
+        ("batchCount",T(Either(first,V("complete")),C(0),T(has_local_reference,
+            minimum(C(p["maximumSourceTilesPerStage"]),minimum(Z("sub",G(state,"/columns"),Z("rem",G(state,"/index"),G(state,"/columns"))),
+                maximum(C(1),Z("add",C(1),Z("div",maximum(C(0),Z("sub",Z("div",C(p["maximumPixels"]),C(height)),C(width))),C(sx)))))),C(1)))),
+        ("sourceBand",T(Q("gt",V("batchCount"),C(0)),call("sourceBand",state,V("batchCount")),C(None))),
+        ("step",Fold(Range(C(0),V("batchCount")),R(state=state,artifact=C(None)),
+            call("step",G(V("acc"),"/state"),V("scope"),V("sourceBand")))),
         ("result",T(V("complete"),finish,R(state=C("high-resolution-candidate-in-progress"),objects=C([]),outputs=C([]),
             artifacts=G(V("step"),"/state/artifacts"),completedTiles=G(V("step"),"/state/index"),totalTiles=G(state,"/count"))))],
         R(protocol=C("asterion.continuation/1"),status=T(V("complete"),C("completed"),C("yielded")),
-            phase=T(V("complete"),C("complete-native-tiled-image"),T(first,C("retained-global-image-composition"),C("retained-native-image-detail"))),
+            phase=T(V("complete"),C("complete-native-tiled-image"),T(first,C("retained-global-image-composition"),C("retained-native-image-detail-band"))),
             nativeState=V("result"),continuation=T(V("complete"),C(None),R(schema=C("asterion.high-resolution-continuation/1"),scope=V("scope"),image=G(V("step"),"/state"))),
             retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))
     authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),Q("eq",G(context,"/protocol"),C("asterion.task-context/1")),Q("eq",G(context,"/authenticated"),C(True)),
