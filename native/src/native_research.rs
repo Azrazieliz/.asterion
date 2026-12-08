@@ -499,6 +499,9 @@ impl NativeSession{
         self.research_plan(c,s,b,cancel)
     }
     pub(super) fn research(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if q.get("namespace").is_some_and(|v|v!=self.source.namespace())||q.get("consumerRevision").is_some_and(|v|v!=self.source.revision()){
+            return Err("E_STALE: contextual research receiver pin changed".into());
+        }
         let c=self.research_configuration()?;let id=label(q,"run",128)?;
         if id=="research-preferences"{return Err("E_PERMISSION: reserved research preference checkpoint".into());}
         let op=label(q,"operation",64)?;let work=Work::open(&c,&id,!matches!(op.as_str(),"inspect"|"hostPreflight"|"receiptDigest"|"sourceHostPreflight"|"captureDigest"|"captureStatus"|"sourceRequirements"|"canonicalHostPreflight"|"canonicalReceiptDigest"))?;

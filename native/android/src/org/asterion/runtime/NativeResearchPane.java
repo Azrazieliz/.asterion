@@ -6,324 +6,424 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.view.View;
 import android.widget.*;
-import java.io.Closeable;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.security.MessageDigest;
+import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Contextual E09 workspace. The durable native report is the only proposal,
- * selection and admission authority. UI preferences cannot assign CH/SE IDs. */
-final class NativeResearchPane implements Closeable {
-    private static final String PROTOCOL="asterion.native-research/1";
-    private static final int PAGE=8;
-    private static final long PREVIEW_BYTES=32L*1024*1024;
+/** Owner-facing research inside the existing native document workspace.
+ * Decisions are bound to the displayed proposal and exact durable sequence.
+ * No generated thumbnail, search label or UI inference verifies an identity. */
+final class NativeResearchPane implements AutoCloseable {
     private final View view;
     private final NativePackage file;
     private final ExecutorService worker;
     private final Consumer<Exception> failure;
+    private AlertDialog dialog,launch;
+    private LinearLayout body;
+    private JSONObject state,scope;
+    private int candidateIndex,portraitIndex;
+    private volatile int displayGeneration;
     private volatile boolean closed;
-    private AlertDialog launch;
-    private Panel current;
+    private boolean busy;
+    private Bitmap displayed;
+    private ImageView image;
+    private String viewedHash;
+    private Button includeChoice;
+    private boolean previewPending;
     NativeResearchPane(View view,NativePackage file,ExecutorService worker,Consumer<Exception> failure){
         this.view=view;this.file=file;this.worker=worker;this.failure=failure;
     }
     private Context context(){return view.getContext();}
     private LinearLayout column(){LinearLayout layout=new LinearLayout(context());layout.setOrientation(1);return layout;}
-    private TextView text(LinearLayout layout,String value){
-        TextView t=new TextView(context());t.setText(value);t.setTextIsSelectable(true);layout.addView(t);return t;
-    }
-    private Button button(LinearLayout layout,String title,Runnable run){
-        Button b=new Button(context());b.setAllCaps(false);b.setText(title);b.setOnClickListener(v->run.run());layout.addView(b);return b;
-    }
-    private EditText field(LinearLayout layout,String label,String initial){
-        text(layout,label);EditText e=new EditText(context());e.setSingleLine(true);e.setText(initial);e.setContentDescription(label);layout.addView(e);return e;
-    }
-    private CheckBox checkbox(LinearLayout layout,String label,boolean checked){
-        CheckBox b=new CheckBox(context());b.setText(label);b.setChecked(checked);layout.addView(b);return b;
-    }
-    private Spinner spinner(LinearLayout layout,String label,ArrayList<String> labels){
-        text(layout,label);Spinner s=new Spinner(context());ArrayAdapter<String> a=new ArrayAdapter<>(context(),android.R.layout.simple_spinner_item,labels);
-        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);s.setAdapter(a);s.setContentDescription(label);layout.addView(s);return s;
-    }
+    private TextView text(LinearLayout layout,String value){TextView t=new TextView(context());t.setText(value);t.setTextIsSelectable(true);layout.addView(t);return t;}
+    private Button button(LinearLayout layout,String label,Runnable action){Button b=new Button(context());b.setAllCaps(false);b.setText(label);b.setOnClickListener(v->action.run());layout.addView(b);return b;}
+    private EditText field(LinearLayout layout,String hint){EditText e=new EditText(context());e.setSingleLine(true);e.setHint(hint);layout.addView(e);return e;}
     private static JSONArray rows(JSONObject value,String name){JSONArray a=value==null?null:value.optJSONArray(name);return a==null?new JSONArray():a;}
-    private static JSONObject object(JSONObject value,String name){JSONObject a=value==null?null:value.optJSONObject(name);return a==null?new JSONObject():a;}
+    private static JSONObject obj(JSONObject value,String name){JSONObject o=value==null?null:value.optJSONObject(name);return o==null?new JSONObject():o;}
     private static JSONObject copy(JSONObject value)throws Exception{return new JSONObject(value.toString());}
-    private static String hex(byte[] bytes){StringBuilder s=new StringBuilder(bytes.length*2);for(byte b:bytes)s.append(String.format(Locale.ROOT,"%02x",b&255));return s.toString();}
     private void error(Exception e){if(!closed)failure.accept(e);}
-    private JSONObject request(JSONObject scope,String run,String operation,JSONObject fields)throws Exception{
-        JSONObject q=new JSONObject().put("method","nativeResearch").put("operation",operation).put("run",run)
-            .put("namespace",scope.getString("namespace")).put("consumerRevision",scope.getString("revision"));
-        if(fields!=null)for(java.util.Iterator<String> it=fields.keys();it.hasNext();){String key=it.next();q.put(key,fields.get(key));}
-        JSONObject result=new JSONObject(file.request(q.toString()));
-        if(!PROTOCOL.equals(result.optString("protocol"))||!run.equals(result.optString("run"))||result.optLong("sequence",-1)<0)
-            throw new IOException("E_INTEGRITY: actual research checkpoint identity");
+    private JSONObject request(JSONObject request)throws Exception{
+        if(scope==null||!file.hasResearchWorkspace())throw new IOException("E_AUTHORITY: exact research opening capability required");
+        request.put("namespace",scope.getString("namespace")).put("consumerRevision",scope.getString("revision"));
+        JSONObject result=new JSONObject(file.request(request.put("method","nativeResearch").toString()));
+        if(!"asterion.native-research/1".equals(result.optString("protocol"))||!request.getString("run").equals(result.optString("run"))||result.optLong("sequence",-1)<0)
+            throw new IOException("E_INTEGRITY: exact native research result");
         return result;
     }
-    void open(JSONObject scope){
+    private JSONObject capability()throws Exception{
+        JSONObject actual=new JSONObject(file.request("{\"method\":\"capabilities\"}")).getJSONObject("research");
+        if(!file.hasResearchWorkspace()||!"asterion.research-view/1".equals(actual.optString("protocol"))||!actual.optBoolean("available"))
+            throw new IOException("E_AUTHORITY: actual E09 research and host opening grant required");
+        return actual;
+    }
+    private boolean sameScope(JSONObject actual,JSONObject expected){
+        return expected!=null&&"asterion.research-view/1".equals(expected.optString("protocol"))&&expected.optBoolean("available")
+            &&actual.optString("namespace").equals(expected.optString("namespace"))&&actual.optString("revision").equals(expected.optString("revision"));
+    }
+    private boolean reviewAllowed(){
+        return scope!=null&&scope.optBoolean("ownerSubmission")&&state!=null&&"review".equals(state.optString("phase"))&&!state.optBoolean("recoveryRequiresReplan");
+    }
+    void open(){open(null);}
+    void open(JSONObject requested){
+        if(closed||busy)return;busy=true;
+        worker.execute(()->{try{
+            JSONObject actual=capability();
+            if(requested!=null&&!sameScope(actual,requested))throw new IOException("E_STALE: contextual research receiver changed");
+            view.post(()->{busy=false;if(closed)return;scope=actual;launchForm();});
+        }catch(Exception e){view.post(()->{busy=false;error(e);});}});
+    }
+    private void launchForm(){
+        if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();
+        LinearLayout form=column();EditText ref=field(form,"Series title or exact SE identifier"),locale=field(form,"Research language/locale");
+        locale.setText(java.util.Locale.getDefault().toLanguageTag());EditText resume=field(form,"Existing research run ID (to reopen)");
+        text(form,"Research suggestions do not establish canonical or operational Knowledge. Owner review and admission remain separately authorized.");
+        ScrollView scroll=new ScrollView(context());scroll.addView(form);
+        AlertDialog chooser=new AlertDialog.Builder(context()).setTitle("Series and Character research").setView(scroll)
+            .setPositiveButton("Add series",null).setNeutralButton("Update Characters",null).setNegativeButton("Reopen run",null).create();
+        launch=chooser;chooser.setOnDismissListener(d->{if(launch==chooser)launch=null;});
+        chooser.setOnShowListener(d->{
+            chooser.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                String reference=ref.getText().toString().trim(),language=locale.getText().toString().trim();
+                if(reference.isEmpty()||language.isEmpty()){ref.setError("Actual reference and evidence language are required");return;}
+                chooser.dismiss();start("add-series",reference,language,null);
+            });
+            chooser.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
+                String reference=ref.getText().toString().trim(),language=locale.getText().toString().trim();
+                if(reference.isEmpty()||language.isEmpty()){ref.setError("Exact existing SE and evidence language are required");return;}
+                chooser.dismiss();start("update-characters",reference,language,null);
+            });
+            chooser.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v->{
+                String retained=resume.getText().toString().trim();
+                if(retained.isEmpty()){resume.setError("Enter the actual retained research run ID");return;}
+                chooser.dismiss();start(null,null,null,retained);
+            });
+        });chooser.show();
+    }
+    private void start(String mode,String reference,String locale,String retained){
+        if(busy||closed)return;busy=true;
+        worker.execute(()->{try{
+            JSONObject q=new JSONObject().put("run",retained==null?"research-"+UUID.randomUUID():retained).put("operation",retained==null?"start":"inspect");
+            if(retained==null){q.put("mode",mode).put("reference",reference).put("locale",locale);if("update-characters".equals(mode))q.put("series",reference);}
+            JSONObject actual=request(q);view.post(()->{busy=false;show(actual);});
+        }catch(Exception e){view.post(()->{busy=false;error(e);});}});
+    }
+    void show(JSONObject actual){
         if(closed)return;
-        try{
-            if(!"asterion.research-view/1".equals(scope.optString("protocol"))||!scope.optBoolean("available"))throw new IOException("Actual E09 research capability is unavailable.");
-            if(launch!=null)launch.dismiss();if(current!=null)current.dialog.dismiss();
-            final JSONObject pinned=copy(scope);
-            LinearLayout content=column();ArrayList<String> modes=new ArrayList<>();modes.add("Investigate a new series");modes.add("Update characters in an existing SE");
-            Spinner mode=spinner(content,"Research objective",modes);
-            EditText reference=field(content,"Series title or exact existing SE identifier","");
-            EditText locale=field(content,"Evidence language",Locale.getDefault().toLanguageTag());
-            EditText previous=field(content,"Resume existing research run (optional)","");
-            TextView detail=text(content,"Research suggestions are not owner decisions. Canonical admission is a separate authorized operation.");
-            ScrollView scroll=new ScrollView(context());scroll.addView(content);
-            AlertDialog dialog=new AlertDialog.Builder(context()).setTitle("Series and character research").setView(scroll).setNegativeButton("Close",null).setPositiveButton("Open research",null).create();
-            launch=dialog;
-            dialog.setOnDismissListener(d->{if(launch==dialog)launch=null;});
-            dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-                String resume=previous.getText().toString().trim(),value=reference.getText().toString().trim(),language=locale.getText().toString().trim();
-                boolean update=mode.getSelectedItemPosition()==1;
-                if(resume.isEmpty()&&(value.isEmpty()||language.isEmpty())){detail.setText("Enter the actual series reference and evidence language.");return;}
-                String run=resume.isEmpty()?"research-"+UUID.randomUUID():resume;
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
-                worker.execute(()->{try{
-                    JSONObject fields=new JSONObject();
-                    if(resume.isEmpty()){fields.put("mode",update?"update-characters":"add-series").put("reference",value).put("locale",language);
-                        if(update)fields.put("series",value);}
-                    JSONObject result=request(pinned,run,resume.isEmpty()?"start":"inspect",fields);
-                    view.post(()->{if(closed||launch!=dialog)return;dialog.dismiss();show(pinned,result);});
-                }catch(Exception e){view.post(()->{if(!closed&&launch==dialog){dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);detail.setText(String.valueOf(e.getMessage()));}});}});
-            }));dialog.show();
+        if(!"asterion.native-research/1".equals(actual.optString("protocol"))||actual.optString("run").isEmpty()||actual.optLong("sequence",-1)<0){error(new IOException("E_INTEGRITY: exact native research report required"));return;}
+        if(scope==null){if(busy)return;busy=true;worker.execute(()->{try{JSONObject grant=capability();view.post(()->{busy=false;if(closed)return;scope=grant;show(actual);});}catch(Exception e){view.post(()->{busy=false;error(e);});}});return;}
+        if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();state=actual;candidateIndex=0;portraitIndex=0;
+        ScrollView scroll=new ScrollView(context());body=column();scroll.addView(body);
+        dialog=new AlertDialog.Builder(context()).setTitle("Native research and owner selection").setView(scroll).setNegativeButton("Close",null).create();
+        final AlertDialog current=dialog;
+        current.setOnDismissListener(d->{if(dialog==current){displayGeneration++;clearImage();dialog=null;body=null;}});current.show();render();
+    }
+    private void clearImage(){viewedHash=null;includeChoice=null;previewPending=false;if(image!=null)image.setImageDrawable(null);image=null;if(displayed!=null){displayed=null;ForeignMemory.collect();}}
+    private void send(String operation,JSONObject fields){
+        if(closed||busy||state==null)return;
+        if(("select".equals(operation)||"placement".equals(operation)||"submit".equals(operation))&&!reviewAllowed()){error(new IOException("E_AUTHORITY: owner review is not currently authorized"));return;}
+        if("admit".equals(operation)&&(scope==null||!scope.optBoolean("canonicalAdmission"))){error(new IOException("E_AUTHORITY: canonical admission is not currently authorized"));return;}
+        final JSONObject q;
+        try{q=fields==null?new JSONObject():copy(fields);q.put("operation",operation).put("run",state.getString("run"))
+            .put("expectedSequence",state.getLong("sequence")).put("proposalDigest",state.opt("proposalDigest"));}
+        catch(Exception e){error(e);return;}
+        final AlertDialog current=dialog;
+        busy=true;render();
+        worker.execute(()->{try{
+            JSONObject actual=request(q);
+            view.post(()->{busy=false;if(closed||dialog!=current||!current.isShowing())return;state=actual;render();});
+        }catch(Exception e){view.post(()->{busy=false;if(closed)return;error(e);if(dialog==current&&current.isShowing())render();});}});
+    }
+    private Button action(String title,Runnable run){Button b=button(body,title,run);b.setEnabled(!busy);return b;}
+    private void confirm(String title,String message,Runnable run){final AlertDialog current=dialog;final long sequence=state==null?-1:state.optLong("sequence",-1);new AlertDialog.Builder(context()).setTitle(title).setMessage(message).setPositiveButton("Confirm",(d,w)->{if(!closed&&!busy&&dialog==current&&state!=null&&sequence==state.optLong("sequence",-2))run.run();else error(new IOException("E_CONFLICT: inspect the current native checkpoint again"));}).setNegativeButton("Cancel",null).show();}
+    private void render(){
+        displayGeneration++;clearImage();if(body==null)return;body.removeAllViews();
+        String phase=state.optString("phase");text(body,"Run "+state.optString("run")+" · "+phase+" · "+state.optLong("sequence"));
+        text(body,obj(state,"objective").optString("reference"));
+        text(body,"Research and selection do not themselves establish operational Knowledge.");
+        if(state.optBoolean("boundedFrontierExhausted"))text(body,"Bounded investigation frontier exhausted; this is not proof of complete research.");
+        if(!state.isNull("boundedStop"))text(body,String.valueOf(state.opt("boundedStop")));
+        if("awaiting-host".equals(phase))text(body,"Authenticated discovery/acquisition receipt is pending.");
+        if(state.optBoolean("recoveryRequiresReplan"))text(body,"Original source recovery requires replanning before owner review.");
+        if(state.optBoolean("constructionQueueRenewalRequired"))text(body,"Construction queue source authority must be renewed.");
+        if(rows(state,"sourceRecovery").length()>0)text(body,"Retained original source recovery: "+rows(state,"sourceRecovery"));
+        if(rows(state,"withdrawnSelections").length()>0)text(body,"Withdrawn selections: "+rows(state,"withdrawnSelections"));
+        if(!state.isNull("admission")){
+            JSONObject admission=obj(state,"admission");text(body,"Canonical outcome: local write "+state.optBoolean("canonicalWrite")+" · external write "+state.optBoolean("externalCanonicalWrite"));
+            if(!admission.isNull("blocked"))text(body,"Canonical admission blocked: "+admission.opt("blocked"));
+            JSONObject series=obj(admission,"series");if(series.has("canonicalId"))text(body,series.optString("canonicalId")+" · "+series.optString("canonicalName"));
+            text(body,obj(admission,"characters").length()+" actual Character admission records; operational construction remains separate.");
+        }
+        if(busy){text(body,"Working on the next bounded native stage.");button(body,"Interrupt stage",file::cancel);return;}
+        if("review".equals(phase)){
+            JSONObject proposal=obj(state,"proposal");JSONArray candidates=rows(proposal,"candidates");
+            if(candidates.length()>0){
+                candidateIndex=Math.min(candidateIndex,candidates.length()-1);
+                JSONObject candidate=candidates.optJSONObject(candidateIndex);JSONArray portraits=rows(candidate,"portraits");
+                portraitIndex=Math.min(portraitIndex,Math.max(0,portraits.length()-1));
+                JSONObject portrait=portraits.optJSONObject(portraitIndex);
+                text(body,"Character "+(candidateIndex+1)+" of "+candidates.length());
+                if(portrait!=null){
+                    image=new ImageView(context());image.setAdjustViewBounds(true);image.setMaxHeight(640);body.addView(image,new LinearLayout.LayoutParams(-1,-2));
+                    TextView visual=text(body,"Reading actual retained original…");
+                    previewPending=true;preview(portrait,image,visual,displayGeneration);
+                    text(body,"Original "+(portraitIndex+1)+" of "+portraits.length()+" · "+(portrait.optBoolean("identityVerified")?"native identity witness":"identity unverified"));
+                    if(file.hasResearchCalibration())action("Prepare independent calibration case",()->calibrationCases(candidate,portrait));
+                    if(portraits.length()>1){
+                        action("Previous original",()->{portraitIndex=(portraitIndex+portraits.length()-1)%portraits.length();render();});
+                        action("Next original",()->{portraitIndex=(portraitIndex+1)%portraits.length();render();});
+                    }
+                }else text(body,"No original portrait available. Visual identity is unresolved.");
+                text(body,candidate.optString("name")+" · "+candidate.optString("classification","unresolved"));
+                text(body,"Affiliations: "+candidate.opt("affiliations")+"\nContinuity: "+candidate.opt("continuity")+"\nIdentity: "+candidate.opt("identityConfidence"));
+                text(body,"Owner decision: "+obj(state,"decisions").optString(candidate.optString("key"),"undecided"));
+                if(candidate.optBoolean("previouslyExcluded"))text(body,"Previously excluded by the owner; current selection remains explicit.");
+                // The exact original must finish loading (or fail
+                // explicitly) before an inclusion choice becomes available.
+                if(reviewAllowed()){
+                    includeChoice=action("Include — choose identity",()->chooseIdentity(candidate,portrait));
+                    includeChoice.setEnabled(!busy&&!previewPending);
+                    action("Exclude",()->confirm("Exclude Character",candidate.optString("name"),()->select(candidate,"exclude",null)));
+                    action("Undecided",()->select(candidate,"undecided",null));
+                }
+                action("Inspect source assertions and conflicts",()->new AlertDialog.Builder(context()).setTitle("Retained evidence")
+                    .setMessage(String.valueOf(candidate.opt("evidence"))+"\nUnresolved: "+candidate.opt("unresolved")).setPositiveButton("Close",null).show());
+                action("Previous Character",()->{candidateIndex=(candidateIndex+candidates.length()-1)%candidates.length();portraitIndex=0;render();});
+                action("Next Character",()->{candidateIndex=(candidateIndex+1)%candidates.length();portraitIndex=0;render();});
+                action("Jump to roster page",()->chooseRosterPage(candidates,candidateIndex/8));
+            }
+            JSONArray stale=rows(state,"staleSelections");
+            if(stale.length()>0){
+                text(body,"Changed roster evidence requires renewed selection: "+stale.length());
+                if(reviewAllowed())action("Withdraw a prior changed selection",()->{
+                    ArrayList<String> keys=new ArrayList<>();for(int i=0;i<stale.length();i++)keys.add(stale.optString(i));
+                    choose("Withdraw previous decision",keys,index->{try{select(new JSONObject().put("key",keys.get(index)),"undecided",null);}catch(Exception e){error(e);}});
+                });
+            }
+            text(body,"Series placement: "+state.opt("placementDecision"));
+            if(reviewAllowed())action("Choose canonical series placement",this::placement);
+            action("Continue investigation",()->send("continueResearch",null));
+            if(reviewAllowed()){Button submit=action("Submit reviewed roster",()->confirm("Submit owner selection","Freeze only the reviewed decisions and placement. Undecided identities are not included.",()->send("submit",null)));submit.setEnabled(!state.isNull("placementDecision")&&rows(state,"staleSelections").length()==0);}
+            if(state.optBoolean("recoveryRequiresReplan"))action("Restore original source evidence",()->send("advance",null));
+        }else if("admitted".equals(phase)||"complete".equals(phase)){
+            text(body,"Admission: "+state.opt("admission"));
+            if(state.optBoolean("constructionQueueRenewalRequired"))action("Renew original construction grants",()->send("advance",null));
+        }else if("approved".equals(phase)||"admitting".equals(phase)){
+            text(body,"Signed owner selection retained. Canonical admission is a separate authorized operation.");
+            if(scope!=null&&scope.optBoolean("canonicalAdmission"))action("Continue canonical admission",()->send("admit",null));
+            action("Restore research evidence",()->send("advance",null));
+        }else if(!"cancelled".equals(phase)){
+            action("Advance research",()->send("advance",null));
+            if("investigating".equals(phase)&&state.optJSONObject("proposal")!=null&&!state.optBoolean("recoveryRequiresReplan"))action("Review current proposal",()->send("review",null));
+            if(!"submitted".equals(phase))action("Cancel research",()->confirm("Cancel research","Keep the durable history; cancel this unsubmitted investigation.",()->send("cancel",null)));
+        }
+        action("Refresh",()->send("inspect",null));
+    }
+    private void chooseRosterPage(JSONArray candidates,int page){
+        int pages=(candidates.length()+7)/8;ArrayList<String> labels=new ArrayList<>();
+        for(int p=0;p<pages;p++)labels.add("Characters "+(p*8+1)+"–"+Math.min(candidates.length(),(p+1)*8));
+        choose("Roster pages",labels,p->{
+            ArrayList<String> entries=new ArrayList<>();int start=p*8;
+            for(int i=start;i<Math.min(candidates.length(),start+8);i++){JSONObject row=candidates.optJSONObject(i);if(row==null){entries.add("Unavailable record");continue;}entries.add(row.optString("name")+" · "+row.optString("classification","unresolved")+" · "+obj(state,"decisions").optString(row.optString("key"),"undecided"));}
+            choose("Select Character to inspect",entries,index->{candidateIndex=start+index;portraitIndex=0;render();});
+        });
+    }
+    private void choose(String title,ArrayList<String> labels,Consumer<Integer> selection){
+        if(labels.isEmpty()){error(new IOException("No actual supported alternatives"));return;}
+        new AlertDialog.Builder(context()).setTitle(title).setItems(labels.toArray(new String[0]),(d,w)->selection.accept(w)).setNegativeButton("Cancel",null).show();
+    }
+    private void select(JSONObject candidate,String decision,JSONObject choice){
+        try{JSONObject q=new JSONObject().put("decision",decision).put("keys",new JSONArray().put(candidate.getString("key")));
+            if(choice!=null)q.put("identityChoices",new JSONObject().put(candidate.getString("key"),choice));send("select",q);
         }catch(Exception e){error(e);}
     }
-    void show(JSONObject scope,JSONObject report){
-        if(closed)return;
-        try{if(current!=null)current.dialog.dismiss();current=new Panel(copy(scope),report);current.dialog.show();}
-        catch(Exception e){error(e);}
-    }
-    @Override public void close(){closed=true;if(launch!=null)launch.dismiss();if(current!=null){current.dialog.dismiss();current=null;}}
-    private final class Panel {
-        final JSONObject scope;
-        final String run;
-        final AlertDialog dialog;
-        final LinearLayout body,controls,placement,roster;
-        final TextView status,detail;
-        JSONObject report;
-        int offset=0;
-        volatile long generation=0;
-        volatile boolean active=true;
-        boolean busy=false;
-        Panel(JSONObject scope,JSONObject actual)throws Exception{
-            this.scope=scope;this.run=actual.getString("run");this.report=actual;
-            body=column();status=text(body,"");detail=text(body,"");controls=column();body.addView(controls);
-            placement=column();body.addView(placement);roster=column();body.addView(roster);
-            ScrollView scroll=new ScrollView(context());scroll.addView(body);
-            dialog=new AlertDialog.Builder(context()).setTitle("Series and character research").setView(scroll).setNegativeButton("Close",null).create();
-            dialog.setOnDismissListener(d->{active=false;generation++;if(current==this)current=null;});draw();
-        }
-        boolean live(){return active&&!closed;}
-        void change(String op,JSONObject fields){
-            if(!live()||busy)return;
-            try{
-                JSONObject pinned=fields==null?new JSONObject():copy(fields);
-                if(!"inspect".equals(op))pinned.put("expectedSequence",report.getLong("sequence"));
-                if("select".equals(op)||"placement".equals(op)||"submit".equals(op))pinned.put("proposalDigest",report.getString("proposalDigest"));
-                busy=true;setControls(false);detail.setText("Applying the selected native research operation.");
-                worker.execute(()->{try{
-                    JSONObject next=request(scope,run,op,pinned);
-                    view.post(()->{if(!live())return;busy=false;report=next;try{draw();}catch(Exception e){error(e);}});
-                }catch(Exception e){view.post(()->{if(live()){busy=false;redraw();detail.setText(String.valueOf(e.getMessage()));}});}});
-            }catch(Exception e){error(e);}
-        }
-        void setControls(boolean enabled){enableTree(controls,enabled);enableTree(placement,enabled);enableTree(roster,enabled);}
-        void enableTree(LinearLayout layout,boolean enabled){
-            for(int i=0;i<layout.getChildCount();i++){View v=layout.getChildAt(i);if(v instanceof LinearLayout)enableTree((LinearLayout)v,enabled);else if(v instanceof Button||v instanceof Spinner||v instanceof CheckBox)v.setEnabled(enabled);}
-        }
-        void draw()throws Exception{
-            if(!live())return;generation++;controls.removeAllViews();placement.removeAllViews();roster.removeAllViews();
-            String phase=report.optString("phase");JSONObject objective=object(report,"objective"),proposal=object(report,"proposal");
-            status.setText(objective.optString("reference")+" · "+phase+"\nRun: "+run+" · checkpoint "+report.getLong("sequence"));
-            String message=report.optBoolean("knowledgeOperationallyAdmitted")?"Native report records operational Knowledge admission.":"Research and owner decisions do not themselves establish operational Knowledge.";
-            if(report.optBoolean("boundedFrontierExhausted"))message+="\nThe bounded investigation frontier is exhausted, not a proof of complete research.";
-            if(!report.isNull("boundedStop"))message+="\n"+report.opt("boundedStop");
-            if("awaiting-host".equals(phase))message+="\nWaiting for the opening host's authenticated discovery/acquisition receipt.";
-            JSONObject admission=object(report,"admission");if(!admission.isNull("blocked"))message+="\nCanonical admission: "+admission.opt("blocked");
-            if(report.optBoolean("recoveryRequiresReplan"))message+="\nOriginal-source recovery requires replanning before owner review.";
-            if(report.optBoolean("constructionQueueRenewalRequired"))message+="\nConstruction queue source authority must be renewed.";
-            detail.setText(message);
-            if(rows(report,"sourceRecovery").length()>0)text(placement,"Retained source recovery: "+rows(report,"sourceRecovery").toString());
-            if(rows(report,"withdrawnSelections").length()>0)text(placement,"Withdrawn selections: "+rows(report,"withdrawnSelections").toString());
-            button(controls,"Refresh retained checkpoint",()->change("inspect",null));
-            if("investigating".equals(phase)){button(controls,"Investigate next native step",()->change("advance",null));
-                if(!report.isNull("proposal")&&!report.optBoolean("recoveryRequiresReplan"))button(controls,"Review current evidence",()->change("review",null));}
-            if("review".equals(phase)){
-                button(controls,"Continue investigating",()->change("continueResearch",null));
-                if(scope.optBoolean("ownerSubmission")){
-                    Button submit=button(controls,"Authorize reviewed series and roster",()->new AlertDialog.Builder(context()).setTitle("Submit owner decisions")
-                        .setMessage("Authorize only the retained inclusion and exclusion decisions and the selected series placement. Unreviewed candidates remain undecided. Canonical admission is separate.")
-                        .setNegativeButton("Back",null).setPositiveButton("Authorize",(d,w)->change("submit",null)).show());
-                    submit.setEnabled(!report.isNull("placementDecision")&&rows(report,"staleSelections").length()==0&&!report.optBoolean("recoveryRequiresReplan"));
+    private void calibrationCases(JSONObject candidate,JSONObject portrait){
+        if(closed||busy||state==null||!file.hasResearchCalibration()||portrait==null)return;
+        final JSONObject selected;
+        try{selected=new JSONObject().put("run",state.getString("run")).put("expectedSequence",state.getLong("sequence"))
+            .put("candidate",candidate.getString("key")).put("originalSha256",portrait.getJSONObject("source").getString("sha256"));}
+        catch(Exception e){error(e);return;}
+        busy=true;render();
+        worker.execute(()->{try{
+            JSONObject cases=file.researchCalibrationCases(selected);
+            JSONArray entries=cases.getJSONArray("cases");
+            view.post(()->{
+                busy=false;if(closed||dialog==null||!dialog.isShowing())return;render();
+                if(entries.length()==0){new AlertDialog.Builder(context()).setTitle("No retained calibration comparison")
+                    .setMessage("An actual cross-original measured comparison with retained grounded regions is required. No label or prediction has been invented.")
+                    .setPositiveButton("Close",null).show();return;}
+                ArrayList<String> labels=new ArrayList<>();
+                for(int i=0;i<entries.length();i++){
+                    JSONObject row=entries.optJSONObject(i),pair=obj(row,"sourcePair");
+                    String left=obj(pair,"left").optString("sha256"),right=obj(pair,"right").optString("sha256");
+                    labels.add("Pair "+(i+1)+" · "+left.substring(0,Math.min(12,left.length()))+" / "+right.substring(0,Math.min(12,right.length())));
                 }
-            }
-            if("submitted".equals(phase))button(controls,"Record authorized selection and learn preferences",()->change("advance",null));
-            if(("approved".equals(phase)||"admitting".equals(phase))&&scope.optBoolean("canonicalAdmission"))
-                button(controls,"Continue authorized canonical admission",()->change("admit",null));
-            if("investigating".equals(phase)||"review".equals(phase)||"awaiting-host".equals(phase))
-                button(controls,"Cancel investigation",()->new AlertDialog.Builder(context()).setTitle("Cancel investigation?").setMessage("Retained evidence and previous decisions are not silently replaced.")
-                    .setNegativeButton("Back",null).setPositiveButton("Cancel investigation",(d,w)->change("cancel",null)).show());
-            if(!report.isNull("admission")){
-                text(placement,"Canonical outcome · Local canonical write: "+report.optBoolean("canonicalWrite")+" · External canonical write: "+report.optBoolean("externalCanonicalWrite"));
-                JSONObject series=admission.optJSONObject("series");if(series!=null)text(placement,series.optString("canonicalId")+" · "+series.optString("canonicalName"));
-                JSONObject characters=object(admission,"characters");text(placement,characters.length()+" actual Character admission records");
-                text(placement,"Operational Character construction remains separate from the canonical roster.");
-            }
-            if(!report.isNull("proposal")){
-                JSONObject series=object(proposal,"placement");text(placement,"Series placement");
-                if(!report.isNull("placementDecision"))text(placement,report.optJSONObject("placementDecision").toString());
-                if("review".equals(phase)&&scope.optBoolean("ownerSubmission")&&!report.optBoolean("recoveryRequiresReplan"))button(placement,"Choose investigated series placement",()->choosePlacement(series));
-                JSONArray candidates=rows(proposal,"candidates"),stale=rows(report,"staleSelections");
-                text(roster,candidates.length()+" investigated candidates · "+stale.length()+" selections require renewed review");
-                if(stale.length()>0&&"review".equals(phase)&&scope.optBoolean("ownerSubmission")&&!report.optBoolean("recoveryRequiresReplan")){
-                    for(int i=0;i<Math.min(stale.length(),PAGE);i++){final String key=stale.optString(i);
-                        if(find(candidates,key)==null)button(roster,"Withdraw disappeared selection "+key,()->decide(key,"undecided",null));}
-                }
-                offset=Math.min(offset,Math.max(0,((candidates.length()-1)/PAGE)*PAGE));
-                final long captured=generation;
-                for(int i=offset;i<Math.min(candidates.length(),offset+PAGE);i++)candidate(candidates.getJSONObject(i),phase,captured);
-                if(offset>0)button(roster,"Previous candidates",()->{offset=Math.max(0,offset-PAGE);redraw();});
-                if(offset+PAGE<candidates.length())button(roster,"Next candidates",()->{offset+=PAGE;redraw();});
-            }
-        }
-        void redraw(){try{draw();}catch(Exception e){error(e);}}
-        JSONObject find(JSONArray list,String key){for(int i=0;i<list.length();i++){JSONObject row=list.optJSONObject(i);if(row!=null&&key.equals(row.optString("key")))return row;}return null;}
-        void candidate(JSONObject row,String phase,long captured)throws Exception{
-            LinearLayout card=column();int pad=Math.round(12*context().getResources().getDisplayMetrics().density);card.setPadding(pad,pad,pad,pad);roster.addView(card);
-            JSONArray portraits=rows(row,"portraits");JSONObject first=null;
-            for(int i=0;i<portraits.length();i++){JSONObject item=portraits.getJSONObject(i);if(first==null||item.optBoolean("identityVerified"))first=item;if(item.optBoolean("identityVerified"))break;}
-            if(first!=null){ImageView image=new ImageView(context());image.setAdjustViewBounds(true);image.setMaxHeight(Math.round(230*context().getResources().getDisplayMetrics().density));image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setContentDescription("Retained original portrait for "+row.optString("name"));card.addView(image);
-                final JSONObject selected=first;TextView caption=text(card,"Loading actual retained portrait · "+row.optString("visualConfidence"));
-                worker.execute(()->{try{if(!live()||captured!=generation)return;Bitmap bitmap=portrait(selected);view.post(()->{if(live()&&captured==generation){image.setImageBitmap(bitmap);caption.setText(selected.optBoolean("identityVerified")?"Native identity observation recorded; owner review remains separate.":"Unverified original portrait.");}else bitmap.recycle();});}
-                    catch(Exception e){view.post(()->{if(live()&&captured==generation)caption.setText("Original portrait unavailable under current read grant: "+e.getMessage());});}});
-            }else text(card,"No retained original portrait.");
-            String key=row.getString("key");text(card,row.optString("name")+" · "+row.optString("classification","Unresolved")+"\n"+row.optString("identityConfidence")+" · "+row.optString("visualConfidence"));
-            text(card,"Affiliation: "+rows(row,"affiliations")+"\nContinuity: "+rows(row,"continuity"));
-            text(card,"Owner decision: "+object(report,"decisions").optString(key,"undecided")+" · Suggestion: "+object(row,"recommendation").optString("suggestion","undecided"));
-            button(card,"Inspect candidate evidence and portrait alternatives",()->inspectCandidate(row));
-            if("review".equals(phase)&&scope.optBoolean("ownerSubmission")&&!report.optBoolean("recoveryRequiresReplan")){
-                button(card,"Include with explicit identity and portrait review",()->chooseIdentity(row));
-                button(card,"Exclude",()->decide(key,"exclude",null));
-                button(card,"Leave undecided",()->decide(key,"undecided",null));
-            }
-        }
-        void inspectCandidate(JSONObject row){
-            LinearLayout pane=column();text(pane,row.optString("name"));
-            for(String key:new String[]{"aliases","affiliations","classificationAlternatives","continuity","transformations","identityAlternatives","canonicalMatches","evidence","unresolved","portraitAttributions","portraitAttributionConflicts"})
-                if(!row.isNull(key))text(pane,key+": "+row.opt(key));
-            JSONArray originals=rows(row,"portraits");for(int i=0;i<originals.length();i++){
-                final JSONObject item=originals.optJSONObject(i);if(item==null)continue;JSONObject source=object(item,"source");
-                button(pane,"Inspect original "+(i+1)+" · "+(item.optBoolean("identityVerified")?"native observation":"unverified"),()->preview(item));
-                text(pane,source.optString("sha256")+" · "+source.optString("sourceGroup"));
-            }
-            ScrollView scroll=new ScrollView(context());scroll.addView(pane);new AlertDialog.Builder(context()).setTitle("Candidate evidence").setView(scroll).setPositiveButton("Close",null).show();
-        }
-        void preview(JSONObject row){
-            LinearLayout pane=column();ImageView image=new ImageView(context());image.setAdjustViewBounds(true);pane.addView(image);TextView note=text(pane,"Loading the actual original.");
-            AlertDialog dialog=new AlertDialog.Builder(context()).setTitle("Retained original portrait").setView(pane).setPositiveButton("Close",null).create();
-            dialog.show();worker.execute(()->{try{Bitmap bmp=portrait(row);view.post(()->{if(dialog.isShowing()&&live()){image.setImageBitmap(bmp);note.setText(row.optBoolean("identityVerified")?"Native identity observation recorded.":"Unverified portrait.");}else bmp.recycle();});}
-                catch(Exception e){view.post(()->{if(dialog.isShowing())note.setText(String.valueOf(e.getMessage()));});}});
-        }
-        void decide(String key,String decision,JSONObject choice){
-            try{
-                JSONObject fields=new JSONObject().put("keys",new JSONArray().put(key)).put("decision",decision);
-                if(choice!=null)fields.put("identityChoices",new JSONObject().put(key,choice));change("select",fields);
-            }catch(Exception e){error(e);}
-        }
-        void chooseIdentity(JSONObject row){
-            if(busy)return;try{
-                LinearLayout pane=column();ArrayList<String> labels=new ArrayList<>(),ids=new ArrayList<>();labels.add("Distinct new identity");ids.add("");
-                JSONArray matches=rows(object(row,"canonicalMatches"),"entries");
-                for(int i=0;i<matches.length();i++){JSONObject match=matches.getJSONObject(i);if("retired".equals(match.optString("lifecycle")))continue;ids.add(match.getString("canonicalId"));labels.add(match.getString("canonicalId")+" · "+match.optString("canonicalName"));}
-                Spinner identity=spinner(pane,"Choose the investigated identity",labels);CheckBox distinct=checkbox(pane,"Confirm distinct identity despite existing matches",false);
-                JSONArray portraits=rows(row,"portraits");ArrayList<String> plabels=new ArrayList<>(),hashes=new ArrayList<>();plabels.add("Let the native witness choose a compatible verified original");hashes.add("");
-                for(int i=0;i<portraits.length();i++){JSONObject item=portraits.getJSONObject(i);JSONObject source=object(item,"source");hashes.add(source.getString("sha256"));plabels.add("Original "+(i+1)+" · "+(item.optBoolean("identityVerified")?"native observation":"unverified"));}
-                Spinner portrait=spinner(pane,"Original portrait for reviewed identity",plabels);
-                button(pane,"View selected original",()->{int i=portrait.getSelectedItemPosition()-1;if(i>=0)preview(portraits.optJSONObject(i));});
-                CheckBox unresolved=checkbox(pane,"I explicitly acknowledge unavailable or unresolved visual evidence if no compatible verified portrait exists",false);
-                ScrollView scroll=new ScrollView(context());scroll.addView(pane);
-                AlertDialog dialog=new AlertDialog.Builder(context()).setTitle("Include "+row.optString("name")).setView(scroll).setNegativeButton("Back",null).setPositiveButton("Record inclusion",null).create();
-                dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
-                    String id=ids.get(identity.getSelectedItemPosition()),hash=hashes.get(portrait.getSelectedItemPosition());
-                    if(id.isEmpty()&&matches.length()>0&&!distinct.isChecked()){distinct.setError("Explicitly resolve the existing alternatives.");return;}
-                    JSONObject choice=new JSONObject().put("mode",id.isEmpty()?"new":"existing").put("acknowledgeUnverifiedPortrait",unresolved.isChecked());
-                    if(id.isEmpty())choice.put("distinctFromMatches",distinct.isChecked());else choice.put("canonicalId",id);
-                    if(!hash.isEmpty())choice.put("portraitSha256",hash);
-                    dialog.dismiss();decide(row.getString("key"),"include",choice);
-                }catch(Exception e){error(e);}}));dialog.show();
-            }catch(Exception e){error(e);}
-        }
-        void choosePlacement(JSONObject actual){
-            if(busy)return;
-            try{
-                LinearLayout pane=column();ArrayList<String> labels=new ArrayList<>();ArrayList<JSONObject> choices=new ArrayList<>();
-                JSONArray matches=rows(object(actual,"canonicalMatches"),"entries");
-                for(int i=0;i<matches.length();i++){JSONObject entry=matches.getJSONObject(i);if("retired".equals(entry.optString("lifecycle")))continue;labels.add("Existing "+entry.optString("canonicalId")+" · "+entry.optString("canonicalName"));choices.add(new JSONObject().put("mode","existing").put("canonicalId",entry.getString("canonicalId")));}
-                boolean add="add-series".equals(object(report,"objective").optString("mode"));
-                JSONArray names=rows(actual,"names"),relations=rows(actual,"relations"),related=rows(object(actual,"relatedCanonicalMatches"),"entries");
-                if(add)for(int i=0;i<names.length();i++){String name=names.getString(i);labels.add("New independent series · "+name);choices.add(new JSONObject().put("mode","new-root").put("name",name));
-                    for(int j=0;j<related.length();j++){JSONObject root=related.getJSONObject(j);String parent=root.optString("franchise",root.optString("canonicalId"));if(parent.isEmpty()||"retired".equals(root.optString("lifecycle")))continue;
-                        // The native authority validates whether the selected source relation really supports this root.
-                        for(int k=0;k<relations.length();k++){JSONObject relation=relations.getJSONObject(k);if(relation.optBoolean("contested"))continue;
-                            if(choices.size()>=256)break;labels.add("New child "+name+" · "+parent+" · "+relation.optString("role"));choices.add(new JSONObject().put("mode","new-child").put("name",name).put("parentId",parent).put("relation",k));}}}
-                if(choices.isEmpty()){text(pane,"No currently investigated placement is available.");new AlertDialog.Builder(context()).setView(pane).setPositiveButton("Close",null).show();return;}
-                Spinner select=spinner(pane,"Actual investigated series choices",labels);
-                CheckBox distinct=checkbox(pane,"Confirm a distinct series despite existing alternatives",false);
-                ArrayList<CheckBox> aliases=new ArrayList<>();for(int i=0;i<names.length();i++)aliases.add(checkbox(pane,"Admit investigated alias: "+names.getString(i),false));
-                text(pane,"Investigated relationships: "+relations);
-                ScrollView scroll=new ScrollView(context());scroll.addView(pane);
-                new AlertDialog.Builder(context()).setTitle("Choose series placement").setView(scroll).setNegativeButton("Back",null)
-                    .setPositiveButton("Record placement",(d,w)->{try{
-                        JSONObject choice=copy(choices.get(select.getSelectedItemPosition()));if(!"existing".equals(choice.optString("mode"))){
-                            JSONArray chosen=new JSONArray();for(int i=0;i<aliases.size();i++)if(aliases.get(i).isChecked())chosen.put(names.getString(i));
-                            choice.put("aliases",chosen).put("distinctFromMatches",distinct.isChecked());}
-                        change("placement",new JSONObject().put("placement",choice));
-                    }catch(Exception e){error(e);}}).show();
-            }catch(Exception e){error(e);}
-        }
+                choose("Select exact measured original pair",labels,index->{
+                    JSONObject row=entries.optJSONObject(index);if(row==null)return;
+                    confirm("Separate calibration authorization","Transfer this retained unadjudicated comparison and prepare the independent original-pair review without supplying scores or a label. The trusted host must separately authorize both originals.",
+                        ()->transferCalibration(selected,row));
+                });
+            });
+        }catch(Exception e){view.post(()->{busy=false;if(closed)return;error(e);if(dialog!=null&&dialog.isShowing())render();});}});
     }
-    /** Actual native byte-range read. The image preview is not a new
-     * independent identity observation and never changes the signed report. */
-    private Bitmap portrait(JSONObject row)throws Exception{
-        JSONObject source=row.getJSONObject("source"),handle=copy(source.getJSONObject("resource"));
-        String id=handle.getString("object"),digest=source.getString("sha256"),mime=source.getString("mime");
-        long count=source.getLong("bytes");
-        if(!mime.startsWith("image/")||!digest.matches("[0-9a-f]{64}")||count<=0||count>PREVIEW_BYTES)
-            throw new IOException("Actual image preview exceeds its bounded read grant.");
-        JSONObject query=copy(handle).put("method","nativeQuery").put("operation","resourceInfo").put("id",id);
-        JSONObject info=new JSONObject(file.request(query.toString())).getJSONObject("info");
-        if(!digest.equals(info.optString("sha256"))||count!=info.optLong("size")||!mime.equals(info.optString("mime")))throw new IOException("E_INTEGRITY: retained original descriptor changed");
-        File temp=File.createTempFile("asterion-portrait-",".original",context().getCacheDir());
+    private void transferCalibration(JSONObject selection,JSONObject row){
+        if(closed||busy||state==null||dialog==null||!dialog.isShowing())return;
+        final JSONObject selected;
         try{
-            MessageDigest hash=MessageDigest.getInstance("SHA-256");
-            try(FileOutputStream output=new FileOutputStream(temp)){
-                for(long offset=0;offset<count;){
-                    long end=Math.min(count,offset+32768);
-                    JSONObject q=copy(handle).put("method","nativeResourceRead").put("id",id).put("start",offset).put("end",end);
-                    JSONObject reply=new JSONObject(file.request(q.toString()));
-                    JSONArray bytes=reply.getJSONArray("bytes");
-                    if(bytes.length()!=end-offset)throw new IOException("E_INTEGRITY: incomplete retained portrait range");
-                    byte[] data=new byte[bytes.length()];for(int i=0;i<data.length;i++){int b=bytes.getInt(i);if(b<0||b>255)throw new IOException("E_INTEGRITY: native byte range");data[i]=(byte)b;}
-                    hash.update(data);output.write(data);offset=end;
-                }
-            }
-            if(!digest.equals(hex(hash.digest())))throw new IOException("E_INTEGRITY: retained original digest changed");
-            BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeFile(temp.getPath(),bounds);
-            if(bounds.outWidth<=0||bounds.outHeight<=0)throw new IOException("Unsupported original image preview");
-            BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=1;
-            while((long)Math.max(bounds.outWidth,bounds.outHeight)>512L*options.inSampleSize)options.inSampleSize*=2;
-            Bitmap bitmap=BitmapFactory.decodeFile(temp.getPath(),options);if(bitmap==null)throw new IOException("Actual original could not be decoded");return bitmap;
-        }finally{if(!temp.delete())temp.deleteOnExit();}
+            if(!state.getString("run").equals(selection.getString("run"))||state.getLong("sequence")!=selection.getLong("expectedSequence"))
+                throw new IOException("E_CONFLICT: inspect the current original comparison again");
+            selected=copy(selection).put("comparison",row.getString("comparison"));
+        }catch(Exception e){error(e);return;}
+        busy=true;render();
+        worker.execute(()->{try{
+            file.transferResearchCalibration(selected);
+            JSONObject actual=request(new JSONObject().put("run",selected.getString("run")).put("operation","inspect"));
+            view.post(()->{busy=false;if(closed||dialog==null||!dialog.isShowing())return;state=actual;render();
+                new AlertDialog.Builder(context()).setTitle("Independent review required")
+                    .setMessage("The measured prediction and score-free review material were transferred to their separate authorized sinks. Calibration is not accepted and no canonical identity was changed.")
+                    .setPositiveButton("Close",null).show();});
+        }catch(Exception e){
+            JSONObject recovered=null;
+            try{recovered=request(new JSONObject().put("run",selected.getString("run")).put("operation","inspect"));}catch(Exception ignored){}
+            final JSONObject actual=recovered;
+            view.post(()->{busy=false;if(closed)return;if(actual!=null)state=actual;error(e);if(dialog!=null&&dialog.isShowing())render();});
+        }});
     }
+
+    private void chooseIdentity(JSONObject candidate,JSONObject portrait){
+        JSONArray matches=rows(obj(candidate,"canonicalMatches"),"entries");ArrayList<String> labels=new ArrayList<>();ArrayList<JSONObject> choices=new ArrayList<>();
+        try{
+            for(int i=0;i<matches.length();i++){JSONObject match=matches.getJSONObject(i);if("retired".equals(match.optString("lifecycle")))continue;
+                labels.add("Existing "+match.getString("canonicalId")+" · "+match.optString("canonicalName"));
+                choices.add(new JSONObject().put("mode","existing").put("canonicalId",match.getString("canonicalId")));}
+            labels.add(matches.length()>0?"New distinct Character — not any listed identity":"New Character");
+            choices.add(new JSONObject().put("mode","new").put("distinctFromMatches",matches.length()>0));
+            choose("Select exact identity",labels,index->{try{
+                JSONObject choice=choices.get(index);JSONObject witness=obj(portrait,"nativeIdentityWitness");JSONObject source=obj(portrait,"source");
+                boolean seen=portrait!=null&&source.optString("sha256").equals(viewedHash);
+                boolean compatible=seen&&portrait.optBoolean("identityVerified")&&witness.optBoolean("identityVerified")&&
+                    ("existing".equals(choice.optString("mode"))?choice.optString("canonicalId").equals(witness.optString("identity"))&&"independent-canonical-Character".equals(witness.optString("verificationKind")):
+                    "provisional-independent-reference".equals(witness.optString("verificationKind"))&&candidate.optString("key").equals(witness.optString("provisionalCandidate")));
+                if(portrait!=null)choice.put("portraitSha256",source.getString("sha256"));
+                if(seen)choice.put("portraitInspection",new JSONObject().put("state","owner-attested-original-preview")
+                    .put("sha256",source.getString("sha256")).put("receipt",portrait.get("receipt")).put("resource",source.getJSONObject("resource")));
+                if(!compatible){choice.put("acknowledgeUnverifiedPortrait",true);
+                    confirm("Unresolved visual evidence","This original is not independently verified for the chosen identity, or was not available to inspect. Inclusion does not verify it.",()->select(candidate,"include",choice));}
+                else confirm("Include reviewed Character",candidate.optString("name")+" · "+labels.get(index),()->select(candidate,"include",choice));
+            }catch(Exception e){error(e);}});
+        }catch(Exception e){error(e);}
+    }
+    private void placement(){
+        JSONObject proposal=obj(obj(state,"proposal"),"placement"),objective=obj(state,"objective");
+        JSONArray matches=rows(obj(proposal,"canonicalMatches"),"entries"),names=rows(proposal,"names");ArrayList<String> labels=new ArrayList<>();ArrayList<JSONObject> choices=new ArrayList<>();
+        try{
+            if("update-characters".equals(objective.optString("mode"))){labels.add("Existing "+objective.getString("seriesScope"));choices.add(new JSONObject().put("mode","existing").put("canonicalId",objective.getString("seriesScope")));}
+            else {
+                for(int i=0;i<matches.length();i++){JSONObject m=matches.getJSONObject(i);if("retired".equals(m.optString("lifecycle")))continue;
+                    labels.add("Existing "+m.getString("canonicalId")+" · "+m.optString("canonicalName"));choices.add(new JSONObject().put("mode","existing").put("canonicalId",m.getString("canonicalId")));}
+                for(int i=0;i<names.length();i++){String name=names.getString(i);
+                    labels.add("New distinct franchise root: "+name);choices.add(new JSONObject().put("mode","new-root").put("name",name).put("aliases",new JSONArray()).put("distinctFromMatches",matches.length()>0));
+                    labels.add("New child series: "+name);choices.add(new JSONObject().put("mode","new-child").put("name",name).put("aliases",new JSONArray()).put("distinctFromMatches",matches.length()>0));}
+            }
+            choose("Canonical series placement",labels,i->{JSONObject c=choices.get(i);if("new-child".equals(c.optString("mode")))childPlacement(c,proposal);else if("new-root".equals(c.optString("mode")))reviewAliases(c,proposal);else confirm("Confirm placement",labels.get(i),()->place(c));});
+        }catch(Exception e){error(e);}
+    }
+    private void childPlacement(JSONObject choice,JSONObject proposal){
+        JSONArray related=rows(obj(proposal,"relatedCanonicalMatches"),"entries"),relations=rows(proposal,"relations");
+        ArrayList<String> roots=new ArrayList<>();ArrayList<String> ids=new ArrayList<>();
+        for(int i=0;i<related.length();i++){JSONObject r=related.optJSONObject(i);if(r==null||"retired".equals(r.optString("lifecycle")))continue;
+            String id=r.optString("franchise");if(!id.isEmpty()&&!ids.contains(id)){ids.add(id);roots.add(id+" · via "+r.optString("canonicalName"));}}
+        choose("Franchise root",roots,i->{ArrayList<String> labels=new ArrayList<>();ArrayList<Integer> indices=new ArrayList<>();
+            for(int j=0;j<relations.length();j++){JSONObject relation=relations.optJSONObject(j);if(relation!=null&&!relation.optBoolean("contested")){labels.add(relation.optString("role")+" · "+relation.opt("subject")+" → "+relation.opt("object"));indices.add(j);}}
+            choose("Actual supporting relationship",labels,j->{try{choice.put("parentId",ids.get(i)).put("relation",indices.get(j));
+                reviewAliases(choice,proposal);}catch(Exception e){error(e);}});
+        });
+    }
+    private void reviewAliases(JSONObject choice,JSONObject proposal){
+        if(!reviewAllowed())return;
+        LinearLayout pane=column();JSONArray names=rows(proposal,"names");ArrayList<CheckBox> boxes=new ArrayList<>();ArrayList<String> aliases=new ArrayList<>();
+        for(int i=0;i<names.length();i++){String name=names.optString(i);if(name.isEmpty()||name.equals(choice.optString("name")))continue;
+            CheckBox box=new CheckBox(context());box.setText("Admit investigated alias: "+name);pane.addView(box);boxes.add(box);aliases.add(name);}
+        CheckBox distinct=new CheckBox(context());distinct.setText("Confirm distinct series despite existing alternatives");pane.addView(distinct);distinct.setVisibility(choice.optBoolean("distinctFromMatches")?View.VISIBLE:View.GONE);
+        text(pane,"Investigated relationships: "+rows(proposal,"relations"));
+        ScrollView scroll=new ScrollView(context());scroll.addView(pane);
+        AlertDialog review=new AlertDialog.Builder(context()).setTitle("Confirm actual series placement").setView(scroll).setPositiveButton("Record placement",null).setNegativeButton("Back",null).create();
+        final long sequence=state.optLong("sequence");final AlertDialog current=dialog;
+        review.setOnShowListener(d->review.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
+            if(dialog!=current||state.optLong("sequence",-1)!=sequence||!reviewAllowed())throw new IOException("E_CONFLICT: current roster changed");
+            if(choice.optBoolean("distinctFromMatches")&&!distinct.isChecked()){distinct.setError("Explicitly confirm distinct series");return;}
+            JSONArray selected=new JSONArray();for(int i=0;i<boxes.size();i++)if(boxes.get(i).isChecked())selected.put(aliases.get(i));
+            choice.put("aliases",selected).put("distinctFromMatches",distinct.isChecked());review.dismiss();place(choice);
+        }catch(Exception e){error(e);}}));review.show();
+    }
+    private void place(JSONObject choice){try{send("placement",new JSONObject().put("placement",choice));}catch(Exception e){error(e);}}
+    /** Stream only the exact authorized original in small native range reads.
+     * Decode bounds first and subsample before allocating a display bitmap. */
+    private final class OriginalStream extends InputStream {
+        final JSONObject source,handle;final long size;long position;byte[] chunk=new byte[0];int offset;
+        final java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
+        OriginalStream(JSONObject source)throws Exception{this.source=source;handle=source.getJSONObject("resource");size=source.getLong("bytes");
+            if(size<=0||size>32L*1024*1024||source.getLong("expires")<=System.currentTimeMillis()/1000||
+                !source.getString("mime").startsWith("image/")||!source.getString("sha256").matches("[0-9a-f]{64}"))throw new IOException("Original descriptor, size or rights do not permit this preview");
+            JSONObject info=new JSONObject(file.request(copy(handle).put("method","nativeQuery").put("operation","resourceInfo").put("id",handle.getString("object")).toString())).getJSONObject("info");
+            if(!source.getString("sha256").equals(info.optString("sha256"))||size!=info.optLong("size")||!source.getString("mime").equals(info.optString("mime")))throw new IOException("E_INTEGRITY: retained original descriptor changed");}
+        private boolean refill()throws IOException{
+            if(position>=size)return false;
+            try{
+                if(source.getLong("expires")<=System.currentTimeMillis()/1000)throw new IOException("Original access expired");
+                long end=Math.min(size,position+32768);
+                JSONObject q=copy(handle).put("method","nativeResourceRead").put("id",handle.getString("object")).put("start",position).put("end",end);
+                JSONObject result=new JSONObject(file.request(q.toString()));
+                if(!handle.getString("namespace").equals(result.optString("namespace"))||!handle.getString("revision").equals(result.optString("revision"))||
+                    !handle.getString("object").equals(result.optString("resource"))||!source.getString("sha256").equals(result.optString("sha256"))||
+                    result.getLong("start")!=position||result.getLong("end")!=end)throw new IOException("E_INTEGRITY: original range changed");
+                JSONArray bytes=result.getJSONArray("bytes");if(bytes.length()!=end-position)throw new IOException("E_INTEGRITY: incomplete original range");
+                chunk=new byte[bytes.length()];for(int i=0;i<chunk.length;i++){int v=bytes.getInt(i);if(v<0||v>255)throw new IOException("Invalid byte");chunk[i]=(byte)v;}
+                digest.update(chunk);position=end;offset=0;return true;
+            }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Original preview unavailable",e);}
+        }
+        void verifyComplete()throws IOException{
+            while(position<size){if(Thread.currentThread().isInterrupted())throw new IOException("Cancelled original inspection");if(!refill())break;}
+            byte[] actual=digest.digest();StringBuilder text=new StringBuilder(64);
+            for(byte value:actual){int v=value&255;text.append(Character.forDigit(v>>>4,16)).append(Character.forDigit(v&15,16));}
+            if(position!=size||!text.toString().equals(source.optString("sha256"))||source.optLong("expires")<=System.currentTimeMillis()/1000)
+                throw new IOException("E_INTEGRITY: displayed original did not match the complete retained source under current rights");
+        }
+        @Override public int read()throws IOException{if(offset==chunk.length&&!refill())return -1;return chunk[offset++]&255;}
+        @Override public int read(byte[] out,int start,int length)throws IOException{
+            if(length==0)return 0;if(offset==chunk.length&&!refill())return -1;
+            int n=Math.min(length,chunk.length-offset);System.arraycopy(chunk,offset,out,start,n);offset+=n;return n;
+        }
+    }
+    private void preview(JSONObject portrait,ImageView target,TextView status,int generation){
+        worker.execute(()->{Bitmap bitmap=null;String problem=null;String hash=null;
+            try(ForeignMemory.Lease transfer=ForeignMemory.reserve(2L*1024*1024)){
+                if(closed||generation!=displayGeneration)return;
+                JSONObject source=portrait.getJSONObject("source");hash=source.getString("sha256");
+                BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
+                try(InputStream in=new OriginalStream(source)){BitmapFactory.decodeStream(in,null,options);}
+                if(options.outWidth<1||options.outHeight<1)throw new IOException("Original is not a decodable image");
+                options.inSampleSize=1;while((long)Math.max(options.outWidth,options.outHeight)>768L*options.inSampleSize)options.inSampleSize*=2;
+                options.inJustDecodeBounds=false;options.inPreferredConfig=Bitmap.Config.ARGB_8888;
+                if(closed||generation!=displayGeneration)return;
+                long bitmapBytes=ForeignMemory.frameBitmapBytes(1536,1536);
+                ForeignMemory.Lease retained=ForeignMemory.reserve(bitmapBytes);
+                try {
+                    try(OriginalStream in=new OriginalStream(source)){bitmap=BitmapFactory.decodeStream(in,null,options);in.verifyComplete();}
+                    if(bitmap==null||bitmap.getWidth()>1536||bitmap.getHeight()>1536||bitmap.getAllocationByteCount()>bitmapBytes)throw new IOException("Bounded original preview unavailable");
+                    ForeignMemory.track(bitmap,retained);retained=null;
+                }finally{if(retained!=null)retained.close();}
+            }catch(Exception e){problem=e.getMessage();if(bitmap!=null){bitmap.recycle();bitmap=null;}}
+            final Bitmap result=bitmap;final String reason=problem,actualHash=hash;
+            view.post(()->{if(closed||generation!=displayGeneration||dialog==null||!dialog.isShowing()){if(result!=null)result.recycle();return;}
+                previewPending=false;if(includeChoice!=null)includeChoice.setEnabled(!busy);
+                if(result!=null){displayed=result;target.setImageBitmap(result);viewedHash=actualHash;status.setText("Actual original · "+actualHash);}
+                else status.setText("Original unavailable for preview: "+reason);});
+        });
+    }
+    @Override public void close(){closed=true;displayGeneration++;if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();clearImage();}
 }
