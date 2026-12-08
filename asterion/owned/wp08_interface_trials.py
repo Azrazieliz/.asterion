@@ -471,6 +471,30 @@ def freeze_character_conversational_edit(*, file, object_id, feature, utterance,
         "requiresDisposableOwnerEditGrant": True, "executed": False}
 
 
+def actual_artifact_membership(step, artifacts, budget):
+    """Observe actual registered output identities, not an export declaration."""
+    from .conformance import Artifact
+    if set(step) != {"id", "kind", "file", "artifacts"}:
+        fail("Invalid independent media membership observation")
+    names = step["artifacts"]
+    if not isinstance(names, list) or not names or len(set(names)) != len(names):
+        fail("Independent media membership requires distinct actual artifact roles")
+    rows, handles = {}, set()
+    for name in names:
+        budget.charge(work=1)
+        artifact = artifacts.get(name)
+        if not isinstance(artifact, Artifact) or artifact.identity != name or artifact.size <= 0:
+            fail("Media observation lacks the actual registered nonempty output", role=name)
+        handle = (artifact.namespace, artifact.revision, artifact.resource, artifact.path)
+        if handle in handles or (artifact.resource is None and artifact.path is None):
+            fail("Different output roles cannot substitute the same physical/native handle", role=name)
+        handles.add(handle)
+        rows[name] = {"mediaType": artifact.media_type, "sha256": artifact.sha256,
+                      "namespace": artifact.namespace, "revision": artifact.revision, "bytes": artifact.size}
+    return {"members": rows, "count": len(rows),
+            "distinctContentCount": len({row["sha256"] for row in rows.values()})}
+
+
 def freeze_conventional_comparison(*, profile, file, actions, exports, observations,
                                    export_policy, max_input_bytes, maximum_elements,
                                    immutable_receivers=True):
@@ -596,6 +620,19 @@ def freeze_conventional_comparison(*, profile, file, actions, exports, observati
             fail("Animation roundtrip must independently observe its actual timing")
         if profile == "E09" and not (any(p.startswith("/semanticTables/") for p in seen) and any(p.startswith("/report/") for p in seen)):
             fail("Created file roundtrip must observe actual populated semantic tables and target authority")
+    # A real comparison may deliberately yield equal bytes under unchanged
+    # conditions, but must have distinct actual retained output handles.
+    # A media label, repeated export of one handle or empty resource does
+    # not establish independent conventional observation.
+    inventory = "actual-media-membership"
+    if inventory in names:
+        fail("Media sequence repeats its independent membership observation")
+    steps.append({"id": inventory, "file": profile, "kind": "interfaceArtifactMembership",
+                  "artifacts": sorted(artifact_ids)})
+    checks.append(exact(result(inventory, "/count"), len(artifact_ids)))
+    for name, reader in readers.items():
+        escaped = name.replace("~", "~0").replace("/", "~1")
+        checks.append(exact(result(inventory, "/members/" + escaped + "/mediaType"), reader["mediaTypes"][0]))
     return {"experiment": {"schema": "asterion.native-experiment/1", "steps": steps,
             "immutableReceivers": [profile] if immutable_receivers else []},
         "protectedTruth": truth, "outputObservations": readers,

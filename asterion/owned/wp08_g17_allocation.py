@@ -463,6 +463,9 @@ def bind_g17_trial(*, trial, profile, task_identity, evidence, independent_group
         "machine_only_k07":{"D29/fixed-layout/K07"},
     }
     for name,dimension in worked_observations.items():
+        if name == "decoded_comparison" and (profile != "E01" or len(trial.get("outputObservations", {})) < 2 or
+                any(reader.get("mediaTypes") != ["image/png"] for reader in trial["outputObservations"].values())):
+            fail("D29 decoded comparison must observe the actual independent Anime PNG pair")
         if observables[dimension] not in worked_metrics[name]:
             fail("D29 obligation must bind its actual behavioral observation",observation=name)
     request = {"experiments": {"candidate": deepcopy(trial["experiment"])},

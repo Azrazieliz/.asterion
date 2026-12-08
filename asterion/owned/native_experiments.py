@@ -677,6 +677,10 @@ class NativeExperimentSession:
                             owner.claim(result)
                         observation = {"operation": "independent_continuous_predicate_check", "sourceReferences": {name: step[name] for name in sorted(names)},
                             "implementation": "independent-directed-integer-dyadic-series/1", "geometryCompletenessObserved": False}
+                    elif kind == "interfaceArtifactMembership":
+                        from .wp08_interface_trials import actual_artifact_membership
+                        result = actual_artifact_membership(step, artifacts, self.budget)
+                        observation = {"operation": "independent_interface_artifact_membership", "file": role}
                     elif kind == "interfaceRoleInventory":
                         from .wp08_g17_allocation import role_inventory_observation
                         result = role_inventory_observation(step, results, self.budget)

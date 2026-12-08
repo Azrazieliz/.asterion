@@ -107,3 +107,16 @@ class NativeInterfaceAllocation(unittest.TestCase):
         step["selections"][roles[-1]] = []
         with self.assertRaises(OwnedFault):
             role_inventory_observation(step, result, Meter())
+
+    def test_interface_media_membership_rejects_repeated_actual_handle(self):
+        from asterion.owned.conformance import Artifact
+        from asterion.owned.wp08_interface_trials import actual_artifact_membership
+        class Meter:
+            def charge(self, **kw): pass
+        rows = {"first": Artifact("first", "image/png", "a"*64, 32, "owner", "b"*64, resource="one"),
+                "second": Artifact("second", "image/png", "c"*64, 32, "owner", "b"*64, resource="two")}
+        step = {"id": "actual", "file": "E01", "kind": "interfaceArtifactMembership", "artifacts": ["first", "second"]}
+        self.assertEqual(actual_artifact_membership(step, rows, Meter())["count"], 2)
+        rows["second"] = Artifact("second", "image/png", "a"*64, 32, "owner", "b"*64, resource="one")
+        with self.assertRaises(OwnedFault):
+            actual_artifact_membership(step, rows, Meter())
