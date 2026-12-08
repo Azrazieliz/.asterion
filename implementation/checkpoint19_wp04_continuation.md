@@ -743,6 +743,13 @@ continuation. No other branch is merged or changed.
   equivalence claim. See `native/src/owned_surface_export.rs` and
   `native/src/scene_native.rs`; fixture source not run.
 
+- Successive long physical planar corrections can now replay the exact
+  signed prior load schedule and add a new localized perturbation. Only new
+  goals generate changes; old command bits are retained when the new load
+  is zero, combined actuator authority is checked, and all retained targets
+  still pass the actual solver and off-scope gates. Deferred signed readback
+  checks actual native window bytes, latent bits and conventional APNG clock.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -753,7 +760,7 @@ continuation. No other branch is merged or changed.
 - K01 / ASRC-012: automatic semantic regions and hidden textured/material
   completion beyond isolated charts/patches and silhouette envelopes; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
-- E03/E04: arbitrary scoped topology replacement, broader/repeated and ordinary short physical planar correction,
+- E03/E04: arbitrary scoped topology replacement, broader coupled and ordinary short physical planar correction,
   long appearance-only correction, independent standalone long-loop synthesis, within-stage force-based planar
   recovery, and checkpointing within individual generated spatial candidates
   or individual periodic verification intervals remain. Continue from `asterion/owned/artwork_motion_native.py` and

@@ -1,0 +1,135 @@
+"""Deferred independent readback of two real, signed long E04 revisions.
+
+Freeze the actual predecessor produced by the eligible long task and the actual
+successor produced through a scoped correction grant. This fixture is not a
+production path and does not create, rerun or substitute either revision.
+"""
+import io
+import json
+import math
+import os
+import struct
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+
+from asterion.native_host import NativeLibrary
+from asterion.owned.contracts import OwnedFault
+from test_artwork_motion_native import read_apng_clock
+
+
+def _value(session, source, pointer):
+    result = session.request({"method": "nativeQuery", "operation": "get", "kind": "objects",
+                              "id": source["construction"], "pointer": pointer, "revision": source["revision"]})
+    assert result["complete"] is True and len(result["records"]) == 1
+    return result["records"][0]["value"]
+
+
+def _resource(session, source, identity, expected_digest, maximum):
+    pin = source["revision"]
+    descriptor = session.request({"method": "nativeQuery", "operation": "resourceInfo", "id": identity, "revision": pin})
+    assert descriptor["revision"] == pin and descriptor["namespace"] == source["namespace"]
+    info = descriptor["info"]
+    count = info["size"]
+    assert 0 < count <= maximum and info["sha256"] == expected_digest
+    buffer = bytearray()
+    for start in range(0, count, 1 << 16):
+        stop = min(start + (1 << 16), count)
+        page = session.request({"method": "nativeResourceRead", "id": identity, "revision": pin, "start": start, "end": stop})
+        assert (page["namespace"], page["revision"], page["resource"], page["start"], page["end"], page["sha256"]) == (
+            source["namespace"], pin, identity, start, stop, expected_digest)
+        values = page["bytes"]
+        raw = bytes(values.get("nativeBytes", []) if isinstance(values, dict) else values)
+        assert len(raw) == stop - start
+        buffer.extend(raw)
+    assert sha256(buffer).hexdigest() == expected_digest
+    return bytes(buffer)
+
+
+def _window(session, source, row, maximum):
+    raw = _resource(session, source, row["id"], row["sha256"], maximum)
+    structure = json.loads(raw)
+    assert structure["schema"] == "asterion.native-animation-window-state/1"
+    one, channels, frames, height, width = structure["shape"]
+    assert one == 1 and (structure["firstFrame"], frames) == (row["firstFrame"], row["frameCount"])
+    samples = structure["values"]
+    assert len(samples) == channels * frames * height * width
+    proof = sha256(b"asterion:planar-window-samples:b64:v1\0")
+    proof.update(struct.pack("<QQQQQ", width, height, channels, row["firstFrame"], frames))
+    for sample in samples:
+        assert math.isfinite(sample)
+        proof.update(struct.pack("<d", sample))
+    assert proof.hexdigest() == row["sampleDigest"]
+    latent_clock = row["latentClock"]
+    start, end = latent_clock["byteRange"]
+    assert 0 <= start < end <= len(raw)
+    latent = json.loads(raw[start:end])
+    assert latent == structure["productionLatent"]
+    assert latent["schema"] == "asterion.animation-window-latent/1"
+    assert (latent["originFrame"], latent["codecFactor"], latent["shape"]) == (
+        latent_clock["originFrame"], latent_clock["codecFactor"], latent_clock["shape"])
+    assert len(latent["values"]) == math.prod(latent["shape"])
+    return structure, latent
+
+
+def test_frozen_signed_long_planar_correction_readback():
+    path = os.environ.get("ASTERION_LONG_PLANAR_CORRECTION_QUALIFICATION_CASE")
+    if not path:
+        raise OwnedFault("unacquired_acceptance_case", "Freeze the real signed E04 predecessor and corrected successor")
+    case = json.loads(Path(path).read_text("utf-8"))
+    if case.get("schema") != "asterion.long-planar-correction-qualification/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied", "Independent E04 readback requires its separately authorized execution phase")
+    prior, revised = case["prior"], case["revised"]
+    assert prior["namespace"] == revised["namespace"] and prior["revision"] != revised["revision"]
+    library = NativeLibrary(case["nativeLibrary"])
+    with (library.open(prior["package"], **prior["openOptions"]) as before,
+          library.open(revised["package"], **revised["openOptions"]) as after):
+        old = _value(before, prior, "/payload/animationSourceState")
+        new = _value(after, revised, "/payload/animationSourceState")
+        assert old["schema"] == new["schema"] == "asterion.native-planar-animation-source/1"
+        for key in ("operation", "frameCount", "delay", "extent", "sourceSha256", "basisEditable", "motionBound"):
+            assert old[key] == new[key]
+        correction = new["correction"]
+        assert correction["source"]["revision"] == prior["revision"]
+        assert correction["source"]["namespace"] == prior["namespace"]
+        assert correction["source"]["object"] == prior["construction"]
+        first, stop = case["firstFrame"], case["lastFrameExclusive"]
+        assert (first, stop) == (correction["firstFrame"], correction["lastFrameExclusive"])
+        height, width = new["extent"]
+        region = case["region"]
+        assert all(type(pixel) is bool for pixel in region) and len(region) == width * height
+        editable = new["editable"]
+        assert all(not now or earlier for earlier, now in zip(old["editable"], editable, strict=True))
+        permitted = [inside and writable for inside, writable in zip(region, editable, strict=True)]
+        changed = 0
+        frontier = 0
+        rows = zip(old["nativeWindows"], new["nativeWindows"], correction["observations"], strict=True)
+        for previous_window, changed_window, observation in rows:
+            previous, original_latent = _window(before, prior, previous_window, case["maximumWindowBytes"])
+            actual, retained_latent = _window(after, revised, changed_window, case["maximumWindowBytes"])
+            assert previous["firstFrame"] == actual["firstFrame"] == frontier
+            assert previous["shape"] == actual["shape"]
+            assert original_latent == retained_latent
+            for earlier, later in zip(original_latent["values"], retained_latent["values"], strict=True):
+                assert struct.pack("<d", earlier) == struct.pack("<d", later)
+            count = actual["shape"][2]
+            window_changes = 0
+            for index, (original, observed) in enumerate(zip(previous["values"], actual["values"], strict=True)):
+                if struct.pack("<d", original) == struct.pack("<d", observed):
+                    continue
+                frame = frontier + (index // (width * height)) % count
+                pixel = index % (width * height)
+                assert first <= frame < stop and permitted[pixel]
+                window_changes += 1
+            assert observation["priorSampleDigest"] == previous_window["sampleDigest"]
+            assert observation["changedSignedUnitSamples"] == window_changes
+            changed += window_changes
+            frontier += count
+        assert changed > 0 and frontier == new["frameCount"]
+        data = _resource(after, revised, revised["playableResource"], revised["playableSha256"], case["maximumPlayableBytes"])
+    from PIL import Image, ImageSequence
+    timeline = read_apng_clock(data)
+    assert timeline == [Fraction(new["delay"]["numerator"], new["delay"]["denominator"])] * frontier
+    with Image.open(io.BytesIO(data)) as decoded:
+        assert decoded.size == (width, height)
+        assert sum(1 for _ in ImageSequence.Iterator(decoded)) == frontier

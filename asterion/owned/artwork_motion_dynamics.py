@@ -176,6 +176,45 @@ def functions(namespace, operation, policy):
         forceUnit=C("image-coordinate-load"),authority=C("bounded-enrolled-actuators-not-original-Motion-law"),
         continuousLoadTransferProved=C(False))))
 
+    def active_load(values,step,extent):
+        # A retained step is numerically untouched if the new patch is zero.
+        return T(T(Q("eq",values,C(None)),C(False),Both(Q("ge",step,G(values,"/firstStep")),
+            Q("le",step,G(values,"/lastStep")))),
+            At(G(values,"/values"),Z("sub",step,G(values,"/firstStep"))),Map(Range(C(0),extent),C(0.0)))
+    def admit_loads(loads):
+        return Both(Q("ge",G(loads,"/firstStep"),C(1)),Q("ge",G(loads,"/lastStep"),G(loads,"/firstStep")),
+            Q("lt",G(loads,"/lastStep"),Len(G(V("sampled"),"/times"))),
+            Q("eq",G(loads,"/forceUnit"),C("image-coordinate-load")),
+            Q("eq",G(loads,"/authority"),C("bounded-enrolled-actuators-not-original-Motion-law")),
+            Q("eq",Len(G(loads,"/values")),Z("add",Z("sub",G(loads,"/lastStep"),G(loads,"/firstStep")),C(1))),
+            _all(G(loads,"/values"),Q("eq",Len(V("item")),V("extent"))))
+    define("merge-physical-correction-loads",["artwork","sampled","targets","prior","update"],T(Q("eq",V("prior"),C(None)),V("update"),L([
+        ("extent",Z("mul",G(V("artwork"),"/pointCount"),C(2))),
+        ("authority",Require(Both(admit_loads(V("prior")),admit_loads(V("update"))),
+            C(True),"actual-signed-native-physical-command-incidence")),
+        ("first",T(Q("le",G(V("prior"),"/firstStep"),G(V("update"),"/firstStep")),G(V("prior"),"/firstStep"),G(V("update"),"/firstStep"))),
+        ("last",T(Q("ge",G(V("prior"),"/lastStep"),G(V("update"),"/lastStep")),G(V("prior"),"/lastStep"),G(V("update"),"/lastStep"))),
+        ("loads",Map(Range(V("first"),Z("add",V("last"),C(1))),L([
+            ("older",active_load(V("prior"),V("step"),V("extent"))),("fresh",active_load(V("update"),V("step"),V("extent"))),
+            ("command",Map(Range(C(0),V("extent")),L([
+                ("oldValue",At(V("older"),V("index"))),("delta",At(V("fresh"),V("index")))],
+                T(Q("eq",V("delta"),C(0.0)),V("oldValue"),
+                    T(Q("eq",V("oldValue"),C(0.0)),V("delta"),A("add",V("oldValue"),V("delta"))))),"index")),
+        ],Require(Both(
+            _all(Range(C(0),V("extent")),Either(Q("eq",At(V("command"),V("item")),C(0.0)),
+                Q("gt",Len(Filter(V("targets"),Q("eq",G(V("target"),"/globalPoint"),Z("div",V("item"),C(2))),"target")),C(0)))),
+            _all(V("targets"),Q("le",Call("style.norm",point_command),
+                G(call("correction-actuator",V("artwork"),target),"/maximumForce")),"target")),
+            V("command"),"combined-planar-actuator-loads-preserve-authority-and-fit-enrolled-resultant")),"step")),
+    ],R(firstStep=V("first"),lastStep=V("last"),values=V("loads"),
+        method=C("retained-signed-physical-commands-plus-closed-local-perturbation"),forceUnit=C("image-coordinate-load"),
+        authority=C("bounded-enrolled-actuators-not-original-Motion-law"),continuousLoadTransferProved=C(False),
+        priorCommandDigest={"op":"digest","domain":"owned-planar-physical-command/v1","value":V("prior")}))))
+    define("prepare-physical-correction-loads",["artwork","sampled","targets","edit","priorSolved","priorLoads"],L([
+        ("updatedTargets",call("admit-targets",V("artwork"),V("sampled"),G(V("edit"),"/kinematicTargets"),V("edit"))),
+        ("actualUpdate",call("correction-loads",V("artwork"),V("sampled"),V("updatedTargets"),V("edit"),V("priorSolved"))),
+    ],call("merge-physical-correction-loads",V("artwork"),V("sampled"),V("targets"),V("priorLoads"),V("actualUpdate"))))
+
     point_value=At(G(V("pose"),"/points"),point)
     measured_velocity=Map(C([0,1]),At(G(V("pose"),"/velocity"),coordinate_index),"axis")
     define("verify-physical-correction",["artwork","targets","solved","loads"],L([
@@ -198,10 +237,7 @@ def functions(namespace, operation, policy):
         ("start", At(G(V("sampled"), "/times"), Z("sub", V("step"), C(1)))), ("end", At(G(V("sampled"), "/times"), V("step")))],
         R(time=_rational(V("start"), floating=True), dt=_rational(V("end"), offset=_rational(V("start"), scale=C(-1)), floating=True),
             damping=G(V("dynamics"), "/damping"),
-            forces=T(T(Q("eq",V("loads"),C(None)),C(False),Both(Q("ge",V("step"),G(V("loads"),"/firstStep")),
-                Q("le",V("step"),G(V("loads"),"/lastStep")))),
-                At(G(V("loads"),"/values"),Z("sub",V("step"),G(V("loads"),"/firstStep"))),
-                Map(Range(C(0), V("extent")), C(0.0))),
+            forces=active_load(V("loads"),V("step"),V("extent")),
             forceExpressions=V("forces"), potentialExpression=C(None),
             inverseMass=R(diagonal=G(V("dynamics"), "/inverseMass")), massMatrix=C(None), coordinateUnits=G(V("receiver"), "/qBinding/coordinateUnits"),
             stateScale=G(V("dynamics"), "/stateScale"), forceScale=G(V("dynamics"), "/forceScale"), constraints=V("constraints"),

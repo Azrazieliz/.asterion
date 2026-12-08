@@ -186,6 +186,29 @@ class NativeArtworkAlgebra(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"closed-planar-actuator-cuts"):
             self.evaluate("artwork.correction-loads",invalid)
 
+    def test_repeated_physical_correction_keeps_first_command_and_checks_summed_resultant(self):
+        def actuator(point):
+            return {"region":"ink","point":point,"coordinateUnit":"px","velocityUnit":"px/s",
+                "forceUnit":"image-coordinate-load","maximumForce":.5,"positionTolerance":1e-8,
+                "velocityTolerance":1e-8,"evidence":["enrolled-actuation"]}
+        artwork={"pointCount":2,"regions":[{"id":"ink","anchors":[]}],
+            "dynamics":{"evidence":["enrolled-actuation"],"correctionActuators":[actuator(0),actuator(1)]}}
+        def command(first,values):
+            return {"firstStep":first,"lastStep":first+len(values)-1,"values":values,
+                "authority":"bounded-enrolled-actuators-not-original-Motion-law","forceUnit":"image-coordinate-load"}
+        prior=command(1,[[.125,0.,0.,0.],[-.25,0.,0.,0.],[.125,0.,0.,0.]])
+        update=command(2,[[0.,0.,.125,0.],[0.,0.,-.25,0.],[0.,0.,.125,0.]])
+        inputs={"artwork":artwork,"sampled":{"times":[{"numerator":k,"denominator":1} for k in range(5)]},
+            "targets":[{"region":"ink","point":index,"globalPoint":index} for index in range(2)],
+            "prior":prior,"update":update}
+        actual=self.evaluate("artwork.merge-physical-correction-loads",inputs)
+        self.assertEqual(actual["values"],[[.125,0.,0.,0.],[-.25,0.,.125,0.],[.125,0.,-.25,0.],[0.,0.,.125,0.]])
+        self.assertTrue(actual["priorCommandDigest"])
+        bad=deepcopy(inputs)
+        bad["update"]["values"][0]=[0.,0.,.45,.45]  # Each axis alone is under the limit.
+        with self.assertRaisesRegex(Exception,"combined-planar-actuator-loads"):
+            self.evaluate("artwork.merge-physical-correction-loads",bad)
+
     def test_native_kinematic_cut_locks_adjacent_derivatives_and_nonselected_regions(self):
         from asterion.owned.animation_correction_native import animation_correction_functions
         functions = animation_correction_functions("authored-regression", {"operation": "produce/planar"})
