@@ -21,6 +21,11 @@ continuation. No other branch is merged or changed.
   extra or substituted topology. This is indexed topology only, not a proof
   of matching coordinates, surfaces between samples, contact, or GLB export.
 
+- Ordinary and terminal E04 production renders explicitly sample the only
+  owned animation instead of silently rendering rest pose when camera
+  settings omit the animation selector. The collision-bound render path
+  rejects a missing typed coordinate track.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend independent rendered topology binding to

@@ -1112,6 +1112,9 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     check(cancel)?;
     if !settings["camera"].is_object()||!settings["lighting"].is_object()||!settings["background"].is_array(){return Err("E_TYPE: independent scene projection requires explicit camera, lighting and RGBA background".into());}
     let view=NativeView::from_value(settings)?;
+    if collision.is_some()&&(view.animation!=Some(0)||!native["timeline"]["coordinatePath"].is_object()){
+        return Err("E_BINDING: a collision-bound render must sample the retained native mechanics timeline".into());
+    }
     let fixed=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(8)).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: independent scene work extent")?;
     let per_fragment=512u64.checked_add((view.lighting.directional.len()as u64).checked_mul(128).ok_or("E_LIMIT: scene light work")?).ok_or("E_LIMIT: scene fragment work")?;
     let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decoding and geometry work")?;

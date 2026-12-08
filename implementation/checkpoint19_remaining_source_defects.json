@@ -35,12 +35,14 @@
     {
       "id": "ASRC-008",
       "scope": "E03/E04/acceptance",
-      "defect": "Complete independently derived geometric pair/solid/contact enumeration and bindings to actual rendered surfaces; asserted collision input predicates cannot prove complete scene coverage.",
+      "defect": "Swept-pair cardinality and shared-vertex separation are conservative, and E04 binds all posed renderer index topology to the collision input. Independently bind evaluated positions, full continuous trajectory and decoded exports; complete geometry-derived contact, solids and joint envelope observations.",
       "paths": [
         "native/src/native_independent_metrics.rs",
         "native/src/owned_mechanics_collision.rs",
         "native/src/owned_mechanics.rs",
-        "native/src/owned_surface_export.rs"
+        "native/src/owned_surface_export.rs",
+        "native/src/scene_asset.rs",
+        "asterion/owned/motion_native.py"
       ],
       "state": "open",
       "source_complete": false,
