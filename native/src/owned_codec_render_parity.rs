@@ -2,13 +2,13 @@
 //! conventional animation rasterizations. This is not viewer certification:
 //! neither a matching exporter declaration nor matching asset hashes suffice.
 use super::{mechanical_glb,number,Budget,Result,Value};
-use crate::scene_asset::{NativeAsset,NativeView,RenderBudget,SceneRaster};
+use crate::{owned_mechanics::interval::Range,scene_asset::{NativeAsset,NativeView,RenderBudget,SceneRaster}};
 use serde_json::json;
 use std::{cell::Cell,sync::atomic::AtomicBool};
 
 struct Limits{
     width:u32,height:u32,maximum_color:u8,maximum_depth:f64,maximum_mismatch:usize,minimum_foreground:usize,
-    require_all:bool,budget:RenderBudget,
+    require_all:bool,maximum_clock_shift:f64,budget:RenderBudget,
 }
 impl Limits{
     fn from(value:&Value)->Result<Self>{
@@ -20,13 +20,14 @@ impl Limits{
         let maximum_mismatch=usize::try_from(whole("maximumCoverageMismatchPixels")?)?;
         let minimum_foreground=usize::try_from(whole("minimumJointForegroundPixels")?)?;
         let require_all=value["requireParityForAlternate"].as_bool().ok_or("E_TYPE: explicit policy on a rendered alternate disagreement")?;
+        let maximum_clock_shift=value.get("maximumClockDisplacementSeconds").map(number).transpose()?.unwrap_or(0.);
         let budget=RenderBudget::from_value(value.get("renderBudget"))?;
         if !(8..=1024).contains(&width)||!(8..=1024).contains(&height)||maximum_depth<0.||maximum_depth>0.01||
-            maximum_color>16||minimum_foreground==0||minimum_foreground>width as usize*height as usize
+            !(0. ..=0.001).contains(&maximum_clock_shift)||maximum_color>16||minimum_foreground==0||minimum_foreground>width as usize*height as usize
             ||maximum_mismatch>width as usize*height as usize/100{
             return Err("E_SCOPE: independently bounded visible parity resolution and error admission".into());
         }
-        Ok(Self{width,height,maximum_color,maximum_depth,maximum_mismatch,minimum_foreground,require_all,budget})
+        Ok(Self{width,height,maximum_color,maximum_depth,maximum_mismatch,minimum_foreground,require_all,maximum_clock_shift,budget})
     }
 }
 fn time(value:&Value)->Result<(u64,u64)>{
@@ -34,6 +35,57 @@ fn time(value:&Value)->Result<(u64,u64)>{
     Ok((n,d))
 }
 fn lt(a:(u64,u64),z:(u64,u64))->bool{u128::from(a.0)*u128::from(z.1)<u128::from(z.0)*u128::from(a.1)}
+
+fn rational(mut n:u128,mut d:u128)->Result<Value>{
+    let (mut a,mut z)=(n,d);
+    while z!=0{let r=a%z;a=z;z=r;}
+    if a==0{return Err("E_CLOCK: positive sampled conventional clock denominator".into());}
+    n/=a;d/=a;
+    Ok(json!({"numerator":u64::try_from(n)?,"denominator":u64::try_from(d)?}))
+}
+fn sample_clock(native:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    if let Some(explicit)=policy.get("samples"){
+        let rows=explicit.as_array().filter(|v|(3..=16).contains(&v.len()))
+            .ok_or("E_SCOPE: bounded exact native comparison clock with endpoint and interior samples")?;
+        if policy.get("automaticSampleCount").is_some(){return Err("E_SCOPE: choose exactly one comparison sample authority".into());}
+        let bytes=crate::native_program::value_bytes(explicit,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;
+        return Ok(rows.clone());
+    }
+    let count=usize::try_from(policy["automaticSampleCount"].as_u64().filter(|n|(3..=16).contains(n))
+        .ok_or("E_SCOPE: exact signed finite automatically sampled raster extent")?)?;
+    let (n,d)=time(&native["timeline"]["duration"])?;
+    let keys=native["timeline"]["times"].as_array().filter(|v|v.len()>=2)
+        .ok_or("E_BINDING: actual retained mechanical native key schedule for parity sampling")?;
+    b.reserve(u64::try_from(count)?.checked_mul(768).ok_or("E_LIMIT: bounded synthesized comparison key schedule")?)?;
+    let mut selected=Vec::new();selected.try_reserve_exact(count)?;
+    for i in 0..count{
+        b.charge(256,c)?;
+        let clock=if i==0||i+1==count||i%2==1{
+            rational(u128::from(n)*i as u128,u128::from(d)*(count-1) as u128)?
+        }else{
+            // Some actual original mechanical keys catch branch changes;
+            // uniform exact probes supply the inter-key observations.
+            let raw=(keys.len()-1).checked_mul(i).ok_or("E_LIMIT: actual source-key comparison ordinal")?/(count-1);
+            keys[raw].clone()
+        };
+        selected.push((time(&clock)?,clock));
+    }
+    selected.sort_unstable_by(|(a,_),(z,_)|if lt(*a,*z){std::cmp::Ordering::Less}
+        else if lt(*z,*a){std::cmp::Ordering::Greater}else{std::cmp::Ordering::Equal});
+    selected.dedup_by(|(a,_),(z,_)|!lt(*a,*z)&&!lt(*z,*a));
+    let output=selected.into_iter().map(|(_,clock)|clock).collect::<Vec<_>>();
+    if output.len()<3{return Err("E_CLOCK: no positive actual comparison interval".into());}
+    Ok(output)
+}
+fn clock_shift(clock:&Value,exact:(u64,u64),projected:f32,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    if !projected.is_finite(){return Ok(None);}
+    if mechanical_glb::exact_conventional_clock(clock,projected,b,c)?{return Ok(Some(0.));}
+    let integer=|x:u64|Range::exact(f64::from((x>>32) as u32)).mul(Range::exact(4294967296.))
+        .add(Range::exact(f64::from(x as u32)));
+    let distance=Range::exact(f64::from(projected)).sub(integer(exact.0).div(integer(exact.1)));
+    Ok(distance.defined.then(||distance.low.abs().max(distance.high.abs())))
+}
 
 fn compare(first:&SceneRaster,rgba:&[u8],depth:&[f32],ids:&[u32],profile:&Limits,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let n=profile.width as usize*profile.height as usize;
@@ -79,8 +131,7 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             "reason":"needs same-aspect authored camera, shared background and portable-only directional lighting",
             "requiredForAlternate":profile.require_all}));
     }
-    let samples=policy["samples"].as_array().filter(|v|(3..=16).contains(&v.len()))
-        .ok_or("E_SCOPE: bounded exact native comparison clock with endpoint and interior samples")?;
+    let samples=sample_clock(native,policy,b,c)?;
     let duration=time(&native["timeline"]["duration"])?;
     let start=time(&samples[0])?;let last=time(&samples[samples.len()-1])?;
     if start!=(0,1)||last!=duration{return Err("E_CLOCK: signed native comparison samples must include exact origin and duration".into());}
@@ -104,15 +155,23 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             return Ok(json!({"state":"conventional-camera-or-lighting-reopen-missing","requiredForAlternate":profile.require_all}));
         }
         let mut records=Vec::new();records.try_reserve_exact(samples.len())?;
-        let mut all=true;let mut previous=None;
-        for clock in samples{
+        let mut all=true;let mut previous=None;let mut previous_projected=None;
+        for clock in &samples{
             b.charge(256,c)?;
             let exact=time(clock)?;
             if previous.is_some_and(|a|!lt(a,exact)){return Err("E_CLOCK: strictly ordered authored raster comparison clocks".into());}
             previous=Some(exact);
             let seconds=exact.0 as f64/exact.1 as f64;
-            if !mechanical_glb::exact_conventional_clock(clock,seconds as f32,b,c)?{
-                return Ok(json!({"state":"nonrepresentable-comparison-clock","exactSourceSample":clock,"requiredForAlternate":profile.require_all}));
+            let projected=seconds as f32;
+            if previous_projected.is_some_and(|prior|prior>=projected){
+                return Ok(json!({"state":"distinct-native-comparison-clocks-collapse-in-portable-presentation",
+                    "exactSourceSample":clock,"requiredForAlternate":profile.require_all}));
+            }
+            previous_projected=Some(projected);
+            let displacement=clock_shift(clock,exact,projected,b,c)?;
+            if displacement.is_none_or(|value|value>profile.maximum_clock_shift){
+                return Ok(json!({"state":"conventional-clock-exceeds-signed-comparison-bound","exactSourceSample":clock,
+                    "actualClockDisplacementUpperSeconds":displacement,"requiredForAlternate":profile.require_all}));
             }
             let view=json!({"camera":cameras["camera"],"cameraDolly":cameras["dolly"],
                 "cameraSourceTime":clock,"lighting":light,"background":cameras["background"],"animation":0,"loopAnimation":false,"time":seconds});
@@ -120,18 +179,19 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
             let reference=crate::scene_asset::rasterize_native_scene_observed(native,&view,profile.width,profile.height,&refined(b)?,
                 &|_,_,_|Err("E_DEPENDENCY: scene parity needs already admitted inline original texture bytes".into()),c,&mut work);
             b.charge(work,c)?;let reference=reference?;
-            let conventional_settings=NativeView::from_value(&json!({"time":seconds,"animation":0,"loopAnimation":false,"background":cameras["background"]}))?;
+            let conventional_settings=NativeView::from_value(&json!({"time":projected,"animation":0,"loopAnimation":false,"background":cameras["background"]}))?;
             let mut work=0;
             let reopened=asset.render_observed(profile.width,profile.height,&conventional_settings,&refined(b)?,c,512,&mut work);
             b.charge(work,c)?;let reopened=reopened?;
             let mut receipt=compare(&reference,reopened.rgba(),reopened.depth(),reopened.face_ids(),&profile,b,c)?;
             all&=receipt["matched"]==true;
-            receipt["sourceClock"]=clock.clone();records.push(receipt);
+            receipt["sourceClock"]=clock.clone();receipt["reopenedClockSecondsBinary32"]=json!(projected);
+            receipt["clockDisplacementUpperSeconds"]=json!(displacement);records.push(receipt);
         }
         Ok(json!({"state":if all{"sampled-native-and-reopened-conventional-raster-parity"}else{"observed-conventional-raster-disagreement"},
             "width":profile.width,"height":profile.height,"samples":records,"requiredForAlternate":profile.require_all,
             "actualOriginalCameraAndLightsReopened":true,"sharedInspectionBackground":cameras["background"],
-            "scope":"same owned raster comparison of independently decoded GLB and original native scene at signed exact samples",
+            "scope":"same owned raster comparison of independently decoded GLB and original native scene at signed source samples with independently bounded presentation clock displacement",
             "crossViewerEquivalence":false,"continuousPixelEquivalence":false,"shadowOrIlluminationEquivalence":false}))
     })?;
     let retained=crate::native_program::value_bytes(&comparison,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -141,6 +201,21 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
 #[cfg(test)]
 mod future_raster_parity_source{
     use super::*;
+    #[test]
+    fn automatic_sample_clock_retains_endpoints_and_quantifies_nonbinary_source_ticks(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<24);
+        let t=|n,d|json!({"numerator":n,"denominator":d});
+        let duration=t(1,5);
+        let native=json!({"timeline":{"times":[t(0,1),t(1,30),t(1,20),t(7,60),duration],"duration":duration}});
+        let selected=sample_clock(&native,&json!({"automaticSampleCount":5}),&mut b,&c).unwrap();
+        assert_eq!(selected.first(),Some(&t(0,1)));assert_eq!(selected.last(),Some(&duration));
+        assert!(selected.windows(2).all(|v|lt(time(&v[0]).unwrap(),time(&v[1]).unwrap())));
+        assert!(selected.contains(&t(1,20)));
+        let shift=clock_shift(&duration,(1,5),0.2f32,&mut b,&c).unwrap().unwrap();
+        assert!(shift>0.&&shift<1e-7);
+        assert_eq!(clock_shift(&t(1,2),(1,2),0.5f32,&mut b,&c).unwrap(),Some(0.));
+    }
+
     #[test]
     fn independently_reopened_render_binds_visible_depth_and_shading_at_source_interior_clock(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);

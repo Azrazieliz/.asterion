@@ -2684,3 +2684,11 @@ directional-light profile and exact comparison clocks, not cross-viewer,
 continuous pixel, shadow, ambient or contextual tonemapping equivalence.
 A future source fixture checks an actual reopened interior render and
 rejects changed original pigment. No product, builds or tests run.
+
+The render parity policy also accepts a bounded automatic schedule from
+the actual clip duration and original mechanical keys, mixing exact
+native key clocks with between-key probes. Non-binary32 source clocks
+(such as common frame times) may be compared only under a signed explicit
+presentation-clock displacement bound. The observer encloses the rounding
+error with directed arithmetic, records both actual clocks and rejects
+distinct samples that collapse to the same portable time.
