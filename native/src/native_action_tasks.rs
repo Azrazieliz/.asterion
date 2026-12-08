@@ -565,12 +565,162 @@ impl NativeSession{
                 crate::native_tasks::run_next(&host,cancel,&mut execute)
             },
             "result"=>self.restore_action_task(&journal,&spec,q,b,&cancel),
+            "candidate"=>self.inspect_methodology_candidate(&journal,&spec,q,b,&cancel),
             _=>Err("E_UNSUPPORTED: bound derivative task operation".into()),
         }
     }
+    /// Reopen the exact completed Methodology population, not a UI-supplied
+    /// design or its raster rendering. These descriptors name existing durable
+    /// checkpoints; they grant neither construction nor publication rights.
+    fn methodology_candidate_handles(&self,spec:&TaskSpec,restored:&RestoredProduction,b:&mut Budget<'_>)->Result<Vec<Value>>{
+        if self.output_only||self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(2))||
+            spec.entry.namespace!=self.source.namespace()||spec.entry.revision!=self.source.revision()||spec.entry.operation!="methodology.produce-task"{
+            return Ok(Vec::new());
+        }
+        let result=&restored.invocation["result"];
+        if result["state"]!="constructed-native-population"||result["receiverModified"]!=false||result["canonicalMutation"]!=false{return Ok(Vec::new());}
+        let population=result["population"].as_array().ok_or("E_INTEGRITY: completed Methodology population")?;
+        let outputs=result["outputs"].as_array().ok_or("E_INTEGRITY: completed Methodology realizations")?;
+        if population.len()!=outputs.len(){return Err("E_INTEGRITY: population and realization extent differ".into());}
+        let mut realized=BTreeMap::new();
+        for row in outputs{
+            b.charge(1,0)?;
+            let index=row["index"].as_u64().ok_or("E_TYPE: realized candidate index")?;
+            if realized.insert(index,row).is_some(){return Err("E_INTEGRITY: duplicate realized candidate".into());}
+        }
+        let mut seen=BTreeSet::new();let mut handles=Vec::new();
+        for row in population{
+            b.charge(1,0)?;
+            let index=row["index"].as_u64().ok_or("E_TYPE: native candidate index")?;
+            if !seen.insert(index){return Err("E_INTEGRITY: duplicate native candidate".into());}
+            let actual=&realized.get(&index).ok_or("E_INTEGRITY: candidate has no matching realization")?["production"];
+            if row["native"].is_null()||row["validation"]["valid"]!=true||actual["namespace"]!=spec.request["producer"]["namespace"]||
+                actual["revision"]!=spec.request["producer"]["revision"]||actual["receipt"].is_null(){
+                return Err("E_INTEGRITY: candidate or exact native realization is incomplete".into());
+            }
+            let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"task":spec.id,
+                "checkpoint":restored.invocation["taskCheckpoint"]["checkpoint"],"stage":restored.invocation["taskCheckpoint"]["stage"],
+                "index":index,"producer":{"namespace":actual["namespace"],"revision":actual["revision"],"mechanism":actual["mechanism"]},
+                "construction":actual["result"]["construction"],"state":"retained-native-candidate","independentAcceptance":"pending"});
+            b.output(&handle)?;handles.push(handle);
+        }
+        Ok(handles)
+    }
+
+    /// Build a lossless evidence envelope for a single selected candidate.
+    /// The caller must already hold the receiver's exact task authority.
+    /// Source transfer additionally checks live export/share permission. It is
+    /// not a K01 file and must never be treated as an admitted Character.
+    fn methodology_candidate_evidence(&self,spec:&TaskSpec,restored:&RestoredProduction,selection:&Value,b:&mut Budget<'_>,cancel:&AtomicBool,transfer:bool)->Result<Value>{
+        let index=selection["index"].as_u64().ok_or("E_TYPE: actual selected candidate index")?;
+        let handles=self.methodology_candidate_handles(spec,restored,b)?;
+        let handle=handles.iter().find(|row|row["index"].as_u64()==Some(index)).ok_or("E_REFERENT: selected candidate is not in the actual completed population")?;
+        for key in ["namespace","revision","task","checkpoint","stage","index"]{
+            if selection.get(key)!=handle.get(key){return Err("E_STALE: selected candidate checkpoint or source pin changed".into());}
+        }
+        self.check_output_retention(&restored.invocation["dependencies"],if transfer{"share"}else{"local"},cancel)?;
+        if transfer{self.check_output_retention(&restored.invocation["dependencies"],"export",cancel)?;}
+        let result=&restored.invocation["result"];
+        let candidate=result["population"].as_array().ok_or("E_TYPE: actual native population")?.iter().find(|row|row["index"].as_u64()==Some(index)).ok_or("E_REFERENT: actual candidate")?;
+        let production=&result["outputs"].as_array().ok_or("E_TYPE: actual realizations")?.iter().find(|row|row["index"].as_u64()==Some(index)).ok_or("E_REFERENT: actual candidate realization")?["production"];
+        let realization=&production["result"];
+        // The entire owned construction and its independent output objects
+        // are retained, including any geometry, feature relationships, native
+        // morphology and materials. A preview image is never a substitute.
+        let bytes=crate::native_program::value_bytes(candidate,b.limits.memory_bytes,0)?.checked_add(
+            crate::native_program::value_bytes(realization,b.limits.memory_bytes,0)?).and_then(|n|n.checked_add(8192))
+            .ok_or("E_LIMIT: retained candidate evidence")?;
+        if bytes.checked_mul(3).is_none_or(|n|n>b.limits.memory_bytes)||bytes>self.available_memory()? / 3{
+            return Err("E_RESOURCE_EXHAUSTED: exact retained candidate construction requires its full bounded source grant".into());
+        }
+        let _copy=self.reserve_external(bytes.checked_mul(2).ok_or("E_LIMIT: candidate evidence copy")?)?;
+        b.charge(bytes.div_ceil(16)+1,0)?;
+        let source=json!({"schema":"asterion.retained-methodology-candidate/1","selection":handle,"candidate":candidate,
+            "realization":{"namespace":production["namespace"],"revision":production["revision"],"mechanism":production["mechanism"],
+                "receipt":production["receipt"],"result":realization},
+            "provenance":{"methodologyManifest":self.source.reader.manifest().chunk_digest()?.to_string(),"taskEntry":spec.entry,
+                "pins":spec.pins,"taskReceipt":restored.invocation["receipt"],"dependencies":restored.invocation["dependencies"]},
+            "canonicalMutation":false,"claimsCanonicalTruth":false,"independentlyAccepted":false});
+        let(native,encoded)=crate::native_program::canonical_extent(&source,b.limits.memory_bytes,0)?;
+        if native.checked_add(encoded.checked_mul(2).ok_or("E_LIMIT: retained source encoding")?).is_none_or(|n|n>b.limits.memory_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: retained candidate provenance digest".into());
+        }
+        b.charge(encoded.div_ceil(32)+1,0)?;
+        let digest=operative::digest("native-retained-methodology-candidate",&source)?;
+        Ok(json!({"root":digest,"native":source,"sha256":digest,"claimsCanonicalTruth":false}))
+    }
+    /// Called only with an opening-host-authorized source session by E09.
+    /// Never accepts a copied candidate object or a path from a production UI.
+    pub(super) fn retained_methodology_source(&mut self,selection:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(2)){
+            return Err("E_AUTHORITY: retained original methodology requires the exact trusted K02 source".into());
+        }
+        let host=self.action_task_host(b)?;
+        let policy=host.get("schedulerPolicy").map(|v|serde_json::from_value::<Policy>(v.clone())).transpose()?.unwrap_or_default();
+        let journal=Journal::open(operative::field(&host,"journal")?,policy,false,b)?;
+        let spec=journal.specification(operative::field(selection,"task")?,b)?;
+        self.action_task_owner_scope(&spec)?;
+        self.restore_task_sources(&journal,&spec,b,&cancel)?;self.action_task_scope(&spec)?;
+        let restored=self.restore_task_invocation(&journal,&spec,selection,b,&cancel)?;
+        self.methodology_candidate_evidence(&spec,&restored,selection,b,&cancel,true)
+    }
+    fn inspect_methodology_candidate(&self,journal:&Journal,spec:&TaskSpec,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
+        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"namespace"|"revision"|"expected"|"task"|"checkpoint"|"stage"|"index"|"pointer"|"after"|"limit"|"budget"))){
+            return Err("E_PERMISSION: inspection selects existing candidate content, never a new construction".into());
+        }
+        let restored=self.restore_task_invocation(journal,spec,q,b,cancel)?;
+        let evidence=self.methodology_candidate_evidence(spec,&restored,q,b,cancel,false)?;
+        let pointer=q["pointer"].as_str().unwrap_or("");
+        if pointer.len()as u64>b.limits.memory_bytes/32{return Err("E_LIMIT: candidate inspection pointer".into());}
+        let selected=evidence["native"].pointer(pointer).ok_or("E_REFERENT: actual native candidate content")?;
+        let limit=q["limit"].as_u64().unwrap_or(16);
+        if limit==0||limit>64{return Err("E_LIMIT: candidate inspection page".into());}
+        let start=usize::try_from(q["after"].as_u64().unwrap_or(0))?;
+        let escape=|key:&str|key.replace('~',"~0").replace('/',"~1");
+        let summarize=|key:String,value:&Value,path:String|->Value{
+            match value{
+                Value::Array(values)=>json!({"key":key,"pointer":path,"kind":"array","extent":values.len()}),
+                Value::Object(values)=>json!({"key":key,"pointer":path,"kind":"object","extent":values.len()}),
+                Value::String(value)=>{let preview=value.chars().take(256).collect::<String>();
+                    json!({"key":key,"pointer":path,"kind":"text","value":preview,"truncated":preview.len()!=value.len()})},
+                _=>json!({"key":key,"pointer":path,"kind":"literal","value":value})
+            }
+        };
+        let mut rows=Vec::new();
+        let extent=match selected{
+            Value::Object(values)=>{
+                for(key,value)in values.iter().skip(start).take(limit as usize){b.charge(1,0)?;rows.push(summarize(key.clone(),value,format!("{pointer}/{}",escape(key))));}
+                values.len()
+            },
+            Value::Array(values)=>{
+                for(index,value)in values.iter().enumerate().skip(start).take(limit as usize){b.charge(1,0)?;rows.push(summarize(index.to_string(),value,format!("{pointer}/{index}")));}
+                values.len()
+            },
+            Value::String(value)=>{
+                // Strings are paged by Unicode scalar, never split UTF-8.
+                let mut count=0usize;let mut page=String::new();
+                for ch in value.chars(){if count>=start&&count-start<(limit as usize).saturating_mul(64){page.push(ch);}
+                    count=count.checked_add(1).ok_or("E_LIMIT: candidate text extent")?;if count%4096==0{b.charge(4096,0)?;}}
+                b.charge((count%4096+1)as u64,0)?;
+                let taken=page.chars().count();let end=start.checked_add(taken).ok_or("E_LIMIT: candidate text cursor")?;
+                if start>count{return Err("E_RANGE: candidate text page".into());}
+                let value=json!({"protocol":"asterion.methodology-candidate-inspection/1","selection":evidence["native"]["selection"],
+                    "sourceDigest":evidence["root"],"pointer":pointer,"kind":"text","text":page,"extent":count,"after":if end<count{Some(end)}else{None::<usize>}});
+                b.output(&value)?;return Ok(value);
+            },
+            _=>{if start>0{return Err("E_RANGE: candidate literal page".into());}rows.push(summarize("value".into(),selected,pointer.into()));1}
+        };
+        if start>extent{return Err("E_RANGE: candidate content page".into());}
+        let end=start.checked_add(rows.len()).ok_or("E_LIMIT: candidate content cursor")?;
+        let result=json!({"protocol":"asterion.methodology-candidate-inspection/1","selection":evidence["native"]["selection"],
+            "sourceDigest":evidence["root"],"pointer":pointer,"kind":"children","entries":rows,"extent":extent,"after":if end<extent{Some(end)}else{None::<usize>}});
+        b.output(&result)?;Ok(result)
+    }
     fn restore_action_task(&mut self,journal:&Journal,spec:&TaskSpec,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         let restored=self.restore_task_invocation(journal,spec,q,b,cancel)?;
+        let candidates=self.methodology_candidate_handles(spec,&restored,b)?;
         let mut result=self.accept_restored_production_metered(&restored,b,cancel)?;
+        if !candidates.is_empty(){result["methodologyCandidates"]=json!(candidates);}
         if spec.context["variationAllowed"]==true{
             result["variation"]=json!({"task":spec.id,"namespace":self.source.namespace(),"revision":self.source.revision(),
                 "scope":"same-native-request-fresh-seed","selectedFeatureCorrection":false});
