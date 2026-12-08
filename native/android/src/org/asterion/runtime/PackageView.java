@@ -443,6 +443,19 @@ public final class PackageView extends View implements AutoCloseable {
                     if(!slot.optBoolean("multiple")&&selected.length()>1||slot.has("maximumSelections")&&selected.length()>slot.getInt("maximumSelections"))throw new IOException("Too many files selected for "+slot.optString("label",id));
                     inputs.put(id,slot.optBoolean("multiple")?selected:selected.length()==0?JSONObject.NULL:selected.get(0));
                 }
+                if(descriptor.optBoolean("studyForm")){
+                    JSONObject baseline=new JSONObject(),candidate=new JSONObject();
+                    for(int i=0;parameters!=null&&i<parameters.length();i++){
+                        JSONObject field=parameters.getJSONObject(i);String id=field.getString("id");
+                        if(!inputs.has(id))continue;
+                        if(id.startsWith("study.Baseline."))baseline.put(id.substring("study.Baseline.".length()),inputs.get(id));
+                        else if(id.startsWith("study.Candidate."))candidate.put(id.substring("study.Candidate.".length()),inputs.get(id));
+                    }
+                    if(slots!=null&&slots.length()>0){
+                        baseline.put("nativeInputs",originals);candidate.put("nativeInputs",new JSONObject(originals.toString()));
+                    }
+                    inputs.put("baselineInputs",baseline);inputs.put("candidateInputs",candidate);
+                }
                 // Signed fixed inputs remain exactly as prepared. Filter UI-only
                 // fields against the actual ordinary/task request contract.
                 if(fixedInputs!=null)for(java.util.Iterator<String> names=fixedInputs.keys();names.hasNext();){String name=names.next();
