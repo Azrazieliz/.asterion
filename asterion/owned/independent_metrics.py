@@ -15,7 +15,8 @@ from .resolver_native import const, record
 
 
 MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
-    "waveform", "spectral-window", "acoustic-decay", "acoustic-arrivals", "voice-periodicity", "stem-additivity", "assertions", "owner-review"})
+    "waveform", "spectral-window", "acoustic-decay", "acoustic-arrivals", "voice-periodicity", "voice-recognition-edits",
+    "stem-additivity", "assertions", "owner-review"})
 
 
 def fail(message, **details):
@@ -51,6 +52,11 @@ def validate(specification):
     if not all(isinstance(spec.get(key), str) and 0 < len(spec[key]) <= 1024 for key in ("metric", "observationScope")):
         fail("Each independent instrument needs its frozen metric and precise observation scope")
     maximum = positive(spec, "maximumElements", integral=True)
+    if spec["measure"]=="voice-recognition-edits":
+        if (spec.get("voiceRecognitionDomain"),spec.get("tokenization")) not in {
+                ("text","unicode-scalars"),("text","whitespace-words"),("phones","literal-tokens")} or not all(
+                isinstance(spec.get(key),str) and 0<len(spec[key])<=1024 for key in ("recognizerNamespace","recognizerRevision")):
+            fail("Independent speech error needs a pinned recognizer and an explicit text or phone measurement")
     checks = positive(spec, "maximumChecks", integral=True)
     pointer(spec.get("actual"))
     pointer(spec.get("truth"))

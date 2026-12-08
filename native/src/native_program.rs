@@ -194,7 +194,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
                     "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
-                    "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"signal.align-vocal-phones"|"signal.fit-nasal-branch"=>{},
+                    "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
                 }
                 if operation=="call"{
@@ -820,12 +820,13 @@ impl Machine<'_,'_,'_>{
                     else{phonology::resolve(&model,&request,&policy,&mut numerical,self.budget.cancellation())};
                 self.finish_numerical(&numerical,result)?
             }
-            "signal.align-vocal-phones"=>{
+            "signal.align-vocal-phones"|"signal.observe-vocal-phones"=>{
                 let request=self.eval(&e["request"],scope,depth+1)?;
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: vocal alignment live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
-                let result=vocal_alignment::align(&request,&mut numerical,self.budget.cancellation());
+                let result=if e["op"]=="signal.observe-vocal-phones"{vocal_alignment::observe(&request,&mut numerical,self.budget.cancellation())}
+                    else{vocal_alignment::align(&request,&mut numerical,self.budget.cancellation())};
                 self.finish_numerical(&numerical,result)?
             }
             "text.align-singing"=>{

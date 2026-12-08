@@ -75,6 +75,44 @@ fn sequence(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Op
     let distance=previous[t.len()];measured(distance as f64/t.len().max(1)as f64,a.len().max(t.len()).max(1),
         json!({"edits":distance,"actualTokens":a.len(),"truthTokens":t.len(),"tokenization":mode,"alignment":"independent-dynamic-programming"}))
 }
+fn voice_recognition(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let owner=operative::field(spec,"recognizerNamespace")?;
+    let revision=operative::field(spec,"recognizerRevision")?;
+    let producer=operative::field(truth,"producerNamespace")?;
+    let sha=operative::field(truth,"audioSha256")?;
+    if owner==producer||actual["recognizer"]["namespace"]!=owner||actual["recognizer"]["revision"]!=revision||
+        sha.len()!=64||!sha.bytes().all(|byte|byte.is_ascii_hexdigit())||actual["source"]["sha256"]!=sha{
+        return Err("E_EVIDENCE: exact original audio and a distinct pinned independent recognizer".into());
+    }
+    let domain=operative::field(spec,"voiceRecognitionDomain")?;
+    let (observed,expected)=match domain{
+        "text"=>{
+            if actual["state"]!="unambiguous-observation"{return Ok(None);}
+            if actual["transcript"]["language"]!=truth["language"]||
+                truth["language"].as_str().is_none_or(str::is_empty){
+                return Err("E_EVIDENCE: exact observed transcript language".into());
+            }
+            (&actual["transcript"]["text"],&truth["text"])
+        }
+        "phones"=>{
+            if actual["phones"]["state"]!="observed"&&actual["phones"]["state"]!="no-observed-phone"{return Ok(None);}
+            let inventory=operative::field(truth,"phoneticInventory")?;
+            if inventory.is_empty()||actual["recognizer"]["phoneticInventory"]!=inventory{
+                return Err("E_EVIDENCE: actual shared phonetic inventory for literal error measurement".into());
+            }
+            (&actual["phones"]["sequence"],&truth["phones"])
+        }
+        _=>return Err("E_TYPE: independent speech error domain".into()),
+    };
+    if observed.is_null()||expected.is_null(){return Ok(None);}
+    let Some(mut observation)=sequence(observed,expected,spec,b)?else{return Ok(None);};
+    observation.detail["audioSha256"]=json!(sha);
+    observation.detail["recognizerNamespace"]=json!(owner);
+    observation.detail["recognizerRevision"]=json!(revision);
+    observation.detail["domain"]=json!(domain);
+    observation.detail["provesSpeakerIdentity"]=json!(false);
+    Ok(Some(observation))
+}
 fn sets(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let maximum=count(&spec["maximumElements"])?;
     let read=|value:&Value,b:&mut Budget<'_>|->Result<BTreeSet<String>>{let rows=list(value)?;
@@ -196,7 +234,8 @@ fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
         "point-samples"=>points(actual,truth,spec,b),"protected-rgba"=>protected(actual,truth,spec,b),"waveform"=>waveform(actual,truth,spec,b),
         "spectral-window"=>spectrum(actual,truth,spec,b),"acoustic-decay"=>audio::decay(actual,truth,spec,b),
         "acoustic-arrivals"=>audio::arrivals(actual,truth,spec,b),
-        "voice-periodicity"=>audio::pitch(actual,truth,spec,b),"stem-additivity"=>audio::stem_sum(actual,truth,spec,b),"assertions"=>assertions(actual,truth,spec,b),
+        "voice-periodicity"=>audio::pitch(actual,truth,spec,b),"voice-recognition-edits"=>voice_recognition(actual,truth,spec,b),
+        "stem-additivity"=>audio::stem_sum(actual,truth,spec,b),"assertions"=>assertions(actual,truth,spec,b),
         "owner-review"=>owner_review::measure(actual,truth,spec,b),
         _=>Err("E_UNSUPPORTED: independent measurement algorithm".into()),
     }
@@ -246,6 +285,23 @@ mod tests{
         let mut spec=policy("numeric");spec["aggregation"]=json!("maximum");
         let mut input=request(Value::Null,json!([1.]));input["candidate"]=json!({"complete":true,"quality":1.});
         let result=observed(&spec,&input)?;assert_eq!(result["verdict"],"unknown");assert_eq!(result["releaseAcceptance"],false);Ok(())
+    }
+    #[test]fn speech_edits_require_the_exact_audio_and_a_separate_pinned_recognizer()->Result<()>{
+        let mut spec=policy("voice-recognition-edits");
+        spec["voiceRecognitionDomain"]=json!("text");spec["tokenization"]=json!("whitespace-words");
+        spec["recognizerNamespace"]=json!("independent-recognizer");spec["recognizerRevision"]=json!("held-out-revision");
+        let sha="a".repeat(64);
+        let actual=json!({"state":"unambiguous-observation","transcript":{"language":"en","text":"three voices heard"},
+            "source":{"sha256":sha},"recognizer":{"namespace":"independent-recognizer","revision":"held-out-revision"}});
+        let truth=json!({"producerNamespace":"production","audioSha256":sha,"language":"en","text":"two voices heard"});
+        let mut input=request(actual,truth);
+        let result=observed(&spec,&input)?;
+        assert_eq!(result["measurementDetail"]["edits"],1);
+        input["candidate"]["decoded"]["state"]=json!("ambiguous");
+        assert_eq!(observed(&spec,&input)?["verdict"],"unknown");
+        input["truth"]["expected"]["producerNamespace"]=json!("independent-recognizer");
+        assert!(observed(&spec,&input).is_err());
+        Ok(())
     }
     #[test]fn canonical_false_attributions_are_measured_against_actual_truth()->Result<()>{
         let result=observed(&policy("canonical-set"),&request(json!(["CH000001","CH000003"]),json!(["CH000001","CH000002"])))?;

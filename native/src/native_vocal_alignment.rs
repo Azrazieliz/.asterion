@@ -6,6 +6,59 @@ use std::sync::atomic::AtomicBool;
 fn extent(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual vocal alignment extent")?)?)}
 fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual vocal alignment array".into())}
 
+/// Observe the acoustic alphabet alone, without a supplied text, label path,
+/// lexicon or speaker identity. Collapse repeats only across consecutive frames.
+pub(super) fn observe(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let tensors=&input["logits"];let shape=rows(&tensors["shape"])?;
+    if shape.len()!=3||shape[0]!=1{return Err("E_SHAPE: actual batch-time-phone logits".into());}
+    let time=extent(&shape[1])?;let classes=extent(&shape[2])?;let pcm=extent(&input["samples"])?;
+    let factor=extent(&input["sourceFeatureFactor"])?;
+    let rate=extent(&input["sampleRate"])?;
+    let maximum=extent(&input["maximumUnits"])?;
+    let margin=input["minimumMargin"].as_f64().filter(|n|n.is_finite()&&*n>=0.)
+        .ok_or("E_RANGE: admitted acoustic discrimination margin")?;
+    let raw=rows(&tensors["values"])?;
+    if factor==0||rate==0||maximum==0||classes<2||pcm==0||time.checked_mul(classes)!=Some(raw.len()){
+        return Err("E_SHAPE: exact observed phone alphabet and original sample clock".into());
+    }
+    let frames=pcm.div_ceil(factor);
+    if frames>time{return Err("E_LIMIT: actual vocal frame evidence".into());}
+    #[derive(Clone,Copy)]
+    struct Phone{id:usize,start:usize,end:usize,minimum:f64}
+    let bytes=(maximum.min(frames)as u64).checked_mul(640).ok_or("E_LIMIT: observed phone trajectory capacity")?;
+    b.reserve(bytes)?;
+    let mut result=Vec::<Phone>::new();let mut active:Option<Phone>=None;let mut ambiguous=0usize;
+    for (index,frame) in raw.chunks_exact(classes).take(frames).enumerate(){
+        b.charge(classes as u64*7+18,c)?;
+        let(mut best,mut next,mut id)=(f64::NEG_INFINITY,f64::NEG_INFINITY,0);
+        for (phone,value) in frame.iter().enumerate(){
+            let score=value.as_f64().filter(|n|n.is_finite()).ok_or("E_NUMERIC: finite observed phone contrast")?;
+            if score>best{next=best;best=score;id=phone;}else if score>next{next=score;}
+        }
+        let confidence=best-next;
+        if !confidence.is_finite(){return Err("E_NUMERIC: finite observed phonological margin".into());}
+        let known=confidence>margin;
+        if !known{ambiguous+=1;}
+        if active.is_some_and(|past|!known||past.id!=id||id==0){
+            result.push(active.take().ok_or("E_INTEGRITY: active acoustic phone extent")?);
+        }
+        if known&&id!=0{
+            if let Some(phone)=active.as_mut(){phone.end=index+1;phone.minimum=phone.minimum.min(confidence);}
+            else{
+                if result.len()>=maximum{return Err("E_LIMIT: complete observed phone population".into());}
+                active=Some(Phone{id,start:index,end:index+1,minimum:confidence});
+            }
+        }
+    }
+    if let Some(phone)=active{result.push(phone);}
+    let sample=|frame:usize|->usize{((frame as u128*pcm as u128)/frames as u128)as usize};
+    Ok(json!({"state":if ambiguous>0{"ambiguous-frame-evidence"}else if result.is_empty(){"no-observed-phone"}else{"observed"},
+        "uncertainFrames":ambiguous,"observedFrames":frames,"samples":pcm,"sampleRate":rate,
+        "sequence":result.iter().map(|phone|phone.id).collect::<Vec<_>>(),
+        "units":result.iter().map(|phone|json!({"phone":phone.id,"startSample":sample(phone.start),"endSample":sample(phone.end),
+            "minimumMargin":phone.minimum})).collect::<Vec<_>>(),"scope":"unconditioned-Ctc-acoustic-contrast-not-identity"}))
+}
+
 pub(super) fn align(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let tensors=&input["logits"];let shape=rows(&tensors["shape"])?;
     if shape.len()!=3||shape[0]!=1{return Err("E_SHAPE: actual batch-time-phone logits".into());}

@@ -879,6 +879,22 @@ class ExecutableNativeConstructor:
                                 "locale","pronunciationContext","lexicalScope","sourceWork","seed"],
                                 ["state","observation","fittedLexicalCandidate","failedUnits"],
                                 nullable=("pronunciationContext","lexicalScope","sourceWork"))})
+                    if "blind_voice_observer" in profile:
+                        recognizer=profile["blind_voice_observer"]
+                        if (not isinstance(recognizer,dict) or set(recognizer) not in ({"maximumAudioBytes"},{"maximumAudioBytes","minimumPhoneMargin"}) or
+                                type(recognizer["maximumAudioBytes"]) is not int or
+                                not 0<recognizer["maximumAudioBytes"]<=profile["maximum_source_bytes"] or
+                                "minimumPhoneMargin" in recognizer and (type(recognizer["minimumPhoneMargin"]) not in (int,float) or
+                                    not math.isfinite(recognizer["minimumPhoneMargin"]) or recognizer["minimumPhoneMargin"]<0)):
+                            raise OwnedFault("invalid_profile","A blind native recognizer needs its exact bounded original-byte domain")
+                        blind_operation="observe/blind-voice-transcription/"+label
+                        blind_contract=contract(blind_operation,["audioResource","audioSha256"],
+                            ["state","transcript","phones","recognizer","alternatives","source","claimsIndependentAcceptance","requiresSeparatedEvaluator"],
+                            nullable=("transcript","phones"))
+                        blind_contract["outputs"]["transcript"].update(semantic_id="asterion:speech/acoustically-observed-transcript",
+                            native_type="asterion:timed-speech-transcript")
+                        plans.append({**plan,"operation":blind_operation,"entries":dict(native_entries),"input_defaults":{},
+                            "mode":"deterministic","blind_voice_observer":recognizer,"contract":blind_contract})
             elif item.derivative=="E03":
                 from .geometry_reference_native import reference_policy
                 from .geometry_surface_native import surface_policy,surface_schema
@@ -1304,6 +1320,7 @@ class ExecutableNativeConstructor:
         if item.derivative=="E06":
             assembly.data["pronunciationAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-pronunciation-acquisition"]
             assembly.data["pronunciationObservationOperations"]=[plan["operation"] for plan in plans if plan.get("pronunciation_observer")]
+            assembly.data["blindVoiceObservationOperations"]=[plan["operation"] for plan in plans if plan.get("blind_voice_observer")]
             assembly.data["characterVoiceStudyOperations"]=audio_study_operations
         if item.derivative == "E09":
             assembly.data["portableProviderOperations"] = {derivative:[plan["operation"] for plan in plans

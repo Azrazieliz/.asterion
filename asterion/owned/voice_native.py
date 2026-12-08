@@ -388,6 +388,9 @@ def voice_program(namespace, plan, operations):
     ], transcript))
     inputs = {"op": "input", "path": ""}
     observer=plan.get("pronunciation_observer")
+    recognizer=plan.get("blind_voice_observer")
+    phone_observation=recognizer is not None and "minimumPhoneMargin" in recognizer
+    original_audio_policy=observer or recognizer
     capacity, hop = plan["phone_capacity"], plan["acoustic_hop_samples"]
     units = get(var("pronunciation"), "/units")
     chars = {"op": "text.chars", "value": var("text")}
@@ -416,37 +419,67 @@ def voice_program(namespace, plan, operations):
         ("mapping", get(call("choose", var("decoded_mapping"), get(inputs, "/seed"), get(inputs, "/deterministic")), "/value")),
     ], call("voice.singing-timeline", var("score"), var("pronunciation"), var("mapping")))
     source_admission=[]
-    if observer:
+    if original_audio_policy:
         source_admission=[
             ("originalInfo",get({"op":"native.query","request":scoped_request(var("handle"),operation=const("resourceInfo"),
                 id=get(var("handle"),"/object"))},"/info")),
             ("originalBound",require(and_(compare("eq",get(var("originalInfo"),"/sha256"),get(inputs,"/audioSha256")),
-                compare("le",get(var("originalInfo"),"/size"),const(observer["maximumAudioBytes"]))),const(True),"bounded-exact-vocal-alignment-source")),
+                compare("le",get(var("originalInfo"),"/size"),const(original_audio_policy["maximumAudioBytes"]))),const(True),"bounded-exact-vocal-observation-source")),
         ]
     source_audio = bind([
         ("handle", require(compare("eq", length(var("source_handles")), const(1)), at(var("source_handles"), const(0)), "one-explicit-vocal-source")),
         *source_admission,
         ("raw", call("read_resource", var("handle"))),
         *(([("originalVerified",require(compare("eq",{"op":"bytes.sha256","value":get(var("raw"),"/bytes")},get(inputs,"/audioSha256")),
-            const(True),"verified-original-vocal-alignment-bytes"))]) if observer else []),
+            const(True),"verified-original-vocal-observation-bytes"))]) if original_audio_policy else []),
         ("decoded_source", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("raw"), "/bytes"), track=get(var("handle"), "/track", None))), "/result")),
+        *(([("decoded_source",require(compare("eq",get(var("decoded_source"),"/sourceSha256"),get(inputs,"/audioSha256")),
+            var("decoded_source"),"vocal-observer-decoded-exact-source"))]) if original_audio_policy else []),
         ("signal", branch(compare("eq", get(var("decoded_source"), "/sampleRate"), const(plan["sample_rate"])), get(var("decoded_source"), "/audio"),
             get(native_invocation(namespace, entries["resample"], record(signal=get(var("decoded_source"), "/audio"), sourceRate=get(var("decoded_source"), "/sampleRate"),
                 sampleRate=const(plan["sample_rate"]))), "/result/signal"))),
         ("padded", call("voice.pad-source", var("signal"))),
-        ("logits", get(native_invocation(namespace, entries["alignment"], record(media=var("padded"))), "/result/outputs/logits")),
-        ("latent", const(None) if observer else get(native_invocation(namespace, entries["source_codec"], record(media=var("padded"))), "/result/outputs/latent")),
+        ("logits", const(None) if recognizer and not phone_observation else get(native_invocation(namespace, entries["alignment"], record(media=var("padded"))), "/result/outputs/logits")),
+        ("latent", const(None) if original_audio_policy else get(native_invocation(namespace, entries["source_codec"], record(media=var("padded"))), "/result/outputs/latent")),
     ], record(handle=var("handle"), originalClock=get(var("decoded_source"), "/sampleRate"), sourceSha256=get(var("decoded_source"), "/sourceSha256"),
               audio=var("signal"), padded=var("padded"), logits=var("logits"), latent=var("latent"), channelMap=branch(compare("eq", get(var("signal"), "/shape/1"), const(1)),
                 const("lossless-mono-replication"), const("preserved-native-channels"))))
-    transcription = bind([
+    transcription_bindings=[
         ("acoustic", get(native_invocation(namespace, entries["speech_context"], record(media=get(var("source"), "/padded"))), "/result/outputs/context")),
         ("acoustic_count", integer("div", integer("add", get(var("source"), "/audio/shape/2"), const(plan["source_feature_factor"]-1)), const(plan["source_feature_factor"]))),
         ("acoustic_mask", record(shape=const([1,1,1,plan["speech_context_capacity"]]), values=map_(range_(const(plan["speech_context_capacity"])), "frame",
             branch(compare("lt", var("frame"), var("acoustic_count")), const(1), const(0))))),
         ("acoustic_proposals", get(native_invocation(namespace, entries["transcription"], record(context_tensor=var("acoustic"), context_mask=var("acoustic_mask"))), "/result")),
+    ]
+    transcription = bind(transcription_bindings+[
         ("acoustic_choice", get(call("choose", var("acoustic_proposals"), get(inputs, "/seed"), const(True)), "/value")),
     ], call("voice.validate-transcription", var("acoustic_choice"), get(var("source"), "/audio/shape/2")))
+    if recognizer:
+        # A target transcript never enters either the contract or the acoustic
+        # encoder. External, separately enrolled ownership is required before
+        # this observed hypothesis can be used as independent acceptance.
+        candidates=map_(get(var("acoustic_proposals"),"/values"),"candidate",{"op":"attempt","value":
+            call("voice.validate-transcription",get(var("candidate"),"/value"),get(var("source"),"/audio/shape/2"))})
+        accepted=map_(filter_(var("observations"),"row",get(var("row"),"/accepted")),"row",get(var("row"),"/value"))
+        unique=and_(get(var("acoustic_proposals"),"/complete"),compare("eq",length(var("accepted")),const(1)))
+        phones={"op":"signal.observe-vocal-phones","request":record(logits=get(var("source"),"/logits"),
+            samples=get(var("source"),"/audio/shape/2"),sourceFeatureFactor=const(plan["source_feature_factor"]),
+            sampleRate=const(plan["sample_rate"]),maximumUnits=const(plan["phone_capacity"]),
+            minimumMargin=const(recognizer["minimumPhoneMargin"]))} if phone_observation else const(None)
+        recognizer_owner={"op":"native.query","request":record(operation=const("manifestMetadata"),namespace=const(namespace),revision=const("self"))}
+        body=bind([("source_handles",array(get(inputs,"/audioResource"))),("source",source_audio),
+            ("recognizer",recognizer_owner),*transcription_bindings,("observations",candidates),("accepted",accepted)],
+            record(state=branch(get(var("acoustic_proposals"),"/complete"),
+                    branch(compare("eq",length(var("accepted")),const(0)),const("unresolved"),
+                        branch(unique,const("unambiguous-observation"),const("ambiguous"))),const("incomplete-frontier")),
+                transcript=branch(unique,at(var("accepted"),const(0)),const(None)),alternatives=var("accepted"),
+                phones=phones,recognizer=record(namespace=get(var("recognizer"),"/namespace"),revision=get(var("recognizer"),"/revision"),
+                    phoneticInventory={"op":"digest","domain":"E06-native-acoustic-phonetic-inventory","value":const(plan["inventory"])}),
+                source=record(resource=get(var("source"),"/handle"),sha256=get(var("source"),"/sourceSha256"),
+                    originalSampleRate=get(var("source"),"/originalClock"),observationSampleRate=const(plan["sample_rate"]),
+                    observedSamples=get(var("source"),"/audio/shape/2")),
+                claimsIndependentAcceptance=const(False),requiresSeparatedEvaluator=const(True)))
+        return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":body}
     alignment_rows = map_(get(var("timeline"), "/segments"), "segment", bind([
         ("actual", at(get(var("source"), "/alignment/units"), var("index"))),
         ("compatible", require(branch(compare("eq", get(var("score"), "/kind"), const("singing")), and_(
