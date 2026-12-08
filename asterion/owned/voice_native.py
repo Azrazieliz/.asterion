@@ -339,6 +339,61 @@ def performance_functions(plan):
     return functions
 
 
+def contour_functions(plan):
+    """Direct subphone controls for the same learned context/flow projections."""
+    capacity, width, registers = plan["voice_contour_capacity"], plan["voice_context_width"], plan["register_count"]
+    hop = const(plan["acoustic_hop_samples"])
+    sample = var("sample")
+    pitch = var("pitch")
+    prior = filter_(pitch, "k", compare("le", get(var("k"), "/sample"), sample))
+    after = filter_(pitch, "k", compare("gt", get(var("k"), "/sample"), sample))
+    fraction = branch(compare("eq", get(var("left"), "/sample"), get(var("right"), "/sample")), const(0),
+        arithmetic("div", integer("sub", sample, get(var("left"), "/sample")), integer("sub", get(var("right"), "/sample"), get(var("left"), "/sample"))))
+    weighted = arithmetic("mul", get(var("left"), "/valueHz"),
+        arithmetic("pow", arithmetic("div", get(var("right"), "/valueHz"), get(var("left"), "/valueHz")), fraction))
+    pitch_at = function(["pitch", "sample"], bind([
+        ("prior", require(compare("gt", length(prior), const(0)), prior, "contour-supports-the-actual-phonetic-clock")),
+        ("left", at(var("prior"), integer("sub", length(var("prior")), const(1)))),
+        ("after", after),
+        ("right", branch(compare("gt", length(var("after")), const(0)), at(var("after"), const(0)), var("left"))),
+    ], weighted))
+    start, end = get(var("segment"), "/start_sample"), get(var("segment"), "/end_sample")
+    internal = filter_(pitch, "k", and_(compare("gt", get(var("k"), "/sample"), start), compare("lt", get(var("k"), "/sample"), end)))
+    singleton = bind([
+        ("knots", concat(array(start), map_(internal, "k", get(var("k"), "/sample")), array(end))),
+        ("phoneRow", var("index")),
+    ], map_(range_(integer("sub", length(var("knots")), const(1))), "i", bind([
+        ("a", at(var("knots"), var("i"))),
+        ("b", at(var("knots"), integer("add", var("i"), const(1)))),
+        ("mid", integer("add", var("a"), integer("div", integer("sub", var("b"), var("a")), const(2)))),
+    ], record(phoneRow=var("phoneRow"), startSample=var("a"), endSample=var("b"),
+        valueHz=call("voice.pitch-trajectory-at", pitch, var("mid"))))))
+    rows = flat(map_(get(var("timeline"), "/segments"), "segment", singleton))
+    control_rows = function(["timeline", "pitch"], bind([("rows",rows)],
+        require(compare("le", length(var("rows")), const(capacity)), var("rows"),
+            "complete-continuous-performance-needs-a-larger-explicit-contour-profile")))
+    active = var("active")
+    parent_row = get(at(active, var("i")), "/phoneRow")
+    performance = var("performance")
+    clock_values=lambda name: map_(active,"row", arithmetic("div",get(var("row"), name),hop))
+    voiced = map_(range_(length(active)), "i", at(get(performance, "/voiced/values"), parent_row))
+    effort = map_(range_(length(active)), "i", at(get(performance, "/effort/values"), parent_row))
+    def gather(name, columns):
+        linear = at(get(performance, "/"+name+"/values"), integer("add", integer("mul", parent_row, const(columns)), var("c")))
+        values = flat(map_(range_(const(capacity)), "i", map_(range_(const(columns)), "c",
+            branch(compare("lt", var("i"), length(active)), linear, const(0.0)))))
+        return record(shape=const([1, capacity, columns]), values=values)
+    acoustic = gather("acoustic", width)
+    user_pitch = map_(active, "row", get(var("row"), "/valueHz"))
+    duration = map_(active,"row", arithmetic("div", integer("sub",get(var("row"),"/endSample"),get(var("row"),"/startSample")),hop))
+    mask = record(shape=const([1,1,1,capacity]),values=map_(range_(const(capacity)),"i",
+        branch(compare("lt",var("i"),length(active)),const(1),const(0))))
+    tensor_inputs = function(["active", "performance"], record(duration=vector(duration,capacity,1.0),hz=vector(user_pitch,capacity,1.0),
+        voiced=vector(voiced,capacity),effort=vector(effort,capacity),start=vector(clock_values("/startSample"),capacity),
+        end=vector(clock_values("/endSample"),capacity),acoustic=acoustic,identity=acoustic,register_logits=gather("register_logits", registers), phone_mask=mask))
+    return {"voice.pitch-trajectory-at":pitch_at,"voice.contour-control-rows":control_rows,"voice.contour-context-inputs":tensor_inputs}
+
+
 def voice_program(namespace, plan, operations):
     entries = {name: operations[operation] for name, operation in plan["entries"].items()}
     required = {"context", "phonology", "score", "singing", "performance", "singing_performance", "performance_context",
@@ -348,6 +403,9 @@ def voice_program(namespace, plan, operations):
         raise OwnedFault("incomplete_plan", "Voice lacks actual owned linguistic, sung, identity, acoustic or source mechanisms")
     functions = {**uuid_functions(), **value_functions(), **resource_functions(), **tensor_functions(plan),
                  **ctc_functions(plan), **singing_functions(plan), **identity_functions(namespace, plan, entries), **performance_functions(plan)}
+    contour_available = {"contour_context","contour_flow","contour_flow_source"} <= entries.keys()
+    if contour_available:
+        functions.update(contour_functions(plan))
     transcript = var("transcript")
     transcript_chars = {"op": "text.chars", "value": get(transcript, "/text")}
     event = var("event")
@@ -474,9 +532,6 @@ def voice_program(namespace, plan, operations):
         branch(compare("lt", var("i"), length(var("phone_values"))), const(1), const(0))))
     flow_inputs = record(state=var("initial"), native=get(var("condition"), "/context"), native_mask=get(var("condition"), "/mask"), time=const({"shape": [1], "values": [0]}))
     standalone = bind([
-        ("render_controls", require(all_(get(var("score"), "/notes"), "note", compare("eq",
-            length(keys(get(var("note"), "/pitch_control", {}))), const(0))), const(True),
-            "explicit-continuous-note-controls-require-a-vocal-realizer-that-consumes-the-continuous-trajectory")),
         ("condition", get(native_invocation(namespace, entries["performance_context"], merge(var("performance"), record(
             native=get(var("encoded"), "/context"), native_mask=get(var("encoded"), "/mask"), identity=get(var("performance"), "/acoustic"), phone_mask=mask))), "/result/outputs")),
         ("initial", {"op": "random", "seed": get(inputs, "/seed"), "stream": "owned-vocal-waveform", "shape": const(plan["latent_shape"]), "distribution": "normal"}),
@@ -485,6 +540,26 @@ def voice_program(namespace, plan, operations):
             get(native_invocation(namespace, entries["flow_source"], merge(flow_inputs, record(source=get(var("source"), "/latent")))), "/result/outputs/state"))),
         ("decoded_audio", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
     ], record(signal=call("voice.crop", var("decoded_audio"), get(var("timeline"), "/samples")), latent=var("latent"), vocalState=const(None), canonicalIdentity=const(None)))
+    controlled_request = {"op":"not", "value":all_(get(var("score"), "/notes"), "note", compare("eq",
+        length(keys(get(var("note"), "/pitch_control", {}))), const(0)))}
+    if contour_available:
+        controlled = bind([
+            ("active", call("voice.contour-control-rows", var("timeline"), get(var("typed_performance"), "/pitch"))),
+            ("tensors", call("voice.contour-context-inputs", var("active"), var("performance"))),
+            ("condition", get(native_invocation(namespace, entries["contour_context"], merge(var("tensors"), record(
+                native=get(var("encoded"), "/context"), native_mask=get(var("encoded"), "/mask")))), "/result/outputs")),
+            ("initial", {"op":"random","seed":get(inputs,"/seed"),"stream":"owned-vocal-waveform",
+                "shape":const(plan["latent_shape"]),"distribution":"normal"}),
+            ("latent", branch(compare("eq",var("source"),const(None)),
+                get(native_invocation(namespace, entries["contour_flow"], flow_inputs), "/result/outputs/state"),
+                get(native_invocation(namespace, entries["contour_flow_source"], merge(flow_inputs, record(source=get(var("source"), "/latent")))), "/result/outputs/state"))),
+            ("decoded_audio", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
+        ], record(signal=call("voice.crop", var("decoded_audio"), get(var("timeline"), "/samples")), latent=var("latent"), vocalState=const(None),
+            canonicalIdentity=const(None), contourConditioning=record(frames=var("active"), authority=const("requested-performance"),
+                receiverAdaptation=const(False), pitchFidelity=const("independent-waveform-measurement-required"))))
+        standalone = branch(controlled_request, controlled, standalone)
+    else:
+        standalone = require({"op":"not", "value":controlled_request}, standalone, "continuous-performance-must-be-bound-to-an-owned-contour-conditioned-flow")
     values.extend([
         ("realized", branch(compare("eq", var("identity_binding"), const(None)), standalone,
             call("voice.character", var("identity_binding"), var("typed_performance"), get(inputs, "/seed")))),

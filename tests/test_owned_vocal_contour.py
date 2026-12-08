@@ -5,7 +5,7 @@ from fractions import Fraction
 import pytest
 
 from asterion.owned.contracts import OwnedFault
-from asterion.owned.phonology import singing_timeline, sung_pitch_knots
+from asterion.owned.phonology import contour_control_rows, singing_timeline, sung_pitch_knots
 from asterion.owned.voice_native import singing_functions
 
 
@@ -65,3 +65,14 @@ def test_native_contour_is_in_the_same_owned_score_program():
     # The independent fixture above proves target values; this check ensures
     # the compile-time source emits a callable operator, not inert metadata.
     assert "voice.note-pitch-control" in str(functions["voice.sung-pitch-knots"])
+
+
+def test_autonomous_conditioner_projection_retains_acoustics_rows_and_clock():
+    timeline = {"segments":[{"start_sample":0,"end_sample":8},{"start_sample":8,"end_sample":16}]}
+    pitch = [{"sample":0,"valueHz":400.},{"sample":4,"valueHz":800.},{"sample":8,"valueHz":800.},{"sample":15,"valueHz":800.}]
+    controls = contour_control_rows(timeline,pitch,maximum_controls=4)
+    assert [(row["phoneRow"],row["startSample"],row["endSample"]) for row in controls] == [(0,0,4),(0,4,8),(1,8,15),(1,15,16)]
+    assert abs(controls[0]["valueHz"] - 400*2**.5) < 1e-12
+    assert all(row["valueHz"]==800 for row in controls[1:])
+    with pytest.raises(OwnedFault):
+        contour_control_rows(timeline,pitch,maximum_controls=3)

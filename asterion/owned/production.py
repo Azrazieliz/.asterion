@@ -598,8 +598,18 @@ class ProductionSession:
                 "source_alignment": alignment, "source_transcription": source_transcription,
                 "score": planned["score"], "attributed_identity": vocal["identity"]})
         else:
+            contour = None
             if timeline is not None and any(note.get("pitch_control") for note in timeline["notes"]):
-                raise OwnedFault("unavailable_native_operator", "Explicit continuous note controls require a vocal realizer that consumes the continuous trajectory")
+                from .phonology import contour_control_rows
+                contour = contour_control_rows(timeline, typed_performance["pitch"],
+                    maximum_controls=self.assets.get("voice_contour_capacity", request["maximum_units"]), budget=self.context.budget)
+                index = torch.tensor([row["phoneRow"] for row in contour],device=phones.device,dtype=torch.long)
+                phones = phones.index_select(1,index)
+                performance = {key:value.index_select(1,index) for key,value in performance.items()}
+                def values(name, scale=1):
+                    return torch.tensor([[row[name]/scale for row in contour]],device=self.device,dtype=context.dtype)
+                performance.update(start=values("startSample",hop),end=values("endSample",hop),hz=values("valueHz"))
+                performance["duration"] = performance["end"]-performance["start"]
             # Unclipped identity is the actual acquired E06 native performance;
             # no external named-speaker assertion is made.
             identity = performance["acoustic"]
@@ -613,6 +623,7 @@ class ProductionSession:
             raise OwnedFault("unaccepted_candidate", "Voice sample ceiling exceeded")
         return ProductionResult("E06", {"audio": samples, "sample_rate": self.spec.sample_rate,
                                          "performance": typed_performance, "acoustic_performance": performance, "latent": latent,
+                                         "contour_conditioning": contour,
                                          "pronunciation": pronunciation, "source_alignment": alignment, "source_transcription": source_transcription,
                                          "score": planned["score"],
                                          "attributed_identity": request.get("identity_revision")})

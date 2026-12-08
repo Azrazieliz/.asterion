@@ -649,12 +649,22 @@ class ExecutableNativeConstructor:
                     native_entries["performance"]=tensor(prefix+"performance","voice.performance",shapes,outputs=performance_outputs)
                     native_entries["singing_performance"]=tensor(prefix+"singing-performance","voice.performance",{
                         **shapes,"note_hz":[1,capacity],"note_frames":[1,capacity]},outputs=performance_outputs)
-                    native_entries["performance_context"]=tensor(prefix+"performance-context","voice.context",{
-                        "duration":[1,capacity],"hz":[1,capacity],"voiced":[1,capacity],"acoustic":[1,capacity,spec.context_width],"identity":[1,capacity,spec.context_width],
-                        "start":[1,capacity],"end":[1,capacity],"effort":[1,capacity],"register_logits":[1,capacity,spec.region_classes],
-                        "native":context_shape,"native_mask":[1,1,1,context_capacity],"phone_mask":[1,1,1,capacity]},outputs=["context","mask"])
+                    def vocal_context(name, slots):
+                        return tensor(prefix+name,"voice.context",{
+                            "duration":[1,slots],"hz":[1,slots],"voiced":[1,slots],"acoustic":[1,slots,spec.context_width],"identity":[1,slots,spec.context_width],
+                            "start":[1,slots],"end":[1,slots],"effort":[1,slots],"register_logits":[1,slots,spec.region_classes],
+                            "native":context_shape,"native_mask":[1,1,1,context_capacity],"phone_mask":[1,1,1,slots]},outputs=["context","mask"])
+                    native_entries["performance_context"]=vocal_context("performance-context",capacity)
                     native_entries["flow"]=flow(prefix+"flow",profile,context_capacity+capacity,root=root)
                     native_entries["flow_source"]=flow(prefix+"flow-source",profile,context_capacity+capacity,root=root,source=True)
+                    contour_capacity=profile.get("voice_contour_capacity",capacity)
+                    if type(contour_capacity) is not int or contour_capacity<1:
+                        raise OwnedFault("invalid_profile","Voice continuous-control capacity must be positive",field="voice_contour_capacity")
+                    plan["voice_contour_capacity"]=contour_capacity
+                    plan["voice_context_width"]=spec.context_width
+                    native_entries["contour_context"]=vocal_context("vocal-contour-context",contour_capacity)
+                    native_entries["contour_flow"]=flow(prefix+"vocal-contour-flow",profile,context_capacity+contour_capacity,root=root)
+                    native_entries["contour_flow_source"]=flow(prefix+"vocal-contour-flow-source",profile,context_capacity+contour_capacity,root=root,source=True)
                     native_entries["source_decode"]=codec(prefix+"source-audio","audio",kernel="media.decode",**profile["source_audio"])
                     gesture_acquisition(plan,label,native_entries["source_decode"])
                     native_entries["source_codec"]=tensor(prefix+"source-encode","codec.encode",{"media":[1,spec.input_channels,*extent]},root=root,outputs=["latent"])

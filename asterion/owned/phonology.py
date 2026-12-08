@@ -6,6 +6,7 @@ requires a person to enter phoneme tokens when producing Voice.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import asdict
 from fractions import Fraction
 import math
@@ -135,6 +136,34 @@ def sung_pitch_knots(timeline, hop):
             envelope = min(1.0, 4*position, 4*(1-position))
             cents = depth * envelope * math.sin(math.tau * rate * elapsed/timeline["sample_rate"])
             result.append({"sample":sample, "valueHz":center_at_sample * 2**(cents/1200)})
+    return result
+
+
+def contour_control_rows(timeline, pitch, *, maximum_controls, budget=None):
+    """Project a frozen contour onto bounded subphone intervals, not a changed transcript."""
+    if type(maximum_controls) is not int or maximum_controls < 1:
+        raise OwnedFault("invalid_profile", "Voice continuous-control capacity must be positive")
+    clocks = [row["sample"] for row in pitch]
+    if not clocks or any(a >= b for a, b in zip(clocks, clocks[1:])):
+        raise OwnedFault("clock_incompatibility", "Vocal pitch trajectory clock is not strictly increasing")
+    result = []
+    for row, segment in enumerate(timeline["segments"]):
+        begin, end = segment["start_sample"], segment["end_sample"]
+        a, b = bisect_right(clocks, begin), bisect_left(clocks, end)
+        if len(result) + b-a+1 > maximum_controls:
+            raise OwnedFault("resource_exhausted", "Complete continuous performance needs a larger explicit contour profile")
+        cuts = [begin, *clocks[a:b], end]
+        for start, stop in zip(cuts, cuts[1:]):
+            midpoint = start + (stop-start)//2
+            left = bisect_right(clocks, midpoint)-1
+            if left < 0:
+                raise OwnedFault("clock_incompatibility", "Vocal pitch trajectory has no support for the actual phonetic clock")
+            right = min(left+1, len(clocks)-1)
+            weight = 0 if left == right else (midpoint-clocks[left])/(clocks[right]-clocks[left])
+            base, next_hz = pitch[left]["valueHz"], pitch[right]["valueHz"]
+            result.append({"phoneRow":row, "startSample":start, "endSample":stop, "valueHz":base*(next_hz/base)**weight})
+        if budget is not None:
+            budget.charge(work=(b-a+1)*(len(clocks).bit_length()+32))
     return result
 
 
