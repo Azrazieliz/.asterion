@@ -66,7 +66,7 @@ class ExecutableNativeConstructor:
         self.evidence_resolver = evidence_resolver
 
     def __call__(self, item, model, context, budget):
-        from ..knowledge_providers import Assembly, ordinary_contract
+        from ..knowledge_providers import Assembly, ordinary_contract, character_voice_contract
         from .sound import structure_schema
         from .phonology import inventory_record, frontend_schema, score_schema
         from .speech import transcription_schema
@@ -370,7 +370,7 @@ class ExecutableNativeConstructor:
                                 "multiple":False,"required":False,"requiredContract":ordinary_contract("style","apply",["native","protectedFeatures","seed"],
                                     ["native","protectedFeatures","receiverModified"],nullable=["seed"])}],
                             "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True,
-                            "contextualOperations":visual_controls},role="executable.production")
+                            "contextualOperations":{**visual_controls,"retainedDrawingCorrection":{"schema":"asterion.retained-drawing-correction/1","source":"retained-analytic-drawing","scope":"exclusive-feature-parameter-incidence","preserve":"all-other-native-state"}}},role="executable.production")
                     if item.derivative=="E04":
                         from .animation_exports import format_control, gif_policy
                         from .motion_verification_native import related_verifier
@@ -424,7 +424,8 @@ class ExecutableNativeConstructor:
                         native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb")
                         for name in ("apng","gif","ugoira","mov"):
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,**({"gifPolicy":gif} if name=="gif" else {}))
-                        spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
+                        spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[],"sourcePose":spatial["source_pose"],"duration":None,"loopPolicy":"native"}
+                        from ..knowledge_motion import mechanical_fields_contract
                         spatial_operation="produce/spatial/"+label
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,
                             "contract":contract(spatial_operation,["instruction","seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
@@ -434,10 +435,10 @@ class ExecutableNativeConstructor:
                             "inputSlots":[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
                                 "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}],
                             "cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,"multiple":True,"required":False,
-                                "requiredContract":ordinary_contract("motion","mechanical-fields",["start","end","receiver","correspondence","receiverState","correspondenceState","drivers","periods"],
-                                    ["state","clock","fields","retargeting","source","receiverModified","sourceAuthorityUnchanged","empiricalAcceptance"],
-                                    nullable=["receiver","correspondence","receiverState","correspondenceState","drivers","periods"]),"requiredRelatedContracts":related_verifier()}],
-                            "parameterControls":controls,"inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
+                                "requiredContract":mechanical_fields_contract(),"requiredRelatedContracts":related_verifier()}],
+                            "parameterControls":[*controls,{"id":"loopPolicy","label":"Trajectory continuity","type":"choice","default":"native",
+                                "options":[{"value":"native","label":"Use native motion continuity"},{"value":"periodic","label":"Require closed loop"},{"value":"finite","label":"Finite trajectory"}]}],
+                            "inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
                     elif item.derivative=="E02":
                         from .radiance_native import physical_schema
                         physical=profile["physical"]
@@ -809,6 +810,9 @@ class ExecutableNativeConstructor:
                                 ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
                 else:
                     capacity=profile["phone_capacity"]
+                    controls.extend([{"id":"transcript","label":"Words to speak (optional with source audio)","type":"text","multiline":True,"nullable":True,
+                        "maximumCharacters":profile["maximum_transcript_characters"],"default":None},
+                        {"id":"preserveTiming","label":"Preserve source pronunciation timing","type":"boolean","default":True}])
                     plan.update(kind="native-phonology-voice",phone_capacity=capacity,samples=extent[0],sample_rate=spec.sample_rate,
                         acoustic_hop_samples=assets["acoustic_hop_samples"],voice_registers=assets["voice_registers"],
                         score_limits=assets["voice_score_limits"],register_count=spec.region_classes,channels=spec.input_channels,
@@ -1384,8 +1388,27 @@ class ExecutableNativeConstructor:
                         "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]
                 elif item.derivative=="E06":
                     from ..knowledge_providers import character_voice_contract
-                    cooperation_slots=[{"id":"voiceIdentity","label":"Character vocal identity","semanticRole":"asterion:voice/performance",
-                        "requiredContract":character_voice_contract(),"multiple":False,"required":False}]
+                    cooperation_slots=[{"id":"voiceIdentity","label":"Acquired Character voice","semanticRole":"asterion:voice/performance",
+                        "requiredProfile":"K01","requiredOperation":"character.voice","requiredContract":character_voice_contract(),"multiple":False,"required":False}]
+                elif item.derivative=="E08":
+                    cooperation_slots=[
+                        {"id":"taxonomy","label":"Authorized identification taxonomy","semanticRole":"asterion:taxonomy/revision",
+                         "requiredProfile":"K07","requiredOperation":"taxonomy.page","profileObject":True,"requiresQuery":True,"multiple":False,"required":False,
+                         "requiredContract":ordinary_contract("taxonomy","page",["revision","limit","cursor"],
+                            ["entries","next_cursor","revision","complete","count","canonical_order"],nullable=["cursor"]),
+                         "requiredRelatedContracts":{
+                             "traverse":{"operation":"taxonomy.traverse","semanticRole":"asterion:taxonomy/observations",
+                                "requiredContract":ordinary_contract("taxonomy","traverse",["subject","observations","sceneryOnly"],
+                                    ["rows","canonicalFactsAssertedVisible","subject","state"],nullable=["subject"])},
+                             "compare":{"operation":"taxonomy.compare-page","semanticRole":"asterion:taxonomy/candidates",
+                                "requiredContract":ordinary_contract("taxonomy","compare-page",["subject","observations","candidates"],
+                                    ["subject","candidates","eliminated","identity","completion","unknownKnowledgeDoesNotEliminate"])}}},
+                        {"id":"characters","label":"Character knowledge for graph matching","semanticRole":"asterion:character/observed",
+                         "requiredProfile":"K01","requiredOperation":"character.graph-match","profileObject":True,"requiresQuery":True,"multiple":True,"required":False,
+                         "requiredContract":ordinary_contract("character","graph-match",
+                            ["observed","unmatchedCost","relationMismatchCost","unmatchedRelationCost","maximumSearchWork","maximumFrontierStates"],
+                            ["assignments","relations","unaryLowerBound","bestCost","costBounds","exactCost","searchWork","unexpandedStates","state","identityEstablished",
+                             "equivalentMappingsEnumerated","globalOptimumWithinTolerance","numericTolerance","completeness","resourceLimit","continuation","source","receiverModified"])}]
                 production_controls=controls if item.derivative!="E06" else [
                     {"id":"transcript","label":"Text to perform (optional with original audio)","type":"string","default":""},
                     {"id":"preserveTiming","label":"Keep the supplied recording’s timing","type":"boolean","default":True},*controls]
@@ -1399,6 +1422,10 @@ class ExecutableNativeConstructor:
                             {"id":"reconstruction","label":"Reconstruct from reference"},
                             {"id":"creative-reference","label":"Construct a new composition using reference"},
                             {"id":"selective-correction","label":"Correct selected feature with source protection"}],"default":"reconstruction"}}}
+                        if item.derivative in ("E01","E02") else {}),
+                    **({"localizedCorrection":{"protocol":"asterion.native-raster-correction/1","action":"produce",
+                        "width":extent[1],"height":extent[0],"sourceRole":"source","protectionRole":"nativeProtection",
+                        "preservation":"decoded-source-samples-outside-selected-region"}}
                         if item.derivative in ("E01","E02") else {}),
                     "parameterControls":production_controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative in ("E05","E06") else defaults,
                     "nativeStateRetained":True},role="executable.production")
@@ -1513,6 +1540,9 @@ class ExecutableNativeConstructor:
                         "candidateInputs":{"input":"candidateInputs","contract":source_plan["contract"]},
                         "changedInputRoles":{"input":"changedInputRoles","choices":sorted(source_plan["contract"]["inputs"])}}
                     },role="executable.production")
+        if item.derivative in ("E05","E06"):
+            from .retained_correction_interfaces import enroll_retained_audio_interfaces
+            enroll_retained_audio_interfaces(assembly,item.derivative,plans)
         if item.derivative=="E09":
             for plan in plans:
                 if plan.get("kind")=="native-neutral-file" and plan.get("derivative")=="K01":

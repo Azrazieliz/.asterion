@@ -40,6 +40,10 @@ HOST_METHODS = {
     # Automated trials may inspect a separately collected owner review. Human
     # answers are entered only through the actual owner-review host surface.
     "nativeReview": frozenset(),
+    "nativeCreator": frozenset(),
+    "nativeOriginalCharacter": frozenset(),
+    "nativeCollection": frozenset(),
+    "nativeResearch": frozenset(),
 }
 OPERATIONS = {
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage",
@@ -49,13 +53,19 @@ OPERATIONS = {
         "initialize", "prepare", "decide", "recover", "signProposal", "signDecision", "signCoordinator"},
     "nativeEvolution": {"allocation", "inspect", "allocate", "evaluate", "review", "promotionWitness", "signPolicy", "signPartition", "signBatch"},
     "nativeConformance": {"evaluate"},
-    "derivativeTask": {"prepare", "start", "run", "pause", "resume", "cancel", "recover", "list", "state", "result", "lookupSubmission", "receipt", "events"},
+    "derivativeTask": {"prepare", "start", "run", "pause", "resume", "cancel", "recover", "list", "state", "result", "lookupSubmission", "receipt", "events", "reinspect", "variation", "candidate"},
     "derivativeAction": {"prepare", "invoke"},
     "nativeCommitPatch": {None},
     "nativeImport": {None},
     "nativeExperience": {"policy", "capture", "learn", "abstract", "observe", "observeResume", "observeState", "observeResult"},
     "nativeLearningCycle": {"start", "advance", "inspect", "cancel"},
     "nativeReview": {"result"},
+    "nativeCreator": {"start", "advance", "inspect", "preview", "cancel"},
+    "nativeOriginalCharacter": {"prepare", "start", "inspect", "advance", "cancel", "preview"},
+    "nativeCollection": {"start", "inspect", "enumerate", "advance", "list", "pause", "resume", "cancel", "recover", "retry", "inspectEntry", "sweep"},
+    # Canonical submission/admission is intentionally excluded from the
+    # automated interface trial. It needs its real owner/provider workflow.
+    "nativeResearch": {"start", "advance", "inspect", "review", "continueResearch", "select", "placement", "cancel", "sourceRequirements"},
 }
 READ_ONLY = {
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage"},
@@ -68,6 +78,10 @@ READ_ONLY = {
     "nativeImport": {None},
     "nativeExperience": {"learn", "abstract", "observeState"}, "nativeLearningCycle": {"inspect"},
     "nativeReview": {"result"},
+    "nativeCreator": {"inspect", "preview"},
+    "nativeOriginalCharacter": {"prepare", "inspect", "preview"},
+    "nativeCollection": {"inspect", "list"},
+    "nativeResearch": {"inspect", "sourceRequirements"},
 }
 SENSITIVE_FIELDS = (frozenset(pointer[1:] for pointers in HOST_METHODS.values() for pointer in pointers if pointer.count("/") == 1) - {"namespace", "profile", "maximumCandidateBytes", "maximumEvidenceBytes"}) | {"submissionPrefixDigest"}
 CHUNK_PATH = re.compile(r"/chunks/(0|[1-9][0-9]*)/path\Z")

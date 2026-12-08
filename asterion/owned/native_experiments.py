@@ -37,8 +37,10 @@ INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "q
     "derivativeView", "sceneDescribe", "scenePick", "imagePick", "viewSection", "viewSelect", "viewOrbit", "viewMode",
     "viewIsolate", "viewImage", "viewScroll", "viewGraph", "viewVersion", "viewMenu", "mediaInfo", "mediaWaveform",
     "mediaSelect", "mediaSeek", "audio", "toggle", "tick", "textScale", "history", "compare", "nativeText",
-    "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial", "viewRecognitionEvidence"})
-EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeExport", "conversationResolve", "contextCommand"})
+    "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial", "viewRecognitionEvidence",
+    "resultPick", "resultPresentation", "nativeRecognitionCorrection", "nativeConstructedView"})
+EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeExport", "conversationResolve", "contextCommand",
+    "nativeRetainedAnimationCorrection", "nativeRetainedSpatialAnimationCorrection", "nativeRetainedSurfaceCorrection"})
 OWNER_EFFECTS = frozenset({"conversationCommit", "nativeStagePatch", "nativeCommitPatch", "clipIssue", "clipAttach", "clipRevoke", "clipDetach"})
 HOST_FIELDS = frozenset({"path", "journal", "directory", "outputPath", "signingKeyFile", "trustedKeys", "revokedKeys",
     "minimumEpochs", "dependencies", "publication", "inspectUntrusted", "compute", "edit", "construct"}) | SENSITIVE_FIELDS
@@ -169,6 +171,26 @@ class ExperimentGrant:
 
 
 @dataclass(frozen=True)
+class CreatedPackageGrant:
+    """Independent host-selected physical destination; never a returned path."""
+    path: Path
+    namespace: str
+    profile: str
+    maximum_bytes: int
+
+    def validate(self, writable_root):
+        if (writable_root is None or self.profile not in {f"K{i:02}" for i in range(1,8)} | {f"E{i:02}" for i in range(1,10)}
+                or not isinstance(self.namespace,str) or not self.namespace
+                or type(self.maximum_bytes) is not int or self.maximum_bytes <= 0):
+            fail("invalid_experiment", "Created-file observation requires a separate target and extent grant")
+        target = self.path.absolute()
+        root = writable_root.resolve(strict=True)
+        if target != target.resolve(strict=False) or not target.is_relative_to(root) or not target.parent.is_dir():
+            fail("permission_denied", "Created-file destination escaped its exact host-selected disposable root")
+        return target
+
+
+@dataclass(frozen=True)
 class ExperimentFile:
     """A host-selected exact file, with secrets excluded from trial data."""
     path: Path
@@ -182,6 +204,7 @@ class ExperimentFile:
     # Independently prepared, read-only physical package variants. Neither
     # their paths nor their authority may be supplied by a trial request.
     closure_variants: dict[str, Path] = field(default_factory=dict)
+    created_package_targets: dict[str, CreatedPackageGrant] = field(default_factory=dict)
 
     def validate(self):
         path = self.path.resolve(strict=True)
@@ -200,7 +223,8 @@ class ExperimentFile:
             if not isinstance(identity, str) or not identity or not isinstance(capability, ExperimentCapability):
                 fail("invalid_experiment", "Each host operation needs a distinct exact capability")
             capability.validate(self.writable_root)
-            if capability.method in {"nativeExperience", "nativeLearningCycle"} and capability.mutates:
+            if capability.method in {"nativeExperience", "nativeLearningCycle", "nativeCreator", "nativeOriginalCharacter",
+                                      "nativeCollection", "nativeResearch"} and capability.mutates:
                 if self.options.get("edit") is not True or not path.is_relative_to(self.writable_root.resolve(strict=True)):
                     fail("permission_denied", "Owned memory and promotion trials require a disposable writable owner file")
         for name, variant in self.closure_variants.items():
@@ -330,7 +354,8 @@ class NativeExperimentSession:
         self.library = library
         self.files = MappingProxyType({role: replace(file, options=deepcopy(file.options),
             closure_variants=dict(file.closure_variants), operation_capabilities={name: replace(capability, bindings=deepcopy(capability.bindings))
-                for name, capability in file.operation_capabilities.items()}) for role, file in files.items()})
+                for name, capability in file.operation_capabilities.items()},
+            created_package_targets=dict(file.created_package_targets)) for role, file in files.items()})
         self.primary, self.grant, self.budget = primary, grant, budget
         self.phase_grants = frozenset(phase_grants)
         self.reader_configuration = reader_configuration
@@ -354,6 +379,12 @@ class NativeExperimentSession:
             self._retained.claim({"files": {role: {"namespace": file.namespace, "revision": file.revision, "profile": file.profile} for role, file in files.items()}})
             for role, file in self.files.items():
                 self.paths[role] = file.validate()
+                for key, target in file.created_package_targets.items():
+                    if not isinstance(key,str) or not key or not isinstance(target, CreatedPackageGrant):
+                        fail("invalid_experiment", "Exact named physical created-file grant required")
+                    path = target.validate(file.writable_root)
+                    if path == self.paths[role] or not any(path.is_relative_to(root) for root in self.artifact_roots):
+                        fail("permission_denied", "Created-file output is not in the independently granted artifact roots")
                 options = deepcopy(file.options)
                 if options.get("revision") not in (None, file.revision):
                     fail("stale_receipt", "Host options and frozen file revision differ", role=role)
@@ -583,6 +614,71 @@ class NativeExperimentSession:
                     pass
                 raise
         return Artifact(identity, "image/png", fingerprint, len(raw), self.files[role].namespace, self.revisions[role], path=str(path))
+
+    def _created_package(self, role, step, results, deadline):
+        """Read an actual admitted Creator result and its physical destination.
+        The producer's result selects only its signed identity, never a path.
+        A separately allocated target capability supplies the destination.
+        """
+        if set(step) != {"id","file","kind","artifact","target","source"}:
+            fail("invalid_experiment", "A physical package observation has only an exact target and preceding result")
+        if not isinstance(step["target"],str):
+            fail("permission_denied", "Created-file observation needs an independently granted target name")
+        file = self.files[role]
+        target = file.created_package_targets.get(step["target"])
+        if target is None:
+            fail("permission_denied", "No physical created-file grant for this exact destination")
+        source = step["source"]
+        if not isinstance(source,dict) or set(source)!={"observedStep","pointer"} or source["pointer"]!="" or source["observedStep"] not in results:
+            fail("invalid_experiment", "Created-file capture must bind a complete preceding native Creator result")
+        prior = results[source["observedStep"]]
+        result, observation = prior["result"], prior["observation"]
+        handle = result.get("targetFile",{})
+        revision = result.get("revision")
+        if (observation.get("operation")!="nativeCreator" or observation.get("nativeOperation") not in {"inspect","advance"}
+                or result.get("protocol")!="asterion.native-creator/1" or result.get("phase")!="complete"
+                or result.get("published") is not True or result.get("inspection")!="registered"
+                or result.get("producerNamespace")!=file.namespace or result.get("producerRevision")!=file.revision
+                or result.get("namespace")!=target.namespace or result.get("derivative")!=target.profile
+                or not isinstance(revision,str) or len(revision)!=64 or any(c not in "0123456789abcdef" for c in revision)
+                or not isinstance(handle,dict) or handle.get("hostView") is not True
+                or handle.get("namespace")!=target.namespace or handle.get("revision")!=revision):
+            fail("invalid_publication", "Actual Creator result is not the independently granted complete registered publication")
+        path = target.validate(file.writable_root)
+        if not any(path.is_relative_to(root) for root in self.artifact_roots):
+            fail("permission_denied", "Created-file output escaped the evaluator's granted roots")
+        descriptor = os.open(path, os.O_RDONLY | getattr(os,"O_NOFOLLOW",0))
+        with os.fdopen(descriptor,"rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= min(target.maximum_bytes,self.grant.read_bytes):
+                fail("resource_exhausted", "Actual created package extent exceeds the separately granted bound")
+            fingerprint = sha256()
+            with reserved(self.budget, 65536 * 2):
+                count=0
+                while block := stream.read(65536):
+                    self.budget.charge(work=len(block))
+                    count+=len(block)
+                    if count>before.st_size or time.monotonic()>=deadline:
+                        fail("resource_exhausted", "Actual created-file read exceeded its frozen extent or wall grant")
+                    fingerprint.update(block)
+            if count!=before.st_size:
+                fail("changed_observation", "Actual created package changed extent")
+            stream.seek(0)
+            limits=ReaderLimits(read_bytes=self.grant.read_bytes,closure_bytes=self.grant.read_bytes)
+            with IndependentPackageReader(stream,self.budget,limits=limits, trusted_keys=file.options["trustedKeys"],
+                    revoked_keys=file.options.get("revokedKeys",()),minimum_epoch=file.options.get("minimumEpochs",{}),revision=revision) as reader:
+                report=reader.report();closure=reader.closure(include_replay=True);tables=reader.verify_semantic_tables();reader.unchanged_source()
+                if (report["namespace"]!=target.namespace or report["revision"]!=revision or report["profile"]!=target.profile
+                        or report["authority"]!="authorized-for-observation" or report["ignoredTailBytes"]!=0 or not closure["complete"]):
+                    fail("invalid_publication", "Independent physical reader did not observe the actual complete signed created file")
+            after=os.fstat(stream.fileno())
+            if (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns):
+                fail("changed_observation", "Created package changed during independent observation")
+        artifact=Artifact(step["artifact"],"application/x-asterion",fingerprint.hexdigest(),before.st_size,target.namespace,revision,path=str(path))
+        observed={"namespace":target.namespace,"revision":revision,"profile":target.profile,"job":result["job"],
+                  "sha256":artifact.sha256,"size":artifact.size,"report":report,"closure":closure,"semanticTables":tables,
+                  "registeredTarget":deepcopy(handle)}
+        return artifact,observed
 
     def closure_observation(self, role, *, include_replay=False):
         """Independently hash actual owned closure bytes before/after use."""
@@ -1209,6 +1305,28 @@ class NativeExperimentSession:
                             owner.claim(result)
                         observation = {"operation": "independent_continuous_predicate_check", "sourceReferences": {name: step[name] for name in sorted(names)},
                             "implementation": "independent-directed-integer-dyadic-series/1", "geometryCompletenessObserved": False}
+                    elif kind == "interfaceArtifactMembership":
+                        from .wp08_interface_trials import actual_artifact_membership
+                        result = actual_artifact_membership(step, artifacts, self.budget)
+                        observation = {"operation": "independent_interface_artifact_membership", "file": role}
+                    elif kind == "interfaceRoleInventory":
+                        from .wp08_g17_allocation import role_inventory_observation
+                        result = role_inventory_observation(step, results, self.budget)
+                        observation = {"operation": "independent_interface_role_inventory", "file": role, "actualNativeResults": True}
+                    elif kind == "interfaceEvidenceCount":
+                        from .wp08_interface_trials import interface_count_observation
+                        result = interface_count_observation(step, results, self.budget)
+                        observation = {"operation": "independent_interface_counts", "file": role,
+                                       "actualNativeResults": True}
+                    elif kind == "captureCreatedPackage":
+                        identity = step.get("artifact")
+                        if not isinstance(identity,str) or not identity or identity in artifacts:
+                            fail("invalid_artifact", "Each actual created-file capture needs a unique output identity")
+                        artifact,result=self._created_package(role,step,results,deadline)
+                        artifacts[identity]=artifact
+                        owner.claim(artifacts)
+                        observation={"operation":"independent_created_package","file":role,"source":step["source"],
+                                     "targetGrant":step["target"],"implementation":"asterion.independent-python-reader/1"}
                     elif kind == "captureFrame":
                         width, height = step.get("width"), step.get("height")
                         if type(width) is not int or type(height) is not int or min(width, height) <= 0 or width * height > 16_777_216:
