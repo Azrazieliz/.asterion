@@ -348,8 +348,29 @@ def _reproduction_functions(functions, methodology, namespace, call, define, pol
                 R(native=V("native"), trace=R(kind=C("owned-native-parameter-mutation"), parameter=C(parameter["role"]),
                     path=C(parameter["path"]), applied=C(False), state=C("native-numeric-parameter-unavailable")))))
         parameter_dispatch = T(Q("eq", V("parameter"), C(index)), body, parameter_dispatch)
-    define("mutate-parameter", ["native", "seed"], L([
-        ("parameter", Call("drawIndex", C(len(parameters)), R(seed=V("seed"), purpose=C("parameter-mutation")), C(0)))], parameter_dispatch))
+    # Reuse an observed variable frontier to explore a previously unmeasured
+    # mutable native field. The allowed mutation laws and intervals still
+    # belong to the Methodology; a discovery never creates a new control or
+    # replaces an independent score. Retain ordinary exploration as well.
+    focus_paths = Map(Filter(G(V("discovery"), "/variables", C([])), Both(
+        Q("eq", G(V("item"), "/declaredMeasurement"), C(False)),
+        Q("eq", G(V("item"), "/scopeMetadataConsistent"), C(True)),
+        Q("ne", G(V("item"), "/numericResponse", C(None)), C(None)),
+        Either(Q("ne", G(V("item"), "/numericResponse/strongestMixed", C(None)), C(None)),
+            Q("gt", Len(Filter(G(V("item"), "/contextualResponses", C([])), G(V("item"), "/contextDependent"))), C(0))))),
+        G(V("item"), "/path"))
+    eligible_focus = Filter(Range(C(0), C(len(parameters))), Q("in",
+        At(C([parameter["path"] for parameter in parameters]), V("item")), V("focusPaths")))
+    define("mutate-parameter", ["native", "seed", "discovery"], L([
+        ("focusPaths", focus_paths), ("focused", eligible_focus),
+        ("useFocus", Both(Q("gt", Len(V("focused")), C(0)), Q("eq",
+            Call("drawIndex", C(2), R(seed=V("seed"), purpose=C("variable-focus-or-ordinary-exploration")), C(0)), C(0)))),
+        ("parameter", T(V("useFocus"), Call("draw", V("focused"), R(seed=V("seed"), purpose=C("observed-variable-mutation")), C(0)),
+            Call("drawIndex", C(len(parameters)), R(seed=V("seed"), purpose=C("parameter-mutation")), C(0)))),
+        ("mutation", parameter_dispatch)],
+        Merge(V("mutation"), R(trace=Merge(G(V("mutation"), "/trace"), R(
+            variableFocused=V("useFocus"), observedLattice=G(V("discovery"), "/latticeDigest", C(None)),
+            independentAcceptance=C(False)))))))
 
     eligible = Filter(G(V("archive"), "/cells"), Q("eq", G(V("cell"), "/cohort"), cohort(V("candidate"))), "cell")
     least = Fold(V("cells"), G(At(V("cells"), C(0)), "/allocated"),
@@ -379,7 +400,8 @@ def _reproduction_functions(functions, methodology, namespace, call, define, pol
     realized = L([("cross", crossing),
         ("crossed", T(G(V("cross"), "/available"), replace_graph(V("native"), G(V("cross"), "/native")), V("native"))),
         ("rule", call("mutate-rule", V("crossed"), G(V("parent"), "/bindings"), V("seed"))),
-        ("parameter", call("mutate-parameter", G(V("rule"), "/native"), V("seed"))),
+        ("parameter", call("mutate-parameter", G(V("rule"), "/native"), V("seed"),
+            G(V("parent"), "/integrationEvidence/variableDiscovery", C(None)))),
         ("verification", invoke("methodology.validate", R(native=G(V("parameter"), "/native"), context=Merge(V("context"), R(
             bindings=G(V("parent"), "/bindings"), controls=G(V("parent"), "/controls"), archiveReproduction=C(True))))))],
         R(available=G(V("verification"), "/result/valid"), native=T(G(V("verification"), "/result/valid"), G(V("parameter"), "/native"), C(None)),
