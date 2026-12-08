@@ -426,7 +426,9 @@
         "selection-admission",
         "selection-admitted"
       ],
-      "open": "NexusAcquisition.openObserved",
+      "open": "NexusAcquisition.openPreparedEmbedded",
+      "openByExactBinding": "NexusAcquisition.openObserved",
+      "preparedOpening": "Host provides completed selection frontiers keyed by owner-declared corpus. The runtime compares the exact snapshot revision, selected count and digest to its durable admitted selection before native open. Opening does not start learning, acquire media or grant canonical effects.",
       "bindingPerCorpus": [
         "inventoryId",
         "snapshotId"

@@ -71,17 +71,69 @@ public final class NexusAcquisition {
         try{runtime.bindNexusAcquisition(new NexusAcquisition(client,store,corpusSnapshots,pageSize,maximumOpenOriginals,maximumCacheBytes));return runtime;}
         catch(IOException failure){runtime.close();throw failure;}
     }
+    /** Bridge completed host discovery/verification to a native open. The
+     * caller persists these frontiers, not live descriptors. No learning or
+     * media capture occurs at open; owner source/compute grants still apply. */
+    public static NativePackage openPreparedEmbedded(File file,JSONObject ownerOptions,NexusCorpusClient client,NexusCorpusStore store,
+            JSONObject completedFrontiers,String providerPackage,String providerSigner,int pageSize,long sourceChunkBytes,
+            long maximumCacheBytes,long maximumSourceWork,int maximumOpenOriginals)throws IOException{
+        try{
+            NexusCorpusClient.require(completedFrontiers!=null&&completedFrontiers.length()>0,"E_EVIDENCE: exact prepared corpus frontiers");
+            JSONObject bindings=new JSONObject();
+            for(String corpus:keys(completedFrontiers))
+                bindings.put(corpus,preparedBinding(completedFrontiers.getJSONObject(corpus)));
+            return openObserved(file,ownerOptions,client,store,bindings,providerPackage,providerSigner,pageSize,sourceChunkBytes,
+                maximumCacheBytes,maximumSourceWork,maximumOpenOriginals);
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: completed observed acquisition frontiers",e);}
+    }
+
+    static JSONObject preparedBinding(JSONObject frontier)throws Exception{
+        NexusCorpusClient.require("asterion.embedded-selection-frontier/1".equals(frontier.getString("protocol"))&&
+            "selection-admitted".equals(frontier.getString("stage"))&&frontier.getBoolean("complete")&&!frontier.getBoolean("intelligenceExecuted"),
+            "E_PENDING: observed acquisition selection not admitted");
+        JSONObject inventory=frontier.getJSONObject("inventory"),admission=frontier.getJSONObject("admission");
+        String id=NexusCorpusClient.nonempty(inventory,"inventoryId"),snapshot=NexusCorpusClient.nonempty(frontier,"snapshotId");
+        NexusCorpusClient.require(id.equals(admission.getString("inventoryId"))&&snapshot.equals(admission.getString("snapshotId"))&&
+            inventory.getBoolean("compatibleOriginalsVerified")&&admission.getBoolean("complete")&&
+            !admission.getBoolean("claimsCanonicalTruth")&&admission.getLong("count")>0&&
+            admission.getLong("count")==inventory.getJSONObject("counts").getLong("verified")&&
+            admission.getLong("nextObserved")==inventory.getLong("nextOrdinal"),
+            "E_INTEGRITY: completed selection changed inventory, snapshot or observed population");
+        String digest=NexusCorpusClient.nonempty(admission,"digest");NexusCorpusClient.digest(digest);
+        return new JSONObject().put("inventoryId",id).put("snapshotId",snapshot)
+            .put("selectionDigest",digest).put("selectionCount",admission.getLong("count"))
+            .put("snapshotRevision",NexusCorpusClient.nonempty(admission,"revision"));
+    }
+
+    static void requirePreparedSelection(JSONObject requested,JSONObject admitted)throws Exception{
+        if(requested.has("selectionDigest")||requested.has("selectionCount")||requested.has("snapshotRevision")){
+            NexusCorpusClient.require(requested.getString("selectionDigest").equals(admitted.getString("digest"))&&
+                requested.getLong("selectionCount")==admitted.getLong("count")&&
+                requested.getString("snapshotRevision").equals(admitted.getString("revision")),
+                "E_STALE: prepared selection differs from the durable observed admission");
+        }
+    }
+
     /** Admit the exact selected observed population, including arbitrary
      * combinations of MIME rules, without widening it to the full provider snapshot. */
     public static NativePackage openObserved(File file,JSONObject ownerOptions,NexusCorpusClient client,NexusCorpusStore store,JSONObject corpusBindings,
             String providerPackage,String providerSigner,int pageSize,long sourceChunkBytes,long maximumCacheBytes,long maximumSourceWork,int maximumOpenOriginals)throws IOException{
         try{
-            NexusCorpusClient.require(client.isEmbedded()&&client.matchesProvider(providerPackage,providerSigner)&&corpusBindings.length()>0,"E_PERMISSION: exact embedded observed corpus bindings");
+            NexusCorpusClient.require(client!=null&&client.isEmbedded()&&client.matchesProvider(providerPackage,providerSigner)&&store!=null&&
+                corpusBindings!=null&&corpusBindings.length()>0&&maximumOpenOriginals>0,
+                "E_PERMISSION: exact embedded observed corpus bindings");
+            JSONObject declared=ownerOptions.getJSONObject("taskRuntime").getJSONObject("acquisition").getJSONObject("corpora");
+            for(String corpus:keys(declared)){
+                if("nexus-snapshot".equals(declared.getJSONObject(corpus).optString("kind"))){
+                    NexusCorpusClient.require(corpusBindings.has(corpus),"E_PERMISSION: owner Nexus corpus missing its exact observed selection");
+                }
+            }
             JSONObject snapshots=new JSONObject(),selections=new JSONObject();
             for(String corpus:keys(corpusBindings)){
                 JSONObject binding=corpusBindings.getJSONObject(corpus);
                 String inventory=binding.getString("inventoryId"),snapshot=binding.getString("snapshotId");
                 JSONObject admitted=store.requireObservedAdmission(client,inventory,snapshot);
+                requirePreparedSelection(binding,admitted);
                 snapshots.put(corpus,snapshot);selections.put(corpus,admitted);
             }
             JSONObject options=openingOptions(ownerOptions,store,snapshots,providerPackage,providerSigner,pageSize,sourceChunkBytes,maximumCacheBytes,maximumSourceWork,true);
@@ -99,12 +151,26 @@ public final class NexusAcquisition {
             }catch(IOException failure){runtime.close();throw failure;}
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: admitted observed acquisition opening",e);}
     }
+    private static void validateEmbeddedWork(NexusCorpusClient client,NexusCorpusStore store,String collection,String inventoryKey,
+            int pageSize,int maximumPages,int maximumVerifications)throws IOException{
+        NexusCorpusClient.require(client!=null&&client.isEmbedded()&&store!=null&&collection!=null&&!collection.isEmpty()&&
+            inventoryKey!=null&&!inventoryKey.isEmpty(),"E_PERMISSION: exact embedded collection and inventory key");
+        NexusCorpusClient.require(pageSize>0&&pageSize<=256&&maximumPages>0&&maximumPages<=128&&
+            maximumVerifications>0&&maximumVerifications<=64,"E_RESOURCE: bounded embedded discovery and verification activation");
+    }
+    private static void validateSnapshotKey(String snapshotRequestId)throws IOException{
+        NexusCorpusClient.require(snapshotRequestId!=null&&snapshotRequestId.matches(
+            "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+            "E_SCHEMA: exact embedded verified snapshot request");
+    }
+
     /** One trusted, bounded activation for discovery and source verification.
      * This is not a grandfathered grant of training or canonical effects. The
      * operating host decides the acquisition policy once, not per image. */
     public static JSONObject prepareEmbeddedInventory(NexusCorpusClient client,NexusCorpusStore store,String collection,
             String inventoryKey,JSONArray mediaTypes,int pageSize,int maximumPages,int maximumVerifications,CancellationSignal signal)throws IOException{
         try{
+            validateEmbeddedWork(client,store,collection,inventoryKey,pageSize,maximumPages,maximumVerifications);
             if(signal!=null)signal.throwIfCanceled();
             JSONObject run=store.retainObserved(client,collection,inventoryKey,mediaTypes);
             String inventory=run.getString("inventoryId");
@@ -121,6 +187,7 @@ public final class NexusAcquisition {
     public static JSONObject prepareEmbeddedSelection(NexusCorpusClient client,NexusCorpusStore store,String collection,String inventoryKey,
             JSONArray mediaTypes,String snapshotRequestId,int pageSize,int maximumPages,int maximumVerifications,CancellationSignal signal)throws IOException{
         try{
+            validateSnapshotKey(snapshotRequestId);
             JSONObject inventory=prepareEmbeddedInventory(client,store,collection,inventoryKey,mediaTypes,pageSize,maximumPages,maximumVerifications,signal);
             JSONObject result=new JSONObject().put("protocol","asterion.embedded-selection-frontier/1").put("inventory",inventory)
                 .put("snapshotRequestId",snapshotRequestId).put("complete",false).put("intelligenceExecuted",false);
@@ -144,8 +211,8 @@ public final class NexusAcquisition {
     public static JSONObject retainEmbeddedVerifiedSnapshot(NexusCorpusClient client,NexusCorpusStore store,String inventory,
             String snapshotRequestId,String mime)throws IOException{
         try{
-            NexusCorpusClient.require(client.isEmbedded()&&snapshotRequestId!=null&&snapshotRequestId.matches(
-                "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),"E_SCHEMA: exact embedded verified snapshot request");
+            NexusCorpusClient.require(client!=null&&client.isEmbedded(),"E_PERMISSION: embedded read-only snapshot required");
+            validateSnapshotKey(snapshotRequestId);
             JSONObject current=store.observedProgress(inventory);
             NexusCorpusClient.require(current.getBoolean("compatibleOriginalsVerified"),"E_PENDING: selected discovery and verification must complete before retaining the verified snapshot");
             NexusCorpusClient.require(current.getString("authorityEpoch").equals(client.capabilities().getString("authorityEpoch")),
