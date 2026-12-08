@@ -107,7 +107,7 @@ public final class NativePackage implements Closeable {
      * Binding is a trusted host action, independent of learning grants. The
      * embedding host owns the lifetime of the shared client. */
     public synchronized void bindNexusLibrary(NexusCorpusClient library)throws IOException {
-        NexusCorpusClient.require(handle.get()!=0&&library!=null&&library.isEmbedded()&&canonicalActions==null&&portraitReference==null,"E_AUTHORITY: embedded read-only Library session required");
+        NexusCorpusClient.require(handle.get()!=0&&library!=null&&library.isEmbedded()&&canonicalActions==null&&portraitReference==null&&nexusResearch==null,"E_AUTHORITY: embedded read-only Library session required");
         library.capabilities();
         if(nexusLibrary==library)return;
         NexusCorpusClient.require(nexusLibrary==null,"E_CONFLICT: embedded Library session cannot be retargeted");

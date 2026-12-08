@@ -165,6 +165,7 @@ public final class PortraitReferenceWorkspace {
         final long expires;
         private final RandomAccessFile backing;
         private BitmapRegionDecoder decoder;
+        private ForeignMemory.Lease decoderLease;
         private boolean closed;
         boolean nativeSeen;
         OriginalImage(Bitmap preview,int width,int height,long expires,RandomAccessFile backing){
@@ -174,31 +175,44 @@ public final class PortraitReferenceWorkspace {
             NexusCorpusClient.require(!closed&&now()<expires&&bounds.left>=0&&bounds.top>=0&&bounds.right<=width&&
                 bounds.bottom<=height&&bounds.width()>0&&bounds.height()>0,
                 "E_REVOKED: exact original inspection is unavailable or expired");
-            Bitmap result;
-            if(preview.getWidth()==width&&preview.getHeight()==height){
-                Bitmap selected=Bitmap.createBitmap(preview,bounds.left,bounds.top,bounds.width(),bounds.height());
-                // createBitmap may alias its input for a full-size selection.
-                result=selected==preview?preview.copy(Bitmap.Config.ARGB_8888,false):selected;
-            }else{
-                if(decoder==null){backing.seek(0);decoder=BitmapRegionDecoder.newInstance(backing.getFD(),false);}
-                if(decoder==null)throw new IOException("E_UNAVAILABLE: native-resolution region decoder for this original");
-                NexusCorpusClient.require(decoder.getWidth()==width&&decoder.getHeight()==height,
-                    "E_INTEGRITY: original region decoder geometry differs");
-                BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=1;options.inScaled=false;
-                options.inPreferredConfig=Bitmap.Config.ARGB_8888;
-                result=decoder.decodeRegion(bounds,options);
-            }
-            if(result==null)throw new IOException("E_UNAVAILABLE: native-resolution original tile");
-            if(result.getWidth()!=bounds.width()||result.getHeight()!=bounds.height()||now()>=expires){
-                result.recycle();throw new IOException("E_INTEGRITY: original tile extent or rights changed");
-            }
-            return result;
+            long bitmapBytes=ForeignMemory.frameBitmapBytes(bounds.width(),bounds.height());
+            ForeignMemory.Lease retained=ForeignMemory.reserve(bitmapBytes);
+            Bitmap result=null;
+            try{
+                if(preview.getWidth()==width&&preview.getHeight()==height){
+                    Bitmap selected=Bitmap.createBitmap(preview,bounds.left,bounds.top,bounds.width(),bounds.height());
+                    // createBitmap may alias its input for a full-size selection.
+                    result=selected==preview?preview.copy(Bitmap.Config.ARGB_8888,false):selected;
+                }else{
+                    if(decoder==null){
+                        ForeignMemory.Lease admitted=ForeignMemory.reserve(Math.addExact(65536L,backing.length()));
+                        try{
+                            backing.seek(0);decoder=BitmapRegionDecoder.newInstance(backing.getFD(),false);
+                            if(decoder==null)throw new IOException("E_UNAVAILABLE: native-resolution region decoder for this original");
+                            NexusCorpusClient.require(decoder.getWidth()==width&&decoder.getHeight()==height,
+                                "E_INTEGRITY: original region decoder geometry differs");
+                            decoderLease=admitted;admitted=null;
+                        }finally{if(admitted!=null){if(decoder!=null){decoder.recycle();decoder=null;}admitted.close();}}
+                    }
+                    BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=1;options.inScaled=false;
+                    options.inPreferredConfig=Bitmap.Config.ARGB_8888;
+                    result=decoder.decodeRegion(bounds,options);
+                }
+                if(result==null)throw new IOException("E_UNAVAILABLE: native-resolution original tile");
+                if(result.getWidth()!=bounds.width()||result.getHeight()!=bounds.height()||result.getAllocationByteCount()>bitmapBytes||now()>=expires)
+                    throw new IOException("E_INTEGRITY: original tile extent or rights changed");
+                ForeignMemory.track(result,retained);retained=null;
+                Bitmap actual=result;result=null;return actual;
+            }finally{if(result!=null)result.recycle();if(retained!=null)retained.close();}
         }
         @Override public synchronized void close()throws IOException{
             if(closed)return;closed=true;
             try{if(decoder!=null)decoder.recycle();}finally{
-                if(!preview.isRecycled())preview.recycle();backing.close();
+                try{if(decoderLease!=null){decoderLease.close();decoderLease=null;}backing.close();}
+                finally{ForeignMemory.collect();}
             }
+            // Preview may already be referenced by an Android display list.
+            // Its foreign reservation follows its actual GC lifetime.
         }
     }
     private OriginalImage original(Context context,NativePackage file,JSONObject prepared,int index,AtomicBoolean cancelled)throws Exception{
@@ -216,8 +230,8 @@ public final class PortraitReferenceWorkspace {
         NexusCorpusClient.require(size>0&&size<=maximumPreviewBytes&&expiry>now()&&digest.equals(binding.getString("sha256")),
             "E_RESOURCE: exact independent original preview exceeds current grant");
         File spool=File.createTempFile("portrait-review-",".tmp",context.getCacheDir());
-        RandomAccessFile backing=null;Bitmap image=null;
-        try {
+        RandomAccessFile backing=null;Bitmap image=null;ForeignMemory.Lease retained=null;
+        try(ForeignMemory.Lease transfer=ForeignMemory.reserve(4L*1024*1024)) {
             backing=new RandomAccessFile(spool,"rw");
             // Unlink before writing any original bytes. Process death cannot
             // leave a named review original in the application cache.
@@ -253,15 +267,20 @@ public final class PortraitReferenceWorkspace {
                 opts.inSampleSize*=2;
             }
             opts.inJustDecodeBounds=false;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
+            long bitmapBytes=ForeignMemory.frameBitmapBytes((int)((width+(long)opts.inSampleSize-1)/opts.inSampleSize),
+                (int)((height+(long)opts.inSampleSize-1)/opts.inSampleSize));
+            retained=ForeignMemory.reserve(bitmapBytes);
             backing.seek(0);image=BitmapFactory.decodeFileDescriptor(backing.getFD(),null,opts);
             if(image==null)throw new IOException("E_UNAVAILABLE: actual original preview");
-            if(image.getWidth()>maximumDisplaySide||image.getHeight()>maximumDisplaySide||now()>=expiry){
+            if(image.getWidth()>maximumDisplaySide||image.getHeight()>maximumDisplaySide||image.getAllocationByteCount()>bitmapBytes||now()>=expiry){
                 throw new IOException("E_RESOURCE: original review display bound or expired rights");
             }
             requireActive(cancelled);
+            ForeignMemory.track(image,retained);retained=null;
             OriginalImage verified=new OriginalImage(image,width,height,expiry,backing);image=null;backing=null;return verified;
         }finally{
             if(image!=null)image.recycle();
+            if(retained!=null)retained.close();
             if(backing!=null)backing.close();
             if(spool.exists()&&!spool.delete())throw new IOException("E_STORAGE: failed to remove empty private review spool");
         }
@@ -278,11 +297,20 @@ public final class PortraitReferenceWorkspace {
         int h=shape.getInt(0),w=shape.getInt(1);
         NexusCorpusClient.require(w>0&&h>0&&w<=maximumDisplaySide&&h<=maximumDisplaySide&&(long)w*h==values.length(),
             "E_RESOURCE: exact mask display bound");
-        int[] pixels=new int[values.length()];boolean any=false;
-        for(int i=0;i<pixels.length;i++){Object v=values.get(i);if(!(v instanceof Boolean))throw new IOException("E_TYPE: binary review mask");
-            if((Boolean)v){pixels[i]=Color.WHITE;any=true;}else pixels[i]=Color.BLACK;}
-        NexusCorpusClient.require(any,"E_EVIDENCE: nonempty actual subject region");
-        return Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
+        long bitmapBytes=ForeignMemory.frameBitmapBytes(w,h);
+        try(ForeignMemory.Lease transfer=ForeignMemory.reserve(ForeignMemory.frameArrayBytes(w,h))){
+            ForeignMemory.Lease retained=ForeignMemory.reserve(bitmapBytes);Bitmap bitmap=null;
+            try{
+                int[] pixels=new int[values.length()];boolean any=false;
+                for(int i=0;i<pixels.length;i++){Object v=values.get(i);if(!(v instanceof Boolean))throw new IOException("E_TYPE: binary review mask");
+                    if((Boolean)v){pixels[i]=Color.WHITE;any=true;}else pixels[i]=Color.BLACK;}
+                NexusCorpusClient.require(any,"E_EVIDENCE: nonempty actual subject region");
+                bitmap=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
+                if(bitmap.getAllocationByteCount()>bitmapBytes)throw new IOException("E_RESOURCE: mask bitmap exceeds retained allocation");
+                ForeignMemory.track(bitmap,retained);retained=null;
+                Bitmap actual=bitmap;bitmap=null;return actual;
+            }finally{if(bitmap!=null)bitmap.recycle();if(retained!=null)retained.close();}
+        }
     }
 
     /** Existing PackageView worker and lifetime; not an autonomous authority
@@ -303,8 +331,8 @@ public final class PortraitReferenceWorkspace {
         }
         private void discard(ArrayList<OriginalImage> sources,ArrayList<Bitmap> masks){
             for(OriginalImage source:sources)try{source.close();}catch(IOException e){if(!closed)errors.accept(e);}
-            for(Bitmap b:masks)if(!b.isRecycled())b.recycle();
-            sources.clear();masks.clear();
+            // Displayed masks follow their actual display-list/GC lifetime.
+            sources.clear();masks.clear();ForeignMemory.collect();
         }
         private void clear(){
             if(expiryAction!=null){main.removeCallbacks(expiryAction);expiryAction=null;}
@@ -342,7 +370,7 @@ public final class PortraitReferenceWorkspace {
                 .setPositiveButton("Close",null).create();
             detailDialog=detail;final Bitmap[] shown={null};final AtomicBoolean dismissed=new AtomicBoolean();
             detail.setOnDismissListener(d->{dismissed.set(true);tile.setImageDrawable(null);
-                if(shown[0]!=null){shown[0].recycle();shown[0]=null;}if(detailDialog==detail)detailDialog=null;});
+                if(shown[0]!=null){shown[0]=null;ForeignMemory.collect();}if(detailDialog==detail)detailDialog=null;});
             Runnable select=()->{
                 if(closed||dismissed.get()||busy)return;
                 try{
@@ -356,7 +384,7 @@ public final class PortraitReferenceWorkspace {
                         try{
                             value=source.tile(bounds);final Bitmap ready=value;value=null;
                             main.post(()->{busy=false;if(closed||dismissed.get()||token!=generation||now()>=source.expires){ready.recycle();return;}
-                                if(shown[0]!=null){tile.setImageDrawable(null);shown[0].recycle();}
+                                if(shown[0]!=null){tile.setImageDrawable(null);shown[0]=null;ForeignMemory.collect();}
                                 shown[0]=ready;ready.setDensity(Bitmap.DENSITY_NONE);tile.setImageBitmap(ready);
                                 tile.setLayoutParams(new android.widget.FrameLayout.LayoutParams(ready.getWidth(),ready.getHeight()));
                                 source.nativeSeen=true;

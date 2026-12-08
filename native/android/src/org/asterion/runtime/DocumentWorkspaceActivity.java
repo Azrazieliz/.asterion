@@ -65,17 +65,18 @@ public class DocumentWorkspaceActivity extends Activity {
     }
 
     private NativePackage openWorkspaceLocal(File local,boolean componentAllowed,JSONObject create)throws Exception{
-        NexusCorpusClient library=embeddedWorkspaceLibrary();
+        // Select an exact, separately supplied external research or blind-review
+        // opening first. A shared embedded Library on this host must not make
+        // these otherwise authorized workspaces unreachable, and is never
+        // implicitly injected into either specialized session.
         NexusResearch.WorkspaceGrant research=create==null&&local.isFile()?externalResearchWorkspace(local):null;
         PortraitReferenceWorkspace.WorkspaceGrant reference=create==null&&local.isFile()?independentPortraitReferenceWorkspace(local):null;
         if(reference!=null){
-            if(library!=null||research!=null)throw new IOException("E_PERMISSION: reviewer must have a distinct score-free opening grant");
+            if(research!=null)throw new IOException("E_PERMISSION: reviewer must have a distinct score-free opening grant");
             return reference.open(local,componentAllowed);
         }
-        if(research!=null){
-            if(library!=null)throw new IOException("E_AUTHORITY: external research and embedded Library must not share an opening grant");
-            return research.open(local,componentAllowed);
-        }
+        if(research!=null)return research.open(local,componentAllowed);
+        NexusCorpusClient library=embeddedWorkspaceLibrary();
         if(library==null){
             if(create!=null)return NativePackage.create(local,create.getString("id"),create.getString("profile"));
             return new NativePackage(local,new JSONObject().put("edit",true).put("wasm",componentAllowed).toString());

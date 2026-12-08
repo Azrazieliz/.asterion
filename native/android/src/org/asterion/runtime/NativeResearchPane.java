@@ -364,24 +364,27 @@ final class NativeResearchPane implements AutoCloseable {
     /** Stream only the exact authorized original in small native range reads.
      * Decode bounds first and subsample before allocating a display bitmap. */
     private final class OriginalStream extends InputStream {
-        final JSONObject source,handle;final long size;long position;byte[] chunk=new byte[0];int offset;
+        final JSONObject source,handle;final long size;final int previewGeneration;long position;byte[] chunk=new byte[0];int offset;
         final java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
-        OriginalStream(JSONObject source)throws Exception{this.source=source;handle=source.getJSONObject("resource");size=source.getLong("bytes");
-            if(size<=0||size>32L*1024*1024||source.getLong("expires")<=System.currentTimeMillis()/1000||
+        OriginalStream(JSONObject source,int generation)throws Exception{this.source=source;previewGeneration=generation;handle=source.getJSONObject("resource");size=source.getLong("bytes");
+            boolean research=false;JSONArray purposes=source.getJSONArray("purposes");for(int i=0;i<purposes.length();i++)research|="research".equals(purposes.optString(i));
+            if(!research||size<=0||size>32L*1024*1024||source.getLong("notBefore")>System.currentTimeMillis()/1000||source.getLong("expires")<=System.currentTimeMillis()/1000||
                 !source.getString("mime").startsWith("image/")||!source.getString("sha256").matches("[0-9a-f]{64}"))throw new IOException("Original descriptor, size or rights do not permit this preview");
             JSONObject info=new JSONObject(file.request(copy(handle).put("method","nativeQuery").put("operation","resourceInfo").put("id",handle.getString("object")).toString())).getJSONObject("info");
             if(!source.getString("sha256").equals(info.optString("sha256"))||size!=info.optLong("size")||!source.getString("mime").equals(info.optString("mime")))throw new IOException("E_INTEGRITY: retained original descriptor changed");}
         private boolean refill()throws IOException{
             if(position>=size)return false;
             try{
-                if(source.getLong("expires")<=System.currentTimeMillis()/1000)throw new IOException("Original access expired");
+                if(closed||previewGeneration!=displayGeneration||Thread.currentThread().isInterrupted())throw new IOException("Cancelled original inspection");
+                if(source.getLong("notBefore")>System.currentTimeMillis()/1000||source.getLong("expires")<=System.currentTimeMillis()/1000)throw new IOException("Original access expired or is not current");
                 long end=Math.min(size,position+32768);
                 JSONObject q=copy(handle).put("method","nativeResourceRead").put("id",handle.getString("object")).put("start",position).put("end",end);
                 JSONObject result=new JSONObject(file.request(q.toString()));
                 if(!handle.getString("namespace").equals(result.optString("namespace"))||!handle.getString("revision").equals(result.optString("revision"))||
                     !handle.getString("object").equals(result.optString("resource"))||!source.getString("sha256").equals(result.optString("sha256"))||
                     result.getLong("start")!=position||result.getLong("end")!=end)throw new IOException("E_INTEGRITY: original range changed");
-                JSONArray bytes=result.getJSONArray("bytes");if(bytes.length()!=end-position)throw new IOException("E_INTEGRITY: incomplete original range");
+                Object raw=result.get("bytes");JSONArray bytes=raw instanceof JSONObject?((JSONObject)raw).getJSONArray("nativeBytes"):(JSONArray)raw;
+                if(bytes.length()!=end-position)throw new IOException("E_INTEGRITY: incomplete original range");
                 chunk=new byte[bytes.length()];for(int i=0;i<chunk.length;i++){int v=bytes.getInt(i);if(v<0||v>255)throw new IOException("Invalid byte");chunk[i]=(byte)v;}
                 digest.update(chunk);position=end;offset=0;return true;
             }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Original preview unavailable",e);}
@@ -390,7 +393,7 @@ final class NativeResearchPane implements AutoCloseable {
             while(position<size){if(Thread.currentThread().isInterrupted())throw new IOException("Cancelled original inspection");if(!refill())break;}
             byte[] actual=digest.digest();StringBuilder text=new StringBuilder(64);
             for(byte value:actual){int v=value&255;text.append(Character.forDigit(v>>>4,16)).append(Character.forDigit(v&15,16));}
-            if(position!=size||!text.toString().equals(source.optString("sha256"))||source.optLong("expires")<=System.currentTimeMillis()/1000)
+            if(closed||previewGeneration!=displayGeneration||position!=size||!text.toString().equals(source.optString("sha256"))||source.optLong("notBefore")>System.currentTimeMillis()/1000||source.optLong("expires")<=System.currentTimeMillis()/1000)
                 throw new IOException("E_INTEGRITY: displayed original did not match the complete retained source under current rights");
         }
         @Override public int read()throws IOException{if(offset==chunk.length&&!refill())return -1;return chunk[offset++]&255;}
@@ -401,11 +404,11 @@ final class NativeResearchPane implements AutoCloseable {
     }
     private void preview(JSONObject portrait,ImageView target,TextView status,int generation){
         worker.execute(()->{Bitmap bitmap=null;String problem=null;String hash=null;
-            try(ForeignMemory.Lease transfer=ForeignMemory.reserve(2L*1024*1024)){
+            try(ForeignMemory.Lease transfer=ForeignMemory.reserve(4L*1024*1024)){
                 if(closed||generation!=displayGeneration)return;
                 JSONObject source=portrait.getJSONObject("source");hash=source.getString("sha256");
                 BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
-                try(InputStream in=new OriginalStream(source)){BitmapFactory.decodeStream(in,null,options);}
+                try(InputStream in=new OriginalStream(source,generation)){BitmapFactory.decodeStream(in,null,options);}
                 if(options.outWidth<1||options.outHeight<1)throw new IOException("Original is not a decodable image");
                 options.inSampleSize=1;while((long)Math.max(options.outWidth,options.outHeight)>768L*options.inSampleSize)options.inSampleSize*=2;
                 options.inJustDecodeBounds=false;options.inPreferredConfig=Bitmap.Config.ARGB_8888;
@@ -413,7 +416,7 @@ final class NativeResearchPane implements AutoCloseable {
                 long bitmapBytes=ForeignMemory.frameBitmapBytes(1536,1536);
                 ForeignMemory.Lease retained=ForeignMemory.reserve(bitmapBytes);
                 try {
-                    try(OriginalStream in=new OriginalStream(source)){bitmap=BitmapFactory.decodeStream(in,null,options);in.verifyComplete();}
+                    try(OriginalStream in=new OriginalStream(source,generation)){bitmap=BitmapFactory.decodeStream(in,null,options);in.verifyComplete();}
                     if(bitmap==null||bitmap.getWidth()>1536||bitmap.getHeight()>1536||bitmap.getAllocationByteCount()>bitmapBytes)throw new IOException("Bounded original preview unavailable");
                     ForeignMemory.track(bitmap,retained);retained=null;
                 }finally{if(retained!=null)retained.close();}
