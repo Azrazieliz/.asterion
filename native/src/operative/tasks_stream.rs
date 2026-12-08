@@ -250,6 +250,87 @@ mod future_stream_regressions{
         let expected=[.25,-.5,1.,-.75].into_iter().map(|value|crate::owned_signal::blocks::quantize(value*gain,24)).collect::<Result<Vec<_>>>()?;assert_eq!(decoded,expected);Ok(())
     }
     #[test]
+    fn native_animation_windows_resume_without_replacing_frames_and_stream_the_complete_apng()->Result<()>{
+        let directory=tempfile::tempdir()?;
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(limits(),&cancel);
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        journal.submit(specification("animation-stream"),&Boundary,&mut b)?;
+        let program=json!({"layout":"animation-window","windowFrames":2,"width":1,"height":1,"maximumFrames":3,
+            "overlapFrames":1,"maximumOverlapRms":0,"maximumOverlapAbsolute":0,"maximumEncodedFrameBytes":4096});
+        let tensor=|values:[i32;6]|json!({"shape":[1,3,2,1,1],"values":values});
+        let retain=|binding:&TaskReadBinding,call:&StageCall,offset:usize,prior:&Value,values:[i32;6],b:&mut Budget<'_>|{
+            crate::owned_animation_windows::retain(&program,&json!({"media":{"proposal":tensor(values),"priorTail":prior,
+                "offset":offset,"totalFrames":3}}),binding,&call.spec.entry.namespace,&call.spec.entry.revision,b)
+        };
+        let outcome_for=|actual:&Value,binding:&TaskReadBinding,call:&StageCall,b:&mut Budget<'_>|->Result<StageOutcome>{
+            let ns=&call.spec.entry.namespace;let rev=&call.spec.entry.revision;
+            let make=|row:&Value,name:String,b:&mut Budget<'_>|->Result<OwnedBytes>{
+                let stream=binding.produced(&row["bytes"],ns,rev,b)?;
+                Ok(OwnedBytes{name,role:"native-export".into(),media_type:super::super::field(row,"mime")?.into(),
+                    bytes:Vec::new(),receipt:json!({"namespace":ns,"revision":rev,"sha256":stream.sha256()}),stream:Some(stream)})
+            };
+            let mut outputs=Vec::new();
+            for frame in actual["retained"].as_array().ok_or("actual fixture frame outputs")?{
+                outputs.push(make(frame,format!("planar-frame-{}",frame["index"]),b)?);
+            }
+            outputs.push(make(&actual["nativeWindow"],format!("planar-window-{}",actual["nativeWindow"]["firstFrame"]),b)?);
+            Ok(StageOutcome{status:StageStatus::Yielded,phase:"retained owned planar window".into(),
+                native_state:json!({"nextIndex":actual["nextIndex"]}),
+                continuation:json!({"nativeTail":actual["nativeTail"],"offset":actual["nextIndex"]}),
+                streams:call.advanced_streams("root")?,outputs,retained_artifacts:call.prior.artifacts.iter().cloned().collect(),
+                receipt:json!({"observedScope":"authored window storage and APNG re-opening"}),pure:true,work:b.work,read_bytes:b.read_bytes})
+        };
+        let first=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?.lease.ok_or("first actual window claim")?;
+        let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&first.call);
+        let actual=retain(&binding,&first.call,0,&Value::Null,[1,-1,-1,1,-1,-1],&mut b)?;
+        let outcome=outcome_for(&actual,&binding,&first.call,&mut b)?;
+        let mut persistence=Budget::new(limits(),&cancel);
+        journal.complete(&first,outcome,timing(),&Boundary,&mut persistence)?;
+        let(_,checkpoint)=journal.historical_checkpoint("animation-stream",None,&mut persistence)?;
+        assert_eq!(checkpoint.artifacts.len(),3);
+        drop(journal);
+        // Recreate the storage reader and run the next claim only from the
+        // actual durable checkpoint. A wrong overlap must not spend any frame output.
+        let mut b=Budget::new(limits(),&cancel);
+        let mut journal=Journal::open(directory.path(),Policy::default(),false,&mut b)?;
+        let next=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?.lease.ok_or("resumed actual window claim")?;
+        let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&next.call);
+        let tail=&next.call.prior.continuation["nativeTail"];
+        assert!(retain(&binding,&next.call,2,tail,[1,-1,-1,-1,-1,1],&mut b).is_err());
+        assert_eq!(binding.streamed_bytes(),0);
+        let actual=retain(&binding,&next.call,2,tail,[-1,-1,1,-1,-1,1],&mut b)?;
+        assert_eq!(actual["retained"].as_array().unwrap().len(),1);
+        assert_eq!(actual["retained"][0]["index"],2);
+        let outcome=outcome_for(&actual,&binding,&next.call,&mut b)?;
+        let mut persistence=Budget::new(limits(),&cancel);
+        journal.complete(&next,outcome,timing(),&Boundary,&mut persistence)?;
+        let mut b=Budget::new(limits(),&cancel);
+        let final_claim=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?.lease.ok_or("actual final animation claim")?;
+        let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&final_claim.call);
+        let inventory=binding.describe();
+        let mut frames=Vec::new();
+        for index in 0..3{
+            let handle=inventory["artifacts"].as_array().unwrap().iter().find(|row|row["name"]==format!("planar-frame-{index}"))
+                .ok_or("actual retained animation frame")?;
+            frames.push(json!({"index":index,"duration":{"numerator":7,"denominator":100},"retained":handle}));
+        }
+        let encoded=crate::owned_animation_stream::encode(&json!({"format":"apng","maximumFrames":3,"maximumFramePixels":1,
+            "maximumEncodedFrameBytes":4096}),&json!({"media":{"schema":"asterion.native-animation-frames/1","width":1,"height":1,"plays":1,"frames":frames}}),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        assert_eq!(encoded["metadata"]["byteObservation"]["frames"],3);
+        let stream=binding.produced(&encoded["bytes"],&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        let mut bytes=Vec::new();stream.visit(&mut b,|part,_|{bytes.extend_from_slice(part);Ok(())})?;
+        let decoded=crate::owned_video::decode(&json!({"maximumFrames":3,"maximumPixels":3,"maximumFramePixels":1,
+            "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":4096}),&json!({}),&bytes,
+            &mut crate::owned_inference::Budget::new(1<<24,1<<21),&cancel)?;
+        assert_eq!(decoded["frames"]["shape"],json!([1,4,3,1,1]));
+        let expected=[1.,-1.,-1.,-1.,1.,-1.,-1.,-1.,1.,1.,1.,1.];
+        assert_eq!(decoded["frames"]["values"].as_array().unwrap().iter().map(|v|v.as_f64().unwrap()).collect::<Vec<_>>(),expected);
+        assert_eq!(decoded["durations"],json!(vec![json!({"numerator":7,"denominator":100});3]));
+        Ok(())
+    }
+    #[test]
     fn sample_reuse_crosses_authenticated_audio_artifact_boundaries()->Result<()>{
         let directory=tempfile::tempdir()?;let inputs=tempfile::tempdir()?;
         let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
