@@ -42,6 +42,7 @@ public final class PackageView extends View implements AutoCloseable {
     private final NativeTextPane textPane;
     private final NativeCollectionPane collectionPane;
     private final NativeResearchPane researchPane;
+    private final PortraitReferenceWorkspace.Pane portraitReferencePane;
     private Bitmap bitmap;
     private volatile boolean closed;
     private boolean pending;
@@ -69,6 +70,8 @@ public final class PackageView extends View implements AutoCloseable {
         this.audio = new AudioTransport(file);
         this.textPane = new NativeTextPane(this,file,worker,this::editCommand,this::editTask);
         this.researchPane = new NativeResearchPane(this,file,worker,this::taskError);
+        PortraitReferenceWorkspace reference=file.portraitReferenceWorkspace();
+        this.portraitReferencePane=reference==null?null:reference.new Pane(this,file,worker,this::taskError);
         this.collectionPane = new NativeCollectionPane(this,file,worker,this::taskError,this::openCreatedFile);
         worker.execute(()->{try{NativeAcceleration.initialize(getContext());}
             catch(IOException error){post(()->{if(!closed)taskError(error);});}});
@@ -78,6 +81,7 @@ public final class PackageView extends View implements AutoCloseable {
         setContentDescription("Asterion representation");
     }
     void openResearch(){researchPane.open();}
+    void openPortraitReference(){if(portraitReferencePane!=null)portraitReferencePane.open();}
     public void refresh() { render(null); }
     private void render(String event) {
         if (closed || resultPane!=null || getWidth() <= 0 || getHeight() <= 0) return;
@@ -1148,6 +1152,6 @@ public final class PackageView extends View implements AutoCloseable {
     }
     @Override public boolean performClick() { super.performClick(); return true; }
     @Override public void close() {
-        closed=true;frameObserver=null;if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
+        closed=true;frameObserver=null;if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close();if(portraitReferencePane!=null)portraitReferencePane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
     }
 }
