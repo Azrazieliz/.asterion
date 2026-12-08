@@ -71,8 +71,9 @@ public final class NexusResearch {
             NexusCorpusClient.require(approved.getString(key).equals(actual.getString(key)),"E_STALE: immutable research snapshot "+key+" changed");
         NexusCorpusClient.require(actual.getString("canonicalAuthority").equals(capabilities.getString("canonicalAuthority"))&&
             actual.getString("authorityEpoch").equals(capabilities.getString("authorityEpoch")),"E_AUTHORITY: source provider epoch changed");
-        JSONArray purposes=actual.getJSONArray("purposes");boolean allowed=false;
-        for(int i=0;i<purposes.length();i++)allowed|="research".equals(purposes.getString(i));
+        JSONArray purposes=actual.getJSONArray("purposes");boolean allowed=false,construction=false;
+        for(int i=0;i<purposes.length();i++){allowed|="research".equals(purposes.getString(i));construction|="construct_owned_file".equals(purposes.getString(i));}
+        NexusCorpusClient.require(!approved.optBoolean("constructionAuthorized",false)||construction,"E_PERMISSION: owner-approved construction use requires actual separate snapshot authority");
         NexusCorpusClient.require(allowed&&actual.getLong("assetCount")>=0,"E_PERMISSION: existing research purpose grant required");
     }
     private JSONObject approved(String id)throws Exception{
@@ -227,14 +228,16 @@ public final class NexusResearch {
         JSONObject snapshot=live(approved(frozen.getString("snapshotId")));
         JSONObject asset=store.asset(snapshot.getString("id"),frozen.getString("assetId"));
         NexusCorpusClient.require(same(frozen,pin(snapshot,asset)),"E_INTEGRITY: exact selected source pin changed");
-        try(NexusCorpusClient.Original original=client.original(snapshot,asset,"research",signal)){
+        try(NexusCorpusClient.Original original=client.original(snapshot,asset,"research",signal);
+            NexusCorpusClient.Original construction=body.getBoolean("constructionAuthorized")?client.original(snapshot,asset,"construct_owned_file",signal):null){
             check(token,signal);original.checkLive();
             JSONObject capture=request("captureDigest",run,sequence).put("captureKey",key).put("sourceReceipt",original.receipt);
+            if(construction!=null){construction.checkLive();capture.put("constructionReceipt",construction.receipt);}
             JSONObject challenge=invoke(runtime,capture);
             NexusCorpusClient.require(key.equals(challenge.getJSONObject("body").getString("captureKey"))&&
                 same(frozen,challenge.getJSONObject("body").getJSONObject("pin")),"E_INTEGRITY: original capture challenge changed source");
             capture.put("operation","captureOriginal").put("path","/proc/self/fd/"+original.descriptor()).put("proof",proof(challenge));
-            JSONObject captured=invoke(runtime,capture);original.checkLive();check(token,signal);
+            JSONObject captured=invoke(runtime,capture);original.checkLive();if(construction!=null)construction.checkLive();check(token,signal);
             NexusCorpusClient.require(key.equals(captured.getString("captureKey"))&&run.equals(captured.getString("run"))&&
                 frozen.getString("originalSha256").equals(captured.getJSONObject("source").getString("sha256")),
                 "E_INTEGRITY: native capture changed the original identity");
@@ -292,12 +295,14 @@ public final class NexusResearch {
                 NexusCorpusClient.require(expires>now(),"E_REVOKED: captured original authority expired before handoff");
                 return handoff(runtime,run,sequence,pending,new JSONObject().put("status","ok").put("source",source).put("expires",expires),signal,token);
             }
-            if("investigating".equals(phase)||"review".equals(phase)){
+            if("investigating".equals(phase)||"review".equals(phase)||"approved".equals(phase)||"admitting".equals(phase)||"admitted".equals(phase)){
                 JSONArray required=requirements(runtime,run,sequence);
                 if(required.length()>0){
                     JSONObject captured=recover(runtime,run,sequence,required.getJSONObject(0),signal,token);
                     return invoke(runtime,request("inspect",run,captured.getLong("sequence"))).toString();
                 }
+                if("admitted".equals(phase)&&report.optBoolean("constructionQueueRenewalRequired",false))
+                    return invoke(runtime,request("renewConstructionQueue",run,sequence)).toString();
             }
             return returned;
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: exact native research frontier remains resumable",error);}
