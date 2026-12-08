@@ -79,6 +79,20 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         return [source("fit-source","work-A","K04",rows("fit-source","fit",[(-1,-1),(-1,1),(1,-1),(1,1)])),
             source("selection-source","work-B","K04",rows("selection-source","selection",[(.2,.3),(-.5,.4)]))]
 
+    def test_period_aliases_require_complete_independent_selection_evidence(self):
+        program=Program(R(ranking=Call("motion.select-period",I("/candidates"),I("/selection"))),motion_functions(policy()))
+        track={"sourceWork":"independent-period-observation","phaseOrigin":0,
+            "samples":[{"time":i/8,"value":[math.sin(2*math.pi*i/8)],"visible":[True],"sigma":0.1} for i in range(33)]}
+        def candidate(seconds):
+            return {"period":seconds,"score":0.0}
+        contract=ordinary_contract("regression","period-selection",["candidates","selection"],["ranking"])
+        chosen=self.invoke(program,{"candidates":[candidate(.5),candidate(1.0)],"selection":[track]},contract)["ranking"]
+        self.assertEqual(chosen["chosen"]["period"],1.0)
+        self.assertEqual(len(chosen["evaluations"]),2)
+        self.assertFalse(chosen["independentProducedCycleAcceptance"])
+        with self.assertRaisesRegex(Exception,"ambiguous-period-alternative-lacks-independent-visible-support"):
+            self.invoke(program,{"candidates":[candidate(1.0),candidate(3.0)],"selection":[track]},contract)
+
     def test_native_style_recovers_actual_controlled_affine_parameters(self):
         actual=self.reconstruct("K04",self.style_sources())
         self.assertEqual(actual["state"],"fitted-unaccepted-native-knowledge")

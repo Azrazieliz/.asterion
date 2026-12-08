@@ -23,6 +23,9 @@ def motion_functions(policy):
             fail("invalid_motion_acquisition","Native periodic reconstruction needs its observed uncertainty/work bounds",field=field)
     if policy["phaseSamples"] < 3 or policy["phaseSamples"]*policy["phaseSamples"] > policy["maximumWarpCells"]:
         fail("invalid_motion_acquisition","The admitted DTW workspace cannot contain the complete declared phase cycle")
+    selection_separation=finite(policy.get("minimumSelectionPeriodSeparation",policy["minimumPeriodSeparation"]))
+    if selection_separation<=0:
+        fail("invalid_motion_acquisition","Period selection needs a positive calibrated independent alternative margin")
     f=regression_functions(policy)
     def define(name,args,body): f[name]={"parameters":args,"body":body}
     define("motion.time",["clock"],T(kind_is(V("clock"),"object"),
@@ -161,6 +164,8 @@ def motion_functions(policy):
         ("scope",G(At(V("tracks"),C(0)),"/domain")),
         ("independent",Require(Both(Q("ge",Len(Call("fit.works",V("fit"))),C(policy["minimumFitWorks"])),
             Q("ge",Len(Call("fit.works",V("selection"))),C(policy["minimumSelectionWorks"])),
+            All(Call("fit.works",V("selection")),Not(Q("in",V("item"),Call("fit.works",V("fit"))))),
+            All(Call("fit.roots",V("selection")),Not(Q("in",V("item"),Call("fit.roots",V("fit"))))),
             All(V("tracks"),Q("eq",G(V("item"),"/domain"),V("scope")))),C(True),"independent-compatible-native-motion-tracks")),
         ("candidates",ordered)],Require(Q("gt",Len(V("candidates")),C(0)),Call("motion.selected",V("fit"),V("selection"),V("candidates"),V("scope")),"no-identifiable-native-period")))
     aligned=L([("cycle",Call("motion.cycle",V("track"),V("period"))),("alignment",Call("motion.align",V("reference"),V("cycle")))],
@@ -169,9 +174,30 @@ def motion_functions(policy):
             R(x=Call("motion.basis",V("phase")),y=G(V("measured"),"/value"),sigma=G(V("measured"),"/sigma"),sourceWork=G(V("track"),"/sourceWork"),
                 sourceTimes=G(V("measured"),"/support"),phase=V("phase"))),"pair")))
     residual_sum=Sum(Map(V("checks"),A("mul",V("item"),V("item"))))
-    define("motion.selected",["fit","selection","candidates","scope"],L([("chosen",At(V("candidates"),C(0))),
+    # Fit ties need not fail if independently attributed tracks separate the
+    # actual competing periods. Missing comparison support for any plausible
+    # alternative is not evidence against it and may not select a winner.
+    rank_one=L([("period",G(V("option"),"/period")),
+        ("rows",Map(V("selection"),Call("motion.period-score",V("item"),V("period"))))],
+        R(candidate=V("option"),scores=V("rows"),selectionScore=Sum(Map(V("rows"),G(V("item"),"/score")))))
+    select_with_actual_tracks=L([
+        ("ranked",Map(V("shortlist"),{"op":"attempt","value":rank_one},"option")),
+        ("complete",Require(All(V("ranked"),G(V("item"),"/accepted")),
+            Map(V("ranked"),G(V("item"),"/value")),"ambiguous-period-alternative-lacks-independent-visible-support")),
+        ("ordered",{"op":"sort","order":"numeric","value":V("complete"),"key":G(V("item"),"/selectionScore")}),
+        ("best",At(V("ordered"),C(0))),("next",At(V("ordered"),C(1)))],
+        Require(Q("ge",A("sub",G(V("next"),"/selectionScore"),G(V("best"),"/selectionScore")),C(selection_separation)),
+            R(chosen=G(V("best"),"/candidate"),scope=C("independent-source-period-comparison"),
+                evaluations=V("ordered"),independentProducedCycleAcceptance=C(False)),"ambiguous-native-period-alternatives"))
+    define("motion.select-period",["candidates","selection"],L([
+        ("leading",At(V("candidates"),C(0))),
+        ("shortlist",Filter(V("candidates"),Q("lt",A("sub",G(V("item"),"/score"),G(V("leading"),"/score")),
+            C(policy["minimumPeriodSeparation"]))))],
+        T(Q("eq",Len(V("shortlist")),C(1)),R(chosen=V("leading"),scope=C("separated-by-fit-source"),
+            evaluations=C([]),independentProducedCycleAcceptance=C(False)),select_with_actual_tracks)))
+    define("motion.selected",["fit","selection","candidates","scope"],L([
+        ("ranking",Call("motion.select-period",V("candidates"),V("selection"))),("chosen",G(V("ranking"),"/chosen")),
         ("period",G(V("chosen"),"/period")),("reference",Call("motion.cycle",At(V("fit"),C(0)),V("period"))),
-        ("separated",Require(T(Q("gt",Len(V("candidates")),C(1)),Q("ge",A("sub",G(At(V("candidates"),C(1)),"/score"),G(V("chosen"),"/score")),C(policy["minimumPeriodSeparation"])),C(True)),C(True),"ambiguous-native-period-alternatives")),
         ("aligned",Map(V("fit"),aligned,"track")),("selectionAligned",Map(V("selection"),aligned,"track")),
         ("fitState",Call("motion.regress",Flat(Map(V("aligned"),G(V("item"),"/rows"))))),
         ("checks",Map(Flat(Map(V("selectionAligned"),G(V("item"),"/rows"))),Call("reg.distance",V("item"),G(V("fitState"),"/beta")))),
@@ -181,7 +207,8 @@ def motion_functions(policy):
             harmonics=Map(C(list(range(1,policy["harmonics"]+1))),R(order=V("order"),
                 sin=Map(G(V("fitState"),"/beta"),At(V("item"),Z("sub",Z("mul",V("order"),C(2)),C(1)))),
                 cos=Map(G(V("fitState"),"/beta"),At(V("item"),Z("mul",V("order"),C(2))))),"order"),
-            alignment=Concat(V("aligned"),V("selectionAligned")),candidates=V("candidates"),numericalWitness=V("fitState"),selectionRms=V("rms"),
+            alignment=Concat(V("aligned"),V("selectionAligned")),candidates=V("candidates"),periodSelection=V("ranking"),
+            numericalWitness=V("fitState"),selectionRms=V("rms"),
             phaseGauge=R(sourceWork=G(At(V("fit"),C(0)),"/sourceWork"),origin=G(At(V("fit"),C(0)),"/phaseOrigin")),
             hiddenGeometryAndForces=C("not-inferred-from-periodic-fields-alone"),wholeStateSeamAcceptance=C("required")),"independent-native-motion-fit-not-supported")))
     define("fit.system",["system","rows"],L([("result",{"op":"attempt","value":Call("motion.compute",V("rows"))})],

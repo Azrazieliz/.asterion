@@ -335,6 +335,13 @@ continuation. No other branch is merged or changed.
   entry. Full solid admission still requires independent continuous boundary
   separation; this does not authorize contact or replace deformation checks.
 
+- K06 now uses separately rooted selection tracks to resolve plausible
+  fit-period aliases only when every tied hypothesis has actual visible
+  lag support and independently observed recurrence distinguishes them by
+  the authored margin. Missing observations cannot disqualify an alternative.
+  The selected field still gets fitted only on its fitting partition, and
+  this period-selection evidence is not final produced-cycle acceptance.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
