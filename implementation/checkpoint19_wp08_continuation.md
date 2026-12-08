@@ -201,3 +201,11 @@ Actual source checkpoint: `17c8ed066c105a2dadb5eb6604abd4cf6d168f9b`. 17 preserv
 The complete-product plan now enforces the full per-profile G17 normative interface allocation, including device-specific review instruments. The actual independent review binds its frozen policy, output roles, reviewer, target device scope and signed actual presentation, not a criterion label alone. D29 independent conventional comparison observes distinct registered artifact handles and their actual media types; the separate conventional decoder and signed evaluation must still consume the real outputs. Regression source is preserved, unexecuted.
 
 Assigned WP08 source closure: no identified open WP08-owned source obligation remains in the reconciled scope. Actual enrolled producer/resource contracts remain required. No compile, build, test, training, inference, acquisition, device operation or merge performed. No product acceptance is claimed.
+
+
+
+## WP07 priority handoff (2026-12-08)
+
+Preserve all existing WP08 work. See checkpoint19_wp07_continuation.md for K02 joint alternative construction, intervention decomposition, E09 evidence-derived native program induction and independent operative preservation corrections through `393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4`. The current K01 route now has a native retained-original fragment binding and an actual independent operation-output comparison gate, but source-specific construction/review and canonical K07 admission are not closed. No general WP08 refinement was restarted.
+
+Deferred in the owner-mandated order: complete WP07 (including factual investigation, series/roster, learned suggestions and owner admission); correct shared child-package opening/embedded Library inheritance and guarded writable Android URI sessions; reconcile those actual operations and remaining reference/paired-study/structural controls into WP08. Latest inspected shared and production pins are b8b7ff2f50d851f56fc0aaafa3aaecdc05037504 and 22b9c0f3eea860b7c77264f47077956c9bae5c0d. No other branch was modified or merged. No execution or qualification was performed.

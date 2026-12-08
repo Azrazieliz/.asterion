@@ -47,6 +47,12 @@ public class DocumentWorkspaceActivity extends Activity {
         return new JSONObject().put("edit",localFile!=null).put("wasm",componentAllowed);
     }
 
+    /** Only the embedding owner may supply the exact local file, provider,
+     * trust and separately granted research/canonical capabilities. */
+    protected NexusResearch.WorkspaceGrant externalResearchWorkspace(File localFile)throws Exception{return null;}
+    /** Independent reviewer is a distinct local package and separately granted signer. */
+    protected PortraitReferenceWorkspace.WorkspaceGrant independentPortraitReferenceWorkspace(File localFile)throws Exception{return null;}
+
     protected long embeddedWorkspaceStagingBytes(){return 64L*1024*1024;}
 
     static JSONObject checkedWorkspaceOpening(JSONObject options,boolean local,boolean componentAllowed)throws Exception{
@@ -60,6 +66,16 @@ public class DocumentWorkspaceActivity extends Activity {
 
     private NativePackage openWorkspaceLocal(File local,boolean componentAllowed,JSONObject create)throws Exception{
         NexusCorpusClient library=embeddedWorkspaceLibrary();
+        NexusResearch.WorkspaceGrant research=create==null&&local.isFile()?externalResearchWorkspace(local):null;
+        PortraitReferenceWorkspace.WorkspaceGrant reference=create==null&&local.isFile()?independentPortraitReferenceWorkspace(local):null;
+        if(reference!=null){
+            if(library!=null||research!=null)throw new IOException("E_PERMISSION: reviewer must have a distinct score-free opening grant");
+            return reference.open(local,componentAllowed);
+        }
+        if(research!=null){
+            if(library!=null)throw new IOException("E_AUTHORITY: external research and embedded Library must not share an opening grant");
+            return research.open(local,componentAllowed);
+        }
         if(library==null){
             if(create!=null)return NativePackage.create(local,create.getString("id"),create.getString("profile"));
             return new NativePackage(local,new JSONObject().put("edit",true).put("wasm",componentAllowed).toString());
@@ -455,6 +471,10 @@ public class DocumentWorkspaceActivity extends Activity {
         LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);layout.addView(bar);
         toolbarButton(bar,"Open document",this::pickDocument);
         toolbarButton(bar,technical?"Package objects":"Inspect package",this::leaveView);
+        // A separately opened reviewer may expose only the technical view.
+        // Its adjudication action must not depend on a public presentation.
+        if(technical&&file.hasPortraitReferenceWorkspace())
+            toolbarButton(bar,"Independent portrait reference",()->{if(view!=null)view.openPortraitReference();});
         if(!technical){
             if(workingFile!=null){
                 toolbarButton(bar,"Edit",()->{releaseViews();work(this::showEditor);});
@@ -473,6 +493,8 @@ public class DocumentWorkspaceActivity extends Activity {
             more.setOnClickListener(v->{
                 PopupMenu menu=new PopupMenu(this,more);
                 menu.getMenu().add(wasm?"Disable component execution":"Component execution…").setOnMenuItemClickListener(item->{componentPermission(!wasm);return true;});
+                if(file.hasResearchWorkspace())menu.getMenu().add("Series and Character research").setOnMenuItemClickListener(item->{if(view!=null)view.openResearch();return true;});
+                if(file.hasPortraitReferenceWorkspace())menu.getMenu().add("Independent portrait reference").setOnMenuItemClickListener(item->{if(view!=null)view.openPortraitReference();return true;});
                 menu.getMenu().add("Working documents").setOnMenuItemClickListener(item->{releaseViews();showSurface(scroll);workingDocuments();return true;});
                 menu.show();
             });

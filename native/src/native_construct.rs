@@ -236,6 +236,8 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
         let mut canonical_records=BTreeMap::<String,Value>::new();let mut canonical_receipt=Value::Null;let mut canonical_accounting=Value::Null;
         let mut canonical_replacements=BTreeMap::<Digest,ChunkRef>::new();
         let mut canonical_profile_replacement:Option<(String,Digest)>=None;
+        let mut learned_profile_replacement:Option<(String,Digest)>=None;
+        let mut learned_replacements=BTreeMap::<Digest,ChunkRef>::new();
         if q.get("canonicalSeriesMaintenance").is_some()&&q.get("canonicalMaintenance").is_some(){
             return Err("E_CONFLICT: one canonical maintenance transaction per guarded publication".into());
         }
@@ -303,6 +305,30 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
                 nexus_records.insert(id,record);
             }
         }
+        // A private owner-reviewed profile learning delta may update the
+        // live semantic root without rebuilding unrelated executable
+        // bodies. Preserve the exact existing closure topology and replace
+        // only its actual old root. This is native materialization, never
+        // an admission or an alternate authority for canonical content.
+        if let Some(delta)=q.get("refreshLearningProfile").filter(|v|!v.is_null()){
+            if existing.is_none()||profile==Profile::Knowledge(7)||!canonical_records.is_empty()||!nexus_records.is_empty()||
+                q["chunks"].as_array().is_none_or(|v|!v.is_empty())||q["exports"].as_object().is_none_or(|v|!v.is_empty())||
+                ["ownedRoots","evidenceRoots","validationReceipts"].iter().any(|k|q[*k].as_array().is_none_or(|v|!v.is_empty()))||
+                q.get("dependencies").is_some()||q.get("discovery").is_some(){
+                return Err("E_PERMISSION: isolated existing noncanonical owner profile learning delta".into());
+            }
+            let object=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual owner profile")?.object.to_string();
+            let(_,previous,old_hash)=stored_record(&writer,&manifest,&object,memory)?;
+            let changed=q["records"]["objects"].as_object().filter(|v|v.len()==1).and_then(|v|v.get(&object))
+                .ok_or("E_PERMISSION: exact single profile learning record")?;
+            if delta["object"]!=object||delta["previous"]!=old_hash.to_string()||
+                ["assertions","relations","mechanisms"].iter().any(|table|q["records"][*table].as_object().is_none_or(|v|!v.is_empty()))||
+                changed["type"]!="asterion:profile"||changed["id"]!=previous["id"]||changed["authority"]!=previous["authority"]||
+                changed["payload"]["operations"]!=previous["payload"]["operations"]||changed["payload"]["content"]!=previous["payload"]["content"]{
+                return Err("E_INTEGRITY: learning delta changes actual owner, profile identity, layout or executable interface".into());
+            }
+            learned_profile_replacement=Some((object,old_hash));
+        }
         let mut records=BTreeMap::<String,(String,Value,Digest)>::new();let mut retained_records=0u64;
         for table in ["objects","assertions","relations","mechanisms"]{
             let values=q["records"][table].as_object().ok_or("E_TYPE: required four native record tables")?;
@@ -343,6 +369,9 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
                 }
                 let bytes=cbor::encode(&native_value(record)?,Default::default())?;let hash=writer.put(table_kind(table)?,&bytes)?;
                 if let Some(old)=old_hash{canonical_replacements.insert(old,ChunkRef{digest:hash,kind:table_kind(table)?,raw_bytes:bytes.len()as u64});}
+                if let Some((object,old))=&learned_profile_replacement{
+                    if table=="objects"&&id==object{learned_replacements.insert(*old,ChunkRef{digest:hash,kind:ChunkKind::OBJECT,raw_bytes:bytes.len()as u64});}
+                }
                 if table=="objects"&&nexus_records.contains_key(id){manifest.evidence_roots.insert(hash);}
                 index=index.insert(&mut writer,&semantic.key(),hash)?;
                 if records.insert(id.clone(),(table.into(),record.clone(),hash)).is_some(){return Err("E_ID: ID occurs in multiple semantic tables".into());}
@@ -403,6 +432,10 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
         }
         if let Some((_,old_hash))=canonical_profile_replacement{
             crate::canonical_catalog::refresh_changed_closures(&mut writer,&mut manifest,&canonical_replacements,old_hash)?;
+        }
+        if let Some((_,old))=learned_profile_replacement{
+            if learned_replacements.len()!=1{return Err("E_INTEGRITY: actual learned profile replacement missing".into());}
+            crate::canonical_catalog::refresh_changed_closures(&mut writer,&mut manifest,&learned_replacements,old)?;
         }
         manifest.owned_roots.extend(roots(&q["ownedRoots"])?);manifest.evidence_roots.extend(roots(&q["evidenceRoots"])?);
         if !roots(&q["validationReceipts"])?.is_empty(){

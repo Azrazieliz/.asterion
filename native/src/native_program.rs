@@ -23,7 +23,10 @@ use sha2::{Digest,Sha256};
 #[path="native_nasal_fit.rs"]mod nasal_fit;
 #[path="native_recognition_calibration.rs"]mod recognition_calibration;
 #[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
-#[path="native_mechanism_induction.rs"]mod mechanism_induction;
+#[path="native_mechanism_induction.rs"]pub(crate) mod mechanism_induction;
+#[path="native_research_reasoning.rs"]mod research_reasoning;
+#[path="native_intervention_discovery.rs"]mod intervention_discovery;
+#[path="native_intervention_learning.rs"]mod intervention_learning;
 type Scope=BTreeMap<String,Value>;
 /// Only this interpreter's explicit owned assertion can be handled by the
 /// pure attempt form. A string returned by a native provider, cancellation,
@@ -205,7 +208,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|
                     
-                    "linear.assign"|"mechanism.induce"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
+                    "linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -978,16 +981,72 @@ impl Machine<'_,'_,'_>{
                 let result=crate::native_geometry::query(&triangles,&rays,leaf,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            "research.reason"=>{
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                let input=self.eval(&e["request"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: research shared live memory")?;
+                let result=self.budget.with_memory_cap(available,|b|research_reasoning::reason(&policy,&input,b))?;
+                self.memory.reserve(value_bytes(&result,available,0)?)?;result
+            }
+            "intervention.learn"=>{
+                let evidence=self.eval(&e["evidence"],scope,depth+1)?;
+                let parameters=self.eval(&e["parameters"],scope,depth+1)?;
+                let owner=self.eval(&e["owner"],scope,depth+1)?;
+                let previous=self.eval(&e["previous"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: intervention learning shared live memory")?;
+                let result=self.budget.with_memory_cap(available,|b|
+                    intervention_learning::learn(&evidence,&parameters,owner.as_str().ok_or("E_TYPE: actual learning owner")?,&previous,b))?;
+                self.memory.reserve(value_bytes(&result,available,0)?)?;result
+            }
+            "intervention.eligible"=>{
+                let native=self.eval(&e["native"],scope,depth+1)?;
+                let parameters=self.eval(&e["parameters"],scope,depth+1)?;
+                let learned=self.eval(&e["learned"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: learned search shared live memory")?;
+                let result=self.budget.with_memory_cap(available,|b|intervention_learning::eligible(&native,&parameters,&learned,b))?;
+                self.memory.reserve(value_bytes(&result,available,0)?)?;result
+            }
+            "intervention.focused"|"intervention.mutate-aligned"=>{
+                let native=self.eval(&e["native"],scope,depth+1)?;
+                let parameter=self.eval(&e["parameters"],scope,depth+1)?;
+                let input=self.eval(&e["input"],scope,depth+1)?;
+                let learned=if e["op"]=="intervention.mutate-aligned"&&e.get("learned").is_some(){Some(self.eval(&e["learned"],scope,depth+1)?)}else{None};
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: semantic alignment shared live memory")?;
+                let result=self.budget.with_memory_cap(available,|b|if e["op"]=="intervention.focused"{
+                    intervention_learning::focused(&native,&parameter,&input,b)
+                }else if let Some(policy)=learned.as_ref(){
+                    intervention_learning::mutate_with_learning(&native,&parameter,&input,policy,b)
+                }else{intervention_learning::mutate_aligned(&native,&parameter,&input,b)})?;
+                self.memory.reserve(value_bytes(&result,available,0)?)?;result
+            }
+            "intervention.discover"=>{
+                let rows=self.eval(&e["rows"],scope,depth+1)?;
+                let concepts=self.eval(&e["concepts"],scope,depth+1)?;
+                let declared=self.eval(&e["declared"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: intervention discovery shared live memory")?;
+                let result=self.budget.with_memory_cap(available,|budget|
+                    intervention_discovery::discover(&rows,&concepts,&declared,&policy,budget))?;
+                self.memory.reserve(value_bytes(&result,available,0)?)?;result
+            }
             "mechanism.induce"=>{
                 let evidence=self.eval(&e["evidence"],scope,depth+1)?;
                 let id=self.eval(&e["mechanism"],scope,depth+1)?;
                 let derivative=self.eval(&e["derivative"],scope,depth+1)?;
                 let contract=self.eval(&e["contract"],scope,depth+1)?;
+                let search=if let Some(search)=e.get("search"){self.eval(search,scope,depth+1)?}else{Value::Null};
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: induction shared live memory")?;
-                let result=self.budget.with_memory_cap(available,|budget|mechanism_induction::induce(&evidence,
-                    id.as_str().ok_or("E_TYPE: mechanism discovery identity")?,
-                    derivative.as_str().ok_or("E_TYPE: discovery derivative")?,&contract,budget))?;
+                let id=id.as_str().ok_or("E_TYPE: mechanism discovery identity")?;
+                let derivative=derivative.as_str().ok_or("E_TYPE: discovery derivative")?;
+                let result=self.budget.with_memory_cap(available,|budget|if search.is_null(){
+                    mechanism_induction::induce(&evidence,id,derivative,&contract,budget)
+                }else{mechanism_induction::induce_search(&evidence,id,derivative,&contract,&search,budget)})?;
                 self.memory.reserve(value_bytes(&result,available,0)?)?;result
             }
             "numeric.sum"=>{

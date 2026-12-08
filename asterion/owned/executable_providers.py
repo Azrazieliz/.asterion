@@ -174,6 +174,17 @@ class ExecutableNativeConstructor:
             plans.append({**base,"operation":"acquire/native/E08/"+label,"kind":"native-recognition-calibration","derivative":"E08",
                 "entries":{},"calibration_policy":acquired,"mode":"deterministic","input_defaults":{},"contract":reconstruction_contract("E08")})
 
+        def portrait_research_calibration(base,label):
+            from .recognition_calibration_native import calibration_policy
+            from .knowledge_reconstruction_native import reconstruction_contract
+            full=assets["recognition_calibration_acquisition"]
+            banks={key:value for key,value in full["banks"].items() if value.get("target")=="portrait"}
+            if not banks:
+                return
+            acquired=calibration_policy({**full,"banks":banks},portrait_only=True)
+            plans.append({**base,"operation":"acquire/native/E09/portrait/"+label,"kind":"native-recognition-calibration","derivative":"E09",
+                "entries":{},"calibration_policy":acquired,"mode":"deterministic","input_defaults":{},"contract":reconstruction_contract("E09")})
+
         def flow(name, profile, native_count, *, root="", source=False):
             shapes={"state":profile["latent_shape"],"time":[1],"native":[1,native_count,spec.context_width],"native_mask":[1,1,1,native_count]}
             if source:
@@ -1244,6 +1255,7 @@ class ExecutableNativeConstructor:
                 language_acquisition(plan,label,prefix+"source-text")
                 gesture_acquisition(plan,label,prefix+"source-audio")
                 recognition_calibration(plan,label)
+                portrait_research_calibration(plan,label)
                 vocal = vocal_policy(assets["vocal_identity_acquisition"])
                 if not set(vocal["calibration"]["evidence"]) <= set(item.evidence_roots):
                     raise OwnedFault("permission_denied", "Vocal fitting calibration is outside the actual E09 acquisition evidence")
@@ -1300,10 +1312,10 @@ class ExecutableNativeConstructor:
                     decoder(name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
                     operation = "construct/file/" + derivative + "/" + label
                     plans.append({**plan,"operation":operation,"kind":"native-neutral-file","derivative":derivative,
-                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{},"retainedVocalKnowledge":{}},
+                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{},"retainedVocalKnowledge":{},"inductionCheckpoints":{}},
                         "mechanism_max_input_bytes":profile["maximum_constructed_input_bytes"],
-                        "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge"],
-                            ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge"))})
+                        "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge","inductionCheckpoints"],
+                            ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge","inductionCheckpoints"))})
                 plan=None
             if plan is not None:
                 plans.append(plan)
@@ -1623,6 +1635,44 @@ class ExecutableNativeConstructor:
             assembly.data["vocalIdentityObservationOperations"]=[plan["operation"] for plan in plans if plan.get("vocal_identity_observer")]
             assembly.data["characterVoiceStudyOperations"]=audio_study_operations
         if item.derivative == "E09":
+            from .series_research_native import research_policy, reasoning_program, reconciliation_program
+            investigation = research_policy(assets.get("series_research"),assets.get("portrait_reference_calibration"))
+            portrait_calibration=investigation.get("portraitCalibration")
+            if portrait_calibration is not None and not set(portrait_calibration["evidence"])<=set(item.evidence_roots):
+                raise OwnedFault("permission_denied","Cross-original portrait calibration is outside the actual E09 acquisition evidence")
+            reasoning = "creator.research.reason"
+            reconciliation = "creator.research.reconcile"
+            assembly.program(reasoning, reasoning_program(investigation),
+                contract("research-reason", ["request"], ["plan"]))
+            assembly.program(reconciliation, reconciliation_program(),
+                contract("research-reconcile", ["provider","request"], ["reconciliation","receipt"]))
+            assembly.data["researchOperations"] = {"reason":reasoning,"reconcile":reconciliation}
+            assembly.data["researchPolicy"] = investigation
+            # A separately owned E09 can be the independent original-design
+            # reviewer. Only its actual retained, independently authored
+            # correspondence policy is compiled; no synthetic reviewer or
+            # approval is created inside a producer's candidate.
+            original_review=assets.get("original_character_review")
+            if original_review is not None:
+                from .original_review_native import review_policy, selector_program
+                original_review=review_policy(original_review)
+                if not set(original_review["evidence"])<=set(item.evidence_roots):
+                    raise OwnedFault("permission_denied","Original preservation correspondences are outside the reviewer's actual evidence")
+                selector="creator.review.original-character.select"
+                assembly.program(selector,selector_program(original_review),contract("original-character-review-selector",["request"],["selection"]))
+                assembly.data["originalCharacterReviewSelector"]={"operation":selector,"evidence":original_review["evidence"],
+                    "requestRole":"request","resultRole":"selection","independentApproval":False}
+            # This owned pure export advances one measured output role.
+            # The native Creator work journal retains its actual receipts;
+            # closure construction subsequently replays the complete frontier.
+            discovery = "creator.mechanism.discover"
+            field = lambda key: {"op":"input","path":"/request/"+key}
+            assembly.program(discovery,{"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},
+                "body":{"op":"record","fields":{"discovery":{"op":"mechanism.induce",
+                    "evidence":field("evidence"),"mechanism":field("mechanism"),"derivative":field("derivative"),
+                    "contract":field("contract"),"search":field("search")}}}},
+                contract("mechanism-discovery",["request"],["discovery"]))
+            assembly.data["mechanismDiscoveryOperation"] = discovery
             assembly.data["portableProviderOperations"] = {derivative:[plan["operation"] for plan in plans
                 if plan.get("kind") == "native-neutral-file" and plan["derivative"] == derivative] for derivative in DERIVATIVES}
             assembly.data["architectureProviderOperations"] = {derivative:[plan["operation"] for plan in plans
@@ -1632,7 +1682,7 @@ class ExecutableNativeConstructor:
                 for modality in ("image","audio","video","geometry","text")}
             assembly.data["vocalAcquisitionOperations"] = [plan["operation"] for plan in plans if plan.get("kind") == "native-vocal-acquisition"]
             assembly.data["nativeReconstructionOperations"] = {derivative:[plan["operation"] for plan in plans
-                if plan.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction","native-linguistic-acquisition","native-gesture-acquisition","native-recognition-calibration") and plan["derivative"] == derivative] for derivative in ("K01","K04","K05","K06","E06","E07","E08")}
+                if plan.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction","native-linguistic-acquisition","native-gesture-acquisition","native-recognition-calibration") and plan["derivative"] == derivative] for derivative in ("K01","K04","K05","K06","E06","E07","E08","E09")}
         resolver_native={"namespace":assembly.namespace,"records":assembly.records,"content":assembly.content,
                          "data":assembly.data,"operations":assembly.operations}
         resolver=self.resolver(item,resolver_native,context) if callable(self.resolver) else deepcopy(self.resolver)

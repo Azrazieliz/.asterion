@@ -9,6 +9,7 @@ use fs2::FileExt;
 
 #[path="native_collection_source.rs"]mod source;
 #[path="native_collection_runner.rs"]mod runner;
+#[path="native_collection_external.rs"]mod external;
 #[path="native_collection_action.rs"]mod action;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
@@ -30,7 +31,17 @@ fn construction_facts(row:&Value)->Result<Value>{
     // Every actual identity, correction, approved selection, transformation,
     // alias, relationship and original evidence remains bound. K01-derived
     // recognition postings cannot feed the next construction of their source.
-    for key in ["revision","character","associationStatus","maintenance","attributes"]{entry.as_object_mut().ok_or("E_TYPE: canonical fact projection")?.remove(key);}Ok(entry)
+    for key in ["revision","character","associationStatus","maintenance","attributes"]{entry.as_object_mut().ok_or("E_TYPE: canonical fact projection")?.remove(key);}
+    // Preserve all actual external canonical facts but do not rebuild an
+    // unchanged Character after its own independently admitted association.
+    // The full signed source revision is still frozen separately in the job.
+    if entry["sourceRecord"]["canonicalNamespace"]=="CH"&&entry["sourceProvenance"]["source"]["contract"]=="asterion.nexus-corpus/1"{
+        entry["sourceRecord"]=external::external_facts(&entry)?;
+        let source=&entry["sourceProvenance"]["source"];
+        entry["sourceProvenance"]=json!({"source":{"contract":source["contract"],"providerPackage":source["providerPackage"],
+            "providerSigner":source["providerSigner"],"canonicalAuthority":source["canonicalAuthority"],"authorityEpoch":source["authorityEpoch"]}});
+    }
+    Ok(entry)
 }
 fn trust_value(trust:&TrustedKeys)->Value{json!({"trustedKeys":trust.keys.iter().map(|(owner,keys)|(owner.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
     "revokedKeys":trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>(),"minimumEpochs":trust.minimum_epoch.iter().map(|(owner,epoch)|(owner.to_string(),*epoch)).collect::<BTreeMap<_,_>>()})}
@@ -72,14 +83,25 @@ impl NativeSession{
         Ok(configuration)
     }
     fn collection_scope(&self,configuration:&Value)->Result<String>{
-        let mut stable=configuration.clone();for key in ["evidenceHandoff","targetHandoff"]{stable.as_object_mut().ok_or("E_TYPE: host collection scope")?.remove(key);}
+        let mut stable=configuration.clone();for key in ["evidenceHandoff","targetHandoff","researchConstructionRenewal"]{stable.as_object_mut().ok_or("E_TYPE: host collection scope")?.remove(key);}
         operative::digest("native-collection-scope",&json!({"producer":self.source.namespace(),"revision":self.source.revision(),"configuration":stable}))
     }
-    fn collection_taxonomy(&self,configuration:&Value,revision:Option<&str>,write:bool,b:&mut Budget<'_>)->Result<(NativeSession,memory::Reservation)>{
+    pub(super) fn collection_taxonomy(&self,configuration:&Value,revision:Option<&str>,write:bool,b:&mut Budget<'_>)->Result<(NativeSession,memory::Reservation)>{
         let taxonomy=&configuration["taxonomy"];let mut options=trust_value(&self.trust);
         options["compute"]=json!(true);options["edit"]=json!(write);options["observedTime"]=json!(self.now);options["caller"]=json!("asterion-native-collection");
         if let Some(revision)=revision{options["revision"]=json!(revision);}
         if write{options["signingKeyFile"]=taxonomy["signingKeyFile"].clone();}
+        // A collection or research job must not create an external grant.
+        // Forward only the already trusted opening host's canonical capability
+        // to the exact K07 mirror opened for this authorized write.
+        if write&&self.embedded_library.is_none(){
+            if let Some(runtime)=self.task_runtime.as_ref(){
+                if let Some(authority)=runtime.get("canonicalAuthority").filter(|v|!v.is_null()){
+                    options["taskRuntime"]=json!({"journal":runtime["journal"],"worker":runtime["worker"],
+                        "resources":runtime["resources"],"canonicalAuthority":authority});
+                }
+            }
+        }
         let memory=self.available_memory()?.min(b.limits.memory_bytes)/3;let _reserved=self.reserve_external(memory)?;
         let mut limits=b.limits.clone();limits.memory_bytes=memory;options["budget"]=serde_json::to_value(limits)?;
         let saved=b.limits.memory_bytes;b.limits.memory_bytes=memory;let opened=NativeSession::open_metered(Path::new(operative::field(taxonomy,"path")?),&options,b);b.limits.memory_bytes=saved;
@@ -103,7 +125,7 @@ impl NativeSession{
         }Ok(body)
     }
     pub(super) fn collection(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
-        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"run"|"identity"|"after"|"limit"|"worker"|"keys"|"budget"|"expected"|"consumerRevision"))){
+        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"run"|"identity"|"after"|"limit"|"worker"|"keys"|"budget"|"expected"|"consumerRevision"|"task"|"proof"|"receipt"))){
             return Err("E_PERMISSION: native collection selects granted work, never host paths, keys, corpus endpoints or canonical facts".into());
         }
         let configuration=self.collection_configuration()?;let policy:Policy=serde_json::from_value(configuration["schedulerPolicy"].clone())?;
@@ -116,23 +138,40 @@ impl NativeSession{
         let mut run=if operation=="start"{
             let scope=self.collection_scope(&configuration)?;let(taxonomy,_memory)=self.collection_taxonomy(&configuration,configuration["taxonomy"]["revision"].as_str(),false,b)?;
             let operation=Self::collection_profile_operation(&taxonomy,operative::field(&configuration["taxonomy"],"object")?,"taxonomy.collection-page",b)?;
+            let approved=if let Some(queue)=configuration.get("approvedResearch").filter(|v|!v.is_null()){
+                let body=verify(queue,self.source.namespace(),"native-research-construction-queue",&self.trust,b)?;
+                if body["protocol"]!="asterion.research-approved-construction/1"||body["producer"]!=self.source.namespace()||
+                    body["revision"]!=self.source.revision()||body["ownerAuthorized"]!=true||
+                    body["taxonomy"]["namespace"]!=configuration["taxonomy"]["namespace"]||body["taxonomy"]["revision"]!=configuration["taxonomy"]["revision"]{
+                    return Err("E_PERMISSION: approved collection subset must bind exact E09 and current K07 authority".into());
+                }
+                let ids=body["identities"].as_array().filter(|v|v.len()as u64<=policy.max_tasks&&v.len()<=4096).ok_or("E_RESOURCE: approved roster extent")?;
+                let mut unique=BTreeSet::new();for id in ids{let id=id.as_str().ok_or("E_IDENTITY: approved CH")?;if !unique.insert(id){return Err("E_IDENTITY: duplicate approved CH".into());}}
+                body
+            }else{Value::Null};
             let body=json!({"schema":"asterion.native-collection/1","run":id,"scope":scope,"producer":self.source.namespace(),"producerRevision":self.source.revision(),
-                "taxonomy":configuration["taxonomy"],"pageOperation":operation,"canonicalIdentityAuthority":"actual-K07","claimsCanonicalCompleteness":false});
+                "taxonomy":configuration["taxonomy"],"pageOperation":operation,"approvedResearch":approved,
+                "canonicalIdentityAuthority":"actual-K07","claimsCanonicalCompleteness":false});
             let authorization=sign(self.signing.as_ref().ok_or("E_AUTHORITY: native collection journal owner")?,"native-collection-authority",&body,b)?;
             journal.collection_start(id,&scope,&authorization,b)?
         }else{journal.collection_run(id,b)?};
         let authority=self.collection_authorize(&configuration,&run,b)?;
         match operation{
             "start"|"inspect"=>{},
+            "externalAssociationPreflight"|"externalAssociationReceiptDigest"|"externalAssociationHandoff"=>return self.collection_external_handoff(&configuration,&mut journal,&run,q,b),
+            "externalAssociationRebaseRequirements"|"externalAssociationRebase"=>return self.collection_external_rebase(&configuration,&mut journal,&run,q,b),
             "enumerate"=>{self.collection_enumerate(&configuration,&authority,&mut journal,&run,b,&cancel)?;run=journal.collection_run(id,b)?;},
             "advance"=>{if run["status"]!="active"{return Err("E_STATE: paused/cancelled native collection cannot advance".into());}
                 return self.collection_advance(&configuration,&authority,&mut journal,&run,q,b,&cancel);},
             "list"=>{let page=journal.collection_items(id,q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(16))?,b)?;
                 let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"entries":page["entries"].as_array().into_iter().flatten().map(|entry|json!({"identity":entry["identity"],"ordinal":entry["ordinal"],"status":entry["status"],
                     "phase":entry["result"]["body"]["phase"],"task":entry["task"],"taskStatus":entry["taskStatus"],"uncertainty":entry["result"]["body"]["uncertainty"],"reason":entry["result"]["body"]["reason"],
+                    "associationRebaseRequired":entry["result"]["body"]["associationRebaseRequired"]==true,
                     "inspection":entry["audit"]["body"]})).collect::<Vec<_>>(),"after":page["after"],"complete":page["complete"]});
                 b.output(&result)?;result["budget"]=b.receipt();return Ok(result);},
             "pause"|"resume"|"cancel"=>{run=journal.collection_control(id,match operation{"pause"=>"paused","resume"=>"active",_=>"cancelled"},b)?;},
+            "renewalRequirements"=>return self.collection_renewal_requirements(&configuration,&mut journal,&run,q,b),
+            "renewEntry"=>return self.collection_renew_entry(&configuration,&mut journal,&run,q,b,&cancel),
             "recover"|"retry"=>return self.collection_recover(&configuration,&authority,&mut journal,&run,q,b),
             "inspectEntry"=>return self.collection_inspect_entry(&configuration,&mut journal,&run,q,b,&cancel),
             "sweep"=>return self.collection_sweep(&configuration,&authority,&mut journal,&run,b,&cancel),
@@ -140,15 +179,43 @@ impl NativeSession{
         }
         let entries=run["entries"].as_u64().ok_or("E_INTEGRITY: actual collection frontier extent")?;
         let inspected=run["enumerated"]==true&&run["sweepVerified"]==entries&&(entries==0||run["sweepAfter"].as_u64().is_some_and(|last|last.checked_add(1)==Some(entries)))&&run["sweepRevision"].is_string();
-        let population_complete=if inspected{let(current,_memory)=self.collection_taxonomy(&configuration,None,false,b)?;run["sweepRevision"]==current.source.revision()}else{false};
+        let census=journal.collection_census(id,b)?.map(|signed|verify(&signed,self.source.namespace(),"native-collection-census",&self.trust,b)).transpose()?;
+        let population_complete=if inspected{
+            let(current,_memory)=self.collection_taxonomy(&configuration,None,false,b)?;
+            census.as_ref().is_some_and(|body|body["run"]==id&&body["scope"]==run["scope"]&&body["revision"]==run["sweepRevision"]&&
+                body["frozenEntries"]==run["entries"]&&body["countMatches"]==true&&body["revision"]==current.source.revision())
+        }else{false};
         let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"producer":self.source.namespace(),"producerRevision":self.source.revision(),"status":run["status"],"enumerated":run["enumerated"],"entries":run["entries"],"expected":run["expected"],
             "counts":journal.collection_counts(id,b)?,"taxonomy":{"namespace":configuration["taxonomy"]["namespace"],"revision":configuration["taxonomy"]["revision"]},
-            "populationComplete":population_complete,"sweepRevision":run["sweepRevision"],"completionRequires":"independent native admission and an exact final canonical-association sweep","corpusAccess":"only actual owner-granted original/native evidence; missing Nexus collection interfaces remain pending"});
+            "populationComplete":population_complete&&authority["approvedResearch"].is_null(),"approvedSubsetComplete":population_complete&&!authority["approvedResearch"].is_null(),"sweepRevision":run["sweepRevision"],"census":census,"completionRequires":"independent native admission, current canonical census, and an exact final indexed canonical-fact/association sweep","corpusAccess":"only actual owner-granted original/native evidence; missing Nexus collection interfaces remain pending"});
         b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }
     fn collection_enumerate(&self,configuration:&Value,authority:&Value,journal:&mut Journal,run:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if run["enumerated"]==true{return Ok(());}
         let(session,_memory)=self.collection_taxonomy(configuration,configuration["taxonomy"]["revision"].as_str(),false,b)?;
+        if !authority["approvedResearch"].is_null(){
+            let ids=authority["approvedResearch"]["identities"].as_array().ok_or("E_INTEGRITY: frozen approved CH frontier")?;
+            let start=run["entries"].as_u64().ok_or("E_INTEGRITY: approved frontier offset")? as usize;
+            if start>ids.len(){return Err("E_INTEGRITY: approved frontier exceeds owner selection".into());}
+            let end=start.saturating_add(integer(configuration,"pageSize")? as usize).min(ids.len());
+            let mut rows=Vec::new();
+            for id in &ids[start..end]{
+                b.check()?;
+                let result=crate::canonical_catalog::query(&session.source.reader,&json!({"revision":session.source.revision(),
+                    "canonicalNamespace":"CH","mode":"get","canonicalId":id}),&session.lease(),session.now,b)?;
+                let row=result["entries"].as_array().filter(|a|a.len()==1).and_then(|a|a.first()).ok_or("E_UNAVAILABLE: approved CH no longer in signed K07")?;
+                let actual=session.source.record("objects",operative::field(row,"object")?,b)?.ok_or("E_INCOMPLETE: actual approved CH object")?;
+                if actual["type"]!="taxonomy:candidate"||actual["payload"]!=source_entry(row)?||row["identity"]!=*id{
+                    return Err("E_INTEGRITY: approved CH index and exact canonical object disagree".into());
+                }
+                rows.push(row.clone());
+            }
+            let page=json!({"revision":session.source.revision(),"entries":rows,"count":ids.len(),"canonical_order":true,"complete":end==ids.len(),
+                "next_cursor":if end==ids.len(){Value::Null}else{json!({"offset":end,"submission":authority["approvedResearch"]["submission"]})}});
+            let receipt=sign(self.signing.as_ref().ok_or("E_AUTHORITY: approved population page")?,"native-collection-approved-page",&json!({
+                "submission":authority["approvedResearch"]["submission"],"scope":run["scope"],"page":operative::digest("approved-canonical-page",&page)?}),b)?;
+            journal.collection_page(operative::field(run,"id")?,operative::field(run,"scope")?,&run["cursor"],&page,&receipt,b)?;return Ok(());
+        }
         let result=session.invoke_metered(&json!({"operation":authority["pageOperation"],"revision":session.source.revision(),"inputs":{
             "revision":session.source.revision(),"limit":configuration["pageSize"],"cursor":run["cursor"]},"seed":configuration["seed"]}),b,cancel.clone())?;
         let page=&result["result"];

@@ -50,6 +50,8 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_corpus_acquisition.rs"]mod corpus_acquisition;
 #[path="native_creator.rs"]mod creator;
 #[path="native_collection.rs"]mod collection;
+#[path="native_research.rs"]mod research;
+#[path="native_portrait_reference.rs"]mod portrait_reference;
 
 pub(crate) fn protect_operational_memory(previous:Option<&Value>,next:&Value)->Result<()>{
     experience::protect_generic_change(previous,next)
@@ -931,7 +933,7 @@ impl NativeSession {
         // not an already clipped foreign invocation. Their own typed target
         // CAS, authority and transaction guards remain in the native handler.
         let receiver_operation=matches!(method.as_str(),"clipIssue"|"clipAttach"|"clipDetach"|"clipRevoke"|"nativeRegisterConstructed"|"nativeImport"|"nativeReleaseInput"|
-            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance"|"nativeAcquisition"|"nativeCreator"|"nativeCollection"|"nativeConstructedView"|"nativeReview"|"nativeCanonicalSync"|"nativeCanonicalObserved"|"nativeCanonicalMigrate");
+            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance"|"nativeAcquisition"|"nativeCreator"|"nativeCollection"|"nativeResearch"|"nativeCalibrationReference"|"nativeConstructedView"|"nativeReview"|"nativeCanonicalSync"|"nativeCanonicalObserved"|"nativeCanonicalMigrate");
         let selected_revision=if !receiver_operation&&self.foreign_request(&q){
             q["revision"].as_str().ok_or("E_STALE: foreign request needs an exact revision")?
         }else{self.source.revision()};
@@ -950,6 +952,8 @@ impl NativeSession {
             "nativeCreator"=>self.creator(&q,&mut b,cancel.clone()),
             "nativeOriginalCharacter"=>self.original_character(&q,&mut b,cancel.clone()),
             "nativeCollection"=>self.collection(&q,&mut b,cancel.clone()),
+            "nativeResearch"=>self.research(&q,&mut b,cancel.clone()),
+            "nativeCalibrationReference"=>self.calibration_reference(&q,&mut b,cancel.clone()),
             "nativeConstructedView"=>self.constructed_view(&q,&mut b),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
@@ -1911,6 +1915,9 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     caller:self.caller.clone(),purpose:"native typed query".into(),operations:["query"].into_iter().map(str::to_owned).collect(),
                     selectors:vec![operative::leases::Selector{object:"*".into(),path:String::new()}],effects:BTreeSet::new(),
                     not_before:self.now,expires:u64::MAX,cost:maximum_work,retention:BTreeSet::new(),delegate:false,epoch:0,parent:None,issuer:self.root.clone()});
+                if foreign.is_some()&&q["retention"]=="export"&&!lease.retention.contains("export"){
+                    return Err("E_PERMISSION: exported native source data requires actual export retention".into());
+                }
                 if q["operation"]=="embeddedLibraryRead"{
                     if foreign.is_some(){return Err("E_PERMISSION: the caller cannot borrow another file's embedded Library authority".into());}
                     let library=self.embedded_library.as_ref().ok_or("E_UNAVAILABLE: no local Nexus Library read capability")?;

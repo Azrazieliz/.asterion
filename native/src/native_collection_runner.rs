@@ -6,12 +6,13 @@ struct CollectionAdmission{owner:String,revision:String,path:PathBuf,scope:Strin
 impl CollectionAdmission{
     fn new(session:&NativeSession,run:&Value)->Result<Self>{Ok(Self{owner:session.source.namespace().into(),revision:session.source.revision().into(),path:session.path.clone(),
         scope:operative::field(run,"scope")?.into(),run:operative::field(run,"id")?.into(),trust:session.trust.as_ref().clone(),now:session.now})}
-    fn native(&self,spec:&TaskSpec)->Result<crate::native_tasks::NativeAdmission>{
+    fn native(&self,spec:&TaskSpec,require_live:bool)->Result<crate::native_tasks::NativeAdmission>{
         let mut trust=self.trust.clone();let mut files=BTreeMap::from([((self.owner.clone(),self.revision.clone()),json!({"namespace":self.owner,"revision":self.revision,"path":self.path}))]);
         for source in spec.context["collection"]["evidenceHandoffs"].as_array().ok_or("E_INTEGRITY: exact collection original source set")?{
             let dependency=&source["dependency"];let owner=NamespaceId::from_str(operative::field(dependency,"namespace")?)?;let revision=operative::field(dependency,"revision")?;
             let descriptor=&source["source"];
-            if descriptor["notBefore"].as_u64().is_none_or(|time|time>self.now)||descriptor["expires"].as_u64().is_none_or(|time|time<=self.now){return Err("E_REVOKED: collection original-source grant is not current".into());}
+            let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+            if require_live&&(descriptor["notBefore"].as_u64().is_none_or(|time|time>now)||descriptor["expires"].as_u64().is_none_or(|time|time<=now)){return Err("E_REVOKED: collection original-source grant is not current".into());}
             for key in source["publicKeys"].as_array().ok_or("E_AUTHORITY: actual original source public authority")?{
                 let key=decode_hex::<32>(key.as_str().ok_or("E_TYPE: source public key")?)?;if trust.revoked.contains(&key){return Err("E_REVOKED: original source owner was revoked".into());}
                 trust.keys.entry(owner).or_default().insert(key);
@@ -22,6 +23,45 @@ impl CollectionAdmission{
         }
         let mut q=trust_value(&trust);q["files"]=json!(files.values().collect::<Vec<_>>());crate::native_tasks::NativeAdmission::new(&q)
     }
+}
+fn renewal_projection(spec:&TaskSpec)->Result<Value>{
+    let mut row=serde_json::to_value(spec)?;
+    row["rebase"]=Value::Null;row["context"]["hostAuthority"]=Value::Null;
+    Ok(row)
+}
+fn renewal_body(previous:&TaskSpec,prior:&Checkpoint,prior_digest:&str,next:&TaskSpec)->Result<Value>{
+    Ok(json!({"schema":"asterion.collection-source-renewal/1","previousTask":previous.id,"previousSpec":prior.task_spec,
+        "previousCheckpoint":prior_digest,"nextTask":next.id,"nextSpecDigest":operative::digest("collection-renewed-task",&renewal_projection(next)?)?,
+        "identity":previous.context["collection"]["identity"],"run":previous.context["collection"]["run"],"sourceDigest":previous.context["collection"]["sourceDigest"],
+        "reason":"expired-original-grant","reuseUnadmittedOutput":false}))
+}
+fn same_collection_renewal(previous:&TaskSpec,next:&TaskSpec)->Result<()>{
+    let old=task_body(previous);let new=task_body(next);
+    for key in ["run","scope","identity","sourceDigest","entry","requestDigest","targetAuthority"]{
+        if old[key]!=new[key]{return Err(format!("E_REBASE_REQUIRED: renewed grant changed frozen collection {key}").into());}
+    }
+    if previous.entry.namespace!=next.entry.namespace||previous.entry.revision!=next.entry.revision||
+        previous.entry.operation!=next.entry.operation||previous.entry.mechanism!=next.entry.mechanism||
+        previous.entry.body!=next.entry.body||previous.entry.closure!=next.entry.closure||
+        previous.entry.contract!=next.entry.contract||previous.request!=next.request||
+        previous.numeric_policy!=next.numeric_policy||serde_json::to_value(&previous.pins)?!=serde_json::to_value(&next.pins)?||
+        serde_json::to_value(&previous.streams)?!=serde_json::to_value(&next.streams)?||
+        serde_json::to_value(&previous.resources)?!=serde_json::to_value(&next.resources)?{
+        return Err("E_REBASE_REQUIRED: renewed original rights cannot change computation, source pins, seeds or construction request".into());
+    }
+    let old_rows=old["evidenceHandoffs"].as_array().ok_or("E_INTEGRITY: previous original source grants")?;
+    let new_rows=new["evidenceHandoffs"].as_array().ok_or("E_INTEGRITY: renewed original source grants")?;
+    if old_rows.len()!=new_rows.len()||old_rows.is_empty(){return Err("E_REBASE_REQUIRED: renewed source set differs from admitted originals".into());}
+    for (a,z) in old_rows.iter().zip(new_rows){
+        if ["owner","root","sourceDigest","dependency","claimsCanonicalTruth"].iter().any(|key|a[*key]!=z[*key])||
+            super::source::stable_descriptor(&a["source"])!=super::source::stable_descriptor(&z["source"]){
+            return Err("E_REBASE_REQUIRED: renewed original descriptor or signed native byte root changed".into());
+        }
+    }
+    let mut a=old["construction"].clone();let mut z=new["construction"].clone();
+    a["evidence"]=Value::Null;z["evidence"]=Value::Null;
+    if a!=z{return Err("E_REBASE_REQUIRED: a source-rights renewal cannot change Creator policy or independent reviewer".into());}
+    Ok(())
 }
 impl Admission for CollectionAdmission{
     fn validate(&self,spec:&TaskSpec,prior:Option<&Checkpoint>,b:&mut Budget<'_>)->Result<()>{
@@ -41,12 +81,27 @@ impl Admission for CollectionAdmission{
             let mut body=serde_json::to_value(spec)?;body["context"]["hostAuthority"]=Value::Null;
             let admitted=verify(&spec.context["hostAuthority"],&self.owner,"native-collection-task",&self.trust,b)?;
             if admitted!=body{return Err("E_INTEGRITY: the host collection task differs from its authenticated work item".into());}
-            let native=self.native(spec)?;let mut inference=spec.clone();inference.continuation_protocol=None;
+            let native=self.native(spec,prior.is_none_or(|p|!matches!(p.phase.as_str(),"association"|"cleanup"|"complete")))?;let mut inference=spec.clone();inference.continuation_protocol=None;
             native.validate(&inference,prior,b)
         })
     }
-    fn rebase(&self,_previous:&TaskSpec,_checkpoint:&Checkpoint,_next:&TaskSpec,_b:&mut Budget<'_>)->Result<()>{
-        Err("E_REBASE_REQUIRED: changed collection facts/policy require a fresh immutable run and independent re-admission".into())
+    fn rebase(&self,previous:&TaskSpec,checkpoint:&Checkpoint,next:&TaskSpec,b:&mut Budget<'_>)->Result<()>{
+        let rebase=next.rebase.as_ref().ok_or("E_REBASE: explicit collection renewal")?;
+        if rebase.reason!="expired-original-grant"||rebase.task!=previous.id||rebase.spec!=checkpoint.task_spec||
+            matches!(checkpoint.phase.as_str(),"association"|"cleanup"|"complete"|"rejected"|"conflict")||
+            previous.id==next.id||task_body(previous)["run"]!=self.run||task_body(previous)["scope"]!=self.scope{
+            return Err("E_REBASE_REQUIRED: renewal applies only to unfinished independently scoped construction".into());
+        }
+        let mut previous_body=serde_json::to_value(previous)?;previous_body["context"]["hostAuthority"]=Value::Null;
+        if verify(&previous.context["hostAuthority"],&self.owner,"native-collection-task",&self.trust,b)?!=previous_body{
+            return Err("E_INTEGRITY: previous collection task lost authenticated scope".into());
+        }
+        same_collection_renewal(previous,next)?;
+        let expected=renewal_body(previous,checkpoint,&rebase.checkpoint,next)?;
+        if verify(&rebase.authorization,&self.owner,"native-collection-source-renewal",&self.trust,b)?!=expected{
+            return Err("E_AUTHORITY: renewed task requires the exact owner-signed predecessor and next specification".into());
+        }
+        self.validate(next,None,b)
     }
     fn outcome(&self,call:&StageCall,outcome:&StageOutcome,b:&mut Budget<'_>)->Result<()>{
         let receipt=verify(&outcome.receipt,&self.owner,"native-collection-stage",&self.trust,b)?;
@@ -58,8 +113,10 @@ impl Admission for CollectionAdmission{
     }
 }
 fn stopped(error:&dyn std::error::Error)->bool{["E_CANCELLED","E_RESOURCE_EXHAUSTED","E_LIMIT","E_PENDING"].iter().any(|prefix|error.to_string().starts_with(prefix))}
-fn outcome_status(state:&Value)->StageStatus{match state["phase"].as_str(){Some("complete")=>StageStatus::Completed,Some("rejected"|"conflict")=>StageStatus::Failed,_=>StageStatus::Yielded}}
-fn task_body(spec:&TaskSpec)->&Value{&spec.context["collection"]}
+fn outcome_status(state:&Value)->StageStatus{match state["phase"].as_str(){
+    Some("complete")=>StageStatus::Completed,Some("rejected"|"conflict")=>StageStatus::Failed,
+    Some("association")if state["associationRebaseRequired"]==true=>StageStatus::Paused,_=>StageStatus::Yielded}}
+pub(super) fn task_body(spec:&TaskSpec)->&Value{&spec.context["collection"]}
 
 impl NativeSession{
     fn collection_record_problem(&self,journal:&mut Journal,run:&Value,item:&Value,status:&str,reason:&str,release:bool,b:&mut Budget<'_>)->Result<Value>{
@@ -185,12 +242,22 @@ impl NativeSession{
             "phase":"checkpoint-retained","reportDeferred":true,"advanced":true,"populationComplete":false});
         let rich=(||->Result<Value>{
             self.collection_finish_entry(configuration,journal,&state.id,b)?;
+            let (_,checkpoint)=journal.historical_checkpoint(&state.id,None,b)?;
             let mut result=json!({"protocol":"asterion.native-collection/1","run":run_id,"task":state.id,"identity":task_body(&lease.call.spec)["identity"],
                 "status":state.status,"stage":state.stage,"checkpoint":state.checkpoint,"checkpointDurable":true,
-                "phase":journal.historical_checkpoint(&state.id,None,b)?.1.phase,"advanced":true,"populationComplete":false});
+                "phase":checkpoint.phase,"advanced":true,"populationComplete":false});
+            if !checkpoint.native_state["externalAssociation"].is_null(){
+                result["externalAssociation"]=checkpoint.native_state["externalAssociation"].clone();
+                result["externalReceipt"]=checkpoint.native_state["externalReceipt"].clone();
+                result["associationAttempt"]=checkpoint.native_state["associationAttempt"].clone();
+                if checkpoint.native_state["associationRebaseRequired"]==true{
+                    result["associationRebaseRequired"]=json!(true);result["reason"]=checkpoint.native_state["reason"].clone();
+                    result["counts"]=journal.collection_counts(run_id,b)?;
+                }
+            }
             b.output(&result)?;result["budget"]=b.receipt();Ok(result)
         })();
-        match rich{Ok(value)=>Ok(value),Err(_)=>Ok(deferred())}
+        match rich{Ok(value)=>Ok(value),Err(error)=>{let mut result=deferred();result["reason"]=json!(error.to_string());Ok(result)}}
     }
 
     fn collection_creator_state(&self,spec:&TaskSpec,b:&mut Budget<'_>)->Result<Value>{
@@ -214,6 +281,10 @@ impl NativeSession{
             if actual["published"]!=true||actual["phase"]!="complete"{return Err("E_INCOMPLETE: actual collection file is not independently admitted and published".into());}
             let state=worker.collection_creator_state(&call.spec,b)?;
             let result=self.collection_associate(configuration,journal,call,&mut worker,&state,b,cancel)?;
+            if result["state"]=="pending"||result["state"]=="rebase-required"{return Ok(json!({
+                "phase":"association","creator":actual,"externalAssociation":result["externalAssociation"],"externalReceipt":result["externalReceipt"],
+                "associationAttempt":result["associationAttempt"],"associationRebaseRequired":result["state"]=="rebase-required","reason":result["reason"]}));}
+            if result["state"]=="conflict"{return Ok(json!({"phase":"conflict","creator":actual,"externalAssociation":result["externalAssociation"],"externalReceipt":result["externalReceipt"],"reason":result["reason"]}));}
             return Ok(json!({"phase":"cleanup","creator":actual,"association":result}));
         }
         let operation=if call.prior.stage==0{"start"}else{"advance"};
@@ -234,7 +305,10 @@ impl NativeSession{
         let(mut taxonomy,_memory)=self.collection_taxonomy(configuration,None,true,b)?;taxonomy.trust=worker.trust.clone();
         let profile=taxonomy.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
         let root=taxonomy.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
-        crate::canonical_catalog::require_local_association_authority(&root["payload"]["data"]["taxonomy"])?;
+        let authority=&root["payload"]["data"]["taxonomy"]["externalAuthority"];
+        let external=!authority.is_null();
+        if !external{crate::canonical_catalog::require_local_association_authority(&root["payload"]["data"]["taxonomy"])?;}
+        let snapshot_pending=!root["payload"]["data"]["taxonomy"]["externalPending"].is_null();
         let entry=&context["entry"];let id=operative::field(entry,"object")?;
         let current=taxonomy.source.record("objects",id,b)?.ok_or("E_UNAVAILABLE: actual canonical association entry")?;
         if current["type"]!="taxonomy:candidate"||current["payload"]["identity"]!=context["identity"]{return Err("E_IDENTITY: native collection association cannot replace another canonical entity".into());}
@@ -257,8 +331,15 @@ impl NativeSession{
             "knowledgeStatus":if actual_profile["payload"]["data"]["missingObligations"].as_array().is_some_and(|rows|!rows.is_empty()){"operationally_partial"}else{"independently_admitted"},
             "knowledgeUncertainty":state["native"]["uncertainty"],
             "empiricalReleaseVerified":false});
-        let recovered=current["payload"]["character"]==target&&current["payload"]["maintenance"]==maintenance&&current["payload"]["attributes"]==attributes;
-        let revision=if recovered{taxonomy.source.revision().to_owned()}else{
+        let mut external_receipt=Value::Null;
+        let mut external_entry_revision=Value::Null;
+        let recovered=!external&&current["payload"]["character"]==target&&current["payload"]["maintenance"]==maintenance&&current["payload"]["attributes"]==attributes;
+        let revision=if external{
+            let result=self.collection_external_association(configuration,call,&mut taxonomy,authority,snapshot_pending,&current,&target,&maintenance,b)?;
+            if result["state"]!="associated"{return Ok(result);}
+            external_receipt=result["externalReceipt"].clone();external_entry_revision=result["entryRevision"].clone();
+            operative::field(&result,"nativeRevision")?.to_owned()
+        }else if recovered{taxonomy.source.revision().to_owned()}else{
             if current["payload"]!=source_entry(entry)?{return Err("E_CONFLICT: current canonical entry changed after selection; the actual published Character is retained for reconciliation".into());}
             let operation=Self::collection_profile_operation(&taxonomy,operative::field(&configuration["taxonomy"],"object")?,"taxonomy.update",b)?;
             let proposal=taxonomy.invoke_metered(&json!({"operation":operation,"revision":taxonomy.source.revision(),"inputs":{"revision":taxonomy.source.revision(),"object":id,
@@ -279,11 +360,11 @@ impl NativeSession{
             operative::field(&committed,"revision")?.to_owned()
         };
         let after=taxonomy.source.record("objects",id,b)?.ok_or("E_INCOMPLETE: actual post-publication canonical association")?;
-        if after["payload"]["character"]!=target||after["payload"]["maintenance"]!=maintenance||after["payload"]["attributes"]!=attributes{return Err("E_INTEGRITY: actual canonical association differs from its independently admitted target and source record".into());}
+        if !external&&(after["payload"]["character"]!=target||after["payload"]["maintenance"]!=maintenance||after["payload"]["attributes"]!=attributes){return Err("E_INTEGRITY: actual canonical association differs from its independently admitted target and source record".into());}
         let body=json!({"run":context["run"],"identity":context["identity"],"sourceDigest":context["sourceDigest"],"requestDigest":context["requestDigest"],"status":status,"phase":"associated",
             "taxonomyNamespace":configuration["taxonomy"]["namespace"],"taxonomyRevision":revision,"entry":id,"entryRevision":after["payload"]["revision"],"character":target,
             "candidateSha256":state["candidate"]["candidateSha256"],"candidateBytes":state["candidate"]["candidateBytes"],"verification":state["review"],"verificationReceipt":state["reviewReceipt"],
-            "maintenance":maintenance,"uncertainty":state["native"]["uncertainty"],"missingObligations":actual_profile["payload"]["data"]["missingObligations"],
+            "maintenance":maintenance,"externalAuthority":external,"externalReceipt":external_receipt,"externalEntryRevision":external_entry_revision,"uncertainty":state["native"]["uncertainty"],"missingObligations":actual_profile["payload"]["data"]["missingObligations"],
             "requiredCompletenessObligation":complete_obligation,"obligationsComplete":state["review"]["witnesses"][complete_obligation]["verdict"]=="true",
             "recovered":recovered,"canonicalIdsPreserved":true,"independentAuthorityPreserved":true,"empiricalReleaseVerified":false});
         sign(self.signing.as_ref().ok_or("E_AUTHORITY: actual collection association witness owner")?,"native-collection-result",&body,b)
@@ -306,17 +387,117 @@ impl NativeSession{
         operative::durable::sync_directory(root.parent().ok_or("E_PATH: collection work root")?)?;Ok(())
     }
     fn collection_finish_entry(&self,configuration:&Value,journal:&mut Journal,task:&str,b:&mut Budget<'_>)->Result<()>{
-        let spec=journal.specification(task,b)?;let context=task_body(&spec);let(_,checkpoint)=journal.historical_checkpoint(task,None,b)?;
+        let spec=journal.specification(task,b)?;let context=task_body(&spec);let(checkpoint_digest,checkpoint)=journal.historical_checkpoint(task,None,b)?;
+        let current=journal.collection_entry(operative::field(context,"run")?,operative::field(context,"identity")?,b)?;
+        if current["task"]!=task{return Err("E_STALE: superseded collection task cannot replace the current association result".into());}
         if checkpoint.phase=="complete"{
             let signed=&checkpoint.native_state["association"];let result=verify(signed,self.source.namespace(),"native-collection-result",&self.trust,b)?;
             if result["run"]!=context["run"]||result["identity"]!=context["identity"]||result["requestDigest"]!=context["requestDigest"]{return Err("E_INTEGRITY: task completion and actual canonical association witness differ".into());}
             journal.collection_result(operative::field(context,"run")?,operative::field(context,"identity")?,operative::field(&result,"status")?,signed,true,
                 Some((operative::field(&configuration["taxonomy"],"namespace")?,result["candidateBytes"].as_u64().ok_or("E_EVIDENCE: actual retained canonical file bytes")?.checked_add(80).ok_or("E_LIMIT: retained target key extent")?)),b)?;
+        }else if checkpoint.phase=="association"&&checkpoint.native_state["associationRebaseRequired"]==true{
+            let reason=json!({"run":context["run"],"identity":context["identity"],"sourceDigest":context["sourceDigest"],
+                "phase":"conflict","reason":checkpoint.native_state["reason"],"associationRebaseRequired":true,
+                "associationAttempt":checkpoint.native_state["associationAttempt"],"publishedCharacterRetained":true,"populationComplete":false});
+            let signed=sign(self.signing.as_ref().ok_or("E_AUTHORITY: actual collection result owner")?,"native-collection-result",&reason,b)?;
+            journal.collection_hold_association(operative::field(context,"run")?,operative::field(context,"identity")?,task,&checkpoint_digest,&signed,b)?;
         }else if checkpoint.phase=="rejected"||checkpoint.phase=="conflict"{
             let item=journal.collection_entry(operative::field(context,"run")?,operative::field(context,"identity")?,b)?;
             self.collection_record_problem(journal,&json!({"id":context["run"]}),&item,operative::field(&checkpoint.native_state,"phase")?,
                 "The actual independent candidate did not satisfy the frozen obligations; its private candidate and evidence remain retained within the granted workspace.",false,b)?;
         }Ok(())
+    }
+    /// Recover an expired capability by an explicit new immutable task, not
+    /// by altering historical source authority or a signed task checkpoint.
+    /// No construction is executed by this operation. The old work is fenced
+    /// and retained; the fresh task performs independent re-admission.
+    pub(super) fn collection_renewal_requirements(&self,configuration:&Value,journal:&mut Journal,run:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let id=operative::field(run,"id")?;let identity=operative::field(q,"identity")?;
+        let item=journal.collection_entry(id,identity,b)?;
+        let task=operative::field(&item,"task")?;
+        let prior=journal.specification(task,b)?;
+        let (digest,checkpoint)=journal.historical_checkpoint(task,None,b)?;
+        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+        let rows=task_body(&prior)["evidenceHandoffs"].as_array().ok_or("E_INTEGRITY: prior source grants")?;
+        let expired=rows.iter().filter(|row|row["source"]["expires"].as_u64().is_some_and(|n|n<=now)).map(|row|json!({
+            "source":row["source"]["resource"],"expiredAt":row["source"]["expires"]})).collect::<Vec<_>>();
+        let eligible=run["status"]=="active"&&configuration["evidenceHandoffGrant"]==true&&
+            matches!(item["taskStatus"].as_str(),Some("paused"|"cancelled"))&&
+            item["attempt"].as_u64().unwrap_or(u64::MAX)<integer(configuration,"maximumRetries")?&&
+            !matches!(checkpoint.phase.as_str(),"association"|"cleanup"|"complete"|"rejected"|"conflict")&&!expired.is_empty();
+        let result=json!({"protocol":"asterion.native-collection/1","run":id,"identity":identity,"task":task,"expected":digest,
+            "eligible":eligible,"expired":expired,"requiresCurrentOriginalGrants":true,"populationComplete":false});
+        b.output(&result)?;Ok(result)
+    }
+    pub(super) fn collection_renew_entry(&self,configuration:&Value,journal:&mut Journal,run:&Value,q:&Value,
+        b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        if run["status"]!="active"||configuration["evidenceHandoffGrant"]!=true{
+            return Err("E_PERMISSION: active collection and current owner-granted original handoff required".into());
+        }
+        let id=operative::field(run,"id")?;let identity=operative::field(q,"identity")?;
+        let _lock=journal.collection_lock(id,identity)?.ok_or("E_PENDING: collection entry renewal lock")?;
+        let item=journal.collection_entry(id,identity,b)?;
+        let previous_id=operative::field(q,"task")?;
+        if item["task"]!=previous_id{
+            // The caller can inspect the new signed task after a crash. Never
+            // apply one renewal request to an already replaced task.
+            return Err("E_STALE: collection entry no longer names the requested prior task".into());
+        }
+        if !matches!(item["taskStatus"].as_str(),Some("paused"|"cancelled"))||
+            item["attempt"].as_u64().unwrap_or(u64::MAX)>=integer(configuration,"maximumRetries")?{
+            return Err("E_STATE: recover or pause the stopped task before explicit renewal".into());
+        }
+        let previous=journal.specification(previous_id,b)?;
+        let (checkpoint_digest,checkpoint)=journal.historical_checkpoint(previous_id,None,b)?;
+        if q["expected"]!=checkpoint_digest||matches!(checkpoint.phase.as_str(),"association"|"cleanup"|"complete"|"rejected"|"conflict"){
+            return Err("E_REBASE_REQUIRED: exact unfinished predecessor checkpoint required".into());
+        }
+        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+        let prior_rows=task_body(&previous)["evidenceHandoffs"].as_array().ok_or("E_INTEGRITY: actual old source grants")?;
+        if !prior_rows.iter().any(|row|row["source"]["expires"].as_u64().is_some_and(|n|n<=now)){
+            return Err("E_PERMISSION: use ordinary recovery when no original grant has expired".into());
+        }
+        let(current,_memory)=self.collection_taxonomy(configuration,None,false,b)?;
+        let row=current.source.record("objects",operative::field(&item["source"],"object")?,b)?.ok_or("E_UNAVAILABLE: current canonical Character entry")?;
+        if row["type"]!="taxonomy:candidate"||row["payload"]!=source_entry(&item["source"])?{
+            return Err("E_REBASE_REQUIRED: current canonical entry changed; a new population scope is required".into());
+        }
+        drop(current);drop(_memory);
+        let mut next=self.collection_prepare(configuration,journal,run,&item,b,cancel)?;
+        same_collection_renewal(&previous,&next)?;
+        let locator=operative::digest("native-collection-renewed-job",&json!({"previous":previous_id,"checkpoint":checkpoint_digest,
+            "originalGrants":next.context["collection"]["evidenceHandoffs"]}))?;
+        next.id=format!("collection-{}",&locator[..48]);next.context["collection"]["job"]=json!(next.id);
+        next.context["hostAuthority"]=Value::Null;
+        let key=self.signing.as_ref().ok_or("E_AUTHORITY: owner collection renewal")?;
+        let body=renewal_body(&previous,&checkpoint,&checkpoint_digest,&next)?;
+        let authorization=sign(key,"native-collection-source-renewal",&body,b)?;
+        next.rebase=Some(tasks::Rebase{task:previous_id.into(),spec:checkpoint.task_spec.clone(),checkpoint:checkpoint_digest.clone(),
+            reason:"expired-original-grant".into(),authorization:authorization.clone()});
+        let signed=sign(key,"native-collection-task",&serde_json::to_value(&next)?,b)?;next.context["hostAuthority"]=signed;
+        let admission=CollectionAdmission::new(self,run)?;
+        admission.rebase(&previous,&checkpoint,&next,b)?;
+        let replacement=journal.submit(next,&admission,b)?;
+        if replacement.status=="paused"{
+            // A concurrent generic queue scan may see the authenticated
+            // replacement before its binding commits. No stage can run
+            // while unbound. Resume only after the actual source admission.
+            journal.resume(&replacement.id,&admission,b)?;
+        }else if replacement.status!="queued"{return Err("E_PENDING: renewed source grants not yet admitted".into());}
+        // No running task can be replaced: the exact old checkpoint is
+        // immutable, and cancellation revokes promotion before binding.
+        if item["taskStatus"]!="cancelled"{
+            journal.interrupt(previous_id,"cancel",&authorization,true,b)?;
+        }
+        let next_spec=journal.specification(&replacement.id,b)?;
+        let (_,next_checkpoint)=journal.historical_checkpoint(&replacement.id,None,b)?;
+        admission.validate(&next_spec,Some(&next_checkpoint),b)?;
+        let bound=journal.collection_bind_rebase(id,identity,previous_id,&replacement.id,&authorization,
+            integer(configuration,"maximumWorkingBytes")?,integer(configuration,"maximumRetries")?,b)?;
+        let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"identity":identity,"task":replacement.id,
+            "previousTask":previous_id,"previousCheckpoint":checkpoint_digest,"status":bound["status"],"rebase":authorization,
+            "originalSourcesUnchanged":true,"privateHistoryRetained":true,"populationComplete":false});
+        b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }
     pub(super) fn collection_recover(&self,configuration:&Value,_authority:&Value,journal:&mut Journal,run:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let admission=CollectionAdmission::new(self,run)?;let id=operative::field(run,"id")?;
@@ -331,6 +512,18 @@ impl NativeSession{
                     self.collection_record_problem(journal,run,item,if current["task"]["status"]=="cancelled"{"cancelled"}else{"unavailable"},
                         "The exact task or original-source authority was withdrawn. Its retained private work requires a new independently scoped admission.",false,b)?;
                     results.push(json!({"identity":item["identity"],"task":task,"status":current["task"]["status"],"newScopeRequired":true}));continue;
+                }
+                if current["task"]["status"]=="paused"{
+                    let (_,checkpoint)=journal.historical_checkpoint(task,None,b)?;
+                    if checkpoint.phase=="association"&&checkpoint.native_state["associationRebaseRequired"]==true{
+                        self.collection_finish_entry(configuration,journal,task,b)?;
+                        let restored=if run["status"]=="active"{
+                            self.collection_external_rebase(configuration,journal,run,&json!({"operation":"restoreApprovedAssociation","identity":item["identity"],"task":task}),b)?
+                        }else{json!({"restored":false,"ownerApprovalRequired":true})};
+                        results.push(json!({"identity":item["identity"],"task":task,
+                            "status":if restored["restored"]==true{"association-successor-restored"}else{"association-rebase-required"},
+                            "ownerApprovalRequired":restored["restored"]!=true,"recovery":restored}));continue;
+                    }
                 }
                 if q["operation"]=="retry"&&current["task"]["status"]=="paused"{
                     if !journal.collection_retry_task(id,operative::field(item,"identity")?,integer(configuration,"maximumRetries")?,b)?{
@@ -365,7 +558,7 @@ impl NativeSession{
         let target=verify(&signed,self.source.namespace(),"native-collection-target",&self.trust,b)?;
         let(taxonomy,_memory)=self.collection_taxonomy(configuration,None,false,b)?;
         let current=taxonomy.source.record("objects",operative::field(&result,"entry")?,b)?.ok_or("E_UNAVAILABLE: actual current canonical association")?;
-        if current["type"]!="taxonomy:candidate"||current["payload"]["identity"]!=identity||current["payload"]["character"]!=result["character"]||
+        if current["type"]!="taxonomy:candidate"||current["payload"]["identity"]!=identity||(if result["externalAuthority"]==true{super::external::associated_target(&current["payload"])}else{&current["payload"]["character"]})!=&result["character"]||
             target["canonicalIdentity"]!=identity||target["namespace"]!=result["character"]["namespace"]{
             return Err("E_STALE: this retained collection result no longer matches the current canonical association".into());
         }
@@ -381,15 +574,63 @@ impl NativeSession{
             "targetFile":actual,
             "independentlyAdmitted":true,"populationComplete":false});b.output(&response)?;response["budget"]=b.receipt();Ok(response)
     }
-    pub(super) fn collection_sweep(&self,configuration:&Value,_authority:&Value,journal:&mut Journal,run:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
-        let id=operative::field(run,"id")?;let(current,_memory)=self.collection_taxonomy(configuration,None,false,b)?;
-        let revision=current.source.revision().to_owned();drop(current);drop(_memory);
+    fn current_collection_census(&self,configuration:&Value,authority:&Value,journal:&mut Journal,run:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let id=operative::field(run,"id")?;let (source,_memory)=self.collection_taxonomy(configuration,None,false,b)?;
+        let revision=source.source.revision();
+        if let Some(retained)=journal.collection_census(id,b)?{
+            let body=verify(&retained,self.source.namespace(),"native-collection-census",&self.trust,b)?;
+            if body["revision"]==revision&&body["scope"]==run["scope"]&&body["frozenEntries"]==run["entries"]&&body["run"]==id{return Ok(body);}
+        }
+        let subset=!authority["approvedResearch"].is_null();
+        let (count,receipt)=if subset{
+            let count=authority["approvedResearch"]["identities"].as_array().ok_or("E_INTEGRITY: frozen approved subset")?.len()as u64;
+            (count,json!({"submission":authority["approvedResearch"]["submission"],"subset":true}))
+        }else{
+            // Use the actual K07-owned canonical enumeration operation, not
+            // a metadata count or the number of completed historical jobs.
+            let operation=Self::collection_profile_operation(&source,operative::field(&configuration["taxonomy"],"object")?,"taxonomy.collection-page",b)?;
+            let result=source.invoke_metered(&json!({"operation":operation,"revision":revision,"inputs":{"revision":revision,
+                "limit":1,"cursor":Value::Null},"seed":configuration["seed"]}),b,cancel.clone())?;
+            let page=&result["result"];
+            if page["revision"]!=revision||page["canonical_order"]!=true||page["entries"].as_array().is_none_or(|a|a.len()>1)||result["receipt"].is_null(){
+                return Err("E_INTEGRITY: actual current canonical census page".into());
+            }
+            let count=page["count"].as_u64().ok_or("E_INTEGRITY: current canonical population extent")?;
+            if (count==0)!=page["entries"].as_array().unwrap().is_empty(){return Err("E_INTEGRITY: census count differs from actual first entry".into());}
+            (count,result["receipt"].clone())
+        };
+        let body=json!({"schema":"asterion.native-collection-current-census/1","run":id,"scope":run["scope"],"revision":revision,
+            "taxonomyNamespace":configuration["taxonomy"]["namespace"],"frozenEntries":run["entries"],"currentEntries":count,
+            "approvedSubset":subset,"countMatches":run["entries"]==count,"actualCanonicalReceipt":receipt});
+        let signed=sign(self.signing.as_ref().ok_or("E_AUTHORITY: current collection census")?,"native-collection-census",&body,b)?;
+        journal.collection_bind_census(id,revision,&signed,b)?;Ok(body)
+    }
+
+    pub(super) fn collection_sweep(&self,configuration:&Value,authority:&Value,journal:&mut Journal,run:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let id=operative::field(run,"id")?;
+        if run["enumerated"]!=true{return Err("E_INCOMPLETE: canonical enumeration must finish before population inspection".into());}
+        let census=self.current_collection_census(configuration,authority,journal,run,b,cancel)?;
+        let revision=operative::field(&census,"revision")?.to_owned();
+        if census["countMatches"]!=true{
+            let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"status":"maintenance-required",
+                "populationComplete":false,"approvedSubsetComplete":false,"census":census,
+                "reason":"The current canonical roster differs from the frozen enumeration. Open a new owner-authorized run at the current K07 revision; unchanged independently admitted Characters will be reused."});
+            b.output(&result)?;result["budget"]=b.receipt();return Ok(result);
+        }
         let mut run=journal.collection_sweep_start(id,&revision,b)?;
         let page=journal.collection_items(id,run["sweepAfter"].as_u64(),1,b)?;
         if let Some(item)=page["entries"].as_array().and_then(|entries|entries.first()){
             let observation=(||->Result<bool>{
             let(source,_memory)=self.collection_taxonomy(configuration,Some(&revision),false,b)?;
             let record=source.source.record("objects",operative::field(&item["source"],"object")?,b)?.ok_or("E_INCOMPLETE: final actual canonical association entry")?;
+            // Equal counts alone do not prove equal identity sets. Resolve
+            // every member in the exact current canonical index, including
+            // retired identities, and compare its construction facts.
+            let indexed=crate::canonical_catalog::query(&source.source.reader,&json!({"revision":revision,
+                "canonicalNamespace":"CH","mode":"get","canonicalId":item["identity"]}),&source.lease(),source.now,b)?;
+            let actual=indexed["entries"].as_array().filter(|a|a.len()==1).and_then(|a|a.first()).ok_or("E_INCOMPLETE: current canonical identity no longer indexed")?;
+            if actual["object"]!=item["source"]["object"]||record["type"]!="taxonomy:candidate"||record["payload"]!=source_entry(actual)?||
+                construction_facts(actual)?!=construction_facts(&item["source"])?{return Ok(false);}
             let verified=if item["status"]=="retired"{record["payload"]["lifecycle"]=="retired"&&record["payload"]["identity"]==item["identity"]}else if matches!(item["status"].as_str(),Some("associated"|"unchanged")){
                 let result=verify(&item["result"],self.source.namespace(),"native-collection-result",&self.trust,b)?;
                 let signed=journal.collection_target(operative::field(&configuration["taxonomy"],"namespace")?,operative::field(item,"identity")?,b)?.ok_or("E_INCOMPLETE: retained actual canonical target authority")?;
@@ -398,13 +639,14 @@ impl NativeSession{
                 if trust.revoked.contains(&key){return Err("E_REVOKED: final collection target owner".into());}trust.keys.entry(owner).or_default().insert(key);
                 let reader=memory::open_reader(Path::new(operative::field(&target,"path")?),None,false,&trust,0,b)?;
                 let(hash,size)=creator::store::digest_file(Path::new(operative::field(&target,"path")?),integer(&configuration["creator"],"maximumCandidateBytes")?,b)?;
-                result["obligationsComplete"]==true&&record["payload"]["identity"]==item["identity"]&&record["payload"]["character"]==result["character"]&&record["payload"]["maintenance"]==result["maintenance"]&&
+                result["obligationsComplete"]==true&&record["payload"]["identity"]==item["identity"]&&(if result["externalAuthority"]==true{super::external::associated_target(&record["payload"])}else{&record["payload"]["character"]})==&result["character"]&&
+                    (if result["externalAuthority"]==true{super::external::associated_maintenance(&record["payload"])}else{&record["payload"]["maintenance"]})==&result["maintenance"]&&
                     reader.manifest().manifest.profile==Some(Profile::Knowledge(1))&&reader.manifest().manifest.namespace==owner&&reader.revision().to_string()==result["character"]["revision"]&&
                     reader.manifest().chunk_digest()?.to_string()==result["character"]["manifestChunk"]&&result["candidateSha256"]==hash&&result["candidateBytes"]==size
             }else{false};Ok(verified)})();
             let(verified,reason)=match observation{Ok(value)=>(value,Value::Null),Err(error)if !stopped(error.as_ref())=>(false,json!(error.to_string())),Err(error)=>return Err(error)};
             let audit=sign(self.signing.as_ref().ok_or("E_AUTHORITY: actual collection inspection owner")?,"native-collection-sweep",&json!({"run":id,"identity":item["identity"],
-                "sourceDigest":item["sourceDigest"],"taxonomyRevision":revision,"verified":verified,"reason":reason,"canonicalTruthInvented":false}),b)?;
+                "sourceDigest":item["sourceDigest"],"taxonomyRevision":revision,"censusDigest":operative::digest("native-collection-current-census",&census)?,"verified":verified,"reason":reason,"canonicalTruthInvented":false}),b)?;
             run=journal.collection_sweep_item(id,&revision,item["ordinal"].as_u64().ok_or("E_INTEGRITY: final collection cursor")?,verified,&audit,b)?;
         }
         let entries=run["entries"].as_u64().ok_or("E_INTEGRITY: actual canonical enumeration extent")?;
@@ -412,9 +654,9 @@ impl NativeSession{
         let verified=journal.collection_swept(id,&revision,b)?;
         let latest=self.collection_taxonomy(configuration,None,false,b)?;
         let current=latest.0.source.revision()==revision;let complete=traversed&&current&&verified==entries&&run["enumerated"]==true;
-        b.check()?;let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"status":if complete{"complete"}else{"incomplete"},"populationComplete":complete,
+        b.check()?;let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"status":if complete{"complete"}else{"incomplete"},"populationComplete":complete&&authority["approvedResearch"].is_null(),"approvedSubsetComplete":complete&&!authority["approvedResearch"].is_null(),
             "sweep":{"revision":revision,"after":run["sweepAfter"],"traversed":traversed,"current":current,"verified":verified,"expected":entries},"counts":journal.collection_counts(id,b)?,
             "scope":"actual current canonical associations and independently admitted mandatory Character completeness witnesses","empiricalReleaseVerified":false});
-        let _=cancel;b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+        result["census"]=census;result["maintenanceRequired"]=json!(traversed&&current&&!complete);b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }
 }

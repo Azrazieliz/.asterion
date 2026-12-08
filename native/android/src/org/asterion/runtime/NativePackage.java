@@ -11,6 +11,8 @@ public final class NativePackage implements Closeable {
     private final AtomicLong handle;
     private volatile NexusCanonicalActions canonicalActions;
     private volatile NexusAcquisition nexusAcquisition;
+    private volatile NexusResearch nexusResearch;
+    private volatile PortraitReferenceWorkspace portraitReference;
     private volatile NexusCorpusClient nexusLibrary;
     private volatile NexusLibraryPort nexusPort;
     /** Optional trusted embedding override for the default Android process
@@ -71,6 +73,10 @@ public final class NativePackage implements Closeable {
         }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: explicit embedded owner options",error);}
     }
     public String request(String json) throws IOException {
+        NexusResearch research=nexusResearch;
+        if(research!=null){try{org.json.JSONObject request=new org.json.JSONObject(json);
+            if("nativeResearch".equals(request.optString("method"))&&"advance".equals(request.optString("operation")))return research.advance(this,json);
+        }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: native research request envelope",error);}}
         NexusAcquisition acquisition=nexusAcquisition;
         if(acquisition!=null){try{org.json.JSONObject request=new org.json.JSONObject(json);
             if("nativeAcquisition".equals(request.optString("method"))&&"advance".equals(request.optString("operation")))return acquisition.advance(this,json);
@@ -84,18 +90,24 @@ public final class NativePackage implements Closeable {
         NexusCanonicalActions actions=canonicalActions;
         return actions==null?result:actions.complete(this,json,result);
     }
+    boolean canRefreshCollectionAuthority(){return handle.get()!=0&&canonicalActions!=null;}
+    org.json.JSONObject refreshCollectionAuthority()throws IOException {
+        NexusCanonicalActions actions=canonicalActions;
+        if(handle.get()==0||actions==null)throw new IOException("E_PERMISSION: current owner-granted authority snapshot capability required");
+        return actions.refreshAssociationSnapshot();
+    }
     /** The embedding owner binds its explicit single-authority grant once.
      * Subsequent unambiguous canonical conversation executes the real remote
      * transaction through that provider; no second local taxonomy is edited. */
     public synchronized void bindCanonicalAuthority(NexusCanonicalActions actions){
-        if(actions!=null&&nexusLibrary!=null)throw new IllegalStateException("Embedded canonical authority is native K07");
+        if(actions!=null&&(nexusLibrary!=null||portraitReference!=null))throw new IllegalStateException("Canonical authority cannot be delegated through this session");
         canonicalActions=actions;
     }
     /** All admitted embedded packages share the host's read-only Library.
      * Binding is a trusted host action, independent of learning grants. The
      * embedding host owns the lifetime of the shared client. */
     public synchronized void bindNexusLibrary(NexusCorpusClient library)throws IOException {
-        NexusCorpusClient.require(handle.get()!=0&&library!=null&&library.isEmbedded()&&canonicalActions==null,"E_AUTHORITY: embedded read-only Library session required");
+        NexusCorpusClient.require(handle.get()!=0&&library!=null&&library.isEmbedded()&&canonicalActions==null&&portraitReference==null,"E_AUTHORITY: embedded read-only Library session required");
         library.capabilities();
         if(nexusLibrary==library)return;
         NexusCorpusClient.require(nexusLibrary==null,"E_CONFLICT: embedded Library session cannot be retargeted");
@@ -109,6 +121,14 @@ public final class NativePackage implements Closeable {
         }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: native Library binding capabilities",error);}
         nexusLibrary=library;
     }
+    boolean hasResearchWorkspace(){return handle.get()!=0&&nexusResearch!=null;}
+    boolean hasPortraitReferenceWorkspace(){return handle.get()!=0&&portraitReference!=null;}
+    PortraitReferenceWorkspace portraitReferenceWorkspace(){return portraitReference;}
+    synchronized void bindPortraitReference(PortraitReferenceWorkspace review)throws IOException{
+        NexusCorpusClient.require(handle.get()!=0&&review!=null&&portraitReference==null&&nexusResearch==null&&nexusLibrary==null&&canonicalActions==null&&nexusAcquisition==null,
+            "E_PERMISSION: distinct independently authorized reviewer session required");
+        portraitReference=review;
+    }
     boolean hasEmbeddedLibrary(){return nexusLibrary!=null;}
     public NexusCorpusClient nexusLibrary()throws IOException {
         NexusCorpusClient library=nexusLibrary;
@@ -117,7 +137,29 @@ public final class NativePackage implements Closeable {
     /** Supply the explicit partner and source-window grants once. Subsequent
      * native acquisition continuations enumerate metadata, renew exact grants
      * and bind the actual next originals automatically on this phone. */
-    public void bindNexusAcquisition(NexusAcquisition acquisition){nexusAcquisition=acquisition;}
+    public void bindNexusAcquisition(NexusAcquisition acquisition){if(acquisition!=null&&portraitReference!=null)throw new IllegalStateException("Independent reviewer cannot be an acquisition producer");nexusAcquisition=acquisition;}
+    boolean hasResearchCalibration(){NexusResearch research=nexusResearch;return handle.get()!=0&&research!=null&&research.hasCalibrationGrant();}
+    synchronized void bindResearchCalibration(NexusResearch.CalibrationGrant grant)throws IOException{
+        NexusResearch research=nexusResearch;
+        NexusCorpusClient.require(handle.get()!=0&&research!=null,"E_AUTHORITY: exact producer research workspace required");
+        research.bindCalibrationGrant(grant);
+    }
+    org.json.JSONObject researchCalibrationCases(org.json.JSONObject selected)throws Exception{
+        NexusResearch research=nexusResearch;
+        NexusCorpusClient.require(handle.get()!=0&&research!=null,"E_AUTHORITY: exact producer research workspace required");
+        return research.calibrationCases(this,selected);
+    }
+    org.json.JSONObject transferResearchCalibration(org.json.JSONObject selected)throws Exception{
+        NexusResearch research=nexusResearch;
+        NexusCorpusClient.require(handle.get()!=0&&research!=null,"E_AUTHORITY: exact producer research workspace required");
+        return research.transferCalibration(this,selected);
+    }
+    /** Bind only the explicit host grant supplied by NexusResearch.open. */
+    synchronized void bindNexusResearch(NexusResearch research)throws IOException{
+        NexusCorpusClient.require(handle.get()!=0&&research!=null&&nexusResearch==null&&nexusLibrary==null&&portraitReference==null,
+            "E_AUTHORITY: one exact external research opening binding required");
+        nexusResearch=research;
+    }
     /** Persist only disposable compiled mechanisms after an authorized task;
      * invokes no model and never changes the Asterion revision. */
     public void retainCompiledMechanisms(){NativeAcceleration.saveWorkerCaches();}
@@ -176,6 +218,7 @@ public final class NativePackage implements Closeable {
     }
     public void cancel() {
         NexusAcquisition acquisition=nexusAcquisition;if(acquisition!=null)acquisition.cancel();
+        NexusResearch research=nexusResearch;if(research!=null)research.cancel();
         NexusLibraryPort port=nexusPort;if(port!=null)port.cancel();
         long value=handle.get();if(value!=0)cancel0(value);
     }

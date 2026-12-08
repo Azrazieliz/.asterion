@@ -1607,6 +1607,16 @@ def compile_methodology_integration(methodology):
         channel_rows.append(Merge(R(id=C(identity), path=C(path), scope=C(authority),
             minimumEffect=C(channel_effect), minimumMixedInteraction=C(channel_mixed_effect)),
             Call(spectrum_name, I("/requiredConcepts"), measurements, C(channel_effect), C(channel_mixed_effect))))
+    # Discover native fields outside the pre-authored measurement channels.
+    # This is an examination of actual interventions, not a new taxonomy,
+    # scoring rule, or authorization to change the Methodology.
+    variable_page = integration.get("variableDiscoveryPageSize", 128)
+    if type(variable_page) is not int or variable_page < 1:
+        fail("invalid_variable_discovery_page", "Native variable search needs a positive bounded page")
+    variable_discovery = {"op": "intervention.discover", "rows": I("/counterfactuals"),
+        "concepts": I("/requiredConcepts"), "declared": C([path for _, path, _, _, _ in channels]),
+        "policy": R(maximumPaths=C(variable_page), after=C(None), observePaths=C(methodology_observed_parameter_paths(methodology)),
+            observeParameters=C(methodology_observed_alignments(methodology)))}
     all_masks = Fold(Filter(V("spectra"), G(V("item"), "/allObserved")), C([]),
         Concat(V("acc"), G(V("item"), "/coupledMasks")))
     # Significant hyperedges from complete independently scoped channels give
@@ -1662,13 +1672,81 @@ def compile_methodology_integration(methodology):
           effects=V("effects"), mixedInteraction=V("mixed"), jointWitness=V("joint"), interactionSpectrum=V("spectrum"), counterfactuals=V("rows"),
           incompleteCounterfactuals=Filter(V("rows"), {"op": "not", "value": Either(observed, G(V("row"), "/scopedInfeasibility"))}, "row"),
           allSubsetsResolved=V("complete"), counterfactualIntegrity=C(True), properSubsetExclusions=V("exclusions"),
-          independentArtisticEvaluation=C("required")))
+          variableDiscovery=variable_discovery, independentArtisticEvaluation=C("required")))
     return Program(Require(Both(Q("gt", Len(I("/requiredConcepts")), C(0)), Q("lt", Len(I("/requiredConcepts")), C(64))),
         L([("rows", rows), ("count", Z("shl", C(1), Len(I("/requiredConcepts"))))], Require(integrity, body,
             "complete-same-seed-ordered-native-intervention-lattice")), "finite-nonempty-native-intervention-domain"), functions)
 
 
-def compile_methodology_production(methodology, operation_ids, namespace=None):
+def methodology_observed_parameter_paths(methodology):
+    # Invariant measured parameters are useful negative evidence; they
+    # are not promoted to newly discovered variable candidates.
+    paths = []
+    for parameter in methodology.get("archiveSearch",{}).get("mutations",{}).get("parameters",()):
+        if parameter.get("semanticAlignment"):
+            paths.extend(row["path"] for row in parameter["semanticAlignment"]["variants"])
+        else:
+            paths.append(parameter["path"])
+    return sorted(set(paths))
+
+
+def methodology_observed_alignments(methodology):
+    return [parameter for parameter in methodology.get("archiveSearch",{}).get("mutations",{}).get("parameters",())
+            if parameter.get("semanticAlignment")]
+
+
+def compile_methodology_variable_discovery(methodology):
+    integration = methodology["integration"]
+    page = integration.get("variableDiscoveryPageSize", 128)
+    if type(page) is not int or page < 1:
+        fail("invalid_variable_discovery_page", "Native variable search needs a positive bounded page")
+    paths = [integration["statisticPath"]] + [
+        channel["statisticPath"] for _, channel in sorted(keyed(integration.get("interactionMeasurements", {})).items())]
+    return Program({"op": "intervention.discover", "rows": I("/counterfactuals"), "concepts": I("/requiredConcepts"),
+        "declared": C(paths), "policy": R(maximumPaths=C(page), after=G(I("/cursor"), "/after", C(None)),
+            observePaths=C(methodology_observed_parameter_paths(methodology)),
+            observeParameters=C(methodology_observed_alignments(methodology)),
+            latticeDigest=G(I("/cursor"), "/latticeDigest", C(None)))})
+
+
+def compile_methodology_learning(methodology, profile_id, namespace):
+    """Learn a reusable allocation policy, not a new artistic score.
+
+    The actual signed experiment memories are supplied by experience_learning.
+    The owned operation returns an exact portable profile delta; the existing
+    private candidate and independent release cycle must admit that delta
+    before another invocation can consume it. No receiver-side adaptation.
+    """
+    parameters = methodology["archiveSearch"]["mutations"]["parameters"]
+    page = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"),
+        revision=C("self"), id=C(profile_id), limit=C(1))}
+    root = Require(Q("eq", Len(G(V("page"), "/records")), C(1)),
+        At(G(V("page"), "/records"), C(0)), "actual-Methodology-learning-owner")
+    previous = G(V("root"), "/payload/data/methodology/learnedVariableSearch", C(None))
+    policy = {"op": "intervention.learn", "evidence": I("/evidence"), "parameters": C(parameters),
+        "owner": C(namespace), "previous": previous}
+    new_method = Merge(G(V("root"), "/payload/data/methodology"), R(learnedVariableSearch=V("learned")))
+    new_root = {"op": "patch", "value": V("root"), "changes": [{
+        "path": "/payload/data/methodology", "expected": G(V("root"), "/payload/data/methodology"),
+        "replacement": new_method}]}
+    candidate = R(schema=C("asterion.native-learning-profile-delta/1"), namespace=C(namespace),
+        derivative=C("K02"), profile_id=C(profile_id), portableClosure=C(True),
+        baseline=I("/revision"), previous=V("root"), replacement=new_root,
+        independentAcceptance=C(False), canonicalMutation=C(False))
+    body = L([("page", page), ("root", root), ("learned", policy)],
+        Require(Both(Q("eq", G(V("root"), "/id"), C(profile_id)),
+            Q("eq", G(V("root"), "/type"), C("asterion:profile")),
+            Q("eq", G(V("root"), "/authority"), C(namespace)),
+            Q("eq", G(V("root"), "/payload/data/methodology/archiveSearch/mutations/parameters"), C(parameters))),
+            R(sourceRevision=I("/revision"), derivative=C("K02"), canonicalWrite=C(False),
+                acquisitionPerformed=C(False), independentAcceptance=C(False), observation=V("learned"),
+                nativeCandidate=T(Q("eq", G(V("learned"), "/state"), C("candidate-search-allocation")),
+                    candidate, C(None))),
+            "learning-cannot-change-authored-Methodology-parameter-authority"))
+    return Program(body)
+
+
+def compile_methodology_production(methodology, operation_ids, namespace=None, profile_id=None):
     """A complete native specialist task, including all-population repair.
 
     Construction and literal understanding execute their actual file-owned
@@ -1681,7 +1759,7 @@ def compile_methodology_production(methodology, operation_ids, namespace=None):
             seed={"op": "digest", "domain": "Methodology-native-call-seed/v1", "bytes": True,
                 "value": R(operation=C(operation_ids[operation]), seed=G(inputs, "/state/seed", G(inputs, "/seed", I("/seed"))))})}
     from .knowledge_methodology_archive import archive_functions
-    functions = archive_functions(methodology, namespace, invoke)
+    functions = archive_functions(methodology, namespace, invoke, profile_id=profile_id)
     archive = lambda name, *args: Call("methodology.archive." + name, *args)
     control_values = Obj(Map(Entries(I("/controls")), List(At(V("entry"), C(0)),
         G(invoke("methodology.controls", R(control=At(V("entry"), C(0)), score=At(V("entry"), C(1)))), "/result")), "entry"))
@@ -1741,7 +1819,8 @@ def compile_methodology_production(methodology, operation_ids, namespace=None):
         ("proposal", T(G(V("reproduction"), "/available"), G(V("reproduction"), "/native"), G(V("candidate"), "/native"))),
         ("child", Call("methodology.candidate", G(V("candidate"), "/bindings"), G(V("candidate"), "/index"), V("controls"),
             Z("add", V("repair"), C(1)), V("proposal"),
-            R(population=V("population"), failures=V("failures"), archiveReproduction=V("reproduction")))),
+            R(population=V("population"), failures=V("failures"), archiveReproduction=V("reproduction"),
+                observedVariableFrontier=G(V("candidate"), "/integrationEvidence/variableDiscovery", C(None))))),
         ("child", Merge(V("child"), R(reproduction=V("reproduction")))),
         ("archive", archive("observe", G(V("allocation"), "/archive"), V("child"), I("/context")))],
         R(archive=V("archive"), population=Concat(G(V("generation"), "/population"), List(V("child")))))
@@ -3880,17 +3959,29 @@ class KnowledgeProvider:
         if not assembly.has_operation("methodology.integration"):
             assembly.program("methodology.integration", compile_methodology_integration(method), ordinary_contract("methodology", "integration", ["native", "counterfactuals", "requiredConcepts"],
                 ["valid", "effects", "mixedInteraction", "jointWitness", "interactionSpectrum", "counterfactuals", "incompleteCounterfactuals", "allSubsetsResolved",
-                    "counterfactualIntegrity", "properSubsetExclusions", "independentArtisticEvaluation"]))
+                    "counterfactualIntegrity", "properSubsetExclusions", "variableDiscovery", "independentArtisticEvaluation"]))
+        assembly.program("methodology.discover-variables", compile_methodology_variable_discovery(method),
+            ordinary_contract("methodology", "discover-variables", ["counterfactuals", "requiredConcepts", "cursor"],
+                ["schema", "latticeDigest", "variables", "unmeasuredCandidates", "examinedPaths", "nextAfter", "complete",
+                 "independentAcceptance", "canonicalMutation", "meaning"], nullable=["cursor"]))
         assembly.program("methodology.population", compile_methodology_population(method), ordinary_contract("methodology", "population", ["candidates", "requested"],
             ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"]))
         operation_ids = {name: assembly.operation(name) for name in ("methodology.construct", "methodology.literal", "methodology.controls", "methodology.select",
-            "methodology.validate", "methodology.integration", "methodology.population")}
+            "methodology.validate", "methodology.integration", "methodology.discover-variables", "methodology.population")}
         operation_ids["methodology.construct"] = specialist
         operation_ids["methodology.activate-concepts"] = activation
         if method.get("roleFitting") is not None:
             operation_ids["methodology.propose-native"] = assembly.operation(proposal)
             operation_ids["methodology.fit-roles-stage"] = assembly.operation("methodology.fit-roles-stage")
-        assembly.program("methodology.produce", compile_methodology_production(method, operation_ids, assembly.namespace), ordinary_contract("methodology", "produce",
+        # Reusable search allocation lives in the same file and is exercised
+        # by both the ordinary and checkpointed native production paths.
+        method.setdefault("learnedVariableSearch", None)
+        learning = assembly.program("methodology.learn-variables", compile_methodology_learning(method, profile_id, assembly.namespace),
+            ordinary_contract("methodology", "learn-variables", ["evidence", "revision"],
+                ["sourceRevision", "derivative", "canonicalWrite", "acquisitionPerformed", "independentAcceptance", "observation", "nativeCandidate"]),
+            dependencies=[profile_id])
+        assembly.data.setdefault("learningOperations", {}).setdefault("variable-discovery", []).append("methodology.learn-variables")
+        assembly.program("methodology.produce", compile_methodology_production(method, operation_ids, assembly.namespace, profile_id), ordinary_contract("methodology", "produce",
             ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed"],
             ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"]), creative=True)
         assembly.program("methodology.produce-task", compile_laboratory(method, operation_ids, profile_id, laboratory_task, assembly.namespace),

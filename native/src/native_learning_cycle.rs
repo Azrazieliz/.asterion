@@ -408,7 +408,12 @@ impl NativeSession{
                     "providerOperation":provider["operation"],"derivative":provider["derivative"],"route":provider["route"],"objective":provider["objective"],"seed":provider["seed"]}),b,cancel)?;
                 state["proposal"]=proposed["proposal"].clone();
                 state["routes"]=json!({"selected":provider["route"],"sourceEpisodes":state["episodes"],"outcome":"candidate-only"});
-                state["phase"]=json!(if state["proposal"]["result"]["nativeCandidate"].is_object(){"materialization"}else{"owned-acquisition"});
+                if state["proposal"]["result"]["nativeCandidate"].is_object(){state["phase"]=json!("materialization");}
+                else if provider["route"]=="variable-discovery"{
+                    state["phase"]=json!("rejected");
+                    state["pending"]=json!({"reason":"actual independent operational work does not yet support a changed reusable search allocation",
+                        "observed":state["proposal"]["result"]["observation"],"baselinePreserved":true});
+                }else{state["phase"]=json!("owned-acquisition");}
             }
             "owned-acquisition"=>{
                 let acquisition=&plan["acquisition"];
