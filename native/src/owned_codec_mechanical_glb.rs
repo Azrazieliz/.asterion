@@ -51,6 +51,31 @@ fn surface_indices(bindings:&[Value],id:&str,vertices:usize,b:&mut Budget,c:&Ato
     Ok(axes)
 }
 
+fn seconds(key:&Value)->Result<f64>{
+    let n=key["numerator"].as_u64().ok_or("E_CLOCK: native key numerator")?;
+    let d=key["denominator"].as_u64().filter(|v|*v!=0).ok_or("E_CLOCK: native key denominator")?;
+    Ok(n as f64/d as f64)
+}
+pub(super) fn clock_observation(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let keys=row(&source["timeline"]["times"])?;
+    let mut maximum=0f64;
+    for key in keys{
+        b.charge(16,c)?;let exact=seconds(key)?;
+        maximum=maximum.max((f64::from(exact as f32)-exact).abs());
+    }
+    b.reserve(4096)?;
+    Ok(json!({"mapping":"piecewise-affine key correspondence",
+        "maximumKeyDisplacementSecondsFromNativeNumericClock":maximum,
+        "duration":source["timeline"]["duration"],"nativeExactRationalScheduleRetained":true}))
+}
+fn segment_scale(keys:&[Value],times:&[f32],index:usize)->Result<(f64,f64,f32)>{
+    let source=crate::owned_mechanics::clock_projection(&keys[index],&keys[index+1])?.1;
+    let encoded=f64::from(times[index+1])-f64::from(times[index]);
+    let ratio=(source/encoded)as f32;
+    if encoded<=0.||!ratio.is_finite()||ratio<=0.{return Err(unsupported("collapsed or unrepresentable conventional presentation interval"));}
+    Ok((source,encoded,ratio))
+}
+
 pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let timeline=&mesh["timeline"];
     let track=&timeline["coordinatePath"];
@@ -79,24 +104,23 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     let mut times=Vec::new();times.try_reserve_exact(source_times.len())?;
     for key in source_times{
         b.charge(1,c)?;
-        let n=key["numerator"].as_u64().ok_or("E_CLOCK: native GLB rational numerator")?;
-        let d=key["denominator"].as_u64().filter(|v|*v!=0).ok_or("E_CLOCK: native GLB rational denominator")?;
-        let time=n as f64/d as f64;let encoded=time as f32;
-        if !encoded.is_finite()||f64::from(encoded)!=time||times.last().is_some_and(|last|*last>=encoded){
-            return Err(unsupported("this profile requires strictly increasing keys exactly representable in the GLB float clock"));
+        let encoded=seconds(key)? as f32;
+        if !encoded.is_finite()||times.last().is_some_and(|last|*last>=encoded){
+            return Err(unsupported("the GLB float clock collapses or reverses native keys"));
         }
         times.push(encoded);
     }
     if times[0]!=0.{return Err("E_CLOCK: mechanical GLB timeline origin".into());}
+    let mut clock_scales=Vec::new();clock_scales.try_reserve_exact(segments.len())?;
     for (i,segment) in segments.iter().enumerate(){
         b.charge(32,c)?;
         let(start,dt)=crate::owned_mechanics::clock_projection(&source_times[i],&source_times[i+1])?;
-        if start!=f64::from(times[i])||dt!=f64::from(times[i+1])-f64::from(times[i])
-            ||number(&segment["startTime"])?!=start||number(&segment["dt"])?!=dt
+        if number(&segment["startTime"])?!=start||number(&segment["dt"])?!=dt
             ||segment["sourceClock"]["units"]!="s"||segment["sourceClock"]["start"]!=source_times[i]
             ||segment["sourceClock"]["end"]!=source_times[i+1]{
-            return Err(unsupported("numerical Hermite and GLB clocks do not coincide"));
+            return Err("E_CLOCK: native Hermite segment does not match the retained exact source clock".into());
         }
+        clock_scales.push(segment_scale(source_times,&times,i)?.2);
     }
     if mesh["matrixConvention"]!="row-major"||mesh["skinConvention"]!="world-joint-times-inverse-bind"
         ||mesh["componentCoordinates"]!="bind-world"{
@@ -178,6 +202,16 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
             values.push(value);tangents.push(tangent);
         }
         let(mut incoming,mut outgoing)=(tangents.clone(),tangents);
+        if cubic{
+            for (i,factor) in clock_scales.iter().enumerate(){
+                b.charge(16,c)?;
+                outgoing[i]=outgoing[i].map(|v|v*factor);
+                incoming[i+1]=incoming[i+1].map(|v|v*factor);
+                if outgoing[i].iter().chain(incoming[i+1].iter()).any(|v|!v.is_finite()){
+                    return Err(unsupported("clock-adjusted joint derivative is not representable"));
+                }
+            }
+        }
         if rotation&&!cubic{
             // The source is normalized linear in quaternion coordinates.
             // glTF LINEAR uses slerp: use a cubic with one-sided secants to
@@ -240,7 +274,7 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
             if cubic{velocities.push(field("velocity")?);}
         }
         let mut entry=json!({"component":id,"space":"world","deformation":"final","positions":positions});
-        if cubic{entry["velocities"]=json!(velocities);}
+        if cubic{entry["velocities"]=json!(velocities);entry["derivativeClockScales"]=json!(clock_scales);}
         cloth.push(entry);
     }
     Ok(Some(json!({"channels":channels,"cloth":cloth})))
@@ -308,6 +342,17 @@ mod tests{
         wrong["timeline"]["coordinatePath"]["states"][0]["velocity"][0]=json!(0.);
         wrong["timeline"]["coordinatePath"]["states"][1]["velocity"][0]=json!(0.);
         assert!(verify_binary(&wrong,&encoded,&mut b,&c).is_err());
+        let mut fractional=mesh.clone();
+        let third=json!({"numerator":1,"denominator":3});
+        fractional["timeline"]["times"][1]=third.clone();
+        fractional["timeline"]["duration"]=third.clone();
+        fractional["timeline"]["coordinatePath"]["segments"][0]["sourceClock"]["end"]=third;
+        fractional["timeline"]["coordinatePath"]["segments"][0]["dt"]=json!(1./3.);
+        let fractional_bytes=super::super::glb(&fractional,&mut b,&c).unwrap();
+        assert!(verify_binary(&fractional,&fractional_bytes,&mut b,&c).is_ok());
+        let clock=clock_observation(&fractional,&mut b,&c).unwrap();
+        assert!(clock["maximumKeyDisplacementSecondsFromNativeNumericClock"].as_f64().unwrap()>0.);
+
         mesh["timeline"]["coordinatePath"]["bindings"][0]["kind"]=json!("component");
         assert!(lower(&mesh,&mut b,&c).is_err());
         let unavailable=super::super::encode(&json!({"schema":"asterion.codec/1","format":"glb","input":"media",
@@ -344,22 +389,27 @@ fn verify_world_surface(
         return Err("E_EXPORT: world surface coordinate is covered by more than one decoded channel".into());}}
     let keys=row(&timeline["times"])?;let states=row(&track["states"])?;
     let animation=channel.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
-    let mut times=animation.read_inputs().ok_or("E_EXPORT: driven surface clock")?;
+    b.reserve(u64::try_from(byte_extent(&[keys.len(),4])?)?)?;
+    let mut decoded=animation.read_inputs().ok_or("E_EXPORT: driven surface clock")?;
+    let mut times=Vec::new();times.try_reserve_exact(keys.len())?;
     for key in keys{
         b.charge(8,c)?;
-        let n=key["numerator"].as_u64().ok_or("E_CLOCK: native key numerator")?;
-        let d=key["denominator"].as_u64().filter(|v|*v!=0).ok_or("E_CLOCK: native key denominator")?;
-        if times.next().map(f64::from)!=Some(n as f64/d as f64){return Err("E_EXPORT: decoded world-surface clock changed".into());}
+        let time=decoded.next().ok_or("E_EXPORT: missing decoded surface key")?;
+        if time!=seconds(key)? as f32{return Err("E_EXPORT: decoded world-surface projected clock changed".into());}
+        times.push(time);
     }
-    if times.next().is_some(){return Err("E_EXPORT: extra decoded surface key".into());}
+    if decoded.next().is_some(){return Err("E_EXPORT: extra decoded surface key".into());}
     let Some(ReadOutputs::MorphTargetWeights(weights))=animation.read_outputs()else{return Err("E_EXPORT: actual decoded surface morph weights".into());};
     let mut weights=weights.into_f32();
     let basis_count=keys.len().checked_mul(if cubic{2}else{1}).ok_or("E_LIMIT: decoded surface basis extent")?;
     for frame in 0..keys.len(){for slot in 0..(if cubic{3}else{1}){
         b.charge(u64::try_from(basis_count)?,c)?;
-        let identity=if cubic&&slot!=1{keys.len()+frame}else{frame};
+        let derivative=cubic&&slot!=1;
+        let identity=if derivative{keys.len()+frame}else{frame};
+        let factor=if derivative&&slot==0&&frame>0{segment_scale(keys,&times,frame-1)?.2}
+            else if derivative&&slot==2&&frame+1<keys.len(){segment_scale(keys,&times,frame)?.2}else{1.};
         for basis in 0..basis_count{
-            if weights.next()!=Some(if identity==basis{1.}else{0.}){
+            if weights.next()!=Some(if identity==basis{factor}else{0.}){
                 return Err("E_EXPORT: decoded surface blend does not select the native position and derivative basis".into());
             }
         }
@@ -402,9 +452,8 @@ fn verify_world_surface(
     if cubic{
         for (frame,state) in states.iter().enumerate(){
             let derivatives=row(&state["velocity"])?;
-            let previous=if frame>0{crate::owned_mechanics::clock_projection(&keys[frame-1],&keys[frame])?.1}else{0.};
-            let next=if frame+1<keys.len(){crate::owned_mechanics::clock_projection(&keys[frame],&keys[frame+1])?.1}else{0.};
-            let width=previous.max(next)/3.;
+            let previous=if frame>0{Some(segment_scale(keys,&times,frame-1)?)}else{None};
+            let next=if frame+1<keys.len(){Some(segment_scale(keys,&times,frame)?)}else{None};
             let mut basis=targets.next().and_then(|(p,_,_)|p).ok_or("E_EXPORT: decoded final world derivative basis")?;
             for coordinate in &indices{
                 b.charge(32,c)?;
@@ -414,8 +463,12 @@ fn verify_world_surface(
                     let desired=number(derivatives.get(coordinate[axis]).ok_or("E_SHAPE: retained surface derivative state")?)?;
                     // Hermite-to-Bernstein displacement is dt/3 times the
                     // derivative; each adjacent segment must retain it.
-                    if !observed.is_finite()||((observed-desired)*width).abs()>1e-5+4e-6*(desired*width).abs(){
-                        return Err("E_EXPORT: decoded final world vertex derivative changes its between-key curve".into());
+                    for (source_width,encoded_width,scale) in [previous,next].into_iter().flatten(){
+                        let expected=desired*source_width/3.;
+                        let actual=observed*f64::from(scale)*encoded_width/3.;
+                        if !actual.is_finite()||(actual-expected).abs()>1e-5+4e-6*expected.abs(){
+                            return Err("E_EXPORT: decoded final world vertex derivative changes its between-key curve".into());
+                        }
                     }
                 }
             }
@@ -492,9 +545,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             if times.len()!=keys.len(){return Err("E_EXPORT: decoded animation clock extent changed".into());}
             for (key,time) in keys.iter().zip(&times){
                 b.charge(8,c)?;
-                let n=key["numerator"].as_u64().ok_or("E_CLOCK: native key numerator")?;
-                let d=key["denominator"].as_u64().filter(|v|*v!=0).ok_or("E_CLOCK: native key denominator")?;
-                if f64::from(*time)!=n as f64/d as f64{return Err("E_EXPORT: decoded mechanical clock changed".into());}
+                if *time!=seconds(key)? as f32{return Err("E_EXPORT: decoded mechanical projected clock changed".into());}
             }
             let values=match (property,reader.read_outputs()){
                 ("translation",Some(ReadOutputs::Translations(values)))=>values.map(|[x,y,z]|[x,y,z,0.]).collect::<Vec<_>>(),
@@ -526,25 +577,25 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
                     let x=expected(i,axis,"coordinates")?;
                     compare(a,x)?;
                     if cubic&&!rotation&&i+1<states.len(){
-                        let width=f64::from(times[i+1])-f64::from(times[i]);
+                        let (source,encoded,_)=segment_scale(keys,&times,i)?;
                         let z=actual(i+1,centre,axis);let y=expected(i+1,axis,"coordinates")?;
-                        compare(a+width*actual(i,2,axis)/3.,x+width*expected(i,axis,"velocity")?/3.)?;
-                        compare(z-width*actual(i+1,0,axis)/3.,y-width*expected(i+1,axis,"velocity")?/3.)?;
+                        compare(a+encoded*actual(i,2,axis)/3.,x+source*expected(i,axis,"velocity")?/3.)?;
+                        compare(z-encoded*actual(i+1,0,axis)/3.,y-source*expected(i+1,axis,"velocity")?/3.)?;
                     }
                 }
             }
             if rotation{
                 for i in 0..states.len()-1{
                     b.charge(96,c)?;
-                    let dt=f64::from(times[i+1])-f64::from(times[i]);
+                    let (native_dt,dt,_)=segment_scale(keys,&times,i)?;
                     let(mut a,mut z,mut before,mut after)=([0.;4],[0.;4],[0.;4],[0.;4]);
                     for axis in 0..4{
                         a[axis]=expected(i,axis,"coordinates")?;
                         z[axis]=expected(i+1,axis,"coordinates")?;
-                        before[axis]=if cubic{expected(i,axis,"velocity")?}else{(z[axis]-a[axis])/dt};
+                        before[axis]=if cubic{expected(i,axis,"velocity")?}else{(z[axis]-a[axis])/native_dt};
                         after[axis]=if cubic{expected(i+1,axis,"velocity")?}else{before[axis]};
                     }
-                    let source_controls=quaternion_controls(a,z,before,after,dt);
+                    let source_controls=quaternion_controls(a,z,before,after,native_dt);
                     let actual_controls=quaternion_controls(values[i*3+1].map(f64::from),values[(i+1)*3+1].map(f64::from),
                         values[i*3+2].map(f64::from),values[(i+1)*3].map(f64::from),dt);
                     let lower=normalization_floor(&source_controls).zip(normalization_floor(&actual_controls))

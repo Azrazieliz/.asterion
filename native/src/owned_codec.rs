@@ -571,14 +571,22 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
             let cubic=part.pointer("/finalWorldDeformation/velocities").is_some();
             let basis=frames.len().checked_mul(if cubic{2}else{1}).ok_or("E_LIMIT: morph basis width")?;
             let slots=if cubic{3}else{1};
+            let derivative_scales=if cubic{part.pointer("/finalWorldDeformation/derivativeClockScales")
+                .and_then(Value::as_array).filter(|v|v.len()+1==frames.len())}else{None};
+            if cubic&&derivative_scales.is_none(){return Err("E_TYPE: actual native-to-GLB derivative clock scales".into());}
             let weight_count=byte_extent(&[frames.len(),basis,slots])?;
             let bytes=byte_extent(&[weight_count,8])?;
             b.reserve(u64::try_from(bytes)?)?;b.charge(u64::try_from(weight_count)?,c)?;
             let mut weights=Vec::<u8>::new();weights.try_reserve_exact(weight_count.checked_mul(4).ok_or("E_LIMIT: morph sample bytes")?)?;
             for frame in 0..frames.len(){for slot in 0..slots{
                 b.charge(u64::try_from(basis)?,c)?;
-                let coefficient=if cubic&&slot!=1{frames.len()+frame}else{frame};
-                for target in 0..basis{weights.extend_from_slice(&(if target==coefficient{1f32}else{0.}).to_le_bytes());}
+                let derivative=cubic&&slot!=1;
+                let coefficient=if derivative{frames.len()+frame}else{frame};
+                let scale_index=if derivative&&slot==0&&frame>0{Some(frame-1)}
+                    else if derivative&&slot==2&&frame+1<frames.len(){Some(frame)}else{None};
+                let amplitude=if let Some(index)=scale_index{number(&derivative_scales.ok_or("E_CLOCK: known derivative frame clock")?[index])? as f32}else{1.};
+                if !amplitude.is_finite()||amplitude<=0.{return Err("E_CLOCK: positive projected surface derivative clock".into());}
+                for target in 0..basis{weights.extend_from_slice(&(if target==coefficient{amplitude}else{0.}).to_le_bytes());}
             }}
             let clock=append(&times.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"SCALAR",times.len(),Some(json!([times[0]])),Some(json!([times[times.len()-1]])))?;
             let samples=append(&weights,5126,"SCALAR",weight_count,None,None)?;
@@ -669,7 +677,8 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             Ok(bytes)=>{
                 b.charge(u64::try_from(bytes.len())?,c)?;
                 let hash=format!("{:x}",Sha256::digest(&bytes));
-                Ok(json!({"state":"available","status":{"motion":"decoded-joint-curves-and-world-surface-positions-where-applicable"},
+                let clock=mechanical_glb::clock_observation(input,b,c)?;
+                Ok(json!({"state":"available","status":{"motion":"decoded-joint-curves-and-world-surface-positions-where-applicable","clock":clock},
                     "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
             }
             Err(error)=>{

@@ -151,6 +151,14 @@ continuation. No other branch is merged or changed.
   export observer retains the exact timing table and a bounded frame/canvas
   working set. Recoverable production across long projects is still open.
 
+- Conventional GLB clocks now admit ordinary rational schedules whenever
+  binary32 projection preserves key ordering. One-sided derivative scaling
+  preserves each retained joint and surface curve under the explicit
+  piecewise-affine key mapping. The independent observer checks projected
+  times and derivative contributions and reports the observed maximum
+  key displacement; the native schedule remains exact. A collapsed key is
+  still a typed unavailable alternate, not an altered timeline.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
