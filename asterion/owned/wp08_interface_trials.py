@@ -490,7 +490,8 @@ def freeze_conventional_comparison(*, profile, file, actions, exports, observati
                "derivativeTask", "viewSelect", "mediaSelect", "mediaSeek", "audio",
                "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial",
                "viewRecognitionEvidence", "nativeRetainedAnimationCorrection",
-               "nativeRetainedSpatialAnimationCorrection", "nativeRetainedSurfaceCorrection", "nativeRecognitionCorrection"}
+               "nativeRetainedSpatialAnimationCorrection", "nativeRetainedSurfaceCorrection", "nativeRecognitionCorrection",
+               "nativeCreator", "nativeOriginalCharacter", "nativeCollection", "nativeConstructedView"}
     steps, names = [], set()
     for row in actions:
         if not isinstance(row, dict) or set(row) != {"id", "request"} or not isinstance(row["request"], dict):

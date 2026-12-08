@@ -112,6 +112,9 @@ def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_in
             if (name in names or not isinstance(call, dict) or call.get("method") not in allowed
                     or set(call) & (HOST_FIELDS | {"namespace", "revision"})):
                 fail("Invalid or unpinned native interface action", action=action)
+            if call["method"] in HOST_METHODS:
+                if not isinstance(call.get("hostBinding"), str) or not call["hostBinding"]:
+                    fail("Native host action requires an independently allocated exact capability", action=action)
             names.add(name)
             scope[name] = call["method"]
             requests[name] = deepcopy(call)

@@ -37,7 +37,7 @@ INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "q
     "viewIsolate", "viewImage", "viewScroll", "viewGraph", "viewVersion", "viewMenu", "mediaInfo", "mediaWaveform",
     "mediaSelect", "mediaSeek", "audio", "toggle", "tick", "textScale", "history", "compare", "nativeText",
     "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial", "viewRecognitionEvidence",
-    "resultPick", "resultPresentation", "nativeRecognitionCorrection"})
+    "resultPick", "resultPresentation", "nativeRecognitionCorrection", "nativeConstructedView"})
 EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeExport", "conversationResolve", "contextCommand",
     "nativeRetainedAnimationCorrection", "nativeRetainedSpatialAnimationCorrection", "nativeRetainedSurfaceCorrection"})
 OWNER_EFFECTS = frozenset({"conversationCommit", "nativeStagePatch", "nativeCommitPatch", "clipIssue", "clipAttach", "clipRevoke", "clipDetach"})
@@ -146,7 +146,8 @@ class ExperimentFile:
             if not isinstance(identity, str) or not identity or not isinstance(capability, ExperimentCapability):
                 fail("invalid_experiment", "Each host operation needs a distinct exact capability")
             capability.validate(self.writable_root)
-            if capability.method in {"nativeExperience", "nativeLearningCycle"} and capability.mutates:
+            if capability.method in {"nativeExperience", "nativeLearningCycle", "nativeCreator", "nativeOriginalCharacter",
+                                      "nativeCollection", "nativeResearch"} and capability.mutates:
                 if self.options.get("edit") is not True or not path.is_relative_to(self.writable_root.resolve(strict=True)):
                     fail("permission_denied", "Owned memory and promotion trials require a disposable writable owner file")
         return path
