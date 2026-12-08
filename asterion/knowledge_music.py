@@ -389,7 +389,8 @@ def motif_transform_functions(era, functions, prefix="music"):
                 degree=G(At(G(V("rechecked"), "/events"), Z("sub", Len(V("events")), C(1))), "/degree"),
                 factors=Concat(G(V("rechecked"), "/factors"), List(Call("music.probability-cost", G(V("transformation"), "/weight"), Fold(V("transformations"), C(0), Z("add", V("acc"), G(V("item"), "/weight")))),
                     Call("music.variation-cost", R(seed=V("seed"), transformation=V("transformation")), V("temperature")))),
-                relation=R(source=G(V("motif"), "/identity"), transformation=V("transformation"),
+                relation=R(source=G(V("motif"), "/identity"), sourceKind=G(V("motif"), "/sourceKind", C("constructed-motif")),
+                    transformation=V("transformation"),
                     sourceEvents=G(V("motif"), "/events"), anchorCorrespondence=Map(Filter(G(V("motif"), "/events"), G(V("item"), "/anchor", C(False))), G(V("item"), "/identity"))))), C([]))), C([])))), "transformation"))
 
 
@@ -589,12 +590,58 @@ def compile_originality(prefix, fingerprints, policy, functions):
           acousticComparison=C("required-after-signal-realization"), perceptualOriginality=C("unverified")))}
 
 
-def compile_era_material(era_id, era, functions, fingerprints, originality_policy, *, attempt=False):
+def compile_development_material(era_id, era, functions):
+    """Admit an unfamiliar caller motif in the selected era's pitch system."""
+    construction = era["construction"]
+    families = keyed(construction["motifFamilies"])
+    pairs = sorted({(m["key"], m["family"])
+        for grammar in keyed(construction["phraseGrammars"]).values()
+        for phrase in keyed(grammar["states"]).values()
+        for m in [phrase["material"]] if m["mode"] != "introduce"})
+    reference = I("/motif")
+    resolution, rows = G(reference, "/ticksPerBeat"), G(reference, "/events")
+    family_id, key = G(reference, "/family"), G(reference, "/key")
+    clock = I("/ticksPerBeat")
+    period = era["pitch"]["tuning"]["semitonesPerOctave"]
+    family, note = V("family"), V("sourceNote")
+    source_identity = {"op": "digest", "domain": "artist-user-motif/v1", "value": reference}
+    degree, start, duration = (Z("add", G(note, "/" + field), C(0)) for field in ("degree", "startTick", "durationTicks"))
+    clock_fit = lambda value: Q("eq", Z("rem", Z("mul", value, clock), resolution), C(0))
+    valid_row = Both(Q("ge", start, C(0)), Q("gt", duration, C(0)),
+        clock_fit(start), clock_fit(duration), Q("in", G(note, "/anchor"), C([True, False])))
+    row_identity = {"op": "digest", "domain": "artist-user-motif-event/v1",
+        "value": R(motif=V("sourceID"), index=V("index"))}
+    live_seed = lambda field: R(seed=I("/seed"), source=V("sourceID"), index=V("index"), field=C(field))
+    mapped = Map(rows, R(identity=row_identity, degree=degree,
+        pitch=Call("music.pitch", degree, I("/tonic"), C(era["pitch"]["scale"]), C(period)),
+        startTick=Call("music.convert-ticks", start, resolution, clock),
+        durationTicks=Call("music.convert-ticks", duration, resolution, clock),
+        role=G(family, "/role"), anchor=G(note, "/anchor"),
+        articulation=Call("weighted", G(family, "/articulations"), live_seed("articulation")),
+        velocity=Call("weighted", G(family, "/velocities"), live_seed("velocity"))), "sourceNote")
+    preceding = At(rows, Z("sub", V("item"), C(1)))
+    ordered = Q("eq", Len(Filter(Range(C(1), Len(rows)),
+        Q("ge", G(At(rows, V("item")), "/startTick"), Z("add", G(preceding, "/startTick"), G(preceding, "/durationTicks"))))),
+        Z("sub", Len(rows), C(1)))
+    function = "artist." + era_id + ".admit-motif"
+    functions[function] = {"parameters": [], "body": Require(Q("in", List(key, family_id), C([list(pair) for pair in pairs])),
+        L([("family", At(C(families), family_id))], Require(Both(
+            Q("gt", Z("add", resolution, C(0)), C(0)), Q("gt", Len(rows), C(0)),
+            Q("le", Len(rows), G(family, "/maximumEvents")),
+            Q("eq", Len(Filter(rows, valid_row, "sourceNote")), Len(rows)), ordered),
+            L([("sourceID", source_identity)], R(identity=V("sourceID"), family=family_id, key=key,
+                ticksPerBeat=clock, events=mapped, sourceKind=C("caller-supplied-motif"))),
+            "bounded-ordered-caller-motif-with-lossless-native-clock")),
+        "caller-motif-requires-an-actual-era-development-key-and-family")}
+    return Call(function)
+
+
+def compile_era_material(era_id, era, functions, fingerprints, originality_policy, *, attempt=False, supplied_motif=False):
     """Compose the complete actual harmonic/motivic/arrangement event graph.
 
     The source is an acquired factor grammar, not a list of existing phrases.
-    Native source motifs are never used as production seeds. The retained motif
-    library below contains only material constructed in this invocation.
+    Native evidence motifs are never used as production seeds. Only the
+    explicit development operation can bind independently supplied material.
     """
     construction = era["construction"]
     search = construction["search"]
@@ -656,11 +703,19 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
         G(V("phrase"), "/durationTicks"), V("resolution"), R(seed=V("seed"), phrase=V("phrase"), field=C("harmony")), V("capacity"), C(temperature)])
     new_material = dispatch(families, G(V("material"), "/family"), "motif", [G(V("phrase"), "/durationTicks"), V("resolution"), V("tonic"),
         G(V("harmony"), "/segments"), R(seed=V("seed"), phrase=V("phrase"), harmony=G(V("harmony"), "/segments")), V("capacity"), C(temperature)])
-    developed = Call(prefix + ".develop", At(G(V("score"), "/library"), G(V("material"), "/key")), G(V("material"), "/transformations"), V("family"),
-        G(V("phrase"), "/durationTicks"), V("tonic"), V("resolution"), G(V("harmony"), "/segments"), R(seed=V("seed"), phrase=V("phrase")), C(temperature))
+    def develop(source):
+        return Call(prefix + ".develop", source, G(V("material"), "/transformations"), V("family"),
+            G(V("phrase"), "/durationTicks"), V("tonic"), V("resolution"), G(V("harmony"), "/segments"),
+            R(seed=V("seed"), phrase=V("phrase")), C(temperature))
+    developed = develop(At(G(V("score"), "/library"), G(V("material"), "/key")))
     has_prior = Q("in", G(V("material"), "/key"), {"op": "keys", "value": G(V("score"), "/library")})
     materials = T(Q("eq", G(V("material"), "/mode"), C("introduce")), new_material,
         T(has_prior, developed, T(Q("eq", G(V("material"), "/mode"), C("develop-or-introduce")), new_material, C([]))))
+    if supplied_motif:
+        reference = G(V("score"), "/pendingMotif")
+        matches_reference = Both(Q("ne", reference, C(None)), Q("ne", G(V("material"), "/mode"), C("introduce")),
+            Q("eq", G(reference, "/key"), G(V("material"), "/key")), Q("eq", G(reference, "/family"), G(V("material"), "/family")))
+        materials = T(matches_reference, develop(reference), materials)
     voicing_step = Call("music.rank", Fold(V("voicingBeam"), C([]), Concat(V("acc"), Map(Call(prefix + ".voicing", V("chord"),
         G(V("motif"), "/events"), G(V("voicingState"), "/lastPitches"), G(V("phrase"), "/native/function"), V("tonic"),
         R(seed=V("seed"), phrase=V("phrase"), chord=V("chord")), V("capacity")),
@@ -686,6 +741,7 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
             eventCorrespondence=Map(Filter(V("relativeEvents"), Q("ne", G(V("item"), "/derivedFrom"), C(None))),
                 R(source=G(V("item"), "/derivedFrom"), target=G(V("item"), "/identity")))))],
         Merge(V("score"), R(events=Concat(G(V("score"), "/events"), absolute_events),
+            **({"pendingMotif": T(matches_reference, C(None), reference)} if supplied_motif else {}),
             library=Merge(G(V("score"), "/library"), Obj(List(List(G(V("material"), "/key"), V("motifRecord"))))),
             motifs=Concat(G(V("score"), "/motifs"), List(V("motifRecord"))),
             lastPitches=Merge(G(V("arranged"), "/lastPitches"), Obj(List(List(G(V("family"), "/role"),
@@ -707,7 +763,9 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
         Merge(V("partialScore"), R(sections=Concat(G(V("partialScore"), "/sections"), List(Merge(V("section"), R(phrases=G(V("partialScore"), "/currentPhrases"))))),
             factors=Concat(G(V("partialScore"), "/factors"), G(V("phrasePlan"), "/factors")))), "partialScore")), "phrasePlan"), V("capacity"))
     functions[prefix + ".section-material"] = {"parameters": ["score", "section", "resolution", "tonic", "seed", "capacity"], "body": section_body}
+    admission = compile_development_material(era_id, era, functions) if supplied_motif else C(None)
     beam = Fold(G(V("form"), "/sections"), List(R(sections=C([]), events=C([]), library=C({}), motifs=C([]),
+        **({"pendingMotif": admission} if supplied_motif else {}),
         lastPitches=C({role: value["initialPitch"] for role, value in roles.items()}), factors=C([]), currentPhrases=C([]))),
         Call("music.rank", Fold(V("scoreBeam"), C([]), Concat(V("acc"), Call(prefix + ".section-material", V("partialScore"), V("section"),
             I("/ticksPerBeat"), I("/tonic"), V("seed"), V("capacity"))), "partialScore"), V("capacity")), "section", "scoreBeam")
@@ -717,10 +775,13 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
             arrangement=Merge(V("assignment"), R(motifs=G(V("selected"), "/motifs"), factorSum={"op": "numeric.sum", "values": G(V("selected"), "/factors")},
                 search=R(algorithm=C("owned-hierarchical-semi-Markov-factor-beam"), beamWidth=V("capacity"), globalOptimumClaimed=C(False)),
                 originality=G(V("selected"), "/originality"), signalChainsRealized=C(False)))))
-    result = L([("assignment", Call(prefix + ".assign")), ("rawBeam", beam), ("compositions", accepted)],
+    from_form = Filter(beam, Q("eq", G(V("item"), "/pendingMotif"), C(None))) if supplied_motif else beam
+    result = L([("assignment", Call(prefix + ".assign")), ("rawBeam", from_form), ("compositions", accepted)],
         R(found=Q("gt", Len(V("compositions")), C(0)), score=T(Q("gt", Len(V("compositions")), C(0)), score, C(None)),
             candidatesBeforeOriginality=Len(V("rawBeam")), candidatesAfterOriginality=Len(V("compositions")),
-            reason=T(Q("eq", Len(V("rawBeam")), C(0)), C("bounded-phrase-harmony-motif-arrangement-search"), C("score-originality-exclusion")),
+            reason=T(Q("eq", Len(V("rawBeam")), C(0)),
+                C("bounded-phrase-harmony-supplied-motif-arrangement-search" if supplied_motif else "bounded-phrase-harmony-motif-arrangement-search"),
+                C("score-originality-exclusion")),
             globalMaterialInfeasibilityProved=C(False)))
     functions[prefix + ".material-attempt"] = {"parameters": ["form", "seed", "capacity"], "body": result}
     if attempt:

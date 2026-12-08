@@ -958,6 +958,19 @@ def artist_articulation_contract():
     return contract
 
 
+def artist_development_contract(*, audition=False):
+    """Native material from a selection/study; no written prompt required."""
+    operation = "audition-development" if audition else "develop"
+    inputs = ["era", "bars", "tonic", "ticksPerBeat", "seed", "motif"]
+    outputs = ["era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"]
+    if audition:
+        inputs += ["tempoBeatsPerMinute", "producer"]
+        outputs = ["nativeScore", "outputs", "objects", "scoreObject", "constructionReceipt", "scope", "receiverModified"]
+    contract = ordinary_contract("artist", operation, inputs, outputs)
+    contract["inputs"]["motif"].update(semantic_id="asterion:sound/relative-motif", native_type="asterion:relative-motif")
+    return contract
+
+
 def compile_character_voice(identity_operation):
     """Use owned vocal intelligence without a receiver-specific speaker latent."""
     call = {"op": "native.invoke", "request": R(operation=C(identity_operation), revision=C("self"), inputs=R(performance=I("/performance")))}
@@ -2397,7 +2410,7 @@ def compile_theme(theme, profile_id=None):
     return Program(Call("theme_resolve", source, I("/version")), theme_program_functions())
 
 
-def compile_artist(artist, profile_id=None, *, search_only=False, task_operation=None):
+def compile_artist(artist, profile_id=None, *, search_only=False, task_operation=None, supplied_motif=False):
     """Owned semi-Markov form search and native score construction.
 
     Form, pitch, rhythm and instrument roles come from the Artist's acquired
@@ -2410,7 +2423,8 @@ def compile_artist(artist, profile_id=None, *, search_only=False, task_operation
     for era_id in reversed(sorted(eras)):
         era = eras[era_id]
         from .knowledge_music import compile_era_material, compile_whole_form_search
-        attempt = compile_era_material(era_id, era, functions, artist["sourceFingerprints"], artist["originality"], attempt=True)
+        attempt = compile_era_material(era_id, era, functions, artist["sourceFingerprints"], artist["originality"],
+            attempt=True, supplied_motif=supplied_motif)
         search = compile_whole_form_search(era_id, era, functions, attempt, authenticated_task=task_operation is not None)
         composed = R(era=C(era_id), sections=G(V("score"), "/sections"),
             events=G(V("score"), "/events"), ticksPerBeat=I("/ticksPerBeat"), metre=C(era["metre"]),
@@ -2452,11 +2466,12 @@ def compile_artist(artist, profile_id=None, *, search_only=False, task_operation
     return program
 
 
-def compile_artist_audition(namespace, profile_id, compose_operation, extent_operation):
+def compile_artist_audition(namespace, profile_id, compose_operation, extent_operation, *, supplied_motif=False):
     """Cooperate with a scoped Sound file using the actual original score."""
     page = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}
     compose = {"op": "native.invoke", "request": R(operation=C(compose_operation), revision=C("self"), inputs=R(
-        era=I("/era"), bars=I("/bars"), tonic=I("/tonic"), ticksPerBeat=I("/ticksPerBeat"), seed=I("/seed")))}
+        era=I("/era"), bars=I("/bars"), tonic=I("/tonic"), ticksPerBeat=I("/ticksPerBeat"), seed=I("/seed"),
+        **({"motif": I("/motif")} if supplied_motif else {})))}
     extent = {"op": "native.invoke", "request": R(operation=C(extent_operation), revision=C("self"), inputs=R(era=I("/era")))}
     callback = {"op": "native.query", "request": R(operation=C("callbackOffers"), revision=C("self"),
         recipient=R(namespace=G(I("/producer"), "/namespace"), revision=G(I("/producer"), "/revision")), exports=C(["artist.articulate"]))}
@@ -2484,7 +2499,8 @@ def compile_artist_audition(namespace, profile_id, compose_operation, extent_ope
             ("scoreID", {"op": "identity", "namespace": C(namespace), "seed": R(score=native_score, seed=I("/seed")), "stream": "artist-original-score"})],
             R(nativeScore=native_score, outputs=List(R(index=C(0), production=V("production"))),
               objects=List(R(id=V("scoreID"), kind=C("Object"), type=C("artist:constructed-score"), authority=C(namespace),
-                payload=Merge(native_score, R(title=C("Original native musical construction"), constructionReceipt=G(V("composition"), "/receipt"))))), scoreObject=V("scoreID"),
+                payload=Merge(native_score, R(title=C("Development of supplied musical material" if supplied_motif else "Original native musical construction"),
+                    constructionReceipt=G(V("composition"), "/receipt"))))), scoreObject=V("scoreID"),
               constructionReceipt=G(V("composition"), "/receipt"), scope=C("task-state"), receiverModified=C(False))),
             "actual-owned-Artist-grammar")), "explicit-positive-Artist-musical-clock"))
 
@@ -4260,6 +4276,8 @@ class KnowledgeProvider:
         if not assembly.has_operation("artist.compose"):
             assembly.program("artist.compose", compile_artist(artist, profile_id), ordinary_contract("artist", "compose", ["era", "bars", "tonic", "ticksPerBeat", "seed"],
                 ["era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"]), creative=True, dependencies=[profile_id])
+        assembly.program("artist.develop", compile_artist(artist, profile_id, supplied_motif=True),
+            artist_development_contract(), creative=True, dependencies=[profile_id])
         if not assembly.has_operation("artist.search"):
             assembly.program("artist.search", compile_artist(artist, profile_id, search_only=True),
                 ordinary_contract("artist", "search", ["era", "bars", "tonic", "ticksPerBeat", "seed"],
@@ -4279,6 +4297,11 @@ class KnowledgeProvider:
             ordinary_contract("artist", "audition", ["era", "bars", "tonic", "ticksPerBeat", "tempoBeatsPerMinute", "producer", "seed"],
                 ["nativeScore", "outputs", "objects", "scoreObject", "constructionReceipt", "scope", "receiverModified"]), creative=True,
             dependencies=[profile_id, assembly.operation("artist.compose"), assembly.operation("artist.source-extent"), assembly.operation("artist.articulate")])
+        assembly.program("artist.audition-development",
+            compile_artist_audition(assembly.namespace, profile_id, assembly.operation("artist.develop"),
+                assembly.operation("artist.source-extent"), supplied_motif=True),
+            artist_development_contract(audition=True), creative=True,
+            dependencies=[profile_id, assembly.operation("artist.develop"), assembly.operation("artist.source-extent"), assembly.operation("artist.articulate")])
 
     def _motion(self, assembly, motion, descriptors, item, evidence, context, budget):
         drivers = keyed(motion["drivers"])

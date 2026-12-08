@@ -924,6 +924,39 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertFalse(result["arrangement"]["signalChainsRealized"])
         self.assertEqual(result["arrangement"]["originality"]["perceptualOriginality"], "unverified")
 
+    def test_artist_develops_supplied_motif_on_a_different_clock_and_arranges_it(self):
+        artist = authored_musical_factors()
+        era = artist["eras"]["authored"]
+        construction = era["construction"]
+        family = construction["motifFamilies"]["authored"]
+        family.update(maximumEvents=2, tessitura=[60, 64])
+        era["arrangement"]["roles"]["lead"].update(maximum=64, maximumLeap=4)
+        era["arrangement"]["slots"]["lead"]["maximum"] = 64
+        era["arrangement"]["instruments"]["authored-instrument"]["maximum"] = 64
+        era["arrangement"]["separation"][-1]["maximum"] = 9
+        phrase = construction["phraseGrammars"]["authored"]["states"]["phrase"]
+        phrase["material"]["transformations"] = [
+            {"weight": 4, "steps": [{"kind": "invert", "pivotDegree": -1}]},
+            {"weight": 1, "steps": [{"kind": "retain"}]},
+        ]
+        motif = {"key": "authored-motif", "family": "authored", "ticksPerBeat": 8, "events": [
+            {"degree": -2, "startTick": 0, "durationTicks": 4, "anchor": True},
+            {"degree": -4, "startTick": 4, "durationTicks": 4, "anchor": False},
+        ]}
+        result = self.invoke(compile_artist(artist, supplied_motif=True), {
+            "era": "authored", "bars": 2, "tonic": 60, "ticksPerBeat": 4, "seed": 13, "motif": motif,
+        }, ["era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"])
+        lead = [event for event in result["events"] if event["role"] == "lead"]
+        self.assertEqual([(event["pitch"], event["startTick"], event["durationTicks"]) for event in lead],
+                         [(60, 0, 2), (64, 2, 2), (60, 4, 2), (64, 6, 2)])
+        self.assertEqual(len(result["events"]), 10)  # independently arranged bass and both harmonic voices
+        first, second = result["arrangement"]["motifs"]
+        self.assertEqual(first["relation"]["sourceKind"], "caller-supplied-motif")
+        self.assertEqual(first["relation"]["transformation"]["steps"][0]["kind"], "invert")
+        self.assertEqual(first["eventCorrespondence"][0]["source"], first["relation"]["sourceEvents"][0]["identity"])
+        self.assertEqual(second["relation"]["source"], first["identity"])
+        self.assertTrue(all(mapping["target"] in {event["identity"] for event in lead} for mapping in first["eventCorrespondence"]))
+
     def test_artist_sparse_form_retains_more_than_twenty_actual_obligations(self):
         functions = musical_math()
         obligations = ["authored-function-" + str(index) for index in range(25)]
