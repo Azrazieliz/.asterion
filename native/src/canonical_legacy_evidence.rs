@@ -212,7 +212,7 @@ pub(super) fn origins(store: &mut Store<'_, '_, '_>, state: &mut Value, entry: &
         if prior.as_ref().is_some_and(|p|p>=&order){return Err("E_CONFLICT: original and correction records must follow the pinned owner precedence".into());}
         prior=Some(order);
         let raw=&link["record"];
-        if let Some(name)=raw["canonical_name"].as_str().or_else(||raw["canonicalName"].as_str()).or_else(||raw["canonical_title"].as_str()){
+        if let Some(name)=raw["canonical_name"].as_str().or_else(||raw["canonicalName"].as_str()).or_else(||raw["canonical_title"].as_str()).or_else(||raw["character_name"].as_str()){
             latest_name=Some(name);
         }
         if let Some(aliases)=raw["aliases"].as_array().or_else(||raw["aliases_json"].as_array()){

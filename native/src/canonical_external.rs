@@ -5,6 +5,7 @@
 use super::*;
 use canonical_series::SnapshotPublication;
 #[path="canonical_legacy_evidence.rs"] mod legacy;
+#[path="canonical_legacy_projection.rs"] mod legacy_projection;
 
 fn is_legacy(source: &Value) -> bool { source["contract"] == "asterion.fusion-legacy-json/1" }
 
@@ -208,6 +209,11 @@ fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value
         if !payload.is_object()||entry["aliases"]!=payload["aliases"]||entry["relationships"]!=payload["relationships"]||entry["revision"].as_str().is_none_or(str::is_empty){
             return Err("E_SCHEMA: exact authoritative canonical payload, aliases, relationships and revision".into());
         }
+        if is_legacy(&state["source"]){
+            let definition=if code=="SE"{serde_json::from_value::<Definition>(state["taxonomy"]["seriesIndex"]["source"]["definition"].clone())?}
+                else{catalog.namespace(code,false)?.definition.clone()};
+            legacy_projection::reconcile(&entry,&definition,&state["taxonomy"],&mut payload,&store.budget)?;
+        }
         payload["sourceRecord"]=entry.clone();payload["sourceProvenance"]=json!({"source":state["source"],"sha256":digest,"ordinal":ordinal+source_ordinal as u64});
         let(row,old)=if code=="SE"{
             if payload["series_code"]!=id{return Err("E_IDENTITY: canonical SE payload disagreement".into());}
@@ -298,6 +304,7 @@ fn verify(store:&mut Store<'_,'_,'_>,root:&Value,action:&Value,namespace:Namespa
             let(current,actual)=catalog.entry(store,&reference)?.ok_or("E_INCOMPLETE: external snapshot omitted an existing identity; retain it explicitly as active or retired")?;
             if current!=*hash||actual!=row{return Err("E_INTEGRITY: staged canonical object and index disagree".into());}
             validate_record(definition,&row,namespace)?;catalog.validate_links(store,&state["taxonomy"],&row,false,&store.budget)?;
+            if is_legacy(&state["source"]){legacy_projection::verify_term_references(&row,&catalog,&state["taxonomy"],store)?;}
         }
     }
     let complete=page.next.is_none();state["verificationAfter"]=page.next.map(|cursor|json!(cursor.after)).unwrap_or(Value::Null);
