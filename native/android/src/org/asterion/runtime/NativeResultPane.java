@@ -257,7 +257,8 @@ final class NativeResultPane {
         final Button play=action("Play",()->toggle());
         final Button read=action("Read actual written work",()->readText());
         final Button correct=action("Correct selected image region",()->correctRegion());
-        JSONObject correction;
+        final Button structure=action("Correct native feature",()->correctStructure());
+        JSONObject correction,structural;
         JSONObject audioHandle,phraseRange;
         long mixDuration,waveStart=-1,waveEnd;
         final TextView audioSource=new TextView(context),waveLabel=new TextView(context);
@@ -286,7 +287,7 @@ final class NativeResultPane {
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
             root.addView(view,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
             root.addView(detail);root.addView(selectedTarget);read.setVisibility(View.GONE);root.addView(read);
-            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);
+            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);
             orbit.setOrientation(1);
             LinearLayout rotation=new LinearLayout(context), tilt=new LinearLayout(context), magnify=new LinearLayout(context);
             rotation.addView(action("Rotate left",()->{yaw-=.35;draw();}));rotation.addView(action("Rotate right",()->{yaw+=.35;draw();}));
@@ -406,7 +407,7 @@ final class NativeResultPane {
             if(!open||i<0||i>=objects.size())return;
             pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
-            correction=null;correct.setVisibility(View.GONE);correct.setEnabled(false);
+            correction=null;structural=null;structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
             audioHandle=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
             worker.execute(()->{try{
@@ -417,9 +418,15 @@ final class NativeResultPane {
                     try{prepared=new JSONObject(file.request(pin(handle,"nativeResultCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}
                     catch(Exception unavailable){correctionError=unavailable.getMessage();}
                 }
-                final JSONObject available=prepared;final String unavailableCorrection=correctionError;
+                JSONObject structuralOffer=null;
+                if(!handle.optBoolean("outputView")&&!handle.optBoolean("hostView")&&!info.optBoolean("playable")&&!info.optBoolean("mesh")){
+                    try{structuralOffer=new JSONObject(file.request(pin(handle,"nativeStructuralCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}
+                    catch(Exception unavailable){if(correctionError==null)correctionError=unavailable.getMessage();}
+                }
+                final JSONObject available=prepared,structuralAvailable=structuralOffer;final String unavailableCorrection=correctionError;
                 ui.post(()->{if(!open||g!=generation)return;
                     correction=available;correct.setVisibility(available!=null&&available.optBoolean("available")?View.VISIBLE:View.GONE);
+                    structural=structuralAvailable;structure.setVisibility(structural!=null&&structural.optBoolean("available")?View.VISIBLE:View.GONE);
                     presentation=info;mesh=info.optBoolean("mesh");playable=info.optBoolean("playable");audible="audio".equals(info.optString("medium"));
                     duration=info.optLong("durationMs",0);animation=info.optInt("animation",-1);clipStart=info.optDouble("startSeconds",0);
                     detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native")+(unavailableCorrection==null?"":"\nCorrection unavailable: "+unavailableCorrection));
@@ -609,6 +616,65 @@ final class NativeResultPane {
                     draw();
                 });
             }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
+        }
+        void correctStructure(){
+            if(!open||structural==null||!structural.optBoolean("available")||currentHandle==null)return;
+            pause();final JSONObject offer=structural,handle=currentHandle,original=currentOutput;
+            final JSONArray features=offer.optJSONArray("features"),actions=offer.optJSONArray("actions");
+            if(features==null||features.length()==0||actions==null||actions.length()==0)return;
+            LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
+            TextView guidance=new TextView(context);guidance.setText("Choose an actual compatible retained alternative for one native feature. All other construction state remains protected.");panel.addView(guidance);
+            Spinner feature=new Spinner(context),alternate=new Spinner(context),producer=new Spinner(context);
+            ArrayList<String> names=new ArrayList<>(),producers=new ArrayList<>();
+            int chosenFeature=0;for(int i=0;i<features.length();i++){
+                JSONObject row=features.optJSONObject(i);names.add(row.optString("label")+" · "+row.optString("feature"));
+                if(nativeTarget!=null&&row.optString("feature").equals(nativeTarget.optString("feature")))chosenFeature=i;
+            }
+            for(int i=0;i<actions.length();i++)producers.add(actions.optJSONObject(i).optString("title","Native drawing producer"));
+            feature.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,names));
+            producer.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,producers));
+            ImageView alternativeImage=new ImageView(context);alternativeImage.setScaleType(ImageView.ScaleType.FIT_CENTER);alternativeImage.setContentDescription("Actual retained alternative");
+            TextView note=new TextView(context);
+            final int[] previewGeneration={0};final Bitmap[] previewBitmap={null};
+            Runnable refresh=()->{
+                JSONObject row=features.optJSONObject(feature.getSelectedItemPosition());if(row==null)return;
+                JSONArray alternatives=row.optJSONArray("alternatives");ArrayList<String> labels=new ArrayList<>();
+                for(int i=0;alternatives!=null&&i<alternatives.length();i++){JSONObject a=alternatives.optJSONObject(i);labels.add(a.optString("title",a.optString("object"))+" · "+a.optInt("changedParameterCount")+" native changes");}
+                alternate.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));
+            };
+            feature.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(AdapterView<?> parent,View item,int position,long id){refresh.run();}
+                public void onNothingSelected(AdapterView<?> parent){}
+            });
+            alternate.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onItemSelected(AdapterView<?> parent,View item,int position,long id){
+                    JSONObject row=features.optJSONObject(feature.getSelectedItemPosition());if(row==null)return;
+                    JSONObject choice=row.optJSONArray("alternatives").optJSONObject(position);if(choice==null)return;
+                    note.setText(choice.optInt("changedParameterCount")+" exclusively bound native changes");final int g=++previewGeneration[0];
+                    worker.execute(()->{try{
+                        JSONObject q=pin(handle,"derivativeSelect").put("object",choice.getString("object"));
+                        JSONObject selected=new JSONObject(file.request(q.toString()));
+                        if(!choice.getString("object").equals(selected.optString("object",choice.getString("object"))))throw new IOException("Retained alternative identity changed");
+                        ui.post(()->{if(open&&g==previewGeneration[0])note.setText(choice.optInt("changedParameterCount")+" exclusively bound native changes · "+choice.optString("title",choice.optString("object")));});
+                    }catch(Exception e){ui.post(()->{if(open&&g==previewGeneration[0])failure.report(e);});}});
+                }
+                public void onNothingSelected(AdapterView<?> parent){}
+            });
+            panel.addView(feature);panel.addView(alternate);panel.addView(producer);panel.addView(note);
+            feature.setSelection(chosenFeature);refresh.run();
+            AlertDialog edit=new AlertDialog.Builder(context).setTitle("Protected structural correction").setView(panel).setNegativeButton("Cancel",null).setPositiveButton("Correct",null).create();
+            edit.setOnDismissListener(d->{previewGeneration[0]++;if(previewBitmap[0]!=null)previewBitmap[0].recycle();});
+            edit.setOnShowListener(d->edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                JSONObject row=features.optJSONObject(feature.getSelectedItemPosition());if(row==null)return;
+                JSONObject choice=row.optJSONArray("alternatives").optJSONObject(alternate.getSelectedItemPosition()),action=actions.optJSONObject(producer.getSelectedItemPosition());if(choice==null||action==null)return;
+                edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+                worker.execute(()->{try{
+                    JSONObject q=pin(handle,"nativeStructuralCorrection").put("operation","invoke").put("object",handle.getString("object")).put("feature",row.getString("feature")).put("alternate",choice.getString("object")).put("productionObject",action.getString("object")).put("action",action.getString("action"));
+                    JSONObject result=new JSONObject(file.request(q.toString()));
+                    if(!"asterion.action-task/1".equals(result.optString("protocol"))||result.optJSONObject("task")==null||result.optJSONObject("correction")==null)throw new IOException("No actual durable structural correction admitted.");
+                    ui.post(()->{edit.dismiss();if(open){close();startVariation.accept(result,original);}});
+                }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);failure.report(e);}});}});
+            }));edit.show();
         }
         void correctRegion(){
             if(!open||correction==null||!correction.optBoolean("available")||nativeTarget==null||nativeTarget.optJSONArray("point")==null)return;
