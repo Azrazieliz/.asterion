@@ -2453,6 +2453,17 @@ continuation. No other branch is merged or changed.
   Unavailable originals, unadmitted mip laws and heterogeneous admitted
   taps still abstain rather than claiming pixel parity.
 
+- K06/E04 now has a connected, scoped conserved liquid channel. The actual
+  wet finite-volume solver advances depth, discharge and passive tracer
+  using shared pressure/advection fluxes and the signed exact source
+  clock, with independent total liquid/tracer and periodic seam checks.
+  Its height samples drive an explicitly bound native XYZ surface and
+  pass the real independent swept-geometry gate before native or GLB
+  rendering. This covers an owned uniform reflecting/periodic shallow
+  channel, not dry-bed evolution, arbitrary fluid-solid dynamics, or
+  general three-dimensional liquids. Staged render consumes the checked
+  bounded solver output; the channel solve itself is currently atomic.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

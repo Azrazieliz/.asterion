@@ -20,6 +20,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_spatial_events.rs"]mod spatial_events;
 #[path="owned_mechanics_force_window.rs"]mod force_window;
 #[path="owned_mechanics_initial_impact.rs"]mod initial_impact;
+#[path="owned_mechanics_fluid.rs"]mod fluid;
 #[path="owned_mechanics_impact_friction.rs"]mod impact_friction;
 #[path="owned_mechanics_affine_impact.rs"]mod affine_impact;
 
@@ -115,6 +116,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
             Ok(json!({"state":"completed","frontier":null,"solution":solution}))
         }else{integration::stage(program,inputs,budget,cancel)},
         Some("periodic-cycle")=>cycle::solve(program,inputs,budget,cancel),
+        Some("conserved-liquid-channel")=>fluid::animate(program,inputs,budget,cancel),
         Some("periodic-cycle-stage")=>cycle::stage(program,inputs,budget,cancel),
         Some("observe-spatial-events")=>spatial_events::observe(program,inputs,budget,cancel),
         Some("observe-planar-force-window")=>force_window::observe(program,inputs,budget,cancel),

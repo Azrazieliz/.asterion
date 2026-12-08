@@ -96,6 +96,16 @@ def mechanical_schema(limits):
         "steps":arr(step,limits["steps"],1),"duration":time,"periodic":{"type":"boolean"},"view":view,
         "parameterEvidence":arr(label,limits["evidence"]),"uncertainty":nonnegative,"unresolved":arr(label,limits["evidence"]),
         **cooperation_schema(limits)})
+    schema["properties"]["liquidChannel"]=object_schema({
+        "schema":{"const":"asterion.native-conserved-shallow-liquid-channel/1"},
+        "boundary":{"enum":["periodic","reflecting"]},"component":label,"verticalAxis":{**integer_,"maximum":2},"initialState":arr(vector(3),limits["coordinates"],3),
+        "minimumDepthMetres":positive,"cellLengthMetres":positive,"channelWidthMetres":positive,
+        "gravityMetresPerSecondSquared":positive,"linearDragPerSecond":nonnegative,"courantLimit":{**positive,"maximum":0.45},
+        "maximumVolumeResidualCubicMetres":positive,"maximumTracerResidualCubicMetres":positive,
+        "maximumPeriodicDepthDifferenceMetres":positive,"maximumPeriodicDischargeDifference":positive,
+        "maximumPeriodicDyeDifference":positive,"maximumPeriodicSurfaceSpeedDifferenceMetresPerSecond":positive,
+        "accelerationMetresPerSecondSquared":arr(number,limits["steps"],1),
+        "coordinateTargets":arr(object_schema({"cell":integer_,"coordinate":integer_,"bedLevelMetres":number}),limits["coordinates"],1)})
     impact_contact={"constraint":label,"restitution":{**nonnegative,"maximum":1}}
     impact_admission={"maximumMomentumResidualNewtonSeconds":positive,"maximumNormalSpeedResidualMetresPerSecond":positive}
     schema["properties"]["initialContactImpact"]={"oneOf":[
@@ -286,13 +296,30 @@ def realization_functions(namespace,plan,entries):
     functions["motion.flatten-solver-frames"] = function(["frames"],fold(var("frames"),"frame",const([]),
         concat(var("acc"),branch(compare("eq",get(var("frame"),"/segmentFrames",None),const(None)),
             array(var("frame")),get(var("frame"),"/segmentFrames")))))
+    liquid_native=get(native_invocation(namespace,entries["mechanical_fluid"],record(
+        channel=get(motion,"/liquidChannel"),times=concat(array(const({"numerator":0,"denominator":1})),
+            map_(get(motion,"/steps"),"step",get(var("step"),"/time"))),
+        trajectory=get(motion,"/trajectory"),periodic=get(motion,"/periodic"),coordinates=length(get(motion,"/bindings")),
+        bindings=get(motion,"/bindings"),initial=initial,collisionGeometry=get(var("prepared"),"/collisionGeometry"),collidingNativeSurface=const(True))),"/result")
+    liquid_admission=require(and_(compare("eq",length(var("sources")),const(0)),compare("eq",length(get(motion,"/constraints")),const(0)),
+        compare("eq",length(get(motion,"/spatialActionPrograms",[])),const(0)),
+        compare("eq",get(motion,"/initialContactImpact",None),const(None)),
+        compare("eq",get(motion,"/potentialExpression",None),const(None)),
+        compare("eq",get(motion,"/potentialRoot",None),const(None)),
+        all_(get(motion,"/bindings"),"binding",and_(compare("eq",get(var("binding"),"/kind"),const("component")),
+            compare("eq",get(var("binding"),"/unit"),const("m")))),
+        all_(get(motion,"/steps"),"step",all_(get(var("step"),"/forces"),"force",compare("eq",var("force"),const(0.))))),
+        liquid_native,"independent-direct-liquid-transport-cannot-conflict-with-other-authored-force-or-contact-authority")
+    functions["motion.liquid-solution"] = function(["motion","sources","prepared"],liquid_admission)
     functions["motion.solve"] = function(["scene","motion","sources"],bind([
         ("prepared",call("motion.prepare-solve",var("scene"),motion,var("sources"))),
         ("motion",get(var("prepared"),"/motion")),
         ("definitions",get(var("prepared"),"/definitions")),
-        ("solution",branch(get(var("prepared"),"/controlReady"),branch(get(motion,"/periodic"),periodic,advance),
+        ("solution",branch(compare("ne",get(motion,"/liquidChannel",None),const(None)),
+            call("motion.liquid-solution",motion,var("sources"),var("prepared")),
+            branch(get(var("prepared"),"/controlReady"),branch(get(motion,"/periodic"),periodic,advance),
             record(initial=initial,frames=const([]),converged=const(False),state=const("native-Motion-applicability-unresolved"),
-                controlReceipts=map_(var("definitions"),"definition",get(var("definition"),"/controlReceipts"))))),
+                controlReceipts=map_(var("definitions"),"definition",get(var("definition"),"/controlReceipts")))))),
     ],record(initial=branch(get(motion,"/periodic"),get(var("solution"),"/initial"),initial),frames=call("motion.flatten-solver-frames",get(var("solution"),"/frames")),
         definitions=var("definitions"),solution=var("solution"),converged=get(var("solution"),"/converged"),
         collisionGeometry=get(var("prepared"),"/collisionGeometry"),receiverState=get(var("prepared"),"/receiverState"),timeUnit=const("s"))))
@@ -333,7 +360,7 @@ def spatial_motion_program(namespace,plan,operations):
     from .motion_verification_native import verification_functions
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
     required={"context","construction_labels","construction_fields","spatial_scene","spatial_plan","mechanical_step","mechanical_cycle","spatial_render","spatial_events",
-        "spatial_glb","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov"}
+        "spatial_glb","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov","mechanical_fluid"}
     if plan.get("kind")=="native-spatial-render-task":
         required |= {"spatial_frame_png","spatial_frames_apng","spatial_frames_mov","spatial_frames_ugoira","mechanical_cycle_stage"}
     if not required<=entries.keys():

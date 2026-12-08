@@ -711,6 +711,15 @@ class ExecutableNativeConstructor:
                                 "contract":contract(native_entries[key],inputs_,outputs_,
                                     nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix","forceUnits","initialContactImpact",
                                         "contactImpactBoundary","discoverContactImpact","segmentFrames"] if operation_kind=="constrained-step" else [])})
+                        native_entries["mechanical_fluid"]=prefix+"conserved-liquid-channel"
+                        fluid_policy=spatial["mechanics"].get("fluid",{"maximumCells":spatial["mechanical_limits"]["coordinates"],
+                            "maximumSubsteps":spatial["mechanics"]["continuous"]["maximumIntervals"]})
+                        codecs.append({"operation":native_entries["mechanical_fluid"],"program":{**spatial["mechanics"],"fluid":fluid_policy,
+                            "schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"conserved-liquid-channel"},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["mechanical_fluid"],
+                                ["channel","times","trajectory","periodic","coordinates","bindings","initial","collisionGeometry","collidingNativeSurface"],
+                                ["state","initial","frames","converged","conservation"])})
                         native_entries["spatial_events"]=prefix+"observe-spatial-anchor-events"
                         codecs.append({"operation":native_entries["spatial_events"],"program":{
                             **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",

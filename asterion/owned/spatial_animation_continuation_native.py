@@ -138,12 +138,18 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                ("ready",T(G(V("admitted"),"/periodic"),
                     Call("motion.prepare-solve",G(base,"/scene"),V("admitted"),G(base,"/observations")),
                     Call("motion.prepare-receiver",G(base,"/scene"),V("admitted"),G(base,"/observations"))))],
-              T(G(V("admitted"),"/periodic"),
+              T(Q("ne",G(V("admitted"),"/liquidChannel",C(None)),C(None)),
+                L([("liquidSolved",Call("motion.solve",G(base,"/scene"),V("admitted"),G(base,"/observations")))],
+                    R(schema=solve_schema,setup=setup_fields,planned=V("ready"),frames=G(V("liquidSolved"),"/frames"),
+                        definitions=Map(G(V("liquidSolved"),"/definitions"),Merge(V("item"),R(collisionGeometry=C(None)))),
+                        clock=G(V("admitted"),"/duration"),current=G(V("liquidSolved"),"/solution/state"),
+                        liquidConservation=G(V("liquidSolved"),"/solution/conservation"),failed=C(None))),
+                T(G(V("admitted"),"/periodic"),
                 Require(G(V("ready"),"/controlReady"),
                     R(schema=cycle_schema,setup=setup_fields,planned=V("ready"),frontier=C(None),solved=C(None),failed=C(None)),
                     "periodic-spatial-path-requires-all-selected-Motion-controls"),
                 R(schema=solve_schema,setup=setup_fields,planned=V("ready"),frames=C([]),
-                  definitions=C([]),clock=C({"numerator":0,"denominator":1}),current=G(V("ready"),"/initial"),failed=C(None)))))))
+                  definitions=C([]),clock=C({"numerator":0,"denominator":1}),current=G(V("ready"),"/initial"),failed=C(None))))))))
     nested=G(state,"/candidate")
     work=G(nested,"/work")
     search=G(state,"/search")
@@ -169,7 +175,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("admission",{"op":"attempt","value":Call("motion.validate",G(base,"/scene"),
             Call("spatial.action.bind-plan",G(chosen,"/motion"),G(base,"/eventRequirements",C(None))))}),
     ],T(G(V("admission"),"/accepted"),L([
-        ("motion",G(V("admission"),"/value")),
+        ("motion",Require(Q("eq",G(G(V("admission"),"/value"),"/liquidChannel",C(None)),C(None)),
+            G(V("admission"),"/value"),"generated-liquid-discretization-requires-explicit-owned-surface-channel")),
         ("periodic",G(V("motion"),"/periodic")),
         ("ready",T(V("periodic"),Call("motion.prepare-solve",G(base,"/scene"),V("motion"),G(base,"/observations")),
             Call("motion.prepare-receiver",G(base,"/scene"),V("motion"),G(base,"/observations"))))],
@@ -230,7 +237,10 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     define("prepared-after-solve",["state","captured"],call("prepared-spatial",state,V("captured"),
         shared_solution(G(state,"/planned/initial"),G(state,"/frames"),
             Map(G(state,"/definitions"),Merge(V("item"),R(collisionGeometry=G(state,"/planned/collisionGeometry")))),
-            R(state=G(state,"/current"),converged=C(True),scope=C("individually-journaled-native-nonperiodic-steps")))))
+            R(state=G(state,"/current"),converged=C(True),
+                scope=T(Q("eq",G(state,"/liquidConservation",C(None)),C(None)),
+                    C("individually-journaled-native-nonperiodic-steps"),C("bounded-conserved-liquid-surface")),
+                conservation=G(state,"/liquidConservation",C(None))))))
     define("prepared-after-cycle",["state","captured"],call("prepared-spatial",state,V("captured"),
         shared_solution(G(state,"/solved/initial"),G(state,"/solved/frames"),G(state,"/planned/definitions"),G(state,"/solved"))))
     nested_periodic=Q("eq",G(work,"/schema"),cycle_schema)
