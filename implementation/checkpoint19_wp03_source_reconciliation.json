@@ -5,16 +5,16 @@
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/wp03-05-production",
   "base_commit": "908f0a907c56f36f59e9bdd60b8324a01cfb03ff",
-  "audited_implementation_commit": "edb738d3c0347806af6fa3c2452b1bd14508aaa5",
+  "audited_implementation_commit": "754608536aa3c4a6b83e387eab3419595b4a4544",
   "phase": "strictly-code-only",
-  "implementation_state": "source-handoff-complete-with-explicit-capability-and-integration-boundaries",
+  "implementation_state": "recovered-and-extended-source-incomplete-final-reconciliation",
   "unconditional_product_completion": false,
   "product_executed": false,
   "tests_executed": false,
   "training_or_acquisition_executed": false,
   "branch_merged": false,
   "source_review": {
-    "method": "Read actual connected source and controlling specification; textual delimiter/literal scan of 20 changed Python files; no parser, compiler, runtime or test invocation.",
+    "method": "Read actual connected source and controlling specification; textual delimiter/literal scan of 20 changed Python files; no parser, compiler, runtime or test invocation. Recovery inspected controlling sections, Annex A, owner directives and actual affected source; a new exhaustive whole-specification/whole-branch review has not been established.",
     "source_requirements": [
       {
         "id": "K03.1/K03.2",
@@ -149,14 +149,143 @@
     "shared_branch": "implementation/checkpoint19-code-only",
     "merge_authorized": false,
     "global_ledger_unchanged": true,
-    "proposed_shared_reconciliation": "ASRC-007 mandatory full-original-decoded acquisition/generation defect is corrected for the explicit admitted still image profiles; preserve all remaining shared defects, explicit unsupported format scope and runtime_verified=false. Do not equate this branch-local implementation handoff with globally complete WP03 product or all-format ASRC-007 acceptance.",
+    "proposed_shared_reconciliation": "ASRC-007 mandatory full-original-decoded acquisition/generation defect is corrected for the explicit admitted still image profiles; preserve all remaining shared defects, explicit unsupported format scope and runtime_verified=false. Do not equate this branch-local implementation handoff with globally complete WP03 product or all-format ASRC-007 acceptance. Recovery extends explicit color authority and independent original/result observation; ASRC-013 and final WP03 source reconciliation remain open. No shared ledger change or merge.",
     "dependencies": [
       "Reconcile concurrent shared accounting/runtime changes on authorized integration.",
       "WP08 bind actual contextual native study/edit/portfolio and review controls.",
       "Shared independent end-to-end experiment/release orchestration.",
       "Owner-authorized later build, test, acquisition and on-phone qualification."
     ],
-    "wp04": "deferred",
-    "wp05": "discontinued-from-this-agent-schedule"
+    "wp04": "separate-owner-Dot",
+    "wp05": "preserved-separate-owner"
+  },
+  "source_complete": false,
+  "recovery": {
+    "starting_checkpoint": "22b9c0f3eea860b7c77264f47077956c9bae5c0d",
+    "previous_audited_implementation_commit": "edb738d3c0347806af6fa3c2452b1bd14508aaa5",
+    "latest_source_checkpoint": "754608536aa3c4a6b83e387eab3419595b4a4544",
+    "checkpoint_note": "The subsequent reconciliation-only commit records this exact source checkpoint as its parent; its own immutable hash is independently resolved from the remote branch.",
+    "source_complete": false,
+    "correction_commits": [
+      {
+        "commit": "a832568fe25da1a182d05004450f9b2fc2b751de",
+        "scope": "Production PNG/JPEG/WebP conditioning requires actual color authority; exact raw source-code observation remains separate."
+      },
+      {
+        "commit": "c5ff4383f4f1e5a9d6fb2e66cda469082abb106a",
+        "scope": "Distinguish uncalibrated EXIF from incompatible explicit color authority; resolve actual complete embedded ICC or PNG chromaticity/gamma and account for EXIF sRGB in bounded preflight; future regressions."
+      },
+      {
+        "commit": "18188dc00494f7910887b24af478333962419b99",
+        "scope": "Independent still observations reject unsupported/incomplete/conflicting explicit color authority; empty protected domains yield unknown, not success; future regressions."
+      },
+      {
+        "commit": "01e2c8f3d30d3f1365871c645b022ed09055a228",
+        "scope": "Frozen native experiment runner can drive an actual prior signed derivative task through bounded stages and select only an authenticated completed retained result; future structural regressions."
+      },
+      {
+        "commit": "e9adaca310f6fe61af011fa2d77f78e12fab198a",
+        "scope": "Native original import admitted through independently host-pinned path and frozen byte extent/digest; no trial-controlled path or source receipt."
+      },
+      {
+        "commit": "754608536aa3c4a6b83e387eab3419595b4a4544",
+        "scope": "Future protected original-import authority counterexamples."
+      }
+    ],
+    "completed_source_obligations": [
+      {
+        "id": "WP03-COLOR-AUTHORITY",
+        "state": "corrective-source-preserved-unexecuted",
+        "details": "Explicit color declarations cannot be silently ignored in production projections. Retain raw exact source observations separately, including for independently calibrated consumers."
+      },
+      {
+        "id": "WP03-PROTECTED-OBSERVATION",
+        "state": "corrective-source-preserved-unexecuted",
+        "details": "Conventional independent comparison requires real nonempty protected samples and consistent observed color authority."
+      },
+      {
+        "id": "ASRC-007",
+        "state": "corrected-for-admitted-still-source-paths-unexecuted",
+        "details": "Preserve existing bounded PNG/JPEG/WebP decoding, band reuse and actual original media authority. No arbitrary-format claim, no claim of empirical decode equivalence or phone performance."
+      },
+      {
+        "id": "ASRC-013-PARTIAL",
+        "state": "corrective-source-preserved-unexecuted",
+        "details": "Host-bound exact original import and bounded authenticated multi-stage completion are connected to the existing native experiment path, not a separate producer or fake successful result."
+      }
+    ],
+    "remaining_source_defects": [
+      {
+        "id": "ASRC-013-WP03",
+        "state": "open",
+        "details": "Complete frozen native visual scenarios and their independent observable bindings for D02/D03/D06/D24/D27 and applicable G04/G05/G13/G14/G15/G17 strata remain to be reconciled; existing numerical references and measurement constructors are not complete end-to-end trials. In particular freeze D24's independently authored original, actual signed 2D production/edit actions, region and transition mask, protected point, actual conventional output and mark observation; do not generate or acquire evidence during this phase."
+      },
+      {
+        "id": "ASRC-013-DURABLE-REPLAY",
+        "state": "open",
+        "details": "The bounded completion helper admits a real task and retained checkpoint but does not implement full per-step restart of an interrupted independent experiment; reconcile replay of transient import identities, durable task identities, exact source bytes and retained output provenance without masking meaningful discrepancies."
+      },
+      {
+        "id": "WP03-STATIC-RECONCILIATION",
+        "state": "open",
+        "details": "Exhaustive final specification-to-source reconciliation, including interactions with shared accounting/acceleration and latest producer contracts, is not established by the recovery commits. No claim that every remaining visual obligation is empirical only."
+      }
+    ],
+    "other_package_dependencies": [
+      {
+        "id": "ASRC-012",
+        "state": "cross-package-dependency",
+        "details": "Respect K01/K02, E06/E07/E09 specialist and applicable producer contracts; their implementation belongs to their assigned agents. WP03 must use actual compatible Knowledge, not substitute a producer."
+      },
+      {
+        "id": "WP04",
+        "state": "separate-owner",
+        "details": "Character, geometry, Motion, Animation including D24 native temporal creation and preservation."
+      },
+      {
+        "id": "WP05/WP06",
+        "state": "separate-owner",
+        "details": "Sound, Artist, Voice, Writing and linguistic production; retain actual contracts."
+      },
+      {
+        "id": "WP07",
+        "state": "separate-owner",
+        "details": "Methodology, File Creator and autonomous workflows; no implementation or branch mutation by this agent."
+      },
+      {
+        "id": "WP08",
+        "state": "not-started",
+        "details": "Dedicated WP08 branch not created; Phase A source closure has not yet been established."
+      },
+      {
+        "id": "WP09",
+        "state": "deferred",
+        "details": "Final branch integration and joint source reconciliation, not authorized here."
+      }
+    ],
+    "deferred_empirical_qualification": [
+      "Actual decoder/profile equivalence and exact protection checks on admitted real originals, malformed inputs and independent output observations.",
+      "Authorized acquisition and calibration, independent blinded artistic/identity/physical acceptance, and novel-subject competence.",
+      "Device execution on Samsung SM-S948B including actual native acceleration, memory/work/output accounting, responsiveness, offline execution and interrupted-task recovery.",
+      "Build, compilation, tests and runtime verification expressly deferred; no product acceptance claimed."
+    ],
+    "execution": {
+      "build": false,
+      "compile": false,
+      "test": false,
+      "product": false,
+      "train": false,
+      "infer": false,
+      "acquire": false,
+      "benchmark": false,
+      "migrate": false,
+      "demonstrate": false,
+      "install": false,
+      "deploy": false,
+      "operate_device": false
+    },
+    "other_branches_modified": false,
+    "wp08_started": false,
+    "wp09_started": false
   }
 }
