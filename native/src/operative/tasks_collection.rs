@@ -66,6 +66,8 @@ impl Journal{
              CREATE TABLE IF NOT EXISTS collection_targets(taxonomy TEXT NOT NULL,identity TEXT NOT NULL,namespace TEXT UNIQUE NOT NULL,record TEXT NOT NULL,bytes INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(taxonomy,identity)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS collection_evidence(owner TEXT NOT NULL,root TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(owner,root)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS collection_rebases(run TEXT NOT NULL,identity TEXT NOT NULL,previous_task TEXT NOT NULL,next_task TEXT UNIQUE NOT NULL,record TEXT NOT NULL,retained_workspace INTEGER NOT NULL,
+                PRIMARY KEY(run,identity,previous_task)) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS collection_stage_fairness ON tasks(status,stage,ordinal);
              INSERT OR IGNORE INTO statistics(key,value) VALUES('collection_workspace',0),('collection_reserved_publication',0),('collection_target_bytes',0),('collection_active',0);")?;Ok(())})
     }
@@ -152,6 +154,50 @@ impl Journal{
             if current["sourceDigest"]!=source||current["task"].as_str().is_some_and(|old|old!=task){return Err("E_STALE: collection source/task binding changed".into());}
             required_state(db,task)?;counts(db,id,current["status"].as_str(),"active",1,p,b)?;
             db.execute("UPDATE collection_entries SET task=?3,status='active' WHERE run=?1 AND identity=?2",params![id,identity,task])?;entry(db,id,identity,p,b)})
+    }
+    /// Atomically change the active immutable task binding only after the
+    /// previous task has lost its promotion authority. Its workspace remains
+    /// counted as retained history; only the new active reservation is later
+    /// released by ordinary collection completion. Reopening the exact same
+    /// signed rebase is idempotent.
+    pub(crate) fn collection_bind_rebase(&mut self,id:&str,identity:&str,previous:&str,next:&str,
+        authorization:&Value,maximum_workspace:u64,maximum_attempts:u64,b:&mut Budget<'_>)->Result<Value>{
+        self.write(b,|db,p,_,b|{
+            let item=entry(db,id,identity,p,b)?;
+            let retained:Option<(String,String)>=db.query_row("SELECT next_task,record FROM collection_rebases WHERE run=?1 AND identity=?2 AND previous_task=?3",
+                params![id,identity,previous],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            if let Some((existing,record))=retained{
+                if existing!=next||item["task"]!=next||read_record(db,&record,p,b)?!=*authorization{
+                    return Err("E_CONFLICT: collection rebase already bound a different immutable continuation".into());
+                }
+                return Ok(item);
+            }
+            if run(db,id,p,b)?["status"]!="active"||item["task"]!=previous||
+                item["attempt"].as_u64().unwrap_or(u64::MAX)>=maximum_attempts||
+                !matches!(item["status"].as_str(),Some("active"|"paused"|"unavailable"|"cancelled")){
+                return Err("E_STATE: exact stopped collection binding and remaining retry grant required".into());
+            }
+            let old=required_state(db,previous)?;let new=required_state(db,next)?;
+            if old.status!="cancelled"||new.status!="queued"{return Err("E_STATE: previous task must be fenced and replacement independently admitted".into());}
+            let prior=spec(db,&old,p,b)?;let replacement=spec(db,&new,p,b)?;
+            let rebase=replacement.rebase.as_ref().ok_or("E_REBASE: replacement task requires exact prior checkpoint")?;
+            if rebase.task!=previous||rebase.spec!=old.spec||rebase.checkpoint!=old.checkpoint||rebase.authorization!=*authorization||
+                prior.context["collection"]["identity"]!=identity||replacement.context["collection"]["identity"]!=identity||
+                replacement.context["collection"]["run"]!=id||replacement.context["collection"]["sourceDigest"]!=item["sourceDigest"]{
+                return Err("E_INTEGRITY: rebase binding cannot substitute a task or canonical source".into());
+            }
+            let workspace=item["workspace"].as_u64().filter(|n|*n>0).ok_or("E_RESOURCE: stopped collection work must retain its admitted workspace")?;
+            let held:u64=db.query_row("SELECT value FROM statistics WHERE key='collection_workspace'",[],|r|r.get(0))?;
+            if held.checked_add(workspace).is_none_or(|sum|sum>maximum_workspace){return Err("E_RESOURCE_EXHAUSTED: retain old collection history and reserve a new bounded workspace".into());}
+            let record=put_record(db,authorization,p,b)?;charge_row(db,2048,p,b)?;
+            db.execute("INSERT INTO collection_rebases(run,identity,previous_task,next_task,record,retained_workspace) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![id,identity,previous,next,record,workspace])?;
+            counts(db,id,item["status"].as_str(),"active",1,p,b)?;
+            db.execute("UPDATE statistics SET value=value+?1 WHERE key='collection_workspace'",[workspace])?;
+            db.execute("UPDATE collection_entries SET task=?3,status='active',attempt=attempt+1,result=NULL,audit=NULL,swept_revision=NULL WHERE run=?1 AND identity=?2",params![id,identity,next])?;
+            db.execute("UPDATE collection_runs SET sweep_revision=NULL,sweep_after=NULL,sweep_verified=0 WHERE id=?1",[id])?;
+            entry(db,id,identity,p,b)
+        })
     }
     pub(crate) fn collection_next_task(&self,id:&str,b:&mut Budget<'_>)->Result<Option<String>>{
         let active:u64=self.db.query_row("SELECT value FROM statistics WHERE key='collection_active'",[],|r|r.get(0))?;b.charge(active+1,0)?;
