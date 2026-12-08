@@ -71,6 +71,17 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
     functions["closure.media-catalog"] = function([], get(invocation_inputs, "/mediaAssets", {}))
     functions["closure.fit-catalog"] = function([], get(invocation_inputs, "/fittedKnowledge", {}))
     functions["closure.retained-voice"] = function([], get(invocation_inputs, "/retainedVocalKnowledge", {}))
+    # Only the actual signed evidence context supplies candidate induction
+    # scopes. A provider cannot invent a measured mechanism identity.
+    source=var("source")
+    observed=get(source,"/native/payload/mechanismEvidence",{})
+    observed_sources={"op":"filter","value":get(invocation_inputs,"/evidence"),"itemName":"source",
+        "body":and_(compare("eq",get(source,"/epistemic",None),const("retained-signed-native-source")),
+            compare("eq",get(observed,"/schema",None),const("asterion.mechanism-observation/1")),
+            compare("eq",get(observed,"/derivative",None),const(derivative)))}
+    functions["closure.induction-catalog"]=function([],{"op":"unique","value":map_(observed_sources,"source",record(
+        mechanism=get(observed,"/mechanism"),contract=get(observed,"/contract"),
+        inputs=get(observed,"/inputs"),outputs=get(observed,"/outputs")))})
     functions["closure.fit-resources"] = function([],object_(flat(map_(keys(call("closure.fit-catalog")),"fit",
         map_(get(at(call("closure.fit-catalog"),var("fit")),"/resources",[]),"resource",record(
             name=concat(var("fit"),const("/"),get(var("resource"),"/name")),resource=var("resource"),fit=var("fit"))))),
@@ -274,10 +285,19 @@ def full_file_program(namespace, plan, operations):
         ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=inputs,
             availableAssets=call("closure.catalog"), availableResources=call("closure.media-catalog"),
             fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),retainedVocalKnowledge=var("retained_voice"),
+            observedMechanisms=call("closure.induction-catalog"),
             nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","inducedProgram":"nativeInduction","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
         ("profile", require(compare("eq", get(proposal, "/derivative"), const(derivative)), const(True), "actual-construction-derivative")),
+        ("induction_catalog",call("closure.induction-catalog")),
+        ("induction_coverage",require(all_(var("induction_catalog"),"observed",
+            compare("eq",length({"op":"filter","value":get(proposal,"/mechanisms"),"itemName":"row","body":and_(
+                compare("eq",get(var("row"),"/program"),record(nativeInduction=get(var("observed"),"/mechanism"))),
+                compare("eq",get(var("row"),"/contract"),get(var("observed"),"/contract")),
+                compare("eq",get(var("row"),"/kernel"),const("native.program")))}),const(1))),const(True),
+            "every-applicable-granted-mechanism-observation-must-be-independently-compiled")),
+        
         ("fit_catalog",call("closure.fit-catalog")),
         ("reconstruction",get(inputs,"/reconstruction",{})),
         ("reconstruction_valid",require(branch(compare("gt",length(var("reconstruction")),const(0)),and_(
@@ -383,6 +403,10 @@ def full_file_program(namespace, plan, operations):
         assetTransfers=var("assets"), uncertainty=concat(get(proposal, "/uncertainty"),var("fit_uncertainty")), evidence=get(inputs, "/evidence"),
         discovery=get(proposal, "/discovery"), construction=record(proposal=proposal, provider=const(namespace), sourceRevision=get(inputs, "/revision"), seed=get(inputs, "/seed"),
             retainedVocalKnowledge=var("retained_voice"),
+            inducedMechanisms=map_({"op":"filter","value":var("mechanisms"),"itemName":"item",
+                "body":compare("eq",get(var("item"),"/program/payload/induction/schema",None),const("asterion.induced-mechanism/1"))},
+                "item",record(mechanism=get(var("item"),"/mechanism/id"),program=get(var("item"),"/program/id"),
+                    witness=get(var("item"),"/program/payload/induction"))),
             reconstruction=record(fittedKnowledge=var("fit_catalog"),uses=map_(var("fit_uses"),"use",record(
                 mechanism=at(var("ids"),get(var("use"),"/key")),fits=get(var("use"),"/fits"))),
                 resourceUses=map_(var("used_fit_resources"),"name",record(name=var("name"),object=call("closure.fit-resource-id",var("name"),const("asset")))),
