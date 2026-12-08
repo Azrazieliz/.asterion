@@ -409,6 +409,13 @@ continuation. No other branch is merged or changed.
   manifold resolution and admissible loaded contact across the full path
   remain open.
 
+- Long E04 spatial tasks with authored nonperiodic dynamics commit one actual
+  checked mechanical interval per stage, carrying the exact receiver state,
+  independent interval proof and authenticated source bindings. A nonconvergent
+  interval terminates with explicit evidence and publishes no animation. Only a
+  fully solved path passes into the existing frame and APNG journal. Generated
+  correction search and periodic shooting still use their existing whole solve.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

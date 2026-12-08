@@ -202,7 +202,7 @@ def realization_functions(namespace,plan,entries):
         converged=and_(get(var("acc"),"/converged"),get(var("updated"),"/converged")))))
     periodic=get(native_invocation(namespace,entries["mechanical_cycle"],record(initial=initial,stateScale=get(motion,"/stateScale"),
         fixed=get(motion,"/fixed"),steps=var("definitions"))),"/result")
-    functions["motion.solve"] = function(["scene","motion","sources"],bind([
+    functions["motion.prepare-solve"] = function(["scene","motion","sources"],bind([
         ("geometry",call("surface.geometry",var("scene"),motion)),("motion",merge(motion,record(collisionGeometry=var("geometry")))),
         ("receiver",branch(compare("eq",length(var("sources")),const(0)),const(None),call("motion.receiver-state",var("scene"),motion,
             record(producer=record(namespace=const(namespace),revision={"op":"input","path":"/revision"},operation=const(plan["operation"])),
@@ -210,11 +210,18 @@ def realization_functions(namespace,plan,entries):
         ("schedule",schedule),("definitions",get(var("schedule"),"/steps")),
         ("control_ready",all_(var("definitions"),"definition",all_(get(var("definition"),"/controlReceipts"),"control",
             compare("eq",get(var("control"),"/result/state"),const("native-continuous-fields"))))),
-        ("solution",branch(var("control_ready"),branch(get(motion,"/periodic"),periodic,advance),
+    ],record(motion=motion,initial=initial,definitions=var("definitions"),controlReady=var("control_ready"),
+        collisionGeometry=var("geometry"),receiverState=var("receiver"))))
+    functions["motion.solve"] = function(["scene","motion","sources"],bind([
+        ("prepared",call("motion.prepare-solve",var("scene"),motion,var("sources"))),
+        ("motion",get(var("prepared"),"/motion")),
+        ("definitions",get(var("prepared"),"/definitions")),
+        ("solution",branch(get(var("prepared"),"/controlReady"),branch(get(motion,"/periodic"),periodic,advance),
             record(initial=initial,frames=const([]),converged=const(False),state=const("native-Motion-applicability-unresolved"),
                 controlReceipts=map_(var("definitions"),"definition",get(var("definition"),"/controlReceipts"))))),
     ],record(initial=branch(get(motion,"/periodic"),get(var("solution"),"/initial"),initial),frames=get(var("solution"),"/frames"),
-        definitions=var("definitions"),solution=var("solution"),converged=get(var("solution"),"/converged"),collisionGeometry=var("geometry"),receiverState=var("receiver"),timeUnit=const("s"))))
+        definitions=var("definitions"),solution=var("solution"),converged=get(var("solution"),"/converged"),
+        collisionGeometry=get(var("prepared"),"/collisionGeometry"),receiverState=get(var("prepared"),"/receiverState"),timeUnit=const("s"))))
     states=concat(array(get(var("solved"),"/initial")),map_(get(var("solved"),"/frames"),"frame",get(var("frame"),"/state")))
     functions["motion.timeline"] = function(["scene","motion","solved","sources"],bind([("states",states),("timeline",record(
         duration=get(motion,"/duration"),times=concat(array(const({"numerator":0,"denominator":1})),map_(get(motion,"/steps"),"step",get(var("step"),"/time"))),
@@ -303,6 +310,10 @@ def spatial_motion_program(namespace,plan,operations):
         ],get(call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic")),"/value")),get(inputs,"/nativeDynamics"))),
         ("first",call("motion.assess",var("scene"),var("motion"),var("observations"))),
     ]
+    # The long-task entry uses the same admitted native proposal, but a
+    # nonperiodic solve no longer has to complete before its first checkpoint.
+    spatial_setup=bind(values[:-1],record(scene=var("scene"),motion=var("motion"),observations=var("observations"),
+        prior=var("prior_spatial"),edit=var("spatial_edit")))
     correction=bind([
         ("context",call("construction.context",record(scene=var("scene"),previous=get(var("search"),"/current"),
             sourceRequest=inputs,motionSources=var("observations"),numericPolicy=const(profile["mechanics"])),
@@ -331,7 +342,7 @@ def spatial_motion_program(namespace,plan,operations):
             ("verified_edit",branch(get(var("candidate"),"/converged"),verified_edit,const(None)))],
             record(scene=var("scene"),motion=var("motion"),solved=var("solved"),view=var("view"),verifiedEdit=var("verified_edit"),
                 observations=var("observations"),converged=get(var("candidate"),"/converged")))
-        return spatial_continuation(namespace,plan,entries,functions,prepare)
+        return spatial_continuation(namespace,plan,entries,functions,prepare,spatial_setup)
     from .animation_exports import selected_export
     render_values=[
         ("view",edit_view),
