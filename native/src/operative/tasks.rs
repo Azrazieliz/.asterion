@@ -231,6 +231,7 @@ fn lease_file(root:&Path,id:&str)->Result<File>{identifier(id)?;let path=root.jo
 fn storage_error(error:Box<dyn std::error::Error>)->Box<dyn std::error::Error>{
     if let Some(rusqlite::Error::SqliteFailure(code,_))=error.downcast_ref::<rusqlite::Error>(){match code.extended_code&0xff{
         rusqlite::ffi::SQLITE_FULL=>return format!("E_RESOURCE_EXHAUSTED: durable task file-extent grant or host disk capacity ({error})").into(),
+        rusqlite::ffi::SQLITE_NOMEM=>return format!("E_RESOURCE_EXHAUSTED: bundled SQLite live heap grant ({error})").into(),
         rusqlite::ffi::SQLITE_BUSY|rusqlite::ffi::SQLITE_LOCKED=>return format!("E_PENDING: durable task store is in concurrent use ({error})").into(),_=>{}}}error
 }
 fn storage_busy(error:&(dyn std::error::Error+'static))->bool{

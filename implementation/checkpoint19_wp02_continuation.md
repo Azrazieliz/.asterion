@@ -257,3 +257,7 @@ The existing nonseekable native-document route and explicit selected-original sp
 ### Compatibility resource slices and exact staged read debits
 
 A selected range from the original monolithic format cannot read or promote even one byte until its required whole-resource authentication and simultaneous spool/output are admitted. The v2 compatibility reader bounds SQLite payload selection, retained manifest, compressed/decoded overlap and the actual resource projection. Modern native staged closure reads debit physical attempts and codec work through the actual writer reader rather than a synthetic combined tariff. A future independent fixture pins a tiny v1 slice, denied grant, and exact read/output debit, without executing the fixture.
+
+### Hard admission for the bundled SQLite allocator
+
+The configured/default shared grant carves out one bundled SQLite heap pool. Its hard allocator ceiling is negotiated and its actual memory accounting checked before the process grant is published. Failure restores the prior SQLite setting when driver setup does not complete. A durable task allocation refusal is distinguished from concurrent access or disk exhaustion. The Android framework's separate SQLite allocator and filesystem block overhead are not represented as measured by this pool. An isolated future fixture uses the real bundled allocator, but was not run.

@@ -120,6 +120,54 @@ fn bind_android_process(capacity:&Arc<ProcessCapacity>)->Result<()>{
     crate::native_acceleration::bind_process_memory(
         Arc::as_ptr(capacity) as *mut c_void,reserve_driver_memory,release_driver_memory)
 }
+// The bundled Rust SQLite allocator has its own hard process ceiling.
+// Carve it out of the parent grant before publishing that grant. Android's
+// framework SQLite and mapped OS pages are not this allocator.
+struct PendingSqlitePool{old_hard:i64,old_soft:i64,rollback:bool}
+impl Drop for PendingSqlitePool{
+    fn drop(&mut self){
+        if self.rollback{unsafe{
+            rusqlite::ffi::sqlite3_hard_heap_limit64(self.old_hard);
+            rusqlite::ffi::sqlite3_soft_heap_limit64(self.old_soft);
+        }}
+    }
+}
+fn prepare_sqlite_pool(capacity:&ProcessCapacity)->Result<PendingSqlitePool>{
+    use rusqlite::ffi;
+    let (old_hard,old_soft,used)=unsafe{(
+        ffi::sqlite3_hard_heap_limit64(-1),ffi::sqlite3_soft_heap_limit64(-1),ffi::sqlite3_memory_used()
+    )};
+    if old_hard<0||old_soft<0||used<0{return Err("E_CAPABILITY: bundled SQLite heap accounting".into());}
+    let proposed=i64::try_from(capacity.maximum/8)?;
+    let ceiling=if old_hard>0{old_hard.min(proposed)}else{proposed};
+    if ceiling<=0||used>ceiling{return Err("E_RESOURCE_EXHAUSTED: bundled SQLite heap before native process admission".into());}
+    if unsafe{ffi::sqlite3_hard_heap_limit64(ceiling)}<0{return Err("E_CAPABILITY: bundled SQLite hard heap admission".into());}
+    let pending=PendingSqlitePool{old_hard,old_soft,rollback:true};
+    let observed=unsafe{
+        if ffi::sqlite3_hard_heap_limit64(-1)!=ceiling{false}else{
+            // Confirm real allocator accounting, not an inert setting in a
+            // build with SQLITE_CONFIG_MEMSTATUS disabled. Never probe with
+            // a large allocation; this is a fixed 64-byte control request.
+            let before=ffi::sqlite3_memory_used();
+            let block=ffi::sqlite3_malloc(64);
+            let during=ffi::sqlite3_memory_used();
+            ffi::sqlite3_free(block);
+            !block.is_null()&&during.saturating_sub(before)>=64
+        }
+    };
+    if !observed||!capacity.claim(u64::try_from(ceiling)?){
+        return Err("E_CAPABILITY: bundled SQLite heap cannot join aggregate ownership".into());
+    }
+    // Leave rollback armed until the accelerator binding is also admitted.
+    Ok(pending)
+}
+fn install_process_capacity(capacity:&Arc<ProcessCapacity>)->Result<()>{
+    let mut database=prepare_sqlite_pool(capacity)?;
+    #[cfg(target_os="android")]
+    bind_android_process(capacity)?;
+    database.rollback=false;
+    Ok(())
+}
 pub(crate) fn configure_process_memory(maximum:u64)->Result<()>{
     let mut gate=process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?;
     // Stage without publishing: after successful driver attachment there
@@ -127,8 +175,7 @@ pub(crate) fn configure_process_memory(maximum:u64)->Result<()>{
     // for the lifetime of every driver object or asynchronous callback.
     let mut pending=ProcessGate{capacity:gate.capacity.clone(),started:gate.started};
     pending.configure(maximum)?;
-    #[cfg(target_os="android")]
-    if let Some(capacity)=&pending.capacity{bind_android_process(capacity)?;}
+    if let Some(capacity)=&pending.capacity{install_process_capacity(capacity)?;}
     *gate=pending;
     Ok(())
 }
@@ -171,7 +218,7 @@ fn start_process_admission()->Result<Option<Arc<ProcessCapacity>>>{
         let (available,total)=android_observed_capacity()?;
         let maximum=android_initial_grant(available,total)?;
         let capacity=Arc::new(ProcessCapacity{maximum,held:AtomicU64::new(0),require_neutral:false});
-        bind_android_process(&capacity)?;
+        install_process_capacity(&capacity)?;
         gate.capacity=Some(capacity);
     }
     Ok(gate.start())
