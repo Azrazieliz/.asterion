@@ -5,6 +5,7 @@
 use super::{numeric,value_bytes};
 use crate::{operative::{self,Budget,contracts::{self,Contract,Truth}},Result};
 use serde_json::{json,Map,Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap,BTreeSet};
 
 const MAX_SAMPLES:usize=256;
@@ -1110,6 +1111,163 @@ fn controlled_contrasts(declarations:&[(&str,&Value)],sample_works:&BTreeMap<&st
     }
     Ok(witnesses)
 }
+// A retained, signed measurement declaration identifies roles in actual
+// native observations. It cannot provide a fabricated input or target
+// value. A role is selected from a granted original source's measured
+// observation or a separately retained signed native record.
+pub(crate) fn declaration(source:&Value)->Result<Option<&Value>>{
+    if source["epistemic"]!="retained-signed-native-source"{return Ok(None);}
+    let direct=source.pointer("/native/payload/mechanismEvidence");
+    let plan=source.pointer("/native/payload/mechanismMeasurementPlan");
+    match(direct,plan){
+        (Some(_),Some(_))=>Err("E_EVIDENCE: ambiguous direct and extracted mechanism observation".into()),
+        (Some(v),None)if v["schema"]=="asterion.mechanism-observation/1"=>Ok(Some(v)),
+        (None,Some(v))if v["schema"]=="asterion.mechanism-measurement-plan/1"=>Ok(Some(v)),
+        (None,None)=>Ok(None),
+        _=>Err("E_EVIDENCE: unsupported signed mechanism observation declaration".into())
+    }
+}
+pub(crate) fn measurement_roots(package:&Value)->Result<BTreeSet<String>>{
+    if package["schema"]!="asterion.mechanism-measurement-plan/1"{return Ok(BTreeSet::new());}
+    let rows=package["sourceRoots"].as_array().filter(|v|!v.is_empty()&&v.len()<=MAX_SAMPLES)
+        .ok_or("E_EVIDENCE: exact declared original measurement roots")?;
+    let mut roots=BTreeSet::new();
+    for row in rows{
+        let root=row.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: original measurement root")?;
+        if !roots.insert(root.to_owned()){return Err("E_EVIDENCE: duplicate declared measurement source".into());}
+    }
+    Ok(roots)
+}
+fn source_groups(source:&Value)->Result<BTreeSet<String>>{
+    let rows=source["groups"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=MAX_SAMPLES)
+        .ok_or("E_EVIDENCE: bounded original measurement work groups")?;
+    let mut groups=BTreeSet::new();
+    for row in rows{
+        let group=row.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact measurement work group")?;
+        if !groups.insert(group.to_owned()){return Err("E_EVIDENCE: duplicate source work alias".into());}
+    }
+    Ok(groups)
+}
+struct MeasuredPackage<'a>{root:&'a str,groups:BTreeSet<String>,package:Cow<'a,Value>,references:BTreeSet<String>,bindings:Vec<Value>}
+struct MeasurementContext<'a,'b,'c>{
+    sources:&'a BTreeMap<String,&'b Value>,allowed:&'a BTreeSet<String>,plan_root:&'a str,work:&'a str,observation:&'a str,
+    used:&'c mut BTreeSet<String>,groups:&'c mut BTreeSet<String>,bindings:&'c mut Vec<Value>,extent:&'c mut u64,cap:u64
+}
+fn measurement_copy_size(bytes:u64,extent:&mut u64,cap:u64,b:&mut Budget<'_>)->Result<()>{
+    *extent=extent.checked_add(bytes).filter(|n|*n<=cap).ok_or("E_RESOURCE_EXHAUSTED: bounded extracted measurement workspace")?;
+    b.charge(bytes.div_ceil(32)+1,0)
+}
+fn measurement_value(template:&Value,role:&str,context:&mut MeasurementContext<'_,'_,'_>,b:&mut Budget<'_>,depth:u32)->Result<Value>{
+    b.branch()?;
+    if depth>b.limits.depth.min(48){return Err("E_LIMIT: measured role structure depth".into());}
+    if let Some(fields)=template.as_object(){
+        if fields.contains_key("sourceRoot")&&fields.contains_key("pointer"){
+            if fields.len()!=2{return Err("E_EVIDENCE: measured role references contain no candidate values".into());}
+            let root=operative::field(template,"sourceRoot")?;
+            let pointer=operative::field(template,"pointer")?;
+            if !context.allowed.contains(root)||root==context.plan_root||pointer.len()>4096{
+                return Err("E_PERMISSION: measured role is outside the signed original source binding".into());
+            }
+            let source=*context.sources.get(root).ok_or("E_EVIDENCE: granted original measurement source is not retained")?;
+            if source["rightsReceipt"].as_str().is_none_or(str::is_empty){return Err("E_PERMISSION: retained measurement source rights".into());}
+            let groups=source_groups(source)?;
+            if !groups.contains(context.work){return Err("E_EVIDENCE: measured role crosses unrelated source works".into());}
+            let native=&source["native"];
+            let (kind,receipt)=if source["epistemic"]=="retained-signed-native-source"{
+                if operative::digest("native-creator-evidence-record",native)?!=root||
+                    !pointer.starts_with("/native/payload/")||
+                    pointer.starts_with("/native/payload/mechanismEvidence")||
+                    pointer.starts_with("/native/payload/mechanismMeasurementPlan"){
+                    return Err("E_EVIDENCE: exact independent signed native measurement value required".into());
+                }
+                ("signed-native-record",Value::Null)
+            }else{
+                let perception=&native["perception"];
+                if native["epistemic"]!="inferred-from-observed-source"||source["sha256"]!=root||
+                    native["nativeResource"]["descriptor"]["sha256"]!=root||
+                    !pointer.starts_with("/native/observations/")||!perception["receipt"].is_object()||
+                    ["namespace","revision","operation"].iter().any(|key|perception[*key].as_str().is_none_or(str::is_empty)){
+                    return Err("E_EVIDENCE: actual original-media observer receipt and measured value required".into());
+                }
+                ("native-original-observation",json!(operative::digest("native-measurement-observer-receipt",perception)?))
+            };
+            let value=source.pointer(pointer).ok_or("E_PATH: declared original measurement is unavailable")?;
+            let binding=json!({"planRoot":context.plan_root,"observation":context.observation,"role":role,
+                "sourceRoot":root,"sourceWork":context.work,"pointer":pointer,"kind":kind,
+                "valueDigest":operative::digest("native-measured-role-value",value)?,"observerReceiptDigest":receipt});
+            let bytes=value_bytes(value,context.cap,0)?.checked_add(value_bytes(&binding,context.cap,0)?)
+                .ok_or("E_LIMIT: extracted role extent")?;
+            measurement_copy_size(bytes,context.extent,context.cap,b)?;
+            context.used.insert(root.to_owned());context.groups.extend(groups);context.bindings.push(binding);
+            return Ok(value.clone());
+        }
+        if fields.is_empty(){return Err("E_EVIDENCE: empty measurement role must come from an observed source".into());}
+        let mut result=Map::new();
+        for (key,value) in fields{
+            measurement_copy_size(key.len()as u64+256,context.extent,context.cap,b)?;
+            result.insert(key.clone(),measurement_value(value,&format!("{role}/{}",escape(key)),context,b,depth+1)?);
+        }
+        return Ok(Value::Object(result));
+    }
+    if let Some(rows)=template.as_array(){
+        if rows.is_empty(){return Err("E_EVIDENCE: empty measurement array must come from an observed source".into());}
+        measurement_copy_size((rows.len()as u64).checked_mul(64).ok_or("E_LIMIT: measured role array")?,context.extent,context.cap,b)?;
+        let mut result=Vec::new();for(i,row)in rows.iter().enumerate(){result.push(measurement_value(row,&format!("{role}/{i}"),context,b,depth+1)?);}
+        return Ok(Value::Array(result));
+    }
+    Err("E_EVIDENCE: a measurement declaration cannot author a literal observation".into())
+}
+fn measured_packages<'a>(evidence:&'a [Value],id:&str,derivative:&str,contract:&Value,b:&mut Budget<'_>)->Result<(Vec<MeasuredPackage<'a>>,u64)>{
+    let mut sources=BTreeMap::new();
+    for row in evidence{
+        b.charge(1,0)?;let root=operative::field(row,"root")?;
+        if root.is_empty()||sources.insert(root.to_owned(),row).is_some(){return Err("E_EVIDENCE: duplicate retained measurement source identity".into());}
+    }
+    let mut packages=Vec::new();let mut extent=0u64;let cap=b.limits.memory_bytes/8;
+    for source in evidence{
+        b.check()?;
+        let Some(declared)=declaration(source)?else{continue;};
+        if declared["mechanism"]!=id||declared["derivative"]!=derivative{continue;}
+        let root=operative::field(source,"root")?;
+        if &declared["contract"]!=contract||operative::digest("native-creator-evidence-record",&source["native"])?!=root||
+            source["rightsReceipt"].as_str().is_none_or(str::is_empty){
+            return Err("E_EVIDENCE: exact pinned mechanism observation and contract required".into());
+        }
+        let mut groups=source_groups(source)?;
+        let references=measurement_roots(declared)?;
+        if declared["schema"]=="asterion.mechanism-observation/1"{
+            packages.push(MeasuredPackage{root,groups,package:Cow::Borrowed(declared),references,bindings:Vec::new()});
+            continue;
+        }
+        if references.contains(root){return Err("E_EVIDENCE: circular measured source declaration".into());}
+        let rows=declared["observations"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=MAX_SAMPLES)
+            .ok_or("E_EVIDENCE: bounded measured role assignments")?;
+        let mut observations=Vec::new();let mut bindings=Vec::new();let mut used=BTreeSet::new();
+        for row in rows{
+            b.branch()?;
+            let work=operative::field(row,"sourceWork")?;
+            let observation=operative::field(row,"id")?;
+            let partition=operative::field(row,"partition")?;
+            if !groups.contains(work)||observation.is_empty()||!matches!(partition,"fit"|"selection"){
+                return Err("E_EVIDENCE: signed source work and measurement partition".into());
+            }
+            let mut context=MeasurementContext{sources:&sources,allowed:&references,plan_root:root,work,observation,
+                used:&mut used,groups:&mut groups,bindings:&mut bindings,extent:&mut extent,cap};
+            let input=measurement_value(&row["input"],"/input",&mut context,b,0)?;
+            let output=measurement_value(&row["output"],"/output",&mut context,b,0)?;
+            if !input.is_object()||!output.is_object(){return Err("E_TYPE: actual measured contract role objects".into());}
+            observations.push(json!({"id":observation,"sourceWork":work,"partition":partition,"input":input,"output":output}));
+        }
+        if used!=references{return Err("E_EVIDENCE: declared original measurements differ from actual consumed source roots".into());}
+        let mut package=json!({"schema":"asterion.mechanism-observation/1","mechanism":id,"derivative":derivative,
+            "contract":contract,"inputs":declared["inputs"],"outputs":declared["outputs"],"observations":observations});
+        if let Some(contrasts)=declared.get("controlledInterventions"){package["controlledInterventions"]=contrasts.clone();}
+        measurement_copy_size(value_bytes(&package,cap,0)?,&mut extent,cap,b)?;
+        packages.push(MeasuredPackage{root,groups,package:Cow::Owned(package),references,bindings});
+    }
+    Ok((packages,extent))
+}
+
 // A checkpoint is a private candidate search frontier, not a proof.
 // The signed E09 work journal is its authority. The pure continuation
 // operation also accepts ordinary data, so never allow a resumed expression
@@ -1168,36 +1326,35 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     // lends only its free shared memory; work and cancellation remain shared.
     let extent=value_bytes(evidence,budget.limits.memory_bytes,0)?;
     let checkpoint_extent=value_bytes(prior,budget.limits.memory_bytes,0)?;
-    let ceiling=extent.checked_mul(8).and_then(|v|v.checked_add(32<<20))
+    let base_ceiling=extent.checked_mul(8).and_then(|v|v.checked_add(32<<20))
         .and_then(|v|v.checked_add(checkpoint_extent.checked_mul(3)?)).ok_or("E_LIMIT: induction workspace")?;
+    if base_ceiling>budget.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: bounded mechanism discovery workspace".into());}
+    let (packages,extracted_extent)=measured_packages(sources,id,derivative,contract,budget)?;
+    let ceiling=base_ceiling.checked_add(extracted_extent.checked_mul(2).ok_or("E_LIMIT: extracted measurement workspace")?).ok_or("E_LIMIT: induction workspace")?;
     if ceiling>budget.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: bounded mechanism discovery workspace".into());}
     budget.charge(extent.div_ceil(8)+1,0)?;
-    for source in sources{
+    let mut measurement_sources=BTreeSet::new();let mut measurement_bindings=Vec::new();
+    for measured in &packages{
         budget.check()?;
-        let record=&source["native"];
-        if source["epistemic"]!="retained-signed-native-source"{continue;}
-        let Some(package)=record.pointer("/payload/mechanismEvidence")else{continue;};
-        if package["mechanism"]!=id||package["derivative"]!=derivative{continue;}
-        let root=operative::field(source,"root")?;
-        if package["schema"]!="asterion.mechanism-observation/1"||&package["contract"]!=contract||
-            operative::digest("native-creator-evidence-record",record)?!=root||
-            source["rightsReceipt"].as_str().is_none_or(str::is_empty)||!roots.insert(root){
-            return Err("E_EVIDENCE: exact pinned mechanism observation and contract required".into());
-        }
+        let package=measured.package.as_ref();
+        let root=measured.root;
+        if !roots.insert(root){return Err("E_EVIDENCE: duplicate measured declaration root".into());}
+        measurement_sources.extend(measured.references.iter().cloned());
+        measurement_bindings.extend(measured.bindings.iter().cloned());
         let scope=(&package["inputs"],&package["outputs"]);
         if declaration.is_some_and(|d|d!=scope){return Err("E_EVIDENCE: conflicting observed mechanism scopes".into());}
         declaration=Some(scope);
-        let groups=source["groups"].as_array().filter(|g|!g.is_empty()).ok_or("E_EVIDENCE: independent source works")?;
+        let groups=&measured.groups;
         let rows=package["observations"].as_array().ok_or("E_EVIDENCE: actual mechanism observations")?;
         for row in rows{
             budget.branch()?;
             if samples.len()>=MAX_SAMPLES{return Err("E_RESOURCE_EXHAUSTED: mechanism observation count".into());}
             let selection=match operative::field(row,"partition")?{"fit"=>false,"selection"=>true,_=>return Err("E_EVIDENCE: mechanism partition".into())};
             let work=operative::field(row,"sourceWork")?;
-            if !groups.iter().any(|g|g.as_str()==Some(work)){return Err("E_EVIDENCE: observation outside granted source work".into());}
+            if !groups.contains(work){return Err("E_EVIDENCE: observation outside granted source work".into());}
             // Reject group leakage even where a source carries several aliases.
             for group in groups{
-                let group=group.as_str().filter(|g|!g.is_empty()).ok_or("E_EVIDENCE: source work group")?;
+                let group=group.as_str();
                 if group_split.insert(group,selection).is_some_and(|p|p!=selection){return Err("E_EVIDENCE: overlapping induction partitions".into());}
             }
             let name=operative::field(row,"id")?;
@@ -1260,15 +1417,18 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     }
     let scope=operative::digest("native-mechanism-search-scope/1",&json!({
         "mechanism":id,"derivative":derivative,"contract":contract,"inputs":input_fields,"outputs":output_fields,
-        "roots":roots,"partitions":group_split,"observationOrder":samples.iter().map(|s|json!([s.root,s.id,s.selection])).collect::<Vec<_>>()
+        "roots":roots,"measurementSourceRoots":measurement_sources,"measurementBindings":measurement_bindings,
+        "partitions":group_split,"observationOrder":samples.iter().map(|s|json!([s.root,s.id,s.selection])).collect::<Vec<_>>()
     }))?;
     let mut checkpoint=if prior.is_null(){
         json!({"schema":"asterion.mechanism-search/1","scope":scope,"mechanism":id,"derivative":derivative,
-            "sourceRoots":roots,"fieldCount":outs.len(),"nextField":0,"completed":[],"state":"searching",
+            "sourceRoots":roots,"measurementSourceRoots":measurement_sources,
+            "fieldCount":outs.len(),"nextField":0,"completed":[],"state":"searching",
             "canonicalWrite":false,"independentlyAccepted":false})
     }else{
         if prior["schema"]!="asterion.mechanism-search/1"||prior["scope"]!=scope||prior["mechanism"]!=id||
-            prior["derivative"]!=derivative||prior["sourceRoots"]!=json!(roots)||prior["fieldCount"]!=outs.len()||
+            prior["derivative"]!=derivative||prior["sourceRoots"]!=json!(roots)||
+            prior["measurementSourceRoots"]!=json!(measurement_sources)||prior["fieldCount"]!=outs.len()||
             prior["independentlyAccepted"]!=false||prior["canonicalWrite"]!=false{
             return Err("E_REBASE_REQUIRED: discovery checkpoint differs from exact observed mechanism scope".into());
         }
@@ -1401,7 +1561,8 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     // prevent admission, not be relegated to a descriptive warning.
     if controlled.iter().any(|w|w["supported"]!=true){return Err("E_FALSIFIED: measured controlled contrast refutes the induced mechanism".into());}
     result["induction"]=json!({"schema":"asterion.induced-mechanism/1","mechanism":id,"derivative":derivative,
-        "sourceRoots":roots,"sourceWorkPartitions":group_split,"measurements":witnesses,"constructionReplays":replays,
+        "sourceRoots":roots,"measurementSourceRoots":measurement_sources,"measurementBindings":measurement_bindings,
+        "sourceWorkPartitions":group_split,"measurements":witnesses,"constructionReplays":replays,
         "searchCheckpointDigest":checkpoint_digest,"searchScope":scope,
         "counterfactuals":interventions,"observedControlledContrasts":controlled,"independentlyAccepted":false,"canonicalWrite":false,
         "unresolved":["causal identifiability","unobserved-domain extrapolation","independent operative review"]});
@@ -1487,6 +1648,24 @@ mod discovery_fixtures{
         let paths=vec![json!("/force")];
         assert_eq!(controlled_input_paths(&a,&b,&paths,&ins,&mut budget)?,vec!["/force".to_owned()]);
         assert!(controlled_input_paths(&a,&confounded,&paths,&ins,&mut budget).is_err());
+        Ok(())
+    }
+    #[test]
+    fn signed_measurement_role_extracts_actual_original_observation_and_rejects_literals()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let root="original";let plan="declaration";let source=json!({"root":root,"sha256":root,"rightsReceipt":"granted","groups":["work"],
+            "native":{"epistemic":"inferred-from-observed-source","nativeResource":{"descriptor":{"sha256":root}},
+                "observations":{"measured":{"value":7}},"perception":{"namespace":"observer","revision":"revision","operation":"measure","receipt":{"actual":true}}}});
+        let sources=BTreeMap::from([(root.to_owned(),&source)]);
+        let allowed=BTreeSet::from([root.to_owned()]);let mut used=BTreeSet::new();let mut groups=BTreeSet::new();
+        let mut bindings=Vec::new();let mut extent=0;
+        let mut context=MeasurementContext{sources:&sources,allowed:&allowed,plan_root:plan,work:"work",observation:"row",
+            used:&mut used,groups:&mut groups,bindings:&mut bindings,extent:&mut extent,cap:1<<20};
+        let selected=measurement_value(&json!({"actual":{"sourceRoot":root,"pointer":"/native/observations/measured/value"}}),"/input",&mut context,&mut b,0)?;
+        assert_eq!(selected,json!({"actual":7}));
+        assert!(measurement_value(&json!({"actual":99}),"/output",&mut context,&mut b,0).is_err());
+        assert!(measurement_value(&json!({"sourceRoot":root,"pointer":"/native/perception/receipt"}),"/output",&mut context,&mut b,0).is_err());
+        assert!(measurement_value(&json!({"sourceRoot":"ungranted","pointer":"/native/observations/measured/value"}),"/output",&mut context,&mut b,0).is_err());
         Ok(())
     }
     #[test]
