@@ -156,7 +156,19 @@ fn resource_bytes(frame:&Value,cap:usize,b:&mut Budget,c:&AtomicBool)->Result<Ve
     }
     Ok(data)
 }
+const fn png_crc_table()->[u32;256]{
+    let mut table=[0;256];let mut byte=0;
+    while byte<table.len(){
+        let mut value=byte as u32;let mut bit=0;
+        while bit<8{value=if value&1!=0{(value>>1)^0xedb8_8320}else{value>>1};bit+=1;}
+        table[byte]=value;byte+=1;
+    }
+    table
+}
+const PNG_CRC:[u32;256]=png_crc_table();
+
 pub(crate) fn admit_authored_png(raw:&[u8],width:u32,height:u32,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if !raw.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("E_TYPE: retained phase PNG signature".into());}
     let mut at=8usize;
     let mut stage=0;
     while at<raw.len(){
@@ -165,6 +177,14 @@ pub(crate) fn admit_authored_png(raw:&[u8],width:u32,height:u32,b:&mut Budget,c:
         let length=usize::try_from(u32::from_be_bytes(raw[at..at+4].try_into()?))?;
         let end=head.checked_add(length).filter(|n|*n<=raw.len()).ok_or("E_TRUNCATED: actual phase PNG chunk payload")?;
         let next=end.checked_add(4).filter(|n|*n<=raw.len()).ok_or("E_TRUNCATED: actual phase PNG chunk checksum")?;
+        let mut crc=!0u32;
+        for band in raw[at+4..end].chunks(1<<16){
+            b.charge(u64::try_from(band.len())?.checked_mul(3).ok_or("E_LIMIT: retained PNG integrity work")?,c)?;
+            for &byte in band{crc=PNG_CRC[((crc as u8)^byte)as usize]^(crc>>8);}
+        }
+        if !crc!=u32::from_be_bytes(raw[end..next].try_into()?){
+            return Err("E_INTEGRITY: actual retained authored PNG chunk CRC".into());
+        }
         let value=&raw[head..end];
         match (&raw[at+4..head],stage){
             (b"IHDR",0)if value.len()==13&&value[..4]==width.to_be_bytes()&&value[4..8]==height.to_be_bytes()
@@ -328,6 +348,17 @@ mod tests{
         assert_eq!(RasterPhase::new(half,2*half).pixel(controls),[0,2,4,255]);
         assert_eq!(RasterPhase::new(half-1,2*half).pixel(controls),[0,1,3,255]);
         assert_eq!(RasterPhase::new(half+1,2*half).pixel(controls),[1,2,4,255]);
+    }
+
+    #[test]
+    fn pinned_retained_source_needs_valid_png_chunk_checksums_including_the_trailer(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let authentic=crate::owned_codec::png(&[1,2,3,255],1,1).unwrap();
+        assert!(admit_authored_png(&authentic,1,1,&mut b,&c).is_ok());
+        for off in [41,authentic.len()-1]{
+            let mut changed=authentic.clone();changed[off]^=1;
+            assert!(admit_authored_png(&changed,1,1,&mut b,&c).unwrap_err().to_string().contains("chunk CRC"));
+        }
     }
 
     #[test]

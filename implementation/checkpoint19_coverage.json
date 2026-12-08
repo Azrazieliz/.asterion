@@ -21368,7 +21368,8 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "dc290ead059a9b555bac69b2f412763d410abc64",
+      "current_verified_checkpoint_before_source_update": "0491420b99b65f3ca72fc4026c51247166456208",
+      "exact_rational_planar_phase_quantization": "0491420b99b65f3ca72fc4026c51247166456208",
       "both_incident_originals_reobserved_at_corrected_character_seams": "dc290ead059a9b555bac69b2f412763d410abc64",
       "native_transmitting_rgb_interfaces": "66bba85ef80bb99380a21546baa72f48c7eb16af",
       "directed_k01_heldout_quaternion_skin_sweep": "517acacf2549f1e5cd4cc3278ee49a5eb7ca689d",

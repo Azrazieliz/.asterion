@@ -3283,3 +3283,15 @@ pixels still retain their original bytes. The future source explicitly
 distinguishes ties and both sides of a tie with a denominator above the
 binary64 resolution. This is authored phase replay, not independently
 learned timing or conventional repeated-playback equivalence.
+
+### D24 retained APNG input integrity and interrupted grants
+
+Native phase reopens now admit only complete authored PNGs with every
+CRC correct, including color interpretation and IEND; a matching
+claimed content hash is not a PNG validity proof. The retained APNG
+assembler invokes that same native input admission before decoding and
+independently comparing assembled data. Both assembly and nested
+readback release precisely their local live reservations on error or
+cancellation while preserving already observed work/read charges.
+Future source covers corrupted source chunks and interrupted nested
+reservations. No D24 runtime or product gate is asserted.

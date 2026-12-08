@@ -134,7 +134,7 @@
     {
       "id": "ASRC-013",
       "scope": "D01-D29/G01-G17",
-      "defect": "Complete frozen end-to-end recipes and protected evidence/process/offline/device-recovery instruments for every existing observable and stratum; already authored numerical reference instruments are not end-to-end acceptance.",
+      "defect": "Within D24 source, retained authored PNG byte checks now include every chunk CRC before independent APNG assembly comparison. APNG assembly and readback restore the original live-memory grant on failure or cancellation and retain observed decoder work. Complete frozen end-to-end recipes and protected evidence/process/offline/device-recovery instruments for every existing observable and stratum; already authored numerical reference instruments are not end-to-end acceptance.",
       "paths": [
         "asterion/owned/native_experiments.py",
         "asterion/owned/full_product_validation.py",

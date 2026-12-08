@@ -34,6 +34,18 @@ fn png_span(bytes:&[u8],offset:usize)->Result<(&[u8],&[u8],usize)>{
     Ok((&header[4..8],&bytes[head..end],next))
 }
 
+// Release an operation-local grant on every Result path, without
+// refunding shared work/reads already consumed by that operation.
+fn with_decode_reservation<'a,T>(b:&mut Budget<'a>,bytes:u64,minimum:u64,
+    f:impl FnOnce(&mut Budget<'a>)->Result<T>)->Result<T>{
+    let prior=b.limits.memory_bytes;
+    b.limits.memory_bytes=prior.checked_sub(bytes).filter(|left|*left>=minimum)
+        .ok_or("E_RESOURCE_EXHAUSTED: simultaneously retained APNG workspace")?;
+    let result=f(b);
+    b.limits.memory_bytes=prior;
+    result
+}
+
 fn encode_movie(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     let media=&inputs["media"];
     if media["schema"]!="asterion.native-animation-frames/1"||media["plays"]!=1{
@@ -125,62 +137,66 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     control[4..].copy_from_slice(&play_count.to_be_bytes());chunk(&mut writer,b"acTL",&[],&control,b)?;
     let mut sequence=0;
     let reference_resident=u64::try_from(frames.len().checked_mul(64).ok_or("E_LIMIT: APNG frame proofs")?)?;
-    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(reference_resident)
-        .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: retained APNG proof rows")?;
-    let mut reference_digests=Vec::new();reference_digests.try_reserve_exact(frames.len())?;
-    for(index,row)in frames.iter().enumerate(){
-        if count(&row["index"])?!=index{return Err("E_INTEGRITY: ordered nonduplicated animation frames".into());}
-        let handle=&row["retained"];let actual=binding.actual_handle(handle)?;
-        if actual.media_type!="image/png"||actual.bytes==0||actual.bytes>u64::try_from(frame_cap)?{
-            return Err("E_TYPE: bounded retained still PNG required".into());
-        }
-        let bytes=binding.read(field(handle,"artifact")?,0,actual.bytes,b)?;
-        b.charge(u64::try_from(bytes.len())?.div_ceil(16)+1,0)?;
-        if format!("{:x}",Sha256::digest(&bytes))!=actual.sha256{return Err("E_INTEGRITY: actual recovered frame content hash".into());}
-        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("E_TYPE: retained frame PNG signature".into());}
-        let(kind,raw,mut cursor)=png_span(&bytes,8)?;
-        if kind!=b"IHDR"||raw!=header.as_slice(){return Err("E_TYPE: expected complete noninterlaced native RGBA8 frame".into());}
-        let memory=b.limits.memory_bytes.checked_sub(u64::try_from(bytes.capacity())?)
-            .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous PNG and task stream working set")?;
-        let mut decoder=crate::owned_inference::Budget::new(memory,b.limits.work.saturating_sub(b.work));
-        let decoded=crate::owned_video::decode_image(&bytes,image::ImageFormat::Png,pixels,pixels,Some(canvas),&mut decoder,b.cancellation());
-        b.charge(decoder.work,0)?;
-        let decoded=decoded?;
-        if decoded.dimensions()!=canvas{return Err("E_INTEGRITY: retained presented frame extent".into());}
-        drop(decoded);
-        let(n,d)=crate::owned_codec::rational(&row["duration"])?;
-        let mut timing=[0u8;26];
-        timing[..4].copy_from_slice(&take_sequence(&mut sequence)?);
-        timing[4..12].copy_from_slice(&header[..8]);
-        timing[20..22].copy_from_slice(&u16::try_from(n).map_err(|_|"E_RANGE: exact APNG delay numerator")?.to_be_bytes());
-        timing[22..24].copy_from_slice(&u16::try_from(d).map_err(|_|"E_RANGE: exact APNG delay denominator")?.to_be_bytes());
-        chunk(&mut writer,b"fcTL",&[],&timing,b)?;
-        let mut saw_data=false;
-        let mut saw_color=false;
-        let mut source_compressed=Sha256::new();
-        loop{
-            b.charge(1,0)?;
-            let(kind,data,next)=png_span(&bytes,cursor)?;cursor=next;
-            match kind{
-                b"sRGB" if !saw_data&&!saw_color&&data==&[0]=>{saw_color=true;}
-                b"IDAT" if saw_color=>{
-                    saw_data=true;source_compressed.update(data);
-                    if index==0{chunk(&mut writer,b"IDAT",&[],data,b)?;}
-                    else{chunk(&mut writer,b"fdAT",&take_sequence(&mut sequence)?,data,b)?;}
-                }
-                b"IEND" if saw_data&&data.is_empty()&&cursor==bytes.len()=>break,
-                _=>return Err("E_TYPE: unexpected retained frame chunks; refused to change image interpretation".into()),
+    let receipt=with_decode_reservation(b,reference_resident,16<<20,|b|{
+        let mut reference_digests=Vec::new();reference_digests.try_reserve_exact(frames.len())?;
+        for(index,row)in frames.iter().enumerate(){
+            if count(&row["index"])?!=index{return Err("E_INTEGRITY: ordered nonduplicated animation frames".into());}
+            let handle=&row["retained"];let actual=binding.actual_handle(handle)?;
+            if actual.media_type!="image/png"||actual.bytes==0||actual.bytes>u64::try_from(frame_cap)?{
+                return Err("E_TYPE: bounded retained still PNG required".into());
             }
+            let bytes=binding.read(field(handle,"artifact")?,0,actual.bytes,b)?;
+            b.charge(u64::try_from(bytes.len())?.div_ceil(16)+1,0)?;
+            if format!("{:x}",Sha256::digest(&bytes))!=actual.sha256{return Err("E_INTEGRITY: actual recovered frame content hash".into());}
+            if !bytes.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("E_TYPE: retained frame PNG signature".into());}
+            let(kind,raw,mut cursor)=png_span(&bytes,8)?;
+            if kind!=b"IHDR"||raw!=header.as_slice(){return Err("E_TYPE: expected complete noninterlaced native RGBA8 frame".into());}
+            let memory=b.limits.memory_bytes.checked_sub(u64::try_from(bytes.capacity())?)
+                .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous PNG and task stream working set")?;
+            let mut decoder=crate::owned_inference::Budget::new(memory,b.limits.work.saturating_sub(b.work));
+            let decoded=(||->Result<_>{
+                let c=b.cancellation();
+                crate::owned_animation_phase_replay::admit_authored_png(&bytes,canvas.0,canvas.1,&mut decoder,c)?;
+                crate::owned_video::decode_image(&bytes,image::ImageFormat::Png,pixels,pixels,Some(canvas),&mut decoder,c)
+            })();
+            b.record_observed(decoder.work,0,true)?;
+            let decoded=decoded?;
+            if decoded.dimensions()!=canvas{return Err("E_INTEGRITY: retained presented frame extent".into());}
+            drop(decoded);
+            let(n,d)=crate::owned_codec::rational(&row["duration"])?;
+            let mut timing=[0u8;26];
+            timing[..4].copy_from_slice(&take_sequence(&mut sequence)?);
+            timing[4..12].copy_from_slice(&header[..8]);
+            timing[20..22].copy_from_slice(&u16::try_from(n).map_err(|_|"E_RANGE: exact APNG delay numerator")?.to_be_bytes());
+            timing[22..24].copy_from_slice(&u16::try_from(d).map_err(|_|"E_RANGE: exact APNG delay denominator")?.to_be_bytes());
+            chunk(&mut writer,b"fcTL",&[],&timing,b)?;
+            let mut saw_data=false;
+            let mut saw_color=false;
+            let mut source_compressed=Sha256::new();
+            loop{
+                b.charge(1,0)?;
+                let(kind,data,next)=png_span(&bytes,cursor)?;cursor=next;
+                match kind{
+                    b"sRGB" if !saw_data&&!saw_color&&data==&[0]=>{saw_color=true;}
+                    b"IDAT" if saw_color=>{
+                        saw_data=true;source_compressed.update(data);
+                        if index==0{chunk(&mut writer,b"IDAT",&[],data,b)?;}
+                        else{chunk(&mut writer,b"fdAT",&take_sequence(&mut sequence)?,data,b)?;}
+                    }
+                    b"IEND" if saw_data&&data.is_empty()&&cursor==bytes.len()=>break,
+                    _=>return Err("E_TYPE: unexpected retained frame chunks; refused to change image interpretation".into()),
+                }
+            }
+            reference_digests.push(<[u8;32]>::from(source_compressed.finalize()));
         }
-        reference_digests.push(<[u8;32]>::from(source_compressed.finalize()));
-    }
-    chunk(&mut writer,b"IEND",&[],&[],b)?;
-    let receipt=observe_assembly(&mut writer,canvas,play_count,frames,&reference_digests,b)?;
-    drop(reference_digests);b.limits.memory_bytes+=reference_resident;
+        chunk(&mut writer,b"IEND",&[],&[],b)?;
+        observe_assembly(&mut writer,canvas,play_count,frames,&reference_digests,b)
+    })?;
     let reference=writer.finish(b)?;
     Ok(json!({"bytes":reference,"sha256":reference["sha256"],"mime":"image/apng","format":"apng",
         "metadata":{"extent":[width,height],"frameCount":frames.len(),"plays":play_count,"exactRationalDelays":true,
-            "sourceFramesReopened":true,"byteObservation":receipt,"artisticAcceptance":"pending"}}))
+            "sourceFramesReopened":true,"sourcePngChunkChecksumsVerified":true,
+            "byteObservation":receipt,"artisticAcceptance":"pending"}}))
 }
 
 #[cfg(test)]
@@ -208,8 +224,7 @@ fn observe_assembly(writer:&mut TaskOutputWriter,canvas:(u32,u32),plays:u32,rows
 }
 fn observe_apng(length:u64,mut read:impl FnMut(u64,&mut[u8],&mut Budget<'_>)->Result<()>,canvas:(u32,u32),plays:u32,
     rows:&[Value],expected:&[[u8;32]],b:&mut Budget<'_>)->Result<Value>{
-    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(1<<16).ok_or("E_RESOURCE_EXHAUSTED: APNG observation buffer")?;
-    let result=(||->Result<Value>{
+    with_decode_reservation(b,1<<16,0,|b|{
         let mut marker=[0u8;8];
         read(0,&mut marker,b)?;
         if marker!=*b"\x89PNG\r\n\x1a\n"{return Err("E_EXPORT: readback APNG signature".into());}
@@ -296,9 +311,7 @@ fn observe_apng(length:u64,mut read:impl FnMut(u64,&mut[u8],&mut Budget<'_>)->Re
         if !ended{return Err("E_TRUNCATED: actual APNG readback trailer".into());}
         Ok(json!({"complete":true,"frames":rows.len(),"loopCount":plays,"clock":"exact-rational",
             "rgba":"equivalent to independently reopened retained PNGs; identical IDAT stream, color, full source layer and no disposal"}))
-    })();
-    b.limits.memory_bytes+=1<<16;
-    result
+    })
 }
 
 #[cfg(test)]
@@ -330,6 +343,31 @@ mod readback_tests{
         }
         append(b"IEND",&[]);(bytes,hashes)
     }
+    #[test]
+    fn cancelled_nested_readback_releases_only_live_apng_storage(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&cancel);
+        let result=with_decode_reservation(&mut b,8192,16<<20,|outer|{
+            assert_eq!(outer.limits.memory_bytes,(32<<20)-8192);
+            let interrupted=with_decode_reservation(outer,1<<16,0,|inner|{
+                assert_eq!(inner.limits.memory_bytes,(32<<20)-8192-(1<<16));
+                inner.charge(137,4)?;
+                cancel.store(true,std::sync::atomic::Ordering::Release);
+                // A decoder that stops at its next cancellation boundary
+                // must still record work it finished before observing it.
+                inner.record_observed(9,0,true)?;
+                inner.check()
+            });
+            assert_eq!(outer.limits.memory_bytes,(32<<20)-8192);
+            interrupted
+        });
+        assert!(result.unwrap_err().to_string().contains("E_CANCELLED"));
+        assert_eq!(b.limits.memory_bytes,32<<20);
+        assert_eq!(b.work,146);
+        assert_eq!(b.read_bytes,4);
+    }
+
     #[test]
     fn actual_stream_readback_rejects_retimed_frames_even_with_valid_chunk_checksums(){
         let cancel=AtomicBool::new(false);
