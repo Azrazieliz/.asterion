@@ -51,6 +51,32 @@ pub(crate) fn affine_common_plane(base:[Point;6],slope:[Point;6],b:&mut Budget,c
     b.release(EXACT_SCRATCH);result
 }
 
+/// Prove all four actual endpoints remain on one common line under
+/// one independent basis field. The line may translate, while all
+/// relative offsets stay along the exact baseline direction.
+pub(crate) fn common_line_axis(base:[Point;4],slope:[Point;4],b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
+    if base.iter().chain(&slope).flatten().any(|v|!v.is_finite()){return Ok(None);}
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<Option<usize>>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let exponent=exponent(base.into_iter().chain(slope).flatten());
+        let origin=a.vector(base[0],exponent)?;let end=a.vector(base[1],exponent)?;
+        let direction=a.vector_sub(&end,&origin)?;
+        let Some(axis)=direction.iter().position(|v|v.sign()!=Sign::NoSign)else{return Ok(None);};
+        let displacement=a.vector(slope[0],exponent)?;
+        for (point,slope) in base.into_iter().zip(slope){
+            let next=a.vector(point,exponent)?;let offset=a.vector_sub(&next,&origin)?;
+            let rate=a.vector(slope,exponent)?;let relative=a.vector_sub(&rate,&displacement)?;
+            if a.cross(&direction,&offset)?.iter().any(|v|v.sign()!=Sign::NoSign)||
+                a.cross(&direction,&relative)?.iter().any(|v|v.sign()!=Sign::NoSign){
+                return Ok(None);
+            }
+        }
+        Ok(Some(axis))
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 /// Every per-vertex coefficient stays tangent to the independently fixed
 /// base normal, apart from one common normal translation across both sheets.
 pub(crate) fn common_plane_shift(base:[Point;6],slope:[Point;6],b:&mut Budget,c:&AtomicBool)->Result<bool>{

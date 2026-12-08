@@ -983,6 +983,14 @@ continuation. No other branch is merged or changed.
   mapped source pixel/error patch, not just its center, with fit and
   held-out rays. The returned relation is candidate-only. Fixture not run.
 
+- E04 now independently proves a supported class of continuous moving
+  zero-thickness edge grazing. Actual native expression bases must preserve
+  a common exact line, directed finite endpoints must overlap throughout
+  the cell, and the two open face domains must oppose. A source-bound
+  unilateral law is still necessary to admit the resulting contact.
+  Relative rotating/non-collinear contacts and load transfer remain open.
+  Future source fixture authored; not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
