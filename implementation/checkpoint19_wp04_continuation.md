@@ -457,6 +457,14 @@ continuation. No other branch is merged or changed.
   enclosures. World broadphase/raster checks stay in world coordinates, and a
   zero relative gap still does not authorize or compute load transfer.
 
+- K01 hidden-patch construction now supports opt-in linear diffuse color
+  from the exact same signed observation rows (never caller-supplied values).
+  An independent held-out partition measures color separately from geometry.
+  The native field exposes actual barycentric samples over the inferred
+  surface; failed appearance is unresolved without discarding valid geometry.
+  Arbitrary textures, detailed hidden material response and evidence
+  acquisition from general images are still outside this bounded route.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

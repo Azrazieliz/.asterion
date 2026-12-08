@@ -16,6 +16,41 @@ fn tuple<const N:usize>(v:&Value)->Result<[f64;N]>{
 fn norm(delta:[f64;3])->f64{delta[0].hypot(delta[1]).hypot(delta[2])}
 fn pending(reason:&str,detail:Value)->Value{json!({"state":"unresolved","reason":reason,"details":detail,"representation":null,"canonicalMutation":false})}
 
+fn harmonic<const N:usize>(values:&mut [[f64;N]],moving:&[usize],boundary:&BTreeSet<usize>,
+    adjacency:&[BTreeMap<usize,f64>],maximum:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    let mut center=[0.;N];let divisor=boundary.len()as f64;
+    for j in boundary{for k in 0..N{center[k]+=values[*j][k]/divisor;}}
+    for i in moving{values[*i]=center;}
+    let estimate=|i:usize,values:&[[f64;N]],b:&mut Budget|->Result<[f64;N]>{
+        b.charge(u64::try_from(adjacency[i].len())?.checked_mul(32).ok_or("E_LIMIT: actual surface solve work")?,c)?;
+        let sum=adjacency[i].values().sum::<f64>();
+        if !sum.is_finite()||sum<=0.{return Err("E_NUMERIC: actual positive patch operator row".into());}
+        let mut estimate=[0.;N];
+        for (j,w) in &adjacency[i]{for k in 0..N{estimate[k]+=values[*j][k]*(w/sum);}}
+        if estimate.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: actual patch estimate is not finite".into());}
+        Ok(estimate)
+    };
+    for _ in 0..maximum{
+        for i in moving{let value=estimate(*i,values,b)?;values[*i]=value;}
+        let mut worst=0f64;
+        for i in moving{
+            let value=estimate(*i,values,b)?;
+            let distance=(0..N).fold(0f64,|norm,k|norm.hypot(value[k]-values[*i][k]));
+            worst=worst.max(distance);
+        }
+        if worst<=tolerance{return Ok(Some(worst));}
+    }
+    Ok(None)
+}
+fn diffuse_albedo(v:&Value)->Result<[f64;3]>{
+    let value=tuple::<3>(&v["rgb"])?;
+    if v["schema"]!="asterion.character-calibrated-diffuse/1"||v["colorSpace"]!="linear-srgb"||
+        v["kind"]!="diffuse-albedo"||value.iter().any(|x|!(0. ..=1.).contains(x)){
+        return Err("E_TYPE: actual calibrated linear diffuse observation".into());
+    }
+    Ok(value)
+}
+
 pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     if request["schema"]!="asterion.character-hidden-surface/1"||request["units"]!="m"||
@@ -35,6 +70,14 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let total=vertices.len().checked_mul(1536).and_then(|n|n.checked_add(faces.len().checked_mul(768)?))
         .and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: Character patch and evidence working memory")?;
     b.reserve(u64::try_from(total)?)?;
+    let infer_appearance=request["inferAppearance"]==true;
+    let appearance_policy=if infer_appearance{Some((positive(policy,"maximumAppearanceEquationError")?,
+        positive(policy,"maximumHeldoutAppearanceError")?))}else{None};
+    let mut appearance=if infer_appearance{vec![[0.;3];vertices.len()]}else{Vec::new()};
+    let mut appearance_checks=BTreeMap::new();let mut calibration:Option<&str>=None;
+    let mut appearance_reason=if infer_appearance{"independent-calibration-unavailable"}else{"not-requested"};
+    let mut appearance_ready=infer_appearance;
+    let mut appearance_worst=0f64;
     let mut chart=Vec::new();chart.try_reserve_exact(vertices.len())?;
     let mut positions=Vec::new();positions.try_reserve_exact(vertices.len())?;
     let mut locked=vec![false;vertices.len()];
@@ -61,6 +104,17 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
             Some("check")=>{positions.push([0.;3]);check.insert(i,(observed,root));check_works.insert(work);&mut check_capture}
             _=>return Err("E_TYPE: explicit patch boundary, heldout support or occlusion".into()),
         };
+        if infer_appearance{
+            let observation=&vertex["appearance"];
+            let pin=observation["calibration"].as_str().filter(|pin|!pin.is_empty()&&pin.len()<=256);
+            match pin{
+                Some(pin) if calibration.is_none_or(|current|current==pin)=>{
+                    calibration=Some(pin);let value=diffuse_albedo(observation)?;
+                    if locked[i]{appearance[i]=value;}else{appearance_checks.insert(i,(value,root));}
+                }
+                _=>{appearance_ready=false;}
+            }
+        }
         for source in lineage{
             let original=source.as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: known original metric capture lineage")?;
             b.charge(u64::try_from(original.len())?.checked_add(128).ok_or("E_LIMIT: capture lineage work")?,c)?;
@@ -121,30 +175,18 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
             if crate::native_geometry::orientation_2d([chart[a],chart[z],chart[i]],b,c)?!=Ordering::Equal{spans=true;break;}
         }
         if !spans{return Ok(pending("collinear-boundary-support",json!({"start":start}))); }
-        // Stable vertex order and positive weights make the extension
-        // deterministic. Center initial values within actual fit support.
+        // Fitting and held-out verification use the same positive operator;
+        // the independently observed check rows never become Dirichlet anchors.
         moving.sort_unstable();
-        let mut center=[0.;3];let divisor=boundary.len()as f64;
-        for j in &boundary{for k in 0..3{center[k]+=positions[*j][k]/divisor;}}
-        for i in &moving{positions[*i]=center;}
-        let estimate=|i:usize,positions:&[[f64;3]],b:&mut Budget|->Result<[f64;3]>{
-            b.charge(u64::try_from(adjacency[i].len())?.checked_mul(32).ok_or("E_LIMIT: actual surface solve work")?,c)?;
-            let sum=adjacency[i].values().sum::<f64>();
-            if !sum.is_finite()||sum<=0.{return Err("E_NUMERIC: actual positive patch operator row".into());}
-            let mut estimate=[0.;3];
-            for (j,w) in &adjacency[i]{for k in 0..3{estimate[k]+=positions[*j][k]*(w/sum);}}
-            if estimate.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: actual patch estimate is not finite".into());}
-            Ok(estimate)
-        };
-        let mut converged=false;
-        for _ in 0..max_steps{
-            for i in &moving{let updated=estimate(*i,&positions,b)?;positions[*i]=updated;}
-            let mut worst=0f64;
-            for i in &moving{let p=estimate(*i,&positions,b)?;
-                worst=worst.max(norm(std::array::from_fn(|k|p[k]-positions[*i][k])));}
-            if worst<=residual_limit{converged=true;break;}
+        if harmonic(&mut positions,&moving,&boundary,&adjacency,max_steps,residual_limit,b,c)?.is_none(){
+            return Ok(pending("bounded-surface-equation-defect",json!({"start":start})));
         }
-        if !converged{return Ok(pending("bounded-surface-equation-defect",json!({"start":start}))); }
+        if let Some((limit,_))=appearance_policy.filter(|_|appearance_ready){
+            match harmonic(&mut appearance,&moving,&boundary,&adjacency,max_steps,limit,b,c)?{
+                Some(error)=>appearance_worst=appearance_worst.max(error),
+                None=>{appearance_ready=false;appearance_reason="bounded-appearance-equation-defect";}
+            }
+        }
         checked_components+=1;
     }
     if checked_components==0{return Ok(pending("no-requested-unobserved-patch",Value::Null));}
@@ -167,13 +209,29 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let tree=crate::native_geometry::Bvh::build(incidence.len(),4,|i|Ok(incidence[i].map(|j|positions[j])),b,c)?;
     let(tested,overlap)=tree.surface_intersections(&incidence,count(policy,"maximumValidationPairs")?,1,b,c)?;
     if !overlap.is_empty(){return Ok(pending("inferred-surface-self-intersection",json!({"facePair":overlap[0]})));}
+    let mut checked_appearance=Vec::new();
+    if let Some((_,limit))=appearance_policy.filter(|_|appearance_ready){
+        for (i,(known,root)) in &appearance_checks{
+            b.charge(32,c)?;
+            let error=norm(std::array::from_fn(|k|appearance[*i][k]-known[k]));
+            if !error.is_finite()||error>limit{appearance_ready=false;appearance_reason="independent-diffuse-appearance-disagrees";break;}
+            checked_appearance.push(json!({"vertex":i,"source":root,"linearRgbError":error}));
+        }
+        if checked_appearance.is_empty(){appearance_ready=false;}
+    }
+    let field=if appearance_ready{json!({"schema":"asterion.character-surface-appearance/1","kind":"vertex-diffuse-albedo",
+        "colorSpace":"linear-srgb","calibration":calibration,"valuePerVertex":appearance,
+        "interpolation":"barycentric","inferredVerticesNeverObserved":true,"observedBoundary":locked})}else{Value::Null};
     let mut out=json!({"state":"inferred-supported-candidate","method":"positive-metric-chart-Dirichlet-extension",
         "canonicalMutation":false,"heldout":checks,"connectedUnknownRegions":checked_components,
         "inputAuthority":"arithmetic over supplied observations; exact signed record binding is checked by the enrolled K01 operation",
         "independentSurfaceObservation":{"nondegenerateFaces":faces.len(),"exactTestedPairs":tested,"selfIntersection":false},
         "representation":{"frame":request["frame"],"units":"m","faces":faces,"uv":chart,"vertices":positions,
             "vertexIds":vertices.iter().map(|v|&v["id"]).collect::<Vec<_>>(),
-            "observedBoundary":locked,"sourceEvidence":fit_roots,"inferredVerticesNeverObserved":true}});
+            "observedBoundary":locked,"sourceEvidence":fit_roots,"inferredVerticesNeverObserved":true,"appearance":field}});
+    out["appearanceVerification"]=json!({"state":if appearance_ready{"inferred-supported-candidate"}else{appearance_reason},
+        "maximumIndependentEquationResidual":if appearance_ready{Some(appearance_worst)}else{None},
+        "heldout":checked_appearance,"canonicalMutation":false});
     out["uncertainty"]=json!({"observedResidualToleranceMetres":residual_limit,"heldoutScope":"separate exact source; not a confidence guarantee for occluded interiors"});
     Ok(out)
 }
@@ -205,4 +263,33 @@ mod tests{
         assert_eq!(unsupported["reason"],"independent-surface-geometry-disagrees");
         assert!(unsupported["representation"].is_null());
     }
+
+    #[test]
+    fn heldout_calibrated_diffuse_disagreement_does_not_replace_valid_geometry(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let witness=|id,chart,position,visibility,source,rgb|json!({"id":id,"chart":chart,"position":position,"visibility":visibility,
+            "evidence":source,"sourceWork":format!("work-{source}"),"captureLineage":[format!("capture-{source}")],
+            "appearance":{"schema":"asterion.character-calibrated-diffuse/1","kind":"diffuse-albedo","colorSpace":"linear-srgb",
+                "calibration":"pinned-calibration","rgb":rgb}});
+        let mut input=json!({"schema":"asterion.character-hidden-surface/1","frame":"part","units":"m","inferAppearance":true,
+            "vertices":[witness("a",[0.,0.],[0.,0.,1.],"boundary","fit",[0.,0.,0.]),
+                witness("b",[1.,0.],[1.,0.,1.],"boundary","fit",[1.,0.,0.]),
+                witness("c",[1.,1.],[1.,1.,1.],"boundary","fit",[1.,0.,0.]),
+                witness("d",[0.,1.],[0.,1.,1.],"boundary","fit",[0.,0.,0.]),
+                witness("center",[0.5,0.5],[0.5,0.5,1.],"check","check",[0.5,0.,0.])],
+            "faces":[[0,1,4],[1,2,4],[2,3,4],[3,0,4]]});
+        let policy=json!({"evidence":["fit","check"],"maximumIterations":64,"maximumVertices":16,
+            "maximumFaces":16,"maximumEquationErrorMetres":1e-8,"maximumHeldoutErrorMetres":1e-4,
+            "minimumChartEdge":0.001,"minimumBoundaryAnchors":3,"maximumValidationPairs":64,
+            "maximumAppearanceEquationError":1e-8,"maximumHeldoutAppearanceError":1e-4});
+        let result=complete(&input,&policy,&mut b,&c).unwrap();
+        assert_eq!(result["appearanceVerification"]["state"],"inferred-supported-candidate");
+        assert!((result["representation"]["appearance"]["valuePerVertex"][4][0].as_f64().unwrap()-0.5).abs()<1e-8);
+        input["vertices"][4]["appearance"]["rgb"]=json!([0.75,0.,0.]);
+        let result=complete(&input,&policy,&mut b,&c).unwrap();
+        assert_eq!(result["state"],"inferred-supported-candidate");
+        assert_eq!(result["appearanceVerification"]["state"],"independent-diffuse-appearance-disagrees");
+        assert!(result["representation"]["appearance"].is_null());
+    }
+
 }

@@ -1,5 +1,5 @@
 """Install an independently sourced, explicitly inferred K01 patch operation."""
-from .knowledge_providers import (At, Both, C, Call, G, I, L, Len, Map, Merge, Program, Q, R, Require, T, V,
+from .knowledge_providers import (A, At, Both, C, Call, Filter, G, I, L, Len, Map, Merge, Program, Q, R, Require, T, V, Z,
     fail, finite, ordinary_contract)
 from .owned.production_native import scoped_request
 from .owned.resolver_native import const, get
@@ -28,9 +28,27 @@ def completion_program(policy, witnesses):
             Q("eq",Len(G(row,"/position")),C(3)),T(Q("eq",G(vertex,"/position",C(None)),C(None)),C(True),
                 Q("eq",G(vertex,"/position"),G(row,"/position")))),C(True),"caller-position-is-not-the-actual-authorized-metric-observation")),
     ],Merge(vertex,R(position=G(row,"/position"),sourceWork=G(source,"/sourceWork"),captureLineage=G(source,"/captureLineage"),
-        observationRevision=G(source,"/acquisitionRevision"),observationState=G(source,"/epistemic")))))
+        observationRevision=G(source,"/acquisitionRevision"),observationState=G(source,"/epistemic"),
+        appearance=T(Q("eq",G(request,"/inferAppearance",C(False)),C(True)),G(row,"/calibratedAppearance",C(None)),C(None))))))
     define("bind",["vertex","request"],T(Q("eq",G(vertex,"/visibility"),C("occluded")),vertex,
         Call("completion.validate",vertex,Call("completion.load",G(vertex,"/evidence")),request)))
+    sample, mesh = V("sample"), V("mesh")
+    weights=G(sample,"/barycentric")
+    sum_=lambda values: G({"op":"numeric.sum","values":values},"/value")
+    face=G(sample,"/face")
+    mode=G(mesh,"/appearance",C(None))
+    unit_weights=Filter(weights,Both(Q("ge",V("item"),C(0.)),Q("le",V("item"),C(1.))))
+    valid=Both(Q("ge",face,C(0)),Q("lt",face,Len(G(mesh,"/faces"))),
+        Q("eq",Z("rem",face,C(1)),C(0)),Q("eq",Len(weights),C(3)),Q("eq",Len(unit_weights),C(3)),
+        Q("le",A("abs",A("sub",sum_(weights),C(1.))),C(1e-12)))
+    vertex_color=At(G(mode,"/valuePerVertex"),At(V("vertices"),V("corner")))
+    channel=sum_(Map(C([0,1,2]),A("mul",At(weights,V("corner")),At(vertex_color,V("channel"))),"corner"))
+    define("sample-appearance",["mesh","sample"],L([
+        ("limit",Require(valid,C(True),"actual-admitted-surface-face-and-barycentric-sample")),
+        ("vertices",At(G(mesh,"/faces"),face)),
+    ],T(Q("eq",mode,C(None)),R(face=face,state=C("appearance-unresolved"),rgb=C(None)),
+        R(face=face,state=C("inferred-surface-diffuse"),colorSpace=G(mode,"/colorSpace"),
+            rgb=Map(C([0,1,2]),channel,"channel")))))
     measured = V("measured")
     return Program(L([
         ("request",I("/request")),
@@ -38,8 +56,13 @@ def completion_program(policy, witnesses):
             "bounded-actual-K01-witness-request")),
         ("bound",Merge(request,R(vertices=Map(G(request,"/vertices"),Call("completion.bind",V("item"),request))))),
         ("measured",{"op":"geometry.complete-character-surface","request":V("bound"),"policy":C(policy)}),
+        ("samples",G(request,"/appearanceSamples",C([]))),
+        ("appearance",T(Q("eq",G(measured,"/representation"),C(None)),C([]),
+            Require(Q("le",Len(V("samples")),C(policy["maximumFaces"])),
+                Map(V("samples"),Call("completion.sample-appearance",G(measured,"/representation"),V("item"))),
+                "bounded-native-surface-appearance-sample-count"))),
     ],R(state=G(measured,"/state"),canonicalMutation=G(measured,"/canonicalMutation"),
-        representation=G(measured,"/representation"),diagnostics=measured,
+        representation=G(measured,"/representation"),diagnostics=Merge(measured,R(appearanceSamples=V("appearance"))),
         sourceAuthority=C("exact-signed-metric-observation-records; fit and check capture lineages disjoint"))),functions)
 
 
@@ -73,5 +96,11 @@ def install_surface_completion(assembly, character, authorized):
         policy[key]=finite(source[key])
         if policy[key]<=0:
             fail("invalid_character_surface_completion", "An actual geometry fit needs positive calibrated tolerances")
+    appearance=("maximumAppearanceEquationError","maximumHeldoutAppearanceError")
+    if any(key in source for key in appearance):
+        for key in appearance:
+            policy[key]=finite(source[key])
+            if not 0<policy[key]<=3**0.5:
+                fail("invalid_character_surface_completion","Diffuse fitting needs calibrated positive linear RGB error bounds")
     assembly.program("character.surface.complete",completion_program(policy,witnesses),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))
