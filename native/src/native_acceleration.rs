@@ -66,6 +66,12 @@ impl State{
 struct Observation {calls:u64,work:u64,prepare_ns:u64,upload_ns:u64,execute_ns:u64,download_ns:u64,reference_ns:u64,
     peak_bytes:u64,transfer_bytes:u64,cache_hits:u64,process_rss_peak:u64,minimum_available:u64,qualified_calls:u64,last_qualification:Value,actual_device:Value,maximum_thermal:Option<u32>,rejected:u64,maximum_absolute:f64,maximum_relative:f64,diagnostic:String,kernels:BTreeMap<String,u64>}
 impl State {
+    pub(crate) fn requires_device(&self,op:&str,phase:&str)->bool{
+        self.rules.get(&format!("{op}/{phase}")).is_some_and(|r|r.required)
+    }
+    pub(crate) fn has_device_route(&self,op:&str,phase:&str)->bool{
+        self.rules.contains_key(&format!("{op}/{phase}"))
+    }
     /// A signed owned program selects fidelity separately for each operation
     /// and each phase. Missing rules retain strict CPU reference semantics.
     pub fn configure(&mut self,program:&Value)->Result<()> {

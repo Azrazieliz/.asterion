@@ -9,6 +9,8 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 use sha2::{Digest as HashDigest,Sha256};
 #[path="owned_training_streamed.rs"]
 mod streamed;
+#[path="owned_training_paged.rs"]
+mod paged;
 
 /// A host capability bound to one private acquisition checkpoint directory.
 /// Implementations must meter actual streaming I/O, verify complete immutable
