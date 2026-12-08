@@ -197,13 +197,16 @@ def realization_functions(namespace,plan,entries):
     ],record(initial=branch(get(motion,"/periodic"),get(var("solution"),"/initial"),initial),frames=get(var("solution"),"/frames"),
         definitions=var("definitions"),solution=var("solution"),converged=get(var("solution"),"/converged"),collisionGeometry=var("geometry"),receiverState=var("receiver"),timeUnit=const("s"))))
     states=concat(array(get(var("solved"),"/initial")),map_(get(var("solved"),"/frames"),"frame",get(var("frame"),"/state")))
-    functions["motion.timeline"] = function(["scene","motion","solved","sources"],bind([("states",states)],merge(scene,record(timeline=record(
+    functions["motion.timeline"] = function(["scene","motion","solved","sources"],bind([("states",states),("timeline",record(
         duration=get(motion,"/duration"),times=concat(array(const({"numerator":0,"denominator":1})),map_(get(motion,"/steps"),"step",get(var("step"),"/time"))),
         units=const({"position":"m","time":"s","rotation":"unit-quaternion-xyzw"}),timeUnit=const("s"),encoding=const("rational"),channels=const([]),cloth=const([]),periodic=get(motion,"/periodic"),
         coordinatePath=record(schema=const("asterion.mechanical-coordinate-trajectory/1"),interpolation=get(motion,"/trajectory/interpolation"),bindings=get(motion,"/bindings"),states=var("states"),
             segments=map_(get(var("solved"),"/frames"),"frame",record(startTime=get(var("frame"),"/integration/startTime"),dt=get(var("frame"),"/integration/dt"),sourceClock=get(var("frame"),"/integration/sourceClock")))),
         sourcePins=var("sources"),closure=get(var("solved"),"/solution"),duplicateEndpointFrame=const(False),
-        physicalModelValidity=const("requires-independent-evidence"),appearanceClosure=const("requires-independent-verification"))))))
+        physicalModelValidity=const("requires-independent-evidence"),appearanceClosure=const("requires-independent-verification"))),
+        ("proof_binding",{"op":"geometry.bind-render-trajectory","timeline":var("timeline"),"verified":get(var("solved"),"/frames"),
+            "geometry":get(var("solved"),"/collisionGeometry")})],
+        merge(scene,record(timeline=merge(var("timeline"),record(coordinateProofBinding=var("proof_binding")))))))
     return functions
 
 

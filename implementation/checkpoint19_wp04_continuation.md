@@ -342,6 +342,14 @@ continuation. No other branch is merged or changed.
   The selected field still gets fitted only on its fitting partition, and
   this period-selection evidence is not final produced-cycle acceptance.
 
+- E04 now independently binds every renderer coordinate segment to the
+  actual continuous solver and collision witness for that entire cell
+  before compiling the native timeline. It verifies exact rational clocks,
+  interpolation, ordered state and derivative endpoints, and the same
+  complete collision geometry in every interval. This is full coordinate
+  proof binding, complementary to per-render world vertex observations;
+  it does not assert continuous world transform or raster/material equality.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

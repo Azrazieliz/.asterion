@@ -12,6 +12,12 @@ fn seconds(value:&Value)->Result<f64>{
     Ok(n as f64/d as f64)
 }
 
+fn same_rational(a:&Value,z:&Value)->Result<bool>{
+    let ratio=|v:&Value|->Result<(u128,u128)>{Ok((
+        u128::from(v["numerator"].as_u64().ok_or("E_CLOCK: exact trajectory numerator")?),
+        u128::from(v["denominator"].as_u64().filter(|n|*n>0).ok_or("E_CLOCK: exact trajectory denominator")?)))};
+    let(n,d)=ratio(a)?;let(m,e)=ratio(z)?;Ok(n*e==m*d)
+}
 fn discrepancy(bound:Range,actual:f64,absolute:f64,relative:f64)->Result<f64>{
     if !bound.defined||!actual.is_finite(){return Err("E_BINDING: unresolved mechanical or rendered vertex position".into());}
     let difference=bound.sub(Range::exact(actual));
@@ -117,5 +123,90 @@ mod tests{
         assert!(sample(1.,0.).is_ok());
         assert!(sample(0.5,1.).is_ok());
         assert!(sample(0.5,0.).is_err());
+    }
+}
+
+/// Check every exact playback segment against the actual directed solver
+/// witness that traversed the entire interval, not a producer's declared
+/// frame count or an unrelated sample receipt.
+pub(crate) fn verify_continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let track=&timeline["coordinatePath"];
+    let times=timeline["times"].as_array().filter(|v|v.len()>=2).ok_or("E_CLOCK: complete rendered coordinate path")?;
+    let states=track["states"].as_array().filter(|v|v.len()==times.len()).ok_or("E_BINDING: exact rendered coordinate states")?;
+    let segments=track["segments"].as_array().filter(|v|v.len()+1==times.len()).ok_or("E_BINDING: exact rendered segment count")?;
+    let certified=certified.as_array().filter(|v|v.len()==segments.len()).ok_or("E_BINDING: independently certified solver segment count")?;
+    let coordinates=track["bindings"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: complete coordinate binding universe")?;
+    let expected_kind=match track["interpolation"].as_str(){
+        Some("linear")=>"linear-coordinate",Some("cubic-hermite")=>"cubic-hermite-coordinate",
+        _=>return Err("E_BINDING: actual renderer coordinate basis".into()),
+    };
+    if track["schema"]!="asterion.mechanical-coordinate-trajectory/1"||track["bindings"]!=geometry["sourceBindings"]
+        ||!same_rational(times.last().ok_or("E_CLOCK: final trajectory state")?,&timeline["duration"])?{
+        return Err("E_BINDING: exact full renderer/collision binding universe and final clock".into());
+    }
+    let geometry_size=crate::native_program::value_bytes(geometry,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    let count=coordinates.len();
+    let match_vectors=|a:&Value,z:&Value,b:&mut Budget|->Result<bool>{
+        let a=a.as_array().filter(|v|v.len()==count).ok_or("E_BINDING: exact certified state vector")?;
+        let z=z.as_array().filter(|v|v.len()==count).ok_or("E_BINDING: exact retained renderer state vector")?;
+        for (x,y) in a.iter().zip(z){
+            b.charge(8,c)?;
+            if real(x)?!=real(y)?{return Ok(false);}
+        }
+        Ok(true)
+    };
+    for index in 0..segments.len(){
+        b.charge(geometry_size.checked_add(256).ok_or("E_LIMIT: mechanical surface binding verification work")?,c)?;
+        let segment=&segments[index];let proof=&certified[index]["continuousVerification"];
+        let path=&proof["path"];let collision=&proof["geometry"];
+        if proof["schema"]!="asterion.mechanical-continuous-verification/1"||proof["coverageComplete"]!=true||proof["state"]!="proved"
+            ||collision["schema"]!="asterion.mechanical-collision-verification/1"||collision["coverageComplete"]!=true
+            ||collision["state"]!="proved"||collision["geometry"]!=*geometry{
+            return Err("E_BINDING: same independently checked complete surface universe is required over every segment".into());
+        }
+        let(a,dt)=super::clock_projection(&times[index],&times[index+1])?;
+        if path["kind"]!=expected_kind||path["parameter"]!=json!([0.,1.])||real(&path["startTime"])?!=a
+            ||real(&path["dt"])?!=dt||real(&segment["startTime"])?!=a||real(&segment["dt"])?!=dt
+            ||path["sourceClock"]!=segment["sourceClock"]||path["sourceClock"]["units"]!="s"
+            ||path["sourceClock"]["start"]!=times[index]||path["sourceClock"]["end"]!=times[index+1]{
+            return Err("E_BINDING: actual solver and renderer segment clocks or interpolation differ".into());
+        }
+        for (source,key,state) in [("startCoordinates","coordinates",index),("endCoordinates","coordinates",index+1),
+            ("startVelocity","velocity",index),("endVelocity","velocity",index+1)]{
+            if !match_vectors(&path[source],&states[state][key],b)?{
+                return Err("E_BINDING: actual solver and renderer coordinate or derivative state differs".into());
+            }
+        }
+    }
+    b.reserve(4096)?;
+    Ok(json!({"complete":true,"segments":segments.len(),"coordinates":count,
+        "scope":"every-retained-renderer-coordinate-polynomial-matches-its-independently-certified-solver-cell",
+        "worldSurfaceTransformEquivalence":"requires-renderer-binding-and-separate-surface-observation",
+        "rasterOrMaterialEquivalence":false}))
+}
+
+#[cfg(test)]
+mod continuous_binding_tests{
+    use super::*;
+    #[test]
+    fn exact_matching_endpoint_positions_do_not_bind_a_changed_cubic_derivative(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<20,1<<21);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let clock=json!({"start":a,"end":z,"units":"s"});
+        let geometry=json!({"sourceBindings":[{"id":"native-surface-axis"}]});
+        let mut timeline=json!({"times":[a,z],"duration":{"numerator":2,"denominator":2},"coordinatePath":{
+            "schema":"asterion.mechanical-coordinate-trajectory/1","bindings":geometry["sourceBindings"],"interpolation":"cubic-hermite",
+            "states":[{"coordinates":[0.],"velocity":[2.]},{"coordinates":[0.],"velocity":[-2.]}],
+            "segments":[{"startTime":0.,"dt":1.,"sourceClock":clock}]}});
+        let solver=json!([{"continuousVerification":{"schema":"asterion.mechanical-continuous-verification/1",
+            "coverageComplete":true,"state":"proved",
+            "geometry":{"schema":"asterion.mechanical-collision-verification/1","coverageComplete":true,"state":"proved","geometry":geometry},
+            "path":{"kind":"cubic-hermite-coordinate","parameter":[0.,1.],"startTime":0.,"dt":1.,"sourceClock":clock,
+                "startCoordinates":[0.],"endCoordinates":[0.],"startVelocity":[2.],"endVelocity":[-2.]}}}]);
+        assert_eq!(verify_continuous_binding(&timeline,&solver,&geometry,&mut b,&cancel).unwrap()["complete"],true);
+        timeline["coordinatePath"]["states"][1]["velocity"]=json!([-1.]);
+        assert!(verify_continuous_binding(&timeline,&solver,&geometry,&mut b,&cancel).is_err());
     }
 }

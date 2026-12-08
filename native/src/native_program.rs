@@ -768,6 +768,16 @@ impl Machine<'_,'_,'_>{
                 let result=crate::owned_poisson::reconstruct(&asset,&request,&sources,&policy,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            "geometry.bind-render-trajectory"=>{
+                let timeline=self.eval(&e["timeline"],scope,depth+1)?;
+                let verified=self.eval(&e["verified"],scope,depth+1)?;
+                let geometry=self.eval(&e["geometry"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact renderer trajectory binding live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_mechanics::pose_binding::verify_continuous_binding(&timeline,&verified,&geometry,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
             "geometry.scope-surface-edit"=>{
                 let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: scoped surface edit live memory")?;
