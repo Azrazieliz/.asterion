@@ -149,6 +149,107 @@ fn read_original(input:&mut std::fs::File,target:&mut [u8],receipt:Option<&Value
 }
 
 impl NativeSession{
+    pub(super) fn context_attachment_limit(&self)->u64{
+        let explicit=self.task_runtime.as_ref().and_then(|host|host["contextAttachmentBytes"].as_u64()).unwrap_or(u64::MAX);
+        explicit.min(self.host_limits.read_bytes/2).min(self.host_limits.output_bytes.saturating_sub(65536))
+    }
+
+    /// The host supplies a selected native file's bytes. This does not open
+    /// another human workspace, replace the receiver, issue a lease, trust
+    /// a key found in the upload, or copy any source into canonical storage.
+    pub(super) fn context_attach_source(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        use std::io::Write;
+        if self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            !matches!(self.source.reader.manifest().manifest.profile,Some(Profile::Executable(_)|Profile::Knowledge(2|5)))||
+            q["expected"]!=self.source.revision(){
+            return Err("E_PERMISSION: context attachment requires the exact trusted production workspace".into());
+        }
+        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"path"|"expected"|"maximumBytes"|"sourceRevision"|"budget"))){
+            return Err("E_PERMISSION: contextual file selection cannot provide trust roots, leases or owner signing authority".into());
+        }
+        let source_path=Path::new(operative::field(q,"path")?);
+        let mut original=std::fs::File::open(source_path)?;let before=original.metadata()?;
+        let maximum=q["maximumBytes"].as_u64().unwrap_or(u64::MAX).min(self.context_attachment_limit());
+        let bytes=before.len();
+        if !before.is_file()||bytes<neutral::container::HEADER_BYTES||bytes>maximum||
+            bytes>b.limits.read_bytes.saturating_sub(b.read_bytes)||bytes>b.limits.output_bytes.saturating_sub(b.output_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: selected native file is outside the actual contextual byte grant".into());
+        }
+        // Capture the exact source now, so a later task can use the existing
+        // durable source-input closure rather than depend on a mutable picker
+        // URI or temporary HTTP upload. Stream in bounded blocks.
+        let directory=tempfile::tempdir()?;let path=directory.path().join("context.asterion");
+        let buffer_size=(self.available_memory()? / 64).min(65536).min(b.limits.memory_bytes/64);
+        if buffer_size<4096{return Err("E_RESOURCE_EXHAUSTED: contextual source streaming window".into());}
+        let buffer_memory=self.reserve_external(buffer_size+65536)?;
+        let mut copy=std::fs::OpenOptions::new().create_new(true).write(true).open(&path)?;
+        let mut block=vec![0u8;usize::try_from(buffer_size)?];let mut offset=0u64;
+        input_store::retain_output(b,bytes)?;
+        while offset<bytes{
+            b.check()?;let n=usize::try_from((bytes-offset).min(buffer_size))?;
+            b.charge((n as u64).div_ceil(16)+1,n as u64)?;original.read_exact(&mut block[..n])?;
+            copy.write_all(&block[..n])?;offset=offset.checked_add(n as u64).ok_or("E_LIMIT: context source extent")?;
+        }
+        let mut extra=[0u8;1];b.charge(1,1)?;
+        if original.read(&mut extra)?!=0||!same_source(&before,&original.metadata()?)?{
+            return Err("E_CONFLICT: selected native context changed during capture".into());
+        }
+        copy.sync_all()?;drop(copy);drop(block);drop(original);drop(buffer_memory);
+        let head=memory::open_reader(&path,None,false,&self.trust,self.resident_bytes()?,b)?;
+        let owner=head.manifest().manifest.namespace.to_string();let head_revision=head.revision().to_string();
+        if owner==self.source.namespace()||head.authority()!=AuthorityState::Authorized||head.manifest().manifest.profile.is_none(){
+            return Err("E_AUTHORITY: independently owned trusted derivative required for a contextual clip".into());
+        }
+        let mut grants=self.context_grants(Some(&owner),b)?;
+        if grants.is_empty(){return Err("E_PERMISSION: no independently signed contextual lease for this file and receiver revision".into());}
+        let selected=if let Some(revision)=q["sourceRevision"].as_str(){
+            Digest::from_str(revision)?;revision.to_owned()
+        }else if grants.contains_key(&(owner.clone(),head_revision.clone())){head_revision.clone()}
+        else if grants.len()==1{grants.keys().next().ok_or("E_PERMISSION: exact contextual source grant")?.1.clone()}
+        else{return Err("E_AMBIGUOUS: more than one historical contextual revision is authorized; select its exact revision".into());};
+        let grant=grants.remove(&(owner.clone(),selected.clone())).ok_or("E_PERMISSION: selected source revision has no contextual grant")?;
+        let grant_memory=crate::native_program::value_bytes(&grant,b.limits.memory_bytes,0)?;
+        let _grant=self.reserve_external(grant_memory.checked_mul(3).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: context source grant")?)?;
+        let reader=if selected==head_revision{head}else{
+            drop(head);memory::open_reader(&path,Some(&selected),false,&self.trust,self.resident_bytes()?,b)?
+        };
+        if reader.manifest().manifest.namespace.to_string()!=owner||reader.revision().to_string()!=selected||
+            reader.authority()!=AuthorityState::Authorized||grant["manifestChunk"]!=reader.manifest().chunk_digest()?.to_string(){
+            return Err("E_STALE: selected contextual file does not contain its exact authorized native manifest".into());
+        }
+        let key=(owner.clone(),selected.clone());
+        if let Ok(existing)=self.source_at(&owner,&selected){
+            if existing.manifest().chunk_digest()?!=reader.manifest().chunk_digest()?{
+                return Err("E_INTEGRITY: existing exact source manifest differs from selected native file".into());
+            }
+            drop(reader);
+            let attached=self.attach_clip(&grant,cancel)?;
+            return Ok(attached);
+        }
+        // The current registry retains a single restartable host path per
+        // source namespace. Never silently replace a historical pinned file.
+        if self.dependencies.contains_key(&owner)||self.dependency_paths.contains_key(&owner)||self.pinned_sources.keys().any(|(namespace,_)|namespace==&owner){
+            return Err("E_CONFLICT: another source revision is already pinned in this workspace; preserve its retained tasks".into());
+        }
+        let required=reader.resident_bytes()?.checked_add(grant_memory.checked_mul(8).ok_or("E_LIMIT: context grant state")?)
+            .and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: contextual source retention")?;
+        if required>b.limits.memory_bytes||required>self.available_memory()?{
+            return Err("E_RESOURCE_EXHAUSTED: retained context source registry".into());
+        }
+        let reader=Arc::new(reader);self.dependencies.insert(owner.clone(),reader.clone());
+        self.pinned_sources.insert(key.clone(),reader);self.dependency_paths.insert(owner.clone(),path);
+        let attached=self.attach_clip(&grant,cancel);
+        match attached{
+            Ok(mut value)=>{
+                self.incoming.push(directory);value["retainedSourceBytes"]=json!(bytes);value["receiverUnchanged"]=json!(true);
+                value["canonicalMutation"]=json!(false);b.output(&value)?;Ok(value)
+            },
+            Err(error)=>{
+                self.pinned_sources.remove(&key);self.dependencies.remove(&owner);self.dependency_paths.remove(&owner);Err(error)
+            }
+        }
+    }
+
     pub(super) fn import_resource(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         self.import_resource_capture(q,budget,cancel,None)
     }
