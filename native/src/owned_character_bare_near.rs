@@ -5,11 +5,14 @@ use crate::{native_geometry::orientation_2d,owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
-pub(super) struct Limits{pub(super) patch_pairs:usize,vertex_pairs:usize,max:f64}
+pub(super) struct Limits{pub(super) patch_pairs:usize,vertex_pairs:usize,max:f64,allow_seam_rebind:bool}
 impl Limits {
     pub(super) fn read(scope:&Value)->Result<Self>{
         let limits=Self{patch_pairs:size(&scope["maximumPatchPairs"])?,
-            vertex_pairs:size(&scope["maximumVertexPairs"])?,max:positive(&scope["maximumMetricVertexDifferenceMetres"])?};
+            vertex_pairs:size(&scope["maximumVertexPairs"])?,max:positive(&scope["maximumMetricVertexDifferenceMetres"])?,
+            allow_seam_rebind:match scope.get("allowBoundedSeamRebind"){
+                None=>false,Some(v)=>v.as_bool().ok_or("E_SCOPE: signed bounded measured seam option")?,
+            }};
         if limits.patch_pairs>65536||limits.vertex_pairs>4194304||limits.max>0.01{
             return Err("E_LIMIT: admitted reciprocal bare-body near support work and localization".into());
         }
@@ -164,7 +167,7 @@ pub(super) fn partial(rep:&ExactPatch<'_>,rep_value:&Value,alt:&ExactPatch<'_>,a
         let find=|p:&ExactPatch<'_>|context.pairs.iter().position(|r|!r.heldout&&r.root==p.root&&r.record["bare"]["nativeDepth"]["sha256"]==p.media);
         let (Some(a),Some(z))=(find(rep),find(alt))else{return Ok(Proof::Unsupported)};
         let Some(first)=mesh(rep,rep_value,&context.pairs[a],&context.clouds[a],context.regions,context.settings,b,c)?else{return Ok(Proof::Unsupported)};
-        let Some(second)=mesh(alt,alt_value,&context.pairs[z],&context.clouds[z],context.regions,context.settings,b,c)?else{return Ok(Proof::Unsupported)};
+        let Some(mut second)=mesh(alt,alt_value,&context.pairs[z],&context.clouds[z],context.regions,context.settings,b,c)?else{return Ok(Proof::Unsupported)};
         b.reserve(u64::try_from(first.vertices.len()+second.vertices.len())?.checked_mul(128).ok_or("E_LIMIT: reciprocal partial measured incidence")?)?;
         let mut match_vertex=Vec::new();let mut used=BTreeSet::new();
         for source in &second.vertices{
@@ -218,10 +221,74 @@ pub(super) fn partial(rep:&ExactPatch<'_>,rep_value:&Value,alt:&ExactPatch<'_>,a
             }){return Ok(Proof::Unsupported);}
             scenes.push(evidence);
         }
+        let mut rebound=Value::Null;
+        if context.limits.allow_seam_rebind{
+            let selected=shared.iter().map(|(_,source,_)|*source).collect::<BTreeSet<_>>();
+            let overlapping=shared.iter().flat_map(|(_,source,_)|second.faces[*source].vertices).collect::<BTreeSet<_>>();
+            let mut changed=BTreeMap::new();
+            let mut affected=Vec::new();
+            for (index,face) in second.faces.iter().enumerate(){
+                b.charge(36,c)?;
+                if selected.contains(&index){continue;}
+                let mut moves=false;
+                for vertex in face.vertices{
+                    if !overlapping.contains(&vertex){continue;}
+                    let Some(primary)=match_vertex[vertex]else{return Ok(Proof::Unsupported)};
+                    let a=second.vertices[vertex].xyz;let z=first.vertices[primary].xyz;
+                    if a!=z{b.reserve(192)?;changed.insert(vertex,(primary,a,z));moves=true;}
+                }
+                if moves{b.reserve(64)?;affected.push(index);}
+            }
+            if !changed.is_empty(){
+                // Use an actual measured coordinate from the retained chart,
+                // and independently re-observe every affected donor face in
+                // its own fit image and previously untouched held-out images.
+                for (&id,&(_,_,point)) in &changed{second.vertices[id].xyz=point;}
+                b.reserve(u64::try_from(first.vertices.len().checked_add(second.vertices.len()).ok_or("E_LIMIT: measured seam vertex domain")?)?
+                    .checked_mul(192).and_then(|v|v.checked_add(u64::try_from(first.faces.len()).ok()?.checked_mul(192)?))
+                    .ok_or("E_LIMIT: simultaneously retained joined seam vertices and faces")?)?;
+                let mut joined=Mesh{vertices:first.vertices.clone(),faces:first.faces.clone()};
+                let offset=joined.vertices.len();
+                joined.vertices.extend_from_slice(&second.vertices);
+                let mut output=BTreeMap::new();
+                for (i,face) in second.faces.iter().enumerate(){
+                    if selected.contains(&i){continue;}
+                    b.charge(16,c)?;b.reserve(128)?;
+                    let mut face=*face;
+                    face.vertices=face.vertices.map(|k|k+offset);
+                    output.insert(i,joined.faces.len());joined.faces.push(face);
+                }
+                let incidence=joined.faces.iter().map(|face|face.vertices).collect::<Vec<_>>();
+                let mut counts=(0..joined.faces.len()).map(|_|FitCheck::default()).collect::<Vec<_>>();
+                b.reserve(u64::try_from(incidence.len())?.checked_mul(128).ok_or("E_LIMIT: measured seam phase reobservation")?)?;
+                let mut actual=Vec::new();
+                for (i,(pair,cloud)) in context.pairs.iter().zip(context.clouds).enumerate(){
+                    b.charge(32,c)?;
+                    if i!=z&&!pair.heldout{continue;}
+                    actual.push(observe(&joined,&incidence,pair,cloud,context.regions,&mut counts,context.settings,context.near,context.band,true,b,c)?);
+                }
+                if affected.iter().any(|&face|counts[output[&face]].contradicted||counts[output[&face]].fit_count<context.settings.min_fit_pixels||
+                    counts[output[&face]].heldout_pairs<context.settings.min_check_pairs){
+                    return Ok(Proof::Unsupported);
+                }
+                let vertices=changed.into_iter().map(|(alternate,(primary,before,after))|
+                    json!({"alternateVertex":alternate,"primaryVertex":primary,"originalAlternatePointMeters":before,
+                        "actualRetainedPrimaryPointMeters":after})).collect::<Vec<_>>();
+                b.reserve(u64::try_from(affected.len())?.checked_mul(1024).ok_or("E_LIMIT: retained corrected seam face evidence")?)?;
+                let faces=affected.into_iter().map(|face|{
+                    let observed=&counts[output[&face]];
+                    json!({"alternateFace":face,"actualOriginalFitComparisons":observed.fit_count,
+                        "independentHeldoutPairs":observed.heldout_pairs,"maximumFitResidualMeters":observed.max_fit,
+                        "maximumHeldoutResidualMeters":observed.max_check})
+                }).collect::<Vec<_>>();
+                rebound=json!({"vertices":vertices,"affectedOriginalFaces":faces,"newlyObservedOriginalViews":actual,
+                    "unchangedAlternativeOriginalPreserved":true,"fitAndHeldOutNeverAveraged":true});
+            }
+        }
         let faces=shared.iter().map(|(a,z,r)|json!({"primaryFace":a,"alternateFace":z,"primaryCornerRotation":r})).collect::<Vec<_>>();
         Ok(Proof::Verified(json!({"pairs":faces,"sourceAlternateVertexToPrimaryVertex":match_vertex,
             "maximumAdmittedVertexDifferenceMetres":context.limits.max,"reciprocalOriginalViews":scenes,
-            "everyMatchedFaceVerifiedInBothOriginals":true})))
+            "everyMatchedFaceVerifiedInBothOriginals":true,"seamRebinding":rebound})))
     })?;
     if let Proof::Verified(value)=&answer{
         b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
@@ -297,7 +364,7 @@ mod tests{
         let s=Settings{primary:"fit-first".into(),alternates:vec!["fit-second".into()],near_support:None,exact_partial_support:false,
             supplemental_checks:32,supplemental_triangles:32,supplemental_gap:0.0001,stride:4,max_rays:4000,max_vertices:128,max_faces:128,
             max_pairs:256,min_fit_pixels:2,min_check_pixels:1,min_check_pairs:1,max_span:0.01,max_edge:1.,max_vertex_error:0.01,max_disagreement:0.002};
-        let limits=Limits{patch_pairs:8,vertex_pairs:64,max:0.002};
+        let limits=Limits{patch_pairs:8,vertex_pairs:64,max:0.002,allow_seam_rebind:false};
         let mut b=Budget::new(1<<27,1<<25);let c=AtomicBool::new(false);
         for disagree in [false,true]{
             let sources=clouds(disagree);
@@ -329,7 +396,7 @@ mod tests{
         let p=|x|super::super::Backprojected{xyz:[x,0.,1.],uncertainty:0.0006,pixel:0,depth:[1.,1.]};
         let a=Mesh{vertices:vec![p(0.),p(0.0004)],faces:vec![]};
         let z=Mesh{vertices:vec![p(0.0001),p(0.0003)],faces:vec![]};
-        let limits=Limits{patch_pairs:8,vertex_pairs:8,max:0.002};
+        let limits=Limits{patch_pairs:8,vertex_pairs:8,max:0.002,allow_seam_rebind:false};
         let mut work=0;
         assert!(matches!(matching(&a,&z,&limits,&mut work,&mut Budget::new(1<<20,1<<20),&AtomicBool::new(false)).unwrap(),Map::Absent));
     }

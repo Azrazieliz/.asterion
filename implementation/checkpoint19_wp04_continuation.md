@@ -2412,8 +2412,12 @@ continuation. No other branch is merged or changed.
   the representative overlap and the original extension without any near
   weld, averaging or invented faces. The body composer checks original
   identities, corner orientation, bounded coordinates and untouched seams.
-  Nonmatching seams, unequal uncovered parts and complex non-nested or
-  multiply ambiguous overlaps still abstain.
+  An explicitly enrolled bounded nonmatching seam can also select the
+  actual reciprocal primary sample instead of averaging or inventing
+  a seam vertex. Every changed donor triangle is re-projected in the
+  full joined surface against its own original fit and separate held-out
+  views before manifold and crossing checks. Missing evidence, unequal
+  uncovered parts and complex ambiguous overlaps still abstain.
 
 - E03 can now require independently reopened **continuous** cap validation
   along its signed translation-only articulated pose path. It checks the

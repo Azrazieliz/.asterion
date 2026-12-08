@@ -974,6 +974,25 @@ mod tests{
         changed["geometry"]["vertices"][1][2]=json!(1.0001);
         let changed_patch=exact_patch(&changed,&mut b,&c).unwrap().unwrap();
         assert!(partial_support::stitch_near(&a,&changed_patch,&first,&changed,&witnesses,64,&mut b,&c).unwrap().is_none());
+        let mut corrected=witnesses;
+        corrected["sourceAlternateVertexToPrimaryVertex"]=json!([0,1,2,null]);
+        corrected["seamRebinding"]=json!({"vertices":[{"alternateVertex":1,"primaryVertex":1,
+            "originalAlternatePointMeters":[0.5,0.,1.0001],"actualRetainedPrimaryPointMeters":[0.5,0.,1.]}],
+            "affectedOriginalFaces":[{"alternateFace":1,"actualOriginalFitComparisons":12,"independentHeldoutPairs":1}],
+            "newlyObservedOriginalViews":[{"partition":"fit","root":"second","sourceBareSha256":"b".repeat(64),"requiredFourFaceSubcells":true},
+                {"partition":"heldout","root":"third","sourceBareSha256":"c".repeat(64),"requiredFourFaceSubcells":true}]});
+        let revised=partial_support::stitch_near(&a,&changed_patch,&first,&changed,&corrected,64,&mut b,&c).unwrap().unwrap();
+        let mut rebound=input;
+        rebound["alternateFitCharts"][0]["patches"][0]=changed;
+        rebound["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]=revised;
+        let checked=super::super::super::independent_body::compose(&json!([]),&rebound,&json!({"frame":"body"}),
+            &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
+        assert_eq!(checked["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][1][0]["relation"],
+            "reciprocal-registered-seam-rebound-triangle");
+        rebound["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["reciprocalPartialMatch"]["seamRebinding"]
+            ["newlyObservedOriginalViews"][1]["sourceBareSha256"]=json!("b".repeat(64));
+        assert!(super::super::super::independent_body::compose(&json!([]),&rebound,&json!({"frame":"body"}),
+            &json!({"characterForm":"observed"}),&policy,&mut b,&c).is_err());
     }
     #[test]
     fn exact_renumbering_keeps_one_body_patch_and_retains_independent_geometry_correspondence(){

@@ -124,11 +124,50 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
     }
     let mut alternate_retained=BTreeSet::new();let mut alternate_changed=BTreeSet::new();
     let key=|p:Point|p.map(|v|if v==0.{0}else{v.to_bits()});
+    let rebinding=&reciprocal["seamRebinding"];
+    let mut seam_moves=BTreeMap::new();let mut changed_faces=BTreeSet::new();let mut used_moves=BTreeSet::new();
+    if !rebinding.is_null(){
+        let observed=rebinding["newlyObservedOriginalViews"].as_array().ok_or("E_BINDING: actual changed seam original views")?;
+        let mut fit=false;let mut heldout=BTreeSet::new();
+        for report in observed{
+            b.charge(32,c)?;
+            let pin=report["sourceBareSha256"].as_str().filter(|v|v.len()==64).ok_or("E_BINDING: actual registered seam original")?;
+            if report["requiredFourFaceSubcells"]!=true{return Err("E_BINDING: distributed changed-face coverage absent".into());}
+            if report["partition"]=="fit"&&report["root"]==stages[1]["sourceFitPair"]&&report["sourceBareSha256"]==stages[1]["sourceFitBareSha256"]{
+                if fit{return Err("E_BINDING: duplicate changed donor original fit".into());}
+                fit=true;
+            }else if report["partition"]=="heldout"&&stages.iter().all(|row|row["sourceFitBareSha256"]!=pin){
+                if !heldout.insert(pin){return Err("E_BINDING: duplicate changed seam heldout original".into());}
+            }else{return Err("E_BINDING: unchanged source independence for rebound seam coverage".into());}
+        }
+        if !fit||heldout.is_empty(){return Err("E_BINDING: actual rebound seam needs separately observed donor and heldout originals".into());}
+        let moves=rebinding["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual rebound seam source positions")?;
+        for vertex in moves{
+            b.charge(64,c)?;b.reserve(128)?;
+            let source=count(&vertex["alternateVertex"])?;let target=count(&vertex["primaryVertex"])?;
+            let before=position(&stages[1]["geometry"],&vertex["alternateVertex"])?;
+            let after=position(&stages[0]["geometry"],&vertex["primaryVertex"])?;
+            if reciprocal["sourceAlternateVertexToPrimaryVertex"].get(source).and_then(Value::as_u64)!=Some(target as u64)||
+                tuple::<3>(&vertex["originalAlternatePointMeters"])?!=before||tuple::<3>(&vertex["actualRetainedPrimaryPointMeters"])?!=after||
+                before==after||seam_moves.insert(key(before),after).is_some(){
+                return Err("E_BINDING: rebound seam must select an actual uniquely matched original coordinate".into());
+            }
+        }
+        for row in rebinding["affectedOriginalFaces"].as_array().ok_or("E_BINDING: actual reobserved rebound faces")?{
+            b.charge(32,c)?;b.reserve(96)?;
+            if row["actualOriginalFitComparisons"].as_u64().unwrap_or(0)==0||
+                row["independentHeldoutPairs"].as_u64().is_none_or(|n|n==0||n>heldout.len()as u64)||
+                !changed_faces.insert(count(&row["alternateFace"])?){
+                return Err("E_BINDING: actual original donor changed-face evidence".into());
+            }
+        }
+    }
     for (refs,merged) in maps.iter().zip(triangles){
         b.charge(96,c)?;
         let refs=refs.as_array().filter(|r|(1..=stages.len()).contains(&r.len())).ok_or("E_BINDING: actual independent source chart overlap scope")?;
         let actual=triangle(mesh,merged)?;
-        if !refs.iter().any(|r|r["relation"]=="exact-original-triangle") {
+        if !refs.iter().any(|r|r["relation"]=="exact-original-triangle")&&
+            !(refs.len()==1&&!rebinding.is_null()&&refs[0]["relation"]=="reciprocal-registered-seam-rebound-triangle"){
             return Err("E_BINDING: each refined material face must have at least one original registered direct witness".into());
         }
         let mut sides=BTreeSet::new();
@@ -190,6 +229,27 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
                     }
                     if !aligned_normals{return Err("E_BINDING: unresolved oriented near source geometry".into());}
                 },
+                Some("reciprocal-registered-seam-rebound-triangle") if side==1&&!rebinding.is_null()=>{
+                    let corrected=expected.map(|p|{
+                        let tag=key(p);
+                        if let Some(&moved)=seam_moves.get(&tag){used_moves.insert(tag);moved}else{p}
+                    });
+                    if !changed_faces.remove(&old)||corrected==expected||!seen.insert((side,old))||
+                        !(0..3).any(|i|actual==[corrected[i],corrected[(i+1)%3],corrected[(i+2)%3]]){
+                        return Err("E_BINDING: actual retained rebound triangle moved beyond its verified source seam".into());
+                    }
+                    let mut supported=false;
+                    for axis in 0..3{
+                        let project=|p:Point|[p[(axis+1)%3],p[(axis+2)%3]];
+                        let a=crate::native_geometry::orientation_2d(expected.map(project),b,c)?;
+                        let z=crate::native_geometry::orientation_2d(corrected.map(project),b,c)?;
+                        if a!=std::cmp::Ordering::Equal&&z!=std::cmp::Ordering::Equal{
+                            if a!=z{return Err("E_BINDING: observed rebound seam reverses original donor face".into());}
+                            supported=true;
+                        }
+                    }
+                    if !supported{return Err("E_BINDING: observed rebound donor orientation is unresolved".into());}
+                },
                 Some("exact-oriented-partition-of-original")=>{
                     if seen.contains(&(side,old)){return Err("E_BINDING: an original chart cannot carry both a complete face and its subdivided copies".into());}
                     b.reserve(192)?;
@@ -225,7 +285,8 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
             if connected&(1<<side)!=0{connected|=neighbors;}
         }
     }
-    if !observed_near.is_empty()||alternate_retained.iter().any(|key|alternate_changed.contains(key)){
+    if !observed_near.is_empty()||!changed_faces.is_empty()||used_moves.len()!=seam_moves.len()||
+        used_moves.iter().any(|key|!alternate_changed.contains(key))||alternate_retained.iter().any(|key|alternate_changed.contains(key)){
         return Err("E_BINDING: reciprocal partial joining changed an exact extension seam or dropped a near witness".into());
     }
     if seen.len()!=total||connected!=(1u8<<stages.len())-1{

@@ -338,14 +338,57 @@ pub(super) fn stitch_near(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,
                 if second.oriented[z][i]!=first.oriented[a][(i+k)%3]{substituted.insert(second.oriented[z][i]);}
             }
         }
-        let occupied=second.oriented.iter().enumerate().filter(|(i,_)|!consumed.contains(i)).collect::<Vec<_>>();
-        if occupied.is_empty(){return Ok(None);}
-        for (_,tri) in &occupied{
-            b.charge(32,c)?;
-            if tri.iter().any(|v|substituted.contains(v)){return Ok(None);}
+        let rebind=&witness["seamRebinding"];
+        let mut remap=BTreeMap::new();let mut affected=BTreeSet::new();
+        if !rebind.is_null(){
+            let rows=rebind["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual bounded measured seam vertices")?;
+            for row in rows{
+                b.charge(64,c)?;
+                let alternate=super::count(&row["alternateVertex"])?;let primary=super::count(&row["primaryVertex"])?;
+                let (Some(&a),Some(&z))=(second.positions.get(alternate),first.positions.get(primary))else{return Ok(None)};
+                if witness["sourceAlternateVertexToPrimaryVertex"].get(alternate).and_then(Value::as_u64)!=Some(primary as u64)||
+                    !substituted.contains(&a)||a==z||row["originalAlternatePointMeters"]!=json!(exact_point(a))||
+                    row["actualRetainedPrimaryPointMeters"]!=json!(exact_point(z))||remap.insert(a,z).is_some(){
+                    return Ok(None);
+                }
+            }
+            for row in rebind["affectedOriginalFaces"].as_array().ok_or("E_BINDING: reobserved changed donor faces")?{
+                b.charge(24,c)?;
+                if row["actualOriginalFitComparisons"].as_u64().unwrap_or(0)==0||row["independentHeldoutPairs"].as_u64().unwrap_or(0)==0||
+                    !affected.insert(super::count(&row["alternateFace"])?) {return Ok(None);}
+            }
         }
+        let mut occupied=Vec::new();let mut used_changes=BTreeSet::new();
+        for (index,tri) in second.oriented.iter().copied().enumerate(){
+            if consumed.contains(&index){continue;}
+            b.charge(32,c)?;
+            let mut tri=tri;
+            let mut altered=false;
+            for point in &mut tri{
+                if !substituted.contains(point){continue;}
+                let Some(&destination)=remap.get(point)else{return Ok(None)};
+                used_changes.insert(*point);*point=destination;altered=true;
+            }
+            if altered!=affected.contains(&index){return Ok(None);}
+            if altered{
+                let original=second.oriented[index].map(exact_point);let corrected=tri.map(exact_point);
+                let mut stable=false;
+                for axis in 0..3{
+                    let project=|p:[f64;3]|[p[(axis+1)%3],p[(axis+2)%3]];
+                    let a=crate::native_geometry::orientation_2d(original.map(project),b,c)?;
+                    let z=crate::native_geometry::orientation_2d(corrected.map(project),b,c)?;
+                    if a!=std::cmp::Ordering::Equal&&z!=std::cmp::Ordering::Equal{
+                        if a!=z{return Ok(None);}
+                        stable=true;
+                    }
+                }
+                if !stable{return Ok(None);}
+            }
+            occupied.push((index,tri,altered));
+        }
+        if occupied.is_empty()||used_changes.len()!=remap.len(){return Ok(None);}
         let mut indices=BTreeMap::new();let mut vertices=Vec::new();let mut faces=Vec::new();
-        for tri in first.oriented.iter().chain(occupied.iter().map(|(_,p)|*p)){
+        for tri in first.oriented.iter().chain(occupied.iter().map(|(_,p,_)|p)){
             let mut face=[0;3];
             for (i,key) in tri.iter().enumerate(){
                 b.charge(32,c)?;
@@ -377,12 +420,16 @@ pub(super) fn stitch_near(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,
             }
             map.push(rows);
         }
-        for (face,_) in &occupied{map.push(vec![origin(1,*face,"exact-original-triangle",None,b)?]);}
+        for (face,_,altered) in &occupied{
+            let relation=if *altered{"reciprocal-registered-seam-rebound-triangle"}else{"exact-original-triangle"};
+            map.push(vec![origin(1,*face,relation,None,b)?]);
+        }
         b.reserve(crate::native_program::value_bytes(witness,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
         Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface",
             "geometry":{"vertices":vertices,"triangles":faces,"frame":first.frame,"units":"m","closed":false},
             "originalRegionSeed":first.region,"actualIndependentFaceSources":map,
             "independentlyNearSupportedReplacementFaces":representative.len(),"actualUniqueExtensionFaces":occupied.len(),
+            "registeredReobservedDonorFaces":affected.len(),
             "reciprocalPartialMatch":witness,"boundaryEdges":boundary,"actualSurfacePairsInspected":tested,
             "actualCombinedProofPairWork":tested,"averagedCount":0,"inventedFaces":0,"retainsBothOriginalCharts":true})))
     })?;
