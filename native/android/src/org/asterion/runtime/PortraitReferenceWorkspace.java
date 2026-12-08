@@ -4,6 +4,8 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
+import android.graphics.Rect;
 import android.graphics.Color;
 import android.widget.*;
 import android.view.View;
@@ -154,7 +156,52 @@ public final class PortraitReferenceWorkspace {
         receipts.retain(NexusCorpusClient.copy(result));
         return result;
     }
-    private Bitmap original(Context context,NativePackage file,JSONObject prepared,int index,AtomicBoolean cancelled)throws Exception{
+    /** Unlinked private backing bytes remain accessible through this exact
+     * descriptor only for the current review lifetime. Full-resolution tiles
+     * use native encoded pixel coordinates, not an upscaled thumbnail. */
+    private static final class OriginalImage implements AutoCloseable {
+        final Bitmap preview;
+        final int width,height;
+        final long expires;
+        private final RandomAccessFile backing;
+        private BitmapRegionDecoder decoder;
+        private boolean closed;
+        boolean nativeSeen;
+        OriginalImage(Bitmap preview,int width,int height,long expires,RandomAccessFile backing){
+            this.preview=preview;this.width=width;this.height=height;this.expires=expires;this.backing=backing;
+        }
+        synchronized Bitmap tile(Rect bounds)throws Exception{
+            NexusCorpusClient.require(!closed&&now()<expires&&bounds.left>=0&&bounds.top>=0&&bounds.right<=width&&
+                bounds.bottom<=height&&bounds.width()>0&&bounds.height()>0,
+                "E_REVOKED: exact original inspection is unavailable or expired");
+            Bitmap result;
+            if(preview.getWidth()==width&&preview.getHeight()==height){
+                Bitmap selected=Bitmap.createBitmap(preview,bounds.left,bounds.top,bounds.width(),bounds.height());
+                // createBitmap may alias its input for a full-size selection.
+                result=selected==preview?preview.copy(Bitmap.Config.ARGB_8888,false):selected;
+            }else{
+                if(decoder==null){backing.seek(0);decoder=BitmapRegionDecoder.newInstance(backing.getFD(),false);}
+                if(decoder==null)throw new IOException("E_UNAVAILABLE: native-resolution region decoder for this original");
+                NexusCorpusClient.require(decoder.getWidth()==width&&decoder.getHeight()==height,
+                    "E_INTEGRITY: original region decoder geometry differs");
+                BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=1;options.inScaled=false;
+                options.inPreferredConfig=Bitmap.Config.ARGB_8888;
+                result=decoder.decodeRegion(bounds,options);
+            }
+            if(result==null)throw new IOException("E_UNAVAILABLE: native-resolution original tile");
+            if(result.getWidth()!=bounds.width()||result.getHeight()!=bounds.height()||now()>=expires){
+                result.recycle();throw new IOException("E_INTEGRITY: original tile extent or rights changed");
+            }
+            return result;
+        }
+        @Override public synchronized void close()throws IOException{
+            if(closed)return;closed=true;
+            try{if(decoder!=null)decoder.recycle();}finally{
+                if(!preview.isRecycled())preview.recycle();backing.close();
+            }
+        }
+    }
+    private OriginalImage original(Context context,NativePackage file,JSONObject prepared,int index,AtomicBoolean cancelled)throws Exception{
         requireActive(cancelled);
         JSONObject presentation=prepared.getJSONObject("presentation");
         String side=index==0?"left":"right";
@@ -169,11 +216,14 @@ public final class PortraitReferenceWorkspace {
         NexusCorpusClient.require(size>0&&size<=maximumPreviewBytes&&expiry>now()&&digest.equals(binding.getString("sha256")),
             "E_RESOURCE: exact independent original preview exceeds current grant");
         File spool=File.createTempFile("portrait-review-",".tmp",context.getCacheDir());
-        Bitmap image=null;
+        RandomAccessFile backing=null;Bitmap image=null;
         try {
+            backing=new RandomAccessFile(spool,"rw");
+            // Unlink before writing any original bytes. Process death cannot
+            // leave a named review original in the application cache.
+            if(!spool.delete())throw new IOException("E_STORAGE: failed to unlink private review backing");
             MessageDigest hash=MessageDigest.getInstance("SHA-256");
-            try(OutputStream out=new BufferedOutputStream(new FileOutputStream(spool))){
-                for(long start=0;start<size;){
+            for(long start=0;start<size;){
                     requireActive(cancelled);
                     if(now()>=expiry)throw new IOException("E_REVOKED: original inspection expired");
                     long end=Math.min(size,start+32768);
@@ -189,28 +239,31 @@ public final class PortraitReferenceWorkspace {
                     NexusCorpusClient.require(values.length()==end-start,"E_INTEGRITY: incomplete original review range");
                     byte[] bytes=new byte[values.length()];
                     for(int i=0;i<bytes.length;i++){int v=values.getInt(i);if(v<0||v>255)throw new IOException("E_TYPE: original byte");bytes[i]=(byte)v;}
-                    hash.update(bytes);out.write(bytes);start=end;
-                }
+                    hash.update(bytes);backing.write(bytes);start=end;
             }
-            NexusCorpusClient.require(digest.equals(hex(hash.digest()))&&now()<expiry,
+            NexusCorpusClient.require(backing.length()==size&&digest.equals(hex(hash.digest()))&&now()<expiry,
                 "E_INTEGRITY: verified complete original bytes under current review rights");
-            BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;
-            BitmapFactory.decodeFile(spool.getAbsolutePath(),opts);
+            BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;opts.inScaled=false;
+            backing.seek(0);BitmapFactory.decodeFileDescriptor(backing.getFD(),null,opts);
             NexusCorpusClient.require(opts.outWidth>0&&opts.outHeight>0,"E_TYPE: actual original not decodable");
+            int width=opts.outWidth,height=opts.outHeight;
             requireActive(cancelled);
-            opts.inSampleSize=1;while((Math.max(opts.outWidth,opts.outHeight)+(long)opts.inSampleSize-1)/opts.inSampleSize>maximumDisplaySide)opts.inSampleSize*=2;
+            opts.inSampleSize=1;while((Math.max(width,height)+(long)opts.inSampleSize-1)/opts.inSampleSize>maximumDisplaySide){
+                if(opts.inSampleSize>Integer.MAX_VALUE/2)throw new IOException("E_RESOURCE: native original preview scale");
+                opts.inSampleSize*=2;
+            }
             opts.inJustDecodeBounds=false;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
-            image=BitmapFactory.decodeFile(spool.getAbsolutePath(),opts);
+            backing.seek(0);image=BitmapFactory.decodeFileDescriptor(backing.getFD(),null,opts);
             if(image==null)throw new IOException("E_UNAVAILABLE: actual original preview");
             if(image.getWidth()>maximumDisplaySide||image.getHeight()>maximumDisplaySide||now()>=expiry){
                 throw new IOException("E_RESOURCE: original review display bound or expired rights");
             }
             requireActive(cancelled);
-            if(!spool.delete())throw new IOException("E_STORAGE: failed to remove private review spool");
-            Bitmap verified=image;image=null;return verified;
+            OriginalImage verified=new OriginalImage(image,width,height,expiry,backing);image=null;backing=null;return verified;
         }finally{
             if(image!=null)image.recycle();
-            if(spool.exists()&&!spool.delete())throw new IOException("E_STORAGE: failed to remove private review spool");
+            if(backing!=null)backing.close();
+            if(spool.exists()&&!spool.delete())throw new IOException("E_STORAGE: failed to remove empty private review spool");
         }
     }
     private Bitmap mask(JSONObject prepared,int index)throws Exception {
@@ -237,20 +290,85 @@ public final class PortraitReferenceWorkspace {
     final class Pane implements AutoCloseable {
         private final View view;private final NativePackage file;
         private final ExecutorService worker;private final Consumer<Exception> errors;
-        private AlertDialog dialog;private final ArrayList<Bitmap> images=new ArrayList<>();
+        private AlertDialog dialog,detailDialog;
+        private final ArrayList<OriginalImage> originals=new ArrayList<>();
+        private final ArrayList<Bitmap> images=new ArrayList<>();
+        private Runnable expiryAction;
         private boolean closed,busy;private int generation;
         private AtomicBoolean active;
         private void interrupt(){generation++;if(active!=null)active.set(true);file.cancel();}
         Pane(View view,NativePackage file,ExecutorService worker,Consumer<Exception> errors){
             this.view=view;this.file=file;this.worker=worker;this.errors=errors;
         }
-        private void clear(){for(Bitmap b:images)b.recycle();images.clear();}
+        private void discard(ArrayList<OriginalImage> sources,ArrayList<Bitmap> masks){
+            for(OriginalImage source:sources)try{source.close();}catch(IOException e){if(!closed)errors.accept(e);}
+            for(Bitmap b:masks)if(!b.isRecycled())b.recycle();
+            sources.clear();masks.clear();
+        }
+        private void clear(){
+            if(expiryAction!=null){view.removeCallbacks(expiryAction);expiryAction=null;}
+            if(detailDialog!=null){detailDialog.dismiss();detailDialog=null;}
+            discard(originals,images);
+        }
         private TextView label(LinearLayout layout,String value){
             TextView t=new TextView(view.getContext());t.setText(value);t.setTextIsSelectable(true);layout.addView(t);return t;
         }
         private void addImage(LinearLayout layout,Bitmap bitmap){
-            images.add(bitmap);ImageView image=new ImageView(view.getContext());image.setAdjustViewBounds(true);
+            ImageView image=new ImageView(view.getContext());image.setAdjustViewBounds(true);
             image.setImageBitmap(bitmap);layout.addView(image,new LinearLayout.LayoutParams(-1,-2));
+        }
+        // Open a native-pixel tile browser. The image area is laid out in
+        // encoded pixels with scroll containers; navigation never invents an
+        // original-space mapping for the independent E08 perception grid.
+        private void inspectOriginal(OriginalImage source){
+            if(closed||busy)return;
+            if(now()>=source.expires){if(dialog!=null)dialog.dismiss();errors.accept(new IOException("E_REVOKED: original inspection expired"));return;}
+            Context c=view.getContext();LinearLayout layout=new LinearLayout(c);layout.setOrientation(1);
+            final int side=Math.min(1024,maximumDisplaySide);
+            final int columns=(int)((source.width+(long)side-1)/side),rows=(int)((source.height+(long)side-1)/side);
+            TextView coordinates=label(layout,"Original pixels · select a tile");
+            LinearLayout controls=new LinearLayout(c);layout.addView(controls);
+            EditText x=new EditText(c),y=new EditText(c);x.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+            y.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);x.setSingleLine(true);y.setSingleLine(true);
+            x.setHint("Column");y.setHint("Row");x.setText("1");y.setText("1");
+            controls.addView(x,new LinearLayout.LayoutParams(0,-2,1));controls.addView(y,new LinearLayout.LayoutParams(0,-2,1));
+            Button show=new Button(c);show.setText("View tile");controls.addView(show);
+            HorizontalScrollView horizontal=new HorizontalScrollView(c);ScrollView vertical=new ScrollView(c);
+            ImageView tile=new ImageView(c);tile.setScaleType(ImageView.ScaleType.CENTER);
+            horizontal.addView(tile);vertical.addView(horizontal);layout.addView(vertical,new LinearLayout.LayoutParams(-1,0,1));
+            AlertDialog detail=new AlertDialog.Builder(c).setTitle("Native-resolution original inspection").setView(layout)
+                .setPositiveButton("Close",null).create();
+            detailDialog=detail;final Bitmap[] shown={null};final AtomicBoolean dismissed=new AtomicBoolean();
+            detail.setOnDismissListener(d->{dismissed.set(true);tile.setImageDrawable(null);
+                if(shown[0]!=null){shown[0].recycle();shown[0]=null;}if(detailDialog==detail)detailDialog=null;});
+            Runnable select=()->{
+                if(closed||dismissed.get()||busy)return;
+                try{
+                    int col=Integer.parseInt(x.getText().toString()),row=Integer.parseInt(y.getText().toString());
+                    if(col<1||col>columns||row<1||row>rows){coordinates.setText("Select column 1–"+columns+" and row 1–"+rows);return;}
+                    int left=(col-1)*side,top=(row-1)*side;
+                    Rect bounds=new Rect(left,top,(int)Math.min(source.width,left+(long)side),(int)Math.min(source.height,top+(long)side));
+                    show.setEnabled(false);busy=true;final int token=generation;
+                    worker.execute(()->{
+                        Bitmap value=null;
+                        try{
+                            value=source.tile(bounds);final Bitmap ready=value;value=null;
+                            view.post(()->{busy=false;if(closed||dismissed.get()||token!=generation||now()>=source.expires){ready.recycle();return;}
+                                if(shown[0]!=null){tile.setImageDrawable(null);shown[0].recycle();}
+                                shown[0]=ready;tile.setImageBitmap(ready);
+                                tile.setLayoutParams(new android.widget.FrameLayout.LayoutParams(ready.getWidth(),ready.getHeight()));
+                                source.nativeSeen=true;
+                                coordinates.setText("Tile "+col+"/"+columns+", "+row+"/"+rows+" · pixels "+bounds.left+", "+bounds.top+" to "+bounds.right+", "+bounds.bottom+" (1:1)");
+                                horizontal.scrollTo(0,0);vertical.scrollTo(0,0);show.setEnabled(true);
+                            });
+                        }catch(Exception e){if(value!=null)value.recycle();view.post(()->{busy=false;if(!closed&&!dismissed.get()&&token==generation){show.setEnabled(true);errors.accept(e);}});}
+                    });
+                }catch(NumberFormatException e){coordinates.setText("Enter the original tile column and row.");}
+            };
+            show.setOnClickListener(v->select.run());detail.show();
+            detail.getWindow().setLayout(-1,Math.max(1,view.getResources().getDisplayMetrics().heightPixels*4/5));
+            coordinates.setText(source.width+" × "+source.height+" original pixels · "+columns+" columns × "+rows+" rows");
+            select.run();
         }
         void open(){
             if(closed||busy)return;
@@ -272,21 +390,23 @@ public final class PortraitReferenceWorkspace {
                 .setMessage("Verifying both originals and the assigned native regions.")
                 .setNegativeButton("Cancel",(d,w)->interrupt()).create();dialog.setOnCancelListener(d->interrupt());dialog.show();
             worker.execute(()->{
-                ArrayList<Bitmap> ready=new ArrayList<>();
+                ArrayList<OriginalImage> ready=new ArrayList<>();ArrayList<Bitmap> masks=new ArrayList<>();
                 try{
                     JSONObject p=prepare(file,plan);
-                    for(int i=0;i<2;i++){requireActive(cancelled);ready.add(original(context,file,p,i,cancelled));requireActive(cancelled);ready.add(mask(p,i));}
+                    for(int i=0;i<2;i++){requireActive(cancelled);ready.add(original(context,file,p,i,cancelled));requireActive(cancelled);masks.add(mask(p,i));}
                     requireActive(cancelled);
-                    view.post(()->{busy=false;if(closed||token!=generation){for(Bitmap b:ready)b.recycle();return;}
-                        if(dialog!=null)dialog.dismiss();show(p,ready);});
+                    view.post(()->{busy=false;if(closed||token!=generation){discard(ready,masks);return;}
+                        if(dialog!=null)dialog.dismiss();show(p,ready,masks);});
                 }catch(Exception e){
-                    for(Bitmap b:ready)b.recycle();
+                    // These descriptors have not been exposed to any UI.
+                    for(OriginalImage source:ready)try{source.close();}catch(IOException cleanup){e.addSuppressed(cleanup);}
+                    for(Bitmap b:masks)if(!b.isRecycled())b.recycle();
                     view.post(()->{busy=false;if(closed||token!=generation)return;if(dialog!=null)dialog.dismiss();errors.accept(e);});
                 }
             });
         }
-        private void show(JSONObject prepared,ArrayList<Bitmap> ready){
-            clear();
+        private void show(JSONObject prepared,ArrayList<OriginalImage> ready,ArrayList<Bitmap> masks){
+            clear();originals.addAll(ready);images.addAll(masks);
             try{
                 Context c=view.getContext();LinearLayout layout=new LinearLayout(c);layout.setOrientation(1);
                 ScrollView scroll=new ScrollView(c);scroll.addView(layout);
@@ -294,9 +414,13 @@ public final class PortraitReferenceWorkspace {
                 label(layout,"Independent original-pair review. No prediction scores or proposed identity supplied.");
                 for(int i=0;i<2;i++){
                     String side=i==0?"left":"right";JSONObject region=p.getJSONObject("sourcePair").getJSONObject(side);
-                    label(layout,(i==0?"Original A":"Original B")+" — SHA-256 "+region.getString("sha256"));addImage(layout,ready.get(i*2));
+                    OriginalImage source=ready.get(i);
+                    label(layout,(i==0?"Original A":"Original B")+" — "+source.width+" × "+source.height+" px — SHA-256 "+region.getString("sha256"));
+                    addImage(layout,source.preview);
+                    Button inspect=new Button(c);inspect.setText("Inspect native-resolution original "+(i==0?"A":"B"));
+                    layout.addView(inspect);inspect.setOnClickListener(v->inspectOriginal(source));
                     label(layout,"Assigned subject region "+region.getLong("region")+" — actual binary E08 perception grid; not an assumed pixel overlay.");
-                    addImage(layout,ready.get(i*2+1));
+                    addImage(layout,masks.get(i));
                 }
                 CheckBox originalCheck=new CheckBox(c);originalCheck.setText("I inspected both original images.");layout.addView(originalCheck);
                 CheckBox regionCheck=new CheckBox(c);regionCheck.setText("I inspected both assigned native region masks.");layout.addView(regionCheck);
@@ -308,6 +432,9 @@ public final class PortraitReferenceWorkspace {
                 dialog=new AlertDialog.Builder(c).setTitle("Adjudicate exact original pair").setView(scroll)
                     .setPositiveButton("Sign adjudication",null).setNegativeButton("Close",null).create();
                 dialog.setOnDismissListener(d->clear());dialog.show();
+                long lifetime=prepared.getLong("expires")-now();final AlertDialog review=dialog;
+                expiryAction=()->{if(!closed&&dialog==review){interrupt();review.dismiss();errors.accept(new IOException("E_REVOKED: independent original review expired"));}};
+                view.postDelayed(expiryAction,lifetime<=0?0:Math.min(lifetime,Long.MAX_VALUE/1000)*1000);
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                     if(busy||closed)return;
                     RadioButton selected=choices.findViewById(choices.getCheckedRadioButtonId());
@@ -317,12 +444,15 @@ public final class PortraitReferenceWorkspace {
                     }
                     if(prepared.optLong("expires")<=now()){dialog.dismiss();errors.accept(new IOException("E_REVOKED: reopen and inspect a current review grant"));return;}
                     String value=(String)selected.getTag();
+                    if(!"unresolved".equals(value)&&(!ready.get(0).nativeSeen||!ready.get(1).nativeSeen)){
+                        rationale.setError("Inspect native-resolution regions of both original images, or select unresolved.");return;
+                    }
                     new AlertDialog.Builder(c).setTitle("Authorize independent adjudication")
                         .setMessage("Sign this exact pair and decision. This does not change canonical identities or accept calibration.")
                         .setPositiveButton("Sign",(d,w)->submit(prepared,value,text))
                         .setNegativeButton("Cancel",null).show();
                 });
-            }catch(Exception e){for(Bitmap b:ready)if(!b.isRecycled())b.recycle();images.clear();errors.accept(e);}
+            }catch(Exception e){clear();errors.accept(e);}
         }
         private void submit(JSONObject prepared,String decision,String rationale){
             if(closed||busy)return;busy=true;final int token=++generation;
