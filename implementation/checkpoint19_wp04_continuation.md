@@ -555,6 +555,13 @@ continuation. No other branch is merged or changed.
   Embedded repeat remains APNG-only. The deferred fixture includes a
   fraction the APNG clock cannot represent.
 
+- E04 independently rebinds geometric friction laws to the actual ordered
+  triangle universe during native verification. Both barycentric point
+  expressions, the oriented second-face cross product and its norm, and
+  the combined physical thickness must match. Free-expression laws do not
+  gain geometry approval from an annotation. Continuous reaction force and
+  active manifold admission remain separate.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

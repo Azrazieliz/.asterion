@@ -105,6 +105,93 @@ fn dot_term(first:&[Value],second:&[Value],b:&mut Budget,c:&AtomicBool)->Result<
     b.reserve(bytes(3,std::mem::size_of::<Value>())?)?;let mut terms=Vec::new();terms.try_reserve_exact(3)?;
     for axis in 0..3{let a=super::copy(&first[axis],b,c)?;let z=super::copy(&second[axis],b,c)?;terms.push(term("mul",vec![a,z],b,c)?);}term("add",terms,b,c)
 }
+struct Anchor<'a>{corners:[&'a [Value];3],weights:&'a [Value],face:&'a Value}
+fn authority_anchor<'a>(geometry:&'a Value,scope:&'a Value,anchor:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Anchor<'a>>{
+    if scope["component"]!=anchor["component"]||scope["triangle"]!=anchor["triangle"]{
+        return Err("E_BINDING: author contact location and bound triangle identity differ".into());
+    }
+    let faces=geometry["triangles"].as_array().ok_or("E_TYPE: actual independent contact triangles")?;
+    let points=geometry["vertices"].as_array().ok_or("E_TYPE: actual independent contact vertices")?;
+    let mut matched=None;
+    for face in faces{
+        b.charge(1,c)?;
+        if same(&face["source"],scope,b,c)?{
+            if matched.replace(face).is_some(){return Err("E_BINDING: ambiguous actual contact triangle".into());}
+        }
+    }
+    let face=matched.ok_or("E_BINDING: actual declared contact triangle not present")?;
+    let indices=face["vertices"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual contact triangle incidence")?;
+    let mut corners=[&[][..];3];
+    for i in 0..3{
+        corners[i]=points.get(size(&indices[i])?).ok_or("E_BINDING: actual contact vertex")?["position"]
+            .as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual contact coordinate expressions")?;
+    }
+    let weights=anchor["barycentric"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual contact barycentric weights")?;
+    let mut total=0.;
+    for weight in weights{let v=real(weight)?;if v<0.{return Err("E_BINDING: negative contact weights".into());}total+=v;}
+    if (total-1.).abs()>1e-12{return Err("E_BINDING: actual contact weights do not form a point on the triangle".into());}
+    Ok(Anchor{corners,weights,face})
+}
+fn operation<'a>(v:&'a Value,op:&str,n:usize)->Result<&'a [Value]>{
+    if v["op"]!=op{return Err("E_BINDING: actual geometric contact has different expression structure".into());}
+    Ok(v["args"].as_array().filter(|v|v.len()==n).ok_or("E_BINDING: actual geometric contact expression arity")?)
+}
+fn anchor_point(point:&Value,axis:usize,anchor:&Anchor<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let terms=operation(point,"add",3)?;
+    for (i,t) in terms.iter().enumerate(){
+        let factors=operation(t,"mul",2)?;
+        if factors[0]["op"]!="constant"||real(&factors[0]["value"])?!=real(&anchor.weights[i])?||
+            !same(&factors[1],&anchor.corners[i][axis],b,c)?{
+            return Err("E_BINDING: actual contact point does not use its signed triangle vertices".into());
+        }
+    }
+    Ok(())
+}
+fn geometric_cross(value:&Value,axis:usize,anchor:&Anchor<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let members=operation(value,"sub",2)?;
+    let j=(axis+1)%3;let k=(axis+2)%3;
+    for (member,x,z) in [(&members[0],j,k),(&members[1],k,j)]{
+        let product=operation(member,"mul",2)?;
+        let first=operation(&product[0],"sub",2)?;let second=operation(&product[1],"sub",2)?;
+        if !same(&first[0],&anchor.corners[1][x],b,c)?||!same(&first[1],&anchor.corners[0][x],b,c)?||
+            !same(&second[0],&anchor.corners[2][z],b,c)?||!same(&second[1],&anchor.corners[0][z],b,c)?{
+            return Err("E_BINDING: actual contact normal does not follow the oriented second triangle".into());
+        }
+    }
+    Ok(())
+}
+fn verify_bound_geometry(law:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(binding)=super::optional(law,"geometryBinding")else{return Ok(false);};
+    if geometry["schema"]!="asterion.mechanical-collision-geometry/1"||geometry["frame"]!="world"||geometry["positionUnit"]!="m"||
+        binding["frame"]!="world"||binding["units"]!="m"||binding["normal"]!="oriented-second-face"{
+        return Err("E_BINDING: actual geometry-scoped friction needs the world metre triangle universe".into());
+    }
+    let a=authority_anchor(geometry,&binding["first"],&binding["anchors"]["first"],b,c)?;
+    let z=authority_anchor(geometry,&binding["second"],&binding["anchors"]["second"],b,c)?;
+    if std::ptr::eq(a.face,z.face){return Err("E_BINDING: two actual distinct source contact faces".into());}
+    let displacement=law["relativeDisplacement"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual world contact displacement")?;
+    let normal=law["normalVector"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual world contact normal")?;
+    let denominator=&operation(&normal[0],"div",2)?[1];
+    let norm_square=operation(denominator,"sqrt",1)?;
+    for (i,d) in operation(&norm_square[0],"add",3)?.iter().enumerate(){
+        let product=operation(d,"mul",2)?;
+        geometric_cross(&product[0],i,&z,b,c)?;
+        if !same(&product[0],&product[1],b,c)?{return Err("E_BINDING: actual contact normal norm uses a different basis".into());}
+    }
+    for i in 0..3{
+        let args=operation(&displacement[i],"sub",2)?;
+        anchor_point(&args[0],i,&a,b,c)?;anchor_point(&args[1],i,&z,b,c)?;
+        let vector=operation(&normal[i],"div",2)?;
+        geometric_cross(&vector[0],i,&z,b,c)?;
+        if !same(&vector[1],denominator,b,c)?{return Err("E_BINDING: actual contact normal has inconsistent normalization".into());}
+    }
+    if law["normalOffset"]["op"]!="constant"||
+        real(&law["normalOffset"]["value"])?!=-(real(&a.face["thickness"])?+real(&z.face["thickness"])?){
+        return Err("E_BINDING: normal contact gap does not use the actual surface thicknesses".into());
+    }
+    Ok(true)
+}
+
 pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let source=inputs["constraints"].as_array().ok_or("E_TYPE: actual friction frame source constraints")?;let count=source.iter().filter(|row|super::optional(row,"friction").is_some()).count();
     b.charge(source.len()as u64,c)?;if count==0{return Ok(None);}let tolerance=real(&program["frictionSolve"]["basisTolerance"])?;
@@ -132,7 +219,9 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
                 let a=super::copy(&first[k],b,c)?;let z=super::copy(&second[j],b,c)?;let negative=term("mul",vec![a,z],b,c)?;
                 cross.push(term("sub",vec![positive,negative],b,c)?);}
             let orientation=dot_term(&cross,normal_vector,b,c)?;let one=scalar(1.,b)?;add(term("sub",vec![orientation,one],b,c)?,"proper-orientation".into(),b)?;drop(add);
-            let actual=super::copy(law,b,c)?;b.reserve(2048+id.len()as u64*2)?;let mut original=json!({"index":index,"id":id});
+            let verified_geometry=verify_bound_geometry(law,&inputs["collisionGeometry"],b,c)?;
+            let actual=super::copy(law,b,c)?;b.reserve(2048+id.len()as u64*2)?;
+            let mut original=json!({"index":index,"id":id,"independentlyBoundToTriangleGeometry":verified_geometry});
             original.as_object_mut().ok_or("E_INVARIANT: actual contact source record")?.insert("friction".into(),actual);originals.push(original);
         }
         let mut subprogram=serde_json::Map::new();for key in["continuous","maximumExpressionDepth","maximumExpressionNodes"]{subprogram.insert(key.into(),super::copy(&program[key],b,c)?);}
@@ -145,4 +234,38 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
         let output=result.as_object_mut().ok_or("E_INVARIANT: actual material-frame certificate")?;output.insert("sourceContacts".into(),Value::Array(originals));output.insert("proof".into(),proof);Ok(result)
     })();
     b.live_bytes=baseline;if let Ok(value)=&result{let retained=super::held(value,b,c)?;b.reserve(retained)?;}result.map(Some)
+}
+
+#[cfg(test)]
+mod contact_geometry_rebinding{
+    use super::*;
+    #[test]
+    fn exact_anchor_terms_cannot_name_an_unrelated_triangle_or_change_its_gap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let constant=|v:f64|json!({"op":"constant","value":v});
+        let a=[[0.,0.,1.],[2.,0.,1.],[0.,2.,1.]].map(|p|p.map(constant));
+        let z=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(|p|p.map(constant));
+        let weights=[0.25,0.25,0.5];
+        let anchor=|face:&[[Value;3];3],k:usize|expr("add",(0..3).map(|i|expr("mul",vec![constant(weights[i]),face[i][k].clone()])).collect());
+        let edge=|i:usize,k:usize|expr("sub",vec![z[i][k].clone(),z[0][k].clone()]);
+        let cross=(0..3).map(|k|{
+            let (i,j)=((k+1)%3,(k+2)%3);
+            expr("sub",vec![expr("mul",vec![edge(1,i),edge(2,j)]),expr("mul",vec![edge(1,j),edge(2,i)])])
+        }).collect::<Vec<_>>();
+        let norm=expr("sqrt",vec![expr("add",cross.iter().map(|n|expr("mul",vec![n.clone(),n.clone()])).collect())]);
+        let first=json!({"component":"cloth","triangle":0});let second=json!({"component":"body","triangle":0});
+        let geometry=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
+            "vertices":a.iter().chain(&z).map(|p|json!({"position":p})).collect::<Vec<_>>(),
+            "triangles":[{"source":first,"vertices":[0,1,2],"thickness":0.25},{"source":second,"vertices":[3,4,5],"thickness":0.75}]});
+        let mut law=json!({"geometryBinding":{"frame":"world","units":"m","normal":"oriented-second-face","first":first,"second":second,
+            "anchors":{"first":{"component":"cloth","triangle":0,"barycentric":weights},
+                "second":{"component":"body","triangle":0,"barycentric":weights}}},
+            "normalOffset":constant(-1.),
+            "normalVector":cross.iter().map(|n|expr("div",vec![n.clone(),norm.clone()])).collect::<Vec<_>>(),
+            "relativeDisplacement":(0..3).map(|k|expr("sub",vec![anchor(&a,k),anchor(&z,k)])).collect::<Vec<_>>()});
+        assert!(verify_bound_geometry(&law,&geometry,&mut b,&c).unwrap());
+        law["normalOffset"]["value"]=json!(-0.75);
+        assert!(verify_bound_geometry(&law,&geometry,&mut b,&c).is_err());
+    }
 }
