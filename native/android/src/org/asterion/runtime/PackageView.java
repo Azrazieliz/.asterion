@@ -283,11 +283,13 @@ public final class PackageView extends View implements AutoCloseable {
             java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.CheckBox>> cooperationControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>>> driverControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.SeekBar>>> periodControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,EditText>>> intensityControls=new java.util.LinkedHashMap<>();
             if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
                 JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");
                 if(fixedInputs!=null&&fixedInputs.has(id)){android.widget.TextView note=new android.widget.TextView(getContext());note.setText(slot.optString("label",id)+": bound by this operation");form.addView(note);continue;}
                 java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>> byOffer=new java.util.ArrayList<>();driverControls.put(id,byOffer);
                 java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.SeekBar>> periodsByOffer=new java.util.ArrayList<>();periodControls.put(id,periodsByOffer);
+                java.util.ArrayList<java.util.LinkedHashMap<String,EditText>> intensitiesByOffer=new java.util.ArrayList<>();intensityControls.put(id,intensitiesByOffer);
                 android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(slot.optString("label",id));form.addView(heading);
                 JSONArray compatible=slot.getJSONArray("offers");java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
                 for(int j=0;j<compatible.length();j++){
@@ -297,19 +299,21 @@ public final class PackageView extends View implements AutoCloseable {
                     choice.setText(title);choice.setContentDescription(title);choices.add(choice);form.addView(choice);
                     java.util.LinkedHashMap<String,android.widget.CheckBox> driverChoices=new java.util.LinkedHashMap<>();byOffer.add(driverChoices);
                     java.util.LinkedHashMap<String,android.widget.SeekBar> periodChoices=new java.util.LinkedHashMap<>();periodsByOffer.add(periodChoices);
+                    java.util.LinkedHashMap<String,EditText> intensityChoices=new java.util.LinkedHashMap<>();intensitiesByOffer.add(intensityChoices);
                     LinearLayout driverPane=new LinearLayout(getContext());driverPane.setOrientation(LinearLayout.VERTICAL);driverPane.setPadding(24,0,0,0);driverPane.setVisibility(View.GONE);
                     JSONArray drivers=offer.optJSONArray("driverChoices");
                     if(drivers!=null)for(int k=0;k<drivers.length();k++){
                         JSONObject driver=drivers.getJSONObject(k);String key=driver.getString("id");
                         android.widget.CheckBox item=new android.widget.CheckBox(getContext());
                         String detail=driver.isNull("effect")?"":" · "+driver.optString("effect");
-                        if(!driver.isNull("target"))detail+=" · "+String.valueOf(driver.opt("target"));
+                        if(!driver.isNull("target"))detail+="\nAffected source region: "+String.valueOf(driver.opt("target"));
                         if(!driver.isNull("period"))detail+="\nPeriod: "+String.valueOf(driver.opt("period"));
                         if(!driver.isNull("periodInterval"))detail+=" · allowed: "+String.valueOf(driver.opt("periodInterval"));
                         JSONArray dependencies=driver.optJSONArray("dependencies");
                         if(dependencies!=null&&dependencies.length()>0)detail+="\nRequires: "+dependencies.toString();
                         item.setText(driver.optString("label",key)+detail);item.setContentDescription(driver.optString("label",key)+detail);
                         item.setChecked(true);driverChoices.put(key,item);driverPane.addView(item);
+                        LinearLayout driverParameters=new LinearLayout(getContext());driverParameters.setOrientation(LinearLayout.VERTICAL);
                         JSONArray periodOptions=driver.optJSONArray("periodOptions");
                         if(periodOptions!=null&&periodOptions.length()>0){
                             LinearLayout periodPane=new LinearLayout(getContext());periodPane.setOrientation(LinearLayout.VERTICAL);
@@ -325,9 +329,34 @@ public final class PackageView extends View implements AutoCloseable {
                                 public void onStartTrackingTouch(android.widget.SeekBar bar){}
                                 public void onStopTrackingTouch(android.widget.SeekBar bar){}
                             });
-                            periodPane.addView(periodLabel);periodPane.addView(periodSlider);driverPane.addView(periodPane);periodChoices.put(key,periodSlider);
-                            item.setOnCheckedChangeListener((button,checked)->periodPane.setVisibility(checked?View.VISIBLE:View.GONE));
+                            periodPane.addView(periodLabel);periodPane.addView(periodSlider);driverParameters.addView(periodPane);periodChoices.put(key,periodSlider);
                         }
+                        JSONObject intensity=driver.optJSONObject("intensityControl");
+                        if(intensity!=null){
+                            double lower=intensity.getDouble("minimum"),upper=intensity.getDouble("maximum");
+                            if(!Double.isFinite(lower)||!Double.isFinite(upper)||lower<0||lower>1||upper<1||upper<=lower)throw new IOException("Invalid actual Motion intensity interval");
+                            android.widget.TextView intensityLabel=new android.widget.TextView(getContext());
+                            EditText exact=new EditText(getContext());exact.setSingleLine(true);exact.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+                            exact.setContentDescription("Exact intensity for "+driver.optString("label",key));exact.setText("1");
+                            android.widget.SeekBar range=new android.widget.SeekBar(getContext());range.setMax(1000);range.setContentDescription("Movement intensity for "+driver.optString("label",key));
+                            Runnable sync=()->{try{
+                                double factor=Double.parseDouble(exact.getText().toString().trim());
+                                if(!Double.isFinite(factor)||factor<lower||factor>upper)throw new IllegalArgumentException();
+                                exact.setError(null);range.setProgress((int)Math.round((factor-lower)/(upper-lower)*1000.0));
+                                intensityLabel.setText(factor==1.0?"Original amplitude (1×)":factor+"× authored harmonic amplitude");
+                            }catch(RuntimeException invalid){exact.setError("Outside authored intensity interval");}};
+                            range.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+                                public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user){if(user)exact.setText(Double.toString(lower+(upper-lower)*progress/1000.0));}
+                                public void onStartTrackingTouch(android.widget.SeekBar bar){}
+                                public void onStopTrackingTouch(android.widget.SeekBar bar){}
+                            });
+                            exact.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence value,int start,int count,int after){}
+                                public void onTextChanged(CharSequence value,int start,int before,int count){sync.run();}
+                                public void afterTextChanged(android.text.Editable editable){}});
+                            sync.run();driverParameters.addView(intensityLabel);driverParameters.addView(range);driverParameters.addView(exact);intensityChoices.put(key,exact);
+                        }
+                        driverPane.addView(driverParameters);
+                        item.setOnCheckedChangeListener((button,checked)->driverParameters.setVisibility(checked?View.VISIBLE:View.GONE));
                     }
                     form.addView(driverPane);
                     choice.setOnCheckedChangeListener((button,checked)->{
@@ -398,6 +427,15 @@ public final class PackageView extends View implements AutoCloseable {
                                     periods.put(key,driver.getJSONArray("periodOptions").getJSONArray(slider.getProgress()-1));
                             }
                             if(periods.length()>0)handle.put("periods",periods);
+                            JSONObject intensities=new JSONObject();java.util.LinkedHashMap<String,EditText> amplitude=intensityControls.get(id).get(j);
+                            for(int k=0;k<declared.length();k++){
+                                JSONObject driver=declared.getJSONObject(k);String key=driver.getString("id");EditText exact=amplitude.get(key);
+                                if(!drivers.get(key).isChecked()||exact==null)continue;
+                                double factor=Double.parseDouble(exact.getText().toString().trim());JSONObject bounds=driver.getJSONObject("intensityControl");
+                                if(!Double.isFinite(factor)||factor<bounds.getDouble("minimum")||factor>bounds.getDouble("maximum"))throw new IOException("Intensity outside the actual Motion interval");
+                                if(factor!=1.0)intensities.put(key,factor);
+                            }
+                            if(intensities.length()>0)handle.put("intensities",intensities);
                         }
                         selected.put(handle);
                     }
