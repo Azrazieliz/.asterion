@@ -690,7 +690,7 @@ async function retainedAnimationCorrection(card, offer, box, expanded) {
     const values=["Target x (px)","Target y (px)","Target velocity x (px/s)","Target velocity y (px/s)","Positive soft weight"].map(numeric);
     const show=()=>{const p=pointRows[Number(select.value)];if(!p)return;
       [...p.position,...p.velocity].forEach((value,i)=>values[i][1].value=value);values[4][1].value="";
-      pointNote.textContent="Actual point "+p.region+" / "+p.point+" at sample "+(p.frame+1)+". Exact authored numeric bounds are enforced by the native solver.";
+      pointNote.textContent="Actual point "+p.region+" / "+p.point+" at sample "+(p.frame+1)+". "+(p.actuator?"Enrolled actuator maximum "+p.actuator.maximumForce+" "+p.actuator.forceUnit+"; position tolerance "+p.actuator.positionTolerance+" px; velocity tolerance "+p.actuator.velocityTolerance+" px/s.":"Exact authored bounds enforced by native solver.");
     };
     select.onchange=show;
     const load=async(after)=>{const index=Number(frame.value)-1;
@@ -701,7 +701,7 @@ async function retainedAnimationCorrection(card, offer, box, expanded) {
         const page=await rpc("nativeRetainedAnimationCorrection",{...nativePin(card),operation:"points",object:card.id,frame:index,after,limit:32},pointController.signal);
         if(g!==pointGeneration||!dialog.open)return;
         if(page.namespace!==offer.namespace||page.revision!==offer.revision||page.object!==offer.object||page.frame!==index||!Array.isArray(page.points))throw Error("Actual retained point authority changed.");
-        pointFrame=index;pointNext=page.next;pointRows=page.points.filter(p=>p.anchor!==true);
+        pointFrame=index;pointNext=page.next;pointRows=page.points.filter(p=>p.anchor!==true&&p.selectable!==false);
         pointRows.forEach((p,i)=>{const option=el("option",p.region+" / point "+p.point);option.value=i;select.append(option);});
         if(pointRows.length){show();}else pointNote.textContent="No selectable soft point in this page. Authored anchors remain protected.";
       }catch(problem){if(problem.name!=="AbortError"&&g===pointGeneration)pointNote.textContent=problem.message;}
@@ -714,22 +714,26 @@ async function retainedAnimationCorrection(card, offer, box, expanded) {
       if(targets.some(row=>row.region===p.region&&row.point===p.point&&row.frame===p.frame)){pointNote.textContent="Remove the previous target for this exact point and frame first.";return;}
       targets.push({region:p.region,point:p.point,frame:p.frame,position:numbers.slice(0,2),velocity:numbers.slice(2,4),weight:numbers[4]});refresh();
     });
-    targetBox.append(el("h3","Optional native Motion point targets"),button("Read actual points",()=>load(0)),button("Next point page",()=>{if(pointNext!=null)load(pointNext);else pointNote.textContent="End of actual point pages.";}),select,...values.map(row=>row[0]),add,pointNote,targetList);
+    targetBox.append(el("h3",offer.targetsRequired?"Required native Motion point targets":"Optional native Motion point targets"),button("Read actual points",()=>load(0)),button("Next point page",()=>{if(pointNext!=null)load(pointNext);else pointNote.textContent="End of actual point pages.";}),select,...values.map(row=>row[0]),add,pointNote,targetList);
   }
   const close=()=>{generation++;pointGeneration++;controller?.abort();pointController?.abort();dialog.close();dialog.remove();};
   const apply=button("Correct selected frames",async node=>{const a=Number(first.value)-1,z=Number(last.value);
     if(busy||!preview||!selected||!valid()||!Number.isSafeInteger(a)||!Number.isSafeInteger(z)||a<0||a>=z||z>offer.frameCount||!instruction.value.trim()){
       note.textContent="Inspect a frame, select a region and an exact frame interval, and describe the change.";return;}
+    if(offer.targetsRequired&&!targets.length){note.textContent="Select at least one actual eligible Motion target in this interval.";return;}
     if(targets.some(p=>p.frame<=a||p.frame>=z)){note.textContent="All selected native point targets must remain strictly inside the frame cuts.";return;}
     busy=true;node.disabled=true;const choice=offer.choices[Number(producer.value)];
-    try{const result=await rpc("nativeRetainedAnimationCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,firstFrame:a,lastFrameExclusive:z,rect:rect(),instruction:instruction.value.trim(),kinematicTargets:targets});
-      if(!result.correction||result.correction.source!==card.id||!result.animationCorrectionEvidence)throw new Error("No actual scoped native correction and owned verification returned.");
-      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected animation candidate"),valueView(result.animationCorrectionEvidence));box.append(comparison);await operationOutputs(result,comparison,card,expanded);
+    try{const result=await rpc("nativeRetainedAnimationCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,firstFrame:a,lastFrameExclusive:z,rect:rect(),instruction:instruction.value.trim(),kinematicTargets:targets,...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
+      const durable=result.protocol==="asterion.action-task/1";
+      if(!result.correction||result.correction.source!==card.id||durable!==(choice.execution==="task")||
+        durable&&!result.task?.id||!durable&&!result.animationCorrectionEvidence)throw new Error("No actual scoped native correction execution or owned verification returned.");
+      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected animation candidate"));
+      if(!durable)comparison.append(valueView(result.animationCorrectionEvidence));box.append(comparison);await operationOutputs(result,comparison,card,expanded);
     }catch(problem){busy=false;node.disabled=false;note.textContent=problem.message;}
   },"primary");
   controls.append(apply,button("Close",()=>{if(!busy)close();}));
   panel.append(el("h2","Protected animation correction"),frameLabel,button("Inspect exact frame",previewFrame),stage,note,firstLabel,lastLabel,...coordinates.map(v=>v[0]),targetBox,producer,instruction,
-    el("p",offer.motionBound===true?"The owned Motion solver preserves source authority and checks actual unaffected sample values, not a post-hoc splice. Optional point targets preserve the exact cut states and unselected motion regions.":"The owned producer splices only the admitted frame and region samples. Earlier protected samples remain protected. Visual quality is not yet empirically qualified.","caption"),controls);
+    el("p",offer.motionBound===true?"The owned Motion solver preserves source authority and checks actual unaffected sample values, not a post-hoc splice. Actual point targets preserve the exact cut states and unselected motion regions.":"The owned producer splices only the admitted frame and region samples. Earlier protected samples remain protected. Visual quality is not yet empirically qualified.","caption"),controls);
   dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();await previewFrame();
 }
 
@@ -787,8 +791,8 @@ async function animation(card, expanded) {
   else { unavailable(wrap, "The native loop or sequence is unavailable in this revision."); box.append(wrap); }
   const pin=nativePin(card);
   if(state.file.profile==="E04"&&v.role==="executable.results"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision){
-    try{const offer=await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"prepare",object:card.id});
-      if(offer.available)box.append(button("Correct selected frames and region",()=>retainedAnimationCorrection(card,offer,box,expanded)));
+    try{const offer=await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"prepare",object:card.id,...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
+      if(offer.available)box.append(button("Correct selected frames and region",()=>retainedAnimationCorrection(card,offer,box,expanded)));else if(offer.reason&&v.native2D===true)box.append(el("p",offer.reason,"caption"));
     }catch(problem){box.append(el("p","Frame correction unavailable: "+problem.message,"caption"));}
     if(v.native3D===true)try{const offer=await rpc("nativeRetainedSpatialAnimationCorrection",{...pin,operation:"prepare",object:card.id,...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
       if(offer.available)box.append(button("Correct selected mechanical intervals",()=>retainedSpatialAnimationCorrection(card,offer,box,expanded)));
@@ -1868,6 +1872,7 @@ async function operationOutputs(result, box, owner, expanded) {
   if (result.protocol === "asterion.native-creator/1") { await durableCreator(result, box, owner, expanded); return 1; }
   if (result.protocol === "asterion.action-task/1") { await durableTask(result, box, owner, expanded); return 1; }
   let count = 0;
+  if(result.animationCorrectionEvidence){const evidence=el("section",null,"detail-section");evidence.append(el("h3","Actual owned animation correction verification"),valueView(result.animationCorrectionEvidence));box.append(evidence);}
   if(result.spatialCorrectionEvidence){
     const evidence=el("section",null,"detail-section");evidence.append(el("h3","Actual owned spatial correction verification"),valueView(result.spatialCorrectionEvidence));box.append(evidence);
   }

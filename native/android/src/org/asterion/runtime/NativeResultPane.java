@@ -445,7 +445,9 @@ final class NativeResultPane {
                 }
                 JSONObject animationOffer=null;
                 if(!handle.optBoolean("outputView")&&!handle.optBoolean("hostView")&&!info.optBoolean("mesh")&&("animation".equals(info.optString("medium"))||info.optBoolean("image"))){
-                    try{animationOffer=new JSONObject(file.request(pin(handle,"nativeRetainedAnimationCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}
+                    try{JSONObject q=pin(handle,"nativeRetainedAnimationCorrection").put("operation","prepare").put("object",handle.getString("object"));
+                        if(currentOutput.optJSONObject("taskCheckpoint")!=null)q.put("sourceTask",currentOutput.getJSONObject("taskCheckpoint"));
+                        animationOffer=new JSONObject(file.request(q.toString()));}
                     catch(Exception unavailable){if(correctionError==null)correctionError=unavailable.getMessage();}
                 }
                 JSONObject spatialOffer=null;
@@ -915,7 +917,7 @@ final class NativeResultPane {
             final boolean[] updating={false};
             final int[] pointGeneration={0};
             if(offer.optBoolean("kinematicSupported")){
-                TextView heading=new TextView(context);heading.setText("Optional native Motion point targets");targetPanel.addView(heading);
+                TextView heading=new TextView(context);heading.setText(offer.optBoolean("targetsRequired")?"Required native Motion point targets":"Optional native Motion point targets");targetPanel.addView(heading);
                 TextView targetNote=new TextView(context);targetNote.setText("Choose a non-anchor point from an actual solved sample strictly inside the frame cuts.");targetPanel.addView(targetNote);
                 Spinner point=new Spinner(context);targetPanel.addView(point);
                 final ArrayList<JSONObject> actualPoints=new ArrayList<>();final int[] pointFrame={-1},nextPage={0};
@@ -931,7 +933,8 @@ final class NativeResultPane {
                         JSONObject row=actualPoints.get(index);
                         try{JSONArray position=row.getJSONArray("position"),velocity=row.getJSONArray("velocity");
                             for(int k=0;k<2;k++){values[k].setText(position.getString(k));values[k+2].setText(velocity.getString(k));}
-                            values[4].setText("");targetNote.setText("Actual "+row.getString("region")+" point "+row.getInt("point")+" at frame "+(row.getInt("frame")+1)+". Native solver enforces authored numeric bounds.");
+                            values[4].setText("");JSONObject actuator=row.optJSONObject("actuator");
+                            targetNote.setText("Actual "+row.getString("region")+" point "+row.getInt("point")+" at frame "+(row.getInt("frame")+1)+". "+(actuator==null?"Native solver enforces authored numeric bounds.":"Enrolled actuator: "+actuator.optDouble("maximumForce")+" "+actuator.optString("forceUnit")+"; tolerances "+actuator.optDouble("positionTolerance")+" px / "+actuator.optDouble("velocityTolerance")+" px/s."));
                         }catch(Exception e){targetNote.setText(String.valueOf(e.getMessage()));}
                     }
                     public void onNothingSelected(AdapterView<?> parent){}
@@ -948,7 +951,7 @@ final class NativeResultPane {
                         JSONObject page=new JSONObject(file.request(pin(handle,"nativeRetainedAnimationCorrection").put("operation","points").put("object",handle.getString("object")).put("frame",frameNumber).put("after",after).put("limit",32).toString()));
                         if(!handle.getString("namespace").equals(page.getString("namespace"))||!handle.getString("revision").equals(page.getString("revision"))||!handle.getString("object").equals(page.getString("object"))||page.getInt("frame")!=frameNumber)throw new IOException("Actual point authority changed.");
                         JSONArray points=page.getJSONArray("points");ArrayList<JSONObject> rows=new ArrayList<>();ArrayList<String> names=new ArrayList<>();
-                        for(int i=0;i<points.length();i++){JSONObject row=points.getJSONObject(i);if(!row.optBoolean("anchor")){rows.add(row);names.add(row.getString("region")+" / point "+row.getInt("point"));}}
+                        for(int i=0;i<points.length();i++){JSONObject row=points.getJSONObject(i);if(!row.optBoolean("anchor")&&row.optBoolean("selectable",true)){rows.add(row);names.add(row.getString("region")+" / point "+row.getInt("point"));}}
                         ui.post(()->{if(open&&edit.isShowing()&&g==pointGeneration[0]){actualPoints.addAll(rows);pointFrame[0]=frameNumber;nextPage[0]=page.optInt("next",-1);
                             point.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,names));readPoints.setEnabled(true);morePoints.setEnabled(nextPage[0]>=0);
                             if(rows.isEmpty())targetNote.setText("No selectable soft point in this page. Authored anchors remain protected.");}});
@@ -1003,14 +1006,18 @@ final class NativeResultPane {
                 try{a=Integer.parseInt(first.getText().toString())-1;z=Integer.parseInt(last.getText().toString());int[] r=new int[4];for(int i=0;i<4;i++)r[i]=Integer.parseInt(boundaries[i].getText().toString());
                     if(a<0||a>=z||z>frames||r[0]<0||r[1]<0||r[0]>=r[2]||r[1]>=r[3]||r[2]>width||r[3]>height)throw new NumberFormatException();for(int x:r)rect.put(x);
                 }catch(NumberFormatException e){note.setText("Choose an exact bounded frame interval and region.");return;}
+                if(offer.optBoolean("targetsRequired")&&kinematicTargets.length()==0){note.setText("Select at least one actual eligible Motion target in this interval.");return;}
                 for(int i=0;i<kinematicTargets.length();i++){int f=kinematicTargets.optJSONObject(i).optInt("frame",-1);if(f<=a||f>=z){note.setText("All native point targets must remain strictly inside the frame cuts.");return;}}
                 String requested=instruction.getText().toString().trim();if(!loaded[0]||!selected[0]||requested.isEmpty()){note.setText("Inspect a frame, select a region and describe the precise change.");return;}
                 JSONObject choice=choices.optJSONObject(producer.getSelectedItemPosition());if(choice==null)return;
                 edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);inspect.setEnabled(false);edit.setCancelable(false);
                 worker.execute(()->{try{
                     JSONObject q=pin(handle,"nativeRetainedAnimationCorrection").put("operation","invoke").put("object",handle.getString("object")).put("productionObject",choice.getString("object")).put("action",choice.getString("action")).put("firstFrame",a).put("lastFrameExclusive",z).put("rect",rect).put("instruction",requested).put("kinematicTargets",kinematicTargets);
-                    JSONObject result=new JSONObject(file.request(q.toString()));if(result.optJSONObject("correction")==null||!handle.getString("object").equals(result.getJSONObject("correction").optString("source"))||result.optJSONObject("animationCorrectionEvidence")==null)throw new IOException("No actual scoped Animation correction and owned verification returned.");
-                    JSONObject comparison=new JSONObject().put("previousResult",original).put("currentResult",result);ui.post(()->{edit.dismiss();if(open){close();openCorrection.accept(comparison);}});
+                    if(original.optJSONObject("taskCheckpoint")!=null)q.put("sourceTask",original.getJSONObject("taskCheckpoint"));
+                    JSONObject result=new JSONObject(file.request(q.toString()));boolean durable="asterion.action-task/1".equals(result.optString("protocol"));
+                    if(result.optJSONObject("correction")==null||!handle.getString("object").equals(result.getJSONObject("correction").optString("source"))||
+                        durable!="task".equals(choice.optString("execution"))||durable&&result.optJSONObject("task")==null||!durable&&result.optJSONObject("animationCorrectionEvidence")==null)throw new IOException("No actual scoped Animation correction execution or owned verification returned.");
+                    JSONObject comparison=new JSONObject().put("previousResult",original).put("currentResult",result);ui.post(()->{edit.dismiss();if(open){close();if(durable)startVariation.accept(result,original);else openCorrection.accept(comparison);}});
                 }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.setCancelable(true);edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);inspect.setEnabled(true);note.setText(String.valueOf(e.getMessage()));}});}});
             });});edit.show();
         }

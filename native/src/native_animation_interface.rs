@@ -13,6 +13,7 @@ struct AnimationScope<'a>{
     format:&'a str,
     motion_bound:bool,
     kinematic:bool,
+    physical:bool,
 }
 
 fn animation_extent(state:&Value)->Result<[usize;5]>{
@@ -90,8 +91,13 @@ fn planar_point(scope:&AnimationScope<'_>,region:&str,point:usize,frame:usize,b:
     if position.as_array().is_none_or(|p|p.len()!=2||p.iter().any(|x|x.as_f64().is_none_or(|n|!n.is_finite())))||
         v.iter().any(|x|x.as_f64().is_none_or(|n|!n.is_finite())){return Err("E_INTEGRITY: actual native point coordinates".into());}
     b.charge(1,0)?;
+    let anchor=row["anchors"].as_array().is_some_and(|rows|rows.iter().any(|value|value.as_u64()==Some(point as u64)));
+    let actuator=scope.record["motionConstruction"]["artwork"]["dynamics"]["correctionActuators"].as_array()
+        .and_then(|rows|rows.iter().find(|row|row["region"]==region&&row["point"]==point as u64));
     let result=json!({"region":region,"point":point,"frame":frame,"position":position,"velocity":v,
-        "anchor":row["anchors"].as_array().is_some_and(|rows|rows.iter().any(|value|value.as_u64()==Some(point as u64)))});
+        "anchor":anchor,"selectable":!anchor&&(!scope.physical||actuator.is_some()),"physical":scope.physical,
+        "actuator":actuator.map(|row|json!({"maximumForce":row["maximumForce"],"forceUnit":row["forceUnit"],
+            "positionTolerance":row["positionTolerance"],"velocityTolerance":row["velocityTolerance"]}))});
     b.output(&result)?;Ok(result)
 }
 fn planar_points(scope:&AnimationScope<'_>,frame:usize,after:usize,limit:usize,b:&mut Budget<'_>)->Result<(Vec<Value>,Option<usize>)>{
@@ -125,7 +131,7 @@ impl NativeSession{
         if actual["type"]!="owned:E04-construction"||retained["profile"]!="E04"||
             retained["revision"]!=self.source.revision()||state["schema"]!="asterion.native-animation-state/1"||!state["motionBound"].is_boolean(){return Ok(None);}
         let motion_bound=state["motionBound"]==true;
-        let mut kinematic=false;
+        let mut kinematic=false;let mut physical=false;
         if motion_bound{
             let motion=&retained["motionConstruction"];
             let sources=motion["sources"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: original Motion selections")?;
@@ -142,8 +148,9 @@ impl NativeSession{
                 }
             }
             let fields=motion["sampled"]["fields"].as_array().ok_or("E_INTEGRITY: actual sampled Motion fields")?;
-            kinematic=motion["artwork"]["dynamics"].is_null()&&!fields.iter().any(|field|
+            physical=!motion["solved"]["nativeMechanicalCycle"].is_null()||!motion["artwork"]["dynamics"].is_null()||fields.iter().any(|field|
                 matches!(field["effect"].as_str(),Some("force"|"soft-trajectory"))||!field["nativeDriver"]["stateLaw"].is_null());
+            kinematic=!physical||motion["artwork"]["dynamics"]["correctionActuators"].as_array().is_some_and(|v|!v.is_empty());
         }
         let info=self.resource_info_bounded(resource,b)?;
         if !self.artifacts.contains_key(resource)||info["construction"]!=construction||info["mime"]!=native["mime"]{return Err("E_INTEGRITY: animation artifact construction pin".into());}
@@ -163,7 +170,7 @@ impl NativeSession{
         let program=self.source.record("objects",program,b)?.ok_or("E_REFERENT: actual codec program")?;
         if program["payload"]["schema"]!="asterion.codec/1"||program["payload"]["layout"]!="NCTHW"||
             program["payload"]["sampleDomain"]!="signed-unit"{return Ok(None);}
-        Ok(Some(AnimationScope{record:retained,state,construction,resource,extent,duration,format,motion_bound,kinematic}))
+        Ok(Some(AnimationScope{record:retained,state,construction,resource,extent,duration,format,motion_bound,kinematic,physical}))
     }
 
     pub(super) fn retained_animation_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -199,7 +206,7 @@ impl NativeSession{
         if q["operation"]=="prepare"{
             let result=json!({"available":!choices.is_empty(),"namespace":self.source.namespace(),"revision":self.source.revision(),
                 "object":id,"frameCount":frames,"width":width,"height":height,"duration":scope.duration,"choices":choices,
-                "scope":"exact-native-frame-window-and-pixel-region","outputFormat":scope.format,"motionBound":scope.motion_bound,"kinematicSupported":scope.kinematic});
+                "scope":"exact-native-frame-window-and-pixel-region","outputFormat":scope.format,"motionBound":scope.motion_bound,"kinematicSupported":scope.kinematic,"physical":scope.physical});
             b.output(&result)?;return Ok(result);
         }
         if choices.is_empty(){return Err("E_CAPABILITY: no actual compatible retained Animation correction action".into());}
@@ -261,7 +268,7 @@ impl NativeSession{
                 let frame=usize::try_from(row["frame"].as_u64().ok_or("E_TYPE: selected motion sample")?)?;
                 if frame<=first||frame>=end||!keys.insert((region,point,frame)){return Err("E_SCOPE: target must be unique and strictly inside the protected frame cuts".into());}
                 let actual=planar_point(&scope,region,point,frame,b)?;
-                if actual["anchor"]==true{return Err("E_SCOPE: an authored anchor cannot be selected as a soft target".into());}
+                if actual["selectable"]!=true{return Err("E_SCOPE: selected point is an anchor or lacks its enrolled physical actuator".into());}
                 for key in ["position","velocity"]{
                     if row[key].as_array().is_none_or(|values|values.len()!=2||values.iter().any(|value|value.as_f64().is_none_or(|n|!n.is_finite()))){
                         return Err("E_TYPE: two finite native coordinate values".into());
