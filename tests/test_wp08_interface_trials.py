@@ -34,3 +34,32 @@ class NativeInterfaceAllocation(unittest.TestCase):
         self.assertEqual(spec["measure"],"owner-review")
         self.assertTrue(spec["requireNativeInspection"])
         self.assertFalse(spec["requireBlinded"])
+
+    def test_g17_requires_all_native_content_roles_and_actions(self):
+        from asterion.owned.wp08_g17_allocation import freeze_annex_profile
+        with self.assertRaises(OwnedFault):
+            freeze_annex_profile(profile="K01",file=self.files()["K01"],roles={},actions={},
+                export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+
+    def test_g17_rejects_status_only_observation(self):
+        from asterion.owned.wp08_g17_allocation import _semantic
+        for field in ("/status","/available","/request/operation","/revision"):
+            with self.assertRaises(OwnedFault): _semantic(field)
+        self.assertEqual(_semantic("/content/native/geometry"),"/content/native/geometry")
+
+    def test_g17_rejects_incomplete_release_allocation(self):
+        from asterion.owned.wp08_g17_allocation import require_g17_coverage
+        with self.assertRaises(OwnedFault):
+            require_g17_coverage([],annex_clauses=["actual-annex-clause"])
+
+    def test_creator_and_research_authority_are_not_implicitly_read_only(self):
+        from asterion.owned.experiment_authority import ExperimentCapability, OPERATIONS
+        for method,operation in (("nativeCreator","advance"),("nativeOriginalCharacter","start"),
+                                 ("nativeCollection","advance"),("nativeResearch","select")):
+            cap=ExperimentCapability(method,operation,{},1)
+            self.assertTrue(cap.mutates)
+            with self.assertRaises(OwnedFault): cap.validate(None)
+        self.assertFalse(ExperimentCapability("nativeCreator","inspect",{},1).mutates)
+        self.assertFalse(ExperimentCapability("nativeResearch","inspect",{},1).mutates)
+        self.assertNotIn("admit",OPERATIONS["nativeResearch"])
+        self.assertNotIn("submit",OPERATIONS["nativeResearch"])
