@@ -32,6 +32,7 @@ mod owned_plate_observation;
 mod owned_animation_stream;
 mod owned_spatial_edit;
 mod owned_animation_windows;
+mod owned_character_completion;
 pub(crate) mod owned_json;
 pub mod owned_signal;
 pub mod owned_mechanics;

@@ -299,6 +299,16 @@ continuation. No other branch is merged or changed.
   Fixture source only; it has not been run and does not qualify the learned
   model's generated content.
 
+- K01 can now expose an actual inferred hidden-surface completion operation
+  when enrolled with exact fit/check evidence. It derives a positive sparse
+  chart operator from actual triangle incidence, preserves observed metric
+  boundary positions, solves unknown connected regions, validates held-out
+  vertices from different exact source roots, and independently checks
+  degeneracy and intersections on the reconstructed surface. Failed support
+  or qualification returns unresolved, not canonical content. General
+  topology discovery, whole-region material reconstruction and held-out
+  real Character qualification remain open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

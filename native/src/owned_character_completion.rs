@@ -1,0 +1,196 @@
+//! Reconstruct an inferred K01 surface patch from owned chart incidence and
+//! observed boundaries. Independent check points are never Dirichlet anchors.
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+fn rows<'a>(v:&'a Value,key:&str)->Result<&'a[Value]>{
+    Ok(v[key].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: complete Character patch rows")?)
+}
+fn count(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().filter(|v|*v>0).ok_or("E_TYPE: bounded positive patch count")?)?)}
+fn positive(v:&Value,key:&str)->Result<f64>{v[key].as_f64().filter(|v|v.is_finite()&&*v>0.).ok_or_else(||"E_TYPE: positive calibrated patch tolerance".into())}
+fn tuple<const N:usize>(v:&Value)->Result<[f64;N]>{
+    let list=v.as_array().filter(|v|v.len()==N).ok_or("E_TYPE: complete actual patch coordinates")?;
+    let mut result=[0.;N];for i in 0..N{result[i]=list[i].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: finite actual patch coordinate")?;}Ok(result)
+}
+fn norm(delta:[f64;3])->f64{delta[0].hypot(delta[1]).hypot(delta[2])}
+fn pending(reason:&str,detail:Value)->Value{json!({"state":"unresolved","reason":reason,"details":detail,"representation":null,"canonicalMutation":false})}
+
+pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    if request["schema"]!="asterion.character-hidden-surface/1"||request["units"]!="m"||
+        request["frame"].as_str().is_none_or(str::is_empty){
+        return Err("E_TYPE: scoped metric Character surface completion request".into());
+    }
+    let vertices=rows(request,"vertices")?;let faces=rows(request,"faces")?;
+    let max_steps=count(policy,"maximumIterations")?;
+    let residual_limit=positive(policy,"maximumEquationErrorMetres")?;
+    let heldout_limit=positive(policy,"maximumHeldoutErrorMetres")?;
+    let min_edge=positive(policy,"minimumChartEdge")?;
+    let minimum=count(policy,"minimumBoundaryAnchors")?;
+    if minimum<3||vertices.len()>count(policy,"maximumVertices")?||faces.len()>count(policy,"maximumFaces")?{
+        return Err("E_LIMIT: bounded topology and actual 2D boundary support".into());
+    }
+    let grant=rows(policy,"evidence")?;
+    let total=vertices.len().checked_mul(1536).and_then(|n|n.checked_add(faces.len().checked_mul(768)?))
+        .and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: Character patch and evidence working memory")?;
+    b.reserve(u64::try_from(total)?)?;
+    let mut chart=Vec::new();chart.try_reserve_exact(vertices.len())?;
+    let mut positions=Vec::new();positions.try_reserve_exact(vertices.len())?;
+    let mut locked=vec![false;vertices.len()];
+    let mut check=BTreeMap::new();let mut fit_roots=BTreeSet::new();
+    let mut vertex_ids=BTreeSet::new();
+    for (i,vertex) in vertices.iter().enumerate(){
+        b.charge(u64::try_from(grant.len())?.checked_mul(64).and_then(|n|n.checked_add(96)).ok_or("E_LIMIT: actual patch evidence work")?,c)?;
+        let name=vertex["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_TYPE: stable patch vertex identity")?;
+        if !vertex_ids.insert(name){return Err("E_IDENTITY: duplicate actual patch vertex".into());}
+        chart.push(tuple::<2>(&vertex["chart"])?);
+        if vertex["visibility"]=="occluded"{
+            if !vertex["position"].is_null(){return Err("E_EVIDENCE: occluded patch geometry is not an observed boundary position".into());}
+            positions.push([0.;3]);continue;
+        }
+        let root=vertex["evidence"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_EVIDENCE: independent metric patch witness pin")?;
+        if !grant.iter().any(|v|v.as_str()==Some(root)){return Err("E_PERMISSION: Character patch witness is outside the actual evidence grant".into());}
+        let observed=tuple::<3>(&vertex["position"])?;
+        match vertex["visibility"].as_str(){
+            Some("boundary")=>{positions.push(observed);locked[i]=true;fit_roots.insert(root);}
+            Some("check")=>{positions.push([0.;3]);check.insert(i,(observed,root));}
+            _=>return Err("E_TYPE: explicit patch boundary, heldout support or occlusion".into()),
+        }
+    }
+    if check.values().any(|(_,source)|fit_roots.contains(source)){
+        return Err("E_EVIDENCE: an actual heldout surface source was reused for fitting".into());
+    }
+    let mut adjacency=vec![BTreeMap::<usize,f64>::new();vertices.len()];
+    let mut duplicates=BTreeSet::new();
+    let mut incidence=Vec::new();incidence.try_reserve_exact(faces.len())?;
+    for face in faces{
+        b.charge(96,c)?;
+        let list=face.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual patch triangle")?;
+        let mut ids=[0usize;3];
+        for i in 0..3{
+            ids[i]=usize::try_from(list[i].as_u64().ok_or("E_TYPE: actual patch triangle index")?)?;
+            if ids[i]>=vertices.len(){return Err("E_GEOMETRY: invalid patch topology".into());}
+        }
+        let mut key=ids;key.sort_unstable();
+        if key[0]==key[1]||key[1]==key[2]||!duplicates.insert(key)||
+            crate::native_geometry::orientation_2d(ids.map(|i|chart[i]),b,c)?==Ordering::Equal{
+            return Err("E_GEOMETRY: degenerate or repeated actual patch triangle".into());
+        }
+        incidence.push(ids);
+        for i in 0..3{
+            let x=ids[i];let y=ids[(i+1)%3];
+            let length=(chart[x][0]-chart[y][0]).hypot(chart[x][1]-chart[y][1]);
+            if !length.is_finite()||length<min_edge{return Err("E_GEOMETRY: unidentifiable actual patch chart edge".into());}
+            let weight=1./length;if !weight.is_finite()||weight<=0.{return Err("E_NUMERIC: valid positive patch Dirichlet weight".into());}
+            adjacency[x].insert(y,weight);adjacency[y].insert(x,weight);
+        }
+    }
+    let mut visited=vec![false;vertices.len()];
+    let mut checked_components=0usize;
+    for start in 0..vertices.len(){
+        if visited[start]||locked[start]{continue;}
+        let mut queue=vec![start];visited[start]=true;
+        let mut moving=Vec::new();let mut boundary=BTreeSet::new();
+        let mut heldout_count=0usize;
+        while let Some(i)=queue.pop(){
+            b.charge(u64::try_from(adjacency[i].len())?.checked_mul(24).ok_or("E_LIMIT: actual patch connectivity")?,c)?;
+            moving.push(i);if check.contains_key(&i){heldout_count+=1;}
+            for &j in adjacency[i].keys(){
+                if locked[j]{boundary.insert(j);}
+                else if !visited[j]{visited[j]=true;queue.push(j);}
+            }
+        }
+        if boundary.len()<minimum||heldout_count==0{return Ok(pending("unidentified-component-without-actual-boundary-and-heldout-support",
+            json!({"start":start,"boundaryVertices":boundary.len(),"heldout":heldout_count}))); }
+        let mut iter=boundary.iter().copied();
+        let a=iter.next().ok_or("E_INVARIANT: actual boundary coverage")?;
+        let z=iter.find(|i|chart[*i]!=chart[a]).ok_or("E_GEOMETRY: collapsed patch boundary chart")?;
+        let mut spans=false;
+        for i in boundary.iter().copied(){
+            if crate::native_geometry::orientation_2d([chart[a],chart[z],chart[i]],b,c)?!=Ordering::Equal{spans=true;break;}
+        }
+        if !spans{return Ok(pending("collinear-boundary-support",json!({"start":start}))); }
+        // Stable vertex order and positive weights make the extension
+        // deterministic. Center initial values within actual fit support.
+        moving.sort_unstable();
+        let mut center=[0.;3];let divisor=boundary.len()as f64;
+        for j in &boundary{for k in 0..3{center[k]+=positions[*j][k]/divisor;}}
+        for i in &moving{positions[*i]=center;}
+        let estimate=|i:usize,positions:&[[f64;3]],b:&mut Budget|->Result<[f64;3]>{
+            b.charge(u64::try_from(adjacency[i].len())?.checked_mul(32).ok_or("E_LIMIT: actual surface solve work")?,c)?;
+            let sum=adjacency[i].values().sum::<f64>();
+            if !sum.is_finite()||sum<=0.{return Err("E_NUMERIC: actual positive patch operator row".into());}
+            let mut estimate=[0.;3];
+            for (j,w) in &adjacency[i]{for k in 0..3{estimate[k]+=positions[*j][k]*(w/sum);}}
+            if estimate.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: actual patch estimate is not finite".into());}
+            Ok(estimate)
+        };
+        let mut converged=false;
+        for _ in 0..max_steps{
+            for i in &moving{let updated=estimate(*i,&positions,b)?;positions[*i]=updated;}
+            let mut worst=0f64;
+            for i in &moving{let p=estimate(*i,&positions,b)?;
+                worst=worst.max(norm(std::array::from_fn(|k|p[k]-positions[*i][k])));}
+            if worst<=residual_limit{converged=true;break;}
+        }
+        if !converged{return Ok(pending("bounded-surface-equation-defect",json!({"start":start}))); }
+        checked_components+=1;
+    }
+    if checked_components==0{return Ok(pending("no-requested-unobserved-patch",Value::Null));}
+    let mut checks=Vec::new();
+    for (i,(known,root)) in &check{
+        b.charge(32,c)?;
+        let error=norm(std::array::from_fn(|k|positions[*i][k]-known[k]));
+        if !error.is_finite()||error>heldout_limit{return Ok(pending("independent-surface-geometry-disagrees",json!({"vertex":i,"source":root,"errorMetres":error}))); }
+        checks.push(json!({"vertex":i,"evidence":root,"errorMetres":error}));
+    }
+    for (surface,ids) in incidence.iter().enumerate(){
+        let triangle=ids.map(|i|positions[i]);
+        let mut area=false;
+        for axis in 0..3{
+            if crate::native_geometry::orientation_2d(triangle.map(|point|[point[(axis+1)%3],point[(axis+2)%3]]),b,c)?!=Ordering::Equal{
+                area=true;break;}
+        }
+        if !area{return Ok(pending("inferred-surface-folded-to-a-degenerate-face",json!({"face":surface})));}
+    }
+    let tree=crate::native_geometry::Bvh::build(incidence.len(),4,|i|Ok(incidence[i].map(|j|positions[j])),b,c)?;
+    let(tested,overlap)=tree.surface_intersections(&incidence,count(policy,"maximumValidationPairs")?,1,b,c)?;
+    if !overlap.is_empty(){return Ok(pending("inferred-surface-self-intersection",json!({"facePair":overlap[0]})));}
+    let mut out=json!({"state":"inferred-supported-candidate","method":"positive-metric-chart-Dirichlet-extension",
+        "canonicalMutation":false,"heldout":checks,"connectedUnknownRegions":checked_components,
+        "independentSurfaceObservation":{"nondegenerateFaces":faces.len(),"exactTestedPairs":tested,"selfIntersection":false},
+        "representation":{"frame":request["frame"],"units":"m","faces":faces,"uv":chart,"vertices":positions,
+            "vertexIds":vertices.iter().map(|v|&v["id"]).collect::<Vec<_>>(),
+            "observedBoundary":locked,"sourceEvidence":fit_roots,"inferredVerticesNeverObserved":true}});
+    out["uncertainty"]=json!({"observedResidualToleranceMetres":residual_limit,"heldoutScope":"separate exact source; not a confidence guarantee for occluded interiors"});
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn inferred_patch_does_not_use_heldout_geometry_to_move_the_prediction(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<23);
+        let witness=|id,chart,position,visibility,source|json!({"id":id,"chart":chart,"position":position,"visibility":visibility,"evidence":source});
+        let mut input=json!({"schema":"asterion.character-hidden-surface/1","frame":"part","units":"m",
+            "vertices":[witness("a",[0.,0.],json!([0,0,1]),"boundary","fit"),
+                witness("b",[1.,0.],json!([1,0,1]),"boundary","fit"),
+                witness("c",[1.,1.],json!([1,1,1]),"boundary","fit"),
+                witness("d",[0.,1.],json!([0,1,1]),"boundary","fit"),
+                witness("center",[0.5,0.5],json!([0.5,0.5,1.]),"check","heldout")],
+            "faces":[[0,1,4],[1,2,4],[2,3,4],[3,0,4]]});
+        let policy=json!({"evidence":["fit","heldout"],"maximumIterations":64,"maximumVertices":16,
+            "maximumFaces":16,"maximumEquationErrorMetres":1e-8,"maximumHeldoutErrorMetres":1e-4,
+            "minimumChartEdge":0.001,"minimumBoundaryAnchors":3,"maximumValidationPairs":64});
+        let outcome=complete(&input,&policy,&mut b,&cancel).unwrap();
+        assert_eq!(outcome["state"],"inferred-supported-candidate");
+        assert_eq!(outcome["representation"]["observedBoundary"][4],false);
+        input["vertices"][4]["position"][2]=json!(2);
+        let unsupported=complete(&input,&policy,&mut b,&cancel).unwrap();
+        assert_eq!(unsupported["reason"],"independent-surface-geometry-disagrees");
+        assert!(unsupported["representation"].is_null());
+    }
+}
