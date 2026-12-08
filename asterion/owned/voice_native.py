@@ -435,10 +435,21 @@ def voice_program(namespace, plan, operations):
     monotone = fold(units, "unit", const(0), require(and_(compare("ge", get(var("unit"), "/start"), var("acc")),
         compare("le", get(var("unit"), "/start"), get(var("unit"), "/end")), compare("le", get(var("unit"), "/end"), length(chars))),
         get(var("unit"), "/start"), "monotone-grounded-phonology-spans"))
+    decoded_mapping = var("decoded_mapping")
+    alignment_policy = plan.get("singing_alignment_policy")
+    if alignment_policy:
+        actual_clock_notes = map_(get(var("score"),"/notes"),"note",merge(var("note"),record(
+            startSample=call("voice.sample",get(var("note"),"/start")),
+            endSample=call("voice.sample",add_time(get(var("note"),"/start"),get(var("note"),"/duration"))))))
+        admissible_proposals = branch(get(var("trained_mapping"),"/complete"),flat(map_(get(var("trained_mapping"),"/values"),
+            "candidate",get(var("candidate"),"/value/segments"))),const([]))
+        decoded_mapping = {"op":"text.align-singing","policy":const(alignment_policy),"request":record(
+            units=units,notes=actual_clock_notes,proposals=admissible_proposals)}
     sung = bind([
         ("schema", call("voice.singing-schema", var("score"), var("pronunciation"))),
-        ("decoded_mapping", get(native_invocation(namespace, entries["singing"], record(captured_context=record(
+        ("trained_mapping", get(native_invocation(namespace, entries["singing"], record(captured_context=record(
             transcript=var("text"), pronunciation=var("pronunciation"), score=var("score")), value_schema=var("schema"))), "/result")),
+        ("decoded_mapping", decoded_mapping if alignment_policy else var("trained_mapping")),
         ("mapping", get(call("choose", var("decoded_mapping"), get(inputs, "/seed"), get(inputs, "/deterministic")), "/value")),
     ], call("voice.singing-timeline", var("score"), var("pronunciation"), var("mapping")))
     source_audio = bind([

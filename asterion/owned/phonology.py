@@ -71,6 +71,20 @@ def lexicon_profiles(values, inventory, evidence, *, maximum_scalars):
     return {"defaultLocale": values["defaultLocale"], "locales": {
         locale: lexicon_profile(entry, inventory, evidence, maximum_scalars=maximum_scalars)
         for locale, entry in locale_map.items()}}
+def singing_alignment_profile(value, inventory, evidence, *, capacity, maximum_notes):
+    if (not isinstance(value,dict) or value.get("schema")!="asterion.sung-phonetic-alignment/1" or not value.get("revision") or
+            not value.get("evidence") or not set(value["evidence"])<=set(evidence)):
+        raise OwnedFault("unacquired","Sung note alignment needs an actual revision and authorized rule evidence")
+    for field in ("maximumTransitions","maximumSegments","maximumNotes","maximumOnsetSamples","maximumCodaSamples","unproposedPairPenalty"):
+        if type(value.get(field)) is not int or not (0 if field=="unproposedPairPenalty" else 1)<=value[field] <= (1<<64)-1:
+            raise OwnedFault("invalid_profile","Sung alignment needs its exact numeric and completion bounds",field=field)
+    if value["maximumSegments"]>capacity or value["maximumNotes"]>maximum_notes:
+        raise OwnedFault("invalid_profile","Sung alignment cannot exceed the actual phone and score extents")
+    if any(type(value.get(k)) is not bool for k in ("allowConsonantalNotes","allowRestSustain")):
+        raise OwnedFault("invalid_profile","Sung alignment requires explicit policies for consonantal notes and rest-separated melismas")
+    if not value.get("phones") or any(type(rule.get("phone")) is not int or rule["phone"] not in inventory for rule in value["phones"]):
+        raise OwnedFault("incompatible_inventory","Sung alignment phone laws must refer to the owner's phonetic inventory")
+    return value
 
 
 def score_schema(*, maximum_notes, maximum_text, label_bytes):

@@ -682,6 +682,10 @@ class ExecutableNativeConstructor:
                             "entries":{"text_decode":decode_text},"input_defaults":{},"pronunciation_fit_policy":fit,"pronunciation_inventory":sorted(inventory),
                             "contract":contract(fit_operation,["evidence","locale"],["state","pronunciationLattice","scope","measurement","independentlyAccepted"],
                                 nullable=("pronunciationLattice",))})
+                    if "singing_alignment_policy" in assets:
+                        from .phonology import singing_alignment_profile
+                        plan["singing_alignment_policy"]=singing_alignment_profile(assets["singing_alignment_policy"],inventory,actual,
+                            capacity=capacity,maximum_notes=assets["voice_score_limits"]["maximum_notes"])
                     from .gesture_native import gesture_policy,gesture_model
                     plan["gesture_policy"]=gesture_policy(assets["gesture_acquisition"])
                     plan["gesture_model"]=gesture_model(assets["gesture_model"],actual)
