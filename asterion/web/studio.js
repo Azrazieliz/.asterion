@@ -599,22 +599,68 @@ async function textView(card) {
     toolbar = el("div", null, "view-controls"), position = el("output"), selected = el("output", null, "caption"), scope = card.viewScope;
   navigation.setAttribute("aria-label", "Written work structure"); text.tabIndex = 0; text.setAttribute("aria-label", "Actual authored text; select a passage");
   position.setAttribute("aria-live", "polite"); selected.setAttribute("aria-live", "polite"); let page = null, generation = 0, selectionTicket = 0;
+  let correctionSelection = null;
+  const correctionForm = el("section",null,"production-form"), corrections = el("div",null,"operation-result");
+  const correct = button("Correct selected text",async node=>{
+    if(!correctionSelection)return;
+    const captured=correctionSelection, ticket=selectionTicket, revision=generation;node.disabled=true;
+    try{
+      const prepared=await rpc("nativeText",{...captured.request,prepareRevision:true},request.signal);
+      if(scope.disposed||ticket!==selectionTicket||revision!==generation)return;
+      if(JSON.stringify(prepared.selection)!==JSON.stringify(captured.selection))throw new Error("The native correction no longer points to the exact selected passage.");
+      const choices=prepared.revisionChoices||[];
+      if(!choices.length)throw new Error("No compatible protected Writing action is available.");
+      const choose=el("select"), fields=el("div"), quote=el("p",captured.selection.textRange.text,"copy");
+      choose.setAttribute("aria-label","Native Writing operation");
+      for(const [index,choice] of choices.entries()){const option=el("option",(choice.title||"Writing")+" · "+words(choice.action));option.value=String(index);choose.append(option);}
+      const show=()=>{
+        fields.replaceChildren();
+        const d=choices[Number(choose.value)], defaults=d.inputDefaults||{}, fixed=d.fixedInputs||{}, roles=d.contract?.inputs||{};
+        if(JSON.stringify(d.selection)!==JSON.stringify(captured.selection)||fixed.documentAction!=="revise-selected")throw new Error("The prepared task does not bind the actual selected source.");
+        const parameters={...defaults}, instruction=el("textarea",null,"task-instructions");
+        instruction.placeholder=d.instructionPlaceholder||"Describe the change to this selected passage.";instruction.setAttribute("aria-label","Selected text correction");
+        fields.append(taskParameters((d.parameterControls||[]).filter(p=>!Object.hasOwn(fixed,p.id)),parameters),instruction,
+          button("Correct",async submit=>{
+            if(!instruction.value.trim())throw new Error("Describe the change to the selected passage.");
+            submit.disabled=true;
+            try{
+              const inputs={...defaults,...parameters,instruction:instruction.value,...fixed};
+              const bound=Object.fromEntries(Object.keys(roles).filter(key=>Object.hasOwn(inputs,key)).map(key=>[key,inputs[key]]));
+              const result=await rpc("derivativeTask",{namespace:d.namespace,revision:d.revision,operation:"start",object:d.object,
+                action:d.action,inputs:bound,selection:d.selection});
+              if(result.protocol!=="asterion.action-task/1"||!result.task?.id)throw new Error("No durable correction task was admitted.");
+              correctionForm.replaceChildren();
+              await durableTask(result,corrections,card,true);
+            }finally{submit.disabled=false;}
+          },"primary"));
+      };
+      choose.onchange=()=>show();correctionForm.replaceChildren(el("h3","Correct selected text"),quote,
+        el("p","The original remains retained. The owned document producer protects unselected source text.","caption"),choose,fields,
+        button("Cancel",()=>correctionForm.replaceChildren()));show();
+    }finally{if(!scope.disposed&&ticket===selectionTicket&&revision===generation)node.disabled=false;}
+  });
+  correct.hidden=true;correct.disabled=true;
   const request = new AbortController(); retain(() => request.abort(), false, scope);
   const scalars = value => { let count = 0; for (const _ of value) count++; return count; };
   const boundary = (value, offset) => !(offset > 0 && offset < value.length && value.charCodeAt(offset) >= 0xdc00 && value.charCodeAt(offset) <= 0xdfff && value.charCodeAt(offset - 1) >= 0xd800 && value.charCodeAt(offset - 1) <= 0xdbff);
   const select = async (start, end) => {
     if (!page || start === end || !boundary(page.text, start) || !boundary(page.text, end)) return;
     const captured = page, ticket = ++selectionTicket, revision = generation;
-    const result = await rpc("nativeText", { ...nativePin(card), operation: "select", object: card.id, textPath: captured.textPath,
+    correct.disabled=true;correctionSelection=null;correctionForm.replaceChildren();
+    const selectionRequest={ ...nativePin(card), operation: "select", object: card.id, textPath: captured.textPath,
       sha256: captured.sha256, start: captured.start + scalars(captured.text.slice(0, start)), end: captured.start + scalars(captured.text.slice(0, end)),
-      text: captured.text.slice(start, end) }, request.signal);
+      text: captured.text.slice(start, end) };
+    const result = await rpc("nativeText",selectionRequest,request.signal);
     if (scope.disposed || revision !== generation || ticket !== selectionTicket) return;
     state.selection = { ...result.selection, ...nativePin(card) }; state.card = card; selectionCaption();
     selected.textContent = `Selected ${result.selection.textRange.end - result.selection.textRange.start} characters`;
+    if(result.retainedCorrectionAvailable){correctionSelection={request:selectionRequest,selection:result.selection};correct.hidden=false;correct.disabled=false;}
+    else correct.hidden=true;
     await showContext(card, { selectedText: result.selection.textRange.text, semanticLinks: result.selection.textRange.links });
   };
   const read = async changes => {
     const ticket = ++generation; selectionTicket++;
+    correctionSelection=null;correct.disabled=true;correct.hidden=true;correctionForm.replaceChildren();
     const q = { ...nativePin(card), operation: "read", object: card.id, maximumCharacters: 8192, structureLimit: 32,
       ...(page ? { textPath: page.textPath, sha256: page.sha256, start: page.start, structureAfter: page.structureAfter || 0 } : {}), ...changes };
     if (changes?.textPath && changes.textPath !== page?.textPath) delete q.sha256;
@@ -637,7 +683,7 @@ async function textView(card) {
   text.addEventListener("pointerup", selectionChanged); text.addEventListener("keyup", selectionChanged);
   const previous = button("Previous passage", () => read({ start: Math.max(0, page.start - 8192) })), next = button("Next passage", () => read({ start: page.next }));
   toolbar.append(previous, position, next, button("Select displayed passage", () => select(0, page.text.length)));
-  box.append(navigation, toolbar, text, selected); await read({ start: 0 }); return box;
+  box.append(navigation, toolbar, text, selected,correct,correctionForm,corrections); await read({ start: 0 }); return box;
 }
 async function identity(card, expanded) {
   const box = el("div", null, "card-body"), list = el("dl", null, "identity-data"); for (const key of ["name", "species", "transformation", "series", "personality", "lore", "powers", "status", "taxonomy"]) if (card.native[key] !== undefined) list.append(el("dt", words(key)), el("dd", display(card.native[key]))); box.append(list);
