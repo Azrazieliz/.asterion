@@ -1219,8 +1219,18 @@ function nativeCooperation(card, slot) {
       knowledgeSelections.set(index,"");
       driverPanel.append(select,el("p","Construct the first verified feasible native state within the actual search grant.","caption"));
     }else if(slot.id==="styleKnowledgeSource"){
-      knowledgeSelections.set(index,true);
-      driverPanel.append(el("p","Apply this Art Style to the actual selected native subject or constructed Theme.","caption"));
+      const subject=el("select"),features=el("div",null,"knowledge-feature-list"),preview=el("img");
+      subject.setAttribute("aria-label","Actual native Art Style subject");preview.alt="Retained native subject";preview.hidden=true;
+      const theme=el("option","Use constructed Theme or already bound native subject");theme.value="";subject.append(theme);
+      for(const [i,row] of (offer.retainedSubjectChoices||[]).entries()){const option=el("option",row.label||row.handle.object);option.value=i;subject.append(option);}
+      const chosen={source:null,protected:new Set()};knowledgeSelections.set(index,chosen);
+      subject.onchange=()=>{
+        features.replaceChildren();chosen.protected.clear();
+        const row=subject.value===""?null:offer.retainedSubjectChoices[Number(subject.value)];chosen.source=row?.handle||null;
+        preview.hidden=!row?.resource;if(row?.resource)preview.src=mediaURL({resource:row.resource,mime:row.mime},{handle:row.handle});else preview.removeAttribute("src");
+        for(const id of row?.protectedFeatureChoices||[]){const check=el("input"),label=el("label");check.type="checkbox";check.onchange=()=>{if(check.checked)chosen.protected.add(id);else chosen.protected.delete(id);};label.append(check,el("span",id));features.append(label);}
+      };
+      driverPanel.append(el("p","Apply this Art Style to an actual retained native depiction or constructed Theme.","caption"),subject,preview,el("p","Protect existing native features","caption"),features);
     }
     field.onchange = () => {
       if(field.checked){if(!slot.multiple){selected.clear();controls.forEach((other,i)=>{if(other!==field){other.checked=false;driverPanels[i].hidden=true;}});}selected.add(index);}
@@ -1276,7 +1286,8 @@ function cooperationInputs(card) {
         result.themeSelection={version,context:{},conditioningPaths:[],directRealization:"conditioning",...offer.themeSearch};
       }
     }else if(slot.id==="styleKnowledgeSource"){
-      result.styleSelection=selected.size?{subject:null,subjectPath:"",protectedFeatures:[],conditioningPaths:[],directRealization:"conditioning"}:null;
+      const chosen=selected.size?knowledgeSelections.get([...selected][0]):null;
+      result.styleSelection=chosen?{subject:null,subjectSource:chosen.source,subjectPath:"",protectedFeatures:[...chosen.protected],conditioningPaths:[],directRealization:"conditioning"}:null;
     }
   }
   return result;
