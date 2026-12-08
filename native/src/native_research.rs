@@ -4,6 +4,7 @@
 use super::*;
 use super::learning_cycle::Work;
 use ed25519_dalek::Signer;
+#[path="native_research_admission.rs"]mod admission;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|x|format!("{x:02x}")).collect()}
 pub(super) fn sign(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -15,14 +16,14 @@ fn positive(v:&Value,key:&str,max:u64)->Result<u64>{v[key].as_u64().filter(|n|*n
 fn label(v:&Value,key:&str,max:usize)->Result<String>{v[key].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=max&&!s.chars().any(char::is_control)).map(str::to_owned).ok_or_else(||format!("E_TYPE: research {key}").into())}
 fn array<'a>(v:&'a Value,key:&str,max:u64)->Result<&'a Vec<Value>>{v[key].as_array().filter(|a|a.len()as u64<=max).ok_or_else(||format!("E_LIMIT: research {key}").into())}
 fn append(v:&mut Value,key:&str,value:Value)->Result<()>{v[key].as_array_mut().ok_or("E_INTEGRITY: durable research array")?.push(value);Ok(())}
-fn object(v:&mut Value,key:&str)->Result<&mut serde_json::Map<String,Value>>{v[key].as_object_mut().ok_or_else(||"E_INTEGRITY: durable research map".into())}
+fn object<'a>(v:&'a mut Value,key:&str)->Result<&'a mut serde_json::Map<String,Value>>{v[key].as_object_mut().ok_or_else(||"E_INTEGRITY: durable research map".into())}
 fn pin(v:&Value,key:&str)->Result<String>{let s=label(v,key,64)?;Digest::from_str(&s)?;Ok(s)}
 fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({"protocol":"asterion.native-research/1","run":s["id"],"phase":s["phase"],"sequence":s["sequence"],
         "objective":s["objective"],"pending":s["pending"],"proposal":s["proposal"],"proposalDigest":s["proposalDigest"],
-        "decisions":s["decisions"],"placementDecision":s["placementDecision"],"submission":s["submission"],"admission":s["admission"],
+        "decisions":s["decisions"],"identityChoices":s["identityChoices"],"placementDecision":s["placementDecision"],"submission":s["submission"],"admission":s["admission"],
         "researchComplete":false,"boundedFrontierExhausted":s["frontierExhausted"],"canonicalAuthority":"K07",
-        "canonicalWrite":false,"knowledgeOperationallyAdmitted":false});
+        "canonicalWrite":s["admission"]["canonicalWrite"].as_bool().unwrap_or(false),"knowledgeOperationallyAdmitted":false});
     b.output(&out)?;out["budget"]=b.receipt();Ok(out)
 }
 pub(super) fn scope(session:&NativeSession,config:&Value)->Result<String>{
@@ -111,7 +112,9 @@ impl NativeSession{
             }else{object(s,"canonicalMatches")?.insert(key,result);}
             return Ok(());
         }
-        s["proposalDigest"]=json!(operative::digest("native-research-proposal",&p)?);s["proposal"]=p;
+        let digest=operative::digest("native-research-proposal",&p)?;
+        if s["proposalDigest"]!=digest{s["placementDecision"]=Value::Null;}
+        s["proposalDigest"]=json!(digest);s["proposal"]=p;
         if s["proposal"]["next"].is_null()||array(s,"history",16384)?.len()as u64>=positive(c,"maximumActions",16384)?{
             s["phase"]=json!("review");s["frontierExhausted"]=json!(true);return Ok(());
         }
@@ -219,7 +222,7 @@ impl NativeSession{
             else{return Err("E_TYPE: research mode".into());};
             json!({"id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"scope":scope,"sequence":0,
                 "phase":"investigating","objective":{"reference":reference,"locale":locale,"mode":mode,"seriesScope":series_scope},
-                "pending":null,"proposal":null,"proposalDigest":null,"decisions":{},"placementDecision":null,"submission":null,"admission":null,
+                "pending":null,"proposal":null,"proposalDigest":null,"decisions":{},"identityChoices":{},"placementDecision":null,"submission":null,"admission":null,
                 "canonicalMatches":{},"seriesLookups":{},"portraits":{},"history":[],"discoveries":[],"acquired":[],"windows":[],"proofHandles":[],
                 "receipts":[],"reconciliation":null,"needsReconciliation":false,"frontierExhausted":false})
         };
@@ -228,7 +231,7 @@ impl NativeSession{
         let live=crate::native_program::value_bytes(&s,b.limits.memory_bytes,0)?;
         let _memory=self.reserve_external(live.saturating_mul(2).saturating_add(65536))?;
         match op.as_str(){
-            "start"=>{},
+            "start"=>{if q["mode"]!=s["objective"]["mode"]||q["locale"]!=s["objective"]["locale"]||(q["mode"]=="add-series"&&q["reference"]!=s["objective"]["reference"])||(q["mode"]=="update-characters"&&q["series"]!=s["objective"]["seriesScope"]){return Err("E_CONFLICT: research run already belongs to another request".into());}},
             "advance"=>{if s["phase"]=="submitted"{self.research_learn(&c,&s,b,&cancel)?;s["phase"]=json!("approved");}else{self.research_advance(&c,&mut s,b,&cancel)?;}},
             "handoff"=>self.research_handoff(&c,&mut s,&q["receipt"],b,&cancel)?,
             "review"=>{if !matches!(s["phase"].as_str(),Some("investigating"|"review"))||s["proposal"].is_null(){return Err("E_STATE: no actual research proposal to review".into());}s["phase"]=json!("review");},
@@ -237,13 +240,15 @@ impl NativeSession{
                 let decision=label(q,"decision",32)?;if !matches!(decision.as_str(),"include"|"exclude"|"undecided"){return Err("E_TYPE: owner decision".into());}
                 let keys=array(q,"keys",positive(&c,"maximumCandidates",4096)?)?;
                 for key in keys{let key=key.as_str().ok_or("E_TYPE: candidate key")?;if !array(&s["proposal"],"candidates",4096)?.iter().any(|r|r["key"]==key){return Err("E_SCOPE: candidate not in actual proposal".into());}
-                    object(&mut s,"decisions")?.insert(key.to_owned(),json!(decision));}
+                    object(&mut s,"decisions")?.insert(key.to_owned(),json!(decision));
+                    if decision=="include"{if let Some(choice)=q["identityChoices"].get(key){object(&mut s,"identityChoices")?.insert(key.to_owned(),choice.clone());}}
+                    else{object(&mut s,"identityChoices")?.remove(key);}}
             },
             "placement"=>{if s["phase"]!="review"||q["proposalDigest"]!=s["proposalDigest"]||c["ownerSubmissionGrant"]!=true{return Err("E_PERMISSION: exact owner series placement review".into());}
                 self.research_choose_placement(&c,&mut s,&q["placement"],b)?;
             },
             "submit"=>{if s["phase"]!="review"||q["proposalDigest"]!=s["proposalDigest"]||c["ownerSubmissionGrant"]!=true||s["placementDecision"].is_null(){return Err("E_PERMISSION: explicit owner submission of reviewed series and roster".into());}
-                let decisions=array(&s["proposal"],"candidates",4096)?.iter().map(|r|json!({"key":r["key"],"candidate":r,"decision":s["decisions"].get(r["key"].as_str().unwrap_or("")).and_then(Value::as_str).unwrap_or("undecided")})).collect::<Vec<_>>();
+                let decisions=self.research_frozen_decisions(&c,&s,b)?;
                 let body=json!({"protocol":"asterion.research-owner-submission/1","run":id,"producer":s["owner"],"revision":s["baseline"],"scope":scope,
                     "proposalDigest":s["proposalDigest"],"objective":s["objective"],"placement":s["placementDecision"],"decisions":decisions,
                     "taxonomy":c["taxonomy"],"sourceAssertions":s["proposal"]["sourceAssertions"],"ownerAuthorized":true});
