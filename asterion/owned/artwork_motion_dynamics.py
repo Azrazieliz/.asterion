@@ -306,17 +306,20 @@ def functions(namespace, operation, policy, observe_force_window=None):
         ("cycle",G(native_invocation(namespace,operation,G(V("prepared"),"/cycleInput")),"/result"))],
         call("dynamic-realize",V("artwork"),V("sampled"),G(V("prepared"),"/constraints"),V("cycle"),
             G(V("prepared"),"/loads"),G(V("prepared"),"/externalForceWindow",C(None)))))
+    soft_placement=G(V("sampled"),"/softTrajectoryPlacement",C(False))
     define("dynamic-realize",["artwork","sampled","constraints","cycle","loads","forceWindow"],L([("states",states),
-        ("externalForceObservation",T(Both(G(V("cycle"),"/converged"),G(V("sampled"),"/externalForcePlacement",C(False))),
+        ("placedForceObservation",T(Both(G(V("cycle"),"/converged"),Either(
+            G(V("sampled"),"/externalForcePlacement",C(False)),soft_placement)),
             Call("artwork.placeForce.verify-cycle",V("sampled"),V("cycle"),Z("mul",G(V("artwork"),"/pointCount"),C(2)),
                 G(V("artwork"),"/dynamics/forceScale"),V("loads")),C(None)))],
-        R(frames=Map(V("states"), Merge(V("state"), R(constraints=V("constraints"),points=Map(Range(C(0), G(V("artwork"), "/pointCount")),
+        Merge(R(frames=Map(V("states"), Merge(V("state"), R(constraints=V("constraints"),points=Map(Range(C(0), G(V("artwork"), "/pointCount")),
             Map(C([0, 1]), At(G(V("state"), "/coordinates"), Z("add", Z("mul", V("point"), C(2)), V("axis"))), "axis"), "point"),
             converged=G(V("cycle"), "/converged"))), "state"),
             converged=Both(G(V("cycle"), "/converged"), Q("eq", Len(V("states")), Len(G(V("sampled"), "/times")))),
             nativeMechanicalCycle=V("cycle"),observationFrames=G(V("cycle"),"/frames"), sourceClock=G(V("sampled"), "/times"), continuousContacts=G(V("cycle"), "/continuousVerification"),
-            externalForcePlacementObservation=T(Q("eq",V("externalForceObservation"),C(None)),C(None),
-                Merge(V("externalForceObservation"),R(continuousSourceWindow=V("forceWindow")))),
+            externalForcePlacementObservation=T(Either(soft_placement,Q("eq",V("placedForceObservation"),C(None))),C(None),
+                Merge(V("placedForceObservation"),R(continuousSourceWindow=V("forceWindow")))),
             trajectory=C("actual-native-generalized-planar-cubic-hermite"), physicalModelValidity=C("requires-independent-material-and-force-evidence"),
-            endpointIsObservation=C(True), empiricalAcceptance=C("required"))))
+            endpointIsObservation=C(True), empiricalAcceptance=C("required")),
+            T(soft_placement,R(softTrajectoryPlacementObservation=V("placedForceObservation")),R()))))
     return result

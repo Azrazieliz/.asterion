@@ -7,6 +7,8 @@ from ..knowledge_providers import (
     A, At, Both, C, Call, Filter, Fold, G, L, Len, List, Map, Merge, Q, R, Range, Require, T, V, Z,
 )
 
+from .artwork_motion_soft_placement_native import soft_target
+
 
 EXTERNAL="time-only-external-force"
 DISPLACEMENT="additive-displacement"
@@ -102,6 +104,8 @@ def force_placement_functions():
     count_=V("coordinates")
     k=V("coordinate")
     given=G(V("chosenField"),"/placement",C(None))
+    soft=G(sampled,"/softTrajectoryPlacement",C(False))
+    field_eligible=lambda field:T(soft,soft_target(field),external_force(field))
     sample_step=V("step")
     into=Z("sub",sample_step,G(given,"/firstFrame"))
     until=Z("sub",G(given,"/lastFrameExclusive"),sample_step)
@@ -125,9 +129,9 @@ def force_placement_functions():
             Q("eq",G(V("receipt"),"/invocation/result/source"),G(V("receipt"),"/pin")),
             Q("eq",G(V("field"),"/source"),G(V("receipt"),"/pin"))),V("selected"),
             "exact-independently-sampled-owner-force-field-receipt"),C(0))),
-    ],Require(Both(external_force(V("sourceField")),Q("eq",Len(G(V("sourceField"),"/samples")),Len(times)),
+    ],Require(Both(field_eligible(V("sourceField")),Q("eq",Len(G(V("sourceField"),"/samples")),Len(times)),
         Q("eq",G(V("sourceField"),"/coordinateBinding"),G(V("field"),"/coordinateBinding"))),
-        G(V("sourceField"),"/samples"),"unchanged-native-force-incidence-and-owner-clock")),"field")
+        V("sourceField"),"unchanged-native-force-incidence-and-owner-clock")),"field")
     original_field = L([
         ("receipt",call_row),
         ("sourceFields",G(V("receipt"),"/invocation/result/fields")),
@@ -166,10 +170,26 @@ def force_placement_functions():
         all_(V("own"),Both(Q("ge",V("item"),C(0)),Q("lt",V("item"),count_)))),
         {"op":"concat","args":[V("acc"),V("entries")]},"unique-independent-external-force-coordinate-incidence")),"fieldIndex")
     by_coordinate=Map(Range(C(0),count_),Filter(V("bindings"),Q("eq",G(V("item"),"/coordinate"),k)),"coordinate")
+    local=G(V("contribution"),"/local")
+    owner_driver=G(V("sourceField"),"/nativeDriver")
+    solved_force=L([
+        ("targetRate",At(G(V("sourceSample"),"/derivative"),local)),
+        ("q",At(G(V("frame"),"/state/coordinates"),k)),("v",At(G(V("frame"),"/state/velocity"),k)),
+        ("k",G(owner_driver,"/stiffness")),("d",G(owner_driver,"/damping")),
+    ],Require(Both(Q("eq",At(G(V("sample"),"/derivative"),local),V("targetRate")),
+        Q("eq",G(V("chosenField"),"/nativeDriver/stiffness"),V("k")),
+        Q("eq",G(V("chosenField"),"/nativeDriver/damping"),V("d"))),
+        R(force=A("add",A("mul",V("k"),A("sub",V("original"),V("q"))),
+            A("mul",V("d"),A("sub",V("targetRate"),V("v")))),
+            # Sum magnitude before cancellation for numerical comparison only.
+            scale=A("add",A("mul",V("k"),A("add",A("abs",V("original")),A("abs",V("q")))),
+                A("mul",V("d"),A("add",A("abs",V("targetRate")),A("abs",V("v")))))),
+        "soft-feedback-readback-needs-original-owner-gains-and-actual-target-velocity"))
     contribution=L([
         ("chosenField",At(fields,G(V("contribution"),"/field"))),
         ("sample",At(G(V("chosenField"),"/samples"),sample_step)),
-        ("sourceSample",At(At(V("owners"),G(V("contribution"),"/field")),sample_step)),
+        ("sourceField",At(V("owners"),G(V("contribution"),"/field"))),
+        ("sourceSample",At(G(V("sourceField"),"/samples"),sample_step)),
         ("time",At(times,sample_step)),
         ("sourceTime",T(Q("eq",given,C(None)),V("time"),
             _rational(V("time"),offset=G(given,"/sourceTimeShift")))),
@@ -182,13 +202,14 @@ def force_placement_functions():
         ("expected",A("mul",V("original"),V("expectedGain"))),
     ],Require(Both(Q("le",A("abs",A("sub",G(V("sample"),"/gain",C(1.0)),V("expectedGain"))),C(1e-12)),
         Q("le",A("abs",A("sub",V("shown"),V("expected"))),A("mul",C(1e-12),A("max",C(1e-12),A("abs",V("original")))))),
-        V("expected"),"retained-force-sample-agrees-with-its-raw-owner-value-and-independent-Bernstein-gate"))
+        T(soft,solved_force,R(force=V("expected"),scale=A("abs",V("expected")))),
+        "retained-force-or-soft-target-sample-agrees-with-its-raw-owner-value-and-admitted-gain"))
     expected=Map(Range(C(0),count_),L([
         ("summands",Map(At(V("byCoordinate"),k),contribution,"contribution")),
         ("base",At(V("signedActuation"),k)),
-        ("total",Fold(V("summands"),V("base"),A("add",V("acc"),V("item")))),
+        ("total",Fold(V("summands"),V("base"),A("add",V("acc"),G(V("item"),"/force")))),
         ("scale",Fold(V("summands"),A("max",At(V("forceScales"),k),A("abs",V("base"))),
-            A("add",V("acc"),A("abs",V("item"))))),
+            A("add",V("acc"),G(V("item"),"/scale")))),
         ("residual",A("div",A("abs",A("sub",At(V("evaluated"),k),V("total"))),V("scale"))),
     ],R(generalizedCoordinate=k,scaledDifference=V("residual"))),"coordinate")
     actuation=Call("artwork.actual-correction-load-at-step",V("loads"),V("step"),count_)
@@ -196,6 +217,10 @@ def force_placement_functions():
         ("frame",At(G(cycle,"/frames"),Z("sub",V("step"),C(1)))),
         ("evaluated",Require(Both(Q("eq",G(V("frame"),"/step"),Z("sub",V("step"),C(1))),
             Q("eq",G(V("frame"),"/forceVerification/state"),C("converged")),
+            T(soft,Both(Q("eq",Len(G(V("frame"),"/state/coordinates")),count_),
+                Q("eq",Len(G(V("frame"),"/state/velocity")),count_),
+                Q("eq",G(V("frame"),"/integration/sourceClock/start"),At(times,Z("sub",sample_step,C(1)))),
+                Q("eq",G(V("frame"),"/integration/sourceClock/end"),At(times,sample_step))),C(True)),
             Q("eq",Len(G(V("frame"),"/forceVerification/evaluatedForces")),count_)),
             G(V("frame"),"/forceVerification/evaluatedForces"),"actual-native-coupled-force-balance-before-exogenous-readback")),
         ("signedActuation",actuation),
@@ -203,7 +228,7 @@ def force_placement_functions():
     ],Fold(V("channels"),C(0.0),A("max",V("acc"),G(V("item"),"/scaledDifference"))))
     define("verify-cycle",["sampled","cycle","coordinates","forceScales","loads"],L([
         ("shape",Require(Both(Q("eq",Len(G(cycle,"/frames")),Z("sub",Len(times),C(1))),
-            Q("eq",Len(V("forceScales")),count_),Q("gt",Len(fields),C(0)),all_(fields,external_force(V("item")))),C(True),
+            Q("eq",Len(V("forceScales")),count_),Q("gt",Len(fields),C(0)),all_(fields,field_eligible(V("item")))),C(True),
             "actual-physical-retimed-source-fields-full-cycle-and-positive-force-grant")),
         ("owners",owners),("bindings",bindings),("byCoordinate",by_coordinate),
         ("errors",Map(Range(C(1),Len(times)),step,"step")),
@@ -212,9 +237,12 @@ def force_placement_functions():
         # source-clock rational-to-f64 ordering, not a physical tolerance or
         # substitute for the native balance/convergence checks above.
         ("verified",Require(Q("le",V("largest"),C(2e-10)),C(True),
-            "coupled-forces-must-match-independently-source-sampled-external-forces")),
-    ],R(state=C("checked-native-force-at-every-solved-step"),sourcePins=Map(G(sampled,"/calls"),G(V("item"),"/pin")),
+            "coupled-forces-must-match-independently-source-sampled-physical-laws")),
+    ],Merge(R(state=C("checked-native-force-at-every-solved-step"),sourcePins=Map(G(sampled,"/calls"),G(V("item"),"/pin")),
         maximumScaledDifference=V("largest"),perStepMaximumScaledDifference=V("errors"),
-        forceEnvelopeVerification=C("raw-pinned-owner-samples-and-independent-ordinal-Bernstein-taper"),
-        actuatorLoadsRetained=Q("ne",V("loads"),C(None)),continuousDiscretizationErrorProved=C(False))))
+        forceEnvelopeVerification=T(soft,C("raw-pinned-target-jets-and-actual-solved-receiver-state"),
+            C("raw-pinned-owner-samples-and-independent-ordinal-Bernstein-taper")),
+        actuatorLoadsRetained=Q("ne",V("loads"),C(None)),continuousDiscretizationErrorProved=C(False)),
+        T(soft,R(retimedTargetOnly=C(True),receiverFeedbackPreserved=C(True),betweenStepForceBalanceProved=C(False)),R()))))
+
     return f

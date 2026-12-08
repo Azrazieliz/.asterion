@@ -7,6 +7,7 @@ from ..knowledge_providers import (
 )
 from ..knowledge_motion_force_envelope import PORT as FORCE_ENVELOPE, SCHEMA as FORCE_ENVELOPE_SCHEMA, METHOD as FORCE_ENVELOPE_METHOD, KEYS as FORCE_ENVELOPE_KEYS
 from .artwork_motion_force_placement_native import DISPLACEMENT, EXTERNAL, external_force, force_placement_functions
+from .artwork_motion_soft_placement_native import SOFT, soft_target, soft_placement_functions
 
 
 PORT="nativeMotionPlacements"
@@ -35,7 +36,7 @@ def _exact(value):
 
 
 def placement_functions(policy):
-    f=force_placement_functions()
+    f={**force_placement_functions(),**soft_placement_functions()}
     define=lambda name,args,body:f.update({"artwork.place."+name:{"parameters":args,"body":body}})
     call=lambda name,*args:Call("artwork.place."+name,*args)
     row=V("row")
@@ -81,8 +82,11 @@ def placement_functions(policy):
         ("source",Require(Both(*(Q("eq",G(owner,"/"+key),G(source_handle,"/"+key)) for key in _SOURCE_KEYS),
             Q("ne",G(owner,"/revision"),C("self"))),owner,"planar-placement-binds-the-exact-selected-independent-Motion")),
         ("force",Both(Q("gt",Len(source_fields),C(0)),_each(source_fields,external_force(V("item"))))),
+        ("soft",Both(Q("gt",Len(source_fields),C(0)),_each(source_fields,soft_target(V("item"))))),
+        ("softSupport",Require(T(V("soft"),plain,C(True)),C(True),
+            "soft-target-full-cycle-only-absolute-position-cannot-be-faded-as-an-additive-offset")),
         ("windowedForce",Both(V("force"),Q("eq",plain,C(False)))),
-        ("envelope",Require(T(Both(V("force"),plain),C(True),taper),C(True),
+        ("envelope",Require(T(Both(T(V("force"),C(True),V("soft")),plain),C(True),taper),C(True),
             "actual-trimmed-clip-needs-nonoverlapping-positive-C1-fades")),
         ("fadeInSeconds",_rational(delay,scale=fade_in)),("fadeOutSeconds",_rational(delay,scale=fade_out)),
         ("sourceEnvelopes",T(V("windowedForce"),Obj(enrolled),C({}))),
@@ -91,7 +95,7 @@ def placement_functions(policy):
             Q("gt",G(V("speed"),"/numerator"),C(0))),C(True),"positive-exact-receiver-speed-and-in-period-phase-origin")),
         ("offset",_rational(duration,offset=_rational(delay,scale=Z("sub",C(0),first)))),
     ],Merge(row,R(source=V("source"),sourcePin=G(At(sources,source_index),"/pin"),phaseOffset=V("phase"),speed=V("speed"),
-        effectScope=T(V("force"),C(EXTERNAL),C(DISPLACEMENT)),
+        effectScope=T(V("force"),C(EXTERNAL),T(V("soft"),C(SOFT),C(DISPLACEMENT))),
         sourceTimeShift=_rational(V("offset"),offset=V("phase")),fadeInSeconds=V("fadeInSeconds"),fadeOutSeconds=V("fadeOutSeconds"),
         phaseOriginConvention=C("shifted-effective-source-seconds-at-activation-plus-one-complete-global-cycle"),
         receiverAuthorityChanged=C(False)),T(V("windowedForce"),R(windowedForce=C(True),sourceForceEnvelopes=V("sourceEnvelopes"),
@@ -101,14 +105,19 @@ def placement_functions(policy):
         Q("eq",Q("in",G(V("driver"),"/effect"),C(["force","soft-trajectory","hard-contact"])),C(False)),
         Q("eq",G(V("driver"),"/nativeDriver/stateLaw",C(None)),C(None))),"driver"),"source")
     all_external=_each(sources,_each(G(V("source"),"/observation/result/fields"),external_force(V("driver")),"driver"),"source")
+    all_soft=_each(sources,_each(G(V("source"),"/observation/result/fields"),soft_target(V("driver")),"driver"),"source")
     define("admit",["placements","artwork","sources","duration","count","delay"],L([
         ("amount",Require(Q("le",Len(placements),Len(sources)),Len(placements),"bounded-planar-placement-count")),
         ("rows",Map(placements,call("admit-row",row,sources,duration,count,delay),"row")),
         ("forcePlacements",Len(Filter(V("rows"),Q("eq",G(V("item"),"/effectScope"),C(EXTERNAL))))),
+        ("softPlacements",Len(Filter(V("rows"),Q("eq",G(V("item"),"/effectScope"),C(SOFT))))),
         ("physicalScope",Require(T(Q("eq",V("amount"),C(0)),C(True),
-            T(Q("eq",V("forcePlacements"),C(0)),Both(Q("eq",G(art,"/dynamics",C(None)),C(None)),sources_have_no_physics),
-                Both(Q("eq",V("forcePlacements"),V("amount")),Q("ne",G(art,"/dynamics",C(None)),C(None)),all_external))),C(True),
-            "only-the-owned-time-only-external-force-system-may-receive-physical-placement")),
+            T(Q("gt",V("forcePlacements"),C(0)),Both(Q("eq",V("forcePlacements"),V("amount")),
+                Q("ne",G(art,"/dynamics",C(None)),C(None)),all_external),
+            T(Q("gt",V("softPlacements"),C(0)),Both(Q("eq",V("softPlacements"),V("amount")),
+                Q("ne",G(art,"/dynamics",C(None)),C(None)),all_soft),
+                Both(Q("eq",G(art,"/dynamics",C(None)),C(None)),sources_have_no_physics)))),C(True),
+            "owned-physical-placement-needs-homogeneous-external-forces-or-soft-targets-without-other-state-laws")),
     ],Require(Q("eq",Len({"op":"unique","value":Map(V("rows"),G(V("item"),"/sourceIndex"))}),Len(V("rows"))),
         V("rows"),"one-explicit-placement-per-selected-Motion-source")))
     define("for-source",["placements","sourceIndex"],L([
@@ -122,10 +131,12 @@ def placement_functions(policy):
     define("period-choice",["field","duration","placement"],L([
         ("eligible",Require(T(Q("eq",G(placement,"/effectScope"),C(EXTERNAL)),
             Both(external_force(field),Q("ne",interval,C(None))),
+            T(Q("eq",G(placement,"/effectScope"),C(SOFT)),
+            Both(soft_target(field),Q("ne",interval,C(None))),
             Both(Q("eq",G(field,"/effect"),C("displacement")),
             Q("eq",G(driver,"/composition",C("exclusive")),C("additive")),Q("eq",G(driver,"/stateLaw",C(None)),C(None)),
-            Q("eq",G(field,"/observationPlan",C(None)),C(None)))),C(True),
-            "placement-requires-enrolled-additive-displacement-or-explicit-time-only-external-force-period-authority")),
+            Q("eq",G(field,"/observationPlan",C(None)),C(None))))),C(True),
+            "placement-requires-enrolled-additive-displacement-or-explicit-physical-target-period-authority")),
         ("original",period(G(driver,"/period"))),
         ("effective",Call("motion.ratio",V("original"),G(placement,"/speed"))),
         ("cycles",Call("motion.ratio",duration,V("effective"))),
