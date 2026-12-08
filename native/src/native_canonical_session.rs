@@ -164,6 +164,17 @@ impl NativeSession{
         if records.contains_key(&object.to_string())||next_root["id"]!=object.to_string()||next_root["type"]!=root["type"]{
             return Err("E_IDENTITY: canonical entity cannot replace its owning profile".into());
         }
+        // New or changed K01 pointers must resolve to the actual selected
+        // signed independent Character. Snapshot migration preserves only the
+        // prior native association and never obtains one from legacy JSON.
+        if snapshot_publication.is_none(){
+            for(id,record)in &records{
+                if record["type"]=="taxonomy:candidate"{
+                    let prior=self.source.record("objects",id,budget)?;
+                    self.verify_canonical_character_change(prior.as_ref(),record,budget)?;
+                }
+            }
+        }
         records.insert(object.to_string(),next_root);
         let retained=records.values().try_fold(4096u64,|sum,record|->Result<u64>{
             sum.checked_add(crate::native_program::value_bytes(record,budget.limits.memory_bytes,0)?+512)

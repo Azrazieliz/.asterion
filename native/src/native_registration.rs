@@ -16,6 +16,37 @@ pub(super) fn trust_bytes(trust:&TrustedKeys)->Result<u64>{
 }
 
 impl NativeSession{
+    /// A canonical association is a reference to a real, independently signed
+    /// K01 revision, not a path, label or unverifiable candidate claim.
+    pub(super) fn verify_canonical_character_change(&self,prior:Option<&Value>,record:&Value,budget:&mut Budget<'_>)->Result<()>{
+        if record["type"]!="taxonomy:candidate"{return Ok(());}
+        let payload=&record["payload"];
+        let target=&payload["character"];
+        if prior.is_some_and(|old|old["payload"]["character"]==*target&&old["payload"]["associationStatus"]==payload["associationStatus"]){return Ok(());}
+        let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
+        let root=self.source.record("objects",&profile.to_string(),budget)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
+        crate::canonical_catalog::require_local_association_authority(&root["payload"]["data"]["taxonomy"])?;
+        if target.is_null(){
+            if payload["associationStatus"]=="associated"{return Err("E_EVIDENCE: missing native Character cannot be associated".into());}
+            return Ok(());
+        }
+        let namespace=operative::field(target,"namespace")?;
+        let revision=operative::field(target,"revision")?;
+        let object=operative::field(target,"object")?;
+        if namespace==self.source.namespace(){return Err("E_AUTHORITY: native Character must have an independent owner".into());}
+        let source=self.source_at(namespace,revision)?;
+        if source.manifest().manifest.profile!=Some(Profile::Knowledge(1))||
+            source.manifest().manifest.exports.get("asterion.profile").map(|export|export.object.to_string()).as_deref()!=Some(object)||
+            target["manifestChunk"]!=source.manifest().chunk_digest()?.to_string(){
+            return Err("E_IDENTITY: association does not identify an actual signed K01 profile revision".into());
+        }
+        crate::native_storage::authorize(source.manifest(),&self.trust,budget)?;
+        let character=PackageSnapshot::new(source).record("objects",object,budget)?.ok_or("E_INCOMPLETE: actual native Character profile")?;
+        if character["payload"]["data"]["character"]["identity"]["canonicalForm"]!=payload["identity"]{
+            return Err("E_IDENTITY: independent native Character and canonical CH identity disagree".into());
+        }
+        Ok(())
+    }
     pub(super) fn register_constructed(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if q["registrationGrant"]!=true||q["construct"]!=true||q["edit"]!=true{
             return Err("E_PERMISSION: host construction registration grant".into());

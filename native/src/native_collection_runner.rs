@@ -182,6 +182,9 @@ impl NativeSession{
         let published=&state["publication"];if published["published"]!=true||published["revision"]!=state["candidate"]["revision"]{return Err("E_INCOMPLETE: canonical association requires the actual independently published candidate".into());}
         let target=json!({"namespace":published["namespace"],"revision":published["revision"],"object":published["object"],"manifestChunk":published["manifestChunk"]});
         let(mut taxonomy,_memory)=self.collection_taxonomy(configuration,None,true,b)?;taxonomy.trust=worker.trust.clone();
+        let profile=taxonomy.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
+        let root=taxonomy.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
+        crate::canonical_catalog::require_local_association_authority(&root["payload"]["data"]["taxonomy"])?;
         let entry=&context["entry"];let id=operative::field(entry,"object")?;
         let current=taxonomy.source.record("objects",id,b)?.ok_or("E_UNAVAILABLE: actual canonical association entry")?;
         if current["type"]!="taxonomy:candidate"||current["payload"]["identity"]!=context["identity"]{return Err("E_IDENTITY: native collection association cannot replace another canonical entity".into());}

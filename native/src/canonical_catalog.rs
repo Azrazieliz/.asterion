@@ -590,6 +590,17 @@ fn install_taxonomy_projection(taxonomy:&mut Value,catalog:&Catalog,record:&Valu
     Ok(())
 }
 
+/// Association is a native canonical write. An external replica, an
+/// unfinished migration, or a read-only rollback cannot commit it.
+pub(crate) fn require_local_association_authority(taxonomy:&Value)->Result<()>{
+    if !taxonomy["externalPending"].is_null(){return Err("E_CONFLICT: canonical cutover is in progress".into());}
+    if !taxonomy["externalAuthority"].is_null(){return Err("E_PERMISSION: legacy canonical replica cannot publish a native Character association".into());}
+    if !taxonomy["nativeMigration"].is_null()&&taxonomy["nativeMigration"]["mode"]!="local-k07"{
+        return Err("E_PERMISSION: native canonical authority is not active".into());
+    }
+    Ok(())
+}
+
 /// Existing taxonomy.update/Creator association patches use the same CH
 /// records as the canonical catalog. Synchronize their index and replay root
 /// in the same writer transaction after the ordinary reconciliation guards.
@@ -611,6 +622,10 @@ pub(crate) fn synchronize_candidate_indexes(store:&mut impl ChunkWrite,baseline:
         validate_record(def,&row,manifest.namespace)?;validate_candidate(taxonomy,&row,&catalog)?;
         let(old_hash,old)=catalog.entry(store,&reference)?.ok_or("E_INTEGRITY: canonical candidate missing from its authoritative index")?;
         if old_hash==hash{continue;}
+        if !taxonomy["externalPending"].is_null(){return Err("E_CONFLICT: canonical candidate cannot change during migration".into());}
+        if row["payload"]["character"]!=old["payload"]["character"]||row["payload"]["associationStatus"]!=old["payload"]["associationStatus"]{
+            require_local_association_authority(taxonomy)?;
+        }
         if taxonomy["externalAuthority"]["mode"]=="external-authority"&&["attributes","canonicalName","aliases","relationships","lifecycle"].iter().any(|field|row["payload"][*field]!=old["payload"][*field]){
             return Err("E_PERMISSION: canonical Character facts must be corrected at the single external authority and synchronized from its snapshot".into());
         }

@@ -108,7 +108,10 @@ impl NativeSession{
                     let decoded=cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/4)?)?;
                     if table=="objects"{
                         let prior=projection(&decoded)?;
-                        if manifest.profile==Some(Profile::Knowledge(7)){crate::canonical_series::protect_generic_change(Some(&prior),record)?;}
+                        if manifest.profile==Some(Profile::Knowledge(7)){
+                            crate::canonical_series::protect_generic_change(Some(&prior),record)?;
+                            self.verify_canonical_character_change(Some(&prior),record,store.budget.get_mut())?;
+                        }
                         super::protect_operational_memory(Some(&prior),record)?;
                     }
                     merge_native(&decoded,record)?},None=>{
