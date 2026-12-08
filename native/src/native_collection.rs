@@ -174,10 +174,15 @@ impl NativeSession{
         }
         let entries=run["entries"].as_u64().ok_or("E_INTEGRITY: actual collection frontier extent")?;
         let inspected=run["enumerated"]==true&&run["sweepVerified"]==entries&&(entries==0||run["sweepAfter"].as_u64().is_some_and(|last|last.checked_add(1)==Some(entries)))&&run["sweepRevision"].is_string();
-        let population_complete=if inspected{let(current,_memory)=self.collection_taxonomy(&configuration,None,false,b)?;run["sweepRevision"]==current.source.revision()}else{false};
+        let census=journal.collection_census(id,b)?.map(|signed|verify(&signed,self.source.namespace(),"native-collection-census",&self.trust,b)).transpose()?;
+        let population_complete=if inspected{
+            let(current,_memory)=self.collection_taxonomy(&configuration,None,false,b)?;
+            census.as_ref().is_some_and(|body|body["run"]==id&&body["scope"]==run["scope"]&&body["revision"]==run["sweepRevision"]&&
+                body["frozenEntries"]==run["entries"]&&body["countMatches"]==true&&body["revision"]==current.source.revision())
+        }else{false};
         let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"producer":self.source.namespace(),"producerRevision":self.source.revision(),"status":run["status"],"enumerated":run["enumerated"],"entries":run["entries"],"expected":run["expected"],
             "counts":journal.collection_counts(id,b)?,"taxonomy":{"namespace":configuration["taxonomy"]["namespace"],"revision":configuration["taxonomy"]["revision"]},
-            "populationComplete":population_complete&&authority["approvedResearch"].is_null(),"approvedSubsetComplete":population_complete&&!authority["approvedResearch"].is_null(),"sweepRevision":run["sweepRevision"],"completionRequires":"independent native admission and an exact final canonical-association sweep","corpusAccess":"only actual owner-granted original/native evidence; missing Nexus collection interfaces remain pending"});
+            "populationComplete":population_complete&&authority["approvedResearch"].is_null(),"approvedSubsetComplete":population_complete&&!authority["approvedResearch"].is_null(),"sweepRevision":run["sweepRevision"],"census":census,"completionRequires":"independent native admission, current canonical census, and an exact final indexed canonical-fact/association sweep","corpusAccess":"only actual owner-granted original/native evidence; missing Nexus collection interfaces remain pending"});
         b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }
     fn collection_enumerate(&self,configuration:&Value,authority:&Value,journal:&mut Journal,run:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
