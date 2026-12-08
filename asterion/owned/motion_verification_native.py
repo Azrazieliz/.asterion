@@ -118,8 +118,15 @@ def verification_functions():
     actual=get(var("prepared"),"/sampled/calls")
     def raster(side):
         selected=get(var("raster"),"/inspection/"+side,None)
-        return branch(compare("eq",selected,const(None)),const(None),record(value=get(selected,"/pixels"),units=const("signed-unit-rgba"),frame=const("render-pixel-grid"),
-            status=branch(compare("eq",get(selected,"/inferredPixels"),const(0)),const("known"),const("unknown")),observation=const("actual-raster; inferred-completion-is-not-independent-boundary-evidence")))
+        raster_digest=get(selected,"/rasterDigest",None)
+        return branch(compare("eq",selected,const(None)),const(None),
+            branch(compare("ne",raster_digest,const(None)),record(
+                value=record(sha256=raster_digest,codec=get(selected,"/digestCodec")),units=const("actual-full-raster-digest"),frame=const("render-pixel-grid"),
+                status=branch(compare("eq",get(selected,"/inferredPixels"),const(0)),const("known"),const("unknown")),
+                observation=const("complete-indexed-raster-identity; not a substitute for a raw-color or inferred-pixel measurement")),
+            record(value=get(selected,"/pixels"),units=const("signed-unit-rgba"),frame=const("render-pixel-grid"),
+                status=branch(compare("eq",get(selected,"/inferredPixels"),const(0)),const("known"),const("unknown")),
+                observation=const("actual-raster; inferred-completion-is-not-independent-boundary-evidence"))))
     artwork_production=record(schema=const("asterion.motion-produced-cycle/1"),clock=record(start=const({"numerator":0,"denominator":1}),end=get(var("prepared"),"/sampled/duration"),units=const("s")),
         motions=map_(get(var("prepared"),"/sources"),"s",get(var("s"),"/pin")),receiver=record(kind=const("supplied-native-state"),digest={"op":"digest","domain":"motion-receiver-state/v1","value":get(var("prepared"),"/receiver")}),
         constructionDigest={"op":"digest","domain":"motion-produced-artwork/v1","value":record(prepared=var("prepared"),raster=var("raster"))},

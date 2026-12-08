@@ -201,6 +201,24 @@ def artwork_functions(namespace, plan, entries):
     _coupled_functions(functions, define, call, numerical)
     _appearance_functions(functions, define, call)
     _raster_functions(functions, define, call, plan, numerical)
+    if "artwork_raster" in entries:
+        pose=V("poseTime")
+        time_cells=call("cells",V("artwork"),G(At(G(V("solved"),"/frames"),pose),"/points"),G(V("sampled"),"/fields"),pose)
+        define("raster-native-call",["artwork","sampled","solved","source","completion","origin","count","emitMedia"],L([
+            ("last",Z("add",V("origin"),V("count"))),
+            ("scope",Require(Both(G(V("solved"),"/converged"),Q("gt",V("count"),C(0)),
+                Q("le",V("last"),Len(G(V("solved"),"/frames")))),C(True),"native-raster-uses-the-actual-retained-planar-path")),
+            ("originCells",call("cells",V("artwork"),call("rest",V("artwork")),C([]),C(0))),
+            ("posedCells",Map(Range(V("origin"),V("last")),time_cells,"poseTime")),
+        ],G(native_invocation(namespace,entries["artwork_raster"],R(source=R(pixels=G(V("source"),"/pixels"),locality=R(editable=G(V("source"),"/locality/editable"))),
+            completion=V("completion"),originalCells=V("originCells"),frames=V("posedCells"),origin=V("origin"),emitMedia=V("emitMedia"))),"/result")))
+        define("render-window",["artwork","sampled","solved","source","completion","origin"],L([
+            ("remaining",Z("sub",G(V("sampled"),"/frameCount"),V("origin"))),
+            ("real",T(Q("lt",V("remaining"),C(plan["extent"][0])),V("remaining"),C(plan["extent"][0]))),
+        ],call("raster-native-call",V("artwork"),V("sampled"),V("solved"),V("source"),V("completion"),V("origin"),V("real"),C(True))))
+        define("render-terminal",["artwork","sampled","solved","source","completion"],
+            G(call("raster-native-call",V("artwork"),V("sampled"),V("solved"),V("source"),V("completion"),
+                G(V("sampled"),"/frameCount"),C(1),C(False)),"/inspection"))
     from .artwork_motion_dynamics import functions as dynamic_functions
     functions.update(dynamic_functions(namespace, entries["artwork_cycle"], numerical, entries.get("artwork_force_window"),
         entries.get("artwork_feedback_curve")))

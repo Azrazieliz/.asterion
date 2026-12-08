@@ -1,0 +1,335 @@
+//! Bounded realization of the existing E04 planar correspondence, signed
+//! layer ordering and learned completion window. No scene, rig, camera,
+//! or auxiliary visual engine is required.
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{mem::size_of,sync::atomic::AtomicBool};
+
+type Point=[f64;2];
+type Pixel=[f64;4];
+const TILE:usize=24;
+fn qty(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: exact native planar raster extent")?)?)}
+fn real(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite native planar raster value".into())}
+fn array(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_SHAPE: actual planar raster array".into())}
+fn vector<const N:usize>(v:&Value)->Result<[f64;N]>{
+    let row=array(v)?;
+    if row.len()!=N{return Err("E_SHAPE: exact planar vector extent".into());}
+    let mut out=[0.;N];for i in 0..N{out[i]=real(&row[i])?;}Ok(out)
+}
+fn extent(a:usize,z:usize)->Result<usize>{a.checked_mul(z).ok_or_else(||"E_LIMIT: actual planar raster cardinality".into())}
+fn reserve(b:&mut Budget,n:usize,unit:usize)->Result<()>{b.reserve(u64::try_from(extent(n,unit)?)?)}
+fn determinant(u:Point,v:Point)->f64{u[0]*v[1]-u[1]*v[0]}
+fn subtract(a:Point,z:Point)->Point{[a[0]-z[0],a[1]-z[1]]}
+fn triangle(v:&Value)->Result<[Point;3]>{
+    let row=array(v)?;
+    if row.len()!=3{return Err("E_SHAPE: concrete native planar facet".into());}
+    Ok([vector(&row[0])?,vector(&row[1])?,vector(&row[2])?])
+}
+
+#[derive(Clone,Copy)]
+enum PigmentLaw{Add,Multiply}
+#[derive(Clone,Copy)]
+struct Pigment{amount:[f64;3],law:PigmentLaw,linear:bool,clamp:bool}
+impl Pigment{
+    fn from_value(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        let candidates=array(source)?;
+        let Some(first)=candidates.first()else{return Ok(None)};
+        let law=match first["operator"].as_str(){Some("add")=>PigmentLaw::Add,Some("multiply")=>PigmentLaw::Multiply,
+            _=>return Err("E_SCOPE: actual declared pigment operation".into())};
+        let linear=match first["units"].as_str(){Some("linear-rgb")=>true,Some("srgb-unit")=>false,_=>return Err("E_SCOPE: authored pigment units".into())};
+        let clamp=match first["boundary"].as_str(){Some("clamp")=>true,Some("reject")=>false,_=>return Err("E_SCOPE: authored pigment range policy".into())};
+        let mut amount=[if matches!(law,PigmentLaw::Add){0.}else{1.};3];
+        for source in candidates{
+            b.charge(100,c)?;
+            if source["units"]!=first["units"]||source["operator"]!=first["operator"]||source["boundary"]!=first["boundary"]
+                ||candidates.len()>1&&!matches!((law,source["composition"].as_str()),(PigmentLaw::Add,Some("additive"))|(PigmentLaw::Multiply,Some("multiplicative"))){
+                return Err("E_SCOPE: overlapping native pigment laws need compatible composition".into());
+            }
+            let values=array(&source["value"])?;
+            if !matches!(values.len(),1|3){return Err("E_SHAPE: actual signed pigment channels".into());}
+            for i in 0..3{
+                let x=real(&values[if values.len()==1{0}else{i}])?;
+                match law{PigmentLaw::Add=>amount[i]+=x,PigmentLaw::Multiply=>amount[i]*=x}
+            }
+        }
+        Ok(Some(Self{amount,law,linear,clamp}))
+    }
+    fn apply(self,mut rgba:Pixel)->Result<Pixel>{
+        for k in 0..3{
+            let x=(rgba[k]+1.)/2.;
+            let x=if !self.linear{x}else if x<=0.04045{x/12.92}else{libm::pow((x+0.055)/1.055,2.4)};
+            let x=match self.law{PigmentLaw::Add=>x+self.amount[k],PigmentLaw::Multiply=>x*self.amount[k]};
+            if !x.is_finite()||!self.clamp&&!(0. ..=1.).contains(&x){return Err("E_EVIDENCE: original pigment leaves declared color domain".into());}
+            let x=x.clamp(0.,1.);
+            let x=if !self.linear{x}else if x<=0.0031308{12.92*x}else{1.055*libm::pow(x,1./2.4)-0.055};
+            rgba[k]=2.*x-1.;
+        }
+        Ok(rgba)
+    }
+}
+struct Cell<'a>{points:[Point;3],original:[Point;3],minimum:Point,maximum:Point,ab:Point,ac:Point,area:f64,
+    region:&'a str,layer:u64,opacity:f64,flow:Point,pigment:Option<Pigment>}
+struct Field<'a>{cells:Vec<Cell<'a>>,tile_map:Vec<Vec<usize>>,width:usize,height:usize,columns:usize}
+impl<'a> Field<'a>{
+    fn read(raw:&'a Value,width:usize,height:usize,cap:usize,minimum:f64,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let catalog=array(raw)?;
+        if catalog.len()>cap{return Err("E_LIMIT: actual placed planar facet count".into());}
+        reserve(b,catalog.len(),size_of::<Cell>())?;
+        let columns=width.div_ceil(TILE);let tiles=extent(columns,height.div_ceil(TILE))?;
+        reserve(b,tiles,48)?;
+        let mut field=Self{cells:Vec::with_capacity(catalog.len()),tile_map:(0..tiles).map(|_|Vec::new()).collect(),width,height,columns};
+        let bin=|v:f64,extent:usize|v.clamp(0.,(extent-1)as f64) as usize/TILE;
+        for row in catalog{
+            b.charge(128,c)?;
+            let points=triangle(&row["points"])?;let original=triangle(&row["original"])?;
+            let ab=subtract(points[1],points[0]);let ac=subtract(points[2],points[0]);let area=determinant(ab,ac);
+            let old=determinant(subtract(original[1],original[0]),subtract(original[2],original[0]));
+            if !area.is_finite()||!old.is_finite()||area.abs()<=minimum||old==0.||area.is_sign_positive()!=old.is_sign_positive(){
+                return Err("E_EVIDENCE: native planar warp changed original facet orientation".into());
+            }
+            let region=row["region"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: signed native artwork region")?;
+            let layer=row["layer"].as_u64().ok_or("E_BINDING: declared independent original layer order")?;
+            let opacity=real(&row["opacity"])?;
+            if !(0. ..=1.).contains(&opacity){return Err("E_TYPE: authorized native layer opacity".into());}
+            let flow=vector(&row["flow"])?;
+            let pigment=Pigment::from_value(&row["pigment"],b,c)?;
+            let cell=field.cells.len();
+            let minimum=std::array::from_fn(|k|points.iter().map(|p|p[k]).fold(f64::INFINITY,f64::min));
+            let maximum=std::array::from_fn(|k|points.iter().map(|p|p[k]).fold(f64::NEG_INFINITY,f64::max));
+            field.cells.push(Cell{points,original,minimum,maximum,ab,ac,area,region,layer,opacity,flow,pigment});
+            // One-cell halo is conservative at exact tile boundaries.
+            let bounds=|k:usize,size:usize|(bin(minimum[k].floor()-1.,size),bin(maximum[k].ceil()+1.,size));
+            let (x,z)=bounds(0,width);let (a,y)=bounds(1,height);
+            for row in a..=y{for col in x..=z{
+                b.charge(8,c)?;b.reserve(2*size_of::<usize>()as u64)?;
+                field.tile_map[row*columns+col].push(cell);
+            }}
+        }
+        Ok(field)
+    }
+    fn hit(&self,p:Point,b:&mut Budget,c:&AtomicBool)->Result<Option<(&Cell<'a>,[f64;3])>>{
+        if p.iter().any(|v|!v.is_finite())||p[0]<0.||p[1]<0.||p[0]>(self.width-1)as f64||p[1]>(self.height-1)as f64{return Ok(None);}
+        let tile=(p[1]as usize/TILE)*self.columns+p[0]as usize/TILE;
+        let mut result:Option<(&Cell<'a>,[f64;3])>=None;
+        for i in &self.tile_map[tile]{
+            b.charge(32,c)?;
+            let cell=&self.cells[*i];
+            // Exact axis extrema precede tolerant floating barycentrics,
+            // so clipping the bin catalog cannot create a false hole.
+            if (0..2).any(|k|p[k]<cell.minimum[k]||p[k]>cell.maximum[k]){continue;}
+            let ap=subtract(p,cell.points[0]);
+            let v=determinant(ap,cell.ac)/cell.area;let w=determinant(cell.ab,ap)/cell.area;
+            let bary=[(1.-v)-w,v,w];
+            if !bary.iter().all(|x|(0. ..=1.).contains(x)){continue;}
+            if let Some((prior,_))=result{
+                if prior.layer>cell.layer{continue;}
+                if prior.layer==cell.layer{
+                    b.charge(u64::try_from(prior.region.len().max(cell.region.len()))?.div_ceil(8)+1,c)?;
+                    if prior.region!=cell.region{return Err("E_EVIDENCE: coincident planar coverage needs owner layer order".into());}
+                    continue;
+                }
+            }
+            result=Some((cell,bary));
+        }
+        Ok(result)
+    }
+}
+
+struct Media<'a>{values:&'a [Value],width:usize,height:usize,channels:usize,frames:usize,plane:usize}
+impl<'a> Media<'a>{
+    fn read(v:&'a Value,shape:[usize;5],original:bool)->Result<Self>{
+        let actual=array(&v["shape"])?;
+        let reduced=[shape[0],shape[1],shape[3],shape[4]];
+        let dimensions=if original{reduced.as_slice()}else{shape.as_slice()};
+        if actual.len()!=dimensions.len()||actual.iter().zip(dimensions).any(|(a,z)|a.as_u64()!=Some(*z as u64)){
+            return Err("E_SHAPE: actual planar source/learned completion tensor layout".into());
+        }
+        let [_,channels,frames,height,width]=shape;
+        let plane=extent(height,width)?;
+        let values=array(&v["values"])?;
+        if values.len()!=extent(extent(channels,frames)?,plane)?{return Err("E_SHAPE: all actual planar raster values".into());}
+        Ok(Self{values,width,height,channels,frames,plane})
+    }
+    fn pixel(&self,f:usize,x:usize,y:usize)->Result<Pixel>{
+        let mut values=[1.;4];
+        for (k,out) in values.iter_mut().enumerate().take(self.channels){
+            *out=real(&self.values[(k*self.frames+f)*self.plane+y*self.width+x])?;
+            if !(-1.000001..=1.000001).contains(out){return Err("E_SCOPE: actual retained signed-unit native pixels".into());}
+        }
+        Ok(values)
+    }
+}
+fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,region:&str,b:&mut Budget,c:&AtomicBool)->Result<(Option<Pixel>,&'static str)>{
+    if !original.hit(p,b,c)?.is_some_and(|(cell,_)|cell.region==region){
+        return Ok((None,"no-observed-source-at-inverse-coordinate"));
+    }
+    let [x,y]=p.map(|v|v.floor()as usize);
+    let [a,z]=[p[0]-x as f64,p[1]-y as f64];
+    let mut accum=[0.;4];
+    for [dx,dy,weight] in [[0.,0.,(1.-a)*(1.-z)],[1.,0.,a*(1.-z)],[0.,1.,(1.-a)*z],[1.,1.,a*z]]{
+        if weight==0.{continue;}
+        let x=(x+dx as usize).min(source.width-1);let y=(y+dy as usize).min(source.height-1);
+        if !original.hit([x as f64,y as f64],b,c)?.is_some_and(|(cell,_)|cell.region==region){
+            return Ok((None,"occlusion-crosses-source-filter-footprint"));
+        }
+        let values=source.pixel(0,x,y)?;
+        let alpha=if source.channels==4{(values[3]+1.)/2.}else{1.};
+        for k in 0..3{accum[k]+=weight*alpha*values[k];}
+        accum[3]+=weight*alpha;
+    }
+    if source.channels==4{
+        for k in 0..3{accum[k]=if accum[3]==0.{-1.}else{accum[k]/accum[3]};}
+        accum[3]=2.*accum[3]-1.;
+    }else{accum[3]=1.;}
+    Ok((Some(accum),""))
+}
+
+fn composite(source:&Media<'_>,completion:&Media<'_>,original:&Field<'_>,posing:&Field<'_>,
+    frame:usize,x:usize,y:usize,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,&'static str)>{
+    b.charge(96,c)?;
+    let p=[x as f64,y as f64];
+    let old=source.pixel(0,x,y)?;
+    let old_region=original.hit(p,b,c)?;
+    let Some((cell,bary))=posing.hit(p,b,c)?else{
+        return if old_region.is_some(){Ok((completion.pixel(frame,x,y)?,"newly-uncovered-original-foreground"))}
+            else{Ok((old,""))};
+    };
+    let pp=if cell.points==cell.original&&cell.flow==[0.;2]{p}
+        else{std::array::from_fn(|k|(0..3).map(|i|bary[i]*cell.original[i][k]).sum::<f64>()+cell.flow[k])};
+    let same=pp==p&&old_region.is_some_and(|(previous,_)|previous.region==cell.region);
+    if same&&cell.opacity==1.&&cell.pigment.is_none(){return Ok((old,""));}
+    let (paint,reason)=if same{(Some(old),"")}else{shaped_source(original,source,pp,cell.region,b,c)?};
+    let mut painted=paint.map_or_else(||completion.pixel(frame,x,y),Ok)?;
+    if let Some(pigment)=cell.pigment{
+        b.charge(if pigment.linear{768}else{64},c)?;
+        painted=pigment.apply(painted)?;
+    }
+    let alpha=cell.opacity*if source.channels==4{(painted[3]+1.)/2.}else{1.};
+    if alpha==1.{painted[3]=1.;return Ok((painted,reason));}
+    let back=if old_region.is_none(){old}else{completion.pixel(frame,x,y)?};
+    let ba=if source.channels==4{(back[3]+1.)/2.}else{1.};
+    let oa=alpha+(1.-alpha)*ba;
+    let mut output=[-1.;4];
+    if oa!=0.{for k in 0..3{output[k]=(alpha*painted[k]+(1.-alpha)*ba*back[k])/oa;}}
+    output[3]=2.*oa-1.;
+    let reason=if !reason.is_empty(){reason}else if old_region.is_some(){"underlying-layer-not-observed"}else{""};
+    Ok((output,reason))
+}
+
+pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let [channels,maximum_frames,height,width]=[qty(&program["channels"])?,qty(&program["maximumFrames"])?,
+        qty(&program["height"])?,qty(&program["width"])?];
+    if program["schema"]!="asterion.native-artwork-raster-window/1"||!matches!(channels,3|4)||height==0||width==0||maximum_frames==0{
+        return Err("E_SCOPE: exact file-owned native artwork raster contract".into());
+    }
+    let plane=extent(height,width)?;
+    let cap=qty(&program["maximumCells"])?;
+    let minimum=real(&program["minimumArea"])?;
+    let frames=array(&input["frames"])?;
+    let origin=qty(&input["origin"])?;
+    let emit=input["emitMedia"].as_bool().ok_or("E_TYPE: explicit bounded native artwork raster purpose")?;
+    let encoded=if emit{maximum_frames}else{1};
+    if cap==0||minimum<=0.||frames.is_empty()||frames.len()>encoded||origin.checked_add(frames.len()).is_none(){
+        return Err("E_SCOPE: actual admitted native artwork window and facet-work grant".into());
+    }
+    let source=Media::read(&input["source"]["pixels"],[1,channels,1,height,width],true)?;
+    let completion=Media::read(&input["completion"],[1,channels,encoded,height,width],false)?;
+    let editable=array(&input["source"]["locality"]["editable"])?;
+    if editable.len()!=plane{return Err("E_BINDING: complete actual original-pixel permissions".into());}
+    let total=extent(extent(channels,encoded)?,plane)?;
+    let mut values=Vec::new();
+    if emit{
+        reserve(b,total,size_of::<Value>())?;
+        values.try_reserve_exact(total)?;values.resize(total,Value::Null);
+    }
+    reserve(b,frames.len(),2048)?;
+    let original=Field::read(&input["originalCells"],width,height,cap,minimum,b,c)?;
+    let mut records=Vec::new();
+    for (f,fields) in frames.iter().enumerate(){
+        let summary=b.with_live_scope(|b|->Result<Value>{
+            let posing=Field::read(fields,width,height,cap,minimum,b,c)?;
+            let mut pixel_hash=Sha256::new();
+            pixel_hash.update(b"asterion-e04-native-planar-frame-f64le/1\0");
+            for v in [width,height,channels]{pixel_hash.update(u64::try_from(v)?.to_le_bytes());}
+            let mut inferred=0usize;let mut unveiled=0usize;let mut first=None;let mut first_unveiled=None;
+            for y in 0..height{for x in 0..width{
+                let i=y*width+x;
+                let (rgba,reason)=composite(&source,&completion,&original,&posing,f,x,y,b,c)?;
+                let allowed=editable[i].as_bool().ok_or("E_BINDING: typed original-pixel authority")?;
+                let rgba=if allowed{rgba}else{
+                    let before=source.pixel(0,x,y)?;
+                    if before[..channels]!=rgba[..channels]{
+                        return Err("E_EVIDENCE: actual planar Motion changes a protected original pixel".into());
+                    }
+                    before
+                };
+                if allowed&&!reason.is_empty(){
+                    inferred+=1;
+                    if first.is_none(){first=Some((i,reason));}
+                    if reason=="newly-uncovered-original-foreground"{
+                        unveiled+=1;if first_unveiled.is_none(){first_unveiled=Some(i);}
+                    }
+                }
+                for k in 0..channels{
+                    if !rgba[k].is_finite(){return Err("E_NUMERIC: actual native planar composite".into());}
+                    pixel_hash.update((if rgba[k]==0.{0.}else{rgba[k]}).to_le_bytes());
+                    if emit{values[(k*encoded+f)*plane+i]=json!(rgba[k]);}
+                }
+            }}
+            Ok(json!({"schema":"asterion.native-artwork-frame-provenance/1","frame":origin+f,
+                "inferredPixels":inferred,"protectedConflicts":0,"firstInferred":first.map(|(i,reason)|json!({"pixelIndex":i,"reason":reason})),
+                "firstNewlyUncovered":first_unveiled,"newlyUncoveredPixels":unveiled,"completionIsCanonicalObservation":false,
+                "rasterDigest":format!("{:x}",pixel_hash.finalize()),"digestCodec":"asterion-e04-native-planar-frame-f64le/1"}))
+        })?;
+        records.push(summary);
+    }
+    if emit{
+        for k in 0..channels{for f in frames.len()..encoded{
+            let offset=(k*encoded+f)*plane;
+            for i in offset..offset+plane{
+                b.charge(1,c)?;real(&completion.values[i])?;
+                values[i]=completion.values[i].clone();
+            }
+        }}
+    }
+    b.reserve(4096)?;
+    let mut result=json!({"inspection":records[0],"media":null});
+    result["frameProvenance"]=Value::Array(records);
+    if emit{result["media"]=json!({"shape":[1,channels,encoded,height,width]});result["media"]["values"]=Value::Array(values);}
+    Ok(result)
+}
+
+#[cfg(test)]
+mod future_indexed_artwork_raster_fixtures{
+    use super::*;
+    #[test]
+    fn actual_window_uses_original_region_footprint_and_terminal_digest_without_materializing_a_second_raster(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<22);
+        let points=[[0.,0.],[3.,0.],[0.,2.]];
+        let cell=|region,layer,posed,original|json!({"region":region,"layer":layer,"points":posed,"original":original,
+            "opacity":1.,"flow":[0.,0.],"pigment":[]});
+        let original=cell("ribbon",0,points,points);
+        let cover=[[0.75,-0.25],[1.5,-0.25],[0.75,1.]];
+        let hair=cell("hair",1,cover,cover);
+        let posed=cell("ribbon",0,points,[[0.5,0.],[3.,0.],[0.,2.]]);
+        let make=|pixels:[Pixel;12]|(0..4).flat_map(|k|pixels.into_iter().map(move |p|p[k])).collect::<Vec<_>>();
+        let mut pixels=[[1.,-1.,-1.,1.];12];pixels[1]=[-1.,1.,-1.,1.];
+        let mut input=json!({"source":{"pixels":{"shape":[1,4,3,4],"values":make(pixels)},"locality":{"editable":vec![true;12]}},
+            "completion":{"shape":[1,4,1,3,4],"values":make([[-1.,-1.,1.,1.];12])},"originalCells":[original,hair],
+            "frames":[[posed]],"origin":5,"emitMedia":true});
+        let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"height":3,"width":4,
+            "maximumFrames":1,"maximumCells":16,"minimumArea":0.01});
+        let out=render(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(out["media"]["values"][0],-1.);
+        assert_eq!(out["media"]["values"][24],1.);
+        assert_eq!(out["inspection"]["firstInferred"]["reason"],"occlusion-crosses-source-filter-footprint");
+        assert_eq!(out["inspection"]["frame"],5);
+        input["emitMedia"]=json!(false);
+        let inspected=render(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(inspected["inspection"]["rasterDigest"],out["inspection"]["rasterDigest"]);
+        assert!(inspected["media"].is_null());
+        input["source"]["locality"]["editable"][0]=json!(false);
+        assert!(render(&program,&input,&mut b,&c).is_err());
+    }
+}

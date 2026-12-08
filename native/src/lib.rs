@@ -36,6 +36,7 @@ mod owned_animation_phase_adjudication;
 mod owned_animation_subframe;
 mod owned_spatial_edit;
 mod owned_animation_windows;
+mod owned_artwork_raster;
 mod owned_character_completion;
 mod owned_character_hull;
 mod owned_surface_edit;

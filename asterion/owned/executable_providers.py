@@ -592,6 +592,15 @@ class ExecutableNativeConstructor:
                             "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-path"},
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_observe"],["previous","current","time","dt","clock","trajectory","controlReceipts"],["observations"])})
+                        native_entries["artwork_raster"]=prefix+"owned-tiled-planar-artwork-raster"
+                        codecs.append({"operation":native_entries["artwork_raster"],"program":{
+                            "schema":"asterion.native-artwork-raster-window/1","channels":spec.input_channels,
+                            "height":extent[1],"width":extent[2],"maximumFrames":extent[0],
+                            "maximumCells":artwork["limits"]["regions"]*artwork["limits"]["triangles"],
+                            "minimumArea":artwork["numerics"]["minimumArea"]},
+                            "kernel":"media.render","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["artwork_raster"],["source","completion","originalCells","frames","origin","emitMedia"],
+                                ["media","inspection","frameProvenance"],nullable=["media"])})
                         plan.update(artwork_profile={**artwork,"frames":extent[0],"channels":spec.input_channels},
                             artwork_context_count=artwork_context_count)
                         if "long_animation" in profile:

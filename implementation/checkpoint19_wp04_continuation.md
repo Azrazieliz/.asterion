@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:32 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `1cc40cbdf699925f494ba86ba4e53ab32dacb74f`.
+this update: `ae62ce9837204bf803472e481e1e4f266ee3dd3f`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3167,3 +3167,21 @@ retained deocclusion witnesses, exact rational APNG timing and ordered
 Ugoira frames, and pixel equality between the two conventional outputs.
 Applicable owner frozen inputs, empirical evaluation and the other
 D24 executable obligations remain separate. Nothing was executed.
+
+### Bounded native tiled long-artwork raster realization
+
+The long E04 path now invokes an owned native raster primitive for the
+same solved planar cell correspondence and source/completion authority.
+Conservative local tile bins bound candidate lookups, without allocating
+a full per-pixel semantic object graph for every frame. The same
+original-layer selection, positive-tap visibility, authored pigment,
+protected-pixel checks and learned completion remain connected. The
+window retains typed output values and compact actual evidence. Terminal
+verification compares an identity digest of every actual raster sample
+without materializing a duplicate endpoint. It never represents a
+digest as raw RGBA evidence. Source-window tensor residency, shader
+parity, native-format stream qualification and physical Samsung limits
+remain distinct; there is no finished 1600 × 2400 performance claim.
+Future source covers native disocclusion, the exact digest, and detected
+protected-content conflict. The portable short/algebra path remains the
+reference for those existing smaller operations.
