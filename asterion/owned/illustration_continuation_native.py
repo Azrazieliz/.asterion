@@ -130,7 +130,7 @@ def drawing_task_program(namespace,plan,operations):
     define("stroke",["state"],strokes)
     styled=L([("source",G(request,"/styleSource",C(None)))],T(Q("eq",V("source"),C(None)),Merge(state,R(phase=C("authority"),styleInvocation=C(None))),L([
         ("reply",{"op":"native.invoke","request":scoped_request(V("source"),operation=G(V("source"),"/operation"),expectedContract=C("asterion.style.apply/1"),inputs=R(native=G(state,"/native"),protectedFeatures=protected,seed=G(request,"/seed")))})],
-        Merge(state,R(phase=C("authority"),native=G(V("reply"),"/result/native"),styleInvocation=R(source=V("source"),receipt=remove(V("reply"),["result"]),
+        Merge(state,R(phase=C("authority"),native=Require(Both(Q("eq",G(V("reply"),"/result/receiverModified"),C(False)),Q("eq",G(V("reply"),"/result/protectedFeatures"),protected)),G(V("reply"),"/result/native"),"actual-native-Art-Style-protected-feature-cooperation"),styleInvocation=R(source=V("source"),receipt=remove(V("reply"),["result"]),
             result=remove(G(V("reply"),"/result"),["native"]),nativeDigest={"op":"digest","domain":"actual-styled-drawing/v1","value":G(V("reply"),"/result/native")}))))))
     define("style",["state"],styled)
     authority=L([("sourceSolution",Call("drawing.solve/finish-bound",G(state,"/chosen/state"),solver_context,G(state,"/chosen/iterate"))),
@@ -145,7 +145,7 @@ def drawing_task_program(namespace,plan,operations):
         dispatch=T(Q("eq",G(state,"/phase"),C(phase)),call(phase,state),dispatch)
     define("advance",["state"],Require(Q("in",G(state,"/phase"),C(["candidate","solve","trial","select","project-prepare","project","paint","contour-prepare","contour","curve","curve-select","stroke","style","authority","export","unresolved"])),dispatch,"actual-drawing-continuation-phase"))
     construction=R(native=G(state,"/native"),trials=G(state,"/trials"),selected=G(state,"/chosen"),styleInvocation=G(state,"/styleInvocation"),authorityInvocations=G(state,"/authority"),
-        sourceNativeConstruction=G(state,"/sourceNativeConstruction"),protectedFeatures=protected,independentAnatomyAppearanceAcceptance=C("pending"),continuationScope=V("scope"))
+        sourceNativeConstruction=G(state,"/sourceNativeConstruction"),knowledgeCooperation=G(state,"/knowledgeCooperation"),protectedFeatures=protected,independentAnatomyAppearanceAcceptance=C("pending"),continuationScope=V("scope"))
     final=native_result("E01",namespace,plan,payload=Merge(G(state,"/native"),R(native2D=C(True),analyticConstruction=C(True),independentOutputVerification=C("pending"))),
         construction=construction,encoded=V("png"),format_="png",medium="media:image")
     unresolved=native_result("E01",namespace,plan,payload=R(state=C("unresolved-analytic-drawing"),globalInfeasibilityProved=C(False),reason=C("No proposed construction satisfied its actual anatomical and declared hard constraints.")),construction=construction)
