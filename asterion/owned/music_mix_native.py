@@ -31,7 +31,7 @@ def observe_program(namespace,plan,operations):
         record(
             signal=get(decoded,"/audio"),
             source=record(handle=get(item,"/resource"),sha256=get(item,"/sha256"),sampleRate=get(decoded,"/sampleRate"),
-                frames=get(decoded,"/audio/shape/2"),channels=get(decoded,"/audio/shape/1"),
+                frames=get(decoded,"/audio/shape/2"),channels=get(decoded,"/audio/shape/1"),startSample=const(0),
                 track=get(decoded,"/native/track",None)),
         )))
     stem=var("stem")
