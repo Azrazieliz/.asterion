@@ -425,9 +425,9 @@ function scoreView(score, selected) {
   canvas.setPlayhead = value => { playhead = Number.isFinite(value) ? value : null; paint(); };
   paint(); return canvas;
 }
-async function retainedAudioCorrection(card, unit, container, expanded){
+async function retainedAudioCorrection(card, unit, container, expanded, event=null){
   const pin=nativePin(card);if(pin.outputView||pin.hostView||pin.namespace!==state.file.namespace||pin.revision!==state.file.revision)return;
-  const result=await rpc("nativeAudioCorrection",{...pin,object:card.id,operation:"prepare",...(unit==null?{}:{unit})});
+  const result=await rpc("nativeAudioCorrection",{...pin,object:card.id,operation:"prepare",...(unit==null?{}:{unit}),...(event==null?{}:{event})});
   container.replaceChildren();if(!result.choices?.length){container.append(el("p","No applicable native correction is enrolled for this exact retained selection.","caption"));return;}
   for(const d of result.choices){
     const panel=el("section",null,"detail-section"),parameters={...(d.inputDefaults||{})},fixed=d.fixedInputs||{};
@@ -495,10 +495,15 @@ async function audioView(card, expanded) {
     alignment = artistSource?.score || card.native.score || card.native.alignment,
     scorePath = artistSource?.score ? `${artistPath}/score` : card.native.score ? "/score" : "/alignment";
   let musicalView, scoreTime, selectedPhrase = null, phraseLoop = false;
+  const eventCorrection=el("div",null,"operation-result");
   if ((alignment?.events || alignment?.notes)?.length) {
     scoreTime = musicalClock(alignment, artistSource?.clock || card.native.clock || alignment.clock);
     musicalView = scoreView(alignment, (event, index) => { if (scoreTime) { const seconds = scoreTime.toSeconds(event.startTick ?? event.start ?? event.onset); for (const node of media) node.currentTime = seconds; }
-      selectFeature(card, { nativePath: `${scorePath}/${alignment.events ? "events" : "notes"}/${index}` }).catch(error); }); box.append(musicalView);
+      selectFeature(card, { nativePath: `${scorePath}/${alignment.events ? "events" : "notes"}/${index}` }).catch(error);
+      if(state.file.profile==="E05"&&alignment.events&&event.id&&!nativePin(card).outputView&&!nativePin(card).hostView){
+        eventCorrection.replaceChildren(button("Correct selected score event",()=>retainedAudioCorrection(card,null,eventCorrection,expanded,index)));
+      }
+    }); box.append(musicalView,eventCorrection);
     if (!scoreTime) box.append(el("p", "The native score/audio clock correspondence is unavailable in this revision.", "caption"));
     const phrases = el("div", null, "phrase-navigation");
     for (const [sectionIndex, section] of (alignment.sections || []).entries()) for (const [phraseIndex, phrase] of (section.phrases || []).entries()) {
