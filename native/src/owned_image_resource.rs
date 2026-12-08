@@ -70,6 +70,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let window=if q["window"].is_null(){None}else{Some(extent::<4>(&q["window"],"oriented source window [x,y,width,height]")?)};
     let mode=match q.get("mode"){None=>"conditioning",Some(v)=>v.as_str().ok_or("E_TYPE: actual image source projection mode")?};
     let exact=mode=="exact-source-tile";
+    let source_window=mode=="native-source-window";
+    let native_tile=exact||source_window;
     let linear_source=q.get("linearSourcePixels").map(|v|v.as_bool().ok_or("E_TYPE: linear source pixel request")).transpose()?.unwrap_or(false);
     if linear_source&&!exact{return Err("E_TYPE: linear source samples require an exact source tile".into());}
     let grid=if mode=="scaled-source-tile"{
@@ -79,9 +81,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         if canvas.contains(&0)||area>u64::try_from(maximum)?||origin[0]>=canvas[0]||origin[1]>=canvas[1]||window.is_some(){
             return Err("E_SCOPE: actual global reference output tile and canvas".into());}
         Some(ProjectionGrid{canvas,origin})
-    }else if exact||mode=="conditioning"{None}else{return Err("E_TYPE: actual image source projection mode".into());};
-    let origin=if exact{Some(extent::<2>(&q["origin"],"oriented exact source tile origin")?)}else{None};
-    if exact&&window.is_some(){return Err("E_TYPE: exact source tiles do not resample a window".into());}
+    }else if native_tile||mode=="conditioning"{None}else{return Err("E_TYPE: actual image source projection mode".into());};
+    let origin=if native_tile{Some(extent::<2>(&q["origin"],"oriented native source tile origin")?)}else{None};
+    if native_tile&&window.is_some(){return Err("E_TYPE: native source tiles do not resample a window".into());}
     let channels=positive(q,"conditioningChannels")?;
     if !matches!(channels,3|4){return Err("E_TYPE: native image conditioning channels".into());}
     let pixels=u64::from(output[0]).checked_mul(u64::from(output[1])).ok_or("E_LIMIT: source conditioning pixel extent")?;
@@ -131,11 +133,16 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                 numeric.charge(result_elements,cancel)?;
                 let n=usize::try_from(pixels)?;let mut values=Vec::new();values.try_reserve_exact(usize::try_from(elements)?)?;
                 values.resize(usize::try_from(elements)?,0f32);
-                let mut codes=Vec::new();codes.try_reserve_exact(usize::try_from(pixels.checked_mul(4).ok_or("E_LIMIT: exact code extent")?)?)?;
+                let mut codes=Vec::new();
+                if exact{codes.try_reserve_exact(usize::try_from(pixels.checked_mul(4).ok_or("E_LIMIT: exact code extent")?)?)?;}
                 let mut linear_values=Vec::<f64>::new();
                 if linear_source&&transform.is_some(){let count=usize::try_from(pixels.checked_mul(3).ok_or("E_LIMIT: exact linear RGB extent")?)?;linear_values.try_reserve_exact(count)?;linear_values.resize(count,0.);}
-                for channel in 0..4{for pixel in &tile.pixels{codes.push(pixel[channel]);}}
+                if exact{for channel in 0..4{for pixel in &tile.pixels{codes.push(pixel[channel]);}}}
+                let valid=[output[0].min(tile.extent[0].checked_sub(origin[0]).ok_or("E_SCOPE: native window x")?),
+                    output[1].min(tile.extent[1].checked_sub(origin[1]).ok_or("E_SCOPE: native window y")?)];
+                let ow=usize::try_from(output[0])?;
                 for (i,pixel) in tile.pixels.iter().enumerate(){
+                    if source_window&&(i%ow>=valid[0]as usize||i/ow>=valid[1]as usize){continue;}
                     let mut converted=pixel.map(|v|f64::from(((u32::from(v)+128)/257)as u8)/255.);
                     if let Some(transform)=&transform{
                         numeric.charge(1024,cancel)?;
@@ -144,20 +151,21 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                     }
                     for channel in 0..channels as usize{values[channel*n+i]=(converted[channel]*2.-1.)as f32;}
                 }
-                if let Some(raw)=&profile{
+                if let Some(raw)=profile.as_ref().filter(|_|exact){
                     // Account the full portable metadata tree separately
                     // from pixels and transform workspace.
                     numeric.reserve(u64::try_from(raw.len())?.checked_mul(64).ok_or("E_LIMIT: original ICC metadata projection")?)?;
                 }
                 Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
-                    "sourcePixels":{"shape":[1,4,output[1],output[0]],"values":codes,"sampleFormat":"uint16-expanded-rgba"},
+                    "sourcePixels":if exact{json!({"shape":[1,4,output[1],output[0]],"values":codes,"sampleFormat":"uint16-expanded-rgba"})}else{Value::Null},
                     "linearSourcePixels":if linear_source&&transform.is_some(){json!({"shape":[1,3,output[1],output[0]],"values":linear_values,"sampleFormat":"extended-linear-srgb"})}else{Value::Null},
                     "sourceSha256":tile.digest,"native":{"mime":mime,"width":tile.extent[0],"height":tile.extent[1],
                         "sourceBitDepth":tile.depth,"srgbIntent":tile.srgb_intent,"otherColorMetadata":tile.other_color_metadata,
-                        "iccProfile":profile.as_ref().map(|raw|image_color::descriptor(raw)),"iccProfileSha256":profile_digest,
+                        "iccProfile":profile.as_ref().filter(|_|exact).map(|raw|image_color::descriptor(raw)),"iccProfileSha256":profile_digest,
                         "conditioningColorSpace":if profile.is_some(){"sRGB-from-authenticated-original-ICC"}else{"native-source-code-values"},
                         "originalResourcePreserved":true,"presentationOrientationApplied":true,
-                        "conditioning":{"origin":origin,"extent":output,"padding":"replicated-edge-outside-canvas",
+                        "conditioning":{"origin":origin,"extent":output,"validExtent":valid,
+                            "padding":if source_window{"zero-conditioning-outside-canvas"}else{"replicated-edge-outside-canvas"},
                             "implementation":match codec{"png"=>"authenticated-range-png-exact-tile","jpeg"=>"authenticated-range-jpeg-native-decoded-tile",_=>"authenticated-range-webp-native-decoded-tile"},"fullOriginalDecodedCanvasRetained":false,
                             "fullOriginalCompressedProjectionRetained":false}}}))
             })();
