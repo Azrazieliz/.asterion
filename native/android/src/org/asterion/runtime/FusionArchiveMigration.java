@@ -29,6 +29,7 @@ import org.json.JSONObject;
  * activation, network transfer or replacement of the original archive. */
 public final class FusionArchiveMigration {
     private static final int BUFFER=64*1024;
+    private static final long DEFAULT_ZIP_INDEX_BYTES=32L*1024*1024;
     private FusionArchiveMigration(){}
 
     private static JSONObject invoke(NativePackage runtime,String operation,String expected,JSONObject source,JSONObject fields)throws IOException{
@@ -127,12 +128,75 @@ public final class FusionArchiveMigration {
             for(byte b:sha.digest())out.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));
             return out.toString();
         }
-        ZipFile index()throws IOException{
+        private static long zipValue(byte[] bytes,int index,int width)throws IOException{
+            long result=0;
+            for(int i=width-1;i>=0;i--)result=(result<<8)|(bytes[index+i]&255L);
+            NexusCorpusClient.require(result>=0,"E_RESOURCE: ZIP index value exceeds supported file extent");
+            return result;
+        }
+        private byte[] readAt(long start,int length,CancellationSignal signal)throws IOException{
+            NexusCorpusClient.require(start>=0&&length>=0&&length<=source.st_size-start,
+                "E_INTEGRITY: original ZIP directory outside pinned descriptor");
+            byte[] data=new byte[length];
+            try{
+                for(int at=0;at<length;){
+                    check(signal);
+                    int n=Os.pread(fd.getFileDescriptor(),data,at,length-at,start+at);
+                    NexusCorpusClient.require(n>0,"E_STALE: truncated original ZIP index");
+                    at+=n;
+                }
+                return data;
+            }catch(ErrnoException error){throw new IOException("E_UNAVAILABLE: pinned ZIP index",error);}
+        }
+        private void admitIndex(long maximum,CancellationSignal signal)throws IOException{
+            NexusCorpusClient.require(maximum>=128*1024&&source.st_size>=22,"E_RESOURCE: bounded ZIP index workspace");
+            // Maximum ordinary end record plus its 16-bit comment. Inspect
+            // only small pinned ranges before ZipFile can allocate an index.
+            int length=(int)Math.min(source.st_size,65535+22);long base=source.st_size-length;
+            byte[] tail=readAt(base,length,signal);int end=-1;
+            for(int i=length-22;i>=0;i--){
+                if((i&4095)==0)check(signal);
+                if(zipValue(tail,i,4)==0x06054b50L&&i+22+zipValue(tail,i+20,2)==length){
+                    NexusCorpusClient.require(end<0,"E_INTEGRITY: ambiguous original ZIP end record");end=i;
+                }
+            }
+            NexusCorpusClient.require(end>=0,"E_INTEGRITY: original ZIP end record not found");
+            long endAt=base+end,entries=zipValue(tail,end+10,2),dirBytes=zipValue(tail,end+12,4),dirOffset=zipValue(tail,end+16,4);
+            NexusCorpusClient.require(zipValue(tail,end+4,2)==0&&zipValue(tail,end+6,2)==0&&
+                entries==zipValue(tail,end+8,2),"E_UNSUPPORTED: multi-disk Fusion ZIP");
+            byte[] locator=endAt>=20?readAt(endAt-20,20,signal):null;
+            if(locator!=null&&zipValue(locator,0,4)==0x07064b50L){
+                    NexusCorpusClient.require(zipValue(locator,4,4)==0&&zipValue(locator,16,4)==1,
+                        "E_UNSUPPORTED: multi-disk ZIP64 Fusion archive");
+                    long zip64=zipValue(locator,8,8);
+                    NexusCorpusClient.require(zip64<=endAt-20-56,"E_INTEGRITY: bound ZIP64 end record");
+                    byte[] extended=readAt(zip64,56,signal);long record=zipValue(extended,4,8);
+                    NexusCorpusClient.require(zipValue(extended,0,4)==0x06064b50L&&record>=44&&record<=endAt-20-zip64-12&&
+                        zipValue(extended,16,4)==0&&zipValue(extended,20,4)==0&&zipValue(extended,24,8)==zipValue(extended,32,8),
+                        "E_INTEGRITY: original single-disk ZIP64 extent");
+                    long actualEntries=zipValue(extended,32,8),actualBytes=zipValue(extended,40,8),actualOffset=zipValue(extended,48,8);
+                    NexusCorpusClient.require((entries==65535||entries==actualEntries)&&
+                        (dirBytes==0xffffffffL||dirBytes==actualBytes)&&(dirOffset==0xffffffffL||dirOffset==actualOffset),
+                        "E_INTEGRITY: contradictory ordinary and ZIP64 directory bounds");
+                    entries=actualEntries;dirBytes=actualBytes;dirOffset=actualOffset;endAt=zip64;
+            }else NexusCorpusClient.require(dirBytes!=0xffffffffL&&dirOffset!=0xffffffffL,"E_INTEGRITY: original ZIP64 locator absent");
+            NexusCorpusClient.require(entries<=100000&&dirOffset<=endAt&&dirBytes<=endAt-dirOffset&&entries<=dirBytes/46,
+                "E_INTEGRITY: original ZIP directory extent or member count");
+            // Bound plausible directory rows by physical central bytes, not
+            // just the untrusted claimed count (Java builds its own index).
+            long maximumRows=dirBytes/46;
+            NexusCorpusClient.require(dirBytes<=(maximum-128*1024)/4&&maximumRows<=(maximum-128*1024-dirBytes*4)/320,
+                "E_RESOURCE: original ZIP central-directory working set");
             requireStable();
+        }
+        ZipFile index()throws IOException{return index(DEFAULT_ZIP_INDEX_BYTES,null);}
+        ZipFile index(long maximumIndexBytes,CancellationSignal signal)throws IOException{
+            requireStable();admitIndex(maximumIndexBytes,signal);
             // The Linux descriptor locator stays private and the open pin
-            // outlives ZipFile and all member streams. No fallback reopens
-            // the owner path or copies the complete original.
-            return new ZipFile("/proc/self/fd/"+fd.getFd());
+            // outlives ZipFile and all member streams.
+            ZipFile result=new ZipFile("/proc/self/fd/"+fd.getFd());
+            try{requireStable();return result;}
+            catch(IOException stale){try{result.close();}catch(IOException close){stale.addSuppressed(close);}throw stale;}
         }
         @Override public void close()throws IOException{fd.close();}
     }
@@ -149,10 +213,18 @@ public final class FusionArchiveMigration {
      * historic signed archive. Retry the same member after reading status. */
     public static JSONObject retainMembers(NativePackage runtime,File authorizedArchive,JSONObject source,JSONObject exactMembers,
             String expectedRevision,String after,int maximumMembers,long maximumArchiveBytes,CancellationSignal signal)throws IOException{
+        return retainMembers(runtime,authorizedArchive,source,exactMembers,expectedRevision,after,maximumMembers,
+            maximumArchiveBytes,DEFAULT_ZIP_INDEX_BYTES,signal);
+    }
+    /** The trusted host may supply its actual admitted central-directory
+     * scratch independently of the permitted archive file extent. */
+    public static JSONObject retainMembers(NativePackage runtime,File authorizedArchive,JSONObject source,JSONObject exactMembers,
+            String expectedRevision,String after,int maximumMembers,long maximumArchiveBytes,long maximumZipIndexBytes,
+            CancellationSignal signal)throws IOException{
         try{
             check(signal);
             NexusCorpusClient.require(runtime!=null&&authorizedArchive!=null&&source!=null&&exactMembers!=null&&exactMembers.length()>0&&
-                exactMembers.length()<=100000&&maximumMembers>0&&maximumMembers<=16&&maximumArchiveBytes>0,
+                exactMembers.length()<=100000&&maximumMembers>0&&maximumMembers<=16&&maximumArchiveBytes>0&&maximumZipIndexBytes>=128*1024,
                 "E_RESOURCE: bounded Fusion archive activation");
             String expected=source.getString("archiveSha256");NexusCorpusClient.digest(expected);
             try(ArchivePin pin=new ArchivePin(authorizedArchive,maximumArchiveBytes)){
@@ -167,7 +239,7 @@ public final class FusionArchiveMigration {
                 Collections.sort(order);int index=after==null?0:Collections.binarySearch(order,after)+1;
                 NexusCorpusClient.require(after==null||index>0,"E_SCOPE: archive continuation is not in this exact index");
                 String head=expectedRevision;JSONArray receipts=new JSONArray();
-                try(ZipFile zip=pin.index()){
+                try(ZipFile zip=pin.index(maximumZipIndexBytes,signal)){
                     HashSet<String> seen=new HashSet<>();Enumeration<? extends ZipEntry> entries=zip.entries();
                     int scanned=0;
                     while(entries.hasMoreElements()){

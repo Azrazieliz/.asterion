@@ -30,4 +30,21 @@ public final class FusionArchiveMigrationTest extends AndroidTestCase {
             }
         }finally{file.delete();}
     }
+    public void testCentralDirectoryScratchIsSeparateFromZipExtent()throws Exception{
+        File file=File.createTempFile("future-fusion-index-", ".zip", getContext().getCacheDir());
+        try{
+            String name=new String(new char[700]).replace((char)0,'x');
+            try(ZipOutputStream writer=new ZipOutputStream(new FileOutputStream(file))){
+                for(int i=0;i<70;i++){
+                    writer.putNextEntry(new ZipEntry(i+"-"+name+".json"));
+                    writer.write(new byte[]{'{','}'});writer.closeEntry();
+                }
+            }
+            try(FusionArchiveMigration.ArchivePin original=new FusionArchiveMigration.ArchivePin(file,1<<20)){
+                try{original.index(128*1024,null).close();fail("Index was built despite insufficient scratch");}
+                catch(IOException expected){assertTrue(expected.getMessage().contains("working set"));}
+                try(ZipFile admitted=original.index(2*1024*1024,null)){assertEquals(70,admitted.size());}
+            }
+        }finally{file.delete();}
+    }
 }

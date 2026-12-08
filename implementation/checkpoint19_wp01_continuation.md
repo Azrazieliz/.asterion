@@ -157,3 +157,11 @@ CH evidence must now name its exact owner-pinned source revision and stable rost
 ### Exact owner metadata and ratings
 
 The existing live Library and observed metadata clients now verify Nexus's canonical metadata digest, and the observed route independently binds both asset and source revision. An owner rating, including an actual zero, must have an exact content digest and matching owner evidence; the saved-content rating cannot stand in for the artwork's explicit rating. Unknown content identity remains unresolved, and ordinary metadata cannot implicitly request original hashing. This uses the current read-only Nexus source contract; no provider code or media was changed. A future source fixture covers zero, retargeting and inconsistent owner evidence.
+
+### Original ZIP index accounting and Asterion-side source closure
+
+The retained original descriptor now bounds conventional single-disk ZIP and ZIP64 directory scratch before Java constructs an index. The file extent, directory scratch, current raw member and native staging budgets remain separate. The future ZIP fixture covers an otherwise admissible archive whose index cannot fit the caller's independent workspace. No archive or fixture was executed.
+
+WP01 is closed **for the authorized Asterion repository source scope**. Connected source covers the pinned original JSON layouts, separately authorized owner corrections and roster lineage, identity-only CH registry and signed K01-derived subject postings, native K07 authority and guarded hold/rollback, ordinary embedded read-only Library with exact metadata/ratings and original descriptors, and independently verified, exact-scope source-only selection and admission. No real population has been imported and no external authority is treated as an ongoing writer.
+
+External prerequisites are deliberately not marked complete: the exact authorized identity-only roster revision and any true corrections/counter and family evidence, and the owner's Nexus update/adoption. The Nexus handoff is the embedded workspace lifecycle and normal operation wiring against the current Files pin and native Android contract. No build, test, actual migration, or device/acceptance work ran. Issue #2 was not closed publicly.

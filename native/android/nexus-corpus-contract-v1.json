@@ -457,6 +457,7 @@
   "nativeLegacyMigration": {
     "contract": "asterion.fusion-legacy-json/1",
     "api": "nativeCanonicalMigrate (FusionArchiveMigration host adapter)",
+    "originalZipDirectory": "ArchivePin bounds the original single-disk ZIP/ZIP64 central-directory workspace on the same descriptor before ZipFile opens it. The host can admit index scratch independently of archive bytes; raw member streaming remains separate and no full extraction is required.",
     "characterRoster": "Each legacy JSON member supplying CH roster rows has a signed characterRoster descriptor with a stable lineage, exact owner source revision SHA-256, and identity-only scope. A bare CH ID cannot join distinct workbook lineages. Keep unreconciled alternative histories as separate evidence, not canonical rows.",
     "sourcePinRequired": [
       "contract",
