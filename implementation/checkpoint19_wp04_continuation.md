@@ -309,6 +309,14 @@ continuation. No other branch is merged or changed.
   topology discovery, whole-region material reconstruction and held-out
   real Character qualification remain open.
 
+- E04's Motion-bound artwork route now accepts scoped appearance correction
+  when the pinned original artwork, exact K06 dependencies, sampled fields,
+  solved positions/velocities, and clocks are preserved. The candidate must
+  already satisfy independent Motion verification and must exactly retain all
+  protected/unaffected pixels; the operation checks rather than splicing a
+  different raster after verification. This does not yet support localized
+  planar kinematic edits or long Motion-bound planar synthesis.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

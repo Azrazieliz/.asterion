@@ -983,7 +983,15 @@ pub(crate) fn splice_animation(request:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     for (index,(old,new)) in previous.iter().zip(proposed).enumerate(){
         if index%4096==0{b.charge(u64::try_from((count-index).min(4096))?*8,c)?;}
         let frame=(index/plane)%frames;
-        let sample=if frame>=start&&frame<end&&active[index%plane]{new}else{old};
+        let writable=frame>=start&&frame<end&&active[index%plane];
+        // Motion-bound artwork was already solved and independently verified
+        // on the actual proposal. Check rather than modifying that raster
+        // after verification, so its native correspondence and receipts
+        // continue to describe the actual published result.
+        if request["observeOnly"]==true&&!writable&&old!=new{
+            return Err("E_SCOPE: Motion-bound appearance proposal changes protected or unaffected native pixels".into());
+        }
+        let sample=if writable{new}else{old};
         number(sample)?;
         values.push(sample.clone());
     }

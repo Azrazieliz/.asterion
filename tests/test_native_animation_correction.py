@@ -37,3 +37,14 @@ class NativeAnimationCorrection(unittest.TestCase):
         self.assertFalse(play("once",True))
         with self.assertRaisesRegex(Exception,"explicit-loop-requires-observed-native-closure"):
             play("repeat",False)
+
+    def test_motion_bound_appearance_is_observed_without_splicing_after_verification(self):
+        shape=[1,1,2,1,2]
+        request={"proposed":{"shape":shape,"values":[0,0,9,0]}, "previous":{"shape":shape,"values":[0,0,0,0]},
+            "firstFrame":1,"lastFrameExclusive":2,"observeOnly":True,
+            "region":{"shape":[1,2],"values":[True,False]}, "earlierEditable":None,"currentEditable":None,"protection":None}
+        program=Program(R(result={"op":"media.splice-animation","request":I()}))
+        self.assertEqual(self.invoke(program,request,["result"])["result"]["media"],request["proposed"])
+        request["proposed"]["values"][0]=9
+        with self.assertRaisesRegex(Exception,"Motion-bound appearance proposal changes protected"):
+            self.invoke(program,request,["result"])

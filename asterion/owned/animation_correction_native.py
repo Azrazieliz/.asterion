@@ -26,7 +26,8 @@ def animation_correction_functions(namespace, plan):
         ("extent", require(and_(
             compare("eq", get(prior, "/schema"), const("asterion.native-animation-state/1")),
             compare("eq", get(prior, "/operation"), const(plan["operation"])),
-            compare("eq", get(prior, "/motionBound"), const(False)),
+            compare("eq", get(prior, "/motionBound"), compare("ne",var("motion"),const(None))),
+            compare("eq", get(prior, "/motionSignature",None), var("motion")),
             compare("eq", get(prior, "/durations"), duration),
             compare("eq", get(prior, "/media/shape"), get(proposed, "/shape")),
             compare("eq", length(get(prior, "/media/values")), length(get(proposed, "/values")))),
@@ -34,9 +35,10 @@ def animation_correction_functions(namespace, plan):
         ("spliced", {"op": "media.splice-animation", "request": record(proposed=proposed, previous=get(prior,"/media"),
             firstFrame=get(edit,"/firstFrame"), lastFrameExclusive=get(edit,"/lastFrameExclusive"),
             region=get(edit,"/region"), earlierEditable=get(prior,"/editable",None), currentEditable=var("currentEditable"),
-            protection=var("protection"))}),
+            protection=var("protection"), observeOnly=compare("ne",var("motion"),const(None)))}),
     ], record(media=get(var("spliced"),"/media"), scope=record(source=handle, firstFrame=get(edit, "/firstFrame"),
         lastFrameExclusive=get(edit, "/lastFrameExclusive"), retainedOutsideScope=const("exact-native-input-samples"),
-        computedProposalScope=const("full-model-window"), boundaryQuality=const("not-empirically-qualified")),
+        computedProposalScope=const("full-model-window"), motionBound=compare("ne",var("motion"),const(None)),
+        boundaryQuality=const("not-empirically-qualified")),
         editable=get(var("spliced"),"/editable")))
-    return {"animation.correct": function(["proposed", "durations", "edit", "currentEditable", "protection"], parsed)}
+    return {"animation.correct": function(["proposed", "durations", "edit", "currentEditable", "protection", "motion"], parsed)}
