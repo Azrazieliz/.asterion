@@ -476,6 +476,87 @@ fn joined_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
     Ok((terms,attempted,false))
 }
 
+// Typed graph rewriting extends simple joins: remove or retain matched
+// relations, replace affected neighborhoods while preserving unmatched
+// rows, or append newly induced port-glued relations to the original graph.
+// These ordinary collection terms are synthesized from fit observations;
+// no selected sample or output graph is embedded as a rewrite table.
+fn graph_rewrite_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Vec<Value>,usize,bool)>{
+    if out.kind!="array"{return Ok((Vec::new(),0,false));}
+    let mut terms=Vec::new();let mut attempted=0;
+    for left in ins.iter().filter(|f|f.kind=="array"){
+        for right in ins.iter().filter(|f|f.kind=="array"){
+            for a in &left.row_ports{for b in &right.row_ports{
+                if !compatible_ports(a,b){continue;}
+                for mode in ["retain-matched","remove-matched","replace-matched","append-joined"]{
+                    budget.check()?;
+                    if matches!(mode,"replace-matched"|"append-joined")&&!same_type(left,out){continue;}
+                    if attempted>=MAX_JOIN_ATTEMPTS||terms.len()>=32{return Ok((terms,attempted,true));}
+                    attempted+=1;budget.branch()?;
+                    let mut aligned:Vec<AlignedRow<'_>>=Vec::new();let mut admissible=true;
+                    let mut untouched=0usize;let mut affected=0usize;
+                    'fit:for sample in samples.iter().filter(|s|!s.selection){
+                        let ls=typed(sample.input,left)?.as_array().ok_or("E_TYPE: rewrite left graph")?;
+                        let rs=typed(sample.input,right)?.as_array().ok_or("E_TYPE: rewrite right graph")?;
+                        let target=typed(sample.output,out)?.as_array().ok_or("E_TYPE: observed graph rewrite")?;
+                        if ls.len()>256||rs.len()>256||target.len()>512||aligned.len()+target.len()>MAX_PAIRED_ROWS{admissible=false;break;}
+                        budget.charge((ls.len()as u64).checked_mul(rs.len()as u64).and_then(|n|n.checked_add((ls.len()+rs.len())as u64+1)).ok_or("E_LIMIT: typed rewrite work")?,0)?;
+                        let right_keys=rs.iter().map(|row|port_value(row,b)).collect::<Result<Vec<_>>>()?;
+                        let mut index=0;
+                        if mode=="append-joined"{
+                            if target.len()<ls.len()||target[..ls.len()]!=ls[..]{admissible=false;break;}
+                            index=ls.len();untouched+=ls.len();
+                        }
+                        for l in ls{
+                            let key=port_value(l,a)?;
+                            let matches=rs.iter().zip(&right_keys).filter(|(_,r)|key==**r).map(|(r,_)|r).collect::<Vec<_>>();
+                            if matches!(mode,"retain-matched"|"remove-matched"){
+                                let keep=if mode=="retain-matched"{!matches.is_empty()}else{matches.is_empty()};
+                                if !keep{affected+=1;continue;}
+                                let Some(y)=target.get(index)else{admissible=false;break 'fit;};
+                                aligned.push((l,None,y));index+=1;untouched+=1;
+                            }else if matches.is_empty(){
+                                if mode=="replace-matched"{
+                                    if target.get(index)!=Some(l){admissible=false;break 'fit;}
+                                    index+=1;untouched+=1;
+                                }
+                            }else{
+                                for r in matches{
+                                    let Some(y)=target.get(index)else{admissible=false;break 'fit;};
+                                    aligned.push((l,Some(r),y));index+=1;affected+=1;
+                                }
+                            }
+                        }
+                        if index!=target.len(){admissible=false;break;}
+                    }
+                    // Both a retained and affected neighborhood must have
+                    // actual evidence before inferring this structural form.
+                    if !admissible||aligned.is_empty()||untouched==0||affected==0{continue;}
+                    let Some(body)=row_abstraction(&aligned,budget,0)?else{continue;};
+                    let filter=json!({"op":"filter","value":input(right.path),"itemName":"joinedRow",
+                        "body":{"op":"compare","operator":"eq","args":[variable_path("measuredRow",a.path),variable_path("joinedRow",b.path)]}});
+                    let nonempty=json!({"op":"compare","operator":"gt","args":[{"op":"length","value":filter.clone()},constant(json!(0))]});
+                    let term=if matches!(mode,"retain-matched"|"remove-matched"){
+                        let condition=if mode=="retain-matched"{nonempty}else{json!({"op":"not","value":nonempty})};
+                        let selected=json!({"op":"filter","value":input(left.path),"itemName":"measuredRow","body":condition});
+                        json!({"op":"map","value":selected,"itemName":"measuredRow","body":body})
+                    }else{
+                        let mapped=json!({"op":"map","value":filter,"itemName":"joinedRow","body":body});
+                        let inserted=if mode=="replace-matched"{
+                            json!({"op":"if","condition":nonempty,"then":mapped,"else":{"op":"array","items":[variable_path("measuredRow","")]}})
+                        }else{mapped};
+                        let initial=if mode=="append-joined"{input(left.path)}else{constant(json!([]))};
+                        json!({"op":"fold","value":input(left.path),"itemName":"measuredRow","accumulatorName":"rewriteResult",
+                            "initial":initial,"body":{"op":"concat","args":[variable_path("rewriteResult",""),inserted]}})
+                    };
+                    if !terms.contains(&term){terms.push(term);}
+                }
+            }}
+        }
+    }
+    Ok((terms,attempted,false))
+}
+
 // Compare the numeric state of a whole trajectory within the source's
 // declared tolerance while requiring exact non-state content and shape.
 fn exact_except(a:&Value,b:&Value,path:&str,hole:&str,budget:&mut Budget<'_>,depth:u32)->Result<bool>{
@@ -631,7 +712,7 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
         if valid{hypotheses.push(input(field.path));}
     }
     if !variable{hypotheses.push(constant(first.clone()));}
-    let mut join_attempted=0;let mut join_capped=false;
+    let mut join_attempted=0;let mut join_capped=false;let mut rewrite_attempted=0;let mut rewrite_capped=false;
     if out.kind=="array"&&variable{
         for field in ins.iter().filter(|f|same_type(f,out)){
             for term in relational_laws(field,out,samples,budget)?{
@@ -643,6 +724,9 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
         for term in joined{
             if !hypotheses.contains(&term)&&hypotheses.len()<160{hypotheses.push(term);}
         }
+        let(rewrites,attempts,capped)=graph_rewrite_laws(out,ins,samples,budget)?;
+        rewrite_attempted=attempts;rewrite_capped=capped;
+        for term in rewrites{if !hypotheses.contains(&term)&&hypotheses.len()<192{hypotheses.push(term);}}
     }
     let(temporal,temporal_attempted)=temporal_laws(out,ins,samples,budget)?;
     // Keep stateless explanations as alternatives, but record separately
@@ -689,7 +773,7 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
     let transition_supported=!recurrent_survivors.is_empty();
     let stateless_alternative=candidates.iter().any(|term|!recurrent_survivors.contains(term));
     Ok((best,json!({"path":out.path,"kind":"structural","alternatives":candidates,"rejected":rejected,
-        "joinAttempts":join_attempted,"joinFrontierCapped":join_capped,"temporalAttempts":temporal_attempted,
+        "joinAttempts":join_attempted,"joinFrontierCapped":join_capped,"graphRewriteAttempts":rewrite_attempted,"graphRewriteFrontierCapped":rewrite_capped,"temporalAttempts":temporal_attempted,
         "trajectoryReplays":trajectory_replays,"temporalScope":out.temporal.as_ref().map(|t|json!({"initial":t.initial,"schedule":t.schedule,"state":t.state,"scheduleTime":t.time,"tolerance":t.tolerance,"causalIdentification":false,
             "transitionSupported":transition_supported,"statelessAlternativeSurvives":stateless_alternative,"recurrenceIdentified":false})),
         "searchComplete":false,
@@ -1024,6 +1108,34 @@ mod discovery_fixtures{
         let actual=super::super::execute(&program,&inputs[3],&mut budget,&mut |_,_,_,_|Err("unexpected host call".into()))?;
         assert_eq!(actual,outputs[3]["relations"]);
         Ok(())
+    }
+    #[test]
+    fn typed_rewrite_removes_only_relations_with_matched_port_on_new_graph()->Result<()>{
+        let d=json!([
+            {"path":"/edges","kind":"array","semanticType":"edges","unit":"1","rowPorts":[{"path":"/to","kind":"string","semanticType":"node-reference","unit":"1"}]},
+            {"path":"/removed","kind":"array","semanticType":"deleted-nodes","unit":"1","rowPorts":[{"path":"/id","kind":"string","semanticType":"node-reference","unit":"1"}]}
+        ]);
+        let output=json!([{"path":"/remaining","kind":"array","semanticType":"edges","unit":"1"}]);
+        let ins=fields(&d,false)?;let outs=fields(&output,true)?;
+        let inputs=[
+            json!({"edges":[{"from":"a","to":"b"},{"from":"a","to":"c"}],"removed":[{"id":"b"}]}),
+            json!({"edges":[{"from":"d","to":"e"},{"from":"f","to":"g"},{"from":"e","to":"h"}],"removed":[{"id":"g"}]}),
+            json!({"edges":[{"from":"i","to":"j"},{"from":"k","to":"l"},{"from":"m","to":"n"}],"removed":[{"id":"j"},{"id":"n"}]})
+        ];
+        let outputs=[
+            json!({"remaining":[{"from":"a","to":"c"}]}),
+            json!({"remaining":[{"from":"d","to":"e"},{"from":"e","to":"h"}]}),
+            json!({"remaining":[{"from":"k","to":"l"}]})
+        ];
+        let names=["fit-a","fit-b","selection-a"];
+        let samples=(0..3).map(|i|Sample{input:&inputs[i],output:&outputs[i],selection:i==2,id:names[i],root:names[i]}).collect::<Vec<_>>();
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(operative::Limits{work:100_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let (body,witness,variable)=structural_law(&outs[0],&ins,&samples,&mut budget)?;
+        assert!(variable);assert!(witness["graphRewriteAttempts"].as_u64().unwrap_or(0)>0);
+        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body});
+        let actual=super::super::execute(&program,&inputs[2],&mut budget,&mut |_,_,_,_|Err("unexpected host call".into()))?;
+        assert_eq!(actual,outputs[2]["remaining"]);Ok(())
     }
     #[test]
     fn controlled_pair_rejects_an_unmeasured_context_change()->Result<()>{
