@@ -1083,6 +1083,19 @@ class ExecutableNativeConstructor:
                         "actionLabels":{"produce":"Adjust selected stem"},"inputSlots":[],"nativeStateRetained":True,
                         "parameterControls":[{"id":"stemLevel","label":"Level multiplier","type":"number","minimum":0.0,"maximum":4.0,"default":1.0}],
                         "inputDefaults":{**remix_defaults,"instruction":"Stem level correction"}},role="executable.production")
+                    event_operation="correct/score-event-level/"+label
+                    event_defaults={"mixSource":None,"eventId":None,"eventLevel":1.0}
+                    event_contract=contract(event_operation,["instruction","revision","seed",*event_defaults],
+                        ["artifacts","objects","outputs","construction","state"],nullable=("mixSource","eventId"))
+                    event_contract["inputs"]["mixSource"].update(semantic_id="asterion:sound/retained-take",native_type="asterion:native-object-handle")
+                    plans.append({**plan,"operation":event_operation,"native_stem_correction":"event","mode":"deterministic",
+                        "input_defaults":event_defaults,"contract":event_contract})
+                    assembly.object("production/score-event-level/"+label,"owned:production-interface",{
+                        "title":"Score event correction","description":"Adjust a selected event's amplitude, recreating only its affected source before remixing.",
+                        "actions":{"produce":{"operation":event_operation,"mode":"deterministic","selectedRetainedSoundEvent":True}},
+                        "actionLabels":{"produce":"Adjust selected score event"},"inputSlots":[],"nativeStateRetained":True,
+                        "parameterControls":[{"id":"eventLevel","label":"Event level multiplier","type":"number","minimum":0.0,"maximum":4.0,"default":1.0}],
+                        "inputDefaults":{**event_defaults,"instruction":"Score event correction"}},role="executable.production")
                 if item.derivative=="E06":
                     from .sound_voice_native import limits as sound_source_limits
                     source_operation="realize/sound/"+label

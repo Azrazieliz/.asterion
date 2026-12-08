@@ -205,7 +205,7 @@ impl NativeSession{
             if actual.get(name).is_some_and(|selected|selected!=value){return Err("E_PERMISSION: input conflicts with the signed action binding".into());}
             supplied.insert(name.clone(),value.clone());
         }}
-        if action["selectedRetainedSoundStem"]==true{
+        if action["selectedRetainedSoundStem"]==true||action["selectedRetainedSoundEvent"]==true{
             if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision()||!contract.inputs.contains_key("mixSource"){
                 return Err("E_SCOPE: stem correction belongs to the actual local Sound closure".into());
             }
@@ -214,10 +214,23 @@ impl NativeSession{
                 return Err("E_SCOPE: select a stem retained by this exact Sound revision".into());
             }
             let id=operative::field(selected,"object")?;
-            let retained=self.generated.get(id).ok_or("E_REFERENT: select a retained isolated stem")?;
+            let retained=self.generated.get(id).ok_or("E_REFERENT: select a retained Sound output")?;
             self.retained_output_right(id,&retained["payload"],"local")?;
-            if retained["type"]!="media:audio"||!retained["payload"]["sourceRole"].is_string(){
+            if retained["type"]!="media:audio"{return Err("E_SCOPE: select an actual retained Sound output".into());}
+            if action["selectedRetainedSoundStem"]==true&&!retained["payload"]["sourceRole"].is_string(){
                 return Err("E_SCOPE: select an isolated stem, not the complete mix".into());
+            }
+            if action["selectedRetainedSoundEvent"]==true{
+                if !contract.inputs.contains_key("eventId"){return Err("E_TYPE: actual Sound event correction input".into());}
+                let path=selected["nativePath"].as_str().filter(|path|["/score/events/","/nativeScore/score/events/"].iter()
+                    .any(|base|path.strip_prefix(*base).and_then(|index|index.parse::<usize>().ok()).is_some()))
+                    .ok_or("E_SCOPE: select one actual retained score event")?;
+                let event=retained["payload"].pointer(path).and_then(|row|row["id"].as_str()).ok_or("E_REFERENT: exact retained score event")?;
+                b.charge(path.len()as u64+event.len()as u64+1,0)?;
+                if supplied.get("eventId").is_some_and(|value|!value.is_null()&&value!=event){
+                    return Err("E_CONFLICT: explicit Sound event differs from the selected retained event".into());
+                }
+                supplied.insert("eventId".into(),json!(event));
             }
             b.charge(id.len()as u64+1,0)?;
             let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id});

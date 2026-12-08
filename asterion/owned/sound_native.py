@@ -270,12 +270,14 @@ def sound_program(namespace,plan,operations):
         ("source_bindings",call("sound.source-bindings",var("score"),var("source_bindings"),var("voice_provider"))),
         ("source_bindings",call("processing.roles",var("score"),var("source_bindings"))),
         ("stems",map_(get(var("score"),"/sources"),"source",call("render_source",var("source"),var("score"),get(var("encoded"),"/context"),get(var("encoded"),"/mask"),get(inputs,"/seed"),var("processing"),var("native_score"),var("source_bindings"),const(None)))),
+        ("render_scope",record(context=get(var("encoded"),"/context"),mask=get(var("encoded"),"/mask"),
+            seed=get(inputs,"/seed"),processing=var("processing"),sourceBindings=var("source_bindings"))),
         ("mix_edit",const(None)),
     ]
     if plan.get("native_stem_correction"):
-        from .sound_remix_native import bindings,functions as remix_functions
+        from .sound_remix_native import bindings,event_bindings,functions as remix_functions
         functions.update(remix_functions(namespace,plan))
-        onset=bindings(inputs)
+        onset=event_bindings(inputs) if plan["native_stem_correction"]=="event" else bindings(inputs)
     values=onset+[
         ("output_samples",{"op":"fold","value":var("stems"),"itemName":"stem","initial":call("score_samples",var("score")),
             "body":branch(compare("gt",get(var("stem"),"/signal/shape/2"),var("acc")),get(var("stem"),"/signal/shape/2"),var("acc"))}),
@@ -309,7 +311,8 @@ def sound_program(namespace,plan,operations):
         ],record(object=var("object"),resource=var("resource"),stem=merge(var("stem"),record(encoded=var("encoded_stem"),exportGain=get(var("master"),"/measurement/masterGain"))))))),
     ]
     retained=record(schema=const("asterion.retained-e05-stems/1"),score=var("score"),soundMode=var("sound_mode"),scoreTokens=get(var("selected"),"/tokens"),stems=var("stems"),mix=get(var("mix"),"/signal"),
-        audio=get(var("master"),"/signal"),nativeScore=var("native_score"),voiceProvider=var("voice_provider"),nativeConditioning=get(var("construction_context"),"/retained"),mixEdit=var("mix_edit"),
+        audio=get(var("master"),"/signal"),nativeScore=var("native_score"),voiceProvider=var("voice_provider"),nativeConditioning=get(var("construction_context"),"/retained"),
+        mixEdit=var("mix_edit"),renderScope=var("render_scope"),
         signalGraph=var("signal_graph"),signalGraphState=get(var("mix"),"/state"),signalGraphReceipt=get(var("mix"),"/measurement"),mastering=get(var("master"),"/measurement"),
         sampleOriginality=var("sample_originality"),seed=get(inputs,"/seed"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     output=native_result("E05",namespace,plan,payload=record(sampleRate=const(plan["sample_rate"]),samples=var("output_samples"),channels=get(var("master"),"/signal/shape/1"),

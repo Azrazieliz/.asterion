@@ -138,3 +138,13 @@ class NativeSoundVoiceAuthority(SoundVoiceAuthority):
         self.assertEqual(revised[1],right)
         with self.assertRaises(Exception):
             self.evaluate(call("sound.adjust-stems",const({**source,"sourceRole":"missing"}),const(0.5)))
+
+    def test_exact_event_correction_preserves_unselected_and_protected_score_material(self):
+        lead={"id":"chosen","source":"voice","kind":"note","amplitude":0.8,"start":1}
+        other={"id":"keep","source":"strings","kind":"note","amplitude":0.6,"start":1}
+        score={"events":[lead,other],"protectedArtistEventIds":["keep"]}
+        result=self.evaluate(call("sound.adjust-event",const(score),const("chosen"),const(0.25)))
+        self.assertEqual(result["score"]["events"],[{**lead,"amplitude":0.2},other])
+        self.assertEqual(result["original"],lead)
+        with self.assertRaises(Exception):
+            self.evaluate(call("sound.adjust-event",const(score),const("keep"),const(0.25)))
