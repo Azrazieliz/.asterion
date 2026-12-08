@@ -12,32 +12,61 @@ const CH_FIELDS:&[&str]=&["primary_series_code","series_code","parent_character_
     "canonical_outfit_ids","outfit_ids","canonical_weapon_ids","weapon_ids","sheet_asset_id","metadata",
     "workbook_relationship_target","workbook_relationship_type","recognition_profile_json","authorized_selection","selection_status","verified"];
 
+// These fallback pairs come from the historical ReferenceKnowledgeImporter,
+// not inferred namespace rules. A correction that names one side updates
+// that logical relation; the older alternative cannot defeat the correction.
+const CHARACTER_FALLBACKS:&[(&str,&str,&str)]=&[
+    ("primary_series_code","series_code","primary-series"),
+    ("canonical_outfit_ids","outfit_ids","character-outfit"),
+    ("canonical_weapon_ids","weapon_ids","character-weapon"),
+];
+
 fn write_exact(target:&mut Value,key:&str,source:&Value)->Result<()>{
     let object=target.as_object_mut().ok_or("E_SCHEMA: native legacy projection target")?;
     if let Some(value)=object.get(key){
         if value!=source{return Err(format!("E_INTEGRITY: native projection contradicts authoritative legacy field {key}").into());}
     }else{object.insert(key.to_owned(),source.clone());}Ok(())
 }
-fn latest(entry:&Value,budget:&RefCell<&mut Budget<'_>>)->Result<Value>{
+fn latest(entry:&Value,character:bool,budget:&RefCell<&mut Budget<'_>>)->Result<Value>{
     let origins=entry["legacyOrigins"].as_array().ok_or("E_EVIDENCE: independently verified legacy origins")?;
     let mut fields=serde_json::Map::new();
     for origin in origins{
         let record=origin["record"].as_object().ok_or("E_SCHEMA: exact original or correction row")?;
         let size=crate::native_program::value_bytes(&origin["record"],budget.borrow().limits.memory_bytes,0)?;
         budget.borrow_mut().charge(size.div_ceil(16)+1,0)?;
-        // Metadata and top-level fields are reconciled per correction, not
-        // flattened after all corrections: a later explicit field wins.
-        if let Some(meta)=record.get("metadata_json").and_then(Value::as_object){
-            for(key,value)in meta{fields.insert(key.clone(),value.clone());}
+        // Some historical rows store metadata as serialized JSON, while
+        // direct archive rows can carry an object. Retain the original
+        // spelling and reconcile only a single strict, verified object.
+        let mut row=match record.get("metadata_json"){
+            None|Some(Value::Null)=>serde_json::Map::new(),
+            Some(Value::Object(meta))=>meta.clone(),
+            Some(Value::String(meta))=>{
+                budget.borrow_mut().charge((meta.len() as u64).div_ceil(8)+1,0)?;
+                super::legacy::parse(meta.as_bytes())?.as_object().cloned()
+                    .ok_or("E_SCHEMA: embedded legacy metadata JSON must be an object")?
+            },
+            _=>return Err("E_SCHEMA: legacy metadata_json has no admitted object representation".into()),
+        };
+        let names=["canonical_name","canonicalName","canonical_title","character_name"];
+        // The independent origin check uses the authoritative name on the
+        // actual row, not incidental display names inside metadata.
+        for key in names{row.remove(key);}
+        row.extend(record.iter().map(|(key,value)|(key.clone(),value.clone())));
+        if character{
+            for &(preferred,fallback,_) in CHARACTER_FALLBACKS{
+                if row.contains_key(preferred)||row.contains_key(fallback){
+                    fields.remove(preferred);fields.remove(fallback);
+                }
+            }
         }
-        for(key,value)in record{fields.insert(key.clone(),value.clone());}
-        if let Some(name)=["canonical_name","canonicalName","canonical_title","character_name"].iter()
-            .find_map(|key|record.get(*key).and_then(Value::as_str)){
-            fields.insert("canonical_name".into(),json!(name));
-        }
+        let name=names.iter()
+            .find_map(|key|row.get(*key).and_then(Value::as_str)).map(str::to_owned);
+        fields.extend(row);
+        if let Some(name)=name{fields.insert("canonical_name".into(),json!(name));}
     }
     Ok(Value::Object(fields))
 }
+
 fn names(source:&Value,payload:&mut Value,series:bool)->Result<()>{
     let name=source["canonical_name"].as_str().or_else(||source["canonicalName"].as_str())
         .or_else(||source["canonical_title"].as_str()).or_else(||source["character_name"].as_str());
@@ -144,14 +173,47 @@ fn merge_character(source:&Value,entry:&Value,def:&Definition,taxonomy:&Value,pa
             payload["attributes"][family]=json!({"status":"known","values":values,"evidence":[proof]});
         }
     }
-    for (preferred,fallback,role) in [("primary_series_code","series_code","primary-series"),("canonical_outfit_ids","outfit_ids","character-outfit"),("canonical_weapon_ids","weapon_ids","character-weapon")]{
-        let mut targets=ids(&source[preferred])?;let mut field=preferred;
-        if targets.is_empty(){targets=ids(&source[fallback])?;field=fallback;}
-        for target in targets{if target!=id{link_exact(payload,def,taxonomy,field,role,&target,true)?;}}
+    reconcile_character_links(source,def,taxonomy,payload,id)?;
+    Ok(())
+}
+fn reconcile_character_links(source:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,id:&str)->Result<()>{
+    let mut exact=BTreeMap::<String,BTreeSet<Reference>>::new();
+    let mut collect=|field:&str,default_role:&str,targets:Vec<String>|->Result<()>{
+        let role=def.authority_contract["legacyRelationBindings"].get(field).and_then(Value::as_str).unwrap_or(default_role);
+        if !def.relationships.contains_key(role){
+            if targets.iter().any(|target|target!=id){
+                return Err(format!("E_INCOMPLETE: actual legacy {field} relation needs an authority-defined native role").into());
+            }
+            return Ok(());
+        }
+        let expected=exact.entry(role.to_owned()).or_default();
+        for target in targets.into_iter().filter(|target|target!=id){
+            expected.insert(Reference{canonical_namespace:namespace_for(taxonomy,&target)?,canonical_id:target});
+        }
+        Ok(())
+    };
+    for &(preferred,fallback,role) in CHARACTER_FALLBACKS{
+        if source.get(preferred).is_none()&&source.get(fallback).is_none(){continue;}
+        let targets=ids(&source[preferred])?;
+        if targets.is_empty()&&source.get(fallback).is_some(){
+            collect(fallback,role,ids(&source[fallback])?)?;
+        }else{collect(preferred,role,targets)?;}
     }
-    for target in ids(&source["parent_character_id"])?{
-        if target!=id{link_exact(payload,def,taxonomy,"parent_character_id","parent-character",&target,true)?;}
+    if source.get("parent_character_id").is_some(){
+        collect("parent_character_id","parent-character",ids(&source["parent_character_id"])?)?;
     }
+    let supplied=links(payload)?;
+    let output=payload["relationships"].as_array_mut().ok_or("E_SCHEMA: native legacy relation projection")?;
+    for (role,expected) in exact{
+        let recorded=supplied.iter().filter(|link|link.role==role).map(|link|link.target.clone()).collect::<BTreeSet<_>>();
+        if !recorded.is_subset(&expected){
+            return Err(format!("E_INTEGRITY: projected {role} contradicts the latest exact legacy relationship").into());
+        }
+        for target in expected.difference(&recorded){
+            output.push(json!({"role":role,"target":target}));
+        }
+    }
+    if output.len()>MAX_LINKS{return Err("E_RESOURCE: exact legacy relationships".into());}
     Ok(())
 }
 fn pointer_parts(pointer:&str)->Result<Vec<String>>{
@@ -197,7 +259,7 @@ fn field_bindings(source:&Value,def:&Definition,payload:&mut Value)->Result<()>{
     }Ok(())
 }
 pub(super) fn reconcile(entry:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,budget:&RefCell<&mut Budget<'_>>)->Result<()>{
-    let source=latest(entry,budget)?;let id=operative::field(entry,"canonicalId")?;
+    let source=latest(entry,def.kind=="character",budget)?;let id=operative::field(entry,"canonicalId")?;
     names(&source,payload,def.kind=="series")?;
     match def.kind.as_str(){
         "series"=>{
@@ -241,4 +303,37 @@ mod future_projection_fixtures{
         assert_eq!(bool_value(&json!("Yes")).unwrap(),true);
         assert!(bool_value(&json!("unrecorded")).is_err());
     }
+    #[test]fn a_later_fallback_correction_replaces_the_older_preferred_field(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(operative::Limits::default(),&cancel);
+        let budget=RefCell::new(&mut budget);
+        let entry=json!({"legacyOrigins":[
+            {"record":{"primary_series_code":"SE0001","canonical_outfit_ids":["OF001"],"parent_character_id":"CH000001"}},
+            {"record":{"metadata_json":"{\"series_code\":\"SE0002\",\"parent_character_id\":null}","outfit_ids":[]}}
+        ]});
+        let row=latest(&entry,true,&budget).unwrap();
+        assert_eq!(row["series_code"],"SE0002");
+        assert!(row.get("primary_series_code").is_none());
+        assert_eq!(row["outfit_ids"],json!([]));
+        assert!(row.get("canonical_outfit_ids").is_none());
+        assert!(row["parent_character_id"].is_null());
+        let bad=json!({"legacyOrigins":[{"record":{"metadata_json":"{\"series_code\":\"SE0001\",\"series_code\":\"SE0002\"}"}}]});
+        assert!(latest(&bad,true,&budget).is_err());
+    }
+
+    #[test]fn projection_cannot_retain_a_contradictory_prior_character_link(){
+        let def:Definition=serde_json::from_value(json!({"code":"CH","kind":"character","minimumDigits":6,"allocationDigits":6,
+            "maxDepth":0,"names":["Character"],"authorityContract":{},"relationships":{
+                "primary-series":{"targetKinds":["series"],"minimum":0,"maximum":1,"acyclic":false}
+            }})).unwrap();
+        let stale=json!({"role":"primary-series","target":{"canonicalNamespace":"SE","canonicalId":"SE0001"}});
+        let mut payload=json!({"relationships":[stale]});
+        let source=json!({"series_code":"SE0002"});
+        assert!(reconcile_character_links(&source,&def,&json!({}),&mut payload,"CH000001").is_err());
+        assert!(reconcile_character_links(&json!({"series_code":null}),&def,&json!({}),&mut payload,"CH000001").is_err());
+        payload["relationships"]=json!([]);
+        reconcile_character_links(&source,&def,&json!({}),&mut payload,"CH000001").unwrap();
+        assert_eq!(payload["relationships"][0]["target"]["canonicalId"],"SE0002");
+    }
+
 }
