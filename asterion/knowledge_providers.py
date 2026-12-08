@@ -1562,7 +1562,7 @@ def compile_methodology_integration(methodology):
                     Q("ge", A("abs", V("coefficient")), V("minimumMixedInteraction")), C(False)))), "mask")
     effects_for_measurement = Map(Range(C(0), Len(V("concepts"))),
         L([("full", At(V("measurements"), Z("sub", Len(V("measurements")), C(1)))),
-            ("without", At(V("measurements"), Z("xor", Z("sub", Len(V("measurements")), C(1)), Z("shl", C(1), V("slot")))),
+            ("without", At(V("measurements"), Z("xor", Z("sub", Len(V("measurements")), C(1)), Z("shl", C(1), V("slot"))))),
             ("change", T(Both(numeric(V("full")), numeric(V("without"))), A("abs", A("sub", V("full"), V("without"))), C(None)))],
             R(slot=V("slot"), concept=At(V("concepts"), V("slot")), change=V("change"),
                 influential=T(numeric(V("change")), Q("ge", V("change"), V("minimumEffect")), C(False)))), "slot")
