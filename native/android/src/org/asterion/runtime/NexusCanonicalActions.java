@@ -125,6 +125,57 @@ public final class NexusCanonicalActions {
             .advance(binding.file,snapshotId,binding.pageSize,binding.maximumPages,binding.cancellation);
         return report.put("snapshotReconciliation",mirror).toString();
     }
+    /** Explicit read-only refresh for a stopped association conflict. Reuse
+     * the authorized K07 snapshot path and existing metadata journal. A
+     * current snapshot is not permission to resend the refused transaction. */
+    JSONObject refreshAssociationSnapshot()throws IOException {
+        ResearchSnapshotBinding binding=researchSnapshot;
+        if(binding==null)throw new IOException("E_PERMISSION: current authorized canonical snapshot capability is absent");
+        try {
+            if(binding.cancellation!=null)binding.cancellation.throwIfCanceled();
+            JSONObject status=new JSONObject(binding.file.request(new JSONObject().put("method","nativeCanonicalSync").put("operation","status").toString()));
+            NexusCorpusClient.require(nativeNamespace.equals(status.getString("namespace")),"E_AUTHORITY: exact K07 mirror required");
+            String queryDigest=NexusCorpusClient.sha256(binding.query);
+            JSONObject staged=status.optJSONObject("pending"),pin;
+            if(staged!=null){
+                JSONObject source=staged.getJSONObject("source");
+                NexusCorpusClient.require(authority.equals(source.getString("canonicalAuthority"))&&epoch.equals(source.getString("authorityEpoch"))&&
+                    providerPackage.equals(source.getString("providerPackage"))&&providerSigner.equals(source.getString("providerSigner")),
+                    "E_CONFLICT: preserve the different authority's staged snapshot");
+                pin=store.snapshot(source.getString("id"));
+                NexusCorpusClient.require(source.getString("taxonomyRevision").equals(pin.getString("taxonomyRevision"))&&
+                    source.getString("revision").equals(pin.getString("revision")),"E_STALE: staged source and retained provider snapshot differ");
+            }else{
+                JSONObject observed=client.begin(binding.query,binding.purposes);
+                String revision=observed.getString("taxonomyRevision");
+                JSONObject active=status.optJSONObject("authority");
+                if(active!=null&&active.optBoolean("completeSnapshot")&&revision.equals(active.optString("revision"))&&
+                    authority.equals(active.optString("canonicalAuthority"))&&epoch.equals(active.optString("authorityEpoch"))&&
+                    providerPackage.equals(active.optString("providerPackage"))&&providerSigner.equals(active.optString("providerSigner"))){
+                    // The newly requested read capability need not remain
+                    // open when the exact mirror is already complete.
+                    client.release(observed);return status.put("complete",true);
+                }
+                pin=store.canonicalSnapshot(queryDigest,binding.purposes,authority,epoch,revision);
+                if(pin==null||pin.getString("id").equals(observed.getString("id"))){store.retain(observed);pin=observed;}
+                else client.release(observed);
+            }
+            NexusCorpusClient.require(queryDigest.equals(pin.getString("queryDigest"))&&authority.equals(pin.getString("canonicalAuthority"))&&
+                epoch.equals(pin.getString("authorityEpoch"))&&NexusCorpusClient.canonical(binding.purposes).equals(NexusCorpusClient.canonical(pin.getJSONArray("purposes"))),
+                "E_AUTHORITY: refresh must use the exact opening host's snapshot grant");
+            String snapshot=pin.getString("id"),revision=pin.getString("taxonomyRevision");
+            binding.file.request(new JSONObject().put("method","nativeCanonicalObserved").put("canonicalAuthority",authority)
+                .put("authorityEpoch",epoch).put("revision",revision).toString());
+            JSONObject progress=store.progress(snapshot);
+            if(!progress.getBoolean("taxonomyComplete")){
+                progress=store.advance(client,snapshot,binding.pageSize,binding.maximumPages,true,binding.cancellation);
+                return new JSONObject().put("state","enumerating-authority-snapshot").put("snapshot",snapshot).put("revision",revision)
+                    .put("progress",progress).put("complete",false);
+            }
+            return new NexusCanonicalMirror(store,providerPackage,providerSigner,authority,epoch)
+                .advance(binding.file,snapshot,binding.pageSize,binding.maximumPages,binding.cancellation);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: exact authority snapshot refresh retained at durable boundary",error);}
+    }
     private JSONObject approvedMutation(JSONObject action)throws Exception {
         NexusCorpusClient.require(NexusCorpusClient.CONTRACT.equals(action.getString("contract"))&&providerPackage.equals(action.getString("providerPackage"))&&
             providerSigner.equals(action.getString("providerSigner")),"E_AUTHORITY: actual provider binding differs from the native canonical mirror");
