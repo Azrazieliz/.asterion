@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
 
 const PHASES:[&str;5]=["reach","hold","release","recover","rest"];
+#[path="owned_spatial_visibility.rs"]mod visibility;
 type Curve = [[Range;3];4];
 const ZERO:Range=Range{low:0.,high:0.,defined:true};
 
@@ -320,7 +321,9 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
     b.reserve(bytes(requests.len(),16_384)?)?;
     let mut results=Vec::new();results.try_reserve_exact(requests.len())?;
     for (index,request) in requests.iter().enumerate(){
-        if !shape(request,&["schema","id","actor","target","recoveryAnchor","targetDistance","recoveryDistance","windows"])||
+        let event_keys=["schema","id","actor","target","recoveryAnchor","targetDistance","recoveryDistance","windows"];
+        let visibility_keys=["schema","id","actor","target","recoveryAnchor","targetDistance","recoveryDistance","windows","visibility"];
+        if !(shape(request,&event_keys)||shape(request,&visibility_keys))||
             request["schema"]!="asterion.spatial-anchor-events/1"||request["id"].as_str().is_none_or(str::is_empty)
             ||!shape(&request["targetDistance"],&["nearMetres","farMetres"])
             ||!shape(&request["recoveryDistance"],&["nearMetres","farMetres"]){
@@ -338,6 +341,8 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
         let actor=anchor(&request["actor"],geometry,program,b,c)?;
         let target=anchor(&request["target"],geometry,program,b,c)?;
         let recovery=anchor(&request["recoveryAnchor"],geometry,program,b,c)?;
+        let visible=super::optional(request,"visibility").map(|scope|
+            visibility::Scope::read(scope,request,&actor,&target,&recovery,geometry,&inputs["view"],&inputs["viewport"],b,c)).transpose()?;
         let distance=|key:&str|threshold(&request[key]["nearMetres"],&request[key]["farMetres"],depth,minimum,nodes);
         let target_band=distance("targetDistance")?;let recovery_band=distance("recoveryDistance")?;
         let windows=request["windows"].as_array().filter(|w|w.len()==PHASES.len()).ok_or("E_CLOCK: exact ordered event windows")?;
@@ -376,11 +381,15 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
                 Gate::Opening=>first.high<band.near.low&&last.low>band.far.high,
                 Gate::Hold=>first.high<band.near.low&&last.high<band.near.low,
             };
-            complete&=covered&&boundaries;
+            let visibility=if let Some(scope)=visible.as_ref().filter(|v|v.applies(PHASES[order])){
+                Some(visibility::observe(scope,geometry,times,states,start,end,cubic,program,depth,minimum,nodes,b,c)?)
+            }else{None};
+            let valid=covered&&boundaries&&visibility.as_ref().is_none_or(|v|v["complete"]==true);
+            complete&=valid;
             observed.push(json!({"kind":PHASES[order],"clock":{"start":&times[start],"end":&times[end],"units":"s"},
                 "startDistanceSquaredMetres":distance_json(first),"endDistanceSquaredMetres":distance_json(last),
-                "endpointBracketsProved":boundaries,"continuousEventPredicateProved":covered,
-                "solverIntervals":end-start,"visitedSubcells":cells,"state":if covered&&boundaries{"proved"}else{"unresolved"}}));
+                "endpointBracketsProved":boundaries,"continuousEventPredicateProved":covered,"geometricVisibility":visibility,
+                "solverIntervals":end-start,"visitedSubcells":cells,"state":if valid{"proved"}else{"unresolved"}}));
         }
         let id=request["id"].as_str().ok_or("E_TYPE: spatial event sequence identifier")?;
         b.reserve(u64::try_from(id.len())?.saturating_mul(2))?;

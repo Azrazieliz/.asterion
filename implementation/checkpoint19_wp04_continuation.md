@@ -1636,6 +1636,14 @@ continuation. No other branch is merged or changed.
   Incompatible physical retiming stays rejected rather than being
   silently approximated. Future source fixtures were not executed.
 
+- E04 typed spatial events can now independently require continuous
+  geometric visibility of their actual interior material anchor. The
+  observer uses the real explicit unisolated viewport camera, verifies
+  front-face/frustum margins, and checks every actual possible blocker
+  on the retained path before accepting the event. Raster coverage,
+  transparency and lighting are not inferred. Future source fixtures
+  were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

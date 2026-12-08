@@ -394,7 +394,7 @@ def spatial_motion_program(namespace,plan,operations):
         ("view",edit_view),
         ("verified_edit",verified_edit),
         ("animated",call("motion.timeline",var("scene"),var("motion"),var("solved"),get(inputs,"/motionSources",[]),var("material_channels"))),
-        ("spatial_events",call("spatial.events.observe",var("event_requirements"),var("animated"),var("solved"))),
+        ("spatial_events",call("spatial.events.observe",var("event_requirements"),var("animated"),var("solved"),var("view"),const([width,height]))),
     ]
     render_values=[
         ("times",times),("rendered",rendered),

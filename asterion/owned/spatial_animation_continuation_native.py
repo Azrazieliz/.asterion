@@ -86,7 +86,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("index",Len(exact_event_proofs)),
         ("required",At(Require(Q("lt",V("index"),Len(exact_event_requirements)),
             exact_event_requirements,"actual-next-spatial-event-sequence-is-within-enrollment"),V("index"))),
-        ("observed",Call("spatial.events.observe",List(V("required")),G(state,"/animated"),G(state,"/solved"))),
+        ("observed",Call("spatial.events.observe",List(V("required")),G(state,"/animated"),G(state,"/solved"),G(state,"/view"),C([width,height]))),
         ("one",Require(Both(Q("eq",Len(G(V("observed"),"/requirements")),C(1)),
             Q("eq",Len(G(V("observed"),"/observation/sequences")),C(1))),
             At(G(V("observed"),"/observation/sequences"),C(0)),"actual-spatial-event-return-must-observe-one-authored-sequence")),

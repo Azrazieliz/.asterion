@@ -734,6 +734,31 @@ impl Camera{
         }Ok(triangles)
     }
 }
+/// Reopen the precise static perspective projection also used by the
+/// native viewport. An auto-framed, isolated, orthographic or alternate
+/// inspection view has a different line-of-sight contract.
+pub(crate) struct EventPerspective{
+    pub eye:[f64;3],pub right:[f64;3],pub up:[f64;3],pub forward:[f64;3],
+    pub scale:f64,pub near:f64,pub far:f64,pub width:f64,pub height:f64,
+}
+pub(crate) fn event_perspective(view:&Value,extent:&Value)->Result<EventPerspective>{
+    let view=NativeView::from_value(view)?;
+    let explicit=view.camera.as_ref().filter(|v|v.orthographic_height.is_none())
+        .ok_or("E_SCOPE: continuous spatial visibility requires the actual explicit perspective camera")?;
+    if view.mode!=NativeMode::Surface||!view.isolation.is_empty(){
+        return Err("E_SCOPE: continuous spatial visibility requires the same unisolated surface view".into());
+    }
+    let extent=extent.as_array().filter(|v|v.len()==2).ok_or("E_BINDING: actual spatial visibility viewport extent")?;
+    let width=u32::try_from(extent[0].as_u64().ok_or("E_TYPE: actual visibility viewport width")?)?;
+    let height=u32::try_from(extent[1].as_u64().ok_or("E_TYPE: actual visibility viewport height")?)?;
+    if width==0||height==0||explicit.near<=0.||f64::from(width as f32)!=f64::from(width)||f64::from(height as f32)!=f64::from(height){
+        return Err("E_TYPE: positive projection-exact viewport extent and camera near plane".into());
+    }
+    let actual=Camera::configured([[0.;3];2],width,height,&view)?;
+    Ok(EventPerspective{eye:actual.eye.map(f64::from),right:actual.right.map(f64::from),up:actual.up.map(f64::from),
+        forward:actual.forward.map(f64::from),scale:f64::from(actual.scale),near:f64::from(actual.near),far:f64::from(actual.far),
+        width:f64::from(width),height:f64::from(height)})
+}
 fn edge(a:[f32;2],b:[f32;2],p:[f32;2])->f32{(p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0])}
 struct Rendered{rgba:Vec<u8>,depth:Vec<f32>,ids:Vec<u32>,faces:Vec<(u32,usize)>,width:u32,height:u32,work:u64}
 struct Transparent{pixel:usize,depth:f32,color:[u8;4],face:u32}

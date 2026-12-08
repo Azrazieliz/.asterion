@@ -9,7 +9,7 @@ def event_functions(namespace, entry):
     requirements, animated, solved = var("requirements"), var("animated"), var("solved")
     certificate = get(native_invocation(namespace, entry, record(
         requirements=requirements, timeline=get(animated, "/timeline"),
-        geometry=get(solved, "/collisionGeometry"), certified=get(solved, "/frames"))), "/result")
+        geometry=get(solved, "/collisionGeometry"), certified=get(solved, "/frames"), view=var("view"), viewport=var("viewport"))), "/result")
     return {
         "spatial.events.requirements": function(["requested", "prior"],
             branch(compare("eq", prior, const(None)), requested, bind([
@@ -18,7 +18,7 @@ def event_functions(namespace, entry):
                     compare("eq", requested, var("old"))), const(True),
                     "spatial-correction-cannot-replace-retained-event-obligations")),
             ], var("old")))),
-        "spatial.events.observe": function(["requirements", "animated", "solved"],
+        "spatial.events.observe": function(["requirements", "animated", "solved", "view", "viewport"],
             branch(compare("eq", requirements, const(None)), const(None), bind([
                 ("nonempty", require(and_(compare("gt", length(requirements), const(0)),
                     compare("eq", get(animated, "/timeline/coordinateProofBinding/complete"), const(True))),
@@ -28,7 +28,7 @@ def event_functions(namespace, entry):
                 requirements=requirements, observation=var("observed"),
                 bindingDigest={"op":"digest", "domain":"owned-E04-spatial-typed-events/v1", "value":record(
                     coordinatePath=get(animated, "/timeline/coordinatePath"), clocks=get(animated, "/timeline/times"),
-                    geometry=get(solved, "/collisionGeometry"), requirements=requirements, observed=var("observed"))})))),
+                    geometry=get(solved, "/collisionGeometry"), requirements=requirements, view=var("view"), viewport=var("viewport"), observed=var("observed"))})))),
         "spatial.events.complete": function(["events"], branch(compare("eq", var("events"), const(None)), const(True),
             get(var("events"), "/observation/complete"))),
     }

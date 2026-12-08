@@ -701,8 +701,8 @@ class ExecutableNativeConstructor:
                             **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
                             "operation":"observe-spatial-events"},
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
-                            "contract":contract(native_entries["spatial_events"],["requirements","timeline","geometry","certified"],
-                                ["complete","sequences","scope","contactLoadOrGraspProved","rasterVisibilityProved","empiricalAcceptance"])})
+                            "contract":contract(native_entries["spatial_events"],["requirements","timeline","geometry","certified","view","viewport"],
+                                ["complete","sequences","scope","contactLoadOrGraspProved","rasterVisibilityProved","empiricalAcceptance"],nullable=["view"])})
                         native_entries["spatial_render"]=prefix+"spatial-render"
                         codecs.append({"operation":native_entries["spatial_render"],"program":{"schema":"asterion.render/1","layout":"native-scene","input":"scene",
                             "collisionGeometryInput":"collisionGeometry","collisionPositionPolicy":{
