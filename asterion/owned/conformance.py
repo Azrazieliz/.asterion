@@ -170,27 +170,33 @@ class ActualArtifacts:
         self.roots = tuple(Path(root).resolve(strict=True) for root in roots)
         self.sessions = dict(sessions or {})
 
-    @contextmanager
-    def read(self, artifact: Artifact, budget):
-        if type(artifact.size) is not int or artifact.size < 0 or len(artifact.sha256) != 64 or any(c not in "0123456789abcdef" for c in artifact.sha256):
+    def blocks(self, artifact: Artifact, budget):
+        """Stream the exact registered bytes; verify the complete extent/hash.
+
+        A consumer must exhaust this iterator before accepting its output.
+        Retention uses this path without materializing the entire compressed
+        original or completed high-resolution export in Python memory.
+        """
+        if (type(artifact.size) is not int or artifact.size < 0
+                or not isinstance(artifact.sha256, str) or len(artifact.sha256) != 64
+                or any(c not in "0123456789abcdef" for c in artifact.sha256)):
             fail("invalid_artifact", "Actual artifact hash and bounded byte extent are required")
-        with reserved(budget, artifact.size * 2 + 65536):
-            data = bytearray()
-            expected = sha256()
+        expected, count = sha256(), 0
+        with reserved(budget, 131072):
             if artifact.resource is not None:
                 session = self.sessions.get((artifact.namespace, artifact.revision))
                 if session is None:
                     fail("unavailable_source", "Independent artifact read has no exact authorized source", namespace=artifact.namespace, revision=artifact.revision)
                 info = session.resource_info(artifact.resource, artifact.revision, handle=artifact.grant)
-                if info.get("size") != artifact.size or info.get("sha256") != artifact.sha256:
-                    fail("stale_receipt", "Native artifact extent/hash changed")
-                blocks = session.stream(artifact.resource, artifact.revision, 0, artifact.size, handle=artifact.grant)
-                for block in blocks:
+                if info.get("size") != artifact.size or info.get("sha256") != artifact.sha256 or info.get("mime", artifact.media_type) != artifact.media_type:
+                    fail("stale_receipt", "Native artifact extent/hash/media authority changed")
+                for block in session.stream(artifact.resource, artifact.revision, 0, artifact.size, handle=artifact.grant):
+                    if not isinstance(block, bytes) or not 0 < len(block) <= 65536 or count + len(block) > artifact.size:
+                        fail("corrupt_artifact", "Native artifact exceeded its registered extent or bounded block")
                     budget.charge(work=len(block))
-                    if len(data) + len(block) > artifact.size:
-                        fail("corrupt_artifact", "Native artifact exceeded its registered extent")
-                    data.extend(block)
+                    count += len(block)
                     expected.update(block)
+                    yield block
             elif artifact.path is not None:
                 target = Path(artifact.path).resolve(strict=True)
                 if not any(target.is_relative_to(root) for root in self.roots):
@@ -202,22 +208,32 @@ class ActualArtifacts:
                 descriptor = os.open(target, flags)
                 with os.fdopen(descriptor, "rb") as stream:
                     opened = os.fstat(stream.fileno())
-                    if (opened.st_dev, opened.st_ino, opened.st_size) != (before.st_dev, before.st_ino, before.st_size):
+                    if (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns):
                         fail("stale_receipt", "Output file identity changed before independent reading")
-                    while len(data) < artifact.size:
-                        block = stream.read(min(65536, artifact.size - len(data)))
+                    while count < artifact.size:
+                        block = stream.read(min(65536, artifact.size - count))
                         if not block:
                             fail("corrupt_artifact", "Output ended before its actual recorded extent")
                         budget.charge(work=len(block))
-                        data.extend(block)
+                        count += len(block)
                         expected.update(block)
+                        yield block
                     after = os.fstat(stream.fileno())
-                    if stream.read(1) or (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns):
+                    if stream.read(1) or (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns):
                         fail("stale_receipt", "Output changed during independent reading")
             else:
                 fail("unavailable_source", "An artifact descriptor contains no actual authorized bytes")
-            if len(data) != artifact.size or expected.hexdigest() != artifact.sha256:
+            if count != artifact.size or expected.hexdigest() != artifact.sha256:
                 fail("corrupt_artifact", "Independent output bytes do not match the actual execution receipt")
+
+    @contextmanager
+    def read(self, artifact: Artifact, budget):
+        if type(artifact.size) is not int or artifact.size < 0:
+            fail("invalid_artifact", "A bounded artifact extent is required")
+        with reserved(budget, artifact.size * 2 + 65536):
+            data = bytearray()
+            for block in self.blocks(artifact, budget):
+                data.extend(block)
             yield bytes(data)
 
 
