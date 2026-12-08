@@ -3,7 +3,7 @@
 //! https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification
 //! VP8L uses bounded entropy history and transform maps; VP8 uses rolling
 //! macroblock rows, bounded arithmetic partitions and synchronized alpha.
-use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation}};
+use super::{amount,image_color::ColorTransform,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -34,12 +34,12 @@ fn read(source:&mut impl ImageByteSource,at:usize,out:&mut[u8],b:&mut Budget,c:&
     b.charge((out.len()as u64).div_ceil(16)+1,c)?;source.read_at(at,out)
 }
 fn le24(v:&[u8])->usize{usize::from(v[0])|(usize::from(v[1])<<8)|(usize::from(v[2])<<16)}
-struct Layout{width:usize,height:usize,orientation:u16,body:usize,end:usize,lossless:bool,alpha:Option<(usize,usize)>,srgb_intent:Option<u8>,other_color_metadata:bool}
+struct Layout{width:usize,height:usize,orientation:u16,body:usize,end:usize,lossless:bool,alpha:Option<(usize,usize)>,srgb_intent:Option<u8>,icc_present:bool,other_color_metadata:bool}
 fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Layout>{
     let mut riff=[0u8;12];read(source,0,&mut riff,b,c)?;
     if &riff[..4]!=b"RIFF"||&riff[8..]!=b"WEBP"||add(u32::from_le_bytes(riff[4..8].try_into()?)as usize,8)?!=source.len(){
         return Err("E_TYPE: complete WebP RIFF extent".into());}
-    let mut at=12usize;let mut image=None;let mut extended=None;let mut exif=None;let mut srgb_intent=None;let mut other_color_metadata=false;
+    let mut at=12usize;let mut image=None;let mut extended=None;let mut exif=None;let mut srgb_intent=None;let mut other_color_metadata=false;let mut icc_present=false;
     let mut alpha=None;
     while at<source.len(){
         let mut chunk=[0u8;8];read(source,at,&mut chunk,b,c)?;
@@ -57,7 +57,7 @@ fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&Atomic
                 read(source,start,&mut data,b,c)?;
                 if data[0]&0xc1!=0||data[1..4]!=[0,0,0]||data[0]&2!=0{return Err("E_CAPABILITY: still WebP extended feature flags".into());}
                 extended=Some((1+le24(&data[4..7]),1+le24(&data[7..10])));
-                other_color_metadata|=data[0]&0x20!=0;
+                icc_present=data[0]&0x20!=0;
             }
             b"VP8L"=>{
                 if image.is_some()||size<5||alpha.is_some(){return Err("E_TYPE: independent WebP lossless picture".into());}
@@ -79,7 +79,7 @@ fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&Atomic
                 let(orientation,intent,unsupported)=exif_presentation(source,start,size,b,c)?;
                 exif=Some(orientation);srgb_intent=intent;other_color_metadata|=unsupported;
             }
-            b"ICCP"=>{other_color_metadata=true;}
+            b"ICCP"=>{if !icc_present{return Err("E_CONFLICT: actual WebP ICC feature flag".into());}}
             b"ANIM"|b"ANMF"=>return Err("E_CAPABILITY: independent still WebP cannot conceal animation".into()),
             _=>{}
         }
@@ -88,7 +88,7 @@ fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&Atomic
     let(width,height,body,end,lossless)=image.ok_or("E_TYPE: actual WebP picture chunk")?;
     if width==0||height==0||amount(width,height)?>maximum{return Err("E_BUDGET: actual original WebP extent".into());}
     if extended.is_some_and(|v|v!=(width,height)){return Err("E_CONFLICT: WebP canvas/coded extent".into());}
-    Ok(Layout{width,height,orientation:exif.unwrap_or(1),body,end,lossless,alpha,srgb_intent,other_color_metadata})
+    Ok(Layout{width,height,orientation:exif.unwrap_or(1),body,end,lossless,alpha,srgb_intent,icc_present,other_color_metadata})
 }
 struct Bits<'a,S:ImageByteSource>{source:&'a mut S,at:usize,end:usize,start:usize,len:usize,buffer:[u8;8192],value:u64,count:u8}
 impl<'a,S:ImageByteSource> Bits<'a,S>{
@@ -505,16 +505,21 @@ pub(crate) fn decode_webp_conditioning_source(source:&mut impl ImageByteSource,m
 }
 pub(crate) fn decode_webp_projection(source:&mut impl ImageByteSource,maximum:usize,
     window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
+    decode_webp_managed_projection(source,maximum,window,output,grid,None,b,c)
+}
+pub(crate) fn decode_webp_managed_projection(source:&mut impl ImageByteSource,maximum:usize,
+    window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     let before=b.live_bytes;b.reserve(SCRATCH)?;
     let result=(||->Result<_>{
         let layout=layout(source,maximum,b,c)?;
+        if color.is_some()&&(!layout.icc_present||layout.other_color_metadata||layout.srgb_intent.is_some()){return Err("E_CONFLICT: actual WebP RGB ICC color management authority".into());}
         let hash=digest(source,b,c)?;
         let(dw,dh)=if layout.orientation>=5{(layout.height,layout.width)}else{(layout.width,layout.height)};
         let selected=window.unwrap_or([0,0,u32::try_from(dw)?,u32::try_from(dh)?]);
         let out=output.map(|v|v as usize);let pixels=amount(out[0],out[1])?;
         if pixels==0||pixels>maximum{return Err("E_BUDGET: VP8L destination extent".into());}
         b.reserve(u64::try_from(ScanlineProjection::allocation(out)?)?)?;
-        let mut projection=ScanlineProjection::new([layout.width,layout.height],layout.orientation,selected.map(|v|v as usize),out,grid,b,c)?;
+        let mut projection=ScanlineProjection::new([layout.width,layout.height],layout.orientation,selected.map(|v|v as usize),out,grid,color,b,c)?;
         picture_rows(source,&layout,b,c,|y,row,b,c|projection.row(y,0,1,layout.width,|x|Ok(row[x]),b,c))?;
         Ok((projection.finish(b,c)?,(u32::try_from(dw)?,u32::try_from(dh)?),selected,hash))
     })();
@@ -554,7 +559,7 @@ pub(crate) fn decode_webp_exact_tile(source:&mut impl ImageByteSource,maximum:us
             tile[ty*w+tx]=tile[ty.min(valid_h-1)*w+tx.min(valid_w-1)];
         }}}
         Ok(super::png_conditioning::ExactPngTile{pixels:tile,extent:[u32::try_from(dw)?,u32::try_from(dh)?],depth:8,
-            digest:hash,srgb_intent:layout.srgb_intent,other_color_metadata:layout.other_color_metadata})
+            digest:hash,srgb_intent:layout.srgb_intent,icc_present:layout.icc_present,other_color_metadata:layout.other_color_metadata})
     })();
     let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: exact WebP output bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: exact WebP tile accounting")?);
