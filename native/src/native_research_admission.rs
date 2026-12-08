@@ -150,6 +150,11 @@ fn external_entry(taxonomy:&NativeSession,pending:&Value,authority:&Value,b:&mut
     if code=="SE"{
         let parent=action["parentId"].as_str().unwrap_or(&id);
         if row["franchise"]!=parent{return Err("E_CONFLICT: actual SE placement differs from approved franchise".into());}
+        // An unchanged result can mean that the authority found a duplicate.
+        // Do not turn a reviewed new identity into an unreviewed existing one.
+        if receipt["state"]=="unchanged"&&source["payload"]["researchProvenance"]!=entry["researchProvenance"]{
+            return Err("E_CONFLICT: unchanged SE lacks the exact reviewed creation provenance".into());
+        }
     }else if code=="CH"{
         let series=label(entry,"series_code",128)?;
         if !series_member(&row,&series){return Err("E_CONFLICT: actual CH placement differs from approved SE".into());}
@@ -405,7 +410,7 @@ impl NativeSession{
                 if parent["entryDigest"]!=p["entryDigest"]||parent["franchise"]!=parent["canonicalId"]{return Err("E_STALE: reviewed franchise authority changed".into());}
             }
             let mut action=json!({"operation":"add","canonicalNamespace":"SE","object":SemanticId::mint(namespace)?.to_string(),
-                "entry":{"canonicalName":placement["name"],"aliases":placement["aliases"]},
+                "entry":{"canonicalName":placement["name"],"aliases":placement["aliases"],"researchProvenance":{"submission":submission,"placement":placement}},
                 "intent":format!("Owner-approved research submission {submission}: series placement"),
                 "contextId":submission,"evidence":placement["evidence"],"allowAmbiguousAliases":placement["distinctFromMatches"]});
             if placement["mode"]=="new-child"{action["parentId"]=placement["parent"]["canonicalId"].clone();}
@@ -489,5 +494,41 @@ impl NativeSession{
             "series":series,"identities":identities,"originalSources":original_sources,"missingConstructionGrants":missing,"ownerAuthorized":true,"independentlyAdmitted":false});
         s["admission"]["constructionQueue"]=sign(self.signing.as_ref().ok_or("E_AUTHORITY: research queue owner")?,"native-research-construction-queue",&queue,b)?;
         s["phase"]=json!("admitted");Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn pending_external()->Value{
+        json!({"phase":"admitting","id":"research-1","scope":"scope","owner":"owner","baseline":"revision",
+            "admission":{"submission":"submission","pending":{"externalNamespace":"K07",
+                "action":{"canonicalNamespace":"CH"},"externalRequest":{"contract":"asterion.nexus-corpus/1",
+                    "providerPackage":"provider","providerSigner":"signer","mutation":{"idempotencyKey":"intent-1",
+                    "expectedRevision":"authority-1","canonicalAuthority":"owner","authorityEpoch":"epoch","ownerContext":"submission"}}}}})
+    }
+    fn committed_receipt()->Value{
+        json!({"state":"committed","idempotencyKey":"intent-1","mutationDigest":"a".repeat(64),
+            "previousRevision":"authority-1","revision":"authority-2","receiptId":"receipt-1",
+            "atomic":true,"duplicateDetectionPerformed":true,"relationshipsResolved":true,
+            "effects":[{"canonicalNamespace":"CH","canonicalId":"CH000001","entryRevision":"entry-2"}]})
+    }
+    #[test]
+    fn external_research_receipt_binds_exact_owner_intent_and_namespace(){
+        let state=pending_external();let receipt=committed_receipt();
+        let body=external_receipt_body(&state,&receipt).unwrap();
+        assert_eq!(body["submission"],"submission");
+        assert_eq!(body["nativeNamespace"],"K07");
+        assert_eq!(body["receipt"],receipt);
+        let mut wrong=receipt.clone();wrong["idempotencyKey"]=json!("another-intent");
+        assert!(external_receipt_body(&state,&wrong).is_err());
+        let mut wrong=receipt.clone();wrong["effects"][0]["canonicalNamespace"]=json!("SE");
+        assert!(external_receipt_body(&state,&wrong).is_err());
+        let mut wrong=receipt.clone();wrong["previousRevision"]=json!("another-revision");
+        assert!(external_receipt_body(&state,&wrong).is_err());
+        let mut wrong=receipt.clone();wrong["relationshipsResolved"]=json!(false);
+        assert!(external_receipt_body(&state,&wrong).is_err());
+        let mut wrong=receipt;wrong["effects"]=json!([]);
+        assert!(external_receipt_body(&state,&wrong).is_err());
     }
 }
