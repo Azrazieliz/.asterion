@@ -284,6 +284,13 @@ continuation. No other branch is merged or changed.
   A nonrepresentable shading key withholds the optional GLB, not the primary
   raster. Between-key normal/material/lighting equivalence remains open.
 
+- Native Character element isolation now preserves only joints with actual
+  positive retained skin influences and their true ancestor closure. It
+  retains owned rest/inverse-bind payloads, reindexes actual weights and
+  parent incidence, rejects cyclic/missing ancestry, and emits the source-
+  joint map. This aligns runtime isolation with the provider's source
+  behavior; it does not fabricate garment geometry obscured in the evidence.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

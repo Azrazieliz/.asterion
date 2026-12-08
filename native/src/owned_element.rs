@@ -11,6 +11,76 @@ fn owned(v:&Value,owner:&str)->Result<bool>{let row=rows(v)?;let mut unique=BTre
 fn annotations(v:&Value,count:usize,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{let rows=rows(v)?;if rows.len()!=count{return Err("E_EVIDENCE: every actual primitive needs acquired ownership incidence".into());}
     let mut selected=Vec::new();for(i,row)in rows.iter().enumerate(){b.charge(row.as_array().map(Vec::len).unwrap_or(1)as u64+1,c)?;if owned(row,owner)?{selected.push(i);}}Ok(selected)}
 fn attributes(native:&Value,names:&[&str])->Value{let mut result=serde_json::Map::new();for &name in names{if let Some(value)=native.get(name){result.insert(name.into(),value.clone());}}Value::Object(result)}
+// Only the influencing joints and their true ancestors are scaffolding for
+// the isolated element. Keep their rest/inverse-bind payloads verbatim and
+// reindex actual positive skinning influences, never infer a body mesh.
+fn isolate_skin(native:&mut Value,vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+    if native["joints"].as_array().is_none_or(|v|v.is_empty()){
+        if native["weights"].as_array().is_some_and(|v|!v.is_empty()){
+            return Err("E_TYPE: actual independent skin weights lack joint identities".into());
+        }
+        native.as_object_mut().ok_or("E_TYPE: independent native element")?.remove("skeleton");
+        return Ok(Vec::new());
+    }
+    let skeleton=rows(&native["skeleton"])?;
+    if skeleton.is_empty(){return Err("E_TYPE: actual isolated skin source skeleton".into());}
+    let joints=rows(&native["joints"])?;let weights=rows(&native["weights"])?;
+    if joints.len()!=vertices||weights.len()!=vertices{return Err("E_SHAPE: complete isolated native skin rows".into());}
+    let mut positive=BTreeSet::<usize>::new();
+    for (ids,measures)in joints.iter().zip(weights){
+        let ids=rows(ids)?;let measures=rows(measures)?;
+        if ids.is_empty()||ids.len()!=measures.len(){return Err("E_SHAPE: paired actual native skin influences".into());}
+        let mut sum=0.;
+        for (reference,weight)in ids.iter().zip(measures){
+            b.charge(16,c)?;let joint=index(reference,skeleton.len())?;
+            let weight=weight.as_f64().filter(|w|w.is_finite()&&*w>=0.).ok_or("E_TYPE: actual nonnegative skin weight")?;
+            sum+=weight;if weight>0.{positive.insert(joint);}
+        }
+        if !sum.is_finite()||(sum-1.).abs()>1e-6{return Err("E_PREDICATE: actual isolated skin weights do not form a partition".into());}
+    }
+    let mut closure=BTreeSet::<usize>::new();
+    for joint in positive{
+        let mut path=BTreeSet::<usize>::new();
+        let mut current=Some(joint);
+        while let Some(i)=current{
+            b.charge(16,c)?;
+            if closure.contains(&i){break;}
+            if !path.insert(i){return Err("E_TOPOLOGY: cyclic native skeleton ancestry".into());}
+            let row=skeleton[i].as_object().ok_or("E_TYPE: actual native joint record")?;
+            current=match row.get("parent"){None|Some(Value::Null)=>None,Some(v)=>Some(index(v,skeleton.len())?)};
+        }
+        closure.extend(path);
+    }
+    let source=closure.into_iter().collect::<Vec<_>>();
+    let map=source.iter().enumerate().map(|(i,j)|(*j,i)).collect::<BTreeMap<_,_>>();
+    let mut bones=Vec::new();bones.try_reserve_exact(source.len())?;
+    for joint in &source{
+        let value=&skeleton[*joint];
+        let size=crate::native_program::value_bytes(value,b.max_bytes,0)?;
+        b.charge(size,c)?;
+        let mut isolated=value.clone();
+        let parent=value.get("parent").filter(|p|!p.is_null()).map(|p|->Result<usize>{
+            map.get(&index(p,skeleton.len())?).copied().ok_or_else(||"E_INVARIANT: actual retained parent".into())
+        }).transpose()?;
+        isolated["parent"]=json!(parent);bones.push(isolated);
+    }
+    let mut isolated_joints=Vec::new();let mut isolated_weights=Vec::new();
+    for (ids,measures)in joints.iter().zip(weights){
+        let mut row=Vec::new();let mut selected=Vec::new();
+        for (reference,weight)in rows(ids)?.iter().zip(rows(measures)?){
+            b.charge(16,c)?;
+            if weight.as_f64().filter(|w|*w>0.).is_some(){
+                row.push(*map.get(&index(reference,skeleton.len())?).ok_or("E_INVARIANT: actual retained joint remap")?);
+                selected.push(weight.clone());
+            }
+        }
+        isolated_joints.push(row);isolated_weights.push(selected);
+    }
+    native["skeleton"]=Value::Array(bones);
+    native["joints"]=json!(isolated_joints);native["weights"]=json!(isolated_weights);
+    Ok(source)
+}
+
 fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{let vertices=rows(&native["vertices"])?;let faces=rows(&native["faces"])?;
     if vertices.is_empty()||faces.is_empty(){return Err("E_TYPE: actual nonempty independent geometry".into());}
     for point in vertices{b.charge(3,c)?;if rows(point)?.len()!=3||rows(point)?.iter().any(|v|v.as_f64().is_none_or(|v|!v.is_finite())){return Err("E_TYPE: actual finite native positions".into());}}
@@ -39,9 +109,10 @@ fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Val
         }result[name]=Value::Object(out);
     }}
     if let Some(targets)=native.get("morphTargets"){let mut out=Vec::new();for target in rows(targets)?{let mut row=target.clone();for name in ["positions","normals","tangents"]{if let Some(values)=target.get(name){let values=rows(values)?;if values.len()!=vertices.len(){return Err("E_TYPE: actual isolated morph incidence".into());}row[name]=json!(source.iter().map(|i|&values[*i]).collect::<Vec<_>>());}}out.push(row);}result["morphTargets"]=json!(out);}
-    // The complete retained armature is independent coordinate scaffolding.
+    let source_joints=isolate_skin(&mut result,source.len(),b,c)?;
     // No original scene/mesh/document or byte-resource reference is copied.
-    Ok((result,json!({"kind":"actual-face-and-vertex-extraction","sourceVertices":source,"sourceFaces":selected,"sourceVertexCount":vertices.len(),"sourceFaceCount":faces.len()})))
+    Ok((result,json!({"kind":"actual-face-and-vertex-extraction","sourceVertices":source,"sourceFaces":selected,"sourceVertexCount":vertices.len(),"sourceFaceCount":faces.len(),
+        "sourceJoints":source_joints})))
 }
 fn paths(value:&Value,owner:&str,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{if depth>128{return Err("E_LIMIT: actual nested illustration depth".into());}
     let mut out=Vec::new();for row in rows(value)?{b.charge(1,c)?;let children=["paths","layers"].into_iter().filter(|name|row.get(*name).is_some()).collect::<Vec<_>>();
@@ -74,4 +145,23 @@ pub(crate) fn isolate(native:&Value,owner:&Value,b:&mut Budget,c:&AtomicBool)->R
         witness["schema"]=json!("asterion.element-isolation/1");witness["owner"]=json!(owner);witness["bodyGeometryIncluded"]=json!(false);witness["independentEmpiricalIdentity"]=json!("pending");
         result["isolation"]=witness;Ok(result)})();b.live_bytes=baseline;
     if let Ok(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}result
+}
+
+#[cfg(test)]
+mod independent_skin_extraction_tests{
+    use super::*;
+    #[test]
+    fn native_element_skin_preserves_positive_influences_and_true_ancestors_only(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<22);
+        let asset=json!({"vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,2]],"faceOwnership":[["garment"]],
+            "skeleton":[{"id":"root","parent":null},{"id":"irrelevant","parent":0},{"id":"mount","parent":0},
+                        {"id":"hinge","parent":2,"inverseBind":[1,2,3]}],
+            "joints":[[3,1],[3,1],[3,1]],"weights":[[1,0],[1,0],[1,0]]});
+        let answer=isolate(&asset,&json!("garment"),&mut b,&cancel).unwrap();
+        assert_eq!(answer["isolation"]["sourceJoints"],json!([0,2,3]));
+        assert_eq!(answer["skeleton"][2]["parent"],1);
+        assert_eq!(answer["skeleton"][2]["inverseBind"],json!([1,2,3]));
+        assert_eq!(answer["joints"],json!([[2],[2],[2]]));
+    }
 }
