@@ -17,7 +17,14 @@ pub(super) fn live(db:&Connection,spec:&TaskSpec)->Result<()>{
     let row:Option<(String,String)>=db.query_row("SELECT scope,status FROM collection_runs WHERE id=?1",[run],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     if row.is_none_or(|(scope,status)|spec.context["collection"]["scope"]!=scope||status!="active"){
         return Err("E_CANCELLED: the exact collection continuation authority is not active".into());
-    }Ok(())
+    }
+    let identity=super::super::field(&spec.context["collection"],"identity")?;
+    let bound:Option<(Option<String>,String)>=db.query_row("SELECT task,source FROM collection_entries WHERE run=?1 AND identity=?2",
+        params![run,identity],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    if bound.is_none_or(|(task,source)|task.as_deref()!=Some(spec.id.as_str())||spec.context["collection"]["sourceDigest"]!=source){
+        return Err("E_PENDING: collection task has no current exact entry binding".into());
+    }
+    Ok(())
 }
 fn entry(db:&Connection,run:&str,identity:&str,policy:&Policy,b:&mut Budget<'_>)->Result<Value>{
     b.charge(1,0)?;
