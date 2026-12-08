@@ -1722,10 +1722,13 @@ continuation. No other branch is merged or changed.
   consistently scaled emissive RGB, and offset on an already portable
   base texture transform. The separate reopened verifier checks typed
   accessor rank, preserved components, exact clocks, actual tangents,
-  declared required extensions and limits of factor equivalence. Mixed
-  simultaneous RGB/alpha laws still require one shared RGBA channel,
-  and new texture-transform authoring remains open. Future source
-  fixtures were not executed.
+  declared required extensions and limits of factor equivalence. RGB and
+  alpha on one material now produce exactly one RGBA channel, including
+  mixed interpolation where zero-tangent native easing and transported
+  native linear tangents coexist. Decoded Bernstein controls bound both
+  laws throughout each exact clock cell. New texture-transform authoring
+  and foreign renderer pixel checks remain open. Future source fixtures
+  were not executed.
 
 ## Open entry points
 

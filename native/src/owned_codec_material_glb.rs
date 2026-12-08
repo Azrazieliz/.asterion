@@ -76,6 +76,64 @@ fn material_factor(factor:Factor,material:&Value)->Result<(f64,[f64;4])>{
     }
     Ok((strength,base))
 }
+#[derive(Clone,Copy)]
+struct Target<'a>{first:&'a Value,combined:Option<&'a Value>}
+fn targets<'a>(track:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Target<'a>>>{
+    let source=rows(&track["channels"])?;
+    let mut keys=std::collections::BTreeMap::new();
+    let mut result:Vec<Target<'a>>=Vec::new();result.try_reserve_exact(source.len())?;
+    for row in source{
+        let (slot,factor,_)=output_shape(row)?;
+        let component=row["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual curve component")?;
+        b.charge(u64::try_from(component.len())?.checked_add(96).ok_or("E_LIMIT: actual curve grouping")?,c)?;
+        let key=(slot,component,factor.suffix());
+        if let Some(&known)=keys.get(&key){
+            let existing:&mut Target<'a>=result.get_mut(known).ok_or("E_INVARIANT: actual material group index")?;
+            let (_,earlier,_)=output_shape(existing.first)?;
+            if existing.combined.is_some()||factor==earlier||!matches!(factor,Factor::Color|Factor::Opacity){
+                return Err("E_CONFLICT: more than one native law on the actual material property".into());
+            }
+            existing.combined=Some(row);
+        }else{
+            keys.insert(key,result.len());
+            result.push(Target{first:row,combined:None});
+        }
+    }
+    Ok(result)
+}
+impl Target<'_>{
+    fn read_key(&self,material:&Value,n:usize)->Result<[f64;4]>{
+        let (_,primary,_)=output_shape(self.first)?;
+        let (strength,base)=material_factor(primary,material)?;
+        let key=rows(&self.first["values"])?.get(n).ok_or("E_SHAPE: primary native material key extent")?;
+        let initial=key_values(primary,key,strength,base)?;
+        if let Some(row)=self.combined{
+            let (_,extra,_)=output_shape(row)?;
+            let (strength,_)=material_factor(extra,material)?;
+            let key=rows(&row["values"])?.get(n).ok_or("E_SHAPE: native material alpha/color key extent")?;
+            key_values(extra,key,strength,initial)
+        }else{Ok(initial)}
+    }
+    fn interpolation(&self)->Result<&'static str>{
+        let (_,_,first)=output_shape(self.first)?;
+        let second=self.combined.map(output_shape).transpose()?.map(|(_,_,mode)|mode);
+        Ok(if first=="CUBICSPLINE"||second==Some("CUBICSPLINE"){"CUBICSPLINE"}else{"LINEAR"})
+    }
+    fn moving_linear_axis(&self,k:usize)->Result<bool>{
+        if self.combined.is_none()||self.interpolation()?=="LINEAR"{return Ok(false);}
+        let (_,factor,mode)=output_shape(self.first)?;
+        let first_controls_axis=if factor==Factor::Opacity{k==3}else{k<3};
+        if first_controls_axis{return Ok(mode=="LINEAR");}
+        Ok(self.combined.map(output_shape).transpose()?.is_some_and(|(_,_,mode)|mode=="LINEAR"))
+    }
+    fn check_keys(&self,n:usize)->Result<()>{
+        if rows(&self.first["values"])?.len()!=n||
+            self.combined.is_some_and(|row|row["values"].as_array().is_none_or(|v|v.len()!=n)){
+            return Err("E_SHAPE: material factors must cover the entire actual clock".into());
+        }
+        Ok(())
+    }
+}
 fn extension_list(base:&Value,track:&Value,field:&str)->Result<Value>{
     let mut list=base[field].as_array().cloned().unwrap_or_default();
     if list.iter().any(|name|name==EXT){
@@ -222,7 +280,7 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
     if index(&doc["buffers"][0]["byteLength"])?!=raw.len(){return Err("E_EXPORT: actual animated material buffer length".into());}
     let source_track=&source["timeline"]["materialChannels"];
     let key=rows(&source["timeline"]["times"])?;
-    let input=rows(&source_track["channels"])?;
+    let input=targets(source_track,b,c)?;
     let base_animation=&base["animations"][0];
     let position=rows(&base_animation["channels"])?.len();
     let base_samplers=rows(&base_animation["samplers"])?.len();
@@ -245,9 +303,11 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
     let mut claimed=BTreeSet::new();
     let mut copies=Slots::new();
     let mut expected_splits=BTreeSet::new();
-    for (i,(channel,expected)) in channels[position..].iter().zip(input).enumerate(){
+    for (i,(channel,group)) in channels[position..].iter().zip(&input).enumerate(){
         b.charge(256,c)?;
-        let (source_slot,field,mode)=output_shape(expected)?;
+        let expected=group.first;
+        let (source_slot,field,_)=output_shape(expected)?;
+        let mode=group.interpolation()?;
         let incidence=occurrence(base,expected,source_slot,b,c)?;
         let slot=if incidence.uses==1{source_slot}else{
             let original_catalog=rows(&base["materials"])?.len();
@@ -276,22 +336,24 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
         let width=field.width();
         let output=samples(&doc,raw,&sampler["output"],key.len().checked_mul(slots).ok_or("E_LIMIT: material curve count")?,
             field.ty(),width,original_bin.len(),b,c)?;
-        let (strength,base_values)=material_factor(field,&doc["materials"][slot])?;
+        let material=&doc["materials"][slot];
+        let (strength,_)=material_factor(field,material)?;
         let values=rows(&expected["values"])?;
-        if values.len()!=key.len(){return Err("E_EXPORT: native material keys disagree with their timeline".into());}
+        group.check_keys(key.len())?;
         let mut previous=None;
-        for (j,key) in key.iter().enumerate(){
+        for (j,clock_key) in key.iter().enumerate(){
             let time=f32_at(clock,j);
-            if previous.is_some_and(|p|p>=time)||!mechanical_glb::exact_clock_key(key,time,b,c)?{
+            if previous.is_some_and(|p|p>=time)||!mechanical_glb::exact_clock_key(clock_key,time,b,c)?{
                 return Err("E_EXPORT: actual pointer channel shifted native rational time".into());
             }
             previous=Some(time);
-            let expected=key_values(field,&values[j],strength,base_values)?;
+            let expected=group.read_key(material,j)?;
             for k in 0..width{
                 let actual=f32_at(output,(j*slots+if slots==3{1}else{0})*width+k);
                 let native=expected[k];
                 if actual.to_bits()!=(native as f32).to_bits()||
-                    (slots==3&&(f32_at(output,j*3*width+k)!=0.||f32_at(output,(j*3+2)*width+k)!=0.)){
+                    (slots==3&&!group.moving_linear_axis(k)?&&
+                        (f32_at(output,j*3*width+k)!=0.||f32_at(output,(j*3+2)*width+k)!=0.)){
                     return Err("E_EXPORT: actual material key or cubic tangent is not the native law".into());
                 }
                 let error=if field==Factor::Emissive{
@@ -302,6 +364,35 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
                     difference.low.abs().max(difference.high.abs())
                 }else{(native-f64::from(actual)).abs()};
                 max_error=max_error.max(error);
+                if slots==3&&group.moving_linear_axis(k)?{
+                    use crate::owned_mechanics::interval::Range;
+                    let encoded_endpoint=Range::exact(f64::from(actual));
+                    let current=Range::exact(native);
+                    if (j==0&&f32_at(output,k)!=0.)||(j==key.len()-1&&f32_at(output,(j*3+2)*width+k)!=0.){
+                        return Err("E_EXPORT: unused endpoint material tangents must be zero".into());
+                    }
+                    if j+1<key.len(){
+                        let end_native=group.read_key(material,j+1)?[k];
+                        let z=Range::exact(end_native);
+                        let actual_end=Range::exact(f64::from(f32_at(output,((j+1)*3+1)*width+k)));
+                        let dt=Range::exact(f64::from(f32_at(clock,j+1))).sub(Range::exact(f64::from(time)));
+                        let outgoing=Range::exact(f64::from(f32_at(output,(j*3+2)*width+k)));
+                        let incoming=Range::exact(f64::from(f32_at(output,(j+1)*3*width+k)));
+                        let third=Range::exact(3.);
+                        let expected_delta=z.sub(current).div(third);
+                        let actual_first=encoded_endpoint.add(dt.mul(outgoing).div(third));
+                        let actual_second=actual_end.sub(dt.mul(incoming).div(third));
+                        if [actual_first,actual_second].iter().any(|r|!r.defined||r.low<0.||r.high>1.){
+                            return Err(unsupported("converted RGBA tangents exceed the normalized conventional control domain"));
+                        }
+                        for bound in [actual_first.sub(current.add(expected_delta)),actual_second.sub(z.sub(expected_delta))]{
+                            if !bound.defined||bound.low.abs().max(bound.high.abs())>1e-6{
+                                return Err(unsupported("decoded combined color and opacity cannot reproduce the actual between-key native law"));
+                            }
+                            max_error=max_error.max(bound.low.abs().max(bound.high.abs()));
+                        }
+                    }
+                }
             }
         }
     }
@@ -386,25 +477,41 @@ pub(super) fn extend(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Resu
         let clock=append(&mut doc,&mut tail,&times,"SCALAR",1,true)?;
         let mut claimed=BTreeSet::new();
         let mut scoped=Slots::new();
-        for row in tracks{
-            let (original,field,mode)=output_shape(row)?;
+        for group in targets(native,b,c)?{
+            let row=group.first;
+            let (original,field,_)=output_shape(row)?;
+            let mode=group.interpolation()?;
             let slot=target_slot(&base,&mut doc,&mut scoped,row,original,b,c)?;
-            if !claimed.insert((slot,field.suffix())){
-                return Err(unsupported("separate native color and opacity paths need a unified conventional RGBA curve"));
-            }
-            let (strength,base_values)=material_factor(field,&base["materials"][original])?;
+            if !claimed.insert((slot,field.suffix())){return Err("E_CONFLICT: repeated actual animated material target".into());}
+            let material=&base["materials"][original];
             let width=field.width();
-            let keys=rows(&row["values"])?;
-            if keys.len()!=times.len(){return Err("E_SHAPE: material factors must cover the entire actual clock".into());}
-            let sample_count=keys.len().checked_mul(width).and_then(|v|v.checked_mul(if mode=="LINEAR"{1}else{3}))
+            group.check_keys(times.len())?;
+            let sample_count=times.len().checked_mul(width).and_then(|v|v.checked_mul(if mode=="LINEAR"{1}else{3}))
                 .ok_or("E_LIMIT: conventional factor sample extent")?;
             let mut projected=Vec::new();projected.try_reserve_exact(sample_count)?;
-            for key in keys{
+            for n in 0..times.len(){
                 b.charge(32,c)?;
-                let range=key_values(field,key,strength,base_values)?.map(|v|v as f32);
-                if mode!="LINEAR"{projected.extend_from_slice(&[0.;4][..width]);}
+                let range=group.read_key(material,n)?.map(|v|v as f32);
+                let mut incoming=[0.;4];let mut outgoing=[0.;4];
+                if mode!="LINEAR"&&group.combined.is_some(){
+                    for k in 0..width{
+                        if !group.moving_linear_axis(k)?{continue;}
+                        let slope=|a:f32,z:f32,start:f32,end:f32|->Result<f32>{
+                            let value=((f64::from(z)-f64::from(a))/(f64::from(end)-f64::from(start)))as f32;
+                            if !value.is_finite(){return Err(unsupported("native blended color and opacity tangent exceeds the portable curve domain"));}
+                            Ok(value)
+                        };
+                        if n>0{
+                            incoming[k]=slope(group.read_key(material,n-1)?[k]as f32,range[k],times[n-1],times[n])?;
+                        }
+                        if n+1<times.len(){
+                            outgoing[k]=slope(range[k],group.read_key(material,n+1)?[k]as f32,times[n],times[n+1])?;
+                        }
+                    }
+                }
+                if mode!="LINEAR"{projected.extend_from_slice(&incoming[..width]);}
                 projected.extend_from_slice(&range[..width]);
-                if mode!="LINEAR"{projected.extend_from_slice(&[0.;4][..width]);}
+                if mode!="LINEAR"{projected.extend_from_slice(&outgoing[..width]);}
             }
             let output=append(&mut doc,&mut tail,&projected,field.ty(),width,false)?;
             let pointer=format!("/materials/{slot}{}",field.suffix());
@@ -494,6 +601,15 @@ mod fixtures{
         let last=rows(&document["accessors"])?;
         assert_eq!(last[last.len()-1]["type"],"VEC3");
         assert_eq!(last[last.len()-2]["type"],"VEC4");
+        mesh["materials"][0]["gltf"]=json!({"name":"paint","alphaMode":"BLEND"});
+        mesh["timeline"]["materialChannels"]["channels"].as_array_mut().unwrap().push(json!({
+            "component":"surface","material":0,"property":"blend-opacity","interpolation":"linear","values":[[0.4],[0.8]]}));
+        let (_,together)=super::super::glb(&mesh,&mut b,&c)?;
+        assert_eq!(together["materialFactorCurveObservation"]["actualChannels"],2);
+        mesh["timeline"]["materialChannels"]["channels"][2]["interpolation"]=json!("smooth-c1");
+        let (_,mixed)=super::super::glb(&mesh,&mut b,&c)?;
+        assert_eq!(mixed["materialFactorCurveObservation"]["actualChannels"],2);
+        assert!(number(&mixed["materialFactorCurveObservation"]["decodedFullIntervalAbsoluteFactorErrorBound"])?<1e-6);
         Ok(())
     }
 }
