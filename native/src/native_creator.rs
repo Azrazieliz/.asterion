@@ -48,6 +48,19 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
         witnesses.get("original_character_preservation").is_none_or(|witness|witness["verdict"]!="true"){
         return Err("E_INCOMPLETE: original Character construction has no independent preservation and operative-use witness".into());
     }
+    if let Some(requirements)=state["inductionRequirements"].as_array(){
+        if !requirements.is_empty(){
+            if witnesses.get("induced_mechanism_operativity").is_none_or(|w|w["verdict"]!="true"){
+                return Err("E_INCOMPLETE: actual induced laws lack independent operative acceptance".into());
+            }
+            for requirement in requirements{
+                if state["observations"].as_array().is_none_or(|observations|!observations.iter().any(|o|
+                    o["task"]==requirement["task"]&&o["completed"]==true&&o["actualCandidateRevision"]==candidate["revision"])){
+                    return Err("E_INCOMPLETE: an actual induced native operation was not exercised on this candidate revision".into());
+                }
+            }
+        }
+    }
     if state["request"]["derivative"]=="E09"&&state["successor"]["complete"]!=true{
         return Err("E_INCOMPLETE: a constructed File Creator has not authored and independently admitted its held-out derivative without its predecessor".into());
     }Ok(())
