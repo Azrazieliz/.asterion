@@ -289,6 +289,10 @@ fn actions(view: &View<'_>, object: &Value, p: &mut Projection<'_, '_>) -> Resul
 fn card(view: &View<'_>, id: &str, role: &str, medium: &str, p: &mut Projection<'_, '_>, depth: u32) -> Result<Value> {
     if depth > p.budget.limits.depth.min(32) { return Err("E_RESOURCE_EXHAUSTED: recursive derivative card depth".into()); }
     let base = p.live; let object = view.object(id, p)?; let native = body(object); let mut out = p.object()?;
+    // Audio comparisons retained by an E05/E06 production keep the existing
+    // Laboratory destination, but use the native matched-study renderer.
+    let medium=if role=="executable.results"&&matches!(object["type"].as_str(),Some("artist:study"|"owned:voice-study"))&&
+        native["comparisons"].as_array().is_some_and(|pairs|!pairs.is_empty()){"audio-study"}else{medium};
     for (key, value) in [("id", id), ("role", role), ("medium", medium)] { put!(p, &mut out, key, p.string(value)?); }
     if let Some(title) = native.get("title").or_else(|| native.get("name")) { p.put_copy(&mut out, "title", title)?; }
     else { put!(p, &mut out, "title", p.string(id)?); }

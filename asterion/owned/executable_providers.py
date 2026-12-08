@@ -95,6 +95,7 @@ class ExecutableNativeConstructor:
                     ["rows", "canonicalFactsAssertedVisible", "subject", "state"], nullable=["subject"]), dependencies=[default_object])
             assembly.data["ownedDefaultTaxonomy"] = {"object": default_object, "revision": default_taxonomy["revision"], "operation": assembly.operation(default_operation)}
         entries, codecs, plans, studies = [], [], [], []
+        audio_study_operations={}
         policy = item.objective["export_policy"]
         maximum_input = item.objective["maximum_input_bytes"]
         capacities = configuration["resource_profiles"]
@@ -1044,7 +1045,7 @@ class ExecutableNativeConstructor:
                     study_operation = "study/artist/"+label
                     assembly.program(study_operation, artist_study_program(assembly.namespace, profile_id, production_id, defaults),
                         study_contract(), dependencies=[profile_id, {"table":"mechanisms","id":production_id}], creative=True)
-                    assembly.data.setdefault("artistStudyOperations", {})[label] = {
+                    audio_study_operations[label] = {
                         "operation": assembly.operation(study_operation), "producer": production_id,
                         "requiredArtistExport": ARTIST_DEVELOPMENT_EXPORT,
                         "requiredArtistContract": artist_development_contract(prepared=True),
@@ -1054,6 +1055,24 @@ class ExecutableNativeConstructor:
                         "actions":production_actions,"actionLabels":{"produce":"Create sound with Voice"},"inputSlots":slots,
                         "producerRole":"asterion:sound/source-performance","parameterControls":controls,
                         "inputDefaults":{**defaults,"instruction":""},"nativeStateRetained":True},role="executable.production")
+                if item.derivative=="E06":
+                    from .voice_study_native import study_contract,study_program
+                    profile_id=assembly.identity("asterion.profile")
+                    production_id=plan.setdefault("identity",assembly.identity("mechanism/"+operation))
+                    study_operation="study/character-voice/"+label
+                    comparison_defaults={"deliveryMode":"auto","score":None,"locale":None,"pronunciationContext":[]}
+                    assembly.program(study_operation,study_program(assembly.namespace,profile_id,production_id,defaults),
+                        study_contract(),dependencies=[profile_id,{"table":"mechanisms","id":production_id}],creative=True)
+                    audio_study_operations[label]={"operation":assembly.operation(study_operation),"producer":production_id,
+                        "requiredCharacterContract":character_voice_contract(),"state":"independent-blinded-acceptance-deferred"}
+                    assembly.object("production/voice-comparison/"+label,"owned:production-interface",{
+                        "title":"Compare Character voices","description":"Listen to two compatible Character files perform exactly the same vocal material.",
+                        "actions":{"produce":{"operation":study_operation,"mode":"creative"}},"actionLabels":{"produce":"Create matched comparison"},
+                        "inputSlots":[],"inputDefaults":comparison_defaults,"nativeStateRetained":True,
+                        "cooperationSlots":[{**cooperation_slots[0],"id":role,"label":name,"required":True}
+                            for role,name in (("referenceIdentity","First Character"),("candidateIdentity","Second Character"))],
+                        "parameterControls":[{"id":"transcript","label":"Shared spoken text or lyrics","type":"string"},*controls]},
+                        role="executable.production")
         if item.derivative=="E09":
             for plan in plans:
                 if plan.get("kind")=="native-neutral-file" and plan.get("derivative")=="K01":
@@ -1104,6 +1123,7 @@ class ExecutableNativeConstructor:
                        "nativeStructures":configuration["native_structures"],"acquisitionState":"trained_candidate"}
         if item.derivative=="E05":
             assembly.data["roomDecayAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-room-decay-acquisition"]
+            assembly.data["artistStudyOperations"]=audio_study_operations
         if item.derivative in ("E07","E09"):
             assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]
         if item.derivative in ("E08","E09"):
@@ -1112,6 +1132,7 @@ class ExecutableNativeConstructor:
             assembly.data["gestureAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-gesture-acquisition"]
         if item.derivative=="E06":
             assembly.data["pronunciationAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-pronunciation-acquisition"]
+            assembly.data["characterVoiceStudyOperations"]=audio_study_operations
         if item.derivative == "E09":
             assembly.data["portableProviderOperations"] = {derivative:[plan["operation"] for plan in plans
                 if plan.get("kind") == "native-neutral-file" and plan["derivative"] == derivative] for derivative in DERIVATIVES}
