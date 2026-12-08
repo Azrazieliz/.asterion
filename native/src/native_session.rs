@@ -828,6 +828,21 @@ impl NativeSession {
     /// The host may already hold this exact input tree and charge work for
     /// parsing plus its bounded response transfer. Do not duplicate its
     /// reservation, or let the native handler reuse that precharged work.
+    /// Presentation capability for the actual enrolled WP07 research runtime.
+    /// No source paths, journal keys, signing secrets, or writable source
+    /// configuration are exposed to the human interface.
+    pub(crate) fn research_view_capability(&self)->Value{
+        let manifest=&self.source.reader.manifest().manifest;
+        let config=self.task_runtime.as_ref().and_then(|v|v.get("research"));
+        let available=self.compute&&self.edit&&self.signing.is_some()&&!self.output_only
+            &&self.source.reader.authority()==AuthorityState::Authorized&&manifest.profile==Some(Profile::Executable(9))
+            &&manifest.exports.contains_key("creator.research.reason")&&manifest.exports.contains_key("creator.research.reconcile")
+            &&config.is_some_and(|v|v["executionAuthorized"]==true&&v["researchGrant"]==true);
+        json!({"protocol":"asterion.research-view/1","available":available,
+            "namespace":self.source.namespace(),"revision":self.source.revision(),
+            "ownerSubmission":available&&config.is_some_and(|v|v["ownerSubmissionGrant"]==true),
+            "canonicalAdmission":available&&config.is_some_and(|v|v["canonicalAdmissionGrant"]==true)})
+    }
     pub(crate) fn request_after_host(&mut self,request:&Value,cancel:Arc<AtomicBool>,
         host_work:u64,projection_held:bool)->Result<Value>{
         request.as_object().ok_or("E_TYPE: native request envelope")?;
@@ -960,7 +975,13 @@ impl NativeSession {
             }
             "capabilities"=>Ok(json!({"protocol":"asterion.native/1","profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),
                 "namespace":self.source.namespace(),"revision":self.source.revision(),"authority":format!("{:?}",self.source.reader.authority()),
-                "compute":self.compute,"edit":self.edit,"tasks":self.task_runtime.is_some(),"trainedOrValidated":false})),
+                "compute":self.compute,"edit":self.edit,"tasks":self.task_runtime.is_some(),"research":self.research_view_capability(),"trainedOrValidated":false})),
+            "nativeResearchSurface"=>{
+                if q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){return Err("E_STALE: research view receiver".into());}
+                let surface=self.research_view_capability();
+                if surface["available"]!=true{return Err("E_PERMISSION: actual enrolled E09 research and opening-host grant required".into());}
+                b.output(&surface)?;Ok(surface)
+            },
             "inspect"|"packages"=>Ok(json!({"revision":self.source.revision(),"namespace":self.source.namespace(),
                 "profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),
                 "discovery":projection(&self.source.reader.manifest().manifest.discovery)?,"viewState":self.view_state})),

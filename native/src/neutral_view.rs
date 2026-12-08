@@ -678,6 +678,11 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
                 y+=count.div_ceil(columns) as f32*540.;
             }
         }else{
+            if descriptor["profile"]=="E09"&&section["id"]=="laboratory"&&s.research_view_capability()["available"]==true{
+                let _scope=grant.hold(8192)?;
+                ui.button(&mut f,[24.,y,available,44.],"Research series and review characters",action(&snapshot,"nativeResearchSurface"),false)?;
+                y+=64.;
+            }
             // Section order and role multiplicity come from the validated
             // profile. Large complete works lead; specific systems and studies
             // expand into their native workspace rather than an inspector grid.
