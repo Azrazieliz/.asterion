@@ -150,6 +150,24 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         for sample in result["cycle"]:
             self.assertTrue(all(time>=1.0 for time in sample["support"]))
 
+    def test_exact_grid_ticks_cannot_hide_intertick_occlusion_or_missing_support(self):
+        p={**policy(),"maximumInterpolationGap":.2}
+        def window_source(times,visible):
+            return {"representation":"native-2d","phaseOrigin":0.0,"samples":[
+                {"time":t,"value":[t],"visible":[visible(t)],"sigma":.1} for t in sorted(times)]}
+        def cycle(p, track):
+            functions={**common_functions(p,"K06"),**motion_functions(p)}
+            program=Program(R(cycle=Call("motion.cycle",Call("motion.track",I("/track")),C(1.0))),functions)
+            return self.invoke(program,{"track":track},ordinary_contract("fixture","visible-cycle",["track"],["cycle"]))["cycle"]
+        grid=[j/8 for j in range(17)]
+        hidden=cycle(p,window_source(grid+[.0625],lambda t:t!=.0625))
+        self.assertEqual(hidden[0]["time"],1.0)
+        # Exact .125s phase-tick measurements still do not support the
+        # first cycle when the raw maximum-gap grant is shorter than that.
+        dense_later=grid+[1+j/16 for j in range(1,16,2)]
+        gap=cycle({**p,"maximumInterpolationGap":.1},window_source(dense_later,lambda t:True))
+        self.assertEqual(gap[0]["time"],1.0)
+
     def test_fitted_binding_reads_actual_values_and_excludes_unused_functions(self):
         functions=closure_functions(self.namespace,asset_catalog={},maximum_input_bytes=1<<20)
         native_program={"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","body":{"op":"call","name":"actual","args":[]},

@@ -115,8 +115,20 @@ def motion_functions(policy):
                 T(Q("lt",G(V("acc"),"/index"),C(0)),V("acc"),L([("i",G(V("acc"),"/index"))],
                     R(index=G(At(V("cells"),V("i")),"/previous"),pairs=Concat(List(List(Z("div",V("i"),V("n")),Z("rem",V("i"),V("n")))),G(V("acc"),"/pairs")))))))],
                 R(cost=G(V("last"),"/cost"),pairs=G(V("walk"),"/pairs"),complete=Q("lt",G(V("walk"),"/index"),C(0)))),"unresolved-native-cycle-alignment")))
-    window = L([("start",A("add",V("origin"),A("mul",V("offset"),V("period"))))],
-        T(Both(Q("ge",V("start"),V("first")),Q("le",A("add",V("start"),V("period")),V("last"))),
+    # Checking only the phase-grid samples misses occlusion between ticks.
+    # Enumerate every raw adjacent interval with positive overlap with the
+    # chosen window before sampling or assigning independent cycle evidence.
+    exists_overlap = Both(Q("lt",G(V("left"),"/time"),V("end")),Q("gt",G(V("right"),"/time"),V("start")))
+    supported_interval = Both(
+        Q("le",A("sub",G(V("right"),"/time"),G(V("left"),"/time")),C(policy["maximumInterpolationGap"])),
+        All(G(V("left"),"/visible"),Q("eq",V("item"),C(True))),
+        All(G(V("right"),"/visible"),Q("eq",V("item"),C(True))))
+    interval = L([("left",At(V("samples"),Z("sub",V("index"),C(1)))),("right",At(V("samples"),V("index")))],
+        T(exists_overlap,supported_interval,C(True)))
+    window = L([("start",A("add",V("origin"),A("mul",V("offset"),V("period")))),
+        ("end",A("add",V("start"),V("period"))),("samples",G(V("track"),"/samples"))],
+        T(Both(Q("ge",V("start"),V("first")),Q("le",V("end"),V("last")),
+            All(Range(C(1),Len(V("samples"))),interval,"index")),
             {"op":"attempt","value":Map(Range(C(0),C(policy["phaseSamples"])),Call("motion.interpolate",V("track"),
                 A("add",V("start"),A("mul",V("period"),A("div",V("item"),C(policy["phaseSamples"]-1))))))},
             R(accepted=C(False),value=C(None))))
