@@ -5,7 +5,8 @@ use super::{bytes,continuous::Path,interval::{self,Range},optional,real,size,vec
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 
-pub(super) struct ForceLaw<'a>{rows:&'a [Value],pub slope:Vec<f64>,inverse:Vec<f64>,base:Vec<f64>,tolerance:f64}
+enum FixedInverse<'a>{Diagonal(&'a [Value]),Dense(&'a [Value])}
+pub(super) struct ForceLaw<'a>{rows:&'a [Value],pub slope:Vec<f64>,inverse:FixedInverse<'a>,base:Vec<f64>,tolerance:f64}
 fn parse(expr:&Value,depth:usize,remaining:&mut usize,maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;2],bool)>>{
     b.charge(16,c)?;
     *remaining=remaining.checked_sub(1).ok_or("E_LIMIT: bounded signed affine time-force source")?;
@@ -43,7 +44,15 @@ impl<'a> ForceLaw<'a>{
             return Ok(None);
         }
         let Some(rows)=optional(inputs,"forceExpressions").and_then(Value::as_array).filter(|rows|rows.len()==n)else{return Ok(None);};
-        let Some(inverse)=inputs["inverseMass"].get("diagonal")else{return Ok(None);};
+        let source=&inputs["inverseMass"];
+        let inverse=match (source.get("diagonal"),source.get("matrix")){
+            (Some(row),None)=>FixedInverse::Diagonal(row.as_array().filter(|v|v.len()==n)
+                .ok_or("E_TYPE: exact time-force diagonal inverse metric domain")?),
+            (None,Some(matrix))=>FixedInverse::Dense(matrix.as_array().filter(|rows|rows.len()==n&&rows.iter()
+                .all(|row|row.as_array().is_some_and(|v|v.len()==n))).ok_or("E_TYPE: exact time-force dense inverse metric domain")?),
+            (None,None)=>return Ok(None),
+            _=>return Err("E_INCONSISTENT: ambiguous fixed inverse metric for actual affine-time force".into()),
+        };
         let tolerance=real(&program["continuous"]["maximumAffineAccelerationErrorMetresPerSecondSquared"])?;
         if tolerance<=0.||tolerance>0.001{return Err("E_SCOPE: finite explicit acceleration residual tolerance for the authored force".into());}
         let ceiling=size(&program["maximumExpressionNodes"])?;
@@ -55,32 +64,53 @@ impl<'a> ForceLaw<'a>{
             slope.push(gradient);
         }
         if slope.iter().all(|v|*v==0.){drop(slope);b.release(bytes(n,8)?);return Ok(None);}
-        let inverse=vector(inverse,n,b)?;
         let base=if let Some(source)=inputs.get("forces"){vector(source,n,b)?}else{b.reserve(bytes(n,8)?)?;vec![0.;n]};
         Ok(Some(Self{rows,inverse,base,slope,tolerance}))
     }
 
     pub(super) fn verify(&self,program:&Value,path:&Path<'_>,time:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let missing=|_|Err("E_SCOPE: affine time-force proof encountered a hidden state coordinate".into());
-        let mut maximum=0.0f64;
-        for (i,original) in self.rows.iter().enumerate(){
-            b.charge(96,c)?;
+        let maximum=b.with_live_scope(|b|->Result<f64>{
+            b.reserve(bytes(self.rows.len(),std::mem::size_of::<Range>())?)?;
+            let mut rows=Vec::new();rows.try_reserve_exact(self.rows.len())?;
+            let mut maximum=0.0f64;
             for u in [0.,1.]{
                 let u=Range::exact(u);
                 let at=Range::exact(time).add(Range::exact(path.dt).mul(u));
-                let source=interval::evaluate(original,&interval::State{coordinate:&missing,velocity:&missing,time:Some(at)},program,b,c)?;
-                let expected=source.add(Range::exact(self.base[i])).mul(Range::exact(self.inverse[i]));
-                let observed=path.acceleration(i,u)?;
-                let residual=observed.sub(expected);
-                if !residual.defined||residual.low< -self.tolerance||residual.high>self.tolerance{
-                    return Err("E_EVIDENCE: actual continuous cubic acceleration does not match the signed affine-time source force".into());
+                rows.clear();
+                for (i,original) in self.rows.iter().enumerate(){
+                    b.charge(48,c)?;
+                    let force=interval::evaluate(original,&interval::State{coordinate:&missing,velocity:&missing,time:Some(at)},program,b,c)?;
+                    rows.push(force.add(Range::exact(self.base[i])));
                 }
-                maximum=maximum.max(residual.low.abs().max(residual.high.abs()));
+                for i in 0..self.rows.len(){
+                    b.charge(96,c)?;
+                    let expected=match &self.inverse{
+                        FixedInverse::Diagonal(inverse)=>rows[i].mul(Range::exact(real(&inverse[i])?)),
+                        FixedInverse::Dense(inverse)=>{
+                            let row=inverse[i].as_array().ok_or("E_TYPE: actual dense inverse metric row")?;
+                            let mut sum=Range::exact(0.);
+                            for (coefficient,force) in row.iter().zip(&rows){
+                                b.charge(48,c)?;
+                                sum=sum.add(Range::exact(real(coefficient)?).mul(*force));
+                            }
+                            sum
+                        }
+                    };
+                    let observed=path.acceleration(i,u)?;
+                    let residual=observed.sub(expected);
+                    if !residual.defined||residual.low< -self.tolerance||residual.high>self.tolerance{
+                        return Err("E_EVIDENCE: actual continuous cubic acceleration does not match the signed affine-time source force".into());
+                    }
+                    maximum=maximum.max(residual.low.abs().max(residual.high.abs()));
+                }
             }
-        }
+            Ok(maximum)
+        })?;
         b.reserve(2048)?;
         Ok(json!({"state":"independently-observed-actual-affine-time-force-and-cubic-drift",
             "maximumAccelerationErrorMetresPerSecondSquared":maximum,
+            "fixedInverseMetric":if matches!(&self.inverse,FixedInverse::Dense(_)){"full-dense-coupling"}else{"diagonal"},
             "scope":"entire cubic Hermite interval; source and drift acceleration are affine and independently rebound at both endpoints",
             "independentSourceForceExpressionsReopened":true,"stateDependentConstitutiveLawInferred":false}))
     }
@@ -117,4 +147,29 @@ mod future_affine_force_source{
         program["continuous"]["allowAffineTimeForceIntegration"]=json!(false);
         assert!(ForceLaw::read(&input,&program,1,0.,&mut b,&c).unwrap().is_none());
     }
+    #[test]
+    fn authored_dense_inverse_couples_both_cubic_flights_without_discarding_the_cross_term(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let clock=|n|json!({"numerator":n,"denominator":1});
+        let force=|gain|json!({"op":"mul","args":[gain,{"op":"time"}]});
+        let mut input=json!({"state":{"coordinates":[0.,0.],"velocity":[0.,0.],"multipliers":[]},
+            "coordinateUnits":["m","m"],"forceUnits":["N","N"],"forceExpressions":[force(12.),force(-6.)],"forces":[2.,0.],
+            "inverseMass":{"matrix":[[0.5,0.125],[0.125,0.75]]},"time":0.,"dt":1.,"damping":0.,
+            "stateScale":[1.,1.,1.,1.],"forceScale":[1.,1.],"constraints":[],"trajectory":{"interpolation":"cubic-hermite"},
+            "clock":{"start":clock(0),"end":clock(1),"units":"s"}});
+        let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"constrained-step",
+            "maximumExpressionNodes":64,"maximumExpressionDepth":8,"maximumIterations":4,"residualTolerance":1e-8,"warmStart":false,
+            "continuous":{"maximumIntervals":64,"maximumDepth":8,"minimumParameterWidth":0.001,"scaledTolerance":1e-8,
+                "allowAffineTimeForceIntegration":true,"maximumAffineAccelerationErrorMetresPerSecondSquared":1e-8}});
+        let actual=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(actual["state"]["coordinates"],json!([1.375,-0.375]));
+        assert_eq!(actual["state"]["velocity"],json!([3.625,-1.25]));
+        assert_eq!(actual["integration"]["affineTimeForceObservation"]["fixedInverseMetric"],"full-dense-coupling");
+        let actual_path=Path{previous:&[0.,0.],previous_velocity:&[0.,0.],current:&[1.375,-0.375],
+            current_velocity:&[3.625,-1.25],dt:1.,cubic:true};
+        input["inverseMass"]["matrix"]=json!([[0.5,0.],[0.,0.75]]);
+        let wrong=ForceLaw::read(&input,&program,2,0.,&mut b,&c).unwrap().unwrap();
+        assert!(wrong.verify(&program,&actual_path,0.,&mut b,&c).is_err());
+    }
+
 }

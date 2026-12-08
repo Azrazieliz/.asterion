@@ -3342,3 +3342,16 @@ triangle, rather than scanning every binding per face or tinting a
 whole component for one bound face. Future source checks that selection
 changes the bound face's pixels while other visible faces and the face
 ID buffer remain unchanged.
+
+### Fixed dense kinetic coupling for authored time-affine motion
+
+Native time-affine flight and its automatic contact path can now use
+the already admitted fixed dense inverse kinetic metric instead of
+requiring independent diagonal masses. The direct cubic integrator uses
+the actual coupled inverse, while the verifier independently evaluates
+every original source force at both ends and contracts all retained
+dense matrix coefficients with directed intervals. Future source uses
+a distinct two-coordinate trajectory with analytically nonzero cross
+terms, then checks that substituting a diagonal metric cannot verify
+the same trajectory. No new state-dependent metric, arbitrary
+nonlinear forces or nonrepresentable impact clock is claimed.
