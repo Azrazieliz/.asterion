@@ -323,6 +323,18 @@ impl NativeSession{
 mod fixtures{
     use super::*;
     #[test]
+    fn original_image_and_attribution_work_components_merge_transitively(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{work:1_000_000,memory_bytes:8<<20,..Default::default()},&cancel);
+        let group=|values:&[&str]|values.iter().map(|value|value.to_string()).collect::<BTreeSet<_>>();
+        let mut components=Vec::new();
+        merge_support(&mut components,group(&["image-a","text-a"]),"a".into(),&mut b).unwrap();
+        merge_support(&mut components,group(&["image-b","text-b"]),"b".into(),&mut b).unwrap();
+        assert_eq!(components.len(),2);
+        merge_support(&mut components,group(&["image-a","text-b"]),"bridge".into(),&mut b).unwrap();
+        assert_eq!(components.len(),1);assert_eq!(components[0].1.len(),3);
+    }
+    #[test]
     fn original_lineage_aliases_never_count_as_independent(){
         let a=json!({"sha256":"a","sourceGroup":"provider-a","groups":["original-work-1"]});
         let alias=json!({"sha256":"b","sourceGroup":"provider-b","groups":["original-work-1","repost"]});
