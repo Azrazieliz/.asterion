@@ -384,7 +384,7 @@ impl NativeSession{
                 let info=self.query_metered(&query,b,cancel.clone())?["info"].clone();
                 if info["sha256"]!=hash||info["size"]!=bytes||info["mime"]!=mime{return Err("E_INTEGRITY: acquired original native resource pin".into());}
                 if source["notBefore"].as_u64().is_none_or(|t|t>now)||source["expires"].as_u64().is_none_or(|t|t<=now)||source["purposes"].as_array().is_none_or(|a|!a.iter().any(|p|p=="research")){return Err("E_PERMISSION: current original research rights required".into());}
-                if (action["media"]=="image"&&!mime.starts_with("image/"))||(action["media"]=="text"&&!mime.starts_with("text/")&&mime!="application/json"&&mime!="application/xhtml+xml"){return Err("E_TYPE: original source does not match the requested modality".into());}
+                if (action["media"]=="image"&&!mime.starts_with("image/"))||(action["media"]=="text"&&!crate::native_session::input::research_text_mime(&mime)){return Err("E_TYPE: original source does not match the requested modality".into());}
                 let row=json!({"locator":body["locator"],"sourceGroup":source["sourceGroup"],"goal":action["goal"],"media":action["media"],
                     "source":source,"receipt":digest});
                 append(s,"acquired",row)?;
@@ -396,7 +396,7 @@ impl NativeSession{
                     for w in windows{
                         let start=w["startScalar"].as_u64().ok_or("E_TYPE: original scalar start")?;
                         let end=w["endScalar"].as_u64().filter(|n|*n>start).ok_or("E_TYPE: original scalar end")?;
-                        append(s,"windows",json!({"source":resource,"sourceSha256":hash,"locale":source["locale"],"startScalar":start,"endScalar":end,"linguisticContext":{}}))?;
+                        append(s,"windows",json!({"source":resource,"sourceSha256":hash,"locale":source["locale"],"startScalar":start,"endScalar":end,"linguisticContext":{"sourceMime":mime,"representation":"literal-utf8","spanOrigin":"original-unicode-scalars"}}))?;
                     }
                     for h in source["proofHandles"].as_array().into_iter().flatten(){
                         if !array(s,"proofHandles",4096)?.contains(h){append(s,"proofHandles",h.clone())?;}
