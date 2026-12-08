@@ -1212,7 +1212,7 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
     return program
 
 
-def compile_character_fit():
+def compile_character_fit(completion=None):
     """File-owned calibrated triangulation and robust multiview refinement.
 
     This constructs measured landmark candidates only. Independent illustration,
@@ -1281,9 +1281,17 @@ def compile_character_fit():
                   information=G(V("final"), "/matrix"), residuals=G(V("final"), "/observations"), iterations=G(V("fit"), "/iterations"),
                   state=T(G(V("fit"), "/converged"), C("fitted"), C("iteration-bound")), observations=V("allViews"))),
                 "calibrated-native-camera-frame-and-evidence"))), "feature")
+    constructed = R(features=fit, scope=C("candidate-native-correspondence"), canonicalMutation=C(False), hiddenFeaturesInferred=C(False))
+    if completion:
+        from .knowledge_character_occlusion import completion_functions
+        complete = completion_functions(functions, completion)
+        constructed = L([("measured", fit), ("completed", complete(V("measured")))],
+            R(features=V("completed"), scope=C("candidate-native-correspondence-with-optional-occlusion-completion"),
+              canonicalMutation=C(False),
+              hiddenFeaturesInferred=Q("gt", Len(Filter(V("completed"),
+                  Q("in", G(V("item"), "/state"), C(["inferred-occluded","occluded-alternatives"])))), C(0))))
     return Program(Require(Both(Q("ge", I("/iterations"), C(0)), Q("gt", I("/tolerance"), C(0.0)), Q("gt", I("/robustThreshold"), C(0.0))),
-        R(features=fit, scope=C("candidate-native-correspondence"), canonicalMutation=C(False), hiddenFeaturesInferred=C(False)),
-        "native-landmark-fit-policy"), functions)
+        constructed, "native-landmark-fit-policy"), functions)
 
 
 def compile_character_deform(profile_id, articulation):
@@ -3682,7 +3690,12 @@ class KnowledgeProvider:
         assembly.program("character.correspondence", compile_correspondence(character, profile_id),
                          ordinary_contract("character", "correspondence", ["feature", "representation"],
                              ["feature", "correspondences", "receiverModified", "authority"], nullable=["representation"]), dependencies=[profile_id, *representations.values()])
-        assembly.program("character.fit", compile_character_fit(), ordinary_contract("character", "fit",
+        completion = None
+        if character.get("occlusionCompletion") is not None:
+            from .knowledge_character_occlusion import prepare_completion
+            completion = prepare_completion(character["occlusionCompletion"], character["features"],
+                feature_ids, vocal_evidence, budget)
+        assembly.program("character.fit", compile_character_fit(completion), ordinary_contract("character", "fit",
             ["observations", "iterations", "tolerance", "robustThreshold"], ["features", "scope", "canonicalMutation", "hiddenFeaturesInferred"]))
         assembly.program("character.deform", compile_character_deform(profile_id, articulation), ordinary_contract("character", "deform",
             ["mesh", "transforms", "frame"], ["mesh", "native", "anchors", "scope", "receiverModified"]), dependencies=[profile_id, *representations.values()])

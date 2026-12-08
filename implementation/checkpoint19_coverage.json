@@ -3447,6 +3447,7 @@
       "source_line": 734,
       "state": "source-reconciled-partial",
       "sources": [
+        "asterion/knowledge_character_occlusion.py",
         "asterion/knowledge_articulated_projection.py",
         "asterion/knowledge_character.py",
         "asterion/knowledge_character_studies.py",
@@ -3486,6 +3487,7 @@
         "tests/test_character_native_studies.py"
       ],
       "omissions": [
+        "Acquired metric occlusion hypotheses now construct candidate hidden landmarks with independent visible check landmarks. General acquisition, hidden geometry and appearance, and separate illustration construction remain open.",
         "Actual articulated projection/occlusion is connected. Proved historical vocal-closure rebinding and complete cross-representation independence witnesses remain."
       ],
       "key": "K01.5@734",

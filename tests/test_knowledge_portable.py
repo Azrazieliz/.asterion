@@ -191,6 +191,32 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertEqual(result["features"][0]["state"], "underdetermined")
         self.assertNotIn("position", result["features"][0])
 
+    def test_occluded_landmark_stays_inferred_and_requires_heldout_geometry(self):
+        hypotheses = [{"id":"licensed","feature":"hidden","anchors":["a","b","c"],"heldoutFeature":"check",
+            "frame":"world","units":"m","evidence":["prior-pin"],"targetLocal":[.25,.25,.5],"heldoutLocal":[1.,1.,0.],
+            "minAnchorExtentMetres":.5,"maxAnchorExtentMetres":2.,"minimumRelativeArea":.1,
+            "maximumAnchorResidualSigma":2.,"maximumHeldoutErrorMetres":.01,"priorUncertaintyMetres":.05}]
+        cameras = [[[1,0,0,0],[0,1,0,0],[0,0,1,0]],[[1,0,0,-1],[0,1,0,0],[0,0,1,0]]]
+        def observe(check):
+            points = {"a":(0,0,4),"b":(1,0,4),"c":(0,1,4),"check":check}
+            return [{"feature":name,"visibility":"visible","frame":"world","worldUnits":"m",
+                "sigmaPixels":.01,"depthSign":1,"projection":camera,"evidence":{"revision":f"view-{k}"},
+                "pixel":[(x-k)/z,y/z]} for name,(x,y,z) in points.items() for k,camera in enumerate(cameras)]+[
+                {"feature":"hidden","visibility":"occluded","evidence":{"revision":"occlusion-pin"}}]
+        def fit(check):
+            result=self.invoke(compile_character_fit(hypotheses),{"observations":observe(check),"iterations":8,
+                "tolerance":1e-10,"robustThreshold":2.5},["features","scope","canonicalMutation","hiddenFeaturesInferred"])
+            self.assertFalse(result["canonicalMutation"])
+            return next(row for row in result["features"] if row["feature"]=="hidden")
+        inferred=fit((1,1,4))
+        self.assertEqual(inferred["state"],"inferred-occluded")
+        self.assertNotIn("position",inferred)
+        result=inferred["completionCandidates"][0]
+        self.assertEqual(result["epistemic"],"inferred-not-observed")
+        for actual,desired in zip(result["position"],(.25,.25,4.5)):
+            self.assertAlmostEqual(actual,desired,places=7)
+        self.assertEqual(fit((1.2,1,4))["state"],"underdetermined")
+
     def test_owned_skinning_preserves_bind_geometry_and_updates_surface_and_anchor(self):
         mesh_id = self.assembly.identity("body")
         bind = {"vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "faces": [[0, 1, 2]],

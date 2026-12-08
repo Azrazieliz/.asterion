@@ -86,6 +86,14 @@ continuation. No other branch is merged or changed.
   decoded positions; linear interpolation binds intermediate positions. Cubic
   world surfaces, animated shading equivalence, and broader clocks remain open.
 
+- K01's native landmark fit now exercises acquired metric occlusion
+  hypotheses against current multiview anchors and a separate check feature.
+  Degenerate or unsupported geometry stays unresolved; compatible alternatives
+  remain separate inferred candidates. It neither changes visible matches nor
+  asserts hidden canon. See `asterion/knowledge_character_occlusion.py`.
+  General hypothesis acquisition, hidden surfaces/appearance and independent
+  illustration construction still require connected implementation.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
