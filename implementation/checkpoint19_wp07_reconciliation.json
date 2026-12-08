@@ -2,7 +2,7 @@
   "schema": "asterion.wp07-source-reconciliation/1",
   "date": "2026-12-08",
   "branch": "implementation/wp08-06-intelligence",
-  "inspectedImplementationHead": "406cc774498a8bdd6cdb269ab4ab5794606c4f14",
+  "inspectedImplementationHead": "07250807e0c0823e8840de18e8559a60db1312bd",
   "startingHead": "2494809a2dfa6d625ba87042b4b4031973466e4b",
   "specification": {
     "file": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
@@ -11,16 +11,18 @@
     "fullObligationAuditComplete": false,
     "annexABinding": true,
     "ownerDirectivesBinding": true,
-    "finiteOwnerScopeAuditComplete": true
+    "finiteOwnerScopeAuditComplete": true,
+    "assignedWP07SourceReviewComplete": true,
+    "auditBoundary": "Assigned WP07 A–F/PHONE source obligations and existing implemented entry points reviewed across continuations. Not an exhaustive independent verification of every clause of the complete integrated sixteen-derivative architecture; O01–O08, Annex A and all owner requirements remain binding. No runtime evidence."
   },
   "scope": {
-    "wp07": "finite-source-implementation-complete-unqualified",
+    "wp07": "source-implementation-closed-unqualified-for-wp09",
     "asrc012": "open",
     "wp08": "preserved-not-modified-as-assigned-work",
     "wp09": "not-started",
     "otherBranchesModified": false,
     "fullSourceCompletionClaimed": false,
-    "notes": "The concrete remaining WP07-local source implementation checklist in the preceding reconciliation has been addressed across A/B/C/D/E/F/PHONE. This is a finite static source implementation handoff, not certification of every normative obligation or actual integrated acceptance. Do not equate no known remaining local item in this checklist with completed global ASRC-012 or empirically qualified product.",
+    "notes": "All identified concrete WP07-local mechanism and binding obligations in A–F/PHONE addressed. Source handoff ready; this does not certify complete global normative compliance, compilation, integration, acquired competence or independent acceptance. ASRC-012 remains open.",
     "latestContinuation": {
       "startingHead": "10ea65cb6274e037ffd4fedde6f33dca93c11afb",
       "implementationHead": "406cc774498a8bdd6cdb269ab4ab5794606c4f14",
@@ -32,8 +34,9 @@
     },
     "readOnlyDependencyInspection": {
       "wp03": "369daf0224bceacf3691ca0736147f456a804e54",
-      "wp04": "f37f1a0403de2ca52a03856229da93279e6c0f23",
+      "wp04": "d2c29695ff0c7151028a4547522ad513bc111ab6",
       "wp09": "17146d593441712b0e28fba51314e9866bb01a23",
+      "wp08": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
       "acceleration": "335bc41b99907da518b38d95b6189cdd13837def",
       "priorShared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
       "merged": false
@@ -45,6 +48,16 @@
       "files": 17,
       "additions": 924,
       "deletions": 74,
+      "behind": 0
+    },
+    "assignedWP07LocalSourceClosureClaimed": true,
+    "finalContinuation": {
+      "startingHead": "e3fd08efb1e66213d37e05b095daff5499c83c3f",
+      "implementationHead": "07250807e0c0823e8840de18e8559a60db1312bd",
+      "commits": 5,
+      "files": 5,
+      "additions": 110,
+      "deletions": 16,
       "behind": 0
     }
   },
@@ -68,7 +81,7 @@
         "§5.2",
         "Annex A K02"
       ],
-      "state": "finite-source-implementation-complete-unqualified",
+      "state": "assigned-source-closed-unqualified",
       "entryPoints": [
         "asterion/knowledge_methodology.py::compile_role_fitting",
         "asterion/knowledge_providers.py::compile_methodology_integration",
@@ -182,7 +195,25 @@
           "Independent artistic evaluation, meaningful discovery generalization, and actual competence acquisition."
         ],
         "implementedContinuation": "Concrete previously recorded heterogeneous-coordinate extension implemented. Static review covers the existing K02 intervention/collection and protected-release path; no claim that these bounded learned families constitute universal artistic inference or independently accepted artistic quality."
-      }
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "K02 §5.2 selection, signed local controls, taxonomy and role/port fitting",
+          "source": "asterion/knowledge_providers.py::compile_selection/compile_controls/compile_dpo; asterion/knowledge_methodology.py::compile_role_fitting",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Higher-order joint artistic integration, same-seed controlled ablation, unknown alternatives and actual editable native representations",
+          "source": "asterion/knowledge_providers.py::compile_methodology_integration; asterion/knowledge_laboratory.py::compile_laboratory; native/src/native_intervention_discovery.rs::discover",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Observed heterogeneous semantic correspondence, reusable learning, whole-population diversity and independently released evolution",
+          "source": "native/src/native_intervention_learning.rs::learn/mutate_with_learning/eligible; asterion/knowledge_methodology_archive.py::archive_functions; native/src/native_learning_cycle.rs",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved."
     },
     {
       "id": "WP07-B",
@@ -191,7 +222,7 @@
         "§7",
         "Annex A E09"
       ],
-      "state": "finite-source-implementation-complete-unqualified",
+      "state": "assigned-source-closed-unqualified",
       "entryPoints": [
         "native/src/native_mechanism_induction.rs::induce",
         "native/src/native_program.rs::mechanism.induce",
@@ -305,7 +336,37 @@
           "Predecessor-absent competence construction, held-out unseen works, and phone resource/precision qualification."
         ],
         "implementedContinuation": "Concrete multimodal extraction and successor contract preflight implemented against existing actual signed observers/constructors. No empirical claim of arbitrary architecture search, full acquired competence, or predecessor-absent successful publication. Integration must use actual current specialist exports and acquisition bindings."
-      }
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "§6.9 typed bounded induction, actual original-source modalities, controlled contexts and held-out selection",
+          "source": "native/src/native_mechanism_induction.rs::induce_search/measurement_value/measurement_extract/controlled_contrasts; native/src/native_mechanism_composition.rs; native/src/native_mechanism_row_laws.rs::discover",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Reusable term abstraction, graph rewrite and recurrent trajectories",
+          "source": "native/src/native_mechanism_abstraction.rs::mine; native/src/native_mechanism_induction.rs::graph_rewrite_laws/temporal_laws/expanded_induced_body; native/src/native_creator_source.rs::creator_discover/creator_fit",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "R01 and E09 independent portable derivative construction, actual new-topology acquisition and predecessor-free successor admission",
+          "source": "asterion/owned/portable_acquisition.py::compile_architecture_acquisition; asterion/owned/package.py; native/src/native_creator_successor.rs::successor_catalog/creator_successor_trial/validate_successor_admission; native/src/native_corpus_acquisition.rs",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved.",
+      "finalCorrections": [
+        {
+          "commit": "e04305e977c2dba0bea4efed7d5edcc0b299c958",
+          "source": "native/src/native_creator_successor.rs::successor_catalog",
+          "correction": "Canonical typed contract fingerprints, exact separately granted topology acquisition mechanism and program, portable effects, bounded policy, derivative coverage and actual architecture-provider enrollment."
+        },
+        {
+          "commit": "09d040bfacd9ef5fac6b85650c9224a7781ebfe6",
+          "source": "native/src/native_mechanism_induction.rs::measurement_extract",
+          "correction": "Explicit native result type for actual measured sequence extraction."
+        }
+      ]
     },
     {
       "id": "WP07-C",
@@ -314,7 +375,7 @@
         "Annex A K01",
         "Annex A E09"
       ],
-      "state": "finite-source-implementation-complete-unqualified",
+      "state": "assigned-source-closed-unqualified",
       "entryPoints": [
         "asterion/owned/closure_native.py::retainedOriginal",
         "native/src/native_creator_verify.rs",
@@ -414,7 +475,20 @@
           "Actual independent K01 preservation and K07 admission/association qualification."
         ],
         "implementedContinuation": "Concrete emitted-source inventory coverage expanded; specialist route preflight, output-resource staging, independently selected source correspondence and exact K01 admission are retained. The source implementation does not invent an actual provider route, reviewer or reference asset; exact grants and export maps remain enrollment/integration inputs."
-      }
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "K01 actual source-derived and original intrinsic knowledge, cross-representation preservation, no circular answer source",
+          "source": "native/src/native_creator_verify.rs::original_inventory/original_source_coverage/creator_select_original_plan/creator_review; asterion/owned/original_review_native.py; native/src/native_creator_correspondence.rs",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Owned specialist route contracts and actual portable resource/media transfer",
+          "source": "native/src/native_creator_specialists.rs::creator_original_specialists/creator_install_specialist_resources; native/src/native_corpus_assets.rs; native/src/native_creator_voice.rs",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved."
     },
     {
       "id": "WP07-D",
@@ -422,7 +496,7 @@
         "§6.9",
         "Annex A E09"
       ],
-      "state": "finite-source-implementation-complete-unqualified",
+      "state": "assigned-source-closed-unqualified",
       "entryPoints": [
         "native/src/native_research.rs::research",
         "native/src/native_research_reasoning.rs",
@@ -546,7 +620,32 @@
           "Live retrieval and research competence qualification."
         ],
         "implementedContinuation": "Concrete structured literal source window extension implemented. This is lexical source handling through existing E07, not a separate parser or proof of arbitrary document understanding; actual integrated E07 interpretation and live enrolled sources remain required."
-      }
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "E09 research, attributed observations, conflicting source assertions, actual evidence rather than retrieval titles",
+          "source": "native/src/native_research.rs::research_handoff; native/src/native_research_reasoning.rs; asterion/owned/series_research_native.py; native/src/native_research_capture.rs",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Immutable, exact research source retrieval, complete original text, host access and restart",
+          "source": "native/src/native_research.rs::verify_transport_text_extent; native/src/native_research_capture.rs::text_windows/research_capture_original; native/android/src/org/asterion/runtime/WebResearch.java; native/android/src/org/asterion/runtime/NexusResearch.java",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Actual E07 source and reconciliation contract (integration dependency at verified WP09 head)",
+          "source": "asterion/owned/factual_source_native.py::factual_source_program; asterion/owned/factual_reconciliation_native.py::factual_reconciliation_program",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved.",
+      "finalCorrections": [
+        {
+          "commit": "f3ee2a70f0f4038fe0974eabf04794ef9ba84abe",
+          "source": "native/src/native_research.rs::verify_transport_text_extent",
+          "correction": "All other authorized signed text transports must authenticate complete original UTF-8 bytes and SHA-256 through the exact query capability and match the complete scalar extent; no omitted suffix, expired rights, unbounded allocation or fabricated window coverage."
+        }
+      ]
     },
     {
       "id": "WP07-E",
@@ -556,7 +655,7 @@
         "Annex A E08",
         "Annex A E09"
       ],
-      "state": "finite-source-implementation-complete-unqualified",
+      "state": "assigned-source-closed-unqualified",
       "entryPoints": [
         "native/src/native_research_portraits.rs::research_provisional_portrait",
         "native/src/native_research_portraits.rs::research_observe_provisional",
@@ -684,7 +783,20 @@
           "Source-disjoint identity/calibration measurements, exact visual review and on-phone acceptance."
         ],
         "implementedContinuation": "Concrete full-resolution independent inspection and producer-to-independent-reference transfer source bindings implemented. Actual independent signer, current original-use rights, durable separate sinks, eligible E08 producer and independent calibration case/reviewer packages must be supplied by owner and integrated; no case is accepted by preparation alone."
-      }
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "E08/E09 distinct observed regions, attributed original evidence, competing identity hypotheses and uncertainty",
+          "source": "native/src/native_research_portraits.rs; native/src/native_research_reasoning.rs; native/src/native_research_admission.rs::reviewed_portrait",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Independent score-free original resolution, mask and original hash, source-disjoint label/calibration binding and owner-granted Android review",
+          "source": "native/src/native_portrait_reference.rs::calibration_reference/review_mask_digest; native/src/native_creator_calibration.rs::creator_calibration_enrollment; native/src/native_research_calibration.rs; native/android/src/org/asterion/runtime/PortraitReferenceWorkspace.java; native/android/src/org/asterion/runtime/NexusResearch.java",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved."
     },
     {
       "id": "WP07-F",
@@ -693,7 +805,7 @@
         "§7",
         "Annex A K07"
       ],
-      "state": "finite-source-implementation-complete-unqualified",
+      "state": "assigned-source-closed-unqualified",
       "entryPoints": [
         "native/src/native_research_admission.rs::research_frozen_decisions",
         "native/src/native_research_admission.rs::research_admit",
@@ -842,7 +954,32 @@
           "Population, selective repair, crash/interruption, idempotency, exact IDs and snapshot qualification."
         ],
         "implementedContinuation": "Concrete terminal external conflict successor and interruption recovery implemented, with actual host snapshot/approval control. Partner's authenticated current snapshot and exact receipts, owner approval and actual transaction qualification remain outside code-only WP07."
-      }
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "§6.9 collection-scale automatic creation/maintenance, stable identities, original grants, provenance, independent publication and exact authority",
+          "source": "native/src/native_research_admission.rs::research_frozen_decisions/research_admit/research_renew_construction_queue; native/src/native_collection_source.rs::collection_prepare; native/src/native_collection.rs; native/src/native_collection_runner.rs",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Bounded persistence, interrupted recovery, selective maintenance, current census, exact signed conflict successor, no duplicate allocation",
+          "source": "native/src/operative/tasks_collection.rs::collection_resume_association/collection_recovery_frontier/collection_census; native/src/native_collection_external.rs::collection_external_association/collection_external_rebase; native/android/src/org/asterion/runtime/NexusCanonicalActions.java; native/android/src/org/asterion/runtime/NativeCollectionPane.java",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved.",
+      "finalCorrections": [
+        {
+          "commit": "2921877605a2a070534d5b7ef1ee74e88c9a7fbf",
+          "source": "native/src/operative/tasks_collection.rs::collection_recovery_frontier",
+          "correction": "Paged recovery finds retained paused association conflicts and can resume the exact already signed successor after an interrupted journal update."
+        },
+        {
+          "commit": "07250807e0c0823e8840de18e8559a60db1312bd",
+          "source": "native/android/src/org/asterion/runtime/NexusCanonicalActions.java",
+          "correction": "Do not release potentially reused provider snapshot capabilities in exact-revision reconciliation or refresh. Preserve existing exact terminal receipt and committed snapshot requirement."
+        }
+      ]
     },
     {
       "id": "WP07-PHONE",
@@ -851,7 +988,7 @@
         "§7",
         "§13"
       ],
-      "state": "finite-source-implementation-complete-unqualified",
+      "state": "assigned-source-closed-unqualified",
       "entryPoints": [
         "shared native session metering and cancellation",
         "existing native runtime resource and acceleration contracts",
@@ -937,13 +1074,38 @@
           "SM-S948B measured product execution, acquisition, memory/precision, cancellation and recovery. Synthetic hardware probes are not product acceptance."
         ],
         "implementedContinuation": "Concrete WP07-local phone resource, expiry and recovery corrections implemented. Actual shared acceleration integration and native package host scheduling qualification must be reconciled in WP09 with dedicated acceleration source and actual phone host grants."
-      }
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "Existing shared local native budgets, exact immutable original and candidate resources, cancellation, live grants, restart and bounded full-resolution inspection",
+          "source": "native/src/native_research.rs::verify_transport_text_extent; native/src/native_research_capture.rs; native/src/native_collection_runner.rs; native/src/native_corpus_assets.rs; native/android/src/org/asterion/runtime/PortraitReferenceWorkspace.java",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Reuse dedicated native SM8850 acceleration, storage-backed acquisition, worker/scratch and packaging contracts; integration and later qualification",
+          "source": "implementation/SM8850_NATIVE_ACCELERATION_WP09_HANDOFF.md at 335bc41b99907da518b38d95b6189cdd13837def",
+          "disposition": "wp09-integration"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved.",
+      "finalCorrections": [
+        {
+          "commit": "f3ee2a70f0f4038fe0974eabf04794ef9ba84abe",
+          "source": "native/src/native_research.rs::verify_transport_text_extent",
+          "correction": "Bounded scalar verification via the existing native metered read capability, cancellation, live rights and exact byte hashing."
+        },
+        {
+          "commit": "07250807e0c0823e8840de18e8559a60db1312bd",
+          "source": "native/android/src/org/asterion/runtime/NexusCanonicalActions.java",
+          "correction": "Preserve shared original snapshot grants until their actual provider lifetime ends."
+        }
+      ]
     }
   ],
   "handoff": {
-    "wp09Ready": false,
-    "reason": "All concrete remaining WP07-local items from the preceding finite continuation checklist now have source implementations and mapped entry points. Preserve the branch for WP09 source reconciliation. Final WP09 readiness is not certified: full normative obligation audit remains incomplete, actual cross-branch contracts and owner/partner enrollment have not been independently reconciled, and no build, test or device operation was authorized. ASRC-012 remains open. Do not invent additional universal synthesis or document-parser requirements; independently check any real missing source against the controlling specification.",
-    "latestImplementationHead": "406cc774498a8bdd6cdb269ab4ab5794606c4f14",
+    "wp09Ready": true,
+    "reason": "Assigned WP07-local A–F/PHONE source implementation closed for integration; no identified remaining local source item. WP09 must reconcile the actual source contracts and all integration obligations, not merely merge. Global normative completeness, actual compile/runtime and independent empirical acceptance are not certified; ASRC-012 remains open.",
+    "latestImplementationHead": "07250807e0c0823e8840de18e8559a60db1312bd",
     "qualificationDeferred": true,
     "sourceConflictPaths": [
       "native/src/native_program.rs",
@@ -975,6 +1137,12 @@
       "native/android/src/org/asterion/runtime/NativeCollectionPane.java",
       "native/android/src/org/asterion/runtime/NativeResearchPane.java"
     ],
-    "finiteSourceImplementationHandoffReady": true
+    "finiteSourceImplementationHandoffReady": true,
+    "exactSnapshotBoundary": "For committed external transactions require the exact authenticated committed revision and matching canonical entry/effect. Nexus must grant the required retained snapshot; absence of that snapshot is an explicit partner availability/reconciliation block, never permission to resend a committed action or overwrite canonical facts.",
+    "finalReviewLimitations": [
+      "Complete independent global Checkpoint 19 normative compliance is not certified by this source-only specialist handoff.",
+      "Exact specialist/provider, reviewer, source rights and actual host/partner grants remain integration/enrollment inputs; no fictitious grants or capabilities were inserted.",
+      "Build, execution and all empirical qualification remain unauthorized in this phase."
+    ]
   }
 }
