@@ -391,10 +391,20 @@ impl Asset{
                 bindings.push(resolved);
             }
         }
+        let mut light_curve_keys=0usize;
         let (portable_lighting,portable_camera)=if punctual||camera_candidate{
             check(c)?;
             let raw_document:Value=serde_json::from_slice(&raw[20..json_end])?;
-            let lights=if punctual{crate::owned_codec::direct_light_glb::read_scene_lights(&raw_document,raw,scene.index(),c)?}else{None};
+            let lights=if punctual{
+                light_curve_keys=crate::owned_codec::timed_light_glb::declared_key_extent(&raw_document,c)?;
+                let work=u64::try_from(light_curve_keys)?.checked_mul(256).ok_or("E_LIMIT: direct light decode work")?;
+                let memory=light_curve_keys.checked_mul(768).ok_or("E_LIMIT: retained direct light decode memory")?;
+                if work>budget.fragment_work||memory>budget.decoded_bytes{
+                    return Err("E_RESOURCE_EXHAUSTED: decoded light tracks and scene working state".into());
+                }
+                observed.set(observed.get().checked_add(work).ok_or("E_LIMIT: actual brightening track decode work")?);
+                crate::owned_codec::direct_light_glb::read_scene_lights(&raw_document,raw,scene.index(),c)?
+            }else{None};
             let camera=if camera_candidate{crate::owned_codec::view_camera_glb::read_scene_camera(&raw_document,raw,scene.index(),c)?}else{None};
             (lights,camera)
         }else{(None,None)};
@@ -406,6 +416,12 @@ impl Asset{
             portable_lighting.as_ref().is_none_or(|v|v["portableTimedRadiance"].as_array().is_none_or(Vec::is_empty)){
             return Err("E_BINDING: active native GLB read cannot ignore a required timed directional light".into());
         }
+        let mut light_admitted=budget.clone();
+        light_admitted.decoded_bytes=budget.decoded_bytes.checked_sub(light_curve_keys.checked_mul(768)
+            .ok_or("E_LIMIT: concurrent retained direct curve banks")?).ok_or("E_RESOURCE_EXHAUSTED: native asset and light banks")?;
+        light_admitted.fragment_work=budget.fragment_work.checked_sub(u64::try_from(light_curve_keys)?.checked_mul(256)
+            .ok_or("E_LIMIT: aggregate native asset direct light work")?).ok_or("E_RESOURCE_EXHAUSTED: native light decode work")?;
+        let budget=&light_admitted;
         let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],
             "portableDirectionalLighting":portable_lighting,"portableProductionCamera":portable_camera,"binary":origin["binary"],"scene":{"index":scene.index(),"name":scene.name()},
             "scenes":doc.scenes().map(|s|json!({"index":s.index(),"name":s.name()})).collect::<Vec<_>>(),

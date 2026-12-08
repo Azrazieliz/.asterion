@@ -32,6 +32,25 @@ pub(crate) fn pointer_slot(pointer:&str)->Result<Option<usize>>{
 }
 fn field(path:&Value)->Option<&str>{path["target"]["extensions"][POINTER]["pointer"].as_str()}
 
+/// Preflight actual light output extents before retaining decoded JSON
+/// curve banks. The full reader still verifies every sampler and buffer.
+pub(crate) fn declared_key_extent(document:&Value,c:&AtomicBool)->Result<usize>{
+    let mut total=0usize;
+    let animations=document["animations"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    for clip in animations{
+        for channel in list(&clip["channels"])?{
+            cancel_now(c)?;
+            let Some(pointer)=field(channel)else{continue};
+            if pointer_slot(pointer)?.is_none(){continue;}
+            let sample=list(&clip["samplers"])?.get(index(&channel["sampler"])?).ok_or("E_BINDING: admitted direct light sampler")?;
+            let count=index(&list(&document["accessors"])?.get(index(&sample["output"])?)
+                .ok_or("E_BINDING: admitted time-varying light accessor")?["count"])?;
+            if !(2..=4096).contains(&count){return Err("E_LIMIT: admitted direct light curve size".into());}
+            total=total.checked_add(count).filter(|v|*v<=32768).ok_or("E_LIMIT: admitted aggregate direct light key size")?;
+        }
+    }
+    Ok(total)
+}
 fn samples<'a>(doc:&Value,bin:&'a[u8],access:&Value,width:usize)->Result<(usize,&'a[u8])>{
     let a=list(&doc["accessors"])?.get(index(access)?).ok_or("E_BINDING: actual light key accessor")?;
     let count=index(&a["count"])?;
