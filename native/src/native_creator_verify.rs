@@ -259,8 +259,10 @@ impl NativeSession{
         let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
         if !contract.effects.is_empty(){return Err("E_EVALUATION: independent construction tasks cannot mutate candidates or external canonical state".into());}
         let original=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction");
-        let profile_export=child.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: candidate profile")?;
-        let profile=child.source.record("objects",&profile_export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual candidate profile record")?;
+        let profile=if task["inputBindings"].as_object().is_some_and(|m|m.values().any(|v|v.as_str().is_some_and(|p|p.starts_with("/candidateProfile/")))){
+            let export=child.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: candidate profile")?;
+            child.source.record("objects",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual candidate profile record")?
+        }else{Value::Null};
         let captured=json!({"candidateProfile":profile["payload"],"objective":state["request"]["objective"],"identity":state["request"]["identity"],"obligations":state["request"]["obligations"],
             "retained":original.map(|row|&row["native"]),"candidate":public_candidate(candidate)});
         let mut inputs=task["inputs"].clone();
@@ -308,10 +310,6 @@ impl NativeSession{
 
     pub(super) fn creator_review(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let evaluator=&configuration["evaluator"];let candidate=&state["candidate"];
-        let(mut reviewer,_memory)=self.creator_child(Path::new(operative::field(evaluator,"file")?),operative::field(evaluator,"revision")?,configuration,b,None)?;
-        if reviewer.source.namespace()!=evaluator["namespace"]||reviewer.source.namespace()==candidate["namespace"]||reviewer.source.namespace()==self.source.namespace(){
-            return Err("E_EVALUATION: actual candidate reviewer is not independently owned".into());
-        }
         let path=Path::new(operative::field(candidate,"candidateFile")?);
         let(hash,size)=store::digest_file(path,configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: reviewed file extent")?,b)?;
         if candidate["candidateSha256"]!=hash||candidate["candidateBytes"]!=size{return Err("E_STALE: actual candidate changed before final independent review".into());}
@@ -322,6 +320,10 @@ impl NativeSession{
             let profile=child.source.record("objects",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual independent Character profile record")?;
             original_preservation(state,&profile,b)?
         }else{Value::Null};
+        let(mut reviewer,_memory)=self.creator_child(Path::new(operative::field(evaluator,"file")?),operative::field(evaluator,"revision")?,configuration,b,None)?;
+        if reviewer.source.namespace()!=evaluator["namespace"]||reviewer.source.namespace()==candidate["namespace"]||reviewer.source.namespace()==self.source.namespace(){
+            return Err("E_EVALUATION: actual candidate reviewer is not independently owned".into());
+        }
         let handle=self.reviewer_candidate(&mut reviewer,reader,path,target(configuration,&state["request"])?,b)?;
         let request=json!({"derivative":state["request"]["derivative"],"identity":state["request"]["identity"],"mode":state["request"]["mode"],
             "expectedRevision":target(configuration,&state["request"])?["expectedRevision"],"authority":target(configuration,&state["request"])?["authority"],
