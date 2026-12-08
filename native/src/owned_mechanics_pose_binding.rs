@@ -171,6 +171,14 @@ fn observe_display_interval(path:&Path<'_>,coordinates:&[usize],b:&mut Budget,c:
 /// witness that traversed the entire interval, not a producer's declared
 /// frame count or an unrelated sample receipt.
 pub(crate) fn verify_continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    continuous_binding(timeline,certified,geometry,None,b,c)
+}
+pub(super) fn verify_event_intervals(timeline:&Value,certified:&Value,geometry:&Value,intervals:std::ops::Range<usize>,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    continuous_binding(timeline,certified,geometry,Some(intervals),b,c)
+}
+fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested:Option<std::ops::Range<usize>>,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let track=&timeline["coordinatePath"];
     let times=timeline["times"].as_array().filter(|v|v.len()>=2).ok_or("E_CLOCK: complete rendered coordinate path")?;
@@ -188,7 +196,12 @@ pub(crate) fn verify_continuous_binding(timeline:&Value,certified:&Value,geometr
     }
     let geometry_size=crate::native_program::value_bytes(geometry,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     let count=coordinates.len();
-    let direct=direct_world_coordinates(geometry,coordinates,b,c)?;
+    let full=requested.is_none();
+    let intervals=requested.unwrap_or(0..segments.len());
+    if intervals.start>=intervals.end||intervals.end>segments.len(){
+        return Err("E_BINDING: actual continuous certificate step interval extent".into());
+    }
+    let direct=if full{direct_world_coordinates(geometry,coordinates,b,c)?}else{Vec::new()};
     let mut maximum_display_conversion=0f64;
     let match_vectors=|a:&Value,z:&Value,b:&mut Budget|->Result<bool>{
         let a=a.as_array().filter(|v|v.len()==count).ok_or("E_BINDING: exact certified state vector")?;
@@ -199,7 +212,7 @@ pub(crate) fn verify_continuous_binding(timeline:&Value,certified:&Value,geometr
         }
         Ok(true)
     };
-    for index in 0..segments.len(){
+    for index in intervals.clone(){
         b.charge(geometry_size.checked_add(256).ok_or("E_LIMIT: mechanical surface binding verification work")?,c)?;
         let segment=&segments[index];let proof=&certified[index]["continuousVerification"];
         let path=&proof["path"];let collision=&proof["geometry"];
@@ -232,8 +245,10 @@ pub(crate) fn verify_continuous_binding(timeline:&Value,certified:&Value,geometr
         }
     }
     b.reserve(4096)?;
-    Ok(json!({"complete":true,"segments":segments.len(),"coordinates":count,
-        "scope":"every-retained-renderer-coordinate-polynomial-matches-its-independently-certified-solver-cell",
+    Ok(json!({"complete":true,"segments":intervals.len(),"coordinates":count,
+        "verifiedStepInterval":[intervals.start,intervals.end],"coversWholeTrajectory":full,
+        "scope":if full{"every-retained-renderer-coordinate-polynomial-matches-its-independently-certified-solver-cell"}
+            else{"exact-requested-world-event-segments-match-their-independently-certified-solver-cells"},
         "worldSurfaceTransformEquivalence":"requires-renderer-binding-and-separate-surface-observation",
         "directWorldDisplay":{"fullIntervalCoordinates":direct.len(),"maximumBinary32CastErrorMetres":
             (!direct.is_empty()).then_some(maximum_display_conversion),"pathEvaluatorRoundoffIncluded":false,"indirectSkinningIncluded":false},

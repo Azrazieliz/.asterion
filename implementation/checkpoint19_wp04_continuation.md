@@ -1352,6 +1352,13 @@ continuation. No other branch is merged or changed.
   each individual continuous verification remain independent. Future
   resume fixture not executed.
 
+- E04's independent spatial event observer now rebinds the exact
+  requested clock/solver interval subset rather than repeatedly running
+  every unrelated geometry check for each staged event. Whole renderer
+  trajectory verification remains mandatory and separate. A missing
+  certificate inside the requested event still fails. Future source
+  fixture not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

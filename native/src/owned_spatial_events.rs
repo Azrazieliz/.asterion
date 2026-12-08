@@ -288,11 +288,26 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
         return Err("E_BINDING: exact metre-based mechanical event surface authority".into());
     }
     let times=timeline["times"].as_array().filter(|v|v.len()>=2).ok_or("E_CLOCK: retained spatial event timeline")?;
-    // This private operation receives actual computed frames from the E04
-    // producer. Reuse the independent trajectory/geometry observer to reject
-    // unrelated continuous proofs before reading the event anchors.
+    // The full renderer path is already verified for native production.
+    // Rebind the actual independent certificate for the requested event
+    // extent as well, without re-reading all other curves on every staged
+    // sequence. Check the full cheap exact-clock order before binary search.
+    for pair in times.windows(2){
+        b.charge(16,c)?;
+        if cmp(ratio(&pair[0])?,ratio(&pair[1])?)!=Ordering::Less{
+            return Err("E_CLOCK: exact event path clocks must be strictly sorted".into());
+        }
+    }
+    let mut first_step=times.len();let mut end_step=0;
+    for request in requests{
+        let windows=request["windows"].as_array().filter(|w|w.len()==PHASES.len()).ok_or("E_CLOCK: exact ordered event windows")?;
+        for window in windows{
+            first_step=first_step.min(boundary(times,&window["start"],b,c)?);
+            end_step=end_step.max(boundary(times,&window["end"],b,c)?);
+        }
+    }
     let live=b.live_bytes;
-    let proof=pose_binding::verify_continuous_binding(timeline,&inputs["certified"],geometry,b,c);
+    let proof=pose_binding::verify_event_intervals(timeline,&inputs["certified"],geometry,first_step..end_step,b,c);
     b.live_bytes=live;
     drop(proof?);
     let states=track["states"].as_array().ok_or("E_BINDING: spatial event states")?;
@@ -373,6 +388,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
     }
     Ok(json!({"complete":results.iter().all(|r|r["complete"]==true),"sequences":results,
         "scope":"certified-world-face-anchor-distance-band-traversal-and-hold",
+        "independentlyReboundSolverStepExtent":[first_step,end_step],
         "contactLoadOrGraspProved":false,"rasterVisibilityProved":false,"empiricalAcceptance":"pending"}))
 }
 
@@ -414,6 +430,22 @@ mod tests{
         observe(&json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12,
             "continuous":{"maximumIntervals":2048,"maximumDepth":16,"minimumParameterWidth":0.00001}}),
             request,&mut Budget::new(1<<24,1<<25),&AtomicBool::new(false))
+    }
+    #[test]
+    fn unrelated_tail_does_not_repeat_full_solver_proof_for_a_requested_event_sequence(){
+        let mut actual=input(0.);
+        actual["timeline"]["times"].as_array_mut().unwrap().push(time(6));
+        actual["timeline"]["duration"]=time(6);
+        let last=actual["timeline"]["coordinatePath"]["states"][5].clone();
+        actual["timeline"]["coordinatePath"]["states"].as_array_mut().unwrap().push(last);
+        actual["timeline"]["coordinatePath"]["segments"].as_array_mut().unwrap().push(json!({
+            "startTime":5.,"dt":1.,"sourceClock":{"start":time(5),"end":time(6),"units":"s"}}));
+        actual["certified"].as_array_mut().unwrap().push(Value::Null);
+        let result=check(&actual).unwrap();
+        assert_eq!(result["complete"],true);
+        assert_eq!(result["independentlyReboundSolverStepExtent"],json!([0,5]));
+        actual["certified"][4]=Value::Null;
+        assert!(check(&actual).is_err());
     }
     #[test]
     fn actual_certified_transformed_face_drives_nonlinear_spatial_event_relation(){
