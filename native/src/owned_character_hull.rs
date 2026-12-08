@@ -20,7 +20,7 @@ fn normal(a:Point)->Option<Point>{let n=a[0].hypot(a[1]).hypot(a[2]);(n.is_finit
 fn block(g:Grid,linear:usize)->Grid{[linear%g[0],linear/g[0]%g[1],linear/g[0]/g[1]]}
 fn index(g:Grid,p:Grid)->usize{(p[2]*g[1]+p[1])*g[0]+p[0]}
 
-struct View<'a>{width:usize,height:usize,matrix:Matrix,integral:Vec<u64>,silhouette:Vec<bool>,source:&'a str,heldout:bool}
+struct View<'a>{width:usize,height:usize,matrix:Matrix,integral:Vec<u64>,silhouette:Vec<bool>,front_depth:Option<Vec<Option<f64>>>,source:&'a str,heldout:bool}
 impl View<'_>{
     fn area(&self,[x0,y0,x1,y1]:[usize;4])->u64{
         let pitch=self.width+1;
@@ -28,6 +28,22 @@ impl View<'_>{
             (self.integral[y1*pitch+x0]-self.integral[y0*pitch+x0])
     }
 }
+fn free_space(view:&View<'_>,bounds:[usize;4],distant:f64,margin:f64,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(depth)=&view.front_depth else{return Ok(false);};
+    let [x0,y0,x1,y1]=bounds;
+    for y in y0..y1{
+        b.charge(u64::try_from(x1-x0)?.checked_mul(4).ok_or("E_LIMIT: actual certified free-space comparison")?,c)?;
+        for observed in &depth[y*view.width+x0..y*view.width+x1]{
+            let Some(lower)=observed else{return Ok(false);};
+            // Every pixel intersected by the outward cell footprint must
+            // independently establish empty space before its actual first hit.
+            let roundoff=(lower.abs()+distant.abs())*(8.*f64::EPSILON)+8.*f64::MIN_POSITIVE;
+            if !(*lower-distant>margin+roundoff){return Ok(false);}
+        }
+    }
+    Ok(true)
+}
+
 fn projection(matrix:&Matrix,p:Point)->[f64;3]{
     std::array::from_fn(|r|matrix[r][3]+(0..3).map(|k|p[k]*matrix[r][k]).sum::<f64>())
 }
@@ -51,12 +67,13 @@ fn projection_enclosure(matrix:&Matrix,p:Point)->Option<[[f64;2];3]>{
     Some(bounds)
 }
 
-fn projection_box(view:&View<'_>,base:Point,cell:f64,near:f64,margin:f64)->Option<[usize;4]>{
-    let mut lo=[f64::INFINITY;2];let mut hi=[f64::NEG_INFINITY;2];
+fn projection_box(view:&View<'_>,base:Point,cell:f64,near:f64,margin:f64)->Option<([usize;4],f64)>{
+    let mut lo=[f64::INFINITY;2];let mut hi=[f64::NEG_INFINITY;2];let mut maximum_depth=f64::NEG_INFINITY;
     for ordinal in 0..8{
         let p=std::array::from_fn(|k|base[k]+if ordinal&(1<<k)==0{0.}else{cell});
         let h=projection_enclosure(&view.matrix,p)?;
         if h[2][0]<=near{return None;}
+        maximum_depth=maximum_depth.max(h[2][1]);
         for k in 0..2{
             for numerator in h[k]{for denominator in h[2]{
                 let u=numerator/denominator;if !u.is_finite(){return None;}
@@ -71,7 +88,7 @@ fn projection_box(view:&View<'_>,base:Point,cell:f64,near:f64,margin:f64)->Optio
     let x0=(lo[0]-margin).floor();let y0=(lo[1]-margin).floor();
     let x1=(hi[0]+margin).floor()+1.;let y1=(hi[1]+margin).floor()+1.;
     if x0<0.||y0<0.||x1>view.width as f64||y1>view.height as f64{return None;}
-    Some([x0 as usize,y0 as usize,x1 as usize,y1 as usize])
+    Some(([x0 as usize,y0 as usize,x1 as usize,y1 as usize],maximum_depth))
 }
 fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<View<'a>>{
     if v["schema"]!="asterion.character-calibrated-silhouette/1"||v["completeSilhouette"]!=true||
@@ -106,8 +123,30 @@ fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,b:&mut Budget,c:&AtomicBool)
         }
     }
     let rows=values(&v["camera"],3)?;
+    let matrix:Matrix=[tuple(&rows[0])?,tuple(&rows[1])?,tuple(&rows[2])?];
+    let front_depth=match v.get("frontDepth").filter(|row|!row.is_null()){
+        None=>None,
+        Some(depth)=>{
+            if depth["schema"]!="asterion.calibrated-front-depth/1"||depth["unit"]!="m"||
+                depth["frame"]!=v["frame"]||depth["captureRoot"]!=v["evidenceRoot"]||
+                depth["kind"]!="first-visible-axial-depth-lower-bound"||
+                ((0..3).map(|k|matrix[2][k].powi(2)).sum::<f64>()-1.).abs()>1e-8{
+                return Err("E_EVIDENCE: first-hit depth must bind the same signed metric camera and capture".into());
+            }
+            let values=values(&depth["values"],pixels)?;
+            let workspace=u64::try_from(pixels)?.checked_mul(std::mem::size_of::<Option<f64>>()as u64)
+                .ok_or("E_LIMIT: actual registered depth array")?;
+            b.reserve(workspace)?;
+            let mut observed=Vec::new();observed.try_reserve_exact(pixels)?;
+            for row in values.chunks(4096){
+                b.charge(u64::try_from(row.len())?.checked_mul(8).ok_or("E_LIMIT: registered depth work")?,c)?;
+                for v in row{observed.push(if v.is_null(){None}else{Some(positive(v)?)});}
+            }
+            Some(observed)
+        }
+    };
     let heldout=match v["partition"].as_str(){Some("fit")=>false,Some("heldout")=>true,_=>return Err("E_EVIDENCE: explicit view partition".into())};
-    Ok(View{width,height,matrix:[tuple(&rows[0])?,tuple(&rows[1])?,tuple(&rows[2])?],integral,silhouette,source,heldout})
+    Ok(View{width,height,matrix,integral,silhouette,front_depth,source,heldout})
 }
 fn unresolved(reason:&str,context:Value)->Value{
     json!({"state":"unresolved","reason":reason,"details":context,"canonicalMutation":false,"representation":null})
@@ -205,6 +244,7 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
         return Err("E_EVIDENCE: independent heldout silhouette lineage is missing or reused".into());
     }
     b.reserve(u64::try_from(views.len())?.checked_mul(64).ok_or("E_LIMIT: actual fit camera direction scratch")?)?;
+    let free_margin=if views.iter().any(|v|v.front_depth.is_some()){positive(&policy["minimumFreeSpaceSeparationMetres"])?}else{0.};
     let center=std::array::from_fn(|k|origin[k]+(grid[k]as f64*cell)*0.5);
     let directions=views.iter().filter(|v|!v.heldout).filter_map(|v|centre_ray(&v.matrix,center,near)).collect::<Vec<_>>();
     let mut calibrated=false;
@@ -214,14 +254,15 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     if !calibrated{return Ok(unresolved("unidentifiable-fit-camera-baseline",Value::Null));}
     b.reserve(u64::try_from(cells)?.checked_mul(4).ok_or("E_LIMIT: actual silhouette cell states")?)?;
     let position=|p:Grid|->Point{std::array::from_fn(|k|origin[k]+p[k]as f64*cell)};
-    let mut possible=vec![true;cells];let mut unresolved_cells=0usize;
+    let mut possible=vec![true;cells];let mut unresolved_cells=0usize;let mut free_carved=0usize;
     for (i,keep) in possible.iter_mut().enumerate(){
         let base=position(block(grid,i));let mut covered=false;
         for v in views.iter().filter(|v|!v.heldout){
             b.charge(448,c)?;
-            if let Some(bounds)=projection_box(v,base,cell,near,margin){
+            if let Some((bounds,distant))=projection_box(v,base,cell,near,margin){
                 covered=true;
                 if v.area(bounds)==0{*keep=false;break;}
+                if free_space(v,bounds,distant,free_margin,b,c)?{*keep=false;free_carved+=1;break;}
             }
         }
         if *keep&&!covered{unresolved_cells+=1;}
@@ -244,9 +285,14 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
         b.reserve(bytes)?;let mut projected=vec![false;size];
         for (i,_) in possible.iter().enumerate().filter(|(_,keep)|**keep){
             b.charge(448,c)?;
-            let Some([x0,y0,x1,y1])=projection_box(v,position(block(grid,i)),cell,near,margin)else{
+            let Some((bounds,distant))=projection_box(v,position(block(grid,i)),cell,near,margin)else{
                 return Ok(unresolved("heldout-cannot-observe-possible-surface",json!({"source":v.source})));
             };
+            if free_space(v,bounds,distant,free_margin,b,c)?{
+                return Ok(unresolved("hull-cell-enters-independently-observed-heldout-free-space",
+                    json!({"source":v.source,"cell":block(grid,i)})));
+            }
+            let [x0,y0,x1,y1]=bounds;
             for y in y0..y1{b.charge(u64::try_from(x1-x0)?,c)?;projected[y*v.width+x0..y*v.width+x1].fill(true);}
         }
         b.charge(bytes.checked_mul(4).ok_or("E_LIMIT: heldout silhouette compare work")?,c)?;
@@ -292,7 +338,7 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     let qualified_mesh=defect.is_none();
     b.reserve(4096)?;
     Ok(json!({"state":"inferred-supported-envelope","canonicalMutation":false,"heldout":checks,
-        "representation":{"frame":frame,"units":"m","component":component,
+        "freeSpaceCarvedCells":free_carved,"representation":{"frame":frame,"units":"m","component":component,
             "vertices":qualified_mesh.then_some(vertices),"triangles":qualified_mesh.then_some(triangles),
             "cellMetres":cell,"origin":origin,"grid":grid,"possibleCells":occupied,
             "epistemic":"silhouette-constrained-outer-envelope; concavities and voxel occupancy are not observed",
@@ -401,6 +447,18 @@ mod tests{
         let overlap=compare_components(&input,&mut b,&c).unwrap();
         assert_eq!(overlap["state"],"possible-envelope-overlap");
         assert_eq!(overlap["sharedCells"],1);
+    }
+
+
+    #[test]
+    fn metric_first_hit_carves_only_when_all_pixels_independently_prove_empty_space(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let mut view=View{width:3,height:2,matrix:[[0.;4];3],integral:vec![],silhouette:vec![],
+            front_depth:Some(vec![Some(5.),Some(6.),Some(7.),Some(5.),Some(6.),Some(7.)]),source:"actual-depth",heldout:false};
+        assert!(free_space(&view,[0,0,3,2],4.,0.1,&mut b,&c).unwrap());
+        assert!(!free_space(&view,[0,0,3,2],4.95,0.1,&mut b,&c).unwrap());
+        view.front_depth.as_mut().unwrap()[4]=None;
+        assert!(!free_space(&view,[0,0,3,2],4.,0.1,&mut b,&c).unwrap());
     }
 
 }

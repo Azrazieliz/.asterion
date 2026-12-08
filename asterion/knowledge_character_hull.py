@@ -75,6 +75,11 @@ def install_silhouette_hull(assembly, character, authorized):
         policy[key]=finite(source.get(key))
         if policy[key]<=0 or key in ("minimumRaySeparationSine","minimumHeldoutCoverage","maximumHeldoutOverfill") and policy[key]>1:
             fail("invalid_character_hull","Actual view comparison needs calibrated positive bounds")
+    if "minimumFreeSpaceSeparationMetres" in source:
+        margin=finite(source["minimumFreeSpaceSeparationMetres"])
+        if margin<=0:
+            fail("invalid_character_hull","Front-depth witnesses require calibrated positive free-space separation")
+        policy["minimumFreeSpaceSeparationMetres"]=margin
     maximum=source.get("maximumComponents",1)
     if type(maximum) is not int or maximum<=0:
         fail("invalid_character_hull","The simultaneous envelope count needs an owned positive bound")

@@ -569,6 +569,13 @@ continuation. No other branch is merged or changed.
   Same-facing overlaps and thick patches remain unresolved, and the receipt
   explicitly denies proof of continuous load transfer.
 
+- K01 metric hull witnesses may now carry registered first-hit axial
+  depth lower bounds from the same signed capture. Cells are cut only when
+  their entire conservative footprint lies in measured free space; missing
+  depth never authorizes a cut. Independent held-out free space can reject
+  a candidate without moving it. This recovers observed concavity support,
+  not hidden occluded geometry or complete reflectance.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
