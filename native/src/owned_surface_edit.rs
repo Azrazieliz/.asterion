@@ -340,6 +340,18 @@ fn local_refinement(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Res
         "authority":"pinned-prior-native-surface"}))
 }
 
+pub(crate) fn verify_decoded_cut_attachments(cut:&Value,part:&Value,positions:&[Value],ids:&[Vec<usize>],weights:&[Vec<f64>],
+    joints:&[Value],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if cut["schema"]=="asterion.native-convex-solid-trim/1"{
+        for plane in rows(cut,"planes")?{
+            halfspace_trim::observe_decoded_cap_skin(plane,part,positions,ids,weights,joints,b,c)?;
+        }
+    }else{
+        halfspace_trim::observe_decoded_cap_skin(cut,part,positions,ids,weights,joints,b,c)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_reopened_trim(cut:&Value,component:&Value,positions:&[Value],indices:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if cut["schema"]=="asterion.native-contained-solid-difference/1"{
         contained_void::verify_reopened(cut,component,positions,indices,b,c)

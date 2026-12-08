@@ -111,6 +111,58 @@ fn normalized_skin(part:&Value,v:usize,joints:usize,b:&mut Budget,c:&AtomicBool)
     if (sum-1.).abs()>1e-8{return Err("E_EVIDENCE: actual skin is not a partition".into());}
     Ok(skin)
 }
+fn cap_joint(cap:&Value)->Result<Option<(usize,&str)>>{
+    let Some(binding)=cap.get("rigAttachment").filter(|v|!v.is_null())else{return Ok(None);};
+    if binding["schema"]!="asterion.native-single-joint-trim-cap/1"||binding.as_object().is_none_or(|v|v.len()!=3){
+        return Err("E_TYPE: exact one-joint material cap attachment".into());
+    }
+    let joint=binding["joint"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual single cap joint identity")?;
+    Ok(Some((count(&binding["jointIndex"])?,joint)))
+}
+fn require_cap_skin(part:&Value,v:usize,joint:usize,joints:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let live=b.live_bytes;
+    let valid=normalized_skin(part,v,joints,b,c).map(|skin|skin.len()==1&&skin.get(&(joint as u64))==Some(&1.));
+    b.live_bytes=live;
+    if !valid?{
+        return Err("E_SCOPE: every actual cap and clipped seam point must carry the same exact one-joint skin law".into());
+    }
+    Ok(())
+}
+fn remap_rig(rig:&mut Value,component:&str,part:&Value,replacement:&Value,new_index:&BTreeMap<usize,usize>,used:&BTreeSet<usize>,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let original=rows(part,"vertices")?.len();
+    let remap=|row:&mut Value|->Result<()>{
+        let old=count(&row["vertex"])?;
+        if old>=original{return Err("E_BINDING: retained original rig witness exceeds its actual vertex domain".into());}
+        let new=new_index.get(&old).ok_or("E_SCOPE: trim would remove an independently pinned rig anchor or weight seed")?;
+        row["vertex"]=json!(new);Ok(())
+    };
+    for anchor in rig["jointAnchors"].as_array_mut().ok_or("E_BINDING: actual joint anchor authority")?{
+        b.charge(16,c)?;
+        if anchor["component"]!=component{continue;}
+        for sample in anchor["samples"].as_array_mut().ok_or("E_BINDING: actual editable semantic joint samples")?{b.charge(16,c)?;remap(sample)?;}
+    }
+    for entry in rig["components"].as_array_mut().ok_or("E_BINDING: actual retained rig component authority")?{
+        b.charge(16,c)?;
+        if entry["component"]!=component{continue;}
+        if nonempty(&entry["support"]){
+            let former=rows(entry,"support")?;
+            if former.len()!=original{return Err("E_BINDING: actual retained source skin support extent".into());}
+            let native=rows(replacement,"joint_indices")?;
+            let mut mapped=Vec::new();mapped.try_reserve_exact(used.len())?;
+            for &old in used{
+                b.charge(24,c)?;
+                let row=if old<original{former.get(old)}else{native.get(*new_index.get(&old).ok_or("E_BINDING: actual new cut support")?)};
+                mapped.push(row.ok_or("E_BINDING: actual retained skin support")?.clone());
+            }
+            entry["support"]=Value::Array(mapped);
+        }
+        if nonempty(&entry["seeds"]){
+            for seed in entry["seeds"].as_array_mut().ok_or("E_BINDING: actual retained skin seed authority")?{b.charge(16,c)?;remap(seed)?;}
+        }
+    }
+    Ok(())
+}
 fn orient(parent:[Point;3],child:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<()>{
     for encoded in [false,true]{
         let cast=|p:Point|if encoded{f32d(p)}else{p};
@@ -207,23 +259,29 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
         .and_then(|v|v.checked_add(u64::try_from(max_new).ok()?.checked_mul(4096)?)).ok_or("E_LIMIT: actual admitted trim workspaces")?;
     b.reserve(workspace)?;
     let skinned=nonempty(&part["weights"])||nonempty(&part["joint_indices"]);
-    if cap.is_some()&&skinned{return Err("E_CAPABILITY: scoped solid trim closure currently requires a rigid native component with no deforming cap".into());}
+    let attachment=cap_joint(&cut["cap"])?;
+    if cap.is_some()&&(skinned!=attachment.is_some()){
+        return Err("E_CAPABILITY: an articulated trim cap needs explicit one-joint attachment over the whole actual cut seam".into());
+    }
     if skinned&&(rows(part,"weights")?.len()!=n||rows(part,"joint_indices")?.len()!=n){
         return Err("E_EVIDENCE: complete exact original skin rows".into());
     }
-    let revised_rig=rig.clone();
+    let rig_bytes=crate::native_program::value_bytes(rig,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(rig_bytes.checked_mul(3).ok_or("E_LIMIT: retained editable rig lineage scratch")?)?;
+    let mut revised_rig=rig.clone();
     if !rig.is_object(){return Err("E_SCOPE: exact prior rig scope must be retained".into());}
-    for anchor in rows(rig,"jointAnchors")?{
-        if anchor["component"]==name{return Err("E_CAPABILITY: selected trim component has an attached dense original joint anchor".into());}
+    let joints=rows(source,"joints")?;
+    let joint_count=joints.len();
+    if let Some((index,joint))=attachment{
+        if joints.get(index).is_none_or(|row|row["id"]!=joint){
+            return Err("E_BINDING: exact cap attachment joint no longer matches the original pose palette".into());
+        }
     }
-    let joint_count=source["joints"].as_array().map_or(0,Vec::len);
     if joint_count>0{
         let mut found=false;
         for row in rows(rig,"components")?{
             if row["component"]!=name{continue;}
-            if found||nonempty(&row["support"])||nonempty(&row["seeds"]){
-                return Err("E_CAPABILITY: immutable selected component has dense original rig supports not remapped by trim".into());
-            }
+            if found{return Err("E_SCOPE: one actual rig applicability row per trim component".into());}
             if skinned&&row["mode"]!="articulated"||!skinned&&row["mode"]!="rigid-independent"{
                 return Err("E_SCOPE: native rig applicability conflicts with actual local surface".into());
             }
@@ -332,6 +390,10 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
                             if u!=v{return Err("E_CAPABILITY: trim crossing edge has incompatible posed influence fields".into());}
                             Some(u)
                         }else{None};
+                        if let Some((joint,_))=attachment{
+                            require_cap_skin(part,a,joint,joint_count,b,c)?;
+                            require_cap_skin(part,z,joint,joint_count,b,c)?;
+                        }
                         let top=if let Some((id,old,origins,previous_skin))=cut_topology.get(&e){
                             if *old!=x||*origins!=source_ancestry||previous_skin!=&skin{
                                 return Err("E_INTEGRITY: atlas aliases disagree on the actual native cut point, source ancestry or skin".into());
@@ -461,8 +523,14 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
             b.charge(24,c)?;
             let p=vector::<3>(&row["point"])?;let uv=vector::<2>(&row["uv"])?;
             let topo=uid(&row["topology"])?;let uv_id=uid(&row["uvId"])?;
-            let provenance=rows(&replacement,"sourceVertexWeights")?.get(count(&row["renderSource"])?)
+            let reference=count(&row["renderSource"])?;
+            let provenance=rows(&replacement,"sourceVertexWeights")?.get(reference)
                 .ok_or("E_BINDING: original cut-edge provenance for constructed cap vertex")?.clone();
+            if let Some((joint,_))=attachment{
+                require_cap_skin(&replacement,reference,joint,joint_count,b,c)?;
+                replacement["joint_indices"].as_array_mut().ok_or("E_BINDING: editable cap joint vertices")?.push(json!([joint]));
+                replacement["weights"].as_array_mut().ok_or("E_BINDING: editable cap skin vertices")?.push(json!([1.]));
+            }
             for (key,value) in [("vertices",row["point"].clone()),("uv",row["uv"].clone()),("normals",row["normal"].clone()),
                 ("topologyVertices",row["topology"].clone()),("uvVertices",row["uvId"].clone()),("sourceVertexWeights",provenance)]{
                 replacement[key].as_array_mut().ok_or("E_INTEGRITY: editable retained cap array")?.push(value);
@@ -483,6 +551,7 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
         }
         for path in &mut paths{path["capCreated"]=json!(true);}
         cap_receipt=cap.receipt;
+        if attachment.is_some(){cap_receipt["actualRigidJointAttachment"]=cut["cap"]["rigAttachment"].clone();}
         actual
     }else{boundary_weld::topology_numbers(&side_edges,final_topology.len(),b,c)?.0};
     let mut updated_requirement=requirements.clone();
@@ -522,6 +591,7 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
         let rows=rows(&replacement,key)?;
         replacement[key]=json!(used.iter().map(|&i|&rows[i]).collect::<Vec<_>>());
     }
+    remap_rig(&mut revised_rig,name,part,&replacement,&new_index,&used,b,c)?;
     replacement["triangles"]=json!(output_faces.iter().map(|f|(*f).map(|i|new_index[&i])).collect::<Vec<_>>());
     if part.get("faces").is_some(){replacement["faces"]=replacement["triangles"].clone();}
     replacement["topologyFaces"]=json!(final_topology);
@@ -539,6 +609,29 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
             "retainedRenderIndicesBeforeAfter":prior_to_output,"cutPaths":paths,"originalTopology":before,"revisedTopology":after,"capCreated":cap.is_some()&&!shell_exclusion,
             "wholeClosedShellExclusion":shell_exclusion,"constructedCap":cap_receipt}],
         "untargetedState":"extant render coordinates, topology/UV identities and covering source evidence preserved","authority":"pinned-prior-native-surface"}))
+}
+
+pub(super) fn observe_decoded_cap_skin(cut:&Value,part:&Value,positions:&[Value],ids:&[Vec<usize>],weights:&[Vec<f64>],
+    joints:&[Value],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let Some((index,joint))=cap_joint(&cut["cap"])?else{return Ok(());};
+    let label=&cut["cap"]["faceLabel"];
+    let labels=rows(part,"faceLabels")?;
+    if !labels.iter().any(|v|v==label){return Ok(());}
+    if joints.get(index).is_none_or(|row|row["id"]!=joint)||ids.len()!=positions.len()||weights.len()!=positions.len(){
+        return Err("E_EXPORT: actual decoded cap attachment palette or vertex extent changed".into());
+    }
+    let plane=Plane::parse(cut)?;
+    let mut observed=0usize;
+    for (i,p) in positions.iter().enumerate(){
+        b.charge(16,c)?;
+        if plane.side(vector::<3>(p)?,0.,b,c)?.0!=Ordering::Equal{continue;}
+        if ids[i].as_slice()!=[index]||weights[i].as_slice()!=[1.]{
+            return Err("E_EXPORT: actual decoded cap or seam no longer moves under exactly one shared joint".into());
+        }
+        observed+=1;
+    }
+    if observed<3{return Err("E_EXPORT: actual decoded articulated cap has no retained planar seam".into());}
+    Ok(())
 }
 
 /// Re-enumerate the cut from independently decoded positions and indices.
@@ -733,6 +826,52 @@ mod tests{
         let last=indices.len();indices.swap(last-1,last-2);
         assert!(verify_reopened(cut,mesh,&decoded,&indices,&mut b,&c).is_err());
     }
+    #[test]
+    fn exact_articulated_cap_keeps_its_real_one_joint_seam_and_remaps_pinned_rig_evidence(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<27);let mut request=rigid_closed_cube();
+        request["source"]["joints"]=json!([{"id":"seam-root","translation":[0.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]}]);
+        request["source"]["inverse_bind_matrices"]=json!([[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]]);
+        let body=&mut request["source"]["components"][0];
+        let positions=rows(body,"vertices").unwrap();
+        let size=positions.len();
+        let kept=positions.iter().position(|v|v[0].as_f64().unwrap()<0.).unwrap();
+        let lost=positions.iter().position(|v|v[0].as_f64().unwrap()>0.).unwrap();
+        body["joint_indices"]=json!(vec![[0usize];size]);body["weights"]=json!(vec![[1.];size]);
+        request["rigRequirements"]["components"]=json!([{"component":"surface","mode":"articulated",
+            "support":vec![[0usize];size],"seeds":[{"vertex":kept,"joints":[0],"weights":[1.]}]}]);
+        request["rigRequirements"]["jointAnchors"]=json!([{"component":"surface","joint":0,"samples":[{"vertex":kept,"weight":1.}]}]);
+        request["scope"]["halfspace"]["cap"]["rigAttachment"]=json!({
+            "schema":"asterion.native-single-joint-trim-cap/1","jointIndex":0,"joint":"seam-root"});
+        let result=super::super::apply(&request,&mut b,&c).unwrap();
+        let mesh=&result["asset"]["components"][0];
+        let rig=&result["rigRequirements"];
+        let anchor=rig["jointAnchors"][0]["samples"][0]["vertex"].as_u64().unwrap() as usize;
+        assert_eq!(mesh["vertices"][anchor],request["source"]["components"][0]["vertices"][kept]);
+        assert_eq!(rig["components"][0]["seeds"][0]["vertex"],anchor);
+        assert_eq!(rows(&rig["components"][0],"support").unwrap().len(),rows(mesh,"vertices").unwrap().len());
+        assert_eq!(result["topologyChanges"][0]["constructedCap"]["actualRigidJointAttachment"]["joint"],"seam-root");
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
+        let export=crate::owned_codec::encode(&codec,&json!({"media":result["asset"]}),&mut b,&c).unwrap();
+        let decode=crate::owned_codec::decode(&codec,&json!({"bytes":export["bytes"]}),&mut b,&c).unwrap();
+        let decoded=&decode["parts"][0];
+        let positions=rows(decoded,"vertices").unwrap();
+        let mut ids=Vec::new();let mut weights=Vec::new();
+        for (row,w) in rows(decoded,"joints").unwrap().iter().zip(rows(decoded,"weights").unwrap()){
+            let mut active=Vec::new();let mut physical=Vec::new();
+            for (i,k) in row.as_array().unwrap().iter().zip(w.as_array().unwrap()){
+                if k.as_f64().unwrap()>0.{active.push(i.as_u64().unwrap() as usize);physical.push(k.as_f64().unwrap());}
+            }
+            ids.push(active);weights.push(physical);
+        }
+        let joints=rows(&request["source"],"joints").unwrap();
+        observe_decoded_cap_skin(&request["scope"]["halfspace"],mesh,positions,&ids,&weights,joints,&mut b,&c).unwrap();
+        let on_plane=positions.iter().position(|v|v[0].as_f64()==Some(0.)).unwrap();
+        weights[on_plane][0]=0.999999;
+        assert!(observe_decoded_cap_skin(&request["scope"]["halfspace"],mesh,positions,&ids,&weights,joints,&mut b,&c).is_err());
+        request["rigRequirements"]["jointAnchors"][0]["samples"][0]["vertex"]=json!(lost);
+        assert!(super::super::apply(&request,&mut b,&c).is_err());
+    }
+
     #[test]
     fn hollow_commensurate_solid_intersection_closes_both_seams_without_filling_the_void(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);let mut request=rigid_closed_cube();

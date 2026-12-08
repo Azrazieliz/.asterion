@@ -113,6 +113,7 @@ pub(in crate::owned_surface_edit) fn apply_convex(source:&Value,scope:&Value,req
         let baseline=b.live_bytes;
         let existing=state.as_ref().map_or(source,|v|&v["asset"]);
         let current_requirements=state.as_ref().map_or(requirements,|v|&v["surfaceRequirements"]);
+        let current_rig=state.as_ref().map_or(rig,|v|&v["rigRequirements"]);
         let actual=component(existing,name,b,c)?;
         let label=cut["cap"]["faceLabel"].as_str().ok_or("E_BINDING: actual newly constructed convex face role")?;
         let (affected,roles)=propose(actual,cut,&authorized,b,c)?;
@@ -132,7 +133,7 @@ pub(in crate::owned_surface_edit) fn apply_convex(source:&Value,scope:&Value,req
         cut["affectedFaces"]=json!(&affected);
         let scope=json!({"schema":"asterion.surface-correction/1","mode":"trim-halfspace","maximumInsertedVertices":maximum_total-inserted,
             "regions":[{"component":name,"faceLabels":&roles}],"halfspace":&cut});
-        let mut outcome=apply_internal(existing,&scope,current_requirements,rig,false,b,c)?;
+        let mut outcome=apply_internal(existing,&scope,current_requirements,current_rig,false,b,c)?;
         let proposed_count=count(&outcome["insertedVertices"])?;
         inserted=inserted.checked_add(proposed_count).filter(|v|*v<=maximum_total).ok_or("E_LIMIT: retained convex trim total insertion count")?;
         let cap_row=outcome["topologyChanges"].as_array_mut().and_then(|v|v.pop()).ok_or("E_INVARIANT: actual convex plane edit receipt")?;

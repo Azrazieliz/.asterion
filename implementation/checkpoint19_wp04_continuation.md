@@ -1824,6 +1824,14 @@ continuation. No other branch is merged or changed.
   admitted intervals, and refuses singular branches. It does not infer
   cross-knot impulses or forces. Future fixtures were authored, not run.
 
+- Native cap construction now supports a signed single-joint seam
+  on an otherwise articulated component. The clipped side and
+  constructed cap retain the same exact skin law, and the independent
+  conventional reopen checks actual joint indices and unit weights.
+  Existing rig seeds/semantic anchors are remapped to identical
+  retained vertices, not dropped. Mixed-joint deforming caps and
+  arbitrary deformations remain open. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

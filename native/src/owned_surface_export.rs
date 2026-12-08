@@ -400,6 +400,9 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 for(&id,&weight)in ids.iter().zip(weights){b.charge(2,c)?;if (weight-*expected_nonzero.get(&id).ok_or("E_EXPORT: unexpected skin joint")?).abs()>weight_error{return Err("E_EXPORT: actual decoded skin influence changed".into());}}
                 if (weights.iter().sum::<f64>()-1.).abs()>weight_error*weights.len().max(1)as f64{return Err("E_EXPORT: decoded skin partition of unity".into());}
             }
+            if trim_pending&&component["id"]==trim["component"]{
+                crate::owned_surface_edit::verify_decoded_cut_attachments(trim,component,positions,&si,&sw,joints,b,c)?;
+            }
             let source=collapsed(part,component,&indices,si,sw,b,c)?;
             let matches=array(&requirements["components"])?.iter().filter(|row|row["component"]==component["id"]).collect::<Vec<_>>();
             if matches.len()!=1{return Err("E_SCOPE: actual independent component topology target".into());}
