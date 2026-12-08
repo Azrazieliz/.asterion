@@ -1943,6 +1943,15 @@ continuation. No other branch is merged or changed.
   and exact geometry digest, never the older unstitched weights.
   Future source fixtures were not executed.
 
+- The native solid Boolean now also handles a signed common
+  orientation-preserving affine frame, not only world-axis-aligned
+  input. It exactly verifies both inverse matrices, encloses the
+  actual original solid cells, reconstructs exact metric vertices,
+  and independently rebinds decoded world geometry to the same
+  source planes and volume. General independently oriented or
+  nonrectilinear boundary intersections remain open. Future source
+  fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

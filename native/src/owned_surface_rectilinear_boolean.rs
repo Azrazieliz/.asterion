@@ -17,23 +17,82 @@ impl Op{
     }}
     fn select(self,bits:u8)->bool{match self{Self::Union=>bits!=0,Self::Difference=>bits==1,Self::Intersection=>bits==3}}
 }
-struct Grid{axis:[Vec<f64>;3],cells:Vertex}
+#[derive(Clone,Copy)]
+struct Frame{origin:Point,source_to_grid:[Point;3],grid_to_source:[Point;3]}
+impl Frame{
+    fn read(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        use crate::native_geometry::{orientation_3d,exact_affine_enclosure};
+        if value.is_null(){return Ok(None);}
+        if value["schema"]!="asterion.native-exact-boolean-affine-frame/1"||value.as_object().is_none_or(|v|v.len()!=4){
+            return Err("E_TYPE: actual authorized exact affine Boolean frame".into());
+        }
+        let matrix=|raw:&Value|->Result<[Point;3]>{
+            let rows=raw.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual Boolean 3x3 row-major frame")?;
+            Ok([vec::<3>(&rows[0])?,vec::<3>(&rows[1])?,vec::<3>(&rows[2])?])
+        };
+        let source_to_grid=matrix(&value["sourceToGrid"])?;
+        let grid_to_source=matrix(&value["gridToSource"])?;
+        for (one,other) in [(source_to_grid,grid_to_source),(grid_to_source,source_to_grid)]{
+            for i in 0..3{for j in 0..3{
+                let target=if i==j{1.}else{0.};
+                if exact_affine_enclosure(&one[i],&other.map(|row|row[j]),-target,b,c)?!=[0.,0.]{
+                    return Err("E_BINDING: exact Boolean frame and inverse do not conserve actual coordinates".into());
+                }
+            }}
+        }
+        let columns=std::array::from_fn::<_,3,_>(|i|grid_to_source.map(|row|row[i]));
+        if orientation_3d([[0.;3],columns[0],columns[1],columns[2]],b,c)?!=Ordering::Greater{
+            return Err("E_SCOPE: actual affine Boolean frame must preserve oriented solid winding".into());
+        }
+        Ok(Some(Self{origin:vec::<3>(&value["originMetres"])?,source_to_grid,grid_to_source}))
+    }
+    fn forward(self,point:Point,b:&mut Budget,c:&AtomicBool)->Result<Point>{
+        let mut result=[0.;3];
+        for i in 0..3{
+            let [x,y,z]=self.source_to_grid[i];
+            let [lo,hi]=crate::native_geometry::exact_affine_enclosure(&[x,y,z,-x,-y,-z],
+                &[point[0],point[1],point[2],self.origin[0],self.origin[1],self.origin[2]],0.,b,c)?;
+            if lo!=hi{return Err("E_UNIDENTIFIED: actual world point does not have exact retained Boolean frame coordinates".into());}
+            result[i]=lo;
+        }
+        Ok(result.map(|v|if v==0.{0.}else{v}))
+    }
+    fn inverse(self,point:Point,b:&mut Budget,c:&AtomicBool)->Result<Point>{
+        let mut result=[0.;3];
+        for i in 0..3{
+            let [lo,hi]=crate::native_geometry::exact_affine_enclosure(&self.grid_to_source[i],&point,self.origin[i],b,c)?;
+            if lo!=hi{return Err("E_UNIDENTIFIED: an actual source-plane point has no exact metric representation in the original frame".into());}
+            result[i]=lo;
+        }
+        Ok(result)
+    }
+    fn normal(self,axis:usize,positive:bool)->Result<Point>{
+        let raw=self.source_to_grid[axis];
+        let length=raw[0].hypot(raw[1]).hypot(raw[2]);
+        if !length.is_finite()||length<=0.{return Err("E_NUMERIC: actual affine Boolean physical normal".into());}
+        Ok(raw.map(|v|if positive{v/length}else{-v/length}))
+    }
+}
+struct Grid{axis:[Vec<f64>;3],cells:Vertex,frame:Option<Frame>}
 impl Grid{
-    fn from(a:&Domain,z:&Domain,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+    fn from(a:&Domain,z:&Domain,maximum:usize,frame:Option<Frame>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let mut axis:[Vec<f64>;3]=std::array::from_fn(|_|Vec::new());
         let points=a.triangles.len().checked_add(z.triangles.len()).and_then(|n|n.checked_mul(3)).ok_or("E_LIMIT: source arrangement planes")?;
         b.reserve(u64::try_from(points)?.checked_mul(36).ok_or("E_LIMIT: exact plane arrangement storage")?)?;
         for coords in &mut axis{coords.try_reserve_exact(points)?;}
         for triangle in a.triangles.iter().chain(&z.triangles){
             b.charge(96,c)?;
-            if (0..3).filter(|&i|triangle[0][i]==triangle[1][i]&&triangle[1][i]==triangle[2][i]).count()!=1{
-                return Err("E_CAPABILITY: every actual face of a rectilinear solid must lie in an exact coordinate plane".into());
+            let mut projected=*triangle;
+            for k in 0..3{
+                if triangle[k].into_iter().any(|v|f64::from(v as f32)!=v){
+                    return Err("E_UNIDENTIFIED: exact original source world planes cannot be reopened through GLB".into());
+                }
+                if let Some(frame)=frame{projected[k]=frame.forward(triangle[k],b,c)?;}
             }
-            for p in triangle{for k in 0..3{
-                let value=if p[k]==0.{0.}else{p[k]};
-                if f64::from(value as f32)!=value{return Err("E_UNIDENTIFIED: exact source planes cannot be reopened on the GLB coordinate domain".into());}
-                axis[k].push(value);
-            }}
+            if (0..3).filter(|&i|projected[0][i]==projected[1][i]&&projected[1][i]==projected[2][i]).count()!=1{
+                return Err("E_CAPABILITY: every actual solid face must lie in a coordinate plane of the authorized exact frame".into());
+            }
+            for p in projected{for k in 0..3{axis[k].push(if p[k]==0.{0.}else{p[k]});}}
         }
         let mut cells=[0usize;3];
         for k in 0..3{
@@ -43,20 +102,27 @@ impl Grid{
             axis[k].sort_unstable_by(f64::total_cmp);axis[k].dedup();
             cells[k]=axis[k].len().checked_sub(1).filter(|n|*n>0).ok_or("E_GEOMETRY: rectilinear solid needs metric extent on every axis")?;
         }
-        let grid=Self{axis,cells};
+        let grid=Self{axis,cells,frame};
         if grid.capacity()?>maximum{return Err("E_BUDGET: actual exact face plane arrangement exceeds the authorized cell count".into());}
         Ok(grid)
     }
     fn capacity(&self)->Result<usize>{self.cells.into_iter().try_fold(1usize,|x,y|x.checked_mul(y).ok_or_else(||"E_LIMIT: exact arrangement cell extent".into()))}
     fn cell(&self,point:Vertex)->usize{(point[0]*self.cells[1]+point[1])*self.cells[2]+point[2]}
     fn coords(&self,index:usize)->Vertex{let z=index%self.cells[2];let y=(index/self.cells[2])%self.cells[1];[index/self.cells[1]/self.cells[2],y,z]}
-    fn point(&self,vertex:Vertex)->Point{std::array::from_fn(|k|self.axis[k][vertex[k]])}
-    fn middle(&self,cell:Vertex)->Result<Point>{
+    fn point(&self,vertex:Vertex,b:&mut Budget,c:&AtomicBool)->Result<Point>{
+        let raw=std::array::from_fn(|k|self.axis[k][vertex[k]]);
+        let world=if let Some(frame)=self.frame{frame.inverse(raw,b,c)?}else{raw};
+        if world.into_iter().any(|v|f64::from(v as f32)!=v){
+            return Err("E_UNIDENTIFIED: actual new Boolean frame corner cannot preserve its exact native world coordinate through GLB".into());
+        }
+        Ok(world)
+    }
+    fn middle(&self,cell:Vertex,b:&mut Budget,c:&AtomicBool)->Result<Point>{
         let mut p=[0.;3];for k in 0..3{let(a,z)=(self.axis[k][cell[k]],self.axis[k][cell[k]+1]);
             p[k]=a*0.5+z*0.5;
             if p[k]<=a||p[k]>=z{return Err("E_UNIDENTIFIED: there is no representable actual probe strictly inside a source cell".into());}
         }
-        Ok(p)
+        if let Some(frame)=self.frame{frame.inverse(p,b,c)}else{Ok(p)}
     }
     fn neighbor(&self,cell:Vertex,k:usize,positive:bool)->Option<usize>{
         let mut next=cell;
@@ -169,7 +235,7 @@ fn source_bits(grid:&Grid,a:&Bvh,z:&Bvh,b:&mut Budget,c:&AtomicBool)->Result<Vec
     let mut bits=Vec::new();bits.try_reserve_exact(capacity)?;
     for i in 0..capacity{
         b.charge(96,c)?;
-        let p=grid.middle(grid.coords(i))?;
+        let p=grid.middle(grid.coords(i),b,c)?;
         let actual=u8::from(inside(a,p,b,c)?)|u8::from(inside(z,p,b,c)?)<<1;
         bits.push(actual);
     }
@@ -212,12 +278,14 @@ fn prepare_part(target:&Value,grid:&Grid,quads:&[Quad],scope:&Value,material:[u6
     for (i,q) in quads.iter().enumerate(){
         b.charge(160,c)?;
         let ids=weld(q,&mut identities)?;
-        let n=std::array::from_fn::<_,3,_>(|k|if k==q.axis{if q.positive{1.}else{-1.}}else{0.});
+        let n=if let Some(frame)=grid.frame{frame.normal(q.axis,q.positive)?}else{
+            std::array::from_fn::<_,3,_>(|k|if k==q.axis{if q.positive{1.}else{-1.}}else{0.})
+        };
         let base=positions.len();let cell=[i%dimension,i/dimension];
         let f0=faces.len();
         let uv=[[0.25,0.25],[0.75,0.25],[0.75,0.75],[0.25,0.75]];
         for k in 0..4{
-            let value=grid.point(q.vertices[k]);
+            let value=grid.point(q.vertices[k],b,c)?;
             positions.push(value);normals.push(n);topology.push(ids[k]);new_origins.push(json!([[ids[k],1.]]));
             texcoords.push([(cell[0]as f64+uv[k][0])/dimension as f64,(cell[1]as f64+uv[k][1])/dimension as f64]);
         }
@@ -290,7 +358,8 @@ pub(in crate::owned_surface_edit) fn apply(original:&Value,request:&Value,requir
         requirements_indices.push(index);
     }
     let material=choices(scope,original,target,cutter,b,c)?;
-    let grid=Grid::from(&outer,&cut,max_cells,b,c)?;
+    let frame=Frame::read(&scope["coordinateFrame"],b,c)?;
+    let grid=Grid::from(&outer,&cut,max_cells,frame,b,c)?;
     let target_tree=hierarchy(&outer,max_pairs,b,c)?;
     let cutter_tree=hierarchy(&cut,max_pairs,b,c)?;
     let bits=source_bits(&grid,&target_tree,&cutter_tree,b,c)?;
@@ -336,7 +405,8 @@ pub(in crate::owned_surface_edit) fn verify(witness:&Value,part:&Value,positions
             return Err("E_BINDING: independent conventional observation did not reopen the pinned original solids".into());
         }
         let max_pairs=scope_limit(scope,"maximumPairs")?;
-        let grid=Grid::from(&target,&cutter,scope_limit(scope,"maximumCells")?,b,c)?;
+        let frame=Frame::read(&scope["coordinateFrame"],b,c)?;
+        let grid=Grid::from(&target,&cutter,scope_limit(scope,"maximumCells")?,frame,b,c)?;
         if witness["axisPlanes"]!=json!(&grid.axis)||count(&witness["cellCount"])?!=grid.capacity()?{
             return Err("E_BINDING: actual source-derived plane arrangement changed".into());
         }
@@ -357,7 +427,8 @@ pub(in crate::owned_surface_edit) fn verify(witness:&Value,part:&Value,positions
         let mut keys=Vec::new();keys.try_reserve_exact(positions.len())?;
         for p in positions{
             b.charge(96,c)?;
-            let raw=vec::<3>(p)?;
+            let world=vec::<3>(p)?;
+            let raw=if let Some(frame)=frame{frame.forward(world,b,c)?}else{world};
             let mut item=[0usize;3];
             for i in 0..3{
                 let exact=if raw[i]==0.{0.}else{raw[i]};
@@ -409,13 +480,13 @@ pub(in crate::owned_surface_edit) fn verify(witness:&Value,part:&Value,positions
         let mut occupied=0usize;
         for (i,&raw) in bits.iter().enumerate(){
             b.charge(40,c)?;
-            let inside_output=inside(&tree,grid.middle(grid.coords(i))?,b,c)?;
+            let inside_output=inside(&tree,grid.middle(grid.coords(i),b,c)?,b,c)?;
             if inside_output!=operation.select(raw){return Err("E_EXPORT: actual decoded Boolean volume failed independent full-cell truth comparison".into());}
             occupied+=usize::from(inside_output);
         }
         Ok(json!({"state":"independently-reopened-rectilinear-solid-boolean","checkedActualSourceCells":bits.len(),
             "checkedDecodedBoundaryQuads":squares.len(),"actualOccupiedCells":occupied,"candidateSurfacePairs":pairs,
-            "actualTopology":observed_topology,"metricSourcePlaneAgreement":true,"decodedOrientedVolumeAgreement":true,
+            "actualTopology":observed_topology,"metricSourcePlaneAgreement":true,"decodedOrientedVolumeAgreement":true,"authorizedExactAffineFrameVerified":frame.is_some(),
             "sourceDigests":witness["sourceDigests"]}))
     })();
     b.live_bytes=baseline;
@@ -458,6 +529,33 @@ mod fixtures{
             "surfaceRequirements":{"components":[{"component":"target","connectedComponents":1,"boundaryLoops":0,"genusSum":0},
             {"component":"cutter","connectedComponents":1,"boundaryLoops":0,"genusSum":0}]}})
     }
+    #[test]
+    fn actual_sheared_original_solids_reopen_under_a_certified_metric_frame_not_a_sampled_rotation()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);let mut request=request();
+        let geometry=request["source"]["components"].as_array_mut().ok_or("fixture native source solids")?;
+        for component in geometry{
+            for p in component["vertices"].as_array_mut().ok_or("fixture native source positions")?{
+                let [x,y,z]=vec::<3>(p)?;
+                *p=json!([x+0.5*y+4.,y-2.,z+1.]);
+            }
+        }
+        let source=json!({"schema":"asterion.native-exact-boolean-affine-frame/1","originMetres":[4.,-2.,1.],
+            "sourceToGrid":[[1.,-0.5,0.],[0.,1.,0.],[0.,0.,1.]],
+            "gridToSource":[[1.,0.5,0.],[0.,1.,0.],[0.,0.,1.]]});
+        request["scope"]["boolean"]["coordinateFrame"]=source;
+        let result=super::super::super::apply(&request,&mut b,&c)?;
+        let part=&result["asset"]["components"][0];
+        let mut witness=result["solidBooleanWitness"].clone();witness["original"]=request["source"].clone();
+        let positions=rows(part,"vertices")?;
+        let indices=rows(part,"triangles")?.iter().flat_map(|f|f.as_array().unwrap().iter().cloned()).collect::<Vec<_>>();
+        let observed=verify(&witness,part,positions,&indices,&mut b,&c)?;
+        assert_eq!(observed["authorizedExactAffineFrameVerified"],true);
+        assert_eq!(observed["decodedOrientedVolumeAgreement"],true);
+        request["scope"]["boolean"]["coordinateFrame"]["sourceToGrid"][0][1]=json!(-0.375);
+        assert!(super::super::super::apply(&request,&mut b,&c).is_err());
+        Ok(())
+    }
+
     #[test]
     fn intersecting_rectilinear_boolean_never_fills_an_actual_source_cutout_or_drops_a_boundary_patch()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);let mut request=request();
