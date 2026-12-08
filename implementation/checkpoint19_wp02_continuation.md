@@ -43,3 +43,7 @@ Request parsing, copy/flatten work and output transfer share one request ceiling
 ## ASRC-011: revocation and newly signed rollback lineage
 
 The first durable commit rechecks live owner authority, closure, independently granted witnesses and obligations. Historical content may be restored only as a newly signed child of the current head; an older signed file is not itself a rollback decision. Future fault fixtures cover owner revocation while coordinator trust remains and old versus newly signed rollback.
+
+## ASRC-010: journal mutation and retry storage
+
+Signed journal mutation checks retained Value and encoding workspace, charges physical canonical bytes before I/O, and stream-compares immutable retry records rather than allocating and charging them as new storage. Interrupted reads keep their debit. Future fixtures were authored, not run.

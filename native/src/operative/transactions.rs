@@ -111,12 +111,20 @@ impl<'de> serde::de::Visitor<'de> for SizeVisitor<'_,'_,'_>{
 }
 pub(crate) fn read_json_bounded(path:&Path,cap:u64,b:&mut Budget<'_>)->Result<Value>{
     b.check()?;let mut file=File::open(path)?;let metadata=file.metadata()?;let size=metadata.len();
-    if !metadata.is_file()||size>cap||size>b.limits.read_bytes.saturating_sub(b.read_bytes)||size.checked_add(1).and_then(|n|n.checked_mul(2)).is_none_or(|n|n>b.limits.memory_bytes){
+    if !metadata.is_file()||size>cap||size>b.limits.read_bytes.saturating_sub(b.read_bytes)||size.checked_mul(2).and_then(|n|n.checked_add(8192)).is_none_or(|n|n>b.limits.memory_bytes){
         return Err("E_RESOURCE_EXHAUSTED: journal read/memory grant".into());
     }
-    let mut bytes=Vec::new();bytes.try_reserve_exact(usize::try_from(size.checked_add(1).ok_or("E_LIMIT: journal extent")?)?)?;
-    let mut block=[0u8;65536];loop{b.check()?;let remaining=usize::try_from(size+1-bytes.len()as u64)?;let n=file.read(&mut block[..remaining.min(65536)])?;if n==0{break;}b.charge(0,n as u64)?;bytes.extend_from_slice(&block[..n]);if bytes.len()as u64>size{return Err("E_CONFLICT: immutable journal grew during read".into());}}
-    if bytes.len()as u64!=size{return Err("E_CONFLICT: immutable journal shrank during read".into());}
+    let mut bytes=Vec::new();bytes.try_reserve_exact(usize::try_from(size)?)?;
+    let mut block=[0u8;8192];
+    while (bytes.len() as u64)<size{
+        let remaining=usize::try_from(size-bytes.len() as u64)?;let part=remaining.min(block.len());
+        // Reserve the attempted read before it can consume I/O; cancellation
+        // or a short record does not turn attempted input into free work.
+        b.charge((part as u64).div_ceil(64)+1,part as u64)?;
+        file.read_exact(&mut block[..part])?;
+        bytes.extend_from_slice(&block[..part]);
+    }
+    if file.metadata()?.len()!=size{return Err("E_CONFLICT: immutable journal extent changed during read".into());}
     decode_json_bounded(&bytes,b)
 }
 /// A nonmaterializing JSON shape admission. The result conservatively covers
@@ -137,9 +145,63 @@ pub(crate) fn decode_json_bounded(bytes:&[u8],b:&mut Budget<'_>)->Result<Value>{
     if owned.checked_add(native.checked_mul(2).ok_or("E_LIMIT: journal canonical scratch")?).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).and_then(|n|n.checked_add(bytes.len()as u64)).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: journal canonical memory".into());}
     b.charge(encoded.div_ceil(32),0)?;if canonical(&value)?!=bytes{return Err("E_INTEGRITY: journal canonical bytes".into());}Ok(value)
 }
-fn durable_new(path:&Path,value:&Value)->Result<()> {
-    let data=canonical(value)?;
-    super::durable::create_immutable(path,&data)
+fn journal_bytes(value:&Value,b:&mut Budget<'_>)->Result<Vec<u8>>{
+    let limit=b.limits.memory_bytes;
+    let owned=crate::native_program::value_bytes(value,limit,0)?;
+    b.charge(owned.div_ceil(16)+1,0)?;
+    let (scratch,encoded)=crate::native_program::canonical_extent(value,limit,0)?;
+    if owned.checked_add(scratch.checked_mul(2).ok_or("E_LIMIT: journal encoding scratch")?)
+        .and_then(|n|n.checked_add(encoded)).and_then(|n|n.checked_add(8192))
+        .is_none_or(|n|n>limit)||encoded>64<<20{
+        return Err("E_RESOURCE_EXHAUSTED: simultaneous journal record and encoding workspace".into());
+    }
+    b.charge(encoded.div_ceil(32)+1,0)?;
+    struct Capped{bytes:Vec<u8>,maximum:usize}
+    impl Write for Capped{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+            if self.bytes.len().checked_add(bytes.len()).is_none_or(|n|n>self.maximum){
+                return Err(std::io::Error::other("E_INTEGRITY: journal encoding exceeded its measured extent"));
+            }
+            self.bytes.extend_from_slice(bytes);Ok(bytes.len())
+        }
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    let mut encoded=Capped{bytes:Vec::new(),maximum:usize::try_from(encoded)?};
+    encoded.bytes.try_reserve_exact(encoded.maximum)?;
+    super::write_canonical(value,&mut encoded)?;
+    if encoded.bytes.len()!=encoded.maximum{return Err("E_INTEGRITY: measured canonical journal encoding extent".into());}
+    Ok(encoded.bytes)
+}
+fn immutable_existing(path:&Path,bytes:&[u8],b:&mut Budget<'_>)->Result<bool>{
+    let mut file=match File::open(path){
+        Ok(file)=>file,Err(error) if error.kind()==std::io::ErrorKind::NotFound=>return Ok(false),Err(error)=>return Err(error.into()),
+    };
+    let metadata=file.metadata()?;
+    if !metadata.is_file()||metadata.len()!=bytes.len() as u64{return Err("E_CONFLICT: immutable journal identity reused".into());}
+    let mut buffer=[0;8192];
+    for part in bytes.chunks(buffer.len()){
+        b.charge((part.len() as u64).div_ceil(64)+1,part.len() as u64)?;
+        file.read_exact(&mut buffer[..part.len()])?;
+        if &buffer[..part.len()]!=part{return Err("E_CONFLICT: immutable journal identity reused".into());}
+    }
+    if file.metadata()?.len()!=metadata.len(){return Err("E_CONFLICT: immutable journal extent changed during comparison".into());}
+    Ok(true)
+}
+fn durable_new(path:&Path,value:&Value,b:&mut Budget<'_>)->Result<()> {
+    let bytes=journal_bytes(value,b)?;
+    if immutable_existing(path,&bytes,b)?{return Ok(());}
+    let parent=path.parent().ok_or("E_PATH: journal record parent")?;
+    crate::native_storage::retain(b,bytes.len() as u64)?;
+    let mut temporary=tempfile::NamedTempFile::new_in(parent)?;
+    for part in bytes.chunks(65536){b.check()?;temporary.write_all(part)?;}
+    temporary.as_file().sync_all()?;b.check()?;
+    match temporary.persist_noclobber(path){
+        Ok(_)=>super::durable::sync_directory(parent),
+        Err(error) if error.error.kind()==std::io::ErrorKind::AlreadyExists=>{
+            if immutable_existing(path,&bytes,b)?{Ok(())}else{Err("E_CONFLICT: immutable journal record disappeared".into())}
+        },
+        Err(error)=>Err(error.error.into()),
+    }
 }
 pub struct Journal {root:PathBuf,lock:File}
 impl Journal {
@@ -157,9 +219,6 @@ impl Journal {
         let result=f();let unlocked=FileExt::unlock(&self.lock);
         match result {Ok(v)=>{unlocked?;Ok(v)},Err(e)=>Err(e)}
     }
-    fn current_unlocked(&self)->Result<HeadVector> {
-        let cancel=AtomicBool::new(false);self.current_budgeted(&mut Budget::new(Limits::default(),&cancel))
-    }
     fn current_budgeted(&self,b:&mut Budget<'_>)->Result<HeadVector>{
         let pointer=read_json_bounded(&self.root.join("CURRENT"),4096,b)?;
         let hash=pointer["vector"].as_str().ok_or("E_INTEGRITY: vector pointer")?;
@@ -171,20 +230,22 @@ impl Journal {
         if digest("head-vector",&raw)?!=hash {return Err("E_INTEGRITY: head vector".into());}
         Ok(serde_json::from_value(raw)?)
     }
-    fn publish_unlocked(&self,vector:&HeadVector,id:&str)->Result<()> {
+    fn publish_unlocked(&self,vector:&HeadVector,id:&str,b:&mut Budget<'_>)->Result<()> {
         identifier(id)?;let value=serde_json::to_value(vector)?;let hash=digest("head-vector",&value)?;
-        durable_new(&self.root.join(format!("vector-{hash}.json")),&value)?;
+        durable_new(&self.root.join(format!("vector-{hash}.json")),&value,b)?;
         // This is temporary intent, not the durable decision. Do not bind a
         // transaction ID to a pre-rename pointer: a disjoint transaction may
         // publish before recovery, which then must merge its actual new head.
         let mut pending=tempfile::Builder::new().prefix("native-head-").tempfile_in(&self.root)?;
-        pending.write_all(&canonical(&json!({"vector":hash}))?)?;
-        pending.as_file().sync_all()?;
+        let pointer=journal_bytes(&json!({"vector":hash}),b)?;
+        crate::native_storage::retain(b,pointer.len() as u64)?;
+        pending.write_all(&pointer)?;
+        pending.as_file().sync_all()?;b.check()?;
         let path=pending.into_temp_path();
         super::durable::replace(path.as_ref(),&self.root.join("CURRENT"))
     }
-    fn retain_unlocked(&self,p:&Proposal)->Result<()>{
-        durable_new(&self.root.join(format!("retain-{}.json",p.id)),&json!({"roots":p.retention_roots}))
+    fn retain_unlocked(&self,p:&Proposal,b:&mut Budget<'_>)->Result<()>{
+        durable_new(&self.root.join(format!("retain-{}.json",p.id)),&json!({"roots":p.retention_roots}),b)
     }
     fn require_retention(&self,raw:&Value,id:&str,b:&mut Budget<'_>)->Result<()>{
         let lease=self.root.join(format!("retain-{id}.json"));
@@ -209,10 +270,10 @@ impl Journal {
         }
         Ok(())
     }
-    fn record_done(&self,r:&DecisionReceipt,vector:&HeadVector)->Result<()>{
+    fn record_done(&self,r:&DecisionReceipt,vector:&HeadVector,b:&mut Budget<'_>)->Result<()>{
         let hash=digest("head-vector",&serde_json::to_value(vector)?)?;
         durable_new(&self.root.join(format!("done-{}.json",r.transaction)),
-            &json!({"decision":r.decision,"proposal":r.proposal_digest,"vector":hash}))
+            &json!({"decision":r.decision,"proposal":r.proposal_digest,"vector":hash}),b)
     }
     /// If CURRENT identifies a commit that crashed after replacement but
     /// before the completion write, record its exact evidence before it can
@@ -230,19 +291,25 @@ impl Journal {
             proposal.heads.iter().any(|(namespace,revision)|current.heads.get(namespace)!=Some(revision)){
             return Err("E_INTEGRITY: visible interrupted transaction does not identify a committed vector".into());
         }
-        self.record_done(&receipt,current)
+        self.record_done(&receipt,current,b)
     }
     pub fn initialize(&self,heads:BTreeMap<String,String>,authorize:impl FnOnce(&HeadVector)->Result<()>)->Result<()> {
-        let vector=HeadVector{epoch:0,heads,transaction:None};authorize(&vector)?;
+        let cancel=AtomicBool::new(false);
+        self.initialize_bounded(heads,|vector,_|authorize(vector),&mut Budget::new(Limits::default(),&cancel))
+    }
+    pub fn initialize_bounded(&self,heads:BTreeMap<String,String>,authorize:impl FnOnce(&HeadVector,&mut Budget<'_>)->Result<()>,b:&mut Budget<'_>)->Result<()> {
+        let vector=HeadVector{epoch:0,heads,transaction:None};authorize(&vector,b)?;
         self.exclusive(||{
-            if self.root.join("CURRENT").exists(){
-                if self.current_unlocked()?!=vector {return Err("E_CONFLICT: journal already initialized".into());}
+            if self.root.join("CURRENT").try_exists()?{
+                if self.current_budgeted(b)?!=vector {return Err("E_CONFLICT: journal already initialized".into());}
                 return Ok(());
             }
-            self.publish_unlocked(&vector,"genesis")
+            self.publish_unlocked(&vector,"genesis",b)
         })
     }
-    pub fn current(&self)->Result<HeadVector> {self.exclusive(||self.current_unlocked())}
+    pub fn current(&self)->Result<HeadVector> {
+        let cancel=AtomicBool::new(false);self.current_bounded(&mut Budget::new(Limits::default(),&cancel))
+    }
     pub fn current_bounded(&self,b:&mut Budget<'_>)->Result<HeadVector>{self.exclusive(||self.current_budgeted(b))}
     fn reservations(&self,except:&str,b:&mut Budget<'_>)->Result<BTreeSet<String>> {
         let mut reserved=BTreeSet::new();
@@ -293,7 +360,7 @@ impl Journal {
                 if !retention.try_exists()?{
                     for(namespace,revision)in &p.heads{a.verify_closure(namespace,revision,&p.retention_roots,b)?;}
                     b.check()?;
-                    self.retain_unlocked(p)?;
+                    self.retain_unlocked(p,b)?;
                 }
                 self.require_retention(&value,&p.id,b)?;
                 return digest("prepared-proposal",&value);
@@ -302,9 +369,9 @@ impl Journal {
             b.check()?;
             // The prepare is the visibility boundary for reservations and
             // votes. It must not be visible without its retained roots.
-            self.retain_unlocked(p)?;
+            self.retain_unlocked(p,b)?;
             b.check()?;
-            durable_new(&path,&value)?;
+            durable_new(&path,&value,b)?;
             digest("prepared-proposal",&value)
         })
     }
@@ -336,7 +403,7 @@ impl Journal {
                 if receipt.decision==Decision::Commit{Self::admit_first_commit(&p,a,b)?;}
             }
             b.check()?;
-            durable_new(&decision,&serde_json::to_value(receipt)?)?;
+            durable_new(&decision,&serde_json::to_value(receipt)?,b)?;
             self.finish_unlocked(&p,receipt,b)
         })
     }
@@ -352,14 +419,14 @@ impl Journal {
         }
         let current=self.current_budgeted(b)?;
         if r.decision==Decision::Abort{
-            self.record_done(r,&current)?;
+            self.record_done(r,&current,b)?;
             return Ok(current);
         }
         if current.transaction.as_deref()==Some(p.id.as_str()){
             if current.epoch<=p.parent.epoch||p.heads.iter().any(|(namespace,revision)|current.heads.get(namespace)!=Some(revision)){
                 return Err("E_INTEGRITY: interrupted commit does not match the actual current vector".into());
             }
-            self.record_done(r,&current)?;
+            self.record_done(r,&current,b)?;
             return Ok(current);
         }
         // Unrelated commits can advance only outside the reserved footprint.
@@ -374,8 +441,8 @@ impl Journal {
         next.heads.extend(p.heads.clone());next.transaction=Some(p.id.clone());
         self.finish_visible_predecessor(&current,b)?;
         b.check()?;
-        self.publish_unlocked(&next,&p.id)?;
-        self.record_done(r,&next)?;
+        self.publish_unlocked(&next,&p.id,b)?;
+        self.record_done(r,&next,b)?;
         Ok(next)
     }
     pub fn recover(&self,a:&dyn Admission)->Result<Vec<Value>> {
@@ -414,7 +481,7 @@ impl Journal {
                         Self::admit_first_commit(&proposal,a,b)?;
                     }
                     b.check()?;
-                    durable_new(&decision,&raw_receipt)?;
+                    durable_new(&decision,&raw_receipt,b)?;
                     receipt
                 }else{
                     let retained=self.root.join(format!("retain-{id}.json")).try_exists()?;
@@ -443,14 +510,18 @@ impl Journal {
             b.check()?;
             // Retain the already signed local receipt first. If interrupted
             // here, recovery cannot apply it until the common record exists.
-            durable_new(&self.root.join(format!("delivery-{id}.json")),&serde_json::to_value(receipt)?)?;
+            durable_new(&self.root.join(format!("delivery-{id}.json")),&serde_json::to_value(receipt)?,b)?;
             b.check()?;
-            durable_new(&self.root.join(format!("coordinator-{id}.json")),decision)
+            durable_new(&self.root.join(format!("coordinator-{id}.json")),decision,b)
         })
     }
     pub fn record_coordinator(&self,id:&str,decision:&Value)->Result<()> {
+        let cancel=AtomicBool::new(false);
+        self.record_coordinator_bounded(id,decision,&mut Budget::new(Limits::default(),&cancel))
+    }
+    pub fn record_coordinator_bounded(&self,id:&str,decision:&Value,b:&mut Budget<'_>)->Result<()> {
         identifier(id)?;
-        self.exclusive(||durable_new(&self.root.join(format!("coordinator-{id}.json")),decision))
+        self.exclusive(||durable_new(&self.root.join(format!("coordinator-{id}.json")),decision,b))
     }
     pub fn coordinator_decision(&self,id:&str)->Result<Value> {
         identifier(id)?;

@@ -445,13 +445,13 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
                 decision=="commit"&&(proposals.len()!=votes.len()){
                 return Err("E_INTEGRITY: COMMIT requires every exact participant prepare vote".into());
             }
-            journal.record_coordinator(transaction,record)?;
+            journal.record_coordinator_bounded(transaction,record,&mut budget)?;
             Ok(json!({"transaction":transaction,"decision":decision,"durable":true}))
         }
         "initialize"=>{
             let heads:BTreeMap<String,String>=serde_json::from_value(q["heads"].clone())?;
-            journal.initialize(heads,|vector|{for(namespace,revision)in &vector.heads{authority.reader(namespace,revision,&mut budget)?;}Ok(())})?;
-            Ok(serde_json::to_value(journal.current()?)?)
+            journal.initialize_bounded(heads,|vector,b|{for(namespace,revision)in &vector.heads{authority.reader(namespace,revision,b)?;}Ok(())},&mut budget)?;
+            Ok(serde_json::to_value(journal.current_bounded(&mut budget)?)?)
         }
         "prepare"=>{
             let proposal:Proposal=serde_json::from_value(q["proposal"].clone())?;

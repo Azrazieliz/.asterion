@@ -357,3 +357,27 @@ fn rollback_requires_new_signed_revision_with_current_parent_and_retained_lineag
     assert_eq!(recovered_content.manifest().manifest.parents,vec![file.new,file.old]);
     Ok(())
 }
+
+#[test]
+fn journal_storage_denial_leaves_no_visible_vote_and_retry_counts_only_new_bytes()->Result<()>{
+    let root=tempfile::tempdir()?;let file=fixture(&root.path().join("journal-budget.asterion"),110)?;
+    let path=root.path().join("journal");let journal=Journal::open(&path)?;let authority=admission(&[&file],&file);
+    journal.initialize(BTreeMap::from([(file.namespace.to_string(),file.old.to_string())]),|_|Ok(()))?;
+    let parent=journal.current()?;let p=proposal("bounded-journal",parent.clone(),&file,&[&file],&file)?;
+    let cancel=AtomicBool::new(false);let mut limits=Limits::default();
+    let expected_retention=operative::canonical(&json!({"roots":p.retention_roots}))?.len() as u64;
+    limits.output_bytes=expected_retention;
+    let mut tiny=Budget::new(limits,&cancel);
+    assert!(journal.prepare(&p,&authority,&mut tiny).unwrap_err().to_string().contains("storage bytes"));
+    assert_eq!(tiny.output_bytes,expected_retention);
+    assert!(tiny.work>0&&tiny.read_bytes>0);
+    assert_eq!(journal.current()?,parent);
+    assert!(journal.prepared(&p.id)?.is_none());
+    let mut retry=Budget::new(Limits::default(),&cancel);
+    let digest=journal.prepare(&p,&authority,&mut retry)?;
+    assert_eq!(retry.output_bytes,std::fs::metadata(path.join("prepare-bounded-journal.json"))?.len());
+    assert_eq!(journal.prepare(&p,&authority,&mut retry)?,digest);
+    assert_eq!(retry.output_bytes,std::fs::metadata(path.join("prepare-bounded-journal.json"))?.len());
+    assert_eq!(journal.decide(&decision(&p,&digest,&file,Decision::Commit)?,&authority)?.transaction.as_deref(),Some(p.id.as_str()));
+    Ok(())
+}
