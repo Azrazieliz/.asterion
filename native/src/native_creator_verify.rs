@@ -24,6 +24,113 @@ fn nonfatal(error:&dyn std::error::Error)->bool{
     let text=error.to_string();!["E_CANCELLED","E_RESOURCE_EXHAUSTED","E_LIMIT","E_PENDING","E_REVOKED"].iter().any(|prefix|text.starts_with(prefix))
 }
 
+const ORIGINAL_ROLES:[&str;8]=["geometry","morphology","semantic-identity","feature-relationships","materials","appearance","representations","construction"];
+
+fn original_pointer(path:&str)->bool{
+    path=="/candidate/native"||path.starts_with("/candidate/native/")||path.starts_with("/realization/result/objects/")
+}
+
+// The frozen reviewer authors the source-to-operative-output bindings before
+// construction. No producer-chosen receipt or retained source root suffices.
+fn original_plan(plan:&Value,b:&mut Budget<'_>)->Result<()>{
+    let bindings=plan["originalPreservation"]["bindings"].as_array().filter(|v|!v.is_empty()&&v.len()<=256)
+        .ok_or("E_PENDING: frozen original preservation needs actual source-to-operation comparisons")?;
+    let unavailable=plan["originalPreservation"]["unavailable"].as_object()
+        .ok_or("E_EVALUATION: original preservation must explicitly account for unavailable source roles")?;
+    let tasks=plan["tasks"].as_array().ok_or("E_EVALUATION: actual preservation tasks")?;
+    let mut roles=BTreeSet::new();let mut seen=BTreeSet::new();
+    for row in bindings{
+        b.branch()?;let role=operative::field(row,"role")?;let source=operative::field(row,"sourcePointer")?;
+        let output=operative::field(row,"outputPointer")?;let task_id=operative::field(row,"task")?;
+        let task=tasks.iter().find(|t|t["id"]==task_id).ok_or("E_EVALUATION: original preservation task is not frozen")?;
+        let operation=operative::field(task,"operation")?;
+        if !ORIGINAL_ROLES.contains(&role)||!original_pointer(source)||!output.starts_with('/')||
+            !operation.starts_with("character.")||!seen.insert((role,source,task_id,output))||
+            task["inputBindings"].as_object().is_some_and(|m|m.values().any(|v|v.as_str().is_none_or(|p|p.starts_with("/retained")))){
+            return Err("E_EVALUATION: original preservation must exercise the independent Character, not echo the original evidence".into());
+        }
+        if role=="geometry"&&(operation!="character.geometry"||!(output=="/native"||output.starts_with("/native/"))){
+            return Err("E_EVALUATION: original geometry must be compared with the actual owned Character geometry operation".into());
+        }
+        if row.get("identities").is_some_and(|v|!v.is_object()){return Err("E_TYPE: explicit local identity relocation map".into());}
+        roles.insert(role);
+    }
+    for (role,reason) in unavailable{
+        if !ORIGINAL_ROLES.contains(&role.as_str())||roles.contains(role.as_str())||reason.as_str().is_none_or(str::is_empty){
+            return Err("E_EVALUATION: conflicting or unexplained original source scope".into());
+        }
+        roles.insert(role.as_str());
+    }
+    if ORIGINAL_ROLES.iter().any(|role|!roles.contains(role)){
+        return Err("E_PENDING: every original Character source role requires a comparison or explicit unavailable-source finding".into());
+    }
+    Ok(())
+}
+
+fn relocate_original(value:&Value,identities:&BTreeMap<String,String>,b:&mut Budget<'_>,depth:u32)->Result<Value>{
+    b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: original Character fragment relocation depth".into());}
+    Ok(match value{
+        Value::String(s)=>Value::String(identities.get(s).unwrap_or(s).clone()),
+        Value::Array(a)=>Value::Array(a.iter().map(|v|relocate_original(v,identities,b,depth+1)).collect::<Result<_>>()?),
+        Value::Object(o)=>{
+            let mut result=serde_json::Map::new();
+            for(k,v)in o{
+                if result.insert(identities.get(k).unwrap_or(k).clone(),relocate_original(v,identities,b,depth+1)?).is_some(){
+                    return Err("E_IDENTITY: original semantic relocation merged distinct fields".into());
+                }
+            }
+            Value::Object(result)
+        },
+        _=>value.clone()
+    })
+}
+
+fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let Some(source)=state["sourceEvidence"].as_array().into_iter().flatten()
+        .find(|row|row["epistemic"]=="retained-original-native-construction")else{return Ok(Value::Null);};
+    original_plan(&state["plan"],b)?;
+    let native=&source["native"];let candidate=&state["candidate"];
+    if operative::digest("native-retained-methodology-candidate",native)?!=source["root"]{
+        return Err("E_INTEGRITY: original native evidence digest changed".into());
+    }
+    let identity_map=profile.pointer("/payload/data/constructionIdentityMap").and_then(Value::as_object)
+        .ok_or("E_INCOMPLETE: actual independent Character local identity map")?;
+    let plan=&state["plan"]["originalPreservation"];
+    let mut comparisons=Vec::new();
+    for row in plan["bindings"].as_array().ok_or("E_EVALUATION: frozen original comparisons")?{
+        b.branch()?;
+        let original=native.pointer(operative::field(row,"sourcePointer")?).filter(|v|!v.is_null())
+            .ok_or("E_EVIDENCE: independently declared original source fragment is absent")?;
+        let task=state["observations"].as_array().into_iter().flatten().find(|t|t["task"]==row["task"]&&t["completed"]==true&&t["actualCandidateRevision"]==candidate["revision"])
+            .ok_or("E_INCOMPLETE: exact staged Character was not exercised for original preservation")?;
+        let observed=task["result"]["result"].pointer(operative::field(row,"outputPointer")?)
+            .ok_or("E_EVIDENCE: original preservation output was not observed")?;
+        let mut identities=BTreeMap::new();let mut targets=BTreeSet::new();
+        if let Some(map)=row["identities"].as_object(){for(old,key)in map{
+            let target=key.as_str().and_then(|k|identity_map.get(k)).and_then(Value::as_str)
+                .ok_or("E_IDENTITY: original relocation is not bound to the actual Character profile")?;
+            if !target.starts_with(&format!("{}:",operative::field(candidate,"namespace")?))||!targets.insert(target){
+                return Err("E_IDENTITY: original relocation must be bijective and target-owned".into());
+            }
+            identities.insert(old.clone(),target.to_owned());
+        }}
+        let bytes=crate::native_program::value_bytes(original,b.limits.memory_bytes,0)?;
+        if bytes.checked_mul(4).is_none_or(|n|n>b.limits.memory_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: original fragment comparison workspace".into());
+        }
+        b.charge(bytes.div_ceil(8)+1,0)?;
+        let expected=relocate_original(original,&identities,b,0)?;
+        let expected_digest=operative::digest("original-character-operative-fragment",&expected)?;
+        let actual_digest=operative::digest("original-character-operative-fragment",observed)?;
+        comparisons.push(json!({"role":row["role"],"sourcePointer":row["sourcePointer"],"task":row["task"],"outputPointer":row["outputPointer"],
+            "expectedDigest":expected_digest,"actualDigest":actual_digest,"equal":expected_digest==actual_digest}));
+    }
+    let complete=comparisons.iter().all(|r|r["equal"]==true);
+    Ok(json!({"schema":"asterion.original-character-operative-preservation/1","sourceRoot":source["root"],
+        "candidateRevision":candidate["revision"],"candidateSha256":candidate["candidateSha256"],"comparisons":comparisons,
+        "unavailableSourceRoles":plan["unavailable"],"complete":complete,"independentReviewRequired":true}))
+}
+
 impl NativeSession{
     pub(super) fn creator_plan(&self,configuration:&Value,request:&Value,b:&mut Budget<'_>)->Result<(Value,String)>{
         let evaluator=&configuration["evaluator"];let namespace=operative::field(evaluator,"namespace")?;
@@ -68,6 +175,7 @@ impl NativeSession{
                 request["obligations"].as_array().is_none_or(|rows|!rows.iter().any(|key|key=="original_character_preservation")){
                 return Err("E_PENDING: independently owned K01 review must verify preservation and actual operational use of the original construction".into());
             }
+            original_plan(&plan,b)?;
         }
         let mut ids=BTreeSet::new();
         for task in tasks{
@@ -151,7 +259,9 @@ impl NativeSession{
         let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
         if !contract.effects.is_empty(){return Err("E_EVALUATION: independent construction tasks cannot mutate candidates or external canonical state".into());}
         let original=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction");
-        let captured=json!({"objective":state["request"]["objective"],"identity":state["request"]["identity"],"obligations":state["request"]["obligations"],
+        let profile_export=child.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: candidate profile")?;
+        let profile=child.source.record("objects",&profile_export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual candidate profile record")?;
+        let captured=json!({"candidateProfile":profile["payload"],"objective":state["request"]["objective"],"identity":state["request"]["identity"],"obligations":state["request"]["obligations"],
             "retained":original.map(|row|&row["native"]),"candidate":public_candidate(candidate)});
         let mut inputs=task["inputs"].clone();
         if let Some(bindings)=task["inputBindings"].as_object(){for(role,pointer)in bindings{
@@ -206,6 +316,12 @@ impl NativeSession{
         let(hash,size)=store::digest_file(path,configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: reviewed file extent")?,b)?;
         if candidate["candidateSha256"]!=hash||candidate["candidateBytes"]!=size{return Err("E_STALE: actual candidate changed before final independent review".into());}
         let reader=Arc::new(memory::open_reader(path,Some(operative::field(candidate,"revision")?),false,&self.trust,0,b)?);
+        let preservation=if state["sourceEvidence"].as_array().into_iter().flatten().any(|row|row["epistemic"]=="retained-original-native-construction"){
+            let (child,_memory)=self.creator_child(path,operative::field(candidate,"revision")?,configuration,b,None)?;
+            let export=child.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual independent Character profile")?;
+            let profile=child.source.record("objects",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual independent Character profile record")?;
+            original_preservation(state,&profile,b)?
+        }else{Value::Null};
         let handle=self.reviewer_candidate(&mut reviewer,reader,path,target(configuration,&state["request"])?,b)?;
         let request=json!({"derivative":state["request"]["derivative"],"identity":state["request"]["identity"],"mode":state["request"]["mode"],
             "expectedRevision":target(configuration,&state["request"])?["expectedRevision"],"authority":target(configuration,&state["request"])?["authority"],
@@ -216,7 +332,7 @@ impl NativeSession{
                 "observations":state["observations"],"closure":state["closure"],"inspections":state["inspection"],"candidateRevision":candidate["revision"],"candidateSha256":candidate["candidateSha256"]},
             "successor":state["successor"],"productionReceipt":state["productionReceipt"],"sourceEvidence":state["sourceEvidence"],
             "reconstruction":state["fitting"],"reconstructionReceipt":state["fittingReceipt"],
-            "inductionRequirements":state["inductionRequirements"]});
+            "inductionRequirements":state["inductionRequirements"],"originalPreservation":preservation});
         let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual independent observation context")?;
         let _request=self.reserve_external(extent)?;let mut inputs=serde_json::Map::new();inputs.insert(operative::field(evaluator,"requestRole")?.into(),request);
         let result=self.creator_call(&reviewer,&json!({"operation":evaluator["operation"],"revision":evaluator["revision"],"inputs":inputs,
@@ -231,7 +347,7 @@ impl NativeSession{
             .map(|(name,witness)|(name.clone(),json!({"verdict":witness["verdict"]}))).collect::<serde_json::Map<_,_>>();
         state["reviewSummary"]=json!({"verifierNamespace":evaluator["namespace"],"verifierRevision":evaluator["revision"],"candidateRevision":candidate["revision"],
             "candidateSha256":candidate["candidateSha256"],"witnesses":verdicts,"independent":true,"actualExecution":true});
-        state["review"]=review;state["reviewReceipt"]=result["receipt"].clone();Ok(())
+        state["originalPreservation"]=preservation;state["review"]=review;state["reviewReceipt"]=result["receipt"].clone();Ok(())
     }
 }
 
