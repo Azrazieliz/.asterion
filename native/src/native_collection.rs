@@ -72,7 +72,7 @@ impl NativeSession{
         let mut stable=configuration.clone();for key in ["evidenceHandoff","targetHandoff"]{stable.as_object_mut().ok_or("E_TYPE: host collection scope")?.remove(key);}
         operative::digest("native-collection-scope",&json!({"producer":self.source.namespace(),"revision":self.source.revision(),"configuration":stable}))
     }
-    fn collection_taxonomy(&self,configuration:&Value,revision:Option<&str>,write:bool,b:&mut Budget<'_>)->Result<(NativeSession,memory::Reservation)>{
+    pub(super) fn collection_taxonomy(&self,configuration:&Value,revision:Option<&str>,write:bool,b:&mut Budget<'_>)->Result<(NativeSession,memory::Reservation)>{
         let taxonomy=&configuration["taxonomy"];let mut options=trust_value(&self.trust);
         options["compute"]=json!(true);options["edit"]=json!(write);options["observedTime"]=json!(self.now);options["caller"]=json!("asterion-native-collection");
         if let Some(revision)=revision{options["revision"]=json!(revision);}
