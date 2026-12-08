@@ -1660,6 +1660,13 @@ continuation. No other branch is merged or changed.
   contributions per step. Contact, hidden-state and unsupported force
   fades/trim remain unresolved. Future source fixtures were not executed.
 
+- Independent K01 body assemblies can now bind to an actual retained
+  native rig using measured alternate poses. Exact rest body, rig and ordered
+  pose identities are pinned; fitted bounded influences must predict
+  independently held-out positions and pass surface geometry checks.
+  Unsupported parts remain usable static; no arbitrary rig or hidden
+  texture is inferred. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

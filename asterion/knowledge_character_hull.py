@@ -1,6 +1,7 @@
 """Exact signed calibrated silhouettes feeding native K01 visual hull inference."""
 from .knowledge_providers import (A, At, Both, C, Call, Filter, Fold, G, I, L, Len, Map, Merge, Program, Q, R, Range, Require, T, V, Z,
     fail, finite, ordinary_contract)
+from .knowledge_character_body_rig import body_rig_functions
 from .knowledge_character_membership import membership_program_functions, prepare_membership
 from .knowledge_character_study_binding import prepare_study_binding, study_binding_functions
 from .owned.construction_native import flat
@@ -12,13 +13,17 @@ def _reflectance_candidate_digest(value):
     return {"op":"digest","domain":"K01-retained-controlled-reflectance-candidate/v1","value":value}
 
 
-def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, membership_pairs=None, namespace=None, population=False):
+def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, membership_pairs=None, membership_rig=None, namespace=None, population=False):
     request = I("/request")
     item = V("source")
     functions={**resource_functions()}
     enrollment=policy.get("bodyEquipmentMembership",{})
     if membership_pairs is not None:
         functions.update(membership_program_functions(enrollment,membership_pairs))
+    if membership_rig is not None:
+        functions.update(body_rig_functions(enrollment["independentBody"]["rigBinding"],membership_rig))
+    bind_rig=Q("eq",G(V("request"),"/bindIndependentBodyRig",C(False)),C(True))
+    rig_bundle=T(bind_rig,Call("hull.body-rig.all",V("request")) if membership_rig is not None else C(None),C(None))
     infer_membership=Q("eq",G(V("request"),"/inferBodyEquipmentMembership",C(False)),C(True))
     evidence_pairs=T(infer_membership,Call("hull.membership.all",V("request")) if membership_pairs is not None else C(None),C(None))
     originals={} if originals is None else originals
@@ -88,6 +93,9 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
                 Len(G(V("request"),"/witnesses")))),
             G(V("request"),"/witnesses"),"distinct-pinned-Character-fit-and-heldout-views")),
         ("signedViews",Map(V("sources"),Call("hull.bind",V("item"),V("request")))),
+        ("rigBindingScope",Require(T(bind_rig,Both(infer_membership,
+            Q("eq",G(V("request"),"/composeIndependentBody",C(False)),C(True)),C(membership_rig is not None)),C(True)),C(True),
+            "actual-enrolled-body-rest-rig-and-independent-measured-pose-sources")),
         ("bodyCompositionScope",Require(Both(
             T(Q("eq",G(V("request"),"/composeIndependentBody",C(False)),C(True)),
                 Both(infer_membership,C("independentBody" in enrollment)),C(True)),
@@ -139,7 +147,9 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             Q("in",G(V("request"),"/semanticLayer"),C(list(policy.get("appearance",{}).get("semanticRegions",{}).get("layers",{}))))),
             C(True),"actual-enrolled-K01-semantic-feature-layer")),
         ("membershipPairs",evidence_pairs),
-    ],{"op":"geometry.infer-character-hull","request":Merge(V("request"),R(views=V("views"),membershipPairs=V("membershipPairs"))),"policy":C(policy)})}
+        ("rigBundle",rig_bundle),
+    ],{"op":"geometry.infer-character-hull","request":Merge(V("request"),R(views=V("views"),membershipPairs=V("membershipPairs"),
+        bodyRigBinding=V("rigBundle"))),"policy":C(policy)})}
     if not population:
         functions.update(study_binding_functions(namespace,study_binding))
         field,face,requested=map(V,("field","face","requested"))
@@ -536,7 +546,7 @@ def install_silhouette_hull(assembly, character, authorized):
     study_binding=prepare_study_binding(source.get("studyBinding"),character,witnesses,authorized)
     if study_binding is not None and "semanticRegions" not in policy.get("appearance",{}):
         fail("invalid_character_study_binding","Independent study links need an actual enrolled world-surface semantic observation")
-    membership,pairs=prepare_membership(source.get("bodyEquipmentMembership"),character,set(authorized),set(witnesses),
+    membership,pairs,rig_sources=prepare_membership(source.get("bodyEquipmentMembership"),character,set(authorized),set(witnesses),
         {**originals,**depth_originals})
     if membership is not None:
         policy["bodyEquipmentMembership"]=membership
@@ -544,5 +554,5 @@ def install_silhouette_hull(assembly, character, authorized):
     install_retained_reflectance_view(assembly,source.get("retainedReflectanceView"),
         {**enrolled_view,"maximumShellFaces":policy["maximumFaces"]} if enrolled_view is not None else None,authorized)
     assembly.program("character.surface.infer-silhouette-hull",hull_program(policy,witnesses,originals=originals,depth_originals=depth_originals,
-        study_binding=study_binding,membership_pairs=pairs,namespace=assembly.namespace),
+        study_binding=study_binding,membership_pairs=pairs,membership_rig=rig_sources,namespace=assembly.namespace),
         ordinary_contract("character","surface-infer-silhouette-hull",["request"],["state","representation","diagnostics","canonicalMutation"]))

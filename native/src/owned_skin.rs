@@ -202,6 +202,57 @@ fn pose_component(mesh:&Mesh,weights:&[Vec<f64>],matrices:&[M4],duals:&[Dual],p:
     Ok(json!({"maximumDualLinearDifference":maximum_difference,"deformations":reports,"vertices":mesh.positions.len(),"faces":mesh.faces.len()}))
 }
 
+/// Reuse the ordinary native hierarchy, measured local joint state and
+/// inverse-bind checks without granting authority to fit/change the rig.
+pub(crate) fn retained_skin_transform_bank(rig:&Value,poses:&[Value],policy:&Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<Vec<Vec<[[f64;4];4]>>>{
+    let p=Policy::read(policy)?;
+    let joints=array(&rig["joints"])?;
+    if rig["matrixConvention"]!="row-major"||joints.is_empty()||joints.len()>p.joints||poses.is_empty()||poses.len()>p.poses{
+        return Err("E_LIMIT: exact retained rig bind and pose matrix domain".into());
+    }
+    let bytes=u64::try_from(joints.len().checked_mul(poses.len()).ok_or("E_LIMIT: actual retained rig pose bank")?)?
+        .checked_mul(160).ok_or("E_LIMIT: actual retained rig pose matrix workspace")?;
+    let result=b.with_live_scope(|b|->Result<Vec<Vec<M4>>>{
+        b.reserve(bytes.checked_add(u64::try_from(joints.len())?.checked_mul(640).ok_or("E_LIMIT: exact retained rig transforms")?)
+            .ok_or("E_LIMIT: exact retained rig transform workspace")?)?;
+        let mut ids=BTreeSet::new();
+        for joint in joints{
+            b.charge(32,c)?;
+            if !ids.insert(joint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_RIG: stable actual joint identity")?){
+                return Err("E_RIG: repeated actual rig joint identity".into());
+            }
+        }
+        let bind=worlds(joints,joints,&p,b,c)?;
+        let inverses=array(&rig["inverse_bind_matrices"])?;
+        if inverses.len()!=joints.len(){return Err("E_RIG: complete exact retained rig inverse bind incidence".into());}
+        let mut inverse=Vec::new();
+        for (original,value) in bind.iter().zip(inverses){
+            b.charge(128,c)?;
+            let transform=read_matrix(value,&p)?;let check=m4(*original,transform);let identity=identity4();
+            if (0..4).any(|i|(0..4).any(|j|!check[i][j].is_finite()||(check[i][j]-identity[i][j]).abs()>p.matrix_tolerance)){
+                return Err("E_RIG: actual rest hierarchy and inverse bind misalign".into());
+            }
+            inverse.push(transform);
+        }
+        let mut result=Vec::new();
+        for pose in poses{
+            let local=array(&pose["joints"])?;
+            if local.len()!=joints.len()||local.iter().zip(joints).any(|(q,j)|q["id"]!=j["id"]){
+                return Err("E_RIG: measured alternate pose must bind complete actual joint identities in exact order".into());
+            }
+            let world=worlds(joints,local,&p,b,c)?;
+            let transformed=world.iter().zip(&inverse).map(|(a,z)|m4(*a,*z)).collect::<Vec<_>>();
+            if transformed.iter().flatten().flatten().any(|v|!v.is_finite()){
+                return Err("E_NUMERIC: effective actual registered pose matrices must be finite".into());
+            }
+            result.push(transformed);
+        }
+        Ok(result)
+    })?;
+    b.reserve(bytes)?;Ok(result)
+}
+
 pub fn execute(asset:&Value,requirements:&Value,policy:&Value,fit:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let p=Policy::read(policy)?;let source=crate::native_program::value_bytes(asset,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     let baseline=b.live_bytes;b.reserve(p.workspace(source)?)?;let result=(||->Result<Value>{

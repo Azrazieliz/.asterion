@@ -1,4 +1,5 @@
 """Enroll original captured paired-state K01 body/element membership evidence."""
+from .knowledge_character_body_rig import prepare_body_rig
 from .knowledge_providers import (At, Both, C, Call, Fold, G, L, Len, Map, Merge, Q, R, Require, V, Z, fail, finite)
 from .owned.production_native import scoped_request
 from .owned.resolver_native import const, get
@@ -9,7 +10,7 @@ _SCHEMA = "asterion.character-controlled-body-equipment-policy/1"
 
 def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
     if raw is None:
-        return None, None
+        return None, None, None
     if not isinstance(raw, dict) or raw.get("schema") != _SCHEMA:
         fail("unscoped_character_membership", "Body and equipped membership need actual independently observed controlled pairs")
 
@@ -153,6 +154,7 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
             fail("unscoped_character_membership", "Require real independent heldout capture support for the bare body")
         policy["bareCounterpart"]=spec
     body=raw.get("independentBody")
+    rig_sources=None
     if body is not None:
         if not isinstance(body,dict) or body.get("schema")!="asterion.character-independent-body-composition-policy/1":
             fail("unscoped_character_membership", "Body reuse must reference actually reconstructed and held-out qualified geometry")
@@ -175,8 +177,11 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
             if not 0<precision<=0.01 or type(pairs) is not int or not 1<=pairs<=16_777_216 or type(encoded) is not int or not 1<=encoded<=64<<20:
                 fail("invalid_character_membership", "Bound all reread conventional geometry and exact source evidence requirements")
             composed["glb"]={"maximumCoordinateShiftMetres":precision,"maximumReopenedIntersectionPairs":pairs,"maximumEncodedBytes":encoded}
+        binding,rig_sources=prepare_body_rig(body.get("rigBinding"),policy,authorized,seen)
+        if binding is not None:
+            composed["rigBinding"]=binding
         policy["independentBody"]=composed
-    return {**policy, "pairPins": pins}, specs
+    return {**policy, "pairPins": pins}, specs, rig_sources
 
 
 def membership_program_functions(policy, specs):

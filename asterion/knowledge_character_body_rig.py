@@ -1,0 +1,112 @@
+"""Checked enrollment of actual rig and independent measured body pose captures."""
+from .knowledge_providers import At, Both, C, G, L, Len, Map, Q, R, Require, V, fail, finite
+from .owned.geometry_skin_native import skin_policy
+from .owned.production_native import scoped_request
+from .owned.resolver_native import const, get
+
+
+_SCHEMA="asterion.character-measured-body-rig-policy/1"
+
+
+def prepare_body_rig(raw, membership, authorized, already_used):
+    if raw is None:
+        return None,None
+    if not isinstance(raw,dict) or raw.get("schema")!=_SCHEMA:
+        fail("unscoped_character_body_rig","A measured body pose binding needs independent native rig and capture scopes")
+    occupied=set(already_used)
+
+    def pin(value, role):
+        if not isinstance(value,dict):
+            fail("unscoped_character_body_rig","Require exact existing authorized observed sources for rig, fit and heldout")
+        root=value.get("evidenceRoot")
+        source=value.get("sourceMediaSha256")
+        handle=value.get("witness")
+        required=("namespace","revision","object")
+        optional=("lease","lease_epoch","generation","selector","binding")
+        if (not isinstance(root,str) or not 1<=len(root)<=256 or root not in authorized or root in occupied
+                or not isinstance(source,str) or len(source)!=64 or any(c not in "0123456789abcdef" for c in source) or source in occupied
+                or not isinstance(handle,dict) or any(not isinstance(handle.get(k),str) or not handle[k] for k in required)
+                or handle["revision"]=="self" or not handle["object"].startswith(handle["namespace"]+":")):
+            fail("unscoped_character_body_rig","No substitution, reused original or unpinned native witness can establish a rig binding")
+        uid=tuple(handle[k] for k in required)
+        if uid in occupied:
+            fail("unscoped_character_body_rig","Do not reuse a source capability across independently captured roles")
+        occupied.update((root,source,uid))
+        return {"role":role,"evidenceRoot":root,"sourceMediaSha256":source,
+            "handle":{k:handle[k] for k in required+optional if handle.get(k) is not None}}
+
+    rig=pin(raw.get("rig"),"rig")
+    captures=raw.get("poses")
+    if not isinstance(captures,list) or not 3<=len(captures)<=16:
+        fail("unscoped_character_body_rig","Require distinct measured fitting poses and at least one heldout pose")
+    poses=[]
+    pose_ids={membership["registeredPoseSha256"]}
+    for capture in captures:
+        role=capture.get("partition") if isinstance(capture,dict) else None
+        if role not in ("fit","heldout"):
+            fail("unscoped_character_body_rig","A captured pose's partition is immutable source authority")
+        pose=capture.get("registeredPoseSha256")
+        if not isinstance(pose,str) or len(pose)!=64 or any(c not in "0123456789abcdef" for c in pose) or pose in pose_ids:
+            fail("unscoped_character_body_rig","Each pose must bind a distinct actual non-rest registered pose")
+        pose_ids.add(pose)
+        poses.append({**pin(capture,role),"registeredPoseSha256":pose})
+    if sum(p["role"]=="fit" for p in poses)<2 or not any(p["role"]=="heldout" for p in poses):
+        fail("unscoped_character_body_rig","Require independently observed fitting positions and withheld measured validation")
+    policy={"schema":_SCHEMA, "restPoseSha256":membership["registeredPoseSha256"],
+        "characterForm":membership["characterForm"],"bareConfigurationSha256":membership["bareConfigurationSha256"],
+        "rig":{key:rig[key] for key in ("evidenceRoot","sourceMediaSha256")},
+        "posePins":{row["evidenceRoot"]:{key:row[key] for key in ("role","sourceMediaSha256","registeredPoseSha256")} for row in poses},
+        "skinPolicy":skin_policy(raw.get("skinPolicy"))}
+    for key,limit in (("bindingGeometryDigest",64),("rigCatalogDigest",64)):
+        val=raw.get(key)
+        if not isinstance(val,str) or len(val)!=limit or any(c not in "0123456789abcdef" for c in val):
+            fail("unscoped_character_body_rig","Retargeting must pin the actual body geometry and native rig catalog",field=key)
+        policy[key]=val
+    for key,hi in (
+        ("maximumBoundVertices",65_536),("maximumMeasuredSamples",524_288),("maximumPoseIntersectionPairs",4_194_304),
+    ):
+        val=raw.get(key)
+        if type(val) is not int or not 1<=val<=hi:
+            fail("invalid_character_body_rig","Actual body rig needs bounded correspondence and measured work grants",field=key)
+        policy[key]=val
+    if (policy["skinPolicy"]["maximumPoses"]<len(poses) or policy["skinPolicy"]["maximumJoints"]>256
+            or policy["skinPolicy"]["maximumVertices"]>policy["maximumBoundVertices"]):
+        fail("invalid_character_body_rig","Ordinary rig matrix scope must admit the actual measured body binding and pose population")
+    for key,hi in (
+        ("minimumJointExcitationMetres",2.),("maximumMeasurementErrorMetres",0.1),("maximumFitErrorMetres",0.1),
+        ("maximumHeldoutErrorMetres",0.1),("maximumWeightInferenceInterval",0.5),
+    ):
+        val=finite(raw.get(key))
+        if not 0<val<=hi:
+            fail("invalid_character_body_rig","Distinct positive measured rig errors and pose excitations are required",field=key)
+        policy[key]=val
+    if policy["maximumMeasurementErrorMetres"]>=min(policy["maximumFitErrorMetres"],policy["maximumHeldoutErrorMetres"]):
+        fail("invalid_character_body_rig","Withheld metric verification must admit actual calibrated uncertainty")
+    return policy,{"rig":rig,"poses":poses}
+
+
+def body_rig_functions(policy, sources):
+    pin, found,record,req=map(V,("bodyRigPin","bodyRigQuery","bodyRigRecord","bodyRigRequest"))
+    handle=G(pin,"/handle")
+    base=[
+        ("bodyRigQuery",{"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
+            id=get(handle,"/object"),pointer=const("/payload"))}),
+        ("bodyRigRecord",G(At(Require(Both(G(found,"/complete"),Q("eq",Len(G(found,"/records")),C(1))),
+            G(found,"/records"),"exact-authorized-K01-body-rig-source-record"),C(0)),"/value")),
+    ]
+    match=Both(Q("eq",G(record,"/evidenceRoot",C(None)),G(pin,"/evidenceRoot")),
+        Q("eq",G(record,"/sourceMediaSha256",C(None)),G(pin,"/sourceMediaSha256")),
+        Q("eq",G(record,"/characterForm",C(None)),C(policy["characterForm"])),
+        Q("eq",G(record,"/frame",C(None)),G(req,"/frame")),
+        Q("eq",G(record,"/units",C(None)),C("m")),
+        Q("eq",G(record,"/bareConfigurationSha256",C(None)),C(policy["bareConfigurationSha256"])),
+        Q("eq",G(record,"/restPoseSha256",C(None)),C(policy["restPoseSha256"])),
+        Q("eq",G(record,"/bindingGeometryDigest",C(None)),C(policy["bindingGeometryDigest"])),
+        Q("eq",G(record,"/rigCatalogDigest",C(None)),C(policy["rigCatalogDigest"])))
+    return {
+        "hull.body-rig.read":{"parameters":["bodyRigPin","bodyRigRequest"],
+            "body":L(base,Require(match,record,"exact-same-form-body-rest-rig-and-measured-pose-scope"))},
+        "hull.body-rig.all":{"parameters":["bodyRigRequest"],"body":R(
+            rig={"op":"call","name":"hull.body-rig.read","args":[C(sources["rig"]),req]},
+            poses=Map(C(sources["poses"]),{"op":"call","name":"hull.body-rig.read","args":[V("item"),req]}))},
+    }
