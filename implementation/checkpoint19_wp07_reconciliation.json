@@ -1,0 +1,287 @@
+{
+  "schema": "asterion.wp07-source-reconciliation/1",
+  "date": "2026-12-08",
+  "branch": "implementation/wp08-06-intelligence",
+  "inspectedImplementationHead": "ebd63c33e96ef3e8f344dcb38a491d298af596f9",
+  "startingHead": "2494809a2dfa6d625ba87042b4b4031973466e4b",
+  "specification": {
+    "file": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
+    "sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
+    "digestVerified": true,
+    "fullObligationAuditComplete": false,
+    "annexABinding": true,
+    "ownerDirectivesBinding": true
+  },
+  "scope": {
+    "wp07": "open",
+    "asrc012": "open",
+    "wp08": "preserved-not-modified-as-assigned-work",
+    "wp09": "not-started",
+    "otherBranchesModified": false
+  },
+  "qualification": {
+    "build": false,
+    "testsExecuted": false,
+    "productExecuted": false,
+    "acquisition": false,
+    "training": false,
+    "inference": false,
+    "benchmarks": false,
+    "migration": false,
+    "deviceOperation": false,
+    "deploy": false,
+    "acceptance": "deferred-owner-authorized"
+  },
+  "entries": [
+    {
+      "id": "WP07-A",
+      "authority": [
+        "§5.2",
+        "Annex A K02"
+      ],
+      "state": "partial-source",
+      "entryPoints": [
+        "asterion/knowledge_methodology.py::compile_role_fitting",
+        "asterion/knowledge_providers.py::compile_methodology_integration"
+      ],
+      "existingCommits": [
+        "039057d400857b0df2ba06146dda5d92faa7982e",
+        "ee3b20606d50d62199c42264b043d7e32a4c98d0",
+        "aa5d47793f626e2c3669c0310e7db496e4e7683d"
+      ],
+      "mechanisms": [
+        "bounded native joint alternatives",
+        "observed intervention lattice and higher-order interaction coefficients",
+        "unknown propagation and coalition connectivity"
+      ],
+      "remainingSource": [
+        "complete source-level audit across K02 construction/evaluation",
+        "general variable discovery and evidence-driven reusable methodology revision across modalities"
+      ],
+      "qualification": [
+        "independent artistic evaluation and genuinely differentiated native constructions"
+      ]
+    },
+    {
+      "id": "WP07-B",
+      "authority": [
+        "§6.9",
+        "§7",
+        "Annex A E09"
+      ],
+      "state": "partial-source",
+      "entryPoints": [
+        "native/src/native_mechanism_induction.rs::induce",
+        "native/src/native_program.rs::mechanism.induce",
+        "asterion/owned/closure_native.py::nativeInduction",
+        "native/src/native_creator_verify.rs"
+      ],
+      "commits": [
+        "94b1c2007190ce7b05cbb230c3d7e6a5293c8981",
+        "873bd5c0b4fc68991dd0bdcfbdb0e3b3c257964f",
+        "b7df2d34722e7bc6c919b81e1a4e84b9f4dbacd8",
+        "31d861d5c01bb9f5700b18684526c9ebc85a6b56"
+      ],
+      "mechanisms": [
+        "typed variable-cardinality relational joins",
+        "fit-only generation and frozen selection",
+        "recurrent scalar transition induction with free trajectory rollout",
+        "nonlinear dimensionless terms and typed discrete piecewise terms",
+        "retained alternatives and bounded rejected witnesses"
+      ],
+      "futureFixtures": [
+        "native_join_generalizes_to_unseen_graph_sizes_and_retains_ports",
+        "recurrent_transition_is_selected_by_free_rollout_not_teacher_forcing"
+      ],
+      "remainingSource": [
+        "general graph transformations and richer temporal and causal induction",
+        "source-specific modality observation extraction",
+        "durable autonomous search and learning continuation",
+        "independent verification beyond fit/selection",
+        "selective mechanism replacement and File Creator succession"
+      ],
+      "qualification": [
+        "independent held-out unseen works and contracts",
+        "phone-native resource bounds"
+      ],
+      "causalValidity": "not established"
+    },
+    {
+      "id": "WP07-C",
+      "authority": [
+        "§6.9",
+        "Annex A K01",
+        "Annex A E09"
+      ],
+      "state": "partial-source",
+      "entryPoints": [
+        "asterion/owned/closure_native.py::retainedOriginal",
+        "native/src/native_creator_verify.rs",
+        "native/src/native_creator.rs",
+        "native/src/native_collection.rs"
+      ],
+      "mechanisms": [
+        "retained source pointer and identity relocation",
+        "original preservation exercise and exact staged revision witness",
+        "independent K01 constructor and association path",
+        "retained vocal closure corrected previously"
+      ],
+      "remainingSource": [
+        "source-specific fragment selection and full representation coverage",
+        "independent preservation exercise selection",
+        "actual specialist interoperability with WP04 without duplicate geometry",
+        "owner-authorized original admission and association audit"
+      ],
+      "dependencies": [
+        "WP04 K01 geometry/material/anatomy/motion contracts",
+        "WP03 applicable native production mechanisms"
+      ]
+    },
+    {
+      "id": "WP07-D",
+      "authority": [
+        "§6.9",
+        "Annex A E09"
+      ],
+      "state": "partial-source",
+      "entryPoints": [
+        "native/src/native_research.rs::research",
+        "native/src/native_research_reasoning.rs",
+        "asterion/owned/series_research_native.py",
+        "creator.research.reason",
+        "creator.research.reconcile"
+      ],
+      "commits": [
+        "0c3e27ed74a779abead3ebfebbc2699883d4217a",
+        "2396ef23342f126c6342ca6a31885969e1c56152",
+        "124d964a9645c8a824fd2cd3839d3efefbca33d0",
+        "ebd63c33e96ef3e8f344dcb38a491d298af596f9"
+      ],
+      "mechanisms": [
+        "signed durable research state",
+        "exact E07 factual reconciliation",
+        "K07 alias alternatives",
+        "source assertion and contested evidence separation",
+        "exact original image references and lineage",
+        "exact candidate review bindings"
+      ],
+      "remainingSource": [
+        "actual authorized phone-native research retrieval host implementation and original package registration",
+        "complete source reliability and contradiction-driven investigation audit",
+        "actual enrollment of WP06 property mappings"
+      ],
+      "dependencies": [
+        "pinned WP06 E07 factual interpretation and reconciliation",
+        "authorized Nexus host and original-source grants"
+      ]
+    },
+    {
+      "id": "WP07-E",
+      "authority": [
+        "owner WP07 directive E",
+        "§6.9",
+        "Annex A E08",
+        "Annex A E09"
+      ],
+      "state": "source-path-added-unqualified",
+      "entryPoints": [
+        "native/src/native_research_portraits.rs::research_provisional_portrait",
+        "native/src/native_research_portraits.rs::research_observe_provisional",
+        "native/src/native_research_reasoning.rs::portrait_comparison",
+        "asterion/owned/recognition_calibration_native.py",
+        "asterion/owned/series_research_native.py",
+        "asterion/owned/executable_providers.py",
+        "native/src/native_research_admission.rs::reviewed_portrait"
+      ],
+      "commits": [
+        "04003a36b08a75ec6fbc804d1040027d021c2fe2",
+        "23b59e84daee58bac08a6f25ba34d60c910fa53d",
+        "745bacc1709b01d6f21e3b32b0966a3f48a56796",
+        "f4f4cf9485f44594010d22a1eb7e00c4c3eea7f7",
+        "dac21934c3431e349e8b9a518926adf127c58b4d",
+        "0bb4ccdd4789233c85de14a46c479ca6c02249b5",
+        "5882748f74a874dd9bd59589d277899a13a9c127",
+        "16734e126c5313cbb98714db38c3fabc33fb32c3"
+      ],
+      "mechanisms": [
+        "exact E07 attributed independent originals",
+        "actual E08 single grounded subject features and calibrated visible-family comparison",
+        "separate cross-original fit calibration and uncertainty",
+        "one observation/comparison per durable step",
+        "lineage-independent support and contrary evidence",
+        "actual comparison invocation receipt",
+        "no provisional Character file",
+        "explicit unverified owner acknowledgment without changing verification status"
+      ],
+      "futureFixtures": [
+        "original_lineage_aliases_never_count_as_independent"
+      ],
+      "remainingSource": [
+        "end-to-end native calibration evidence production/enrollment audit",
+        "multi-region and ambiguous individual original handling beyond abstention",
+        "independent comparison/rejection fixtures and full lifecycle source reconciliation"
+      ],
+      "qualification": [
+        "independent source-disjoint calibration and held-out identity error",
+        "identity-matched original media inspection",
+        "end-to-end owner review on phone"
+      ]
+    },
+    {
+      "id": "WP07-F",
+      "authority": [
+        "§6.9",
+        "§7",
+        "Annex A K07"
+      ],
+      "state": "partial-source",
+      "entryPoints": [
+        "native/src/native_research_admission.rs::research_frozen_decisions",
+        "native/src/native_research_admission.rs::research_admit",
+        "native/src/native_collection.rs",
+        "native/src/native_research.rs::research_learn"
+      ],
+      "mechanisms": [
+        "owner-only frozen submission",
+        "local K07 allocation intent and existing identity preservation",
+        "exact identity-compatible portrait evidence or explicit missing-evidence acknowledgment",
+        "signed subset construction queue and source grants",
+        "preference learning distinct from canonical authority"
+      ],
+      "remainingSource": [
+        "external-authority transaction and signed snapshot reconciliation",
+        "source grant recovery and independently admitted construction/population integration",
+        "incremental maintenance and selective improvement audit"
+      ],
+      "qualification": [
+        "idempotent retry, crash recovery, exact IDs, authoritative snapshots and population invariants"
+      ]
+    },
+    {
+      "id": "WP07-PHONE",
+      "authority": [
+        "owner phone-native clarification",
+        "§7",
+        "§13"
+      ],
+      "state": "partial-source",
+      "entryPoints": [
+        "shared native session metering and cancellation",
+        "existing native runtime resource and acceleration contracts"
+      ],
+      "remainingSource": [
+        "bind all remaining WP07 paths to actual approved phone retrieval and acquisition",
+        "verify streaming/bounded working sets and checkpoint coverage",
+        "review applicable shared QNN/HTP inference and Vulkan/ARM routes without asserting NPU training"
+      ],
+      "qualification": [
+        "SM-S948B execution and precision",
+        "measured memory, cancellation and recovery"
+      ]
+    }
+  ],
+  "handoff": {
+    "wp09Ready": false,
+    "reason": "Applicable WP07 source obligations remain; source-only progress checkpoint, not final integration handoff."
+  }
+}
