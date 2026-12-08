@@ -191,6 +191,96 @@ def _mesh(native,owner,label,budget):
         "sourceVertexCount":len(vertices),"sourceFaceCount":len(faces),"sourceJoints":source_joints,"sourceDigest":digest(native)}
 
 
+def _component_source(native,budget):
+    """Select a signed explicit E03 component, not a component guessed by name."""
+    selector=native.get("elementComponent")
+    components=native.get("components")
+    if (not isinstance(selector,str) or not selector or not isinstance(components,list) or not components
+            or any(key in native for key in ("vertices","triangles","faces","parts"))):
+        fail("unscoped_element_component","Independent extraction requires one exact, explicitly selected E03 component ID")
+    components_by_id={}
+    for component in components:
+        budget.charge(work=1,reserve=64)
+        identity=component.get("id") if isinstance(component,dict) else None
+        if not isinstance(identity,str) or not identity or identity in components_by_id:
+            fail("unscoped_element_component","The native scene must have unique immutable component identities")
+        components_by_id[identity]=component
+    if selector not in components_by_id:
+        fail("unscoped_element_component","The selected component is not retained by its native scene")
+    source=components_by_id[selector]
+    if any(key in source for key in ("components","parts","resource")):
+        fail("unresolved_element_separation","Use actual selected geometry, not mixed scene/source primitives")
+    part={name:value for name,value in source.items() if name not in ("sourcePrimitive","materials")}
+    if "name" not in part:part["name"]=selector
+    for shared in ("joints","skeleton","inverse_bind_matrices"):
+        if shared not in native:continue
+        if shared in source and source[shared]!=native[shared]:
+            fail("conflicting_element_component","The selected part and native scene disagree about a shared authority",field=shared)
+        part[shared]=native[shared]
+    for field in ("frame","units"):
+        if field in native and field not in part:part[field]=native[field]
+    root_order=native.get("matrixConvention","row-major")
+    part_order=source.get("matrixConvention","row-major")
+    if root_order not in ("row-major","column-major") or part_order not in ("row-major","column-major"):
+        fail("invalid_element_component","The native part transform and root bind matrices need actual matrix conventions")
+    if "transform" in source:
+        transform=source["transform"]
+        if not isinstance(transform,list) or len(transform)!=4 or any(not isinstance(row,list) or len(row)!=4 for row in transform):
+            fail("invalid_element_component","The actual component transform must be a complete 4×4 matrix")
+        for row in transform:
+            for scalar in row:finite(scalar)
+        if part_order!=root_order:part["transform"]=[list(row) for row in zip(*transform)]
+    part["matrixConvention"]=root_order
+    if "joints" in native and native.get("inverse_bind_matrices") is None and source.get("joint_indices"):
+        fail("unresolved_element_separation","The shared modern scene rig does not supply its actual inverse binds")
+    if "materials" in native and "materials" in source and source["materials"]!=native["materials"]:
+        fail("conflicting_element_component","The selected part and native scene disagree about a shared catalog")
+    return part,selector,native.get("materials",source.get("materials",[]))
+
+
+def _component_materials(result,catalog,budget):
+    """Keep actual local surface assignments, not unrelated scene materials."""
+    if not isinstance(catalog,list):
+        fail("invalid_element_component","The shared source must expose its actual list of materials")
+    by_name={}
+    for index,row in enumerate(catalog):
+        budget.charge(work=1,reserve=64)
+        if not isinstance(row,dict):fail("invalid_element_component","Actual material rows require typed objects")
+        name=row.get("id",row.get("name"))
+        if name is not None:
+            if not isinstance(name,str) or not name or name in by_name:
+                fail("conflicting_element_component","Shared material IDs must be unique")
+            by_name[name]=index
+    def resolve(value):
+        if isinstance(value,str):value=by_name.get(value)
+        if type(value) is not int or not 0<=value<len(catalog):
+            fail("invalid_element_component","An actual retained primitive refers to an unavailable material")
+        return value
+    def validate(row):
+        original=row.get("gltf",{})
+        if not isinstance(original,dict):
+            fail("invalid_element_component","The actual independent material declaration is malformed")
+        pbr=original.get("pbrMetallicRoughness",{})
+        if not isinstance(pbr,dict):fail("invalid_element_component","The actual native material's PBR record is malformed")
+        source=row.get("source",{})
+        if not isinstance(source,dict):fail("invalid_element_component","The original material source pin is malformed")
+        if (source.get("material") is not None
+                or ("baseColorTexture" in pbr and "texture_rgba" not in row)
+                or "metallicRoughnessTexture" in pbr or any(key in original for key in ("normalTexture","occlusionTexture","emissiveTexture"))):
+            fail("unresolved_element_material_closure","The selected material still needs an original scene closure; provide an independently materialized material")
+        return row
+    material=result.get("material")
+    face=[resolve(value) for value in result.get("faceMaterials",[])]
+    default=resolve(material) if material is not None and not isinstance(material,dict) else None
+    ids=sorted(set(face)|({default} if default is not None else set()))
+    remap={source:i for i,source in enumerate(ids)}
+    if "faceMaterials" in result:result["faceMaterials"]=[remap[i] for i in face]
+    if default is not None:result["material"]=remap[default]
+    if isinstance(material,dict):validate(material)
+    if ids:result["materials"]=[deepcopy(validate(catalog[i])) for i in ids]
+    return ids
+
+
 def _drawing(native,owner,label,budget):
     kept=[];source=[];mapping=[]
     def paths(rows,path,target):
@@ -247,7 +337,12 @@ def isolate_descriptor(descriptor,owner,label,budget):
     if not isinstance(owner,str) or not owner:fail("unbound_element_identity","An independent item needs its established native element identity")
     native=descriptor.get("native")
     if not isinstance(native,dict):fail("unavailable_element_geometry","Actual decoded native independent representation is required",representation=label)
-    if native.get("vertices") is not None:
+    if "components" in native:
+        part,selected_component,materials=_component_source(native,budget)
+        extracted,witness=_mesh(part,owner,label,budget)
+        witness.update(sourceComponent=selected_component,sourceDigest=digest(native),
+                       sourceMaterials=_component_materials(extracted,materials,budget))
+    elif native.get("vertices") is not None:
         extracted,witness=_mesh(native,owner,label,budget)
     elif native.get("paths") is not None or native.get("layers") is not None:
         extracted,witness=_drawing(native,owner,label,budget)

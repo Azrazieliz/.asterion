@@ -104,6 +104,44 @@ class IndependentElementIncidence(unittest.TestCase):
         with self.assertRaises(OwnedFault):
             isolate_descriptor(descriptor,"coat","coat",self.budget())
 
+    def test_explicit_e03_component_retains_its_local_mesh_and_shared_native_closure(self):
+        matrix=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]
+        placement=[[1,0,0,7],[0,1,0,8],[0,0,1,9],[0,0,0,1]]
+        native={"elementComponent":"coat-part","frame":"metric-scene","units":"m","matrixConvention":"column-major",
+            "joints":[{"id":"scene-root"},{"id":"body","parent":0},{"id":"coat-latch","parent":0}],
+            "inverse_bind_matrices":[matrix,matrix,matrix],
+            "materials":[{"id":"body-skin","baseColor":[1,0,0,1]},{"id":"cloth","baseColor":[0,1,0,1]}],
+            "components":[
+                {"id":"body-part","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]],"faceOwnership":[["body"]]},
+                {"id":"coat-part","vertices":[[3,0,0],[4,0,0],[3,1,0]],"triangles":[[0,1,2]],"faceOwnership":[["coat"]],
+                 "transform":placement,"matrixConvention":"row-major","material":"cloth","faceMaterials":[1],
+                 "joint_indices":[[2],[2],[2]],"weights":[[1],[1],[1]],
+                 "sourcePrimitive":{"nonOperative":"original scene closure not imported"}},
+            ]}
+        source={"native":native}
+        result,witness=isolate_descriptor(source,"coat","coat",self.budget())
+        actual=result["native"]
+        self.assertEqual(witness["sourceComponent"],"coat-part")
+        self.assertEqual(witness["sourceMaterials"],[1])
+        self.assertEqual(witness["sourceJoints"],[0,2])
+        self.assertEqual(actual["materials"],[native["materials"][1]])
+        self.assertEqual(actual["faceMaterials"],[0])
+        self.assertEqual(actual["material"],0)
+        self.assertEqual(actual["vertices"],native["components"][1]["vertices"])
+        self.assertNotIn("components",actual)
+        self.assertNotIn("sourcePrimitive",actual)
+        self.assertEqual(actual["transform"],[list(row) for row in zip(*placement)])
+        self.assertEqual(actual["matrixConvention"],"column-major")
+        self.assertEqual(actual["frame"],"metric-scene")
+        self.assertEqual(actual["joint_indices"],[[1],[1],[1]])
+        native["components"][1]["faceOwnership"]=[["body","coat"]]
+        with self.assertRaises(OwnedFault):isolate_descriptor(source,"coat","coat",self.budget())
+        native["components"][1]["faceOwnership"]=[["coat"]]
+        native["materials"][1]["gltf"]={"normalTexture":{"index":2}}
+        with self.assertRaises(OwnedFault):isolate_descriptor(source,"coat","coat",self.budget())
+        native["elementComponent"]="missing"
+        with self.assertRaises(OwnedFault):isolate_descriptor(source,"coat","coat",self.budget())
+
     def test_shared_body_primitive_and_removed_intrinsic_reference_are_unresolved(self):
         source=self.source();source["native"]["faceOwnership"][1]=["body","coat"]
         with self.assertRaises(OwnedFault):isolate_descriptor(source,"coat","coat",self.budget())

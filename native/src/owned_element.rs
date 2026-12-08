@@ -187,6 +187,103 @@ fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Val
     Ok((result,json!({"kind":"actual-face-and-vertex-extraction","sourceVertices":source,"sourceFaces":selected,"sourceVertexCount":vertices.len(),"sourceFaceCount":faces.len(),
         "sourceJoints":source_joints})))
 }
+fn component_materials(result:&mut Value,catalog:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+    let mut names=BTreeMap::new();
+    for (index,row) in catalog.iter().enumerate(){
+        b.charge(32,c)?;
+        let row=row.as_object().ok_or("E_TYPE: actual shared native material")?;
+        if let Some(name)=row.get("id").or_else(||row.get("name")).filter(|v|!v.is_null()){
+            let name=name.as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual shared material ID")?;
+            if names.insert(name,index).is_some(){return Err("E_CONFLICT: repeated shared native material identity".into());}
+        }
+    }
+    let resolve=|v:&Value|->Result<usize>{if let Some(name)=v.as_str(){
+        names.get(name).copied().ok_or_else(||"E_SCOPE: actual retained material identity".into())
+    }else{index(v,catalog.len())}};
+    let validate=|row:&Value|->Result<()>{
+        for pointer in ["/gltf","/gltf/pbrMetallicRoughness","/source"]{
+            if row.pointer(pointer).is_some_and(|v|!v.is_object()){return Err("E_TYPE: actual independent source material record".into());}
+        }
+        let pbr=&row["gltf"]["pbrMetallicRoughness"];
+        if !row["source"]["material"].is_null()||(pbr.get("baseColorTexture").is_some()&&row.get("texture_rgba").is_none())
+            ||pbr.get("metallicRoughnessTexture").is_some()
+            ||["normalTexture","occlusionTexture","emissiveTexture"].into_iter().any(|key|row["gltf"].get(key).is_some()){
+            return Err("E_DEPENDENCY: actual selected material requires independent materialization of original scene closure".into());
+        }
+        Ok(())
+    };
+    let default=result.get("material").filter(|row|!row.is_null()&&!row.is_object()).map(resolve).transpose()?;
+    if result["material"].is_object(){validate(&result["material"])?;}
+    let mut faces=Vec::new();
+    if let Some(assignments)=result.get("faceMaterials"){
+        for assignment in rows(assignments)?{b.charge(4,c)?;faces.push(resolve(assignment)?);}
+    }
+    let sources=faces.iter().copied().chain(default).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let map=sources.iter().enumerate().map(|(i,j)|(*j,i)).collect::<BTreeMap<_,_>>();
+    if result.get("faceMaterials").is_some(){result["faceMaterials"]=json!(faces.iter().map(|i|map[i]).collect::<Vec<_>>());}
+    if let Some(id)=default{result["material"]=json!(map[&id]);}
+    if !sources.is_empty(){
+        let mut selected=Vec::new();for &i in &sources{
+            let row=&catalog[i];b.charge(crate::native_program::value_bytes(row,b.max_bytes,0)?,c)?;
+            validate(row)?;selected.push(row);
+        }
+        result["materials"]=json!(selected);
+    }
+    Ok(sources)
+}
+fn selected_component(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    if ["vertices","triangles","faces","parts"].into_iter().any(|key|native.get(key).is_some()){
+        return Err("E_CONFLICT: independent scene selection has another geometry authority".into());
+    }
+    let selector=native["elementComponent"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: exact signed native element component selector")?;
+    let mut seen=BTreeSet::new();let mut chosen=None;
+    for part in rows(&native["components"])?{
+        b.charge(32,c)?;
+        let id=part["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: stable actual E03 component ID")?;
+        if !seen.insert(id){return Err("E_CONFLICT: repeated native component identity".into());}
+        if id==selector{chosen=Some(part);}
+    }
+    let source=chosen.ok_or("E_SCOPE: selected native component is absent")?;
+    if ["components","parts","resource"].into_iter().any(|key|source.get(key).is_some()){
+        return Err("E_DEPENDENCY: actual single E03 component buffers are required".into());
+    }
+    let mut part=attributes(source,&["name","vertices","triangles","faces","faceOwnership","frame","units","material","morphWeights",
+        "morph_weights","skin","skinConvention","transform","space","deformation","uvMode","surfaceFeatureIndexSpace",
+        "normals","tangents","uv","topologyVertices","uvVertices","sourceVertexWeights","faceLabels","faceMaterials","sourceFaces",
+        "topologyFaces","uvSets","texcoords","colors","morphTargets","morph_targets","joints","joint_indices","weights",
+        "skeleton","inverse_bind_matrices"]);
+    if part.get("name").is_none(){part["name"]=json!(selector);}
+    for key in ["joints","skeleton","inverse_bind_matrices","materials"]{
+        if let Some(shared)=native.get(key){
+            b.charge(crate::native_program::value_bytes(shared,b.max_bytes,0)?,c)?;
+            if source.get(key).is_some_and(|v|v!=shared){return Err("E_CONFLICT: selected E03 part and root authorities differ".into());}
+            if key!="materials"{part[key]=shared.clone();}
+        }
+    }
+    for field in ["frame","units"]{if let Some(value)=native.get(field){if part.get(field).is_none(){part[field]=value.clone();}}}
+    let convention=|value:&Value|->Result<bool>{match value.get("matrixConvention"){
+        None=>Ok(false),Some(v)=>match v.as_str(){Some("column-major")=>Ok(true),Some("row-major")=>Ok(false),
+            _=>Err("E_TYPE: actual component matrix convention".into())},
+    }};
+    let root_column=convention(native)?;let part_column=convention(source)?;
+    if let Some(transform)=source.get("transform"){
+        let matrix=rows(transform)?;
+        if matrix.len()!=4{return Err("E_SHAPE: actual independent component transform".into());}
+        for row in matrix{
+            if rows(row)?.len()!=4||rows(row)?.iter().any(|v|v.as_f64().is_none_or(|v|!v.is_finite()||v.abs()>f32::MAX as f64)){
+                return Err("E_TYPE: representable actual native transform".into());
+            }
+        }
+        if root_column!=part_column{part["transform"]=json!((0..4).map(|row|(0..4).map(|column|&matrix[column][row]).collect::<Vec<_>>()).collect::<Vec<_>>());}
+    }
+    part["matrixConvention"]=json!(if root_column{"column-major"}else{"row-major"});
+    let (mut output,mut witness)=mesh(&part,owner,b,c)?;
+    let catalog=native.get("materials").or_else(||source.get("materials")).map(rows).transpose()?.map_or(&[][..],Vec::as_slice);
+    witness["sourceMaterials"]=json!(component_materials(&mut output,catalog,b,c)?);
+    witness["sourceComponent"]=json!(selector);
+    Ok((output,witness))
+}
+
 fn paths(value:&Value,owner:&str,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{if depth>128{return Err("E_LIMIT: actual nested illustration depth".into());}
     let mut out=Vec::new();for row in rows(value)?{b.charge(1,c)?;let children=["paths","layers"].into_iter().filter(|name|row.get(*name).is_some()).collect::<Vec<_>>();
         if !children.is_empty(){if children.len()!=1||row.get("resource").is_some()||row.get("commands").is_some()||row.get("clipPath").is_some()||row.get("mask").is_some(){return Err("E_UNIDENTIFIED: actual mixed drawing group needs decomposition".into());}
@@ -213,8 +310,17 @@ fn raster(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,V
 pub(crate) fn isolate(native:&Value,owner:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{let owner=owner.as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual stable element identity")?;
     let baseline=b.live_bytes;let size=crate::native_program::value_bytes(native,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(size.checked_mul(8).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: actual independent extraction workspace")?)?;
-    let result=(||->Result<Value>{let(mut result,mut witness)=if native.get("vertices").is_some(){mesh(native,owner,b,c)?}else if native.get("paths").is_some()||native.get("layers").is_some(){drawing(native,owner,b,c)?}
+    let result=(||->Result<Value>{let(mut result,mut witness)=if native.get("components").is_some(){selected_component(native,owner,b,c)?}
+        else if native.get("vertices").is_some(){mesh(native,owner,b,c)?}else if native.get("paths").is_some()||native.get("layers").is_some(){drawing(native,owner,b,c)?}
         else if native.get("pixels").is_some(){raster(native,owner,b,c)?}else{return Err("E_UNIDENTIFIED: actual decoded independent native primitives are absent".into());};
+        let retained=&native["isolation"];
+        if retained["schema"]=="asterion.element-isolation/1"&&retained["owner"]==owner{
+            if let Some(prior)=retained.get("upstreamComponentSource").filter(|v|v.is_object()){
+                witness["upstreamComponentSource"]=prior.clone();
+            }else if retained.get("sourceComponent").is_some(){
+                witness["upstreamComponentSource"]=attributes(retained,&["sourceComponent","sourceDigest","sourceMaterials","sourceJoints","sourceFaces","sourceVertices"]);
+            }
+        }
         witness["schema"]=json!("asterion.element-isolation/1");witness["owner"]=json!(owner);witness["bodyGeometryIncluded"]=json!(false);witness["independentEmpiricalIdentity"]=json!("pending");
         result["isolation"]=witness;Ok(result)})();b.live_bytes=baseline;
     if let Ok(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}result
@@ -272,6 +378,41 @@ mod independent_skin_extraction_tests{
         }
         asset["inverse_bind_matrices"][2].as_array_mut().unwrap().pop();
         assert!(isolate(&asset,&json!("garment"),&mut b,&cancel).is_err());
+    }
+
+    #[test]
+    fn exact_e03_selection_reopens_as_a_flat_independent_equipment_component(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let id=json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
+        let mut scene=json!({"elementComponent":"cloth-piece","frame":"metric-scene","units":"m","matrixConvention":"column-major",
+            "joints":[{"id":"root"},{"id":"body","parent":0},{"id":"cloth-joint","parent":0}],
+            "inverse_bind_matrices":[id,id,id],"materials":[{"id":"body","base_color":[1,0,0,1]},{"id":"fabric","base_color":[0,1,0,1]}],
+            "components":[
+                {"id":"other","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]],"faceOwnership":[["body"]]},
+                {"id":"cloth-piece","vertices":[[7,0,0],[8,0,0],[7,1,0]],"triangles":[[0,1,2]],"faceOwnership":[["coat"]],
+                 "transform":[[1,0,0,2],[0,1,0,3],[0,0,1,4],[0,0,0,1]],"matrixConvention":"row-major",
+                 "joint_indices":[[2],[2],[2]],"weights":[[1],[1],[1]],"material":"fabric","faceMaterials":[1]}
+            ]});
+        let answer=isolate(&scene,&json!("coat"),&mut b,&cancel).unwrap();
+        assert_eq!(answer["isolation"]["sourceComponent"],"cloth-piece");
+        assert_eq!(answer["isolation"]["sourceMaterials"],json!([1]));
+        assert_eq!(answer["isolation"]["sourceJoints"],json!([0,2]));
+        assert_eq!(answer["materials"],json!([&scene["materials"][1]]));
+        assert_eq!(answer["faceMaterials"],json!([0]));
+        assert_eq!(answer["material"],0);
+        assert_eq!(answer["transform"][3],json!([2,3,4,1]));
+        assert_eq!(answer["matrixConvention"],"column-major");
+        assert_eq!(answer["joint_indices"],json!([[1],[1],[1]]));
+        assert!(answer.get("components").is_none());
+        let reopened=isolate(&answer,&json!("coat"),&mut b,&cancel).unwrap();
+        assert_eq!(reopened["materials"],answer["materials"]);
+        assert_eq!(reopened["isolation"]["upstreamComponentSource"]["sourceMaterials"],json!([1]));
+        assert_eq!(reopened["isolation"]["upstreamComponentSource"]["sourceComponent"],"cloth-piece");
+        scene["components"][1]["faceOwnership"]=json!([["coat","body"]]);
+        assert!(isolate(&scene,&json!("coat"),&mut b,&cancel).is_err());
+        scene["components"][1]["faceOwnership"]=json!([["coat"]]);
+        scene["elementComponent"]=json!("unknown");
+        assert!(isolate(&scene,&json!("coat"),&mut b,&cancel).is_err());
     }
 
 }

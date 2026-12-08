@@ -1080,6 +1080,13 @@ continuation. No other branch is merged or changed.
   observer; no repeat is granted. Actual acquired input and empirical
   qualification remain deferred. Future fixtures were not executed.
 
+- K01 independently extracts a specifically signed E03 scene component
+  in both assembly and native reopened isolation. It preserves authored
+  transforms and shared parent/inverse-bind and local material provenance
+  without copying unrelated geometry. Ownership is still checked per face;
+  this cannot infer a missing selection or split an ambiguous multipart
+  source. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
