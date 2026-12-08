@@ -265,6 +265,12 @@ async function illustration(card, expanded) {
         if(capability.available)box.append(button("Correct a selected region",()=>rasterCorrection(card,item,capability,box,expanded)));
       }catch(error){box.append(el("p","Correction unavailable: "+error.message,"caption"));}
     }
+    if(state.file.profile==="E01"&&card.native.analyticConstruction===true&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision){
+      try{const offer=await rpc("nativeStructuralCorrection",{...pin,operation:"prepare",object:card.id});
+        if(offer.available)box.append(button("Correct native feature",()=>structuralCorrection(card,item,offer,box,expanded)));
+        else if(offer.reason)box.append(el("p",offer.reason,"caption"));
+      }catch(problem){box.append(el("p","Native correction unavailable: "+problem.message,"caption"));}
+    }
   } else { const scene = drawing(card, expanded); if (scene) media.append(scene);
     else if (card.native.layers?.length) { const image = el("img"), extent = card.native.extent || [card.native.width, card.native.height], width = Math.min(2048, Math.max(1, extent[0])), height = Math.min(2048, Math.max(1, extent[1]));
       if (![width, height].every(Number.isFinite)) throw new Error("Native layered illustration dimensions are absent.");
@@ -273,6 +279,26 @@ async function illustration(card, expanded) {
       imageExploration(image, expanded, regions(card, media), card.viewGroup, card.viewScope); if (!expanded) image.onclick = () => expand(card).catch(error);
     } else unavailable(media); }
   box.append(media, palette(card)); return box;
+}
+async function structuralCorrection(card,item,offer,box,expanded){
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),feature=el("select"),alternate=el("select"),producer=el("select"),preview=el("img"),original=el("img"),note=el("p",null,"caption");
+  original.src=mediaURL(item,card);original.alt="Original native drawing";preview.alt="Retained alternative";
+  for(const [i,row] of offer.features.entries()){const option=el("option",row.label+" · "+row.feature);option.value=i;feature.append(option);}
+  for(const [i,row] of offer.actions.entries()){const option=el("option",row.title||row.action);option.value=i;producer.append(option);}
+  const chosen=()=>offer.features[Number(feature.value)];
+  const selected=()=>chosen().alternatives[Number(alternate.value)];
+  const show=()=>{const row=selected();preview.src=mediaURL({resource:row.resource,mime:row.mime},{handle:{namespace:offer.namespace,revision:offer.revision,object:row.object}});note.textContent=row.changedParameterCount+" exclusively bound native changes; other construction state remains protected.";};
+  const refresh=()=>{alternate.replaceChildren();for(const [i,row] of chosen().alternatives.entries()){const option=el("option",row.title||row.object);option.value=i;alternate.append(option);}show();};
+  feature.onchange=refresh;alternate.onchange=show;refresh();
+  const close=()=>{dialog.close();dialog.remove();};
+  const apply=button("Correct native feature",async node=>{node.disabled=true;try{
+    const choice=offer.actions[Number(producer.value)],result=await rpc("nativeStructuralCorrection",{...nativePin(card),operation:"invoke",object:card.id,feature:chosen().feature,alternate:selected().object,productionObject:choice.object,action:choice.action});
+    if(result.protocol!=="asterion.action-task/1"||!result.task?.id||!result.correction)throw Error("No actual durable structural correction admitted.");
+    close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected native construction"));box.append(comparison);await durableTask(result,comparison,card,expanded,true);
+  }catch(problem){node.disabled=false;error(problem);}},"primary");
+  const images=el("div",null,"comparison");images.append(original,preview);
+  panel.append(el("h2","Protected structural correction"),images,el("p","Select an actual feature and an existing compatible native alternative. The owned drawing solver rechecks the combined state."),feature,alternate,producer,note,apply,button("Close",close));
+  dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});document.body.append(dialog);dialog.showModal();
 }
 async function rasterCorrection(card,item,capability,box,expanded){
   const dialog=el("dialog"),panel=el("div",null,"card-body"),image=el("img"),stage=el("div",null,"media"),circle=el("div"),note=el("p","Choose the center of the correction on the original image.","caption");
