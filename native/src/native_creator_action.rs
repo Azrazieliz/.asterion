@@ -8,6 +8,13 @@ use super::*;
 fn promotion_selection_equal(left:&Value,right:&Value)->bool{
     ["namespace","revision","task","checkpoint","stage","index"].iter().all(|key|left.get(*key).is_some_and(|value|right.get(*key)==Some(value)))
 }
+// A trusted opening host may grant a future selection within ONE signed
+// Character Creation file. The UI supplies only the checkpoint selector;
+// the digest and source envelope are rederived by that exact task owner.
+fn promotion_template(template:&Value,selection:&Value)->bool{
+    template.as_object().is_some_and(|fields|fields.len()==2)&&
+        template["namespace"]==selection["namespace"]&&template["revision"]==selection["revision"]
+}
 
 impl NativeSession{
     pub(in crate::native_session) fn original_character(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -43,21 +50,26 @@ impl NativeSession{
             if operation=="prepare"{return Ok(json!({"available":false,"reason":"No independently authorized File Creator route for this result."}));}
             return Err("E_PERMISSION: original Character host handoff grant is absent".into());
         };
+        let extent=crate::native_program::value_bytes(config,b.limits.memory_bytes,0)?;
+        let _configuration=self.reserve_external(extent.checked_mul(2).ok_or("E_LIMIT: original Character routes")?)?;
+        let config=config.clone();
         let routes=config["routes"].as_object().ok_or("E_TYPE: original Character route catalog")?;
         if routes.len()>256{return Err("E_RESOURCE: original Character route frontier".into());}
         let mut available=Vec::new();
         for(key,route)in routes{
             b.branch()?;
-            if !promotion_selection_equal(&route["selection"],selection){continue;}
+            let template=route["selectRetainedCandidate"]==true&&promotion_template(&route["selection"],selection)&&route["digest"].is_null();
+            if !template&&!promotion_selection_equal(&route["selection"],selection){continue;}
             let creator=&route["creator"];
             let configuration=&creator["options"]["taskRuntime"]["creator"];
             let source_key=operative::field(route,"evidenceKey")?;
             let source=super::evidence::actual_source(configuration,source_key,self.now)?;
+            let source_matches=if template{source["selectRetainedCandidate"]==true&&promotion_template(&source["selection"],selection)&&source["digest"].is_null()}else{promotion_selection_equal(&source["selection"],selection)&&source["digest"]==route["digest"]};
             let target_key=operative::field(route,"target")?;
             let target=configuration["targets"].get(target_key).ok_or("E_PERMISSION: exact original Character target grant")?;
             if configuration["retainedMethodologyGrant"]!=true||configuration["constructionGrant"]!=true||configuration["executionAuthorized"]!=true||
                 source["kind"]!="retained-methodology-candidate"||source["methodologyKind"]!="Character Creation"||
-                !promotion_selection_equal(&source["selection"],selection)||source["digest"]!=route["digest"]||
+                !source_matches||source["taskCaller"]!=self.caller||source["taskRuntime"]["journal"]!=self.task_runtime.as_ref().ok_or("E_AUTHORITY: retained source journal")?["journal"]||
                 source["resource"]["object"]!=profile_id||source["resource"]["namespace"]!=self.source.namespace()||
                 source["resource"]["revision"]!=self.source.revision()||source["sourceFile"]!=self.path.to_str().ok_or("E_PATH: exact source file")?||
                 target["expectedRevision"].is_null()==false||target["reuseCandidate"].is_null()==false||
@@ -65,11 +77,20 @@ impl NativeSession{
                 target["publicationGrant"]!=true{
                 return Err("E_PERMISSION: original promotion route differs from its independent source or new target authority".into());
             }
-            Digest::from_str(operative::field(route,"digest")?)?;
+            if !template{Digest::from_str(operative::field(route,"digest")?)?;}
             let identity=target["identity"].as_str().or_else(||target["canonicalIdentity"].as_str());
             available.push(json!({"route":key,"title":route["title"].as_str().unwrap_or(key),"identity":identity,
-                "identityFixed":identity.is_some(),"creatorNamespace":creator["namespace"],"creatorRevision":creator["revision"]}));
+                "identityFixed":identity.is_some(),"creatorNamespace":creator["namespace"],"creatorRevision":creator["revision"],"template":template}));
         }
+        // Resolve the actual retained candidate before offering a route. A
+        // template is not an evidence grant for arbitrary copied JSON, and
+        // the same completed checkpoint is re-opened on every job action.
+        let retained_digest=if available.is_empty(){None}else{
+            let (retained,_)=self.retained_methodology_source(selection,b,cancel.clone())?;
+            let digest=operative::field(&retained,"root")?.to_owned();Digest::from_str(&digest)?;
+            available.retain(|row|row["template"]==true||routes[operative::field(row,"route").unwrap_or("")]["digest"]==digest);
+            Some(digest)
+        };
         if operation=="prepare"{
             let result=json!({"protocol":"asterion.original-character/1","available":!available.is_empty(),"selection":selection,"routes":available,
                 "canonicalAllocation":false,"requiresIndependentPreservation":true});
@@ -77,7 +98,14 @@ impl NativeSession{
         }
         let route_key=operative::field(q,"route")?;
         let selected=available.iter().find(|row|row["route"]==route_key).ok_or("E_PERMISSION: selected original Character route is not authorized")?;
-        let route=routes[route_key].clone();let selected=selected.clone();
+        let mut route=routes[route_key].clone();let selected=selected.clone();
+        let retained_digest=retained_digest.ok_or("E_SCOPE: actual retained candidate was not authenticated")?;
+        if selected["template"]==true{
+            let evidence_key=operative::field(&route,"evidenceKey")?.to_owned();
+            route["selection"]=selection.clone();route["digest"]=json!(retained_digest);
+            let source=route["creator"]["options"]["taskRuntime"]["creator"]["evidence"].get_mut(&evidence_key).ok_or("E_PERMISSION: actual original source grant")?;
+            source["selection"]=selection.clone();source["digest"]=json!(retained_digest);
+        }
         let route_bytes=crate::native_program::value_bytes(&route,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: original Character host route")?;
         let _route_memory=self.reserve_external(route_bytes)?;
         let identity=operative::field(q,"identity")?.trim();
@@ -85,10 +113,7 @@ impl NativeSession{
             selected["identity"].as_str().is_some_and(|fixed|fixed!=identity){
             return Err("E_IDENTITY: actual new Character name differs from the authorized target".into());
         }
-        if operation=="start"{
-            let (retained,_)=self.retained_methodology_source(selection,b,cancel.clone())?;
-            if retained["root"]!=route["digest"]{return Err("E_STALE: selected original design digest differs from its grant".into());}
-        }
+        if route["digest"]!=retained_digest{return Err("E_STALE: selected original design digest differs from its grant".into());}
         let creator=&route["creator"];let mut options=creator["options"].clone();
         if options["compute"]!=true||options["edit"]!=true||options["inspectUntrusted"]==true||options["create"].is_object(){
             return Err("E_AUTHORITY: independent existing File Creator opening capability is required".into());
