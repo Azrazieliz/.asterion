@@ -168,6 +168,38 @@ fn external_entry(taxonomy:&NativeSession,pending:&Value,authority:&Value,b:&mut
     }else{return Err("E_AUTHORITY: research cannot allocate this namespace".into());}
     Ok(Some(row))
 }
+// Immutable selection identity is deliberately separate from volatile
+// resource handles, grant expiry and provider authorization receipts.
+fn construction_binding(original:&Value)->Result<Value>{
+    let s=&original["source"];let resource=&s["resource"];
+    for field in ["namespace","revision","object"]{operative::field(resource,field)?;}
+    Ok(json!({"sha256":s["sha256"],"bytes":s["bytes"],"mime":s["mime"],"modality":original["media"],
+        "groups":s["groups"],"researchReceipt":original["receipt"],"namespace":resource["namespace"],
+        "revision":resource["revision"],"object":resource["object"]}))
+}
+fn construction_sources(s:&Value,bindings:&Value,b:&mut Budget<'_>)->Result<(serde_json::Map<String,Value>,BTreeSet<String>)>{
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let mut sources=serde_json::Map::new();let mut missing=BTreeSet::new();
+    for(root,binding)in bindings.as_object().ok_or("E_INTEGRITY: exact approved source bindings required")?{
+        b.branch()?;
+        if !binding.is_null(){
+            if let Some(original)=array(s,"acquired",4096)?.iter().find(|row|row["source"]["sha256"]==*root&&row["receipt"]==binding["researchReceipt"]){
+                if construction_binding(original)?!=*binding{return Err("E_INTEGRITY: original grant renewal substituted frozen source identity".into());}
+                let source=&original["source"];
+                if source["purposes"].as_array().is_some_and(|a|a.iter().any(|p|p=="construct_owned_file"))&&
+                    source["groups"].as_array().is_some_and(|a|!a.is_empty())&&source["notBefore"].as_u64().is_some_and(|n|n<=now)&&
+                    source["expires"].as_u64().is_some_and(|n|n>now){
+                    sources.insert(root.clone(),json!({"kind":"original-media","modality":original["media"],"resource":source["resource"],
+                        "sha256":source["sha256"],"bytes":source["bytes"],"mime":source["mime"],"purposes":source["purposes"],"groups":source["groups"],
+                        "rightsReceipt":source["rightsReceipt"],"notBefore":source["notBefore"],"expires":source["expires"],"researchReceipt":original["receipt"]}));
+                    continue;
+                }
+            }
+        }
+        missing.insert(root.clone());
+    }
+    Ok((sources,missing))
+}
 impl NativeSession{
     pub(super) fn research_canonical_preflight(&self,c:&Value,s:&Value,proof:&Value,b:&mut Budget<'_>)->Result<Value>{
         if self.embedded_library.is_some()||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true||
@@ -473,27 +505,44 @@ impl NativeSession{
         }
         let rows=s["admission"]["characters"].as_object().ok_or("E_INTEGRITY: approved CH allocations")?.values().cloned().collect::<Vec<_>>();
         let mut identities=BTreeSet::new();for row in &rows{if !identities.insert(entry_id(row)?){return Err("E_IDENTITY: duplicate approved construction identity".into());}}
-        let mut original_sources=serde_json::Map::new();
         let wanted=rows.iter().flat_map(|row|row["evidence"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect::<BTreeSet<_>>();
-        let mut missing=BTreeSet::new();
+        let mut bindings=serde_json::Map::new();
         for root in wanted{
             b.branch()?;
             if let Some(original)=array(s,"acquired",4096)?.iter().find(|row|row["source"]["sha256"]==root){
-                let source=&original["source"];
-                if source["purposes"].as_array().is_some_and(|a|a.iter().any(|p|p=="construct_owned_file"))&&
-                    source["groups"].as_array().is_some_and(|a|!a.is_empty())&&source["notBefore"].as_u64().is_some_and(|n|n<=self.now)&&
-                    source["expires"].as_u64().is_some_and(|n|n>self.now){
-                    original_sources.insert(root.into(),json!({"kind":"original-media","modality":original["media"],"resource":source["resource"],
-                        "sha256":source["sha256"],"bytes":source["bytes"],"mime":source["mime"],"purposes":source["purposes"],"groups":source["groups"],
-                        "rightsReceipt":source["rightsReceipt"],"notBefore":source["notBefore"],"expires":source["expires"],"researchReceipt":original["receipt"]}));
-                }else{missing.insert(root.to_owned());}
-            }else{missing.insert(root.to_owned());}
+                bindings.insert(root.to_owned(),construction_binding(original)?);
+            }else{bindings.insert(root.to_owned(),Value::Null);}
         }
+        let bindings=Value::Object(bindings);
+        let(original_sources,missing)=construction_sources(s,&bindings,b)?;
         let queue=json!({"protocol":"asterion.research-approved-construction/1","producer":s["owner"],"revision":s["baseline"],"run":s["id"],
             "submission":submission,"taxonomy":{"namespace":taxonomy.source.namespace(),"revision":taxonomy.source.revision()},
-            "series":series,"identities":identities,"originalSources":original_sources,"missingConstructionGrants":missing,"ownerAuthorized":true,"independentlyAdmitted":false});
+            "series":series,"identities":identities,"sourceBindings":bindings,"originalSources":original_sources,"missingConstructionGrants":missing,"ownerAuthorized":true,"independentlyAdmitted":false});
         s["admission"]["constructionQueue"]=sign(self.signing.as_ref().ok_or("E_AUTHORITY: research queue owner")?,"native-research-construction-queue",&queue,b)?;
+        s["constructionQueueRenewalRequired"]=json!(false);
         s["phase"]=json!("admitted");Ok(())
+    }
+    // A grant refresh is not a new identity selection, canonical allocation
+    // or owner submission. Preserve the signed queue byte-for-byte; collection
+    // consumes this separately signed delta only for that exact queue digest.
+    pub(super) fn research_renew_construction_queue(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>)->Result<()>{
+        if s["phase"]!="admitted"||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true{
+            return Err("E_PERMISSION: renewal requires previously admitted owner-approved queue".into());
+        }
+        let queue=&s["admission"]["constructionQueue"];
+        let body=&queue["body"];
+        let digest=verify_statement(&self.trust,self.source.namespace(),"native-research-construction-queue",body,&queue["proof"])?;
+        if body["run"]!=s["id"]||body["producer"]!=s["owner"]||body["revision"]!=s["baseline"]||
+            body["submission"]!=s["admission"]["submission"]||body["ownerAuthorized"]!=true{
+            return Err("E_INTEGRITY: renewal queue does not bind the retained owner submission".into());
+        }
+        let (sources,missing)=construction_sources(s,&body["sourceBindings"],b)?;
+        let renewal=json!({"protocol":"asterion.research-construction-renewal/1","queueDigest":digest,"submission":body["submission"],
+            "producer":body["producer"],"revision":body["revision"],"run":body["run"],"taxonomy":body["taxonomy"],
+            "identities":body["identities"],"originalSources":sources,"missingConstructionGrants":missing,"ownerAuthorized":true});
+        s["admission"]["constructionGrantRenewal"]=sign(self.signing.as_ref().ok_or("E_AUTHORITY: research queue renewal owner")?,
+            "native-research-construction-renewal",&renewal,b)?;
+        s["constructionQueueRenewalRequired"]=json!(false);Ok(())
     }
 }
 
