@@ -56,14 +56,14 @@ def calibration_program(namespace,plan,operations):
             maximum_pixels=plan["maximum_source_pixels"],exact_origin=origin)),
         ("metadata",R(sourceBitDepth=G(V("decoded"),"/native/sourceBitDepth"),
             srgbIntent=G(V("decoded"),"/native/srgbIntent"),
-            otherColorMetadata=G(V("decoded"),"/native/otherColorMetadata"),iccProfileSha256=G(V("decoded"),"/native/iccProfileSha256",C(None)))),
+            otherColorMetadata=G(V("decoded"),"/native/otherColorMetadata"),iccProfileSha256=G(V("decoded"),"/native/iccProfileSha256",C(None)),pngColorSha256=G(V("decoded"),"/native/pngColorSha256",C(None)))),
         ("values",Require(Both(
             Q("eq",G(V("decoded"),"/sourceSha256"),G(declared,"/sha256")),
             Q("eq",G(V("decoded"),"/sourcePixels/sampleFormat"),C("uint16-expanded-rgba")),
             Q("eq",G(V("decoded"),"/sourcePixels/shape"),List(C(1),C(4),height,width)),
             Q("le",Z("add",At(origin,C(0)),width),G(V("decoded"),"/native/width")),
             Q("le",Z("add",At(origin,C(1)),height),G(V("decoded"),"/native/height")),
-            Either(Both(Q("eq",G(V("metadata"),"/otherColorMetadata"),C(False)),Q("eq",G(V("metadata"),"/iccProfileSha256"),C(None))),Both(
+            Either(Both(Q("eq",G(V("metadata"),"/otherColorMetadata"),C(False)),Q("eq",G(V("metadata"),"/iccProfileSha256"),C(None)),Q("eq",G(V("metadata"),"/pngColorSha256"),C(None))),Both(
                 Q("eq",V("metadata"),G(declared,"/sourceColorMetadata",C(None))),
                 Q("in",G(declared,"/colorCalibrationEvidence",C(None)),C(list(roots)))))),
             G(V("decoded"),"/sourcePixels/values"),"exact-unresampled-calibration-capture"))],
