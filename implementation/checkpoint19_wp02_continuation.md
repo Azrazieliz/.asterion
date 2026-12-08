@@ -163,3 +163,7 @@ Existing GLB cold loads debit actual and admitted syntax/typed construction, cod
 ## ASRC-010: GLB rig construction workspace
 
 Rig loading pre-admits jointly live hierarchy, weights, skin palettes and inverse matrices, track metadata and per-accessor clocks/outputs against already retained scene state. Denied later stages retain earlier admitted work. The exact-six-sample and denied-output fixture source was authored only.
+
+## ASRC-010: ordinary still and Ugoira decoder admission
+
+Ordinary live viewer callers now pre-admit header inspection and exact decode tariffs through the same bounded decoder as illustration work. Ugoira charges each submitted bounded decompression window before calling the ZIP codec and checks exact EOF. A future cancellation fixture covers retained decode work and revoked output.

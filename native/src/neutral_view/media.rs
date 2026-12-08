@@ -153,14 +153,20 @@ fn image_in(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<ima
         let _timeline=grant.hold((timeline.durations.capacity()as u64).checked_mul(8).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: APNG clock memory")?)?;
         return apng_bounded(&raw,&timeline,time_ms,c,grant.memory(),&|work|grant.charge(work));
     }
-    let(image,work)=decode_still_bounded(&raw,c,grant.memory(),grant.work_remaining())?;grant.charge(work)?;Ok(image)
+    decode_still_granted(grant,&raw,c)
 }
 fn still(grant:&Grant<'_>,value:&Value,c:&AtomicBool)->Result<image::RgbaImage>{
     if resource_id(value).is_err()&&(value["paths"].is_array()||value["regions"].is_array()||value["layers"].is_array()){
         return native_illustration(grant,value,c);
     }
     let id=resource_id(value)?;let raw=grant.all(id,64<<20,c)?;let _held=grant.hold(raw.capacity()as u64+64)?;
-    let(image,work)=decode_still_bounded(&raw,c,grant.memory(),grant.work_remaining())?;grant.charge(work)?;Ok(image)
+    decode_still_granted(grant,&raw,c)
+}
+fn decode_still_granted(grant:&Grant<'_>,raw:&[u8],c:&AtomicBool)->Result<image::RgbaImage>{
+    // Format probing and dimension discovery may scan input before the main
+    // image decoder runs. Admit that pass and the opaque decode separately.
+    grant.charge((raw.len()as u64).checked_mul(8).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: still image header work")?)?;
+    Ok(decode_still_observed(raw,c,grant.memory(),grant.work_remaining(),&|work|grant.charge(work))?.0)
 }
 fn decode_still(raw:&[u8],c:&AtomicBool)->Result<image::RgbaImage>{
     Ok(decode_still_bounded(raw,c,256<<20,1_000_000_000)?.0)
@@ -571,10 +577,18 @@ fn ugoira(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image
         if name.starts_with('/')||name.split('/').any(|p|p=="..")||name.contains('\\'){return Err("E_SCOPE: Ugoira member name".into());}
         let mut entry=archive.inner.by_name(name)?;if entry.is_dir()||entry.size()==0||entry.size()>64<<20{return Err("E_LIMIT: Ugoira image extent".into());}
         let length=usize::try_from(entry.size())?;let _raw=grant.hold(length as u64+65536)?;
-        let mut bytes=Vec::with_capacity(length);let mut buffer=[0;65_536];loop{check(c)?;let count=entry.read(&mut buffer)?;if count==0{break;}
-            if bytes.len().checked_add(count).is_none_or(|n|n>length){return Err("E_LIMIT: Ugoira expanded bytes".into());}grant.charge(count as u64*16)?;bytes.extend_from_slice(&buffer[..count]);}
-        if bytes.len()!=length{return Err("E_INTEGRITY: Ugoira expanded frame extent".into());}
-        let(image,work)=decode_still_bounded(&bytes,c,grant.memory(),grant.work_remaining())?;grant.charge(work)?;return Ok(image);
+        let mut bytes=Vec::with_capacity(length);let mut buffer=[0;65_536];
+        while bytes.len()<length{
+            check(c)?;let requested=buffer.len().min(length-bytes.len());
+            grant.charge((requested as u64).checked_mul(16).ok_or("E_LIMIT: Ugoira submitted decode work")?)?;
+            let count=entry.read(&mut buffer[..requested])?;
+            if count==0{return Err("E_INTEGRITY: Ugoira expanded frame extent".into());}
+            bytes.extend_from_slice(&buffer[..count]);
+        }
+        check(c)?;grant.charge(16)?;
+        if entry.read(&mut buffer[..1])?!=0{return Err("E_INTEGRITY: Ugoira expanded frame trailing bytes".into());}
+        return decode_still_granted(grant,&bytes,c);
+
     }Err("E_INTEGRITY: Ugoira timing".into())
 }
 fn video(grant:&Grant<'_>,value:&Value,ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
@@ -846,6 +860,19 @@ mod deferred_media_contracts{
         chunk(&mut png,b"fcTL",&control(0,17));chunk(&mut png,b"IDAT",&compressed([255,0,0,255])?);
         chunk(&mut png,b"fcTL",&control(1,33));let mut frame=2u32.to_be_bytes().to_vec();frame.extend(compressed([0,255,0,255])?);chunk(&mut png,b"fdAT",&frame);chunk(&mut png,b"IEND",&[]);Ok(png)
     }
+    #[test]
+    fn still_decoder_admission_survives_revoked_publication()->Result<()>{
+        use image::ImageEncoder;
+        let mut png=Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(&[0,0,0,255],1,1,image::ExtendedColorType::Rgba8)?;
+        let cancel=AtomicBool::new(false);let observed=std::cell::Cell::new(0);
+        let result=decode_still_observed(&png,&cancel,1<<20,1_000_000,&|work|{
+            observed.set(work);cancel.store(true,std::sync::atomic::Ordering::Release);Ok(())
+        });
+        assert!(result.is_err());assert!(observed.get()>=256);
+        Ok(())
+    }
+
     #[test]
     fn apng_timing_and_pixels_are_decoded_from_native_bytes()->Result<()>{
         let png=two_frame_apng()?;let timeline=png_timeline(&png)?.ok_or("APNG")?;let cancel=AtomicBool::new(false);
