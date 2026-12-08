@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 #[path="owned_character_triangulation.rs"]mod triangulation;
 #[path="owned_character_appearance.rs"]mod appearance;
+#[path="owned_character_texture_preview.rs"]mod texture_preview;
 pub(crate) fn triangulate(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     triangulation::triangulate(request,policy,b,c)
 }
@@ -354,6 +355,15 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     }else{Value::Null};
     let semantics=first_hit.get_mut("semanticRegions").map(Value::take).unwrap_or(Value::Null);
     let texture=first_hit.get_mut("texture").map(Value::take).unwrap_or(Value::Null);
+    let preview=if request["texturePreviewSubdivisions"].is_null(){Value::Null}else{
+        if !infer_texture||policy["appearance"]["texture"]["preview"].is_null(){
+            return Err("E_SCOPE: actual calibrated native texture preview not enrolled".into());
+        }
+        if texture.is_null(){
+            json!({"state":"unavailable-no-independently-supported-charts","nativeMesh":null,"canonicalMutation":false})
+        }else{texture_preview::build(&texture,&vertices,&triangles,component,count(&request["texturePreviewSubdivisions"])?,
+            &policy["appearance"]["texture"]["preview"],b,c)?}
+    };
     let diffuse=if infer_color{first_hit}else{Value::Null};
     b.reserve(4096)?;
     Ok(json!({"state":"inferred-supported-envelope","canonicalMutation":false,"heldout":checks,
@@ -361,7 +371,7 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             "vertices":qualified_mesh.then_some(vertices),"triangles":qualified_mesh.then_some(triangles),
             "cellMetres":cell,"origin":origin,"grid":grid,"possibleCells":occupied,
             "epistemic":"silhouette-constrained-outer-envelope; concavities and voxel occupancy are not observed",
-            "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,"appearance":diffuse,"semanticRegions":semantics,"texture":texture,
+            "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,"appearance":diffuse,"semanticRegions":semantics,"texture":texture,"texturePreview":preview,
             "shellVerification":{"state":if qualified_mesh{"closed-oriented-manifold-grid-shell"}else{"unresolved-nonmanifold-grid-shell"},
                 "firstCounterexample":defect,"scope":"directed edge pairs and connected simple vertex links"},
             "qualification":"heldout conservative projection, not material or physical-solid certification"}}))

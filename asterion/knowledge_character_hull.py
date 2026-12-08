@@ -33,6 +33,10 @@ def hull_program(policy, witnesses, *, population=False):
             C("appearance" in policy),C(True)),C(True),"actual-enrolled-K01-depth-diffuse-policy")),
         ("texturePolicy",Require(T(Q("eq",G(V("request"),"/inferTexture",C(False)),C(True)),
             C("texture" in policy.get("appearance",{})),C(True)),C(True),"actual-enrolled-K01-registered-nonuniform-texture-policy")),
+        ("texturePreviewPolicy",Require(T(Q("eq",G(V("request"),"/texturePreviewSubdivisions",C(None)),C(None)),C(True),
+            Both(Q("eq",G(V("request"),"/inferTexture",C(False)),C(True)),
+                C("preview" in policy.get("appearance",{}).get("texture",{})))),
+            C(True),"actual-enrolled-budgeted-native-texture-preview")),
         ("textureCompletionPolicy",Require(T(Q("eq",G(V("request"),"/inferTextureCompletion",C(False)),C(True)),
             Both(Q("eq",G(V("request"),"/inferTexture",C(False)),C(True)),
                 Q("ne",G(V("request"),"/semanticLayer",C(None)),C(None)),
@@ -261,6 +265,22 @@ def install_silhouette_hull(assembly, character, authorized):
                         fail("invalid_character_hull","Boundary and independent harmonic checks require normalized tolerances")
                     fit[key]=value
                 settings["completion"]=fit
+            if texture.get("preview") is not None:
+                preview=texture["preview"]
+                if not isinstance(preview,dict) or preview.get("schema")!="asterion.character-depth-diffuse-texture-preview-policy/1":
+                    fail("invalid_character_hull","A native texture preview needs an owned view and retained output budget")
+                admitted={}
+                for key in ("maximumSubdivisions","maximumTriangles","maximumVertices"):
+                    value=preview.get(key)
+                    if type(value) is not int or not 0<value<=2**63-1:
+                        fail("invalid_character_hull","Native texture subdivision and output geometry must have explicit limits")
+                    admitted[key]=value
+                for key in ("maximumLinearColorError","maximumCoordinateErrorMetres"):
+                    value=finite(preview.get(key))
+                    if value<=0 or key=="maximumLinearColorError" and value>1:
+                        fail("invalid_character_hull","The native texture preview needs positive linear color and metric precision bounds")
+                    admitted[key]=value
+                settings["preview"]=admitted
             color["texture"]=settings
         policy["appearance"]=color
     maximum=source.get("maximumComponents",1)

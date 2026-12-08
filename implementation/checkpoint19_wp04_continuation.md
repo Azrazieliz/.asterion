@@ -802,6 +802,14 @@ continuation. No other branch is merged or changed.
   standalone periodic learning still lacks an enrolled independent closure
   and terminal-velocity contract. Deferred source fixture was not run.
 
+- K01 builds an optional actual bounded native 3D diffuse texture view
+  from accepted triangular charts. It independently evaluates retained
+  controls, bounds interpolation/coordinate conversion, verifies generated
+  oriented subtriangles and leaves unobserved chart colors omitted with
+  source correspondence. It is an unlit inspection view, not PBR or
+  rendered-pixel verification. See `native/src/owned_character_texture_preview.rs`;
+  fixture source not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
