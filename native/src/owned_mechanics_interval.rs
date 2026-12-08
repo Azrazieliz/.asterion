@@ -21,7 +21,7 @@ impl Range{
         let products=[self.low*z.low,self.low*z.high,self.high*z.low,self.high*z.high];if products.iter().any(|v|!v.is_finite()){return Self::unknown();}
         Self::interval(down(products.iter().copied().fold(f64::INFINITY,f64::min)),up(products.iter().copied().fold(f64::NEG_INFINITY,f64::max)))}
     pub fn div(self,z:Self)->Self{if !self.defined||!z.defined||z.low<=0.&&z.high>=0.{return Self::unknown();}self.mul(Self::interval(down(1./z.high),up(1./z.low)))}
-    fn square(self)->Self{if !self.defined{return Self::unknown();}if self.low==0.&&self.high==0.{return self;}let minimum=if self.low<=0.&&self.high>=0.{0.}else{self.low.abs().min(self.high.abs())};let maximum=self.low.abs().max(self.high.abs());Self::interval(if minimum==0.{0.}else{down(minimum*minimum).max(0.)},up(maximum*maximum))}
+    pub(super) fn square(self)->Self{if !self.defined{return Self::unknown();}if self.low==0.&&self.high==0.{return self;}let minimum=if self.low<=0.&&self.high>=0.{0.}else{self.low.abs().min(self.high.abs())};let maximum=self.low.abs().max(self.high.abs());Self::interval(if minimum==0.{0.}else{down(minimum*minimum).max(0.)},up(maximum*maximum))}
     fn power(self,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{let mut result=Self::exact(1.);for _ in 0..n{b.charge(1,c)?;result=result.mul(self);}Ok(result)}
     fn min(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.min(z.low),self.high.min(z.high))}}
     fn max(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.max(z.low),self.high.max(z.high))}}
@@ -128,6 +128,16 @@ fn unary(op:&str,value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     })
 }
 
+pub(super) fn sqrt_range(value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{unary("sqrt",value,b,c)}
+pub(super) fn atan2_range(y:Range,x:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if !x.defined||!y.defined||x.low<=0.&&x.high>=0.&&y.low<=0.&&y.high>=0.{return Ok(Range::unknown());}
+    if x.low<0.&&y.low<=0.&&y.high>=0.{return Ok(Range::interval(-pi().high,pi().high));}
+    let mut low=f64::INFINITY;let mut high=f64::NEG_INFINITY;let mut valid=true;
+    for yy in[y.low,y.high]{for xx in[x.low,x.high]{
+        let value=angle_point(yy,xx,b,c)?;valid&=value.defined;low=low.min(value.low);high=high.max(value.high);
+    }}
+    Ok(if valid{Range::interval(low,high)}else{Range::unknown()})
+}
 pub(super) struct State<'a>{pub coordinate:&'a dyn Fn(usize)->Result<Range>,pub velocity:&'a dyn Fn(usize)->Result<Range>,pub time:Option<Range>}
 pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     fn walk(e:&Value,state:&State<'_>,depth:usize,nodes:&mut usize,max_depth:usize,max_nodes:usize,b:&mut Budget,c:&AtomicBool)->Result<Range>{
@@ -146,10 +156,7 @@ pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:
                 else{let mut result=Range::exact(1.);for value in &values{b.charge(1,c)?;result=result.mul(*value);}result}},
             "sub"=>{let(a,z)=two()?;b.charge(*nodes as u64,c)?;if source[0]==source[1]&&a.defined&&z.defined{Range::exact(0.)}else{a.sub(z)}},
             "div"=>{let(a,z)=two()?;a.div(z)},"min"=>{let(a,z)=two()?;a.min(z)},"max"=>{let(a,z)=two()?;a.max(z)},
-            "atan2"=>{let(y,x)=two()?;if !x.defined||!y.defined||x.low<=0.&&x.high>=0.&&y.low<=0.&&y.high>=0.{Range::unknown()}
-                else if x.low<0.&&y.low<=0.&&y.high>=0.{Range::interval(-pi().high,pi().high)}else{let mut low=f64::INFINITY;let mut high=f64::NEG_INFINITY;let mut valid=true;
-                    for yy in[y.low,y.high]{for xx in[x.low,x.high]{let value=angle_point(yy,xx,b,c)?;valid&=value.defined;low=low.min(value.low);high=high.max(value.high);}}
-                    if valid{Range::interval(low,high)}else{Range::unknown()}}},
+            "atan2"=>{let(y,x)=two()?;atan2_range(y,x,b,c)?},
             "neg"|"sqrt"|"sin"|"cos"|"exp"|"log"|"sinc-sqrt"|"cos-sqrt"=>unary(op,one()?,b,c)?,
             _=>return Err("E_UNSUPPORTED: actual interval expression opcode".into()),
         };let amount=bytes(values.capacity(),std::mem::size_of::<Range>())?;drop(values);b.release(amount);Ok(result)

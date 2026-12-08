@@ -35,7 +35,7 @@
     {
       "id": "ASRC-008",
       "scope": "E03/E04/acceptance",
-      "defect": "Swept-pair cardinality and shared-vertex separation are conservative, and E04 binds all posed indexed topology and observes rendered vertex positions against the mechanics trajectory at raster times. E03 observes independently reopened active-instance base-boundary intersections. E04 identifies strict transverse swept intersections from actual geometry; grazing and coplanar contact remain open. Independently bind the full continuous trajectory and remaining animated export equivalence; complete geometry-derived contact, solids, posed components and joint envelopes.",
+      "defect": "Swept-pair cardinality and shared-vertex separation are conservative, and E04 binds all posed indexed topology and observes rendered vertex positions against the mechanics trajectory at raster times. E03 observes independently reopened active-instance base-boundary intersections. E04 identifies strict transverse swept intersections from actual geometry; grazing and coplanar contact remain open. Independently bind the full continuous trajectory and remaining animated export equivalence; complete geometry-derived contact, solids, posed components and remaining anatomical joint envelope profiles. E04 now independently checks native rig identifiers and supported bounds over full solver intervals.",
       "paths": [
         "native/src/native_independent_metrics.rs",
         "native/src/owned_mechanics_collision.rs",
@@ -44,6 +44,7 @@
         "native/src/native_geometry_predicates.rs",
         "native/src/scene_asset.rs",
         "native/src/owned_mechanics_pose_binding.rs",
+        "native/src/owned_mechanics_joints.rs",
         "asterion/owned/motion_native.py"
       ],
       "state": "open",

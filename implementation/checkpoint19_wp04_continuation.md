@@ -113,6 +113,14 @@ continuation. No other branch is merged or changed.
   uncertainty. Grazing and coplanar contact, complete contact manifolds and
   independent joint envelopes remain open.
 
+- E04 now enumerates the native rig's joint authority and verifies scale,
+  quaternion normalization, authored translation/scale boxes, rotation cones
+  and supported signed hinge limits across the retained solver path. The
+  rendered scene independently checks exact joint IDs and envelope definitions.
+  A cubic overshoot fixture is authored. General multi-axis anatomical
+  envelopes, signed rotations crossing the chart cut, and empirical rigs
+  remain separate from this bounded observer.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

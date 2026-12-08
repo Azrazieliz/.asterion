@@ -67,6 +67,12 @@ def surface_functions():
         original=call("surface.rotation",joint) if path=="rotation" else get(joint,"/"+path,[0.,0.,0.] if path=="translation" else [1.,1.,1.])
         return call("surface.coordinate",var("index"),record(kind=const("joint"),id=get(joint,"/id"),path=const(path),axis=const(axis),frame=const("local"),unit=const(unit)),
             at(original,const(axis)))
+    functions["surface.joint-envelope"] = function(["joint","index"],record(
+        id=get(joint,"/id"),rawRotation=array(*(joint_value("rotation",axis,"unit") for axis in range(4))),
+        scale=array(*(joint_value("scale",axis,"unit") for axis in range(3))),
+        translation=array(*(joint_value("translation",axis,"m") for axis in range(3))),
+        hingeAxis=get(joint,"/axis",None),hingeLimits=get(joint,"/limits",None),
+        authoredEnvelope=get(joint,"/jointEnvelope",None)))
     q=var("q")
     x,y,z,w=(at(q,const(axis)) for axis in range(4))
     two,one,zero=scalar(const(2.)),scalar(const(1.)),scalar(const(0.))
@@ -154,6 +160,7 @@ def surface_functions():
         ],record(vertices=concat(get(var("acc"),"/vertices"),var("vertices")),triangles=concat(get(var("acc"),"/triangles"),var("triangles")))))),
     ],merge(record(schema=const("asterion.mechanical-collision-geometry/1"),positionUnit=const("m"),frame=const("world"),
         sourceBindings=get(var("motion"),"/bindings"),surfacePhysics=get(var("motion"),"/surfacePhysics"),
+        jointEnvelopes=map_(var("joints"),"joint",call("surface.joint-envelope",var("joint"),var("index"))),
         sourceFrame=get(var("scene"),"/frame"),sourceLengthUnit=get(var("scene"),"/lengthUnit"),
         sourceSkinConvention=get(var("scene"),"/skinConvention"),worldMapping=const("identity-on-the-declared-native-scene-world-coordinates")),var("assembled"))))
     return functions

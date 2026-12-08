@@ -1107,6 +1107,20 @@ fn bind_rendered_topology(native:&Value,rendered:&Asset,proof:&Value,c:&AtomicBo
     if vertex_base!=vertices.len()||face_base!=faces.len(){return Err("E_BINDING: extra primitives outside the rendered universe".into());}
     Ok(())
 }
+fn bind_rendered_joint_authority(native:&Value,geometry:&Value,b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<()>{
+    let observed=native["joints"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let proved=geometry["jointEnvelopes"].as_array().ok_or("E_BINDING: complete signed joint envelope enumeration")?;
+    if observed.len()!=proved.len(){return Err("E_BINDING: missing or extra joint in the rendered geometry scope".into());}
+    for(actual,expected)in observed.iter().zip(proved){
+        let size=crate::native_program::value_bytes(&actual["jointEnvelope"],b.max_bytes,0)?;
+        b.charge(size.div_ceil(8)+64,c)?;
+        if actual["id"]!=expected["id"]||actual["axis"]!=expected["hingeAxis"]||actual["limits"]!=expected["hingeLimits"]
+            ||actual["jointEnvelope"]!=expected["authoredEnvelope"]{
+            return Err("E_BINDING: continuous joint scope differs from the native rendered rig".into());
+        }
+    }
+    Ok(())
+}
 pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
     resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,collision:Option<(&Value,&Value)>)->Result<SceneRaster>{
     check(cancel)?;
@@ -1143,9 +1157,11 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
             instance.geometry.positions.iter().map(move |vertex|position(instance.world,*vertex)));
         let mut meter=crate::owned_inference::Budget::new(observer_memory as u64,
             budget.fragment_work.checked_sub(work).ok_or("E_RESOURCE_EXHAUSTED: rendered position comparison work")?);
-        let receipt=crate::owned_mechanics::pose_binding::verify(native,geometry,view.time,policy,|_|{
-            points.next().ok_or_else(||"E_BINDING: missing evaluated renderer position".into())
-        },&mut meter,cancel);
+        let receipt=bind_rendered_joint_authority(native,geometry,&mut meter,cancel).and_then(|_|{
+            crate::owned_mechanics::pose_binding::verify(native,geometry,view.time,policy,|_|{
+                points.next().ok_or_else(||"E_BINDING: missing evaluated renderer position".into())
+            },&mut meter,cancel)
+        });
         *observed=work.checked_add(meter.work).ok_or("E_LIMIT: mechanical comparison work")?;
         position_agreement=receipt?;
         if points.next().is_some(){return Err("E_BINDING: unchecked evaluated renderer position".into());}
