@@ -12,6 +12,7 @@ use super::learning_cycle::Work;
 #[path="native_creator_retained.rs"]mod retained;
 #[path="native_creator_voice.rs"]mod voice;
 #[path="native_creator_experience.rs"]mod experience;
+#[path="native_creator_specialists.rs"]mod specialists;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
 fn target<'a>(configuration:&'a Value,request:&Value)->Result<&'a Value>{
@@ -98,7 +99,8 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "namespace":if published{&state["publication"]["namespace"]}else{&state["candidate"]["namespace"]},
         "revision":if published{&state["publication"]["revision"]}else{&state["candidate"]["revision"]},"published":published,
         "targetFile":state["targetFile"],"previewAvailable":!published&&state["candidate"]["state"]=="private_unpublished_candidate"&&state["candidate"]["profile"]!="K07","inspection":if state["targetFile"]["hostView"]==true{"registered"}else{"unregistered"},
-        "completedTasks":state["observations"].as_array().map(Vec::len).unwrap_or(0),"verification":state["reviewSummary"],
+        "completedTasks":state["observations"].as_array().map(Vec::len).unwrap_or(0),
+        "originalSpecialistWork":{"complete":state["originalSpecialistWork"]["complete"],"completedRoutes":state["originalSpecialistWork"]["next"]},"verification":state["reviewSummary"],
         "uncertainty":state["native"]["uncertainty"],"successor":state["successorSummary"],"pending":state["pending"],"operationalMemory":state["experienceStatus"],
         "mechanismDiscovery":{"state":state["mechanismSearch"]["state"],"mechanismCount":state["mechanismSearch"]["mechanismCount"],
             "completedMechanisms":state["mechanismSearch"]["entries"].as_object().map(|rows|rows.values().filter(|row|row["checkpoint"]["state"]=="ready").count()).unwrap_or(0),
