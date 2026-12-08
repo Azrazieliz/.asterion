@@ -1,12 +1,14 @@
 //! Bound the actual source-law resultant on the retained E04 Hermite curve.
 //! This is an independent interval observer, not a balance law, contact
 //! reaction witness, or error bound for the discrete trajectory solver.
-use super::{constant,operands,source_matches,template_matches,Window};
+use super::{constant,cubic,operands,source_matches,template_matches,Window};
 use super::super::{bytes,clock_projection,continuous::Path,interval::{evaluate,Range,State},real,size,Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
+#[path="owned_mechanics_feedback_seam.rs"]mod seam;
+use seam::Cut;
 
-struct Term<'a>{coordinate:usize,expression:&'a Value,soft:bool}
+struct Term<'a>{coordinate:usize,expression:&'a Value,soft:bool,cut:Cut}
 fn state(source:&Value,q:&mut [f64],v:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<()> {
     for (field,write) in [("coordinates",q),("velocity",v)]{
         let read=source[field].as_array().filter(|row|row.len()==write.len()).ok_or("E_SHAPE: actual planar Hermite state")?;
@@ -46,6 +48,13 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     let laws=input["laws"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual planar load laws")?;
     let sums=input["coupledForces"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: actual coupled planar load expressions")?;
     let coordinates=sums.len();
+    let (first_start,first_dt)=clock_projection(&time[0],&time[1])?;
+    let (last_start,last_dt)=clock_projection(&time[time.len()-2],&time[time.len()-1])?;
+    let terminal=&time[time.len()-1];
+    let last_projected=terminal["numerator"].as_i64().ok_or("E_CLOCK: retained projected terminal numerator")? as f64
+        /terminal["denominator"].as_u64().ok_or("E_CLOCK: retained projected terminal denominator")? as f64;
+    let end_matches=seam::actual_end_matches_projection(last_start,last_dt,last_projected,b,c)?;
+    let domains=[Range::exact(first_start),Range::interval(last_start,last_projected.max(last_start+last_dt))];
     let limits=[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?];
     let requested=size(&program["continuous"]["maximumIntervals"])?;
     if requested==0{return Err("E_BUDGET: actual retained planar interval partition".into());}
@@ -78,6 +87,12 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
             None
         }else{Some(real(&law["shift"])?)};
         let gate=if law["window"].is_null(){None}else{Some(Window::read(&law["window"])?)};
+        let zero_cuts=if let Some(window)=gate{
+            seam::covers_zero_cuts(window.start,window.stop,first_start,last_start,last_dt,b,c)?
+        }else{false};
+        let periodic=if gate.is_none()&&end_matches&&(!soft||d==0.)&&!law["cubic"].is_null(){
+            Some(cubic::Cubic::bind(&law["cubic"],time,&domains,shift.unwrap_or(0.),source.len(),b,c)?)
+        }else{None};
         for (local,(signed,index)) in source.iter().zip(incidence).enumerate(){
             b.charge(10,c)?;
             let index=size(index)?;
@@ -105,10 +120,21 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
             // min/max can still give valid force enclosures even without a
             // separately qualified analytic derivative at a source join.
             if terms.len()>=total_terms{return Err("E_INTEGRITY: extra signed solver law".into());}
-            terms.push(Term{coordinate:index,expression:actual,soft});
+            let periodic_cuts=if let Some(field)=&periodic{
+                field.match_program(signed,local,b,c)?;
+                field.complete_support&&field.exact_periodic_endpoint_phase
+            }else{false};
+            let cut=if zero_cuts{Cut::ZeroGain}else if gate.is_some(){Cut::Unresolved}
+                else if periodic_cuts{
+                    if soft{Cut::ExactTargetJet{stiffness:k,damping:d}}else{Cut::ExactExternalJet}
+                }else if !seam::time_free(signed,b,c)?{Cut::Unresolved}
+                else if let Some(raw_rates)=rates{
+                    if seam::time_free(&raw_rates[local],b,c)?{Cut::ExactTargetJet{stiffness:k,damping:d}}else{Cut::Unresolved}
+                }else{Cut::ExactExternalJet};
+            terms.push(Term{coordinate:index,expression:actual,soft,cut});
         }
     }
-    if !found_soft||terms.len()!=total_terms{return Err("E_INTEGRITY: incomplete additive soft/resultant scope".into());}
+    if terms.len()!=total_terms{return Err("E_INTEGRITY: incomplete additive soft/resultant scope".into());}
     for (sum,next) in sums.iter().zip(cursor){
         if sum["args"].as_array().is_none_or(|rows|rows.len()!=next){return Err("E_INTEGRITY: unenumerated retained solver force".into());}
     }
@@ -148,15 +174,23 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         std::mem::swap(&mut q0,&mut q1);std::mem::swap(&mut v0,&mut v1);
     }
     let proved=full_hull.iter().all(Option::is_some)&&soft_hull.iter().all(Option::is_some);
+    let mut exact_cut_terms=0usize;
+    if proved{for term in &terms{
+        if seam::agrees(term.cut,term.coordinate,states,first_dt,last_dt,b,c)?{exact_cut_terms+=1;}
+    }}
+    let exact_source_cut=proved&&exact_cut_terms==terms.len();
     let channels=full_hull.into_iter().zip(soft_hull).enumerate().map(|(index,(all,soft))|json!({
         "coordinate":index,"sourceLawResultant":all.map(|x|[x.low,x.high]),"softFeedback":soft.map(|x|[x.low,x.high]),
         "state":if all.is_some()&&soft.is_some(){"proved"}else{"unresolved"}
     })).collect::<Vec<_>>();
     Ok(json!({"observation":{"state":if proved{"proved"}else{"unresolved"},
-        "scope":if found_external{"external-and-soft-source-law-resultant"}else{"soft-source-feedback"},
+         "scope":if found_external&&found_soft{"external-and-soft-source-law-resultant"}else if found_soft{"soft-source-feedback"}else{"external-source-loads"},
         "actualRetainedCurve":"cubic-Hermite-through-actual-solved-coordinate-and-velocity-states",
         "timeProjection":"exact-solved-rational-step-lattice-with-actual-binary64-start-and-duration",
         "checkedStepCount":clocks.len(),"analyticCellsPerStep":partitions,"channels":channels,
+        "sourceLawSeam":{"state":if exact_source_cut{"proved"}else{"unresolved"},
+            "oneSidedValueAndFirstDerivativeEqual":exact_source_cut,"qualifiedTermCount":exact_cut_terms,
+            "actualTermCount":terms.len(),"visibleRepeatAuthorized":false},
         "dynamicalBalanceProved":false,"discreteActuatorLoadsIncluded":false,"constraintReactionsIncluded":false,
         "integrationErrorBounded":false,"deviceRoundoffBounded":false}}))
 }
@@ -204,6 +238,22 @@ mod tests{
         let mut clocked=input();clocked["stepClocks"][0]["start"]=clock(1);
         let mut b=Budget::new(1_000_000,1_000_000);
         assert!(observe(&native_program(),&clocked,&mut b,&c).is_err());
+    }
+    #[test]fn actual_taper_forces_close_despite_a_source_clock_or_state_difference(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1_000_000,1_000_000);
+        let mut request=input();
+        let gate=Window{start:0.,stop:1.,fade_in:0.25,fade_out:0.25,gain:0.5};
+        let law=request["coupledForces"][0]["args"][1].clone();
+        request["laws"][0]["identityClock"]=json!(false);
+        request["laws"][0]["window"]=json!({"start":0.,"stop":1.,"fadeIn":0.25,"fadeOut":0.25,"gain":0.5});
+        request["coupledForces"][0]["args"][1]=args("mul",vec![gate.enacted(),law]);
+        let result=observe(&native_program(),&request,&mut b,&c).unwrap();
+        let seam=&result["observation"]["sourceLawSeam"];
+        assert_eq!(seam["state"],"proved");
+        assert_eq!(seam["qualifiedTermCount"],2);
+        // Actual receiver endpoint velocities differ. Repeating playback
+        // independently still needs matching observed receiver and pixels.
+        assert_eq!(seam["visibleRepeatAuthorized"],false);
     }
     #[test]fn unseen_singularity_between_ticks_never_becomes_a_finite_force_proof(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1_000_000,1_000_000);

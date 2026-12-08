@@ -166,18 +166,20 @@ def force_placement_functions():
         Z("add",C(1),Len(Filter(Range(C(0),law_index),
             Q("in",V("incidence"),G(At(fields,V("item")),"/coordinateBinding/indices"))))),"incidence")
     selected=Filter(Range(C(0),Len(fields)),external_force(At(fields,V("item"))))
+    def signed_cubic(source):
+        return T(Q("eq",G(source,"/nativeDriver/basis"),C("periodic-cubic")),
+            R(controls=G(source,"/nativeDriver/controls"),period=G(source,"/nativeDriver/period"),
+                phase=G(source,"/nativeDriver/phase",C(0.0)),
+                rationalShift=T(Q("eq",force_placement,C(None)),R(numerator=C(0),denominator=C(1)),
+                    G(force_placement,"/sourceTimeShift")),
+                sourceClock=R(start=G(call_row,"/invocation/result/clock/start"),end=G(call_row,"/invocation/result/clock/end")),
+                derivatives=Map(G(source,"/phaseExpressions"),G(V("item"),"/derivative"))),C(None))
     define("window-input",["sampled","coupledForces"],R(times=times,coupledForces=V("coupledForces"),laws=Map(selected,L([
         ("field",At(fields,law_index)),("owner",original_field),
     ],Merge(R(source=G(V("owner"),"/forceExpressions"),indices=G(V("owner"),"/coordinateBinding/indices"),
         shift=T(Q("eq",force_placement,C(None)),C(0.0),project_seconds("sourceTimeShift")),
         identityClock=Q("eq",force_placement,C(None)),
-        cubic=T(Q("eq",G(V("owner"),"/nativeDriver/basis"),C("periodic-cubic")),
-            R(controls=G(V("owner"),"/nativeDriver/controls"),period=G(V("owner"),"/nativeDriver/period"),
-                phase=G(V("owner"),"/nativeDriver/phase",C(0.0)),
-                rationalShift=T(Q("eq",force_placement,C(None)),R(numerator=C(0),denominator=C(1)),
-                    G(force_placement,"/sourceTimeShift")),
-                sourceClock=R(start=G(call_row,"/invocation/result/clock/start"),end=G(call_row,"/invocation/result/clock/end")),
-                derivatives=Map(G(V("owner"),"/phaseExpressions"),G(V("item"),"/derivative"))),C(None)),
+        cubic=signed_cubic(V("owner")),
         window=T(G(force_placement,"/windowedForce",C(False)),R(start=project_seconds("startSeconds"),
             stop=project_seconds("stopSeconds"),fadeIn=project_seconds("fadeInSeconds"),fadeOut=project_seconds("fadeOutSeconds"),
             gain=G(force_placement,"/strength")),C(None))),
@@ -201,7 +203,7 @@ def force_placement_functions():
             sourceRates=T(curve_soft,Map(G(curve_source,"/phaseExpressions"),G(V("item"),"/derivative")),C(None)),
             stiffness=T(curve_soft,G(curve_driver,"/stiffness"),C(None)),damping=T(curve_soft,G(curve_driver,"/damping"),C(None)),
             shift=T(Q("eq",force_placement,C(None)),C(0.0),project_seconds("sourceTimeShift")),
-            identityClock=Q("eq",force_placement,C(None)),
+            identityClock=Q("eq",force_placement,C(None)),cubic=signed_cubic(curve_source),
             window=T(curve_window,R(start=project_seconds("startSeconds"),stop=project_seconds("stopSeconds"),
                 fadeIn=project_seconds("fadeInSeconds"),fadeOut=project_seconds("fadeOutSeconds"),gain=G(force_placement,"/strength")),C(None)))),
             "lawIndex"))))

@@ -41,7 +41,7 @@ fn translated(r:Rational,offset:Rational,claim:Rational)->bool{
 // Exact dyadic arithmetic at the retained binary64 program constants. The
 // three products below use no more than a fixed ~4300 bits, regardless of
 // the number of Motion controls or source frames.
-fn scaled(x:f64)->BigInt{
+pub(super) fn scaled(x:f64)->BigInt{
     let bits=x.to_bits();let exp=(bits>>52)&2047;
     let fraction=bits&((1u64<<52)-1);
     let magnitude=if exp==0{BigInt::from(fraction)}else{BigInt::from(fraction|(1<<52))<<((exp-1)as usize)};

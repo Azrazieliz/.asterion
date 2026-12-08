@@ -310,6 +310,7 @@ def functions(namespace, operation, policy, observe_force_window=None, observe_f
     soft_placement=G(V("sampled"),"/softTrajectoryPlacement",C(False))
     external_placement=G(V("sampled"),"/externalForcePlacement",C(False))
     mixed_placement=Both(external_placement,soft_placement)
+    placed_physical=Either(external_placement,soft_placement)
     define("dynamic-realize",["artwork","sampled","constraints","cycle","loads","forceWindow","sourceLaws"],L([("states",states),
         ("placedForceObservation",T(Both(G(V("cycle"),"/converged"),Either(
             external_placement,soft_placement)),
@@ -327,13 +328,26 @@ def functions(namespace, operation, policy, observe_force_window=None, observe_f
             T(mixed_placement,R(mixedPhysicalPlacementObservation=T(Q("eq",V("placedForceObservation"),C(None)),C(None),
                 Merge(V("placedForceObservation"),R(continuousExternalContributionWindow=V("forceWindow"))))),
                 T(soft_placement,R(softTrajectoryPlacementObservation=V("placedForceObservation")),R())),
-            T(soft_placement,R(physicalSourceLaws=V("sourceLaws")),R()))))
+            T(placed_physical,R(physicalSourceLaws=V("sourceLaws")),R()))))
     # Do this only for the selected converged result. Inverse trial candidates
     # retain the actual source-law vector but do not pay for interval evidence.
     define("attach-feedback-envelope",["sampled","solved"],
-        T(Both(soft_placement,G(V("solved"),"/converged")),Merge(V("solved"),
+        T(Both(placed_physical,G(V("solved"),"/converged")),Merge(V("solved"),
             R(continuousPhysicalSourceLawEnvelope=G(native_invocation(namespace,observe_feedback_curve,
                 Call("artwork.placeForce.feedback-curve-input",V("sampled"),G(V("solved"),"/physicalSourceLaws"),
                     G(V("solved"),"/nativeMechanicalCycle"))),"/result/observation"))),V("solved"))
         if observe_feedback_curve else V("solved"))
+    motion=V("motion")
+    sampled=G(motion,"/sampled",C(None))
+    solved=G(motion,"/solved",C(None))
+    frames=G(solved,"/frames",C([]))
+    seam=G(solved,"/continuousPhysicalSourceLawEnvelope/sourceLawSeam",C(None))
+    # This is an extra source-law gate. Observed raster equality, protection,
+    # separate loop proof and previous release checks remain in the caller.
+    define("placed-physical-seam",["motion"],T(Either(G(sampled,"/externalForcePlacement",C(False)),
+        G(sampled,"/softTrajectoryPlacement",C(False))),Both(Q("gt",Len(frames),C(1)),
+            Q("eq",G(seam,"/state",C(None)),C("proved")),G(seam,"/oneSidedValueAndFirstDerivativeEqual",C(False)),
+            Q("eq",G(solved,"/physicalCorrection/loads",C(None)),C(None)),
+            Q("eq",G(At(frames,C(0)),"/coordinates"),G(At(frames,Z("sub",Len(frames),C(1))),"/coordinates")),
+            Q("eq",G(At(frames,C(0)),"/velocity"),G(At(frames,Z("sub",Len(frames),C(1))),"/velocity"))),C(True)))
     return result

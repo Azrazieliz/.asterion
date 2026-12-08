@@ -479,7 +479,8 @@ def visual_program(profile, namespace, plan, operations):
         same_frame = lambda side: map_(get(var("artwork_render"),"/inspection/"+side+"/pixels"),
             "pixel", get(var("pixel"),"/values"))
         boundary = branch(compare("eq",var("artwork_render"),const(None)),const(False),
-            and_(compare("eq",get(var("artwork_render"),"/inspection/start/inferredPixels"),const(0)),
+            and_(call("artwork.placed-physical-seam",var("artwork_motion")),
+                 compare("eq",get(var("artwork_render"),"/inspection/start/inferredPixels"),const(0)),
                  compare("eq",get(var("artwork_render"),"/inspection/end/inferredPixels"),const(0)),
                  compare("eq",same_frame("start"),same_frame("end"))))
         values.append(("loop",call("animation.loop",get(inputs,"/playback","auto"),boundary)))
