@@ -85,6 +85,30 @@ fn applicable(route:&Value,inventory:&Value,b:&mut Budget<'_>)->Result<bool>{
     }
     Ok(true)
 }
+// Validate the whole original-source route graph before a provider runs.
+// Literal operating controls are allowed, but every route must actually
+// consume original evidence or the output of an earlier source-bound route.
+fn route_input_roles(route:&Value,prior:&BTreeSet<String>)->Result<BTreeSet<String>>{
+    let literal=route["inputs"].as_object().ok_or("E_TYPE: specialist literal inputs")?;
+    let bindings=route["bindings"].as_object().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: original specialist must consume actual original or prior source-bound result")?;
+    let mut ports=literal.keys().cloned().collect::<BTreeSet<_>>();
+    for (name,binding) in bindings{
+        if !ports.insert(name.clone())||binding.as_object().is_none_or(|m|m.len()!=2){
+            return Err("E_SCOPE: exact disjoint specialist input ports".into());
+        }
+        let source=operative::field(binding,"source")?;
+        match source{
+            "original-resource"=>{operative::field(binding,"artifact")?;},
+            "original"=>{let path=operative::field(binding,"pointer")?;if !native_fragment(path){return Err("E_SCOPE: specialist must receive actual original native fragments".into());}},
+            _=>{
+                if !prior.contains(source){return Err("E_SCOPE: specialist dependency must be an earlier applicable source-bound route".into());}
+                let path=operative::field(binding,"pointer")?;
+                if !path.starts_with('/')||path.len()>4096{return Err("E_SCOPE: exact prior specialist output pointer".into());}
+            }
+        }
+    }
+    Ok(ports)
+}
 fn select_input(binding:&Value,original:&Value,steps:&Value,media:&Value)->Result<Value>{
     if binding.as_object().is_none_or(|m|m.len()!=2){return Err("E_SCOPE: exact source or prior specialist result binding".into());}
     if binding["source"]=="original-resource"{
@@ -229,11 +253,12 @@ impl NativeSession{
             "request":state["requestDigest"],"reviewPlan":state["planDigest"]}))?;
         let inventory=super::verify::original_inventory(&original["native"],b)?;
         let mut ids=BTreeSet::new();
+        let mut applicable_ids=BTreeSet::new();
         for route in routes{
             b.branch()?;
             let id=local_id(route,"id")?;
-            if !ids.insert(id)||route.as_object().is_none_or(|m|m.keys().any(|k|
-                !matches!(k.as_str(),"id"|"sourceRoles"|"provider"|"inputs"|"bindings"|"resultPointer"|"seed"|"resourceBindings"))){
+            if matches!(id.as_str(),"original"|"original-resource")||!ids.insert(id.clone())||route.as_object().is_none_or(|m|m.keys().any(|k|
+                !matches!(k.as_str(),"id"|"sourceRoles"|"provider"|"inputs"|"bindings"|"resultPointer"|"seed"|"resourceBindings"|"expectedContract"))){
                 return Err("E_SCOPE: unique exact original specialist route".into());
             }
             let provider=&route["provider"];
@@ -246,6 +271,25 @@ impl NativeSession{
             operative::field(provider,"operation")?;
             operative::field(route,"resultPointer")?;
             resource_paths(route)?;
+            if let Some(expected)=route.get("expectedContract"){Digest::from_str(expected.as_str().ok_or("E_TYPE: specialist contract fingerprint")?)?;}
+            if applicable(route,&inventory,b)?{
+                let ports=route_input_roles(route,&applicable_ids)?;
+                let snapshot=PackageSnapshot::new(self.source_at(operative::field(provider,"namespace")?,operative::field(provider,"revision")?)?);
+                if snapshot.reader.authority()!=AuthorityState::Authorized{return Err("E_AUTHORITY: specialist provider must have actual authorized signed source".into());}
+                let export=snapshot.reader.manifest().manifest.exports.get(operative::field(provider,"operation")?).ok_or("E_UNAVAILABLE: pinned specialist operation is not exported")?;
+                let mechanism=snapshot.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: pinned specialist mechanism")?;
+                let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+                let result_port=operative::field(route,"resultPointer")?.strip_prefix('/').and_then(|s|s.split('/').next()).ok_or("E_SCOPE: specialist result port")?.replace("~1","/").replace("~0","~");
+                if export.object.namespace.to_string()!=snapshot.namespace()||!contract.effects.is_empty()||
+                    !contract.outputs.contains_key(&result_port)||ports!=contract.inputs.keys().cloned().collect::<BTreeSet<_>>(){
+                    return Err("E_INCOMPATIBLE: source-bound specialist requires exact owned input/output contract before activation".into());
+                }
+                let actual=contract.fingerprint()?;
+                if route.get("expectedContract").is_some_and(|pin|pin.as_str()!=Some(actual.as_str())){
+                    return Err("E_STALE: original specialist contract changed since route approval".into());
+                }
+                applicable_ids.insert(id);
+            }
         }
         if state["originalSpecialistWork"].is_null(){
             state["originalSpecialistWork"]=json!({"schema":"asterion.native-original-specialist-work/1",
@@ -305,6 +349,9 @@ impl NativeSession{
                 return Err("E_PERMISSION: specialist requires an actual pure owned export and declared input/output ports".into());
             }
             let contract_digest=contract.fingerprint()?;
+            if route.get("expectedContract").is_some_and(|pin|pin.as_str()!=Some(contract_digest.as_str())){
+                return Err("E_STALE: original specialist contract changed since route approval".into());
+            }
             let extent=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?;
             if extent>configuration["maximumEvidenceBytes"].as_u64().unwrap_or(0){
                 return Err("E_RESOURCE_EXHAUSTED: exact specialist input extent".into());
@@ -554,6 +601,15 @@ impl NativeSession{
 #[cfg(test)]
 mod future_original_specialist_scope{
     use super::*;
+    #[test]fn original_route_preflight_rejects_literal_only_and_unbound_dependency(){
+        let mut route=json!({"inputs":{"seed":1},"bindings":{}});
+        assert!(route_input_roles(&route,&BTreeSet::new()).is_err());
+        route["bindings"]=json!({"geometry":{"source":"geometry-route","pointer":"/asset"}});
+        assert!(route_input_roles(&route,&BTreeSet::new()).is_err());
+        assert_eq!(route_input_roles(&route,&BTreeSet::from(["geometry-route".to_owned()])).unwrap(),BTreeSet::from(["geometry".to_owned(),"seed".to_owned()]));
+        route["inputs"]["geometry"]=json!("override");
+        assert!(route_input_roles(&route,&BTreeSet::from(["geometry-route".to_owned()])).is_err());
+    }
     #[test]fn specialist_input_cannot_select_non_native_source_or_unfinished_dependency(){
         let original=json!({"native":{"candidate":{"native":{"geometry":{"v":[1,2,3]}}},"metadata":{"forbidden":true}}});
         assert!(select_input(&json!({"source":"original","pointer":"/metadata"}) ,&original,&json!({}),&json!({})).is_err());
