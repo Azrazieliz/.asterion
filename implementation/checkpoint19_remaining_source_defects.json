@@ -322,7 +322,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "8cf793c23a7e3c5ff0dbf8cb301f5908f35f6ef8",
+    "sourceCheckpointParent": "4728d00ae6e0ab167d6c25d3663c522d4078b1fc",
+    "symbolicCopySettlement": "Symbolic copy and allocation work is settled on failed nested scopes.",
     "viewDecoderAdmission": "Ordinary still and Ugoira decodes preserve submitted work through failure.",
     "glbRigRetainedState": "GLB rig allocation and each typed accessor read share remaining work and memory.",
     "glbPoseFailureWork": "The metered viewer keeps admitted typed parser, codec, geometry and posing work on failure.",

@@ -167,3 +167,7 @@ Rig loading pre-admits jointly live hierarchy, weights, skin palettes and invers
 ## ASRC-010: ordinary still and Ugoira decoder admission
 
 Ordinary live viewer callers now pre-admit header inspection and exact decode tariffs through the same bounded decoder as illustration work. Ugoira charges each submitted bounded decompression window before calling the ZIP codec and checks exact EOF. A future cancellation fixture covers retained decode work and revoked output.
+
+## ASRC-010: failed symbolic copies and scope work
+
+Live-memory rejection does not charge a reserve that never occurred; admitted copy work is settled even when a nested operation, rewrite, final encoder or cancellation returns an error. Observed work is not double-debited. A future fixture covers three admitted units followed by a denied copy and cancellation.

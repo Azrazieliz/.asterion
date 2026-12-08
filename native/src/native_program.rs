@@ -59,8 +59,10 @@ fn scope_bytes(scope:&Scope,limit:u64)->Result<u64>{
 }
 impl Memory{
     fn reserve(&mut self,bytes:u64)->Result<()>{
-        self.work=self.work.checked_add(bytes.div_ceil(VALUE_BYTES.max(1))).filter(|n|*n<=self.work_limit).ok_or("E_RESOURCE_EXHAUSTED: symbolic allocation/copy work")?;
-        self.retain(bytes)
+        let next_work=self.work.checked_add(bytes.div_ceil(VALUE_BYTES.max(1))).filter(|n|*n<=self.work_limit).ok_or("E_RESOURCE_EXHAUSTED: symbolic allocation/copy work")?;
+        // A live-memory rejection does not perform the allocation/copy.
+        self.retain(bytes)?;
+        self.work=next_work;Ok(())
     }
     fn retain(&mut self,bytes:u64)->Result<()>{self.live=self.live.checked_add(bytes).filter(|n|*n<=self.limit).ok_or("E_RESOURCE_EXHAUSTED: aggregate symbolic live memory")?;self.peak=self.peak.max(self.live);Ok(())}
     fn copy(&mut self,value:&Value)->Result<Value>{self.reserve(value_bytes(value,self.limit,0)?)?;Ok(value.clone())}
@@ -223,9 +225,18 @@ pub(crate) fn canonical_extent(value:&Value,limit:u64,depth:u32)->Result<(u64,u6
     })
 }
 impl Machine<'_,'_,'_>{
+    fn settle_memory_work(&mut self)->Result<()>{
+        let observed=self.memory.work.checked_sub(self.memory.reported).ok_or("E_INVARIANT: symbolic allocation work receipt")?;
+        let admissible=observed.min(self.budget.limits.work.saturating_sub(self.budget.work));
+        self.budget.record_observed(admissible,0,false)?;
+        self.memory.reported=self.memory.reported.checked_add(admissible).ok_or("E_LIMIT: symbolic work receipt")?;
+        self.memory.work_limit=self.memory.work.checked_add(self.budget.limits.work.saturating_sub(self.budget.work)).ok_or("E_LIMIT: symbolic work accounting")?;
+        if admissible!=observed{return Err("E_RESOURCE_EXHAUSTED: aggregate symbolic allocation and execution work".into());}
+        Ok(())
+    }
     fn account_memory_work(&mut self)->Result<()>{
-        self.budget.charge(self.memory.work-self.memory.reported,0)?;self.memory.reported=self.memory.work;
-        self.memory.work_limit=self.memory.work.checked_add(self.budget.limits.work.saturating_sub(self.budget.work)).ok_or("E_LIMIT: symbolic work accounting")?;Ok(())
+        self.settle_memory_work()?;
+        self.budget.check()
     }
     fn finish_numerical<T>(&mut self,numerical:&crate::owned_inference::Budget,result:Result<T>)->Result<T>{
         // The child's work is already spent, even when cancellation won
@@ -319,7 +330,8 @@ impl Machine<'_,'_,'_>{
         self.account_memory_work()?;
         let before=self.memory.live;let trace_before=self.trace_bytes;let result=self.eval_inner(e,scope,depth);
         self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: symbolic retained trace")?;
-        let value=result?;self.memory.reserve(value_bytes(&value,self.memory.limit,0)?)?;self.account_memory_work()?;Ok(value)
+        let value=match result{Ok(value)=>value,Err(error)=>{self.settle_memory_work()?;return Err(error);}};
+        self.memory.reserve(value_bytes(&value,self.memory.limit,0)?)?;self.account_memory_work()?;Ok(value)
     }
     fn eval_inner(&mut self,e:&Value,scope:&Scope,depth:u32)->Result<Value>{
         self.budget.charge(1,0)?;
@@ -1024,7 +1036,8 @@ impl Machine<'_,'_,'_>{
     fn rewrite_node(&mut self,value:&Value,rules:&Vec<Value>,scope:&Scope,depth:u32)->Result<(Value,bool)>{
         self.account_memory_work()?;let before=self.memory.live;let trace_before=self.trace_bytes;
         let result=self.rewrite_inner(value,rules,scope,depth);self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: rewrite retained memory")?;
-        let(value,changed)=result?;self.memory.reserve(value_bytes(&value,self.memory.limit,0)?)?;self.account_memory_work()?;Ok((value,changed))
+        let(value,changed)=match result{Ok(value)=>value,Err(error)=>{self.settle_memory_work()?;return Err(error);}};
+        self.memory.reserve(value_bytes(&value,self.memory.limit,0)?)?;self.account_memory_work()?;Ok((value,changed))
     }
     fn rewrite_inner(&mut self,value:&Value,rules:&Vec<Value>,scope:&Scope,depth:u32)->Result<(Value,bool)>{
         if depth>self.budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: rewrite tree depth".into());}
@@ -1060,20 +1073,41 @@ pub fn execute<'a>(program:&'a Value,input:&'a Value,budget:&mut Budget<'_>,nati
     let limit=budget.limits.memory_bytes;let live=value_bytes(program,limit,0)?.checked_add(value_bytes(input,limit,0)?).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: native program and input memory")?;
     let work_limit=budget.limits.work.saturating_sub(budget.work);
     let mut machine=Machine{program,input,budget,native,trace:Vec::new(),trace_bytes:0,memory:Memory{live,peak:live,limit,work:0,reported:0,work_limit},pure_depth:0};
-    let result=machine.eval(&program["body"],&Scope::new(),0)?;
-    // Trace is returned only when requested by the owning program contract;
-    // deterministic nested operation receipts remain in the Wasm host receipt.
-    let result=if program["returnTrace"]==true{
-        machine.memory.reserve(MAP_BASE+2*MAP_ENTRY)?;let mut out=serde_json::Map::new();out.insert("result".into(),result);out.insert("rewrites".into(),Value::Array(std::mem::take(&mut machine.trace)));Value::Object(out)
-    }else{result};
-    let encoded=machine.canonical(&result)?;machine.account_memory_work()?;
-    machine.budget.output_bytes=machine.budget.output_bytes.checked_add(encoded.len()as u64).filter(|n|*n<=machine.budget.limits.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete symbolic output bytes")?;
-    machine.budget.check()?;Ok(result)
+    let outcome=(||->Result<Value>{
+        let result=machine.eval(&program["body"],&Scope::new(),0)?;
+        // Trace is returned only when requested by the owning program contract;
+        // deterministic nested operation receipts remain in the Wasm host receipt.
+        let result=if program["returnTrace"]==true{
+            machine.memory.reserve(MAP_BASE+2*MAP_ENTRY)?;let mut out=serde_json::Map::new();out.insert("result".into(),result);out.insert("rewrites".into(),Value::Array(std::mem::take(&mut machine.trace)));Value::Object(out)
+        }else{result};
+        let encoded=machine.canonical(&result)?;machine.account_memory_work()?;
+        machine.budget.output_bytes=machine.budget.output_bytes.checked_add(encoded.len()as u64).filter(|n|*n<=machine.budget.limits.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete symbolic output bytes")?;
+        machine.budget.check()?;Ok(result)
+    })();
+    machine.settle_memory_work()?;
+    outcome
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn cancelled_symbolic_scope_retains_admitted_copy_work(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(operative::Limits::default(),&cancel);
+        let program=json!({});let input=json!({});
+        let mut no_call=|_:u32,_:&Value,_:u64,_:u64|->Result<(Value,u64)>{Err("unused native callback".into())};
+        let mut machine=Machine{program:&program,input:&input,budget:&mut budget,native:&mut no_call,trace:Vec::new(),trace_bytes:0,
+            memory:Memory{live:0,peak:0,limit:8*VALUE_BYTES,work:0,reported:0,work_limit:100},pure_depth:0};
+        machine.memory.reserve(3*VALUE_BYTES).unwrap();
+        assert!(machine.memory.reserve(8*VALUE_BYTES).is_err());
+        cancel.store(true,std::sync::atomic::Ordering::Release);
+        assert!(machine.account_memory_work().is_err());
+        assert_eq!(machine.budget.work,3);
+        assert_eq!(machine.memory.reported,3);
+        machine.settle_memory_work().unwrap();
+        assert_eq!(machine.budget.work,3);
+    }
+
     use std::sync::atomic::AtomicBool;
     fn program(body:Value)->Value{json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","body":body})}
     fn run(source:&Value,input:&Value,limits:operative::Limits,cancel:&AtomicBool)->Result<Value>{
