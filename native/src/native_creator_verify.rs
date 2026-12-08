@@ -309,6 +309,92 @@ fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<
         "unavailableSourceRoles":plan["unavailable"],"sourceCoverage":coverage,"resolvedPlanDigest":state["originalResolvedPlanDigest"],"complete":complete,"independentReviewRequired":true}))
 }
 
+fn independent_measurement_binding(task:&Value)->Result<()>{
+    let Some(binding)=task.get("independentMeasurement")else{return Ok(());};
+    if binding.as_object().is_none_or(|fields|fields.len()!=2||!fields.contains_key("object")||!fields.contains_key("digest"))||
+        task["inputs"].as_object().is_none_or(|m|!m.is_empty())||
+        task["inputBindings"].as_object().is_some_and(|m|!m.is_empty()){
+        return Err("E_EVALUATION: measured exercises bind an exact independent observation, not candidate-derived or caller-supplied values".into());
+    }
+    SemanticId::from_str(operative::field(binding,"object")?)?;
+    Digest::from_str(operative::field(binding,"digest")?)?;
+    Ok(())
+}
+fn review_groups(value:&Value)->Result<BTreeSet<String>>{
+    let rows=value.as_array().filter(|rows|!rows.is_empty()&&rows.len()<=256).ok_or("E_EVIDENCE: actual independent source groups")?;
+    let groups=rows.iter().map(|v|v.as_str().filter(|s|!s.is_empty()).map(str::to_owned)
+        .ok_or_else(||"E_EVIDENCE: nonempty independent source lineage".into())).collect::<Result<BTreeSet<_>>>()?;
+    if groups.len()!=rows.len(){return Err("E_EVIDENCE: duplicated independent source groups".into());}
+    Ok(groups)
+}
+fn independent_lineage(record:&Value,requirement:&Value,protected:&Value)->Result<()>{
+    let groups=review_groups(&record["groups"])?;
+    let forbidden=review_groups(&requirement["constructionGroups"])?;
+    if !groups.is_disjoint(&forbidden)||protected.as_array().is_none_or(|rows|groups.iter().any(|g|!rows.iter().any(|r|r==g))){
+        return Err("E_EVIDENCE: independent mechanism observation overlaps construction or is outside frozen protected source groups".into());
+    }
+    let roots=review_groups(&record["sourceRoots"])?;
+    for root in &roots{
+        Digest::from_str(root)?;
+        if requirement["sourceRoots"].as_array().is_some_and(|rows|rows.iter().any(|v|v==root))||
+            requirement["measurementSourceRoots"].as_array().is_some_and(|rows|rows.iter().any(|v|v==root))||
+            forbidden.contains(&format!("native-measurement-root:{root}")){
+            return Err("E_EVIDENCE: independent measurement reuses an actual induction source root".into());
+        }
+    }
+    Ok(())
+}
+
+impl NativeSession{
+    /// Load the sealed measurement from the actual independently owned signed
+    /// package only after the private candidate is materialized. Neither the
+    /// constructor nor its discovery provider receives the held-out answer.
+    fn creator_independent_measurement(&self,configuration:&Value,state:&Value,task:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+        let requirement=state["inductionRequirements"].as_array().into_iter().flatten().find(|r|r["task"]==task["id"]);
+        if task.get("independentMeasurement").is_none(){
+            if requirement.is_some(){return Err("E_EVALUATION: measured exercise is missing its frozen independent reference".into());}
+            return Ok(None);
+        }
+        let requirement=requirement.ok_or("E_EVALUATION: independent measured exercise has no actual induced operation binding")?;
+        independent_measurement_binding(task)?;
+        if requirement["independentMeasurement"]!=task["independentMeasurement"]{return Err("E_INTEGRITY: independent measurement binding changed".into());}
+        let evaluator=&configuration["evaluator"];
+        let (reviewer,_reservation)=self.creator_child(Path::new(operative::field(evaluator,"file")?),operative::field(evaluator,"revision")?,configuration,b,None)?;
+        if reviewer.source.namespace()!=evaluator["namespace"]||reviewer.source.namespace()==self.source.namespace()||
+            reviewer.source.namespace()==state["candidate"]["namespace"]{
+            return Err("E_EVALUATION: independent measurement authority changed".into());
+        }
+        let binding=&task["independentMeasurement"];
+        let id=SemanticId::from_str(operative::field(binding,"object")?)?;
+        if id.namespace.to_string()!=reviewer.source.namespace()||binding["object"]==evaluator["planObject"]{
+            return Err("E_EVIDENCE: independently signed measurement must be an actual distinct reviewer record".into());
+        }
+        let record=reviewer.source.record("objects",&id.to_string(),b)?.ok_or("E_EVIDENCE: frozen independent measurement record unavailable")?;
+        let digest=operative::digest("native-creator-evidence-record",&record)?;
+        let measured=&record["payload"];
+        if binding["digest"]!=digest||measured["schema"]!="asterion.independent-mechanism-observation/1"||
+            measured["mechanism"]!=requirement["observationIdentity"]||measured["derivative"]!=state["request"]["derivative"]||
+            measured["measurementScope"]!=requirement["measurementScope"]||measured["rightsReceipt"].as_str().is_none_or(str::is_empty)||
+            !measured["observationReceipt"].is_object()||!measured["input"].is_object()||!measured["output"].is_object(){
+            return Err("E_EVIDENCE: actual independent measurement and exact contract scope required".into());
+        }
+        independent_lineage(measured,requirement,&state["plan"]["protectedGroups"])?;
+        let input_digest=operative::digest("independent-mechanism-input",&measured["input"])?;
+        if requirement["constructionInputDigests"].as_array().is_none_or(|rows|rows.iter().any(|v|v==&input_digest)){
+            return Err("E_EVIDENCE: independent exercise repeats an induction input".into());
+        }
+        // Retain expected values only in this bounded local comparison. The
+        // operational learning journal gets a digest, not protected truth.
+        let extent=crate::native_program::value_bytes(measured,b.limits.memory_bytes,0)?;
+        if extent>configuration["maximumInspectionBytes"].as_u64().unwrap_or(0)||extent>b.limits.memory_bytes/8{
+            return Err("E_RESOURCE_EXHAUSTED: independent measured truth extent".into());
+        }
+        Ok(Some(json!({"recordDigest":digest,"inputDigest":input_digest,"reference":binding,
+            "groups":measured["groups"],"sourceRoots":measured["sourceRoots"],"input":measured["input"],"output":measured["output"],
+            "scope":requirement["measurementScope"]})))
+    }
+}
+
 fn validate_tasks(tasks:&[Value],request:&Value,configuration:&Value,b:&mut Budget<'_>)->Result<()>{
     if tasks.is_empty()||tasks.len()as u64>configuration["maximumTasks"].as_u64().unwrap_or(0){
         return Err("E_RESOURCE: actual bounded independent task frontier".into());
@@ -319,6 +405,7 @@ fn validate_tasks(tasks:&[Value],request:&Value,configuration:&Value,b:&mut Budg
             if !ids.insert(id)||task["derivative"]!=request["derivative"]||task["operation"].as_str().is_none_or(str::is_empty)||!task["inputs"].is_object()||task.get("seed").is_none(){
                 return Err("E_EVALUATION: each frozen construction task needs its own actual operation, derivative, seed and input".into());
             }
+            independent_measurement_binding(task)?;
             for bound in ["maximumWork","memoryBytes","maximumDepth","maximumBranches"]{
                 if task[bound].as_u64().is_none_or(|value|value==0){return Err("E_RESOURCE: frozen construction task bounds must be explicit and positive".into());}
             }
@@ -572,7 +659,8 @@ impl NativeSession{
         }else{Value::Null};
         let captured=json!({"candidateProfile":profile["payload"],"objective":state["request"]["objective"],"identity":state["request"]["identity"],"obligations":state["request"]["obligations"],
             "retained":original.map(|row|&row["native"]),"candidate":public_candidate(candidate)});
-        let mut inputs=task["inputs"].clone();
+        let independent=self.creator_independent_measurement(configuration,state,task,b)?;
+        let mut inputs=independent.as_ref().map(|m|m["input"].clone()).unwrap_or_else(||task["inputs"].clone());
         if let Some(bindings)=task["inputBindings"].as_object(){for(role,pointer)in bindings{
             if role=="revision"||!contract.inputs.contains_key(role){return Err("E_EVALUATION: frozen task binding is outside the actual input contract".into());}
             let pointer=pointer.as_str().filter(|pointer|pointer.starts_with('/')).ok_or("E_TYPE: actual independent input pointer")?;
@@ -587,7 +675,10 @@ impl NativeSession{
             }
             inputs[role]=value.clone();
         }}
-        if contract.inputs.contains_key("revision"){inputs["revision"]=candidate["revision"].clone();}
+        if independent.is_none()&&contract.inputs.contains_key("revision"){inputs["revision"]=candidate["revision"].clone();}
+        if independent.is_some()&&inputs.as_object().is_none_or(|m|m.keys().collect::<BTreeSet<_>>()!=contract.inputs.keys().collect::<BTreeSet<_>>()){
+            return Err("E_EVIDENCE: held-out observation must exercise the full actual operation input contract".into());
+        }
         let mut call_configuration=configuration.clone();let mut limits:Limits=serde_json::from_value(configuration["perCallBudget"].clone())?;
         limits.work=limits.work.min(task["maximumWork"].as_u64().ok_or("E_RESOURCE: actual task work")?);
         limits.memory_bytes=limits.memory_bytes.min(task["memoryBytes"].as_u64().ok_or("E_RESOURCE: actual task memory")?);
@@ -596,7 +687,18 @@ impl NativeSession{
         let clock=operative::tasks::StageClock::start()?;
         let invocation=self.creator_call(&child,&json!({"operation":task["operation"],"revision":candidate["revision"],"inputs":inputs,"seed":task["seed"]}),&call_configuration,b,cancel);
         let observation=match invocation{
-            Ok(result)=>json!({"task":task["id"],"result":result,"completed":true,"timing":clock.elapsed()?,"actualCandidateRevision":candidate["revision"]}),
+            Ok(result)=>{
+                let measured=if let Some(reference)=independent.as_ref(){
+                    let actual=&result["result"];
+                    let matched=crate::native_program::mechanism_induction::independent_output_match(&reference["scope"]["outputs"],&reference["output"],actual,b)?;
+                    json!({"schema":"asterion.independent-mechanism-comparison/1","reference":reference["reference"],
+                        "recordDigest":reference["recordDigest"],"inputDigest":reference["inputDigest"],"groups":reference["groups"],
+                        "sourceRoots":reference["sourceRoots"],"scopeDigest":operative::digest("independent-measurement-scope",&reference["scope"])?,
+                        "expectedOutputDigest":operative::digest("independent-mechanism-output",&reference["output"])?,
+                        "actualOutputDigest":operative::digest("independent-mechanism-output",actual)?,"matched":matched})
+                }else{Value::Null};
+                json!({"task":task["id"],"result":result,"completed":true,"timing":clock.elapsed()?,"actualCandidateRevision":candidate["revision"],"independentMeasurement":measured})
+            },
             Err(error)if nonfatal(error.as_ref())=>json!({"task":task["id"],"completed":false,"error":{"code":"native_failure","message":error.to_string()},"timing":clock.elapsed()?,"actualCandidateRevision":candidate["revision"]}),
             Err(error)=>return Err(error),
         };
