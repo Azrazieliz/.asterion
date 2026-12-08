@@ -339,8 +339,8 @@ async function rasterCorrection(card,item,capability,box,expanded){
 async function retainedSurfaceCorrection(card, offer, box, expanded) {
   const dialog=el("dialog"),panel=el("div",null,"native-form"),note=el("p","Select actual native components or named face regions.","caption"),
     regionBox=el("div"),sourceBox=el("div"),producer=el("select"),instruction=el("textarea"),mode=el("select"),options=el("div");
-  let busy=false;const task={inputs:{}},selected=new Map(),modeRows=[],materialFields=new Map();
-  for(const [key,title] of [["geometry","Reference-based surface fit"],["material","Whole-component material revision"],["refine","Selected face refinement"]]){
+  let busy=false;const task={inputs:{}},selected=new Map(),modeRows=[],materialFields=new Map(),edgeEdits=[],edgeBox=el("section",null,"native-form");
+  for(const [key,title] of [["geometry","Reference-based surface fit"],["material","Selected component or face material revision"],["refine","Selected face refinement"],["retriangulate","Exact interior-diagonal replacement"]]){
     if(key!=="geometry"&&!offer.requestModes?.includes(key))continue;
     const o=el("option",title);o.value=key;mode.append(o);
   }
@@ -357,18 +357,46 @@ async function retainedSurfaceCorrection(card, offer, box, expanded) {
     const fields=["Base red","Base green","Base blue","Base alpha","Metallic","Roughness"].map(label=>numeric(region.label+" "+label,0,1,"any"));
     const materials=el("div");materials.append(el("p","Leave an entire field group empty to preserve it.","caption"),...fields.map(row=>row[0]));row.append(materials);
     materialFields.set(region.component,fields.map(row=>row[1]));
-    const sync=()=>{if(whole.checked)selected.set(region.component,null);else if(mode.value!=="material"&&chosen.size)selected.set(region.component,[...chosen]);else selected.delete(region.component);materials.hidden=mode.value!=="material"||!whole.checked;};
-    whole.onchange=()=>{for(const node of boxes)node.disabled=whole.checked||mode.value==="material";sync();};
+    const sync=()=>{if(whole.checked&&mode.value!=="retriangulate")selected.set(region.component,null);else if(chosen.size)selected.set(region.component,[...chosen]);else selected.delete(region.component);materials.hidden=mode.value!=="material"||!selected.has(region.component);};
+    whole.onchange=()=>{for(const node of boxes)node.disabled=whole.checked&&mode.value!=="retriangulate";sync();};
     for(const entry of region.faceLabels||[]){const node=el("input"),label=el("label",entry.label+" · "+entry.triangleCount+" faces");node.type="checkbox";node.onchange=()=>{if(node.checked)chosen.add(entry.label);else chosen.delete(entry.label);sync();};boxes.push(node);label.prepend(node);labels.append(label);}
-    modeRows.push(()=>{for(const node of boxes)node.disabled=whole.checked||mode.value==="material";sync();});
+    modeRows.push(()=>{whole.disabled=mode.value==="retriangulate";if(whole.disabled)whole.checked=false;for(const node of boxes)node.disabled=whole.checked;sync();});
   }
+  const edgeComponent=el("select"),edgeChoice=el("select"),edgeNote=el("p","Select actual face labels, then read the native interior edges.","caption"),edgeList=el("div",null,"native-evidence");
+  edgeComponent.setAttribute("aria-label","Native component for diagonal selection");edgeChoice.setAttribute("aria-label","Actual interior edge");
+  for(const row of offer.regions){const o=el("option",row.label);o.value=row.component;edgeComponent.append(o);}
+  let edgeRows=[],edgeNext=null,edgeContext=null,edgeGeneration=0,edgeController=null;
+  const invalidateEdges=()=>{edgeGeneration++;edgeController?.abort();edgeRows=[];edgeChoice.replaceChildren();edgeNext=null;edgeContext=null;};
+  const inspectEdge=async(after)=>{const component=edgeComponent.value,labels=selected.get(component);
+    if(!Array.isArray(labels)||!labels.length){edgeNote.textContent="Select explicit face labels for this actual component.";return;}
+    const snapshot=JSON.stringify([component,labels]);if(after!==0&&snapshot!==edgeContext){edgeNote.textContent="Selection changed. Read the first edge page again.";return;}
+    const generation=++edgeGeneration;edgeController?.abort();edgeController=new AbortController();edgeRows=[];edgeChoice.replaceChildren();
+    try{const page=await rpc("nativeRetainedSurfaceCorrection",{...nativePin(card),operation:"edges",object:card.id,component,faceLabels:labels,after,limit:32},edgeController.signal);
+      if(generation!==edgeGeneration||!dialog.open)return;
+      if(page.namespace!==offer.namespace||page.revision!==offer.revision||page.object!==card.id||page.component!==component||JSON.stringify(page.faceLabels)!==JSON.stringify(labels)||!Array.isArray(page.rows))throw Error("Actual native edge source changed.");
+      edgeRows=page.rows;edgeNext=page.next;edgeContext=snapshot;
+      edgeRows.forEach((row,i)=>{const o=el("option",row.faceLabel+" · vertices "+row.edge.join("–")+" · faces "+row.faceSlots.join(", "));o.value=i;edgeChoice.append(o);});
+      edgeNote.textContent=edgeRows.length?"Select an actual oriented interior edge. The native producer will verify exact geometry, UV and protected features.":"No actual interior edge in this page.";
+      showEdge();
+    }catch(problem){if(problem.name!=="AbortError"&&generation===edgeGeneration)edgeNote.textContent=problem.message;}
+  };
+  const edgeDetail=el("div",null,"native-evidence");
+  const showEdge=()=>{edgeDetail.replaceChildren();const row=edgeRows[Number(edgeChoice.value)];if(row)edgeDetail.append(valueView({nativeEndpoints:row.positions,faceSlots:row.faceSlots,faceLabel:row.faceLabel}));};
+  edgeChoice.onchange=showEdge;edgeComponent.onchange=()=>{invalidateEdges();edgeDetail.replaceChildren();};
+  const showEdits=()=>edgeList.replaceChildren(...edgeEdits.map((row,i)=>{const entry=el("div",null,"actions");entry.append(el("span",row.component+" / "+row.faceLabel+" / "+row.edge.join("–")),button("Remove",()=>{edgeEdits.splice(i,1);showEdits();}));return entry;}));
+  edgeBox.append(el("h3","Actual interior diagonals"),edgeComponent,button("Read actual interior edges",()=>inspectEdge(0)),button("Next edge page",()=>{if(edgeNext!=null)inspectEdge(edgeNext);else edgeNote.textContent="End of actual edge pages.";}),edgeChoice,edgeDetail,
+    button("Add selected native edge",()=>{const row=edgeRows[Number(edgeChoice.value)],labels=selected.get(edgeComponent.value);
+      if(!row||edgeContext!==JSON.stringify([edgeComponent.value,labels])||!labels?.includes(row.faceLabel)){edgeNote.textContent="Read actual edge incidence for the current selected face labels.";return;}
+      if(edgeEdits.some(edit=>edit.component===row.component&&edit.edge[0]===row.edge[0]&&edit.edge[1]===row.edge[1])){edgeNote.textContent="This actual edge is already selected.";return;}
+      edgeEdits.push({component:row.component,edge:row.edge,faceLabel:row.faceLabel});showEdits();}),edgeNote,edgeList);
   const sources=()=>{task.inputs={};sourceBox.replaceChildren();if(mode.value==="geometry")sourceBox.append(inputSlot(offer.choices[Number(producer.value)].sourceSlot,card,task));};
   const refresh=()=>{for(const update of modeRows)update();options.replaceChildren();
     if(mode.value==="refine")options.append(refinement[0],el("p","Refines only actual selected faces, transferring native vertex and seam data.","caption"));
-    note.textContent=mode.value==="geometry"?"Import independent original views; the owned fitter checks shared boundaries and UV seams.":mode.value==="material"?"Choose complete components. The owned producer must retain shared materials, geometry and unselected components.":"Choose components or face labels and an explicit insertion bound. The actual enrolled producer must verify the refinement and GLB roundtrip.";
+    if(mode.value==="retriangulate")options.append(edgeBox);else invalidateEdges();
+    note.textContent=mode.value==="geometry"?"Import independent original views; the owned fitter checks shared boundaries and UV seams.":mode.value==="material"?"Choose complete components or exact named faces. The owned producer must retain shared materials, geometry and unselected assignments.":mode.value==="retriangulate"?"Choose exact face labels and actual interior diagonals. The native producer verifies equivalent geometry and protected feature ancestry.":"Choose components or face labels and an explicit insertion bound. The actual enrolled producer must verify the refinement and GLB roundtrip.";
     sources();};
   producer.onchange=sources;mode.onchange=refresh;refresh();
-  const close=()=>{dialog.close();dialog.remove();};
+  const close=()=>{invalidateEdges();dialog.close();dialog.remove();};
   const apply=button("Submit selected correction",async node=>{
     if(busy)return;
     const selectedMode=mode.value;
@@ -378,7 +406,7 @@ async function retainedSurfaceCorrection(card, offer, box, expanded) {
     if(selectedMode==="material"){
       additional.materialEdits=[];
       for(const [component,labels] of selected){
-        if(labels!==null){note.textContent="Material revision is restricted to whole selected components.";return;}
+        // Scoped face material revisions preserve unselected assignments.
         const fields=materialFields.get(component),color=fields.slice(0,4).map(v=>v.value),edit={component};
         const unit=value=>value!==""&&Number.isFinite(Number(value))&&Number(value)>=0&&Number(value)<=1;
         if(color.some(v=>v!=="")){if(!color.every(unit)){note.textContent="Enter all four finite RGBA values from zero to one.";return;}edit.baseColor=color.map(Number);}
@@ -386,6 +414,9 @@ async function retainedSurfaceCorrection(card, offer, box, expanded) {
         if(Object.keys(edit).length===1){note.textContent="Enter at least one actual material change for each selected component.";return;}
         additional.materialEdits.push(edit);
       }
+    }else if(selectedMode==="retriangulate"){
+      if(!edgeEdits.length||edgeEdits.some(row=>!Array.isArray(selected.get(row.component))||!selected.get(row.component).includes(row.faceLabel))||[...selected].some(([component,labels])=>!Array.isArray(labels)||labels.some(label=>!edgeEdits.some(row=>row.component===component&&row.faceLabel===label)))){note.textContent="Select at least one actual edge in each exact selected face label.";return;}
+      additional.edgeFlips=edgeEdits.map(({component,edge})=>({component,edge}));
     }else if(selectedMode==="refine"){
       const n=Number(refinement[1].value);if(!Number.isSafeInteger(n)||n<=0){note.textContent="Enter a positive bounded inserted-vertex count.";return;}additional.maximumInsertedVertices=n;
     }
