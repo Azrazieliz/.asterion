@@ -1,7 +1,7 @@
 //! Generic media projection over an already authorized immutable resource.
 //! The caller supplies the existing native resource reader and grant. This
 //! module cannot resolve a package, source, selector, lease, or host path.
-use crate::{owned_inference,owned_video::{ImageByteSource,decode_png_conditioning_source,decode_png_exact_tile},operative::Budget,Result};
+use crate::{owned_inference,owned_video::{ImageByteSource,decode_png_conditioning_source,decode_png_exact_tile,decode_jpeg_conditioning_source},operative::Budget,Result};
 use serde_json::{json,Value};
 
 const MAX_BLOCK:usize=1<<20;
@@ -52,9 +52,11 @@ fn extent<const N:usize>(v:&Value,name:&str)->Result<[u32;N]>{
 pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     read:impl FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>)->Result<Value>{
     b.check()?;
-    if q["codec"]!="png"||info["mime"]!="image/png"{
-        return Err("E_UNSUPPORTED: bounded authenticated resource codec".into());
-    }
+    let(codec,mime,implementation)=match(q["codec"].as_str(),info["mime"].as_str()){
+        (Some("png"),Some("image/png"))=>("png","image/png","authenticated-range-png-scanline-adam7"),
+        (Some("jpeg"),Some("image/jpeg"))=>("jpeg","image/jpeg","authenticated-range-jpeg-mcu-strips"),
+        _=>return Err("E_UNSUPPORTED: bounded authenticated resource codec".into())
+    };
     let size=positive(info,"size")?;
     if size>positive(q,"maximumSourceBytes")?{
         return Err("E_RESOURCE_EXHAUSTED: exact original compressed extent".into());
@@ -67,6 +69,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let window=if q["window"].is_null(){None}else{Some(extent::<4>(&q["window"],"oriented source window [x,y,width,height]")?)};
     let exact=match q.get("mode"){None=>false,Some(v) if v=="conditioning"=>false,Some(v) if v=="exact-source-tile"=>true,
         _=>return Err("E_TYPE: actual image source projection mode".into())};
+    if exact&&codec!="png"{return Err("E_CAPABILITY: exact unsigned source tiles currently require PNG".into());}
     let origin=if exact{Some(extent::<2>(&q["origin"],"oriented exact source tile origin")?)}else{None};
     if exact&&window.is_some(){return Err("E_TYPE: exact source tiles do not resample a window".into());}
     let channels=positive(q,"conditioningChannels")?;
@@ -119,7 +122,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             })();
             drop(tile);numeric.release(retained_bytes);return result;
         }
-        let(image,(width,height),selected,digest)=decode_png_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?;
+        let(image,(width,height),selected,digest)=if codec=="png"{
+            decode_png_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?
+        }else{decode_jpeg_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?};
         let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: conditioned image allocation")?;
         if !digest.eq_ignore_ascii_case(expected){
             drop(image);numeric.release(rgba_bytes);
@@ -136,12 +141,12 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         drop(image);numeric.release(rgba_bytes);
         let values=converted?;
         Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
-            "sourceSha256":digest,"native":{"mime":"image/png","width":width,"height":height,
+            "sourceSha256":digest,"native":{"mime":mime,"width":width,"height":height,
                 "originalResourcePreserved":true,"presentationOrientationApplied":true,
                 "colorSpace":"actual decoded source code values; original color-profile bytes retained",
                 "conditioning":{"width":output[0],"height":output[1],"channels":channels,"filter":"lanczos3",
                     "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
-                    "implementation":"authenticated-range-png-scanline-adam7","fullOriginalDecodedCanvasRetained":false,
+                    "implementation":implementation,"fullOriginalDecodedCanvasRetained":false,
                     "fullOriginalCompressedProjectionRetained":false,"canonicalRepresentationReplaced":false}}}))
     })();
     b.limits.work=work_limit;
