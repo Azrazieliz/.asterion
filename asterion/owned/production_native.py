@@ -343,13 +343,33 @@ def visual_program(profile, namespace, plan, operations):
     initial = {"op": "random", "seed": var("seed"), "stream": "owned-visual-flow-initial",
                "shape": const(latent_shape), "distribution": "normal"}
     sources = get(inputs, "/nativeInputs/source", [])
+    fresh_latent=branch(compare("eq", var("source_state"), const(None)),
+        get(native_invocation(namespace, entries["flow"], var("flow_inputs")), "/result/outputs/state"),
+        get(native_invocation(namespace, entries["flow_source"], merge(var("flow_inputs"),
+            record(source=get(var("source_state"), "/latent")))), "/result/outputs/state"))
+    presentation_source=var("artwork_source") if profile=="E04" else var("source_state")
     values = [
         ("seed", get(inputs, "/seed")),
         ("source", sources),
         ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
         *([("original_encoded", var("encoded")),
            ("time_edit", get(inputs,"/nativeAnimationCorrection",None)),
-           ("prior_animation",branch(compare("eq",var("time_edit"),const(None)),const(None),call("animation.source-state",var("time_edit"))))]
+           ("prior_animation",branch(compare("eq",var("time_edit"),const(None)),const(None),call("animation.source-state",var("time_edit")))),
+           ("short_kinematic",compare("gt",length(get(var("time_edit"),"/kinematicTargets",[])),const(0))),
+           ("prior_animation_artwork",branch(var("short_kinematic"),require(and_(get(var("prior_animation"),"/motionBound"),
+                compare("gt",length(get(inputs,"/motionSources",[])),const(0))),
+                call("animation.source-artwork",var("time_edit")),"short-kinematic-edit-requires-pinned-native-Motion-and-live-source-clips"),const(None))),
+           ("prior_physical_state",branch(compare("eq",var("prior_animation"),const(None)),const(None),record(
+                schema=get(var("prior_animation"),"/schema"),operation=get(var("prior_animation"),"/operation"),
+                motionBound=get(var("prior_animation"),"/motionBound"),motionBoundary=get(var("prior_animation"),"/motionBoundary",None),
+                physicalCorrection=record(loads=get(var("prior_animation"),"/physicalCorrection/loads",None))))),
+           ("prior_basis_editable",branch(var("short_kinematic"),branch(
+                compare("eq",get(var("prior_animation"),"/basisEditable",None),const(None)),
+                get(var("prior_animation"),"/editable"),get(var("prior_animation"),"/basisEditable")),const(None))),
+           ("prior_animation_latent",branch(var("short_kinematic"),bind([
+                ("actual",call("animation.source-latent",var("time_edit"))),
+            ],require(compare("eq",get(var("actual"),"/shape"),const(latent_shape)),var("actual"),
+                "exact-producing-short-animation-latent-clock")),const(None)))]
           if profile == "E04" else []),
         *condition_bindings(inputs),
         ("context", get(var("encoded"), "/context")),
@@ -361,22 +381,25 @@ def visual_program(profile, namespace, plan, operations):
             ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
             ("localization",get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs")),
             ("locality",call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None))),
-            ("source_latent", get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
+            ("source_latent", branch(var("short_kinematic"),const(None),
+                get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent"))
+                if profile=="E04" else get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
         ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"))), const(None))),
         *([("artwork_motion", branch(compare("gt", length(get(inputs, "/motionSources", [])), const(0)),
-                prepare_artwork(namespace, plan, entries, inputs,get(var("prior_animation"),"/kinematicControls",[])), const(None))),
+                prepare_artwork(namespace, plan, entries, inputs,get(var("prior_animation"),"/kinematicControls",[]),
+                    var("prior_physical_state"),var("prior_animation_artwork")), const(None))),
+           ("artwork_source", branch(var("short_kinematic"),merge(var("source_state"),record(
+                locality=merge(get(var("source_state"),"/locality"),record(editable=var("prior_basis_editable"))))),var("source_state"))),
            ("context", branch(compare("eq", var("artwork_motion"), const(None)), var("context"), get(var("artwork_motion"), "/context"))),
            ("mask", branch(compare("eq", var("artwork_motion"), const(None)), var("mask"), get(var("artwork_motion"), "/mask")))] if profile == "E04" else []),
         ("flow_inputs", record(state=var("initial"), native=var("context"), native_mask=var("mask"),
                                time=const({"shape": [1], "values": [0]}))),
-        ("latent", branch(compare("eq", var("source_state"), const(None)),
-            get(native_invocation(namespace, entries["flow"], var("flow_inputs")), "/result/outputs/state"),
-            get(native_invocation(namespace, entries["flow_source"], merge(var("flow_inputs"), record(source=get(var("source_state"), "/latent")))), "/result/outputs/state"))),
+        ("latent", branch(var("short_kinematic"),var("prior_animation_latent"),fresh_latent) if profile=="E04" else fresh_latent),
         ("media", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
-        ("media",branch(compare("eq",var("source_state"),const(None)),var("media"),call("visual.preserve",var("media"),var("source_state")))),
+        ("media",branch(compare("eq",presentation_source,const(None)),var("media"),call("visual.preserve",var("media"),presentation_source))),
         *([("artwork_render", branch(compare("eq", var("artwork_motion"), const(None)), const(None),
                 call("artwork.render", get(var("artwork_motion"), "/artwork"), get(var("artwork_motion"), "/sampled"),
-                    get(var("artwork_motion"), "/solved"), var("source_state"), var("media")))),
+                    get(var("artwork_motion"), "/solved"), var("artwork_source"), var("media")))),
            ("media", branch(compare("eq", var("artwork_render"), const(None)), var("media"), get(var("artwork_render"), "/media")))] if profile == "E04" else []),
     ]
     if profile == "E04":
@@ -447,6 +470,8 @@ def visual_program(profile, namespace, plan, operations):
                 media=var("media"), durations=var("durations"), motionBound=compare("ne",var("motion_signature"),const(None)),
                 motionSignature=var("motion_signature"),motionBoundary=var("motion_boundary"),
                 kinematicControls=get(var("artwork_motion"),"/kinematicControls",[]),
+                physicalCorrection=get(var("artwork_motion"),"/solved/physicalCorrection",None),
+                basisEditable=get(var("artwork_source"),"/locality/editable",None),
                 editable=get(var("time_correction"),"/editable"),
                 correction=get(var("time_correction"),"/scope")),
             exportFormat=get(var("encoded_output"), "/format"), conventionalEncoding=get(var("encoded_output"), "/metadata", None)))

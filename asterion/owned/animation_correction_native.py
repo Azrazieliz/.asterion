@@ -90,5 +90,7 @@ def animation_correction_functions(namespace, plan):
     return {"animation.correct": function(["proposed", "durations", "edit", "currentEditable", "protection", "motion", "boundary", "prior"], parsed),
         "animation.source-state": function(["edit"],read_at("/payload/animationSourceState","complete-pinned-animation-state")),
         "animation.source-motion": function(["edit"],read_at("/payload/motionConstruction","complete-pinned-animation-motion")),
+        "animation.source-artwork": function(["edit"],read_at("/payload/motionConstruction/artwork","complete-pinned-short-animation-artwork")),
+        "animation.source-latent": function(["edit"],read_at("/payload/latent","complete-pinned-short-animation-latent")),
         "animation.motion-boundary": function(["motion","digest"],motion_boundary),
         "animation.check-kinematic": function(["boundary","old","edit"],boundary_check)}

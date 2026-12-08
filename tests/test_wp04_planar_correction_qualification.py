@@ -133,3 +133,63 @@ def test_frozen_signed_long_planar_correction_readback():
     with Image.open(io.BytesIO(data)) as decoded:
         assert decoded.size == (width, height)
         assert sum(1 for _ in ImageSequence.Iterator(decoded)) == frontier
+
+
+def test_frozen_signed_short_physical_planar_correction_readback():
+    path = os.environ.get("ASTERION_SHORT_PHYSICAL_PLANAR_CORRECTION_QUALIFICATION_CASE")
+    if not path:
+        raise OwnedFault("unacquired_acceptance_case", "Freeze the real signed E04 short physical predecessor and successor")
+    case = json.loads(Path(path).read_text("utf-8"))
+    if case.get("schema") != "asterion.short-physical-planar-correction-qualification/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied", "Independent E04 readback requires its separately authorized execution phase")
+    prior, revised = case["prior"], case["revised"]
+    assert prior["namespace"] == revised["namespace"] and prior["revision"] != revised["revision"]
+    library = NativeLibrary(case["nativeLibrary"])
+    with library.open(prior["package"], **prior["openOptions"]) as before,             library.open(revised["package"], **revised["openOptions"]) as after:
+        old = _value(before, prior, "/payload/animationSourceState")
+        new = _value(after, revised, "/payload/animationSourceState")
+        original_latent = _value(before, prior, "/payload/latent")
+        current_latent = _value(after, revised, "/payload/latent")
+        assert original_latent["shape"] == current_latent["shape"]
+        for original, actual in zip(original_latent["values"], current_latent["values"], strict=True):
+            assert struct.pack("<d", original) == struct.pack("<d", actual)
+        assert old["schema"] == new["schema"] == "asterion.native-animation-state/1"
+        assert old["motionBound"] is True and new["motionBound"] is True
+        assert old["durations"] == new["durations"]
+        correction = new["correction"]
+        assert correction["source"]["revision"] == prior["revision"]
+        assert correction["source"]["object"] == prior["construction"]
+        first, stop = case["firstFrame"], case["lastFrameExclusive"]
+        assert (first, stop) == (correction["firstFrame"], correction["lastFrameExclusive"])
+        old_boundary, actual_boundary = old["motionBoundary"], new["motionBoundary"]
+        assert old_boundary["authority"] == actual_boundary["authority"]
+        assert old_boundary["pointRegions"] == actual_boundary["pointRegions"]
+        selected = {target["region"] for target in correction["kinematicTargets"]}
+        for sample, (original, observed) in enumerate(zip(old_boundary["frames"], actual_boundary["frames"], strict=True)):
+            assert original["constraintDigest"] == observed["constraintDigest"]
+            for point, region in enumerate(actual_boundary["pointRegions"]):
+                if first < sample < stop and region in selected:
+                    continue
+                assert original["points"][point] == observed["points"][point]
+                assert original["velocity"][2*point:2*point+2] == observed["velocity"][2*point:2*point+2]
+        checked = new["physicalCorrection"]
+        assert checked["discreteCoupledMechanicsVerified"] is True
+        assert checked["continuousLoadTransferProved"] is False
+        assert len(checked["targetChecks"]) == len(new["kinematicControls"])
+        assert all(row["passed"] is True for row in checked["targetChecks"])
+        assert old["media"]["shape"] == new["media"]["shape"]
+        _, _, frames, height, width = new["media"]["shape"]
+        region = case["region"]
+        editable = new["editable"]
+        assert len(region) == len(editable) == height * width
+        assert all(not now or earlier for earlier, now in zip(old["editable"], editable, strict=True))
+        permitted = [inside and writable for inside, writable in zip(region, editable, strict=True)]
+        changed = 0
+        for index, (original, observed) in enumerate(zip(old["media"]["values"], new["media"]["values"], strict=True)):
+            if struct.pack("<d", observed) != struct.pack("<d", original):
+                frame = (index // (height * width)) % frames
+                assert first <= frame < stop and permitted[index % (height * width)]
+                changed += 1
+        assert changed > 0
+        data = _resource(after, revised, revised["playableResource"], revised["playableSha256"], case["maximumPlayableBytes"])
+    assert read_apng_clock(data) == [Fraction(row["numerator"], row["denominator"]) for row in new["durations"]]

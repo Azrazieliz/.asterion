@@ -208,12 +208,31 @@ def artwork_functions(namespace, plan, entries):
             sampled=G(V("prepared"),"/sampled"),solved=V("solved"),context=G(V("construction"),"/context"),mask=G(V("construction"),"/mask"),
             nativeState=G(V("construction"),"/retained"),kinematicControls=G(V("solved"),"/kinematicControls",C([])),
             sourceAuthorityUnchanged=C(True),receiverTrainingRequired=C(False))))
-    define("solve-prepared",["prepared"],T(G(V("prepared"),"/physical"),
-        Require(Both(Q("eq",Len(G(V("prepared"),"/controls")),C(0)),Q("eq",Len(G(V("prepared"),"/priorControls")),C(0))),
-            call("dynamic-solve",G(V("prepared"),"/artwork"),G(V("prepared"),"/sampled"),G(V("prepared"),"/receiver")),
-            "localized-kinematic-constraints-cannot-bypass-source-owned-dynamics"),
-        call("solve-with-targets",G(V("prepared"),"/artwork"),G(V("prepared"),"/sampled"),
-            G(V("prepared"),"/controls"),G(V("prepared"),"/edit"),G(V("prepared"),"/priorControls"))))
+    prepared=V("prepared")
+    prior_state=G(prepared,"/priorAnimation",C(None))
+    active_controls=G(prepared,"/controls")
+    earlier_controls=G(prepared,"/priorControls")
+    has_new=Q("gt",Len(active_controls),C(0))
+    has_previous=Q("gt",Len(earlier_controls),C(0))
+    signed_loads=G(prior_state,"/physicalCorrection/loads",C(None))
+    define("solve-short-physical-correction",["prepared"],L([
+        ("authority",Require(Both(Q("eq",G(prior_state,"/schema"),C("asterion.native-animation-state/1")),
+            Q("eq",G(prior_state,"/operation"),C(plan.get("operation"))),G(prior_state,"/motionBound"),
+            Q("ne",G(prior_state,"/motionBoundary",C(None)),C(None)),
+            Q("eq",has_previous,Q("ne",signed_loads,C(None)))),C(True),"complete-signed-short-physical-parent-and-load-authority")),
+        ("artwork",G(prepared,"/artwork")),("sampled",G(prepared,"/sampled")),
+        ("targets",call("correction-targets",V("artwork"),V("sampled"),active_controls,G(prepared,"/edit"),earlier_controls)),
+        ("loads",T(has_new,Call("artwork.prepare-physical-correction-loads",V("artwork"),V("sampled"),V("targets"),
+            G(prepared,"/edit"),G(prior_state,"/motionBoundary"),signed_loads),signed_loads)),
+        ("plan",call("dynamic-plan-with-loads",V("artwork"),V("sampled"),G(prepared,"/receiver"),V("loads"))),
+        ("native",G(native_invocation(namespace,entries["artwork_cycle"],G(V("plan"),"/cycleInput")),"/result")),
+        ("actual",call("dynamic-realize",V("artwork"),V("sampled"),G(V("plan"),"/constraints"),V("native"))),
+    ],call("verify-physical-correction",V("artwork"),V("targets"),V("actual"),V("loads"))))
+    define("solve-prepared",["prepared"],T(G(prepared,"/physical"),
+        T(Either(has_new,has_previous),call("solve-short-physical-correction",prepared),
+            call("dynamic-solve",G(prepared,"/artwork"),G(prepared,"/sampled"),G(prepared,"/receiver"))),
+        call("solve-with-targets",G(prepared,"/artwork"),G(prepared,"/sampled"),
+            active_controls,G(prepared,"/edit"),earlier_controls)))
     if "artwork_observe" in entries:
         # The QP path has already produced real positions and velocities. Its
         # source-owned flux/event equations are measured on those exact paths,
@@ -231,9 +250,10 @@ def artwork_functions(namespace, plan, entries):
     return functions
 
 
-def artwork_plan(namespace, plan, entries, inputs, prior_controls=None):
+def artwork_plan(namespace, plan, entries, inputs, prior_controls=None, prior_animation=None):
     """Resolve actual scope and global source fields before choosing a solver."""
     prior_controls = C([]) if prior_controls is None else prior_controls
+    prior_animation = C(None) if prior_animation is None else prior_animation
     native_count = plan["context_shape"][1] + plan["construction_profile"]["nodes"]
     source_count = plan["artwork_context_count"]
     width = plan["context_width"]
@@ -258,12 +278,15 @@ def artwork_plan(namespace, plan, entries, inputs, prior_controls=None):
             Q("gt", Len(Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
                 Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))), C(0)))),
     ],R(artwork=V("artwork"),receiver=V("receiver"),sources=V("sources"),sampled=V("sampled"),physical=V("physical"),
-        controls=V("controls"),edit=V("edit"),priorControls=prior_controls))
+        controls=V("controls"),edit=V("edit"),priorControls=prior_controls,priorAnimation=prior_animation))
 
 
-def prepare_artwork(namespace, plan, entries, inputs, prior_controls=None):
+def prepare_artwork(namespace, plan, entries, inputs, prior_controls=None, prior_animation=None, prior_artwork=None):
     """Ordinary E04 uses the same admitted plan and solver as its task path."""
-    return L([("prepared",artwork_plan(namespace,plan,entries,inputs,prior_controls)),
+    prior_artwork=C(None) if prior_artwork is None else prior_artwork
+    signed_inputs=T(Q("eq",prior_artwork,C(None)),inputs,Merge(inputs,R(nativeArtwork=prior_artwork)))
+    return L([("corrected_request",signed_inputs),
+        ("prepared",artwork_plan(namespace,plan,entries,V("corrected_request"),prior_controls,prior_animation)),
         ("solved",Call("artwork.solve-prepared",V("prepared")))],
         Call("artwork.finish-setup",V("prepared"),V("solved"),G(inputs,"/nativeConstruction",C(None)),V("original_encoded")))
 
