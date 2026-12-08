@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 #[path="native_independent_review.rs"]mod owner_review;
 
 #[path="native_independent_audio.rs"]mod audio;
+#[path="native_independent_writing.rs"]mod writing;
 
 fn number(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite independent measurement scalar".into())}
 fn positive(value:&Value)->Result<f64>{let v=number(value)?;if v<=0.{return Err("E_RANGE: positive measurement scale".into());}Ok(v)}
@@ -236,6 +237,8 @@ fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
         "acoustic-arrivals"=>audio::arrivals(actual,truth,spec,b),
         "voice-periodicity"=>audio::pitch(actual,truth,spec,b),"voice-recognition-edits"=>voice_recognition(actual,truth,spec,b),
         "stem-additivity"=>audio::stem_sum(actual,truth,spec,b),"assertions"=>assertions(actual,truth,spec,b),
+        "selective-text-edits"=>writing::selected_text(actual,truth,spec,b),
+        "writing-commitments"=>writing::commitments(actual,truth,spec,b),
         "owner-review"=>owner_review::measure(actual,truth,spec,b),
         _=>Err("E_UNSUPPORTED: independent measurement algorithm".into()),
     }
@@ -253,7 +256,7 @@ pub fn measure(spec:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value>{
         "measurement":spec["measure"],"releaseAcceptance":false,"continuousOrUnobservedClaims":false});
     if spec["kind"]=="exact"{
         result["kind"]=json!("exact");let tolerance=number(&spec["maximumLoss"])?;if tolerance<0.{return Err("E_RANGE: independent exact tolerance".into());}
-        if matches!(spec["measure"].as_str(),Some("canonical-set"|"protected-rgba"|"assertions"|"owner-review"))&&tolerance!=0.{
+        if matches!(spec["measure"].as_str(),Some("canonical-set"|"protected-rgba"|"assertions"|"owner-review"|"selective-text-edits"|"writing-commitments"))&&tolerance!=0.{
             return Err("E_RANGE: required exact observations cannot admit a failed invariant".into());
         }
         if let Some(value)=candidate{result["verdict"]=json!(if value.loss<=tolerance{"true"}else{"false"});result["loss"]=json!(value.loss);
@@ -301,6 +304,38 @@ mod tests{
         assert_eq!(observed(&spec,&input)?["verdict"],"unknown");
         input["truth"]["expected"]["producerNamespace"]=json!("independent-recognizer");
         assert!(observed(&spec,&input).is_err());
+        Ok(())
+    }
+    #[test]fn protected_text_islands_use_an_independent_literal_alignment()->Result<()>{
+        let truth=json!({"originalText":"A\u{301}|X|雪|Y|end","editableSpans":[{"start":3,"end":4},{"start":7,"end":8}]});
+        let policy=policy("selective-text-edits");
+        let retained=observed(&policy,&request(json!("A\u{301}|new|雪|also new|end"),truth.clone()))?;
+        assert_eq!(retained["verdict"],"true");
+        assert_eq!(retained["measurementDetail"]["producerEditMapUsed"],false);
+        assert_eq!(observed(&policy,&request(json!("A\u{301}|new|月|also new|end"),truth.clone()))?["verdict"],"false");
+        assert_eq!(observed(&policy,&request(json!("Á|new|雪|also new|end"),truth))?["verdict"],"false");
+        Ok(())
+    }
+    #[test]fn writing_commitments_link_an_independent_semantic_read_to_literal_export()->Result<()>{
+        use sha2::{Digest,Sha256};
+        let text="Mira thought the road was open.";
+        let sha=format!("{:x}",Sha256::digest(text.as_bytes()));
+        let belief=json!({"kind":"belief","observer":"mira","entity":"road","property":"open","value":true,"time":10,"polarity":"positive"});
+        let world=json!({"kind":"state","entity":"road","property":"open","value":true,"time":10,"polarity":"positive"});
+        let mut policy=policy("writing-commitments");
+        policy["semanticObserverNamespace"]=json!("separate-parser");policy["semanticObserverRevision"]=json!("held-out");
+        policy["semanticObserverMechanism"]=json!("reading");
+        let actual=json!({"text":text,"observer":{"namespace":"separate-parser","revision":"held-out","mechanism":"reading","receipt":"fixture",
+            "result":{"status":"one-supported-reading","literalSha256":sha,"interpretation":{"complete":true,
+                "readings":[{"supportedInterpretation":true,"check":{"compatible":true,"completeLiteralCoverage":true},
+                    "reading":{"clauses":[{"commitment":"asserted","speaker":null,"claims":[belief.clone()]}]}}]}}}});
+        let truth=json!({"producerNamespace":"writing","requiredCommitments":[{"claim":belief,"commitment":"asserted","speaker":null}],
+            "forbiddenCommitments":[{"claim":world,"commitment":"asserted","speaker":null}]});
+        let result=observed(&policy,&request(actual.clone(),truth.clone()))?;
+        assert_eq!(result["verdict"],"true");
+        let mut changed=actual;
+        changed["text"]=json!("Same receipt on different text");
+        assert!(observed(&policy,&request(changed,truth)).is_err());
         Ok(())
     }
     #[test]fn canonical_false_attributions_are_measured_against_actual_truth()->Result<()>{

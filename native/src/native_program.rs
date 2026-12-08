@@ -114,6 +114,15 @@ fn reduce_rational(numerator:i128,denominator:u128)->Result<contracts::Rational>
     let n=if numerator<0{if magnitude==1u128<<127{i128::MIN}else{-i128::try_from(magnitude)?}}else{i128::try_from(magnitude)?};
     contracts::Rational::new(i64::try_from(n)?,u64::try_from(denominator/g)?)
 }
+/// Independent observers reuse the exact symbolic clock conversion. The
+/// enclosing instrument reserves its numerical scratch before this call.
+pub(crate) fn observation_rational(value:&Value,budget:&mut Budget<'_>)->Result<contracts::Rational>{
+    let remaining=budget.limits.work.saturating_sub(budget.work);
+    let mut scratch=Memory{live:0,peak:0,limit:4096,work:0,reported:0,work_limit:remaining};
+    let result=rational(value,&mut scratch);
+    budget.charge(scratch.work.saturating_add(32),0)?;
+    result
+}
 fn check_type(value:&Value,kind:&str)->bool{match kind{
     "any"=>true,"number"=>value.is_number(),"integer"=>value.is_i64()||value.is_u64(),"string"=>value.is_string(),
     "boolean"=>value.is_boolean(),"array"=>value.is_array(),"object"=>value.is_object(),"null"=>value.is_null(),

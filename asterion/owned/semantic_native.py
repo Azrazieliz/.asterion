@@ -137,7 +137,8 @@ def semantic_functions(namespace, entries, plan):
         completeLiteralCoverage=all_(var("errors"), "error", compare("ne", get(var("error"), "/code"), const("unparsed-source-content"))), canonicalWrite=const(False))))
     f["semantic.parse-step"] = function(["state", "text", "memory", "instruction", "permissions"], branch(compare("gt", length(get(var("state"), "/readings")), const(0)), var("state"), bind([
         ("decoded", get(native_invocation(namespace, entries["semantic_parser"], record(captured_context=record(text=var("text"), nativeMemory=var("memory"),
-            instruction=var("instruction"), permittedAmbiguities=var("permissions"), counterexamples=get(var("state"), "/counterexamples")), value_schema=call("semantic.schema", var("text"), var("memory")))), "/result")),
+            instruction=var("instruction"), writingLanguage=get(var("memory"),"/writingLanguage",None),
+            permittedAmbiguities=var("permissions"), counterexamples=get(var("state"), "/counterexamples")), value_schema=call("semantic.schema", var("text"), var("memory")))), "/result")),
         ("complete", require(both(get(var("decoded"), "/complete"), compare("gt", length(get(var("decoded"), "/values")), const(0))), const(True), "complete-plausible-duplex-interpretation-frontier")),
         ("attempts", map_(get(var("decoded"), "/values"), "proposal", record(proposal=var("proposal"), result={"op":"attempt", "value":call("semantic.check", var("text"), get(var("proposal"), "/value"), var("memory"), var("permissions"))}))),
         ("rejected", map_(filter_(var("attempts"), "attempt", negate(get(var("attempt"), "/result/accepted"))), "attempt", record(reading=get(var("attempt"), "/proposal/value"), error=get(var("attempt"), "/result/error")))),

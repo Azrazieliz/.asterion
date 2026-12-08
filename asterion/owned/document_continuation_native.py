@@ -233,7 +233,8 @@ def document_functions(bounds):
                         compare("in", get(witness, "/claim/kind"), const(["event", "causal"])))))) ,const(0)))))))
     f["document.recheck"] = function(["passage", "memory"], bind([
         ("perspective",call("perspective.scope",var("memory"),get(var("passage"),"/narrativePerspective",None))),
-        ("semantic_memory",merge(var("memory"),record(narrativePerspective=var("perspective")))),
+        ("semantic_memory",merge(var("memory"),record(narrativePerspective=var("perspective"),
+            writingLanguage=get(var("passage"),"/writingLanguage",None)))),
         ("readings", map_(get(var("passage"), "/semantic/readings"), "reading", bind([
             ("checked", call("semantic.check", get(var("passage"), "/text"), get(var("reading"), "/reading"), var("semantic_memory"), get(var("passage"), "/permissions", []))),
         ], require(get(var("checked"), "/compatible"), merge(var("reading"), record(check=var("checked"))),
@@ -283,6 +284,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
     functions["document.initialize"] = function(["request"], bind([
         ("selection",require(compare("eq",length(get(var("request"),"/revisionEditSpans",[])),const(0)),const(True),
             "long-existing-text-selection-requires-its-retained-document-source")),
+        ("writing_locale",call("writing.locale",get(var("request"),"/writingLocale",None))),
         ("request", require(both(compare("eq", get(var("request"), "/originalText", None), const(None)),
             compare("eq", length(get(var("request"), "/nativeInputs/source", [])), const(0))), var("request"), "long-document-creation-has-no-unresolved-source-revision")),
         ("handle", get(var("request"), "/memoryHandle", None)),
@@ -293,7 +295,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
             at(get(var("selected"), "/records"), const(0)), "exact-pinned-long-document-memory"), "/value")))),
         ("source", _hash("owned-long-document-source-memory/v1", var("memory"))),
         ("outline", branch(compare("eq", get(var("request"), "/documentPlan", None), const(None)), bind([
-            ("decoded", get(native_invocation(namespace, entries["document_outline"], record(captured_context=record(instruction=get(var("request"), "/instruction"),
+            ("decoded", get(native_invocation(namespace, entries["document_outline"], record(captured_context=record(instruction=get(var("request"), "/instruction"),writingLocale=get(var("writing_locale"),"/locale"),
                 nativeCatalog=call("document.catalog", var("memory")), protected=get(var("request"), "/protectedAssertions", [])))), "/result")),
         ], get(call("choose", var("decoded"), get(var("request"), "/seed"), get(var("request"), "/deterministic", False)), "/value")), get(var("request"), "/documentPlan"))),
         ("outline", call("document.validate-outline", var("outline"), var("memory"))),
@@ -339,7 +341,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         ("separator", branch(compare("eq", get(state, "/cursor"), const(0)), const(""), const("\n\n"))),
         ("start", integer("add", length(get(state, "/text")), length(var("separator")))),
         ("passage", record(id=get(unit, "/id"), parent=get(unit, "/parent"), kind=get(unit, "/kind"), title=get(unit, "/title"), index=get(state, "/cursor"),
-            narrativePerspective=var("perspective"),
+            narrativePerspective=var("perspective"),writingLanguage=get(var("generated"),"/writingLanguage",None),
             start=var("start"), end=integer("add", var("start"), length(var("passage_text"))), text=var("passage_text"),
             semantic=get(var("generated"), "/duplexSemantics/semantic"), permissions=get(var("generated"), "/duplexSemantics/permissions"),
             plan=get(var("generated"), "/plan"), causalTrace=record(trace=get(var("global"), "/trace"), changes=get(var("global"), "/changes"),

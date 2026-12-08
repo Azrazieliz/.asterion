@@ -20,9 +20,16 @@ def discourse_program(namespace,plan,operations):
     from .narrative_native import narrative_functions
     from .semantic_native import semantic_functions
     from .discourse_search_native import discourse_search_functions
+    from .writing_language_native import writing_language_functions
     functions={**uuid_functions(),**value_functions(),**narrative_functions(plan["discourse_limits"]),**revision_functions(namespace,entries,plan["revision_limits"])}
     functions.update(semantic_functions(namespace,entries,plan))
     functions.update(discourse_search_functions(namespace,entries,plan))
+    functions.update(writing_language_functions(namespace,plan))
+    language_role=var("writing_language")
+    locale=get(language_role,"/locale")
+    language_profile=get(language_role,"/profile")
+    language_trace=record(locale=locale,modelLanguage=get(language_profile,"/modelLanguage",None),
+        calibrationRevision=get(language_profile,"/calibrationRevision",None),requested=get(language_role,"/explicit"))
     functions["discourse.memory"]=function(["inputs"],bind([
         ("handle",get(var("inputs"),"/memoryHandle",None)),
     ],branch(compare("eq",var("handle"),const(None)),
@@ -36,16 +43,21 @@ def discourse_program(namespace,plan,operations):
         body=bind([
             ("source",call("revision.source",inputs)),
             ("literal",get(require(compare("ne",var("source"),const(None)),var("source"),"reading-requires-an-actual-literal-source"),"/text")),
+            ("literal_bound",require(compare("le",{"op":"text.byte-length","value":var("literal")},const(plan["semantic_limits"]["maximum_text_bytes"])),
+                const(True),"bounded-complete-Writing-observation-literal")),
+            ("literal_sha256",get(native_invocation(namespace,entries["export"],record(text=var("literal"))),"/result/sha256")),
             ("memory",call("discourse.memory",inputs)),
             ("perspective",call("perspective.scope",var("memory"),get(inputs,"/narrativePerspective",None))),
-            ("scope",merge(var("memory"),record(narrativePerspective=var("perspective")))),
+            ("writing_language",call("writing.locale",get(inputs,"/writingLocale",None))),
+            ("scope",merge(var("memory"),record(narrativePerspective=var("perspective"),writingLanguage=language_trace))),
             ("parse",call("semantic.parse",var("literal"),var("scope"),get(inputs,"/interpretationFocus",""),
                 get(inputs,"/permittedAmbiguities",[]))),
         ],record(
             status=branch(compare("gt",get(var("parse"),"/ambiguity/distinctMeanings"),const(1)),const("multiple-supported-readings"),
                 branch(get(var("parse"),"/compatible"),const("one-supported-reading"),const("insufficient-compatible-evidence"))),
-            interpretation=var("parse"),perspective=var("perspective"),
+            interpretation=var("parse"),perspective=var("perspective"),writingLanguage=language_trace,
             literalIdentity={"op":"digest","domain":"owned-E07-interpretation-literal","value":var("literal")},
+            literalSha256=var("literal_sha256"),
             source=get(var("source"),"/source/handle",None),
             nativeMemoryRevision={"op":"digest","domain":"owned-E07-interpretation-memory","value":var("memory")},
             canonicalWrite=const(False),executedRequestedOperation=const(False)))
@@ -67,11 +79,24 @@ def discourse_program(namespace,plan,operations):
     ],call("choose",var("documents"),get(inputs,"/seed"),get(inputs,"/deterministic",False)))
     grammar_mode=compare("eq",get(inputs,"/realizationMode","learned"),const("synchronous-grammar"))
     original_document=learned_document
-    if "grammar_tree" in entries:
+    localized=compare("ne",locale,const(None))
+    can_localize=compare("ne",get(language_profile,"/grammarObject",None),const(None))
+    grammar_variant=var("grammar_variant")
+    local_grammar=call("writing.language-asset",get(language_profile,"/grammarObject"),locale,const("linguistics:synchronous-grammar"))
+    local_morphology=branch(compare("eq",get(language_profile,"/morphologyObject",None),const(None)),const({}),
+        record(morphology=get(call("writing.language-asset",get(language_profile,"/morphologyObject"),locale,
+            const("linguistics:productive-morphology")),"/morphology")))
+    if "grammar_tree" in entries or "grammar_tree_locale" in entries:
+        conditioned=record(context_tensor=get(var("condition"),"/context"),context_mask=get(var("condition"),"/mask"))
+        legacy_trees=get(native_invocation(namespace,entries["grammar_tree"],conditioned),"/result") if "grammar_tree" in entries else const(None)
+        locale_trees=get(native_invocation(namespace,entries["grammar_tree_locale"],merge(conditioned,record(value_schema=get(grammar_variant,"/treeSchema")))),
+            "/result") if "grammar_tree_locale" in entries else const(None)
         grammar_document=bind([
-            ("trees",get(native_invocation(namespace,entries["grammar_tree"],record(context_tensor=get(var("condition"),"/context"),context_mask=get(var("condition"),"/mask"))),"/result")),
+            ("grammar_variant",branch(localized,local_grammar,const(None))),
+            ("grammar",branch(localized,merge(get(grammar_variant,"/grammar"),local_morphology),const(plan.get("synchronous_grammar")))),
+            ("trees",branch(localized,locale_trees,legacy_trees)),
             ("tree",call("choose",var("trees"),get(inputs,"/seed"),get(inputs,"/deterministic",False))),
-            ("realized",{"op":"text.realize-grammar","grammar":const(plan["synchronous_grammar"]),"tree":get(var("tree"),"/value"),
+            ("realized",{"op":"text.realize-grammar","grammar":var("grammar"),"tree":get(var("tree"),"/value"),
                 "events":map_(get(var("plan"),"/events"),"event",get(var("event"),"/id"))}),
         ],require(compare("eq",get(var("realized"),"/state"),const("realized")),
             record(value=record(text=get(var("realized"),"/text")),tokens=get(var("tree"),"/tokens"),grammar=var("realized"),semanticTree=get(var("tree"),"/value")),
@@ -82,8 +107,9 @@ def discourse_program(namespace,plan,operations):
         ("revision_scope",get(inputs,"/revisionEditSpans",[])),
         ("revision_scope_admitted",require({"op":"or","items":[compare("eq",length(var("revision_scope")),const(0)),
             compare("ne",var("source_document"),const(None))]},const(True),"an-exact-revision-selection-needs-its-original-document")),
+        ("writing_language",call("writing.locale",get(inputs,"/writingLocale",None))),
         ("realization_scope",require({"op":"or","items":[compare("eq",get(inputs,"/realizationMode","learned"),const("learned")),
-            {"op":"and","items":[grammar_mode,const("grammar_tree" in entries),compare("eq",var("source_document"),const(None))]}]},const(True),
+            {"op":"and","items":[grammar_mode,branch(localized,can_localize,const("grammar_tree" in entries)),compare("eq",var("source_document"),const(None))]}]},const(True),
             "requested-owned-realization-mode-available")),
 
         ("memory",call("discourse.memory",inputs)),
@@ -91,7 +117,7 @@ def discourse_program(namespace,plan,operations):
         ("captured",record(instruction=get(inputs,"/instruction"),nativeMemory=var("memory"),
             sourceText=branch(compare("eq",var("source_document"),const(None)),const(None),get(var("source_document"),"/text")),
             protected=get(inputs,"/protectedAssertions",[]),protectedSpans=get(inputs,"/protectedSpans",[]),
-            documentContext=get(inputs,"/documentContext",None),narrativePerspective=var("perspective"))),
+            documentContext=get(inputs,"/documentContext",None),narrativePerspective=var("perspective"),writingLanguage=language_trace)),
         ("planning",call("discourse.search",var("memory"),var("captured"),get(inputs,"/protectedAssertions",[]),get(inputs,"/seed"),get(inputs,"/deterministic",False))),
         ("encoded",get(var("planning"),"/encoded")),
         ("selected",get(var("planning"),"/selected")),
@@ -99,13 +125,13 @@ def discourse_program(namespace,plan,operations):
         ("causal",get(var("selected"),"/causal")),
         ("tokens",call("padded_tokens",get(var("selected"),"/tokens"),const(plan["plan_capacity"]))),
         ("condition",get(native_invocation(namespace,entries["plan_context"],record(tokens=var("tokens"),native=get(var("encoded"),"/context"),native_mask=get(var("encoded"),"/mask"))),"/result/outputs")),
-        ("revision",branch(compare("eq",var("source_document"),const(None)),const(None),call("revision.realize",get(var("source_document"),"/text"),get(var("causal"),"/memory"),var("plan"),
+        ("semantic_memory",merge(get(var("causal"),"/memory"),record(narrativePerspective=var("perspective"),writingLanguage=language_trace))),
+        ("revision",branch(compare("eq",var("source_document"),const(None)),const(None),call("revision.realize",get(var("source_document"),"/text"),var("semantic_memory"),var("plan"),
             get(inputs,"/protectedSpans",[]),var("revision_scope"),get(inputs,"/instruction"),get(inputs,"/seed"),get(inputs,"/deterministic",False)))),
         ("document",branch(compare("eq",var("revision"),const(None)),original_document,record(value=record(text=get(var("revision"),"/text")),tokens=get(var("revision"),"/tokens")))),
         ("text",get(var("document"),"/value/text")),
         ("semantic_protected",concat(get(inputs,"/semanticProtectedSpans",[]),branch(compare("eq",var("revision"),const(None)),const([]),
             call("semantic.rebase",get(var("revision"),"/protected"),get(var("revision"),"/correspondence"))))),
-        ("semantic_memory",merge(get(var("causal"),"/memory"),record(narrativePerspective=var("perspective")))),
         ("semantic_selection",branch(compare("eq",var("revision"),const(None)),const([]),
             call("revision.shift-selection",var("revision_scope"),var("revision")))),
         ("corrected",call("semantic.correct",var("text"),var("semantic_memory"),get(inputs,"/instruction"),get(inputs,"/permittedAmbiguities",[]),
@@ -120,7 +146,7 @@ def discourse_program(namespace,plan,operations):
     ]
     retained=record(text=var("text"),plan=var("plan"),planTokens=get(var("selected"),"/tokens"),tokens=get(var("document"),"/tokens"),
         narrativeMemory=get(var("causal"),"/memory"),sourceMemory=var("memory"),causalTrace=var("causal"),semanticWitnesses=var("witnesses"),
-        narrativePerspective=var("perspective"),
+        narrativePerspective=var("perspective"),writingLanguage=language_trace,
         revision=var("revision"),sourceDocument=var("source_document"),
         duplexSemantics=var("corrected"),grammarRealization=get(var("document"),"/grammar",None),semanticTree=get(var("document"),"/semanticTree",None),
         grammarSurfacePreserved=branch(grammar_mode,compare("eq",var("text"),get(var("document"),"/value/text")),const(None)),

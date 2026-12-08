@@ -504,6 +504,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-factual-reconciliation":
         from .factual_reconciliation_native import factual_reconciliation_program
         return factual_reconciliation_program(namespace,plan,operations)
+    if plan.get("kind") == "native-writing-morphology":
+        from .writing_language_native import morphology_program
+        return morphology_program(namespace,plan)
     if plan.get("kind") == "native-phonology-voice":
         from .voice_native import voice_program
         return voice_program(namespace, plan, operations)

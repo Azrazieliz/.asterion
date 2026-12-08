@@ -235,6 +235,22 @@ class NativeDocumentContinuationTests(unittest.TestCase):
             self.invoke(call("revision.selection",const(original),const([{**spans[0],"source":"wrong"}])),extra_functions=functions)
         self.assertIn("fresh-exact-selected-text",str(failed.exception))
 
+    def test_explicit_locale_does_not_borrow_another_languages_default(self):
+        from asterion.owned.writing_language_native import writing_language_functions
+        directory={"default":"fr-FR","profiles":{
+            "fr-FR":{"modelLanguage":"fr","calibrationRevision":"held-out-fr","grammarObject":"fr-grammar","morphologyObject":None},
+            "ja-JP":{"modelLanguage":"ja","calibrationRevision":"held-out-ja","grammarObject":None,"morphologyObject":"ja-morphology"}}}
+        functions=writing_language_functions(self.namespace,{"writing_languages":directory})
+        default=self.invoke(call("writing.locale",const(None)),extra_functions=functions)
+        exact=self.invoke(call("writing.locale",const("ja-JP")),extra_functions=functions)
+        self.assertEqual(default["locale"],"fr-FR")
+        self.assertFalse(default["explicit"])
+        self.assertEqual(exact["profile"]["morphologyObject"],"ja-morphology")
+        self.assertIsNone(exact["profile"]["grammarObject"])
+        with self.assertRaises(Exception) as failed:
+            self.invoke(call("writing.locale",const("ja")),extra_functions=functions)
+        self.assertIn("requested-Writing-locale-needs-its-own-acquired-language",str(failed.exception))
+
 class NativeDocumentStructuralTests(NativeDocumentContinuationTests):
     """Independent literal/correspondence checks; not literary acceptance."""
     def structure(self, expression):

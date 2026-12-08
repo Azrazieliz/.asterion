@@ -16,7 +16,7 @@ from .resolver_native import const, record
 
 MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
     "waveform", "spectral-window", "acoustic-decay", "acoustic-arrivals", "voice-periodicity", "voice-recognition-edits",
-    "stem-additivity", "assertions", "owner-review"})
+    "stem-additivity", "assertions", "owner-review", "selective-text-edits", "writing-commitments"})
 
 
 def fail(message, **details):
@@ -62,11 +62,14 @@ def validate(specification):
     pointer(spec.get("truth"))
     if spec["kind"] == "exact":
         positive(spec, "maximumLoss", zero=True)
-        if spec["measure"] in {"canonical-set", "protected-rgba", "assertions", "owner-review"} and spec["maximumLoss"] != 0:
+        if spec["measure"] in {"canonical-set", "protected-rgba", "assertions", "owner-review", "selective-text-edits", "writing-commitments"} and spec["maximumLoss"] != 0:
             fail("Exact set, protected-content and invariant gates permit no failed required observation")
     else:
         positive(spec, "lossNormalization")
     measure = spec["measure"]
+    if measure=="writing-commitments" and not all(isinstance(spec.get(key),str) and 0<len(spec[key])<=1024
+            for key in ("semanticObserverNamespace","semanticObserverRevision","semanticObserverMechanism")):
+        fail("Independent Writing commitments need the exact owner, revision and mechanism of a separate observer")
     if measure == "owner-review":
         from uuid import UUID
         try:

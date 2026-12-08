@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import asdict
+from hashlib import sha256
 import math
 from pathlib import Path
 
@@ -217,7 +218,7 @@ class ExecutableNativeConstructor:
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
                                 memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],revisionEditSpans=[],
                                 permittedAmbiguities=[],semanticProtectedSpans=[],realizationMode="learned",documentContext=None,documentPlan=None,
-                                narrativePerspective=None,narrativePerspectives={},
+                                narrativePerspective=None,narrativePerspectives={},writingLocale=None,
                                 documentSource=None,documentSourcePointer="/payload",documentRevisionUnits=[],documentAction="create",outputFormat="txt")
             elif item.derivative=="E08":
                 defaults.update(taxonomy=None,characters=[])
@@ -981,6 +982,38 @@ class ExecutableNativeConstructor:
                         "options":[{"value":"learned","label":"Learned realization"},{"value":"synchronous-grammar","label":"Acquired synchronous grammar"}]})
                     native_entries["grammar_tree"]=decoder(prefix+"semantic-grammar-tree",tree_schema(grammar,
                         maximum_label_bytes=assets["discourse_limits"]["maximum_text_bytes"]),"",profile,context_capacity+profile["token_capacity"])
+                if assets.get("writing_language_profiles") is not None:
+                    from .writing_language_native import admitted_writing_languages
+                    languages=admitted_writing_languages(assets["writing_language_profiles"],actual,maximum_document_bytes=profile["document_bytes"],
+                        maximum_label_bytes=assets["discourse_limits"]["maximum_text_bytes"])
+                    language_directory={}
+                    for locale,row in languages["profiles"].items():
+                        grammar_object=morphology_object=None
+                        key=sha256(locale.encode("utf-8")).hexdigest()[:20]
+                        if row["grammar"] is not None:
+                            standalone_grammar={k:v for k,v in row["grammar"].items() if k!="morphology"}
+                            grammar_object=assembly.object("writing/grammar/"+label+"/"+key,"linguistics:synchronous-grammar",
+                                {"locale":locale,"grammar":standalone_grammar,"treeSchema":row["treeSchema"]})
+                        if row["morphology"] is not None:
+                            morphology_object=assembly.object("writing/morphology/"+label+"/"+key,"linguistics:productive-morphology",
+                                {"locale":locale,"morphology":row["morphology"]})
+                        language_directory[locale]={"modelLanguage":row["modelLanguage"],"calibrationRevision":row["calibrationRevision"],
+                            "grammarObject":grammar_object,"morphologyObject":morphology_object}
+                    plan["writing_languages"]={"default":languages["default"],"profiles":language_directory}
+                    if any(row["grammarObject"] for row in language_directory.values()):
+                        native_entries["grammar_tree_locale"]=decoder(prefix+"locale-grammar-tree",{"type":"null"},"",profile,
+                            context_capacity+profile["token_capacity"],dynamic_schema="value_schema")
+                        if "grammar_tree" not in native_entries:
+                            controls.append({"id":"realizationMode","label":"Linguistic realization","type":"choice","default":"learned",
+                                "options":[{"value":"learned","label":"Learned realization"},{"value":"synchronous-grammar","label":"Acquired synchronous grammar"}]})
+                    if any(row["morphologyObject"] for row in language_directory.values()):
+                        morphology_operation="realize/morphology/"+label
+                        morphology_contract=contract(morphology_operation,["locale","lemma","category","features"],
+                            ["locale","forms","morphologyRevision","calibrationRevision","canonicalWrite"])
+                        morphology_contract["outputs"]["forms"].update(semantic_id="asterion:linguistics/productive-inflections",
+                            native_type="asterion:owned-morphological-alternatives")
+                        plans.append({**plan,"operation":morphology_operation,"kind":"native-writing-morphology","mode":"deterministic",
+                            "input_defaults":{},"contract":morphology_contract})
                 native_entries["revision"]=decoder(prefix+"source-revision",{"type":"null"},"revision",{**profile,"decode_policy":"revision_policy"},
                     assets["revision_limits"]["context_capacity"],dynamic_schema="value_schema",captured=True)
                 native_entries["semantic_parser"]=decoder(prefix+"duplex-semantics",{"type":"null"},"semantic_parser",{**profile,"decode_policy":"semantic_parser_policy"},
@@ -1031,11 +1064,11 @@ class ExecutableNativeConstructor:
                     maximumOutputBytes=document_text_bound*64+continuation["maximum_units"]*512+16384)
                 reading_operation="interpret/retained-reading/"+label
                 reading_defaults={key:defaults[key] for key in ("nativeInputs","originalText","nativeMemory","memoryHandle","memoryPointer",
-                    "narrativePerspective","permittedAmbiguities")}
+                    "narrativePerspective","permittedAmbiguities","writingLocale")}
                 reading_defaults["interpretationFocus"]=""
                 reading_contract=contract(reading_operation,list(reading_defaults),
-                    ["status","interpretation","perspective","literalIdentity","source","nativeMemoryRevision","canonicalWrite","executedRequestedOperation"],
-                    nullable=("originalText","memoryHandle","narrativePerspective","interpretationFocus"))
+                    ["status","interpretation","perspective","writingLanguage","literalIdentity","literalSha256","source","nativeMemoryRevision","canonicalWrite","executedRequestedOperation"],
+                    nullable=("originalText","memoryHandle","narrativePerspective","interpretationFocus","writingLocale"))
                 reading_contract["outputs"]["interpretation"].update(semantic_id="asterion:linguistics/contextual-reading-alternatives",
                     native_type="asterion:grounded-duplex-interpretation")
                 plans.append({**plan,"operation":reading_operation,"mode":"deterministic","reading_only":True,
@@ -1386,6 +1419,7 @@ class ExecutableNativeConstructor:
             assembly.data["factualSourceInterpretationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-factual-source"]
             assembly.data["factualReconciliationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-factual-reconciliation"]
             assembly.data["groundedReadingOperations"]=[plan["operation"] for plan in plans if plan.get("reading_only")]
+            assembly.data["morphologicalRealizationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-writing-morphology"]
         if item.derivative in ("E08","E09"):
             assembly.data["recognitionCalibrationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-recognition-calibration"]
         if item.derivative in ("E06","E09"):
