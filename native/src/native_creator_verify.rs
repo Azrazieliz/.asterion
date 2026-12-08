@@ -234,16 +234,17 @@ fn relocate_original(value:&Value,identities:&BTreeMap<String,String>,b:&mut Bud
 fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<Value>{
     let Some(source)=state["sourceEvidence"].as_array().into_iter().flatten()
         .find(|row|row["epistemic"]=="retained-original-native-construction")else{return Ok(Value::Null);};
-    original_plan(&state["plan"],b)?;
+    let resolved=effective_plan(state);
+    original_plan(resolved,b)?;
     let native=&source["native"];let candidate=&state["candidate"];
     if operative::digest("native-retained-methodology-candidate",native)?!=source["root"]{
         return Err("E_INTEGRITY: original native evidence digest changed".into());
     }
-    let coverage=original_source_coverage(native,&state["plan"],b)?;
+    let coverage=original_source_coverage(native,resolved,b)?;
     if state["originalSourceCoverage"]!=coverage{return Err("E_INTEGRITY: original source coverage changed after construction".into());}
     let identity_map=profile.pointer("/payload/data/constructionIdentityMap").and_then(Value::as_object)
         .ok_or("E_INCOMPLETE: actual independent Character local identity map")?;
-    let plan=&state["plan"]["originalPreservation"];
+    let plan=&resolved["originalPreservation"];
     let mut comparisons=Vec::new();
     for row in plan["bindings"].as_array().ok_or("E_EVALUATION: frozen original comparisons")?{
         b.branch()?;
@@ -276,10 +277,112 @@ fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<
     let complete=comparisons.iter().all(|r|r["equal"]==true);
     Ok(json!({"schema":"asterion.original-character-operative-preservation/1","sourceRoot":source["root"],
         "candidateRevision":candidate["revision"],"candidateSha256":candidate["candidateSha256"],"comparisons":comparisons,
-        "unavailableSourceRoles":plan["unavailable"],"sourceCoverage":coverage,"complete":complete,"independentReviewRequired":true}))
+        "unavailableSourceRoles":plan["unavailable"],"sourceCoverage":coverage,"resolvedPlanDigest":state["originalResolvedPlanDigest"],"complete":complete,"independentReviewRequired":true}))
+}
+
+fn validate_tasks(tasks:&[Value],request:&Value,configuration:&Value,b:&mut Budget<'_>)->Result<()>{
+    if tasks.is_empty()||tasks.len()as u64>configuration["maximumTasks"].as_u64().unwrap_or(0){
+        return Err("E_RESOURCE: actual bounded independent task frontier".into());
+    }
+        let mut ids=BTreeSet::new();
+        for task in tasks{
+            b.charge(1,0)?;let id=operative::field(task,"id")?;
+            if !ids.insert(id)||task["derivative"]!=request["derivative"]||task["operation"].as_str().is_none_or(str::is_empty)||!task["inputs"].is_object()||task.get("seed").is_none(){
+                return Err("E_EVALUATION: each frozen construction task needs its own actual operation, derivative, seed and input".into());
+            }
+            for bound in ["maximumWork","memoryBytes","maximumDepth","maximumBranches"]{
+                if task[bound].as_u64().is_none_or(|value|value==0){return Err("E_RESOURCE: frozen construction task bounds must be explicit and positive".into());}
+            }
+        }
+
+    Ok(())
+}
+pub(super) fn effective_plan(state:&Value)->&Value{
+    state.get("originalResolvedPlan").filter(|plan|plan.is_object()).unwrap_or(&state["plan"])
+}
+fn selector_contract(reviewer:&NativeSession,selector:&Value,b:&mut Budget<'_>)->Result<()>{
+    let operation=operative::field(selector,"operation")?;
+    let export=reviewer.source.reader.manifest().manifest.exports.get(operation).ok_or("E_EVALUATION: actual independently owned original exercise selector")?;
+    let row=reviewer.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_EVALUATION: source-specific selector mechanism is absent")?;
+    let contract:operative::contracts::Contract=serde_json::from_value(row["payload"]["contract"].clone())?;
+    if export.object.namespace.to_string()!=reviewer.source.namespace()||!contract.effects.is_empty()||
+        !contract.inputs.contains_key(operative::field(selector,"requestRole")?)||
+        !contract.outputs.contains_key(operative::field(selector,"resultRole")?)||selector.get("seed").is_none(){
+        return Err("E_EVALUATION: original exercise selection must use an actual owned pure mechanism and declared ports".into());
+    }
+    Ok(())
+}
+fn selected_original_plan(base:&Value,selection:&Value,source_root:&Value,configuration:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if selection["schema"]!="asterion.original-character-review-selection/1"||selection["sourceRoot"]!=*source_root||
+        selection["templateDigest"]!=operative::digest("owned-construction-plan",base)?||
+        selection["independentlyAccepted"]!=false||
+        selection.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"schema"|"sourceRoot"|"templateDigest"|"tasks"|"preservation"|"independentlyAccepted"))){
+        return Err("E_INTEGRITY: independent original exercise selector changed source, template or acceptance authority".into());
+    }
+    let mut resolved=base.clone();
+    let additional=selection["tasks"].as_array().ok_or("E_EVALUATION: actual selected original preservation exercises")?;
+    let tasks=resolved["tasks"].as_array_mut().ok_or("E_EVALUATION: base independent tasks")?;
+    tasks.extend(additional.iter().cloned());
+    validate_tasks(tasks,request,configuration,b)?;
+    if selection["preservation"].as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"bindings"|"unavailable"|"retainedContext"))){
+        return Err("E_EVALUATION: actual selected source-preservation policy".into());
+    }
+    resolved["originalPreservation"]=selection["preservation"].clone();
+    original_plan(&resolved,b)?;
+    Ok(resolved)
 }
 
 impl NativeSession{
+    // Resolve only the source-specific portion of a signed independent
+    // reviewer template. The actual operation receives the original native
+    // source, not a proposed candidate. It cannot change the approved review
+    // authority, obligations, ordinary tasks, bounds or protected groups.
+    pub(super) fn creator_select_original_plan(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<bool>{
+        let Some(source)=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction")else{return Ok(true);};
+        let selector=&state["plan"]["originalPreservation"]["selector"];
+        if selector.is_null(){
+            let coverage=original_source_coverage(&source["native"],&state["plan"],b)?;
+            if state["originalSourceCoverage"].is_object()&&state["originalSourceCoverage"]!=coverage{return Err("E_INTEGRITY: original preservation scope changed".into());}
+            state["originalSourceCoverage"]=coverage;return Ok(true);
+        }
+        if state["originalResolvedPlan"].is_object(){
+            let digest=operative::digest("original-character-resolved-review-plan",&state["originalResolvedPlan"])?;
+            if state["originalResolvedPlanDigest"]!=digest||state["originalPlanSelection"]["sourceRoot"]!=source["root"]||
+                state["originalPlanSelection"]["templateDigest"]!=state["planDigest"]||state["originalPlanSelection"]["receipt"].is_null(){
+                return Err("E_INTEGRITY: actual independently selected original review plan changed".into());
+            }
+            return Ok(true);
+        }
+        let evaluator=&configuration["evaluator"];
+        let (reviewer,_reservation)=self.creator_child(Path::new(operative::field(evaluator,"file")?),operative::field(evaluator,"revision")?,configuration,b,None)?;
+        if reviewer.source.namespace()!=evaluator["namespace"]||reviewer.source.namespace()==self.source.namespace()||
+            reviewer.source.namespace()==state["request"]["objective"]["namespace"]{
+            return Err("E_EVALUATION: source exercise selector must be independently owned".into());
+        }
+        selector_contract(&reviewer,selector,b)?;
+        let inventory=original_inventory(&source["native"],b)?;
+        let request=json!({"schema":"asterion.original-character-review-request/1","sourceRoot":source["root"],"source":source["native"],
+            "inventory":inventory,"templateDigest":state["planDigest"],"targetIdentity":state["request"]["identity"],
+            "targetNamespace":state["request"]["objective"]["namespace"],"derivative":"K01"});
+        let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: independent original source selection workspace")?;
+        let _memory=self.reserve_external(extent)?;
+        let mut inputs=serde_json::Map::new();inputs.insert(operative::field(selector,"requestRole")?.to_owned(),request);
+        let result=self.creator_call(&reviewer,&json!({"operation":selector["operation"],"revision":evaluator["revision"],
+            "inputs":inputs,"seed":selector["seed"]}),configuration,b,cancel)?;
+        reviewer.check_output_retention(&result["dependencies"],"local",cancel)?;
+        let selection=result["result"].get(operative::field(selector,"resultRole")?).ok_or("E_EVALUATION: original exercise selector result port")?;
+        let resolved=selected_original_plan(&state["plan"],selection,&source["root"],configuration,&state["request"],b)?;
+        let coverage=original_source_coverage(&source["native"],&resolved,b)?;
+        let digest=operative::digest("original-character-resolved-review-plan",&resolved)?;
+        state["originalResolvedPlanDigest"]=json!(digest);state["originalResolvedPlan"]=resolved;
+        state["originalPlanSelection"]=json!({"sourceRoot":source["root"],"templateDigest":state["planDigest"],"selector":selector,
+            "reviewer":evaluator["revision"],"receipt":result["receipt"],"selectionDigest":operative::digest("original-character-review-selection",selection)?});
+        state["originalSourceCoverage"]=coverage;
+        // The signed work journal commits the actual selection before any
+        // fitting or production invocation. A resumed job reuses it exactly.
+        Ok(false)
+    }
+
     pub(super) fn creator_plan(&self,configuration:&Value,request:&Value,b:&mut Budget<'_>)->Result<(Value,String)>{
         let evaluator=&configuration["evaluator"];let namespace=operative::field(evaluator,"namespace")?;
         if namespace==self.source.namespace()||evaluator["namespace"]==target(configuration,request)?["namespace"]{
@@ -323,19 +426,15 @@ impl NativeSession{
                 request["obligations"].as_array().is_none_or(|rows|!rows.iter().any(|key|key=="original_character_preservation")){
                 return Err("E_PENDING: independently owned K01 review must verify preservation and actual operational use of the original construction".into());
             }
-            original_plan(&plan,b)?;
+            if let Some(selector)=plan["originalPreservation"].get("selector").filter(|v|!v.is_null()){
+                if plan["originalPreservation"].as_object().is_none_or(|fields|fields.keys().any(|key|key!="selector")){
+                    return Err("E_EVALUATION: source-selecting reviewer template cannot mix preselected preservation bindings".into());
+                }
+                selector_contract(&session,selector,b)?;
+            }else{original_plan(&plan,b)?;}
         }
+        validate_tasks(tasks,request,configuration,b)?;
         let mut ids=BTreeSet::new();
-        for task in tasks{
-            b.charge(1,0)?;let id=operative::field(task,"id")?;
-            if !ids.insert(id)||task["derivative"]!=request["derivative"]||task["operation"].as_str().is_none_or(str::is_empty)||!task["inputs"].is_object()||task.get("seed").is_none(){
-                return Err("E_EVALUATION: each frozen construction task needs its own actual operation, derivative, seed and input".into());
-            }
-            for bound in ["maximumWork","memoryBytes","maximumDepth","maximumBranches"]{
-                if task[bound].as_u64().is_none_or(|value|value==0){return Err("E_RESOURCE: frozen construction task bounds must be explicit and positive".into());}
-            }
-        }
-        ids.clear();
         for inspection in plan["inspections"].as_array().ok_or("E_EVALUATION: actual candidate inspection plan")?{
             if !ids.insert(operative::field(inspection,"id")?)||inspection["maximumPages"].as_u64().is_none_or(|value|value==0||value>4096)||!inspection["query"].is_object(){
                 return Err("E_RESOURCE: unique bounded actual candidate inspections required".into());
@@ -398,7 +497,7 @@ impl NativeSession{
 
     pub(super) fn creator_task(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let completed=state["observations"].as_array().ok_or("E_INTEGRITY: actual task observation checkpoint")?.len();
-        let tasks=state["plan"]["tasks"].as_array().ok_or("E_EVALUATION: actual frozen native tasks")?;
+        let tasks=effective_plan(state)["tasks"].as_array().ok_or("E_EVALUATION: actual frozen native tasks")?;
         if completed==tasks.len(){state["phase"]=json!(if state["request"]["derivative"]=="E09"{"succession"}else{"review"});return Ok(());}
         let task=tasks.get(completed).ok_or("E_INTEGRITY: actual native test cursor")?;let candidate=&state["candidate"];
         let(child,_memory)=self.creator_child(Path::new(operative::field(candidate,"candidateFile")?),operative::field(candidate,"revision")?,configuration,b,None)?;
@@ -482,7 +581,8 @@ impl NativeSession{
                 "observations":state["observations"],"closure":state["closure"],"inspections":state["inspection"],"candidateRevision":candidate["revision"],"candidateSha256":candidate["candidateSha256"]},
             "successor":state["successor"],"productionReceipt":state["productionReceipt"],"sourceEvidence":state["sourceEvidence"],
             "reconstruction":state["fitting"],"reconstructionReceipt":state["fittingReceipt"],
-            "inductionRequirements":state["inductionRequirements"],"originalPreservation":preservation});
+            "inductionRequirements":state["inductionRequirements"],"originalPreservation":preservation,
+            "originalReviewSelection":state["originalPlanSelection"],"originalResolvedPlanDigest":state["originalResolvedPlanDigest"]});
         let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual independent observation context")?;
         let _request=self.reserve_external(extent)?;let mut inputs=serde_json::Map::new();inputs.insert(operative::field(evaluator,"requestRole")?.into(),request);
         let result=self.creator_call(&reviewer,&json!({"operation":evaluator["operation"],"revision":evaluator["revision"],"inputs":inputs,
