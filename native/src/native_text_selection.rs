@@ -29,7 +29,7 @@ impl NativeSession{
     pub(super) fn native_text(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let operation=q["operation"].as_str().unwrap_or("read");
         if !matches!(operation,"read"|"select"|"compare"){return Err("E_UNSUPPORTED: native text interaction".into());}
-        let record=self.text_record(q,b,cancel)?;
+        let record=self.text_record(q,b,cancel.clone())?;
         let bytes=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
         let _record=self.reserve_external(bytes)?;let original=b.limits.memory_bytes;
         b.limits.memory_bytes=original.checked_sub(bytes).filter(|n|*n>=16384).ok_or("E_RESOURCE_EXHAUSTED: source and text interaction memory")?;
@@ -57,6 +57,10 @@ impl NativeSession{
             result["protocol"]=json!("asterion.native-text/1");result["operation"]=json!(operation);
             result["namespace"]=json!(namespace);result["revision"]=json!(revision);result["object"]=json!(id);
             result["conversationAvailable"]=json!(conversation);result["open"]=json!(q["open"]==true);
+            let (_,body)=operative::text::body(&record);
+            result["retainedCorrectionAvailable"]=json!(conversation&&q["hostView"]!=true&&q["outputView"]!=true&&
+                self.source.reader.manifest().manifest.profile==Some(Profile::Executable(7))&&self.generated.contains_key(id)&&
+                body["complete"]==true&&body["passages"].is_array()&&body["documentPlan"].is_object()&&body["narrativeMemory"].is_object());
             result["editorialComparisonAvailable"]=json!(crate::neutral_view::editorial::available(operative::text::body(&record).1));
             for key in ["lease","lease_epoch","generation","hostView","outputView"]{if let Some(value)=q.get(key){result[key]=value.clone();}}
             let retained=crate::native_program::value_bytes(&result,b.limits.memory_bytes,0)?;
@@ -65,7 +69,17 @@ impl NativeSession{
             b.output(&result)?;b.check()?;
             if operation=="select"&&!self.foreign_request(q){self.view_state["selected"]=result["selection"].clone();}
             result["budget"]=b.receipt();Ok(result)
-        })();b.limits.memory_bytes=original;outcome
+        })();b.limits.memory_bytes=original;
+        drop(record);drop(_record);
+        let mut result=outcome?;
+        if q["prepareRevision"]==true{
+            if operation!="select"||q["ask"]==true||result["retainedCorrectionAvailable"]!=true{
+                return Err("E_PERMISSION: select actual local retained text for correction".into());
+            }
+            result["revisionChoices"]=self.prepare_retained_text_correction(&result["selection"],b,cancel)?;
+            b.output(&result)?;
+        }
+        Ok(result)
     }
     pub(super) fn verify_text_context(&self,context:&operative::conversation::Context,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()>{
         let Some(range)=&context.text_selection else{return Ok(());};

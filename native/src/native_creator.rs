@@ -44,6 +44,29 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
         state["request"]["obligations"].as_array().is_none_or(|rows|rows.iter().any(|row|row.as_str().is_none_or(|key|!witnesses.contains_key(key)))){
         return Err("E_INCOMPLETE: a required independently observed construction obligation did not pass".into());
     }
+    if let Some(original)=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction"){
+        let preservation=&state["originalPreservation"];
+        if witnesses.get("original_character_preservation").is_none_or(|witness|witness["verdict"]!="true")||
+            preservation["schema"]!="asterion.original-character-operative-preservation/1"||preservation["complete"]!=true||
+            preservation["sourceRoot"]!=original["root"]||preservation["candidateRevision"]!=candidate["revision"]||
+            preservation["candidateSha256"]!=candidate["candidateSha256"]||
+            preservation["comparisons"].as_array().is_none_or(|rows|rows.is_empty()||rows.iter().any(|row|row["equal"]!=true)){
+            return Err("E_INCOMPLETE: original Character construction has no matching independent operative preservation witness".into());
+        }
+    }
+    if let Some(requirements)=state["inductionRequirements"].as_array(){
+        if !requirements.is_empty(){
+            if witnesses.get("induced_mechanism_operativity").is_none_or(|w|w["verdict"]!="true"){
+                return Err("E_INCOMPLETE: actual induced laws lack independent operative acceptance".into());
+            }
+            for requirement in requirements{
+                if state["observations"].as_array().is_none_or(|observations|!observations.iter().any(|o|
+                    o["task"]==requirement["task"]&&o["completed"]==true&&o["actualCandidateRevision"]==candidate["revision"])){
+                    return Err("E_INCOMPLETE: an actual induced native operation was not exercised on this candidate revision".into());
+                }
+            }
+        }
+    }
     if state["request"]["derivative"]=="E09"&&state["successor"]["complete"]!=true{
         return Err("E_INCOMPLETE: a constructed File Creator has not authored and independently admitted its held-out derivative without its predecessor".into());
     }Ok(())
@@ -60,7 +83,7 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "producerNamespace":state["owner"],"producerRevision":state["baseline"],"derivative":state["request"]["derivative"],
         "namespace":if published{&state["publication"]["namespace"]}else{&state["candidate"]["namespace"]},
         "revision":if published{&state["publication"]["revision"]}else{&state["candidate"]["revision"]},"published":published,
-        "targetFile":state["targetFile"],"inspection":if state["targetFile"]["hostView"]==true{"registered"}else{"unregistered"},
+        "targetFile":state["targetFile"],"previewAvailable":!published&&state["candidate"]["state"]=="private_unpublished_candidate"&&state["candidate"]["profile"]!="K07","inspection":if state["targetFile"]["hostView"]==true{"registered"}else{"unregistered"},
         "completedTasks":state["observations"].as_array().map(Vec::len).unwrap_or(0),"verification":state["reviewSummary"],
         "uncertainty":state["native"]["uncertainty"],"successor":state["successorSummary"],"pending":state["pending"],"operationalMemory":state["experienceStatus"],
         "status":if published&&state["retainedCandidate"]==true{"independently_readmitted_unchanged_file"}else if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
@@ -131,8 +154,8 @@ impl NativeSession{
     }
     pub(super) fn creator(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.creator_configuration()?;let operation=operative::field(q,"operation")?;
-        if !matches!(operation,"start"|"advance"|"inspect"|"cancel"){return Err("E_OPERATION: native File Creator work operation".into());}
-        let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,operation!="inspect")?;
+        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"){return Err("E_OPERATION: native File Creator work operation".into());}
+        let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,!matches!(operation,"inspect"|"preview"))?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         // Memory is appended by a separate owner session. An interrupted job
         // always resumes its original code and parameters after actual
@@ -147,6 +170,34 @@ impl NativeSession{
         let scope=authority_scope(configuration)?;
         if current.as_ref().is_some_and(|state|state["schema"]!="asterion.native-creator/1"||state["scope"]!=scope||state["baseline"]!=self.source.revision()){
             return Err("E_REBASE_REQUIRED: actual Creator source, target or independent policy differs from its durable job".into());
+        }
+        if operation=="preview"{
+            let state=current.ok_or("E_UNAVAILABLE: actual native Creator job")?;
+            let candidate=&state["candidate"];
+            if state["publication"]["published"]==true||candidate["state"]!="private_unpublished_candidate"||candidate["profile"]=="K07"{
+                return Err("E_PERMISSION: an unpublished human-facing materialized candidate is required".into());
+            }
+            let namespace=operative::field(candidate,"namespace")?;
+            let revision=operative::field(candidate,"revision")?;
+            let path=Path::new(operative::field(candidate,"candidateFile")?);
+            if path.parent()!=Some(work.root.as_path())||namespace==self.source.namespace()||
+                target(configuration,&state["request"])?["namespace"]!=namespace{return Err("E_AUTHORITY: candidate preview escaped its frozen construction target".into());}
+            let maximum=configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: native candidate bound")?;
+            let(hash,size)=store::digest_file(path,maximum,b)?;
+            if candidate["candidateSha256"]!=hash||candidate["candidateBytes"]!=size{return Err("E_STALE: candidate preview bytes differ from the frozen materialization".into());}
+            // Discard the previous ephemeral preview before admitting a new
+            // reader; never modify the registered/published file map or leases.
+            self.candidate_preview=None;
+            let (child,reservation)=self.creator_child(path,revision,configuration,b,Some(&json!({"compute":false,"edit":false,"caller":"private-candidate-inspection"})))?;
+            let manifest=child.source.reader.manifest();
+            if child.source.namespace()!=namespace||manifest.chunk_digest()?.to_string()!=candidate["manifestChunk"]||manifest.manifest.profile.map(|p|p.to_string())!=candidate["profile"].as_str().map(str::to_owned)||
+                manifest.manifest.exports.get("asterion.profile").map(|v|v.object.to_string())!=candidate["object"].as_str().map(str::to_owned){
+                return Err("E_INTEGRITY: preview reader differs from the exact candidate profile".into());
+            }
+            let result=json!({"namespace":namespace,"revision":revision,"object":candidate["object"],"profile":candidate["profile"],
+                "hostView":true,"privateCandidate":true,"readOnly":true,"published":false});
+            b.output(&result)?;b.check()?;
+            drop(reservation);self.candidate_preview=Some(Box::new(child));return Ok(result);
         }
         if operation=="inspect"{
             let mut observed=current.ok_or("E_UNAVAILABLE: actual native Creator job")?;

@@ -15,7 +15,7 @@ from .knowledge_providers import (
     Merge, Concat, Both, Either, Require, Range, Entries, Obj, Program,
     finite, fail,
 )
-from .knowledge_motion import period_functions, _rational
+from .knowledge_motion import period_functions, intensity_functions, _rational
 from .knowledge_methodology import matching_functions
 
 
@@ -71,6 +71,7 @@ def produced_observation(policy):
     body=Merge(expression(trees["ledger"]),R(schema=C("asterion.motion-cycle-observation/1"),
         clock=G(V("production"),"/clock"),motions=G(V("production"),"/motions"),receiver=G(V("production"),"/receiver"),
         provenance=G(V("production"),"/provenance"),drivers=G(V("production"),"/drivers"),periods=G(V("production"),"/periods",C(None)),
+        intensities=G(V("production"),"/intensities",C(None)), intensityFields=G(V("production"),"/intensityFields",C(None)),
         retargetRequest=G(V("production"),"/retargetRequest",C(None)),start=expression(trees["start"]),end=expression(trees["end"])))
     return {"parameters":["production"],"body":Require(Both(Q("eq",G(V("production"),"/schema"),C("asterion.motion-produced-cycle/1")),
         Q("ne",G(V("production"),"/constructionDigest",C(None)),C(None))),body,"actual-produced-cycle-construction-boundary")}
@@ -225,15 +226,35 @@ def compile_motion_cycle_verification(motion, profile_id, retarget_operation=Non
                 fail("invalid_motion_closure_transfer", "A numerical source projection cannot substitute for a topology/event/flux observation")
     functions = motion_program_functions()
     period_functions(functions)
+    intensity_functions(functions)
     closure_functions(functions)
     functions["motion.closure.observe-produced"] = produced_observation(policy)
     call = lambda name, *args: Call("motion.closure." + name, *args)
     source_query = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}
     pin = R(namespace=G(V("page"), "/namespace"), revision=G(V("page"), "/revision"), object=C(profile_id))
     periods = G(V("observation"), "/periods", C(None))
+    intensities = G(V("observation"), "/intensities", C(None))
     selected = G(V("observation"), "/drivers")
     period = T(Q("eq", periods, C(None)), G(V("driver"), "/period"),
         T(Q("in", V("identity"), {"op": "keys", "value": periods}), At(periods, V("identity")), G(V("driver"), "/period")))
+    # Check applied coefficients against the actual source and its owned
+    # correspondence at both retained solve boundaries. A submitted factor
+    # alone is never evidence that the receiving solve used that variation.
+    factor = Call("motion.request-intensity", intensities, V("identity"))
+    matched = Filter(G(V("retargeting"), "/mapped", C([])), Q("eq", G(V("item"), "/id"), V("identity")))
+    expected_driver = T(Q("eq", V("retargeting"), C(None)), V("driver"),
+        G(At(Require(Q("eq", Len(matched), C(1)), matched, "one-retargeted-intensity-driver"), C(0)), "/driver"))
+    def boundary_check(side):
+        observed = Filter(G(V("observation"), "/intensityFields/" + side, C([])), Q("eq", G(V("item"), "/id"), V("identity")))
+        return L([("matches", observed)], T(Q("eq", Len(V("matches")), C(1)),
+            L([("applied", G(At(V("matches"), C(0)), "/nativeDriver"))], Both(*[
+                Q("eq", G(V("applied"), "/" + key, C(None)), G(V("expected"), "/" + key, C(None)))
+                for key in ("harmonics", "offset", "target", "effect", "frame", "units", "stateLaw", "stiffness", "damping", "intensityApplication")])),
+            C(False)))
+    intensity_verified = T(Q("eq", factor, C(1.0)), C(True),
+        T(Call("motion.intensity-admitted", V("driver"), factor),
+            L([("expected", Call("motion.intensity", expected_driver, factor))],
+                Both(boundary_check("start"), boundary_check("end"))), C(False)))
     phase_clock = L([("driver", At(G(V("own"), "/drivers"), V("identity"))), ("period", Call("motion.period", period)),
         ("original", Call("motion.period", G(V("driver"), "/period"))), ("interval", G(V("driver"), "/periodInterval", C(None))),
         ("rationalPeriod", Call("motion.rational-period", V("period"))),
@@ -242,8 +263,8 @@ def compile_motion_cycle_verification(motion, profile_id, retarget_operation=Non
             Q("eq", Len(V("interval")), C(2)), Q("ge", V("rationalPeriod"), Call("motion.rational-period", At(V("interval"), C(0)))),
             Q("le", V("rationalPeriod"), Call("motion.rational-period", At(V("interval"), C(1)))))))],
         R(driver=V("identity"), source=V("source"), period=V("period"), originalPeriod=V("original"), admittedInterval=V("interval"),
-            exactCycleRatio=V("ratio"), complete=C(True), passed=Both(V("admitted"), Q("eq", G(V("ratio"), "/denominator"), C(1)), Q("gt", G(V("ratio"), "/numerator"), C(0))),
-            scope=C("actual-owned-period-variation-and-exact-positive-cycle-closure")))
+            exactCycleRatio=V("ratio"), intensity=factor, intensityVerified=intensity_verified, complete=C(True), passed=Both(V("admitted"), intensity_verified, Q("eq", G(V("ratio"), "/denominator"), C(1)), Q("gt", G(V("ratio"), "/numerator"), C(0))),
+            scope=C("actual-owned-period-intensity-variation-and-exact-positive-cycle-closure")))
     rows = []
     for rule in requirements:
         left = C(None) if rule["operator"] == "conservation" else G(G(V("observation"), "/start"), C(rule.get("selector", "")), C(None))
@@ -341,7 +362,8 @@ def compile_motion_cycle_verification(motion, profile_id, retarget_operation=Non
             Q("gt", V("end"), V("start")), Q("ne", G(V("observation"), "/receiver", C(None)), C(None)), Q("gt", Len(G(V("observation"), "/provenance")), C(0)),
             Q("gt", Len(selected), C(0)), Q("eq", Len({"op": "unique", "value": selected}), Len(selected)),
             Q("eq", Len(Filter(selected, Q("in", V("item"), {"op": "keys", "value": G(V("own"), "/drivers")}))), Len(selected)),
-            T(Q("eq", periods, C(None)), C(True), Q("eq", Len(Filter({"op": "keys", "value": periods}, Q("in", V("item"), selected))), Len({"op": "keys", "value": periods})))),
+            T(Q("eq", periods, C(None)), C(True), Q("eq", Len(Filter({"op": "keys", "value": periods}, Q("in", V("item"), selected))), Len({"op": "keys", "value": periods}))),
+            T(Q("eq", intensities, C(None)), C(True), Q("eq", Len(Filter({"op": "keys", "value": intensities}, Q("in", V("item"), selected))), Len({"op": "keys", "value": intensities})))),
             L([("retargeting", T(Q("eq", retarget_request, C(None)), C(None), retarget)),
                 ("receiverBinding", Require(T(Q("eq", V("retargeting"), C(None)), C(True), Q("eq", G(V("retargeting"), "/receiver"), G(V("observation"), "/receiver"))),
                     C(True), "actual-cycle-observation-and-retarget-receiver-identity")),

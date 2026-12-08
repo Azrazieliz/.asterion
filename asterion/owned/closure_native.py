@@ -58,7 +58,7 @@ def tree_functions():
     return functions
 
 
-def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
+def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivative):
     """Compile actual identities/programs/bytes; all source assets are owned pins."""
     from .package import native_dispatch_relocation
     if not isinstance(asset_catalog, dict):
@@ -71,6 +71,17 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
     functions["closure.media-catalog"] = function([], get(invocation_inputs, "/mediaAssets", {}))
     functions["closure.fit-catalog"] = function([], get(invocation_inputs, "/fittedKnowledge", {}))
     functions["closure.retained-voice"] = function([], get(invocation_inputs, "/retainedVocalKnowledge", {}))
+    # Only the actual signed evidence context supplies candidate induction
+    # scopes. A provider cannot invent a measured mechanism identity.
+    source=var("source")
+    observed=get(source,"/native/payload/mechanismEvidence",{})
+    observed_sources={"op":"filter","value":get(invocation_inputs,"/evidence"),"itemName":"source",
+        "body":and_(compare("eq",get(source,"/epistemic",None),const("retained-signed-native-source")),
+            compare("eq",get(observed,"/schema",None),const("asterion.mechanism-observation/1")),
+            compare("eq",get(observed,"/derivative",None),const(derivative)))}
+    functions["closure.induction-catalog"]=function([],{"op":"unique","value":map_(observed_sources,"source",record(
+        mechanism=get(observed,"/mechanism"),contract=get(observed,"/contract"),
+        inputs=get(observed,"/inputs"),outputs=get(observed,"/outputs")))})
     functions["closure.fit-resources"] = function([],object_(flat(map_(keys(call("closure.fit-catalog")),"fit",
         map_(get(at(call("closure.fit-catalog"),var("fit")),"/resources",[]),"resource",record(
             name=concat(var("fit"),const("/"),get(var("resource"),"/name")),resource=var("resource"),fit=var("fit"))))),
@@ -96,7 +107,44 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
     fitted_ref = and_(is_object, compare("eq", keys(value), const(["nativeFit"])))
     fitted_resource_ref = and_(is_object,compare("eq",keys(value),const(["nativeFitResource"])))
     owner_ref = and_(is_object, compare("eq", keys(value), const(["nativeOwner"])), compare("eq", get(value, "/nativeOwner"), const(True)))
-    functions["closure.bind-value"] = function(["value", "ids"], branch(native_ref, at(var("ids"), get(value, "/nativeRef")),
+    # A selected original design is executable construction evidence. Install
+    # its actual native fragments in the K01 objects/programs, not an image
+    # reconstruction or a metadata reference to a foreign Methodology.
+    retained_original = and_(is_object, compare("eq", keys(value), const(["retainedOriginal"])))
+    originals = {"op":"filter","value":get(invocation_inputs,"/evidence"),"itemName":"source",
+        "body":compare("eq",get(var("source"),"/epistemic",None),const("retained-original-native-construction"))}
+    original_pointer=var("pointer")
+    def below(prefix):
+        return and_(compare("ge",length(original_pointer),const(len(prefix))),
+            compare("eq",{"op":"text.slice","value":original_pointer,"start":const(0),"end":const(len(prefix))},const(prefix)))
+    functions["closure.original-source"]=function([],require(and_(const(derivative=="K01"),
+        compare("eq",length(originals),const(1))),at(originals,const(0)),"one-authenticated-original-Character-source"))
+    functions["closure.original-fragment"]=function(["pointer"],require(and_(kind_is(original_pointer,"string"),
+        or_(compare("eq",original_pointer,const("/candidate/native")),below("/candidate/native/"),
+            below("/realization/result/objects/"))),
+        get(get(call("closure.original-source"),"/native"),original_pointer),"actual-native-original-fragment-scope"))
+    # Explicit, bijective local identity relocation is applied to keys and
+    # values; no other strings, geometry coordinates or material values change.
+    original_value=var("fragment")
+    relocations=var("relocations")
+    def relocated(term):
+        return branch(and_(kind_is(term,"string"),compare("in",term,keys(relocations))),at(relocations,term),term)
+    original_entries={"op":"entries","value":original_value}
+    functions["closure.original-relocate"]=function(["fragment","relocations"],
+        branch(kind_is(original_value,"array"),map_(original_value,"child",call("closure.original-relocate",var("child"),relocations)),
+        branch(kind_is(original_value,"object"),object_(original_entries,"pair",relocated(at(var("pair"),const(0))),
+            call("closure.original-relocate",at(var("pair"),const(1)),relocations)),relocated(original_value))))
+    marker=var("marker")
+    local_map=get(marker,"/identities",{})
+    functions["closure.original-bind"]=function(["marker","ids"],bind([
+        ("relocations",object_({"op":"entries","value":local_map},"pair",at(var("pair"),const(0)),
+            at(var("ids"),at(var("pair"),const(1)))))],
+        require(compare("eq",length({"op":"unique","value":map_(keys(relocations),"key",at(relocations,var("key")))}),length(keys(relocations))),
+            call("closure.original-relocate",call("closure.original-fragment",get(marker,"/pointer")),relocations),
+            "bijective-local-original-identity-relocation")))
+    functions["closure.bind-value"] = function(["value", "ids"], branch(retained_original,
+        call("closure.original-bind",get(value,"/retainedOriginal"),var("ids")),
+        branch(native_ref, at(var("ids"), get(value, "/nativeRef")),
         branch(asset_ref, get(at(call("closure.catalog"), get(value, "/ownedAsset")), "/descriptor"),
         branch(resource_ref, get(at(call("closure.media-catalog"), get(value, "/nativeResource")), "/descriptor"),
         branch(fitted_ref, get(at(call("closure.fit-catalog"), get(value, "/nativeFit")), "/value"),
@@ -104,7 +152,7 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
             call("closure.fit-resource-id",get(var("resource"),"/name"),const("asset"))),
         branch(owner_ref, {"op":"text.slice", "value":at(var("ids"), const("$profile")), "start":const(0), "end":const(36)},
         branch(is_array, map_(value, "child", call("closure.bind-value", var("child"), var("ids"))),
-        branch(is_object, object_({"op": "entries", "value": value}, "pair", at(var("pair"), const(0)), call("closure.bind-value", at(var("pair"), const(1)), var("ids"))), value)))))))))
+        branch(is_object, object_({"op": "entries", "value": value}, "pair", at(var("pair"), const(0)), call("closure.bind-value", at(var("pair"), const(1)), var("ids"))), value))))))))))
     functions["closure.fits"] = function(["value"], branch(fitted_ref, array(get(value,"/nativeFit")),
         branch(is_array, flat(map_(value,"child",call("closure.fits",var("child")))),
         branch(is_object,flat(map_({"op":"entries","value":value},"pair",call("closure.fits",at(var("pair"),const(1))))),const([])))))
@@ -133,6 +181,15 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
         value=record(op=const("attempt"),value=get(var("fit"),"/program/body")))),body=record(op=const("if"),
             condition=const(get(var("retainedVoiceAttempt"),"/accepted")),then=const(get(var("retainedVoiceAttempt"),"/value")),
             **{"else":fallback_ast}))
+    # An induced-program request selects a mechanism observation identity only.
+    # The native kernel reconstructs the executable law from the granted signed
+    # records, not from any generated expression, tolerance or claimed score.
+    functions["closure.induce-program"] = function(["row"],require(and_(
+        compare("eq",get(var("row"),"/kernel"),const("native.program")),
+        compare("eq",get(var("row"),"/contract/effects"),const([]))),
+        {"op":"mechanism.induce","evidence":get(invocation_inputs,"/evidence"),
+            "mechanism":get(var("row"),"/program/nativeInduction"),"derivative":const(derivative),
+            "contract":get(var("row"),"/contract")}, "pure-owned-observed-mechanism-induction"))
     functions["closure.fit-program"] = function(["row"],bind([("program",get(var("row"),"/program"))],
         branch(compare("eq",keys(var("program")),const(["nativeFitProgram"])),bind([
             ("fit",at(call("closure.fit-catalog"),get(var("program"),"/nativeFitProgram"))),
@@ -143,7 +200,9 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
             compare("ne",get(var("retained"),"/publicOperation",None),const(None))),
             require(compare("eq",get(var("fit"),"/contract"),get(var("retained"),"/publicContract")),
                 merge(get(var("fit"),"/program"),record(body=retained_body,retainedVocalBinding=get(var("retained"),"/bindingDigest"))),
-                "same-native-performance-meaning-for-retained-vocal-continuation"),get(var("fit"),"/program"))),var("program"))))
+                "same-native-performance-meaning-for-retained-vocal-continuation"),get(var("fit"),"/program"))),
+        branch(compare("eq",keys(var("program")),const(["nativeInduction"])),
+            call("closure.induce-program",var("row")),var("program")))))
     functions["closure.fit-resource"] = function(["name"],bind([
         ("sample",get(at(call("closure.fit-resources"),var("name")),"/resource")),("bytes",get(var("sample"),"/bytes")),
         ("size",{"op":"bytes.length","bytes":var("bytes")}),("sha",{"op":"bytes.sha256","bytes":var("bytes")}),
@@ -199,11 +258,15 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
             compare("gt",length(call("closure.retained-voice")),const(0))),record(seed=var("seed"),key=get(var("row"),"/key"),mechanism=var("id")),
             record(seed=var("seed"), key=get(var("row"), "/key"))), "stream": "E09-owned-program"}),
         ("source_program",call("closure.fit-program",var("row"))),
-        ("assets", {"op": "unique", "value": call("closure.assets", var("source_program"))}),
+        ("assets", branch(compare("eq",keys(get(var("row"),"/program")),const(["nativeInduction"])),const([]),
+            {"op": "unique", "value": call("closure.assets", var("source_program"))})),
         ("acquired", map_(var("assets"), "asset", call("closure.asset", var("asset"), var("source_revision")))),
         ("learned", compare("in", get(var("row"), "/kernel"), const(list(LEARNED)))),
         ("weights", require(branch(var("learned"), compare("gt", length(var("assets")), const(0)), const(True)), const(True), "actual-owned-learned-closure-parameters")),
-        ("program", call("closure.bind-value", var("source_program"), var("ids"))),
+        # Do not reinterpret measured literal values or alter an evidence-bound
+        # induced program via proposal relocation markers.
+        ("program", branch(compare("eq",keys(get(var("row"),"/program")),const(["nativeInduction"])),
+            var("source_program"),call("closure.bind-value", var("source_program"), var("ids")))),
         ("contract", call("closure.bind-value", get(var("row"), "/contract"), var("ids"))),
         ("contract_valid", require(and_(compare("eq", get(var("contract"), "/owner_revision"), const("self")),
             compare("eq", get(var("contract"), "/numeric_policy"), const("strict-reference-v1"))), const(True), "actual-self-bound-operation-contract")),
@@ -235,7 +298,7 @@ def full_file_program(namespace, plan, operations):
     decoder = operations[plan["entries"]["construction"]]
     catalog = plan["construction_asset_catalog"]
     functions = {**value_functions(), **tree_functions(), **closure_functions(namespace,
-        asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"])}
+        asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"], derivative=derivative)}
     if derivative == "K01":
         from .character_reconstruction_profile import character_profile_functions
         functions.update(character_profile_functions())
@@ -259,10 +322,19 @@ def full_file_program(namespace, plan, operations):
         ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=inputs,
             availableAssets=call("closure.catalog"), availableResources=call("closure.media-catalog"),
             fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),retainedVocalKnowledge=var("retained_voice"),
-            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
+            observedMechanisms=call("closure.induction-catalog"),
+            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","inducedProgram":"nativeInduction","originalFragment":"retainedOriginal","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
         ("profile", require(compare("eq", get(proposal, "/derivative"), const(derivative)), const(True), "actual-construction-derivative")),
+        ("induction_catalog",call("closure.induction-catalog")),
+        ("induction_coverage",require(all_(var("induction_catalog"),"observed",
+            compare("eq",length({"op":"filter","value":get(proposal,"/mechanisms"),"itemName":"row","body":and_(
+                compare("eq",get(var("row"),"/program"),record(nativeInduction=get(var("observed"),"/mechanism"))),
+                compare("eq",get(var("row"),"/contract"),get(var("observed"),"/contract")),
+                compare("eq",get(var("row"),"/kernel"),const("native.program")))}),const(1))),const(True),
+            "every-applicable-granted-mechanism-observation-must-be-independently-compiled")),
+        
         ("fit_catalog",call("closure.fit-catalog")),
         ("reconstruction",get(inputs,"/reconstruction",{})),
         ("reconstruction_valid",require(branch(compare("gt",length(var("reconstruction")),const(0)),and_(
@@ -282,7 +354,11 @@ def full_file_program(namespace, plan, operations):
             const(True),"actual-sourced-native-fit-envelopes")),
         ("fit_uses",map_(get(proposal,"/mechanisms"),"mechanism",record(key=get(var("mechanism"),"/key"),
             fits={"op":"unique","value":branch(compare("eq",get(var("mechanism"),"/kernel"),const("native.program")),
-                bind([("program",call("closure.fit-program",var("mechanism")))],call("closure.reachable-fits",var("program"),get(var("program"),"/body"),const([]))),
+                branch(compare("eq",keys(get(var("mechanism"),"/program")),const(["nativeInduction"])),const([]),
+                    bind([("program",call("closure.fit-program",var("mechanism")))],concat(
+                        branch(compare("eq",keys(get(var("mechanism"),"/program")),const(["nativeFitProgram"])),
+                            array(get(var("mechanism"),"/program/nativeFitProgram")),const([])),
+                        call("closure.reachable-fits",var("program"),get(var("program"),"/body"),const([]))))),
                 call("closure.fits",get(var("mechanism"),"/program")))}))),
         ("used_fits",{"op":"unique","value":flat(map_(var("fit_uses"),"use",get(var("use"),"/fits")))}),
         ("used_fit_resources",{"op":"unique","value":concat(call("closure.resource-fits",array(get(proposal,"/content"),get(proposal,"/objects"))),
@@ -364,6 +440,10 @@ def full_file_program(namespace, plan, operations):
         assetTransfers=var("assets"), uncertainty=concat(get(proposal, "/uncertainty"),var("fit_uncertainty")), evidence=get(inputs, "/evidence"),
         discovery=get(proposal, "/discovery"), construction=record(proposal=proposal, provider=const(namespace), sourceRevision=get(inputs, "/revision"), seed=get(inputs, "/seed"),
             retainedVocalKnowledge=var("retained_voice"),
+            inducedMechanisms=map_({"op":"filter","value":var("mechanisms"),"itemName":"item",
+                "body":compare("eq",get(var("item"),"/program/payload/induction/schema",None),const("asterion.induced-mechanism/1"))},
+                "item",record(mechanism=get(var("item"),"/mechanism/id"),program=get(var("item"),"/program/id"),
+                    witness=get(var("item"),"/program/payload/induction"))),
             reconstruction=record(fittedKnowledge=var("fit_catalog"),uses=map_(var("fit_uses"),"use",record(
                 mechanism=at(var("ids"),get(var("use"),"/key")),fits=get(var("use"),"/fits"))),
                 resourceUses=map_(var("used_fit_resources"),"name",record(name=var("name"),object=call("closure.fit-resource-id",var("name"),const("asset")))),

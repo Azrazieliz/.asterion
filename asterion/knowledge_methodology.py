@@ -109,6 +109,11 @@ def compile_role_fitting(methodology, profile_id=None, *, task_operation=None, p
     for field in ("maximumAssignments", "maximumPartitionNodes", "maximumFrontierStates"):
         if type(search_policy.get(field)) is not int or not 1 <= search_policy[field] <= (1 << 64) - 1:
             fail("unbounded_methodology_role_search", "Joint fitting requires an actual finite native search grant", field=field)
+    # Compare independently materialized feasible alternatives under the SAME
+    # owned soft residuals, not taxonomy scores or independent artistic grades.
+    alternative_target = search_policy.get("maximumFeasibleAlternatives", min(4, search_policy["maximumAssignments"]))
+    if type(alternative_target) is not int or not 1 <= alternative_target <= search_policy["maximumAssignments"]:
+        fail("unbounded_methodology_alternative_search", "Feasible alternatives must lie inside the authored assignment budget")
     maximum_steps = search_policy["maximumAssignments"] + search_policy["maximumPartitionNodes"]
     if maximum_steps > (1 << 64) - 1:
         fail("unbounded_methodology_role_search", "The declared joint-search counters exceed their exact native representation")
@@ -137,17 +142,32 @@ def compile_role_fitting(methodology, profile_id=None, *, task_operation=None, p
         R(accepted=C(True), value=C(False), error=C(None)))
     examined = L([("assignment", G(V("node"), "/assignment")), ("bindings", bindings), ("boundState", bound_state),
         ("fit", fit), ("joint", joint)], R(assignment=V("assignment"), roleBindings=V("bindings"), fit=V("fit"),
-            jointPredicate=V("joint"), native=G(V("fit"), "/native"), accepted=Both(
+            jointPredicate=V("joint"), native=G(V("fit"), "/native"), unaryFactors=G(V("node"), "/factors"), accepted=Both(
+                Q("ne", G(V("fit"), "/native", C(None)), C(None)),
                 G(V("fit"), "/verification/hardValid", C(False)), G(V("joint"), "/accepted"), Q("eq", G(V("joint"), "/value"), C(True))),
             globalInfeasibilityProved=C(False)))
+    # Exact sums preserve stable ranking; retain the earlier candidate on ties.
+    better = L([("softOrder", {"op": "numeric.compare-sums",
+        "left": G(V("examined"), "/fit/verification/softFactors"),
+        "right": G(G(V("search"), "/selected"), "/fit/verification/softFactors")})],
+        Either(Q("lt", V("softOrder"), C(0)), Both(Q("eq", V("softOrder"), C(0)),
+            Q("lt", {"op": "numeric.compare-sums", "left": G(V("examined"), "/unaryFactors"),
+                "right": G(G(V("search"), "/selected"), "/unaryFactors")}, C(0)))))
+    select_examined = T(G(V("examined"), "/accepted"),
+        T(Q("eq", G(V("search"), "/selected"), C(None)), V("examined"),
+            T(better, V("examined"), G(V("search"), "/selected"))),
+        G(V("search"), "/selected"))
     rest_frontier = Map(Filter(Range(C(0), Len(G(V("search"), "/frontier"))), Q("ne", V("item"), V("chosen"))),
         At(G(V("search"), "/frontier"), V("item")))
     fit_next = L([("chosen", Call("methodology.roles.least", G(V("search"), "/frontier"))),
         ("node", At(G(V("search"), "/frontier"), V("chosen"))), ("examined", examined)],
         Merge(V("search"), R(frontier=rest_frontier, assignments=Z("add", G(V("search"), "/assignments"), C(1)),
             attempts=Concat(G(V("search"), "/attempts"), List(V("examined"))),
-            selected=T(G(V("examined"), "/accepted"), V("examined"), C(None)),
-            expansion=T(Either(G(V("examined"), "/accepted"), Q("eq", Len(G(V("node"), "/prefix")), Len(V("sources")))), C(None),
+            selected=select_examined,
+            feasibleAlternatives=Z("add", G(V("search"), "/feasibleAlternatives"), T(G(V("examined"), "/accepted"), C(1), C(0))),
+            # Partition even an accepted assignment: a feasible arrangement
+            # can still be improved by a different coupled native construction.
+            expansion=T(Q("eq", Len(G(V("node"), "/prefix")), Len(V("sources"))), C(None),
                 R(node=V("node"), row=Len(G(V("node"), "/prefix")))))))
     partition = L([("expansion", G(V("search"), "/expansion")),
         ("child", Call("methodology.roles.partition", G(V("expansion"), "/node"), G(V("expansion"), "/row"))),
@@ -163,12 +183,12 @@ def compile_role_fitting(methodology, profile_id=None, *, task_operation=None, p
         T(Q("ge", G(V("search"), "/partitions"), C(search_policy["maximumPartitionNodes"])), blocked("partition-search-work-limit"),
             T(Q("ge", Len(G(V("search"), "/frontier")), C(search_policy["maximumFrontierStates"])), blocked("assignment-frontier-memory-limit"), partition)),
         T(Q("ge", G(V("search"), "/assignments"), C(search_policy["maximumAssignments"])), blocked("joint-assignment-work-limit"), fit_next))
-    running = Both(Q("eq", G(V("search"), "/selected"), C(None)), Q("eq", G(V("search"), "/blocked"), C(None)),
+    running = Both(Q("lt", G(V("search"), "/feasibleAlternatives"), C(alternative_target)), Q("eq", G(V("search"), "/blocked"), C(None)),
         Either(Q("gt", Len(G(V("search"), "/frontier")), C(0)), Q("ne", G(V("search"), "/expansion"), C(None))))
     context_digest = {"op": "digest", "domain": "owned-Methodology-role-context/v1", "value": R(
         profile=C(profile_id), specification=C(specification), state=I("/state"), native=I("/native"), context=I("/context"))}
     initial = R(frontier=List(V("root")), expansion=C(None), selected=C(None), blocked=C(None),
-        assignments=C(0), partitions=C(1), attempts=C([]), infeasiblePartitions=C([]))
+        assignments=C(0), partitions=C(1), feasibleAlternatives=C(0), attempts=C([]), infeasiblePartitions=C([]))
     if resumable:
         initial = T(Q("eq", V("retained"), C(None)), initial,
             Require(Both(Q("eq", G(V("retained"), "/protocol"), C("asterion.methodology-roles/1")),
@@ -180,13 +200,17 @@ def compile_role_fitting(methodology, profile_id=None, *, task_operation=None, p
     trace = R(policy=C(search_policy), examinedAssignments=G(V("search"), "/assignments"), examinedPartitions=G(V("search"), "/partitions"),
         attempts=G(V("search"), "/attempts"), infeasiblePartitions=G(V("search"), "/infeasiblePartitions"),
         frontier=G(V("search"), "/frontier"), expansion=G(V("search"), "/expansion"),
-        assignmentEnumerationComplete=Both(Q("eq", Len(G(V("search"), "/frontier")), C(0)), Q("eq", G(V("search"), "/expansion"), C(None)),
-            Q("eq", G(V("search"), "/selected"), C(None))), blocked=G(V("search"), "/blocked"),
+        assignmentEnumerationComplete=Both(Q("eq", Len(G(V("search"), "/frontier")), C(0)), Q("eq", G(V("search"), "/expansion"), C(None))),
+        feasibleAlternatives=G(V("search"), "/feasibleAlternatives"), alternativeTarget=C(alternative_target),
+        alternativeTargetReached=Q("ge", G(V("search"), "/feasibleAlternatives"), C(alternative_target)),
+        blocked=G(V("search"), "/blocked"),
         globalInfeasibilityProved=C(False), globalOptimalityProved=C(False),
         order=C("exact-native-unary-cost-with-stable-partition-ties"),
+        selectionCriterion=C("minimum-observed-joint-soft-residual-then-unary-cost; independent-artistic-evaluation-required"),
         continuationAuthority=C("authenticated-durable-task-state" if resumable else "requires-authorized-pinned-task-state"))
-    terminal = Either(Q("ne", V("selected"), C(None)), Both(Q("eq", Len(G(V("search"), "/frontier")), C(0)),
-        Q("eq", G(V("search"), "/expansion"), C(None))))
+    terminal = Either(Q("ge", G(V("search"), "/feasibleAlternatives"), C(alternative_target)),
+        Both(Q("eq", Len(G(V("search"), "/frontier")), C(0)), Q("eq", G(V("search"), "/expansion"), C(None))),
+        Both(Q("ne", V("selected"), C(None)), Q("ne", G(V("search"), "/blocked"), C(None))))
     result = R(native=T(Q("ne", V("selected"), C(None)), G(V("selected"), "/native"), C(None)),
             roleBindings=T(Q("ne", V("selected"), C(None)), G(V("selected"), "/roleBindings"), C([])),
             fit=T(Q("ne", V("selected"), C(None)), Merge(G(V("selected"), "/fit"), R(roleAssignment=G(V("selected"), "/assignment"),

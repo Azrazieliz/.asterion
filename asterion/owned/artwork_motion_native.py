@@ -101,11 +101,11 @@ def artwork_functions(namespace, plan, entries):
     scalar = lambda expression: G({"op": "match", "value": expression, "pattern": {"$var": "number", "$type": "number"}}, "/matched")
     index = lambda value, extent: Both(Q("ge", value, C(0)), Q("lt", value, extent), Q("eq", Z("rem", value, C(1)), C(0)))
     source = V("source")
-    sample_inputs = lambda times, start, end, receiver, correspondence, drivers, periods: R(times=times, start=start, end=end,
-        receiver=C(None), correspondence=C(None), receiverState=receiver, correspondenceState=correspondence, drivers=drivers, periods=periods)
+    sample_inputs = lambda times, start, end, receiver, correspondence, drivers, periods, intensities: R(times=times, start=start, end=end,
+        receiver=C(None), correspondence=C(None), receiverState=receiver, correspondenceState=correspondence, drivers=drivers, periods=periods, intensities=intensities)
     foreign = lambda inputs: {"op": "native.invoke", "request": scoped_request(source, operation=G(source, "/operation"), inputs=inputs)}
     read = lambda identity: {"op": "native.query", "request": scoped_request(source, operation=C("get"), kind=C("objects"), id=identity, limit=C(1))}
-    observed = foreign(sample_inputs(C([0, 1]), C(0), C(1), C(None), C(None), G(source, "/drivers", C(None)), C(None)))
+    observed = foreign(sample_inputs(C([0, 1]), C(0), C(1), C(None), C(None), G(source, "/drivers", C(None)), G(source, "/periods", C(None)), G(source, "/intensities", C(None))))
     prototypes = Map(G(V("observed"), "/result/fields"), R(driver=G(V("field"), "/id"),
         record=_one(read(At(G(V("profile"), "/payload/data/motion/retargeting/prototypes"), G(V("field"), "/id"))))), "field")
     define("observe", ["source"], L([("observed", observed), ("pin", G(V("observed"), "/result/source")),
@@ -256,13 +256,26 @@ def _schedule_functions(functions, define, call, policy):
     frames = policy["frames"]
     if type(frames) is not int or frames < 2 or type(policy["maximumCycles"]) is not int or policy["maximumCycles"] < 1:
         raise OwnedFault("invalid_resource_profile", "Artwork needs an actual positive clock and cycle-search scope")
+    # The source has already admitted an explicitly selected period. A
+    # closed artwork must use that exact period, not let the automatic
+    # common-cycle search silently choose a different one.
     choices = Map(G(V("observation"), "/observation/result/fields"), L([
-        ("choice", Call("motion.period-choice", G(V("field"), "/nativeDriver"), V("duration"), C(policy["maximumCycles"])))],
+        ("driver", G(V("field"), "/nativeDriver")),
+        ("requested", G(V("observation"), "/source/periods", C(None))),
+        ("explicit", T(Q("eq", V("requested"), C(None)), C(False),
+            Q("in", G(V("field"), "/id"), {"op": "keys", "value": V("requested")}))),
+        ("choice", Call("motion.period-choice",
+            T(V("explicit"), Merge(V("driver"), R(periodInterval=C(None))), V("driver")),
+            V("duration"), C(policy["maximumCycles"]))),
+        ("choice", T(V("explicit"), Merge(V("choice"), R(
+            originalPeriod=G(V("driver"), "/periodRetiming/originalPeriod", G(V("driver"), "/period")),
+            admittedInterval=G(V("driver"), "/periodInterval", C(None)), ownerSelected=C(True))), V("choice")))],
         Require(G(V("choice"), "/valid"), R(driver=G(V("field"), "/id"), choice=V("choice")),
             "actual-selected-artwork-duration-within-every-Motion-period-envelope")), "field")
     sample_inputs = R(times=V("times"), start=C(0), end=V("duration"), receiver=C(None), correspondence=C(None),
         receiverState=V("receiver"), correspondenceState=V("correspondence"),
         drivers=G(G(V("observation"), "/source"), "/drivers", C(None)),
+        intensities=G(V("observation"), "/source/intensities", C(None)),
         periods=Obj(Map(V("choices"), List(G(V("item"), "/driver"), G(V("item"), "/choice/period")))))
     invocation = {"op": "native.invoke", "request": scoped_request(G(V("observation"), "/source"),
         operation=G(V("observation"), "/source/operation"), inputs=sample_inputs)}

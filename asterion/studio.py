@@ -156,7 +156,13 @@ def serve(session,port=0,*,ready=None):
                                 new=stage.enter_context(library.open(path,**options))
                             else:
                                 require(getattr(session,"native",False),"E_DEP","Neutral clips require a compatible native session")
-                                new=stage.enter_context(session.with_dependency(path))
+                                expected=self.headers.get("X-Receiver-Revision","")
+                                require(bool(expected),"E_STALE","Context selection requires the exact receiving workspace revision")
+                                result=session.request({"method":"nativeContextAttach","params":{"path":str(path),"expected":expected,"maximumBytes":n}})
+                                require(result.get("attached") and result.get("recipient",{}).get("revision")==expected,"E_DEP","The actual contextual source was not admitted")
+                                # The native runtime captured its own immutable
+                                # bytes; keep the existing receiver and results.
+                                return self.body(200,"application/json",json.dumps({"ok":True,"result":result},allow_nan=False).encode())
                         else:
                             require(self.path=="/open" or not getattr(session,"native",False),"E_DEP","Legacy file cannot impersonate a native clipped source")
                             package=stage.enter_context(Package(path))
@@ -172,6 +178,7 @@ def serve(session,port=0,*,ready=None):
                     return self.body(200,"application/json",b'{"ok":true}')
                 require(0<n<=2**20,"E_LIMIT","Request size")
                 req=json.loads(self.rfile.read(n))
+                require(isinstance(req,dict) and req.get("method") not in ("nativeImport","nativeContextAttach"),"E_PERMISSION","Select local input through the host upload or file chooser")
                 result={"ok":True,"result":session.request(req)}
             except (Fault,KeyError,ValueError,TypeError,OverflowError,RecursionError,OSError,sqlite3.Error) as e:
                 result={"ok":False,"code":getattr(e,"code","E_SCHEMA"),"message":str(e),"context":getattr(e,"context",{})}

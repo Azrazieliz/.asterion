@@ -104,6 +104,129 @@ fn reconcile_graphs(native:&Value,graphs:&Value,assets:&Value,b:&mut Budget<'_>)
 }
 
 impl NativeSession{
+    /// Reuse the same signed native input and resource-transfer machinery as
+    /// acquisition, without re-observing a rendered candidate or granting
+    /// the constructor access to the task journal or work directory.
+    pub(in crate::native_session) fn retained_methodology_media(&mut self,work:&Work,evidence:&Value,buffers:&RestoredBuffers,grant:&Value,
+        request_digest:&str,maximum_bytes:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let root=operative::field(evidence,"root")?;Digest::from_str(root)?;
+        if evidence["native"]["schema"]!="asterion.retained-methodology-candidate/1"||
+            operative::digest("native-retained-methodology-candidate",&evidence["native"])?!=root||
+            grant["digest"]!=root||grant["expires"].as_u64().is_none_or(|n|n<=self.now)||
+            grant["notBefore"].as_u64().is_none_or(|n|n>self.now){
+            return Err("E_PERMISSION: private retained design input requires current exact source authority".into());
+        }
+        let realization=&evidence["native"]["realization"];
+        let origin=operative::field(realization,"namespace")?;let revision=operative::field(realization,"revision")?;
+        let mut sources=BTreeMap::new();let mut total=0u64;
+        for artifact in realization["result"]["artifacts"].as_array().into_iter().flatten(){
+            b.branch()?;let id=operative::field(artifact,"id")?;
+            let buffer=buffers.get(&(origin.to_owned(),revision.to_owned(),id.to_owned())).ok_or("E_INTEGRITY: exact original artifact bytes missing")?;
+            Digest::from_str(operative::field(artifact,"sha256")?)?;operative::field(artifact,"mime")?;
+            total=total.checked_add(buffer.len()).filter(|n|*n<=maximum_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete selected source representation extent")?;
+            if buffer.descriptor()!=artifact["bytes"]||sources.insert(id,(artifact,buffer)).is_some(){return Err("E_INTEGRITY: duplicate or substituted selected original resource".into());}
+        }
+        if sources.len()!=buffers.len(){return Err("E_SCOPE: unrelated population artifacts cannot enter the selected construction".into());}
+        if sources.is_empty(){return Ok(json!({}));}
+        // A deterministic private transport identity supports restart after the
+        // immutable link but before the work checkpoint is saved. It is not a
+        // K01 identity, and never enters the canonical catalog.
+        let pin=operative::digest("native-retained-methodology-input",&json!({"creator":self.source.namespace(),"revision":self.source.revision(),"request":request_digest,"source":root}))?;
+        let hash=Sha256::digest(pin.as_bytes());let mut private_id=[0u8;16];private_id.copy_from_slice(&hash[..16]);
+        private_id[6]=(private_id[6]&0x0f)|0x40;private_id[8]=(private_id[8]&0x3f)|0x80;
+        let namespace=NamespaceId(private_id);namespace.validate()?;let owner=namespace.to_string();
+        let key=self.signing.as_ref().ok_or("E_AUTHORITY: private retained design source signing capability")?.clone();
+        let mut trust=self.trust.as_ref().clone();trust.keys.entry(namespace).or_default().insert(key.verifying_key().to_bytes());
+        let path=work.root.join(format!("retained-methodology-{pin}.asterion"));
+        let maximum=b.limits.memory_bytes.min(self.available_memory()?)/2;
+        let _working=self.reserve_external(maximum)?;
+        let reader=if path.exists(){
+            if !std::fs::symlink_metadata(&path)?.file_type().is_file(){return Err("E_PERMISSION: private retained design input must be an ordinary native file".into());}
+            let saved=b.limits.memory_bytes;b.limits.memory_bytes=maximum;let opened=memory::open_reader(&path,None,false,&trust,0,b);b.limits.memory_bytes=saved;Arc::new(opened?)
+        }else{
+            let temporary=tempfile::Builder::new().prefix("retained-methodology-").tempfile_in(&work.root)?.into_temp_path();
+            std::fs::remove_file(&temporary)?;work.admit_growth(neutral::container::HEADER_BYTES,b)?;
+            let inner=input_store::InputWriter::create(&temporary,b,maximum)?;let mut store=Store{inner,work,puts:0};
+            let genesis=crate::native_storage::genesis(namespace,"private retained original methodology input",&key,store.inner.budget())?;
+            let genesis=store.put(ChunkKind::AUTHORITY,&genesis)?;let mut manifest=RevisionManifest::new(namespace,genesis,None)?;
+            let mut index=MerkleMap{root:None};let mut resources=serde_json::Map::new();
+            for(id,(artifact,buffer))in &sources{
+                let mut offset=0u64;let mut complete=Sha256::new();let mut chunks=Vec::new();
+                let span=(maximum/64).min(1<<20).max(1);
+                while offset<buffer.len(){
+                    store.inner.budget().check()?;let end=buffer.len().min(offset.checked_add(span).ok_or("E_LIMIT: retained original span")?);
+                    let bytes=buffer.read(offset,end,store.inner.budget())?;
+                    if bytes.len()as u64!=end-offset{return Err("E_INTEGRITY: incomplete retained original artifact read".into());}
+                    store.inner.budget().charge((bytes.len()as u64).checked_mul(2).ok_or("E_LIMIT: original byte digest")?,0)?;
+                    complete.update(&bytes);let digest=store.put(ChunkKind::NATIVE,&bytes)?;
+                    chunks.push(json!({"chunk":digest.to_string(),"kind":ChunkKind::NATIVE.0,"bytes":bytes.len()}));
+                    offset=end;
+                }
+                if artifact["sha256"]!=format!("{:x}",complete.finalize()){return Err("E_INTEGRITY: exact original artifact byte digest differs from its authenticated production receipt".into());}
+                let object=SemanticId::mint(namespace)?;
+                let record=json!({"id":object.to_string(),"kind":"Object","type":"owned:retained-methodology-input","payload":{
+                    "mime":artifact["mime"],"size":buffer.len(),"sha256":artifact["sha256"],"chunks":chunks,
+                    "sourceRoot":root,"sourceArtifact":id,"sourceNamespace":origin,"sourceRevision":revision,"claimsCanonicalTruth":false}});
+                let bytes=cbor::encode(&native_value(&record)?,Default::default())?;let digest=store.put(ChunkKind::OBJECT,&bytes)?;
+                index=index.insert(&mut store,&object.key(),digest)?;resources.insert((*id).to_owned(),json!(object.to_string()));
+            }
+            manifest.semantic_roots.insert("objects".into(),index.root.ok_or("E_INCOMPLETE: actual original resource set")?);
+            manifest.discovery=native_value(&json!({"retainedMethodologyInput":{"pin":pin,"sourceRoot":root,"creator":self.source.namespace(),"resources":resources}}))?;
+            let manifest=crate::native_storage::sign(manifest,AuthorityScope::publication(namespace,0),&key,store.inner.budget())?;
+            let reader=store.finish(manifest,&trust,cancel)?;
+            b.check()?;std::fs::hard_link(&temporary,&path)?;operative::durable::sync_directory(&work.root)?;reader
+        };
+        let metadata=projection(&reader.manifest().manifest.discovery)?;
+        let binding=&metadata["retainedMethodologyInput"];
+        let resources=binding["resources"].as_object().ok_or("E_INTEGRITY: private selected resource bindings")?;
+        if reader.manifest().manifest.namespace!=namespace||reader.manifest().manifest.profile.is_some()||binding["pin"]!=pin||
+            binding["sourceRoot"]!=root||binding["creator"]!=self.source.namespace()||
+            resources.keys().map(String::as_str).collect::<BTreeSet<_>>()!=sources.keys().copied().collect::<BTreeSet<_>>(){
+            return Err("E_INTEGRITY: private retained original resource scope changed".into());
+        }
+        let snapshot=PackageSnapshot::new(reader.clone());let input_revision=reader.revision().to_string();
+        let not_before=grant["notBefore"].as_u64().ok_or("E_TYPE: original source grant start")?;
+        let expires=grant["expires"].as_u64().ok_or("E_TYPE: original source grant expiry")?;
+        let lease_id=operative::digest("native-retained-methodology-input-lease",&json!({"pin":pin,"revision":input_revision,"start":not_before,"expires":expires}))?;
+        let lease=operative::leases::Lease{id:format!("retained-methodology-{lease_id}"),namespace:owner.clone(),revision:input_revision.clone(),caller:self.source.namespace().into(),
+            purpose:"actual selected original design representation for independent K01 construction".into(),operations:BTreeSet::from(["query".into()]),
+            selectors:resources.values().map(|id|Ok(operative::leases::Selector{object:id.as_str().ok_or("E_TYPE: retained source resource identity")?.into(),path:String::new()})).collect::<Result<_>>()?,
+            effects:BTreeSet::new(),not_before,expires,cost:u64::MAX,retention:BTreeSet::from(["local".into(),"export".into()]),delegate:false,epoch:0,parent:None,issuer:owner.clone()};
+        let mut media=serde_json::Map::new();let generation=self.leases.lock().map_err(|_|"E_INTERNAL: retained original lease book")?.generation();
+        for(id,object)in resources{
+            b.branch()?;let (artifact,buffer)=sources[id.as_str()];let object=object.as_str().ok_or("E_TYPE: original resource object")?;
+            let row=snapshot.record("objects",object,b)?.ok_or("E_INCOMPLETE: actual original resource absent")?;
+            let payload=&row["payload"];
+            if row["type"]!="owned:retained-methodology-input"||payload["mime"]!=artifact["mime"]||payload["sha256"]!=artifact["sha256"]||
+                payload["size"]!=buffer.len()||payload["sourceRoot"]!=root||payload["sourceArtifact"]!=*id||
+                payload["sourceNamespace"]!=origin||payload["sourceRevision"]!=revision||payload["claimsCanonicalTruth"]!=false||
+                payload["chunks"].as_array().is_none_or(Vec::is_empty){
+                return Err("E_INTEGRITY: retained original resource descriptor or lineage changed".into());
+            }
+            let handle=json!({"namespace":owner,"revision":input_revision,"object":object,"lease":lease.id,"lease_epoch":lease.epoch,"generation":generation,"selector":""});
+            let descriptor=json!({"mime":payload["mime"],"size":payload["size"],"bytes":payload["size"],"sha256":payload["sha256"],"chunks":payload["chunks"]});
+            media.insert(format!("retained-methodology:{root}/{id}"),json!({"origin":"observed-input","state":"materialized-evidence","resource":handle,"descriptor":descriptor,
+                "evidence":[root],"lineage":{"rights":grant["rightsReceipt"],"provenance":evidence["native"]["provenance"],"sourceHash":artifact["sha256"],"sourceArtifact":id},
+                "claimsCanonicalTruth":false}));
+        }
+        let fingerprint=operative::digest("lease-authority",&lease.body()?)?;
+        let proof=json!({"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(fingerprint.as_bytes()).to_bytes())});
+        let policy=json!({"title":"Actual retained original design input","purpose":lease.purpose,"activeLease":lease.id,"leases":[{"lease":lease,"proof":proof}],"bindings":{}});
+        let policy_memory=crate::native_program::value_bytes(&policy,b.limits.memory_bytes,0)?;
+        let reader_memory=reader.resident_bytes()?;let retained=crate::native_program::value_bytes(&Value::Object(media.clone()),b.limits.memory_bytes,0)?
+            .checked_mul(3).and_then(|n|n.checked_add(policy_memory.checked_mul(3)?)).and_then(|n|n.checked_add(reader_memory))
+            .and_then(|n|n.checked_add((trust.keys.values().map(BTreeSet::len).sum::<usize>()as u64).checked_mul(512)?))
+            .and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: retained original input registration")?;
+        drop(_working);
+        if retained>b.limits.memory_bytes||retained>self.available_memory()?{return Err("E_RESOURCE_EXHAUSTED: retained original resource and authority registration".into());}
+        let mut book=self.leases.lock().map_err(|_|"E_INTERNAL: retained original lease book")?;
+        b.charge(6_400_000,0)?;book.admit(lease.clone(),&proof,|body,proof|verify_statement(&trust,&owner,"lease-authority",body,proof))?;
+        book.authorize(&lease.id,self.source.namespace(),"query",self.now)?;drop(book);
+        self.clips.lock().map_err(|_|"E_INTERNAL: retained original input clips")?.insert((self.source.namespace().into(),self.source.revision().into(),owner.clone(),input_revision.clone()),policy);
+        self.trust=Arc::new(trust);self.dependencies.insert(owner.clone(),reader.clone());self.pinned_sources.insert((owner.clone(),input_revision),reader);self.dependency_paths.insert(owner,path);
+        Ok(Value::Object(media))
+    }
+
     fn acquired_descriptors(&self,work:&Work,state:&Value,parameters:&Value,b:&mut Budget<'_>)->Result<BTreeMap<String,(Value,Value)>>{
         let checkpoint=&state["acquisitionCheckpoint"];
         let storage=acquisition_storage::Storage::open(&work.root,work.storage,Some(checkpoint),b)?;storage.admit_metadata(b.limits.memory_bytes/16)?;

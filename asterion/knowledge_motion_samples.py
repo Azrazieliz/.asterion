@@ -16,7 +16,7 @@ from .knowledge_motion import _rational
 
 
 SAMPLE_INPUTS = ["times", "start", "end", "receiver", "correspondence", "receiverState",
-    "correspondenceState", "drivers", "periods"]
+    "correspondenceState", "drivers", "periods", "intensities"]
 SAMPLE_OUTPUTS = ["state", "clock", "fields", "retargeting", "source", "receiverModified",
     "sourceAuthorityUnchanged", "empiricalAcceptance"]
 
@@ -25,14 +25,15 @@ def sample_contract():
     """One exact contract shared by the owning source and actual receiver slot."""
     from .knowledge_providers import ordinary_contract
     result = ordinary_contract("motion", "sample-fields", SAMPLE_INPUTS, SAMPLE_OUTPUTS,
-        nullable=["receiver", "correspondence", "receiverState", "correspondenceState", "drivers", "periods"])
+        nullable=["receiver", "correspondence", "receiverState", "correspondenceState", "drivers", "periods", "intensities"])
+    result.update(id="asterion.motion.sample-fields/2", version=2)
     result["inputs"]["times"].update(semantic_id="asterion:motion/sample-times", native_type="asterion:motion-sample-times")
     return result
 
 
 def compile_motion_samples(mechanical_operation):
     functions = motion_program_functions()
-    inputs = {name: I("/" + name) for name in SAMPLE_INPUTS if name != "times"}
+    inputs = {name: G(I(), "/" + name, C(None)) if name == "intensities" else I("/" + name) for name in SAMPLE_INPUTS if name != "times"}
     called = {"op": "native.invoke", "request": R(operation=C(mechanical_operation), revision=C("self"), inputs=R(**inputs))}
     clock = Map(I("/times"), _rational(V("item")))
     ordered = Fold(V("times"), R(previous=V("start"), first=C(True), valid=C(True)),

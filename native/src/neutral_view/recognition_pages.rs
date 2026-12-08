@@ -31,7 +31,7 @@ fn validate(native:&Value,page:&Value,value:&Value,kind:&str)->Result<()>{
     let count=value["content"][field].as_array().ok_or("E_TYPE: actual complete recognition page rows")?.len()as u64;
     if page["selection"]["count"].as_u64()!=Some(count){return Err("E_INTEGRITY: actual recognition page coverage count".into());}Ok(())
 }
-fn load(native:&Value,path:&str,grant:&media::Grant<'_>,c:&AtomicBool)->Result<Value>{
+pub(super) fn load(native:&Value,path:&str,grant:&media::Grant<'_>,c:&AtomicBool)->Result<Value>{
     let(page,_,kind)=descriptor(native,path)?;let resource=page["resource"].as_str().ok_or("E_TYPE: retained evidence resource identity")?;
     let info=grant.info(resource)?;let size=info["size"].as_u64().ok_or("E_TYPE: actual recognition page byte extent")?;
     if info["sha256"]!=page["sha256"]||info["mime"]!=page["mime"]{return Err("E_INTEGRITY: retained recognition page resource metadata".into());}

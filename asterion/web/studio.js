@@ -8,7 +8,17 @@ const el = (tag, text, className) => { const node = document.createElement(tag);
 const NS = "http://www.w3.org/2000/svg";
 const svg = (tag, attrs = {}) => { const node = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v); return node; };
 const state = { file: null, section: null, version: null, selection: null, card: null, generation: 0,
-  task: { selections: [], controls: {}, inputs: {}, parameters: {} }, disposers: [], expandedDisposers: [], lastResolution: null };
+  drafts: new Map(), methodDrafts: new Map(), disposers: [], expandedDisposers: [], lastResolution: null };
+function taskFor(card, name = "") {
+  const pin = nativePin(card), key = JSON.stringify([pin.namespace, pin.revision, pin.version || null, card.id, name]);
+  if (!state.drafts.has(key)) state.drafts.set(key, { selections: [], controls: {}, inputs: {}, parameters: {} });
+  return state.drafts.get(key);
+}
+function methodDraft(card) {
+  const pin = nativePin(card), key = JSON.stringify([pin.namespace, pin.revision, pin.version || null]);
+  if (!state.methodDrafts.has(key)) state.methodDrafts.set(key, { selections: [], controls: {}, selected: false });
+  return state.methodDrafts.get(key);
+}
 async function rpc(method, params = {}, signal) {
   const response = await fetch("/session", { method: "POST", headers: { "Content-Type": "application/json", "X-Asterion": token }, body: JSON.stringify({ method, params }), signal });
   const body = await response.json();
@@ -249,6 +259,18 @@ async function illustration(card, expanded) {
   if (item) { const image = el("img"); image.src = mediaURL(item, card); image.alt = card.title; image.loading = "lazy";
     image.onerror = () => { image.remove(); unavailable(media, "The image resource could not be read from this revision."); };
     media.append(image); const overlay = regions(card, media); imageExploration(image, expanded, overlay, card.viewGroup, card.viewScope); if (!expanded) image.onclick = () => expand(card).catch(error);
+    const pin=nativePin(card);
+    if(card.native.role==="executable.results"&&item.mime==="image/png"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision&&["E01","E02"].includes(state.file.profile)){
+      try{const capability=await rpc("nativeResultCorrection",{...pin,operation:"prepare",object:card.id});
+        if(capability.available)box.append(button("Correct a selected region",()=>rasterCorrection(card,item,capability,box,expanded)));
+      }catch(error){box.append(el("p","Correction unavailable: "+error.message,"caption"));}
+    }
+    if(state.file.profile==="E01"&&card.native.analyticConstruction===true&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision){
+      try{const offer=await rpc("nativeStructuralCorrection",{...pin,operation:"prepare",object:card.id});
+        if(offer.available)box.append(button("Correct native feature",()=>structuralCorrection(card,item,offer,box,expanded)));
+        else if(offer.reason)box.append(el("p",offer.reason,"caption"));
+      }catch(problem){box.append(el("p","Native correction unavailable: "+problem.message,"caption"));}
+    }
   } else { const scene = drawing(card, expanded); if (scene) media.append(scene);
     else if (card.native.layers?.length) { const image = el("img"), extent = card.native.extent || [card.native.width, card.native.height], width = Math.min(2048, Math.max(1, extent[0])), height = Math.min(2048, Math.max(1, extent[1]));
       if (![width, height].every(Number.isFinite)) throw new Error("Native layered illustration dimensions are absent.");
@@ -258,6 +280,158 @@ async function illustration(card, expanded) {
     } else unavailable(media); }
   box.append(media, palette(card)); return box;
 }
+async function structuralCorrection(card,item,offer,box,expanded){
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),feature=el("select"),alternate=el("select"),producer=el("select"),preview=el("img"),original=el("img"),note=el("p",null,"caption");
+  original.src=mediaURL(item,card);original.alt="Original native drawing";preview.alt="Retained alternative";
+  for(const [i,row] of offer.features.entries()){const option=el("option",row.label+" · "+row.feature);option.value=i;feature.append(option);}
+  for(const [i,row] of offer.actions.entries()){const option=el("option",row.title||row.action);option.value=i;producer.append(option);}
+  const chosen=()=>offer.features[Number(feature.value)];
+  const selected=()=>chosen().alternatives[Number(alternate.value)];
+  const show=()=>{const row=selected();preview.src=mediaURL({resource:row.resource,mime:row.mime},{handle:{namespace:offer.namespace,revision:offer.revision,object:row.object}});note.textContent=row.changedParameterCount+" exclusively bound native changes; other construction state remains protected.";};
+  const refresh=()=>{alternate.replaceChildren();for(const [i,row] of chosen().alternatives.entries()){const option=el("option",row.title||row.object);option.value=i;alternate.append(option);}show();};
+  feature.onchange=refresh;alternate.onchange=show;refresh();
+  const close=()=>{dialog.close();dialog.remove();};
+  const apply=button("Correct native feature",async node=>{node.disabled=true;try{
+    const choice=offer.actions[Number(producer.value)],result=await rpc("nativeStructuralCorrection",{...nativePin(card),operation:"invoke",object:card.id,feature:chosen().feature,alternate:selected().object,productionObject:choice.object,action:choice.action});
+    if(result.protocol!=="asterion.action-task/1"||!result.task?.id||!result.correction)throw Error("No actual durable structural correction admitted.");
+    close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected native construction"));box.append(comparison);await durableTask(result,comparison,card,expanded,true);
+  }catch(problem){node.disabled=false;error(problem);}},"primary");
+  const images=el("div",null,"comparison");images.append(original,preview);
+  panel.append(el("h2","Protected structural correction"),images,el("p","Select an actual feature and an existing compatible native alternative. The owned drawing solver rechecks the combined state."),feature,alternate,producer,note,apply,button("Close",close));
+  dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});document.body.append(dialog);dialog.showModal();
+}
+async function rasterCorrection(card,item,capability,box,expanded){
+  const dialog=el("dialog"),panel=el("div",null,"card-body"),image=el("img"),stage=el("div",null,"media"),circle=el("div"),note=el("p","Choose the center of the correction on the original image.","caption");
+  stage.style.position="relative";stage.style.overflow="hidden";image.style.width="100%";image.style.display="block";image.src=mediaURL(item,card);image.alt=card.title;
+  Object.assign(circle.style,{position:"absolute",border:"2px solid currentColor",borderRadius:"50%",pointerEvents:"none",transform:"translate(-50%,-50%)",display:"none"});
+  stage.append(image,circle);const radius=el("input"),amount=el("output"),producer=el("select"),instruction=el("textarea");
+  radius.type="range";radius.min=1;radius.max=100;radius.value=10;radius.setAttribute("aria-label","Correction radius as percentage of shorter edge");
+  producer.setAttribute("aria-label","Enrolled correction producer");
+  for(const [index,choice] of capability.choices.entries()){const option=el("option",choice.title||"Image producer");option.value=String(index);producer.append(option);}
+  instruction.placeholder="Precise change to the selected region";instruction.setAttribute("aria-label","Requested correction");
+  let point=null,busy=false;
+  const update=()=>{amount.textContent=radius.value+"% of shorter edge";if(!point)return;
+    const pixels=Math.max(1,Math.min(capability.width,capability.height)*Number(radius.value)/100);
+    circle.style.display="block";circle.style.left=(point[0]/capability.width*100)+"%";circle.style.top=(point[1]/capability.height*100)+"%";
+    circle.style.width=(2*pixels/capability.width*100)+"%";circle.style.height=(2*pixels/capability.height*100)+"%";};
+  image.onclick=e=>{const rect=image.getBoundingClientRect();if(!rect.width||!rect.height)return;
+    point=[Math.max(0,Math.min(capability.width-1,(e.clientX-rect.left)*capability.width/rect.width)),Math.max(0,Math.min(capability.height-1,(e.clientY-rect.top)*capability.height/rect.height))];
+    update();};radius.oninput=update;update();
+  const close=()=>{dialog.close();dialog.remove();};
+  const apply=button("Correct selected region",async node=>{if(busy)return;if(!point||!instruction.value.trim()){note.textContent="Select an actual image point and specify the change.";return;}
+    busy=true;node.disabled=true;const choice=capability.choices[Number(producer.value)];
+    try{const result=await rpc("nativeResultCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,
+      point,radius:Math.max(1,Math.min(capability.width,capability.height)*Number(radius.value)/100),instruction:instruction.value.trim()});
+      if(!result.correction)throw new Error("No actual native correction result was returned.");
+      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected candidate"));
+      box.append(comparison);
+      if(result.protocol==="asterion.action-task/1"&&result.task?.id)await durableTask(result,comparison,card,expanded,true);
+      else if(choice.execution==="task")throw new Error("No actual durable correction task was admitted.");
+      else await operationOutputs(result,comparison,card,expanded);
+    }catch(problem){busy=false;node.disabled=false;error(problem);}
+  },"primary");
+  const controls=el("div",null,"actions");controls.append(apply,button("Close",()=>{if(!busy)close();}));
+  dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});
+  panel.append(el("h2","Localized raster correction"),stage,note,producer,radius,amount,instruction,
+    el("p","The original result remains unchanged. Native protection applies to decoded samples outside the selected region, not an asserted structural identity guarantee.","caption"),controls);
+  dialog.append(panel);document.body.append(dialog);dialog.showModal();
+}
+async function retainedSurfaceCorrection(card, offer, box, expanded) {
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),note=el("p","Select actual native components or named face regions.","caption"),
+    regionBox=el("div"),sourceBox=el("div"),producer=el("select"),instruction=el("textarea"),mode=el("select"),options=el("div");
+  let busy=false;const task={inputs:{}},selected=new Map(),modeRows=[],materialFields=new Map(),edgeEdits=[],edgeBox=el("section",null,"native-form");
+  for(const [key,title] of [["geometry","Reference-based surface fit"],["material","Selected component or face material revision"],["refine","Selected face refinement"],["retriangulate","Exact interior-diagonal replacement"]]){
+    if(key!=="geometry"&&!offer.requestModes?.includes(key))continue;
+    const o=el("option",title);o.value=key;mode.append(o);
+  }
+  mode.setAttribute("aria-label","Scoped surface correction mode");
+  for(const [i,row] of offer.choices.entries()){const o=el("option",row.title||row.action);o.value=i;producer.append(o);}
+  producer.setAttribute("aria-label","Enrolled surface producer");instruction.setAttribute("aria-label","Precise requested surface correction");
+  instruction.placeholder="Describe the requested scoped change.";
+  const numeric=(label,min,max,step)=>{const field=el("input");field.type="number";field.min=min;field.max=max;field.step=step;field.setAttribute("aria-label",label);const row=el("label",label);row.append(field);return [row,field];};
+  const refinement=numeric("Maximum inserted vertices",1,Number.MAX_SAFE_INTEGER,1);
+  for(const region of offer.regions){
+    const row=el("details"),whole=el("input"),wholeLabel=el("label","Whole component"),labels=el("div");whole.type="checkbox";wholeLabel.prepend(whole);
+    row.append(el("summary",region.label+" · "+region.triangleCount+" triangles"),wholeLabel,labels);regionBox.append(row);
+    const chosen=new Set(),boxes=[];
+    const fields=["Base red","Base green","Base blue","Base alpha","Metallic","Roughness"].map(label=>numeric(region.label+" "+label,0,1,"any"));
+    const materials=el("div");materials.append(el("p","Leave an entire field group empty to preserve it.","caption"),...fields.map(row=>row[0]));row.append(materials);
+    materialFields.set(region.component,fields.map(row=>row[1]));
+    const sync=()=>{if(whole.checked&&mode.value!=="retriangulate")selected.set(region.component,null);else if(chosen.size)selected.set(region.component,[...chosen]);else selected.delete(region.component);materials.hidden=mode.value!=="material"||!selected.has(region.component);};
+    whole.onchange=()=>{for(const node of boxes)node.disabled=whole.checked&&mode.value!=="retriangulate";sync();};
+    for(const entry of region.faceLabels||[]){const node=el("input"),label=el("label",entry.label+" · "+entry.triangleCount+" faces");node.type="checkbox";node.onchange=()=>{if(node.checked)chosen.add(entry.label);else chosen.delete(entry.label);sync();};boxes.push(node);label.prepend(node);labels.append(label);}
+    modeRows.push(()=>{whole.disabled=mode.value==="retriangulate";if(whole.disabled)whole.checked=false;for(const node of boxes)node.disabled=whole.checked;sync();});
+  }
+  const edgeComponent=el("select"),edgeChoice=el("select"),edgeNote=el("p","Select actual face labels, then read the native interior edges.","caption"),edgeList=el("div",null,"native-evidence");
+  edgeComponent.setAttribute("aria-label","Native component for diagonal selection");edgeChoice.setAttribute("aria-label","Actual interior edge");
+  for(const row of offer.regions){const o=el("option",row.label);o.value=row.component;edgeComponent.append(o);}
+  let edgeRows=[],edgeNext=null,edgeContext=null,edgeGeneration=0,edgeController=null;
+  const invalidateEdges=()=>{edgeGeneration++;edgeController?.abort();edgeRows=[];edgeChoice.replaceChildren();edgeNext=null;edgeContext=null;};
+  const inspectEdge=async(after)=>{const component=edgeComponent.value,labels=selected.get(component);
+    if(!Array.isArray(labels)||!labels.length){edgeNote.textContent="Select explicit face labels for this actual component.";return;}
+    const snapshot=JSON.stringify([component,labels]);if(after!==0&&snapshot!==edgeContext){edgeNote.textContent="Selection changed. Read the first edge page again.";return;}
+    const generation=++edgeGeneration;edgeController?.abort();edgeController=new AbortController();edgeRows=[];edgeChoice.replaceChildren();
+    try{const page=await rpc("nativeRetainedSurfaceCorrection",{...nativePin(card),operation:"edges",object:card.id,component,faceLabels:labels,after,limit:32},edgeController.signal);
+      if(generation!==edgeGeneration||!dialog.open)return;
+      if(page.namespace!==offer.namespace||page.revision!==offer.revision||page.object!==card.id||page.component!==component||JSON.stringify(page.faceLabels)!==JSON.stringify(labels)||!Array.isArray(page.rows))throw Error("Actual native edge source changed.");
+      edgeRows=page.rows;edgeNext=page.next;edgeContext=snapshot;
+      edgeRows.forEach((row,i)=>{const o=el("option",row.faceLabel+" · vertices "+row.edge.join("–")+" · faces "+row.faceSlots.join(", "));o.value=i;edgeChoice.append(o);});
+      edgeNote.textContent=edgeRows.length?"Select an actual oriented interior edge. The native producer will verify exact geometry, UV and protected features.":"No actual interior edge in this page.";
+      showEdge();
+    }catch(problem){if(problem.name!=="AbortError"&&generation===edgeGeneration)edgeNote.textContent=problem.message;}
+  };
+  const edgeDetail=el("div",null,"native-evidence");
+  const showEdge=()=>{edgeDetail.replaceChildren();const row=edgeRows[Number(edgeChoice.value)];if(row)edgeDetail.append(valueView({nativeEndpoints:row.positions,faceSlots:row.faceSlots,faceLabel:row.faceLabel}));};
+  edgeChoice.onchange=showEdge;edgeComponent.onchange=()=>{invalidateEdges();edgeDetail.replaceChildren();};
+  const showEdits=()=>edgeList.replaceChildren(...edgeEdits.map((row,i)=>{const entry=el("div",null,"actions");entry.append(el("span",row.component+" / "+row.faceLabel+" / "+row.edge.join("–")),button("Remove",()=>{edgeEdits.splice(i,1);showEdits();}));return entry;}));
+  edgeBox.append(el("h3","Actual interior diagonals"),edgeComponent,button("Read actual interior edges",()=>inspectEdge(0)),button("Next edge page",()=>{if(edgeNext!=null)inspectEdge(edgeNext);else edgeNote.textContent="End of actual edge pages.";}),edgeChoice,edgeDetail,
+    button("Add selected native edge",()=>{const row=edgeRows[Number(edgeChoice.value)],labels=selected.get(edgeComponent.value);
+      if(!row||edgeContext!==JSON.stringify([edgeComponent.value,labels])||!labels?.includes(row.faceLabel)){edgeNote.textContent="Read actual edge incidence for the current selected face labels.";return;}
+      if(edgeEdits.some(edit=>edit.component===row.component&&edit.edge[0]===row.edge[0]&&edit.edge[1]===row.edge[1])){edgeNote.textContent="This actual edge is already selected.";return;}
+      edgeEdits.push({component:row.component,edge:row.edge,faceLabel:row.faceLabel});showEdits();}),edgeNote,edgeList);
+  const sources=()=>{task.inputs={};sourceBox.replaceChildren();if(mode.value==="geometry")sourceBox.append(inputSlot(offer.choices[Number(producer.value)].sourceSlot,card,task));};
+  const refresh=()=>{for(const update of modeRows)update();options.replaceChildren();
+    if(mode.value==="refine")options.append(refinement[0],el("p","Refines only actual selected faces, transferring native vertex and seam data.","caption"));
+    if(mode.value==="retriangulate")options.append(edgeBox);else invalidateEdges();
+    note.textContent=mode.value==="geometry"?"Import independent original views; the owned fitter checks shared boundaries and UV seams.":mode.value==="material"?"Choose complete components or exact named faces. The owned producer must retain shared materials, geometry and unselected assignments.":mode.value==="retriangulate"?"Choose exact face labels and actual interior diagonals. The native producer verifies equivalent geometry and protected feature ancestry.":"Choose components or face labels and an explicit insertion bound. The actual enrolled producer must verify the refinement and GLB roundtrip.";
+    sources();};
+  producer.onchange=sources;mode.onchange=refresh;refresh();
+  const close=()=>{invalidateEdges();dialog.close();dialog.remove();};
+  const apply=button("Submit selected correction",async node=>{
+    if(busy)return;
+    const selectedMode=mode.value;
+    if(!selected.size||!instruction.value.trim()||selectedMode==="geometry"&&!task.inputs.source?.length){note.textContent="Select actual native regions and describe the requested correction; a fit also needs independent original views.";return;}
+    if(sourceBox.querySelector('[aria-busy="true"]')){note.textContent="Complete the selected original imports first.";return;}
+    const additional={};
+    if(selectedMode==="material"){
+      additional.materialEdits=[];
+      for(const [component,labels] of selected){
+        // Scoped face material revisions preserve unselected assignments.
+        const fields=materialFields.get(component),color=fields.slice(0,4).map(v=>v.value),edit={component};
+        const unit=value=>value!==""&&Number.isFinite(Number(value))&&Number(value)>=0&&Number(value)<=1;
+        if(color.some(v=>v!=="")){if(!color.every(unit)){note.textContent="Enter all four finite RGBA values from zero to one.";return;}edit.baseColor=color.map(Number);}
+        for(const [i,key] of [[4,"metallic"],[5,"roughness"]]){if(fields[i].value!==""){if(!unit(fields[i].value)){note.textContent="Material values must be finite and between zero and one.";return;}edit[key]=Number(fields[i].value);}}
+        if(Object.keys(edit).length===1){note.textContent="Enter at least one actual material change for each selected component.";return;}
+        additional.materialEdits.push(edit);
+      }
+    }else if(selectedMode==="retriangulate"){
+      if(!edgeEdits.length||edgeEdits.some(row=>!Array.isArray(selected.get(row.component))||!selected.get(row.component).includes(row.faceLabel))||[...selected].some(([component,labels])=>!Array.isArray(labels)||labels.some(label=>!edgeEdits.some(row=>row.component===component&&row.faceLabel===label)))){note.textContent="Select at least one actual edge in each exact selected face label.";return;}
+      additional.edgeFlips=edgeEdits.map(({component,edge})=>({component,edge}));
+    }else if(selectedMode==="refine"){
+      const n=Number(refinement[1].value);if(!Number.isSafeInteger(n)||n<=0){note.textContent="Enter a positive bounded inserted-vertex count.";return;}additional.maximumInsertedVertices=n;
+    }
+    busy=true;node.disabled=true;const choice=offer.choices[Number(producer.value)];
+    try{const result=await rpc("nativeRetainedSurfaceCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,mode:selectedMode,
+      regions:[...selected].map(([component,faceLabels])=>({component,faceLabels})),sources:selectedMode==="geometry"?task.inputs.source:[],instruction:instruction.value.trim(),...additional});
+      if(!result.correction||result.correction.source!==card.id||result.correction.mode!==selectedMode||!result.surfaceCorrectionEvidence)throw new Error("No actual scoped native correction and decoded structure evidence returned.");
+      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected 3D candidate"),valueView(result.surfaceCorrectionEvidence));box.append(comparison);await operationOutputs(result,comparison,card,expanded);
+    }catch(problem){busy=false;node.disabled=false;note.textContent=problem.message;}
+  },"primary");
+  panel.append(el("h2","Protected native surface correction"),mode,note,regionBox,producer,sourceBox,options,instruction,
+    el("p","Requested modes require the actual signed producer. An unsupported or unverified correction cannot be accepted by this view.","caption"),apply,button("Close",()=>{if(!busy)close();}));
+  dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();
+}
+
 async function mesh(card, expanded) {
   const box = el("div"), viewport = el("div", null, "mesh-viewport"), canvas = el("canvas"), controls = el("div", null, "view-controls");
   canvas.setAttribute("aria-label", `${card.title}, rotate, zoom and select native features`); canvas.tabIndex = 0; viewport.append(canvas);
@@ -277,8 +451,8 @@ async function mesh(card, expanded) {
     const hit = await rpc("scenePick", { ...nativePin(card), object: card.id, address: card.id, x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height, width: canvas.width, height: canvas.height, ...camera() });
     if (hit.feature) await selectFeature(card, hit.feature); else if (hit.selection) { state.selection = { ...card.handle, nativeSelection: hit.selection }; selectionCaption(); await showContext(card, { native: hit.selection, evidence: hit.evidence }); } } catch (reason) { error(reason); } };
   canvas.onpointercancel = () => pointer = null;
-  canvas.onwheel = e => { e.preventDefault(); zoom = Math.min(30, Math.max(.1, zoom * Math.exp(-e.deltaY * .001))); schedule(); };
-  canvas.onkeydown = e => { if (e.key === "ArrowLeft") yaw -= .1; else if (e.key === "ArrowRight") yaw += .1; else if (e.key === "ArrowUp") pitch -= .1; else if (e.key === "ArrowDown") pitch += .1; else return; e.preventDefault(); schedule(); };
+  canvas.onwheel = e => { e.preventDefault(); zoom = Math.min(20, Math.max(.1, zoom * Math.exp(-e.deltaY * .001))); schedule(); };
+  canvas.onkeydown = e => { if (e.key === "ArrowLeft") yaw -= .1; else if (e.key === "ArrowRight") yaw += .1; else if (e.key === "ArrowUp") pitch = Math.max(-1.55,pitch-.1); else if (e.key === "ArrowDown") pitch = Math.min(1.55,pitch+.1); else return; e.preventDefault(); schedule(); };
   const chooser = el("select"); chooser.setAttribute("aria-label", "Asset view"); for (const value of description.viewerModes || card.native.viewModes || ["surface"]) { const option = el("option", words(value)); option.value = value; chooser.append(option); }
   const sliceControls = el("div", null, "view-controls"), axis = el("select"), depth = el("input"); axis.setAttribute("aria-label", "Section axis"); depth.setAttribute("aria-label", "Section position");
   for (const value of ["x", "y", "z"]) { const option = el("option", value.toUpperCase()); option.value = value; axis.append(option); } axis.value = "y"; depth.type = "range"; depth.min = 0; depth.max = 1; depth.step = .001; depth.value = .5;
@@ -301,6 +475,12 @@ async function mesh(card, expanded) {
     const play = button("Play", node => { playing = !playing; node.textContent = playing ? "Pause" : "Play"; cancelAnimationFrame(playback); if (playing) { lastTick = performance.now(); playback = requestAnimationFrame(tick); } });
     looping.onchange = () => { loopAnimation = looping.checked; schedule(); }; clipPicker.onchange = setClip; seek.oninput = () => { time = Number(seek.value); clock.textContent = timeLabel(time); state.selection = { ...card.handle, animation: animationIndex, time }; selectionCaption(); schedule(); };
     timeline.append(clipPicker, play, seek, clock, label); box.append(timeline); setClip(); }
+  const pin=nativePin(card);
+  if(state.file.profile==="E03"&&card.native.role==="executable.results"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision){
+    try{const offer=await rpc("nativeRetainedSurfaceCorrection",{...pin,operation:"prepare",object:card.id});
+      if(offer.available)box.append(button("Correct selected native surface",()=>retainedSurfaceCorrection(card,offer,box,expanded)));
+    }catch(problem){box.append(el("p","Surface correction unavailable: "+problem.message,"caption"));}
+  }
   const observer = new ResizeObserver(schedule); observer.observe(viewport);
   retain(() => { disposed = true; ticket++; request?.abort(); cancelAnimationFrame(playback); observer.disconnect(); }, expanded, card.viewScope); requestAnimationFrame(schedule); return box;
 }
@@ -373,6 +553,34 @@ function scoreView(score, selected) {
   canvas.setPlayhead = value => { playhead = Number.isFinite(value) ? value : null; paint(); };
   paint(); return canvas;
 }
+async function retainedAudioCorrection(card, unit, container, expanded, event=null,revisionMode=false){
+  const pin=nativePin(card);if(pin.outputView||pin.hostView||pin.namespace!==state.file.namespace||pin.revision!==state.file.revision)return;
+  const result=await rpc("nativeAudioCorrection",{...pin,object:card.id,operation:"prepare",...(unit==null?{}:{unit}),...(event==null?{}:{event}),...(revisionMode?{revisionMode:true}:{})});
+  container.replaceChildren();if(!result.choices?.length){container.append(el("p",result.reason||"No applicable native correction is enrolled for this exact retained selection.","caption"));return;}
+  for(const d of result.choices){
+    const panel=el("section",null,"detail-section"),parameters={...(d.inputDefaults||{})},fixed=d.fixedInputs||{};
+    const fields=taskParameters((d.parameterControls||[]).filter(field=>!Object.hasOwn(fixed,field.id)),parameters);
+    panel.append(el("h4",d.title||"Native audio correction"),fields);
+    if(d.audioRevision){
+      const audition=el("div",null,"audio-revision-audition"),listen=el("audio");
+      listen.controls=true;listen.preload="none";
+      const update=()=>{
+        const option=d.audioRevision.alternates.find(row=>JSON.stringify(row.value)===JSON.stringify(parameters.revisionCandidate));
+        listen.pause();listen.removeAttribute("src");
+        if(option?.resource&&option.mime){listen.src=mediaURL({resource:option.resource,mime:option.mime},{handle:option.value});listen.hidden=false;}else listen.hidden=true;
+      };
+      fields.addEventListener("change",update);update();audition.append(el("p","Audition selected actual alternate","caption"),listen);panel.append(audition);
+      retain(()=>{listen.pause();listen.removeAttribute("src");},expanded,card.viewScope);
+    }
+    panel.append(button("Apply correction",async node=>{validateTaskFields(panel);node.disabled=true;try{
+      const inputs={...parameters,...fixed};
+      const bound=Object.fromEntries(Object.keys(d.contract?.inputs||{}).filter(key=>Object.hasOwn(inputs,key)).map(key=>[key,inputs[key]]));
+      const corrected=await rpc("derivativeAction",{namespace:d.namespace,revision:d.revision,expected:d.revision,operation:"invoke",object:d.object,action:d.action,inputs:bound,selection:d.selection});
+      const outputs=el("div",null,"operation-result");panel.append(outputs);
+      if(!await operationOutputs(corrected,outputs,card,expanded))throw new Error("The native correction returned no retained result.");
+    }finally{node.disabled=false;}},"primary"));container.append(panel);
+  }
+}
 async function audioView(card, expanded) {
   const box = el("div"), media = [], stemMedia = [];
   let audible = items(card).filter(m => m.mime?.startsWith("audio/"));
@@ -427,10 +635,15 @@ async function audioView(card, expanded) {
     alignment = artistSource?.score || card.native.score || card.native.alignment,
     scorePath = artistSource?.score ? `${artistPath}/score` : card.native.score ? "/score" : "/alignment";
   let musicalView, scoreTime, selectedPhrase = null, phraseLoop = false;
+  const eventCorrection=el("div",null,"operation-result");
   if ((alignment?.events || alignment?.notes)?.length) {
     scoreTime = musicalClock(alignment, artistSource?.clock || card.native.clock || alignment.clock);
     musicalView = scoreView(alignment, (event, index) => { if (scoreTime) { const seconds = scoreTime.toSeconds(event.startTick ?? event.start ?? event.onset); for (const node of media) node.currentTime = seconds; }
-      selectFeature(card, { nativePath: `${scorePath}/${alignment.events ? "events" : "notes"}/${index}` }).catch(error); }); box.append(musicalView);
+      selectFeature(card, { nativePath: `${scorePath}/${alignment.events ? "events" : "notes"}/${index}` }).catch(error);
+      if(state.file.profile==="E05"&&alignment.events&&event.id&&!nativePin(card).outputView&&!nativePin(card).hostView){
+        eventCorrection.replaceChildren(button("Correct selected score event",()=>retainedAudioCorrection(card,null,eventCorrection,expanded,index)));
+      }
+    }); box.append(musicalView,eventCorrection);
     if (!scoreTime) box.append(el("p", "The native score/audio clock correspondence is unavailable in this revision.", "caption"));
     const phrases = el("div", null, "phrase-navigation");
     for (const [sectionIndex, section] of (alignment.sections || []).entries()) for (const [phraseIndex, phrase] of (section.phrases || []).entries()) {
@@ -442,11 +655,16 @@ async function audioView(card, expanded) {
     if (phrases.children.length) { box.append(phrases); if (scoreTime) box.append(button("Loop selected phrase", node => { if (!selectedPhrase) throw new Error("Select an actual phrase in the score first."); phraseLoop = !phraseLoop; node.setAttribute("aria-pressed", String(phraseLoop)); }, "quiet")); }
   }
   if (alignment?.words || alignment?.phones) { const row = el("div", null, "legend"); for (const segment of alignment.words || alignment.phones) row.append(button(segment.text || segment.phone, () => { for (const node of media) node.currentTime = segment.start; return selectFeature(card, segment.id); })); box.append(row); }
+  if(card.native.performance?.units?.length&&state.file.profile==="E06"&&!nativePin(card).outputView&&!nativePin(card).hostView){
+    const choose=el("select"),correction=el("div",null,"operation-result");choose.setAttribute("aria-label","Exact retained voice unit");
+    for(const [index,unit] of card.native.performance.units.entries()){const option=el("option",(unit.symbol||unit.phone||"Phoneme")+" · "+unit.startSample+"–"+unit.endSample+" samples");option.value=String(index);choose.append(option);}
+    const panel=el("div",null,"view-controls");panel.append(choose,button("Correct selected voiced interval",()=>retainedAudioCorrection(card,Number(choose.value),correction,expanded)),button("Correct pronunciation using retained alternate",()=>retainedAudioCorrection(card,Number(choose.value),correction,expanded,null,true)));box.append(panel,correction);
+  }
   if (card.native.stems?.length) { const stems = el("div", null, "stems"); for (const reference of card.native.stems) {
     const stemCard = reference.object ? await resolveCard(reference, card) : card, item = reference.object ? items(stemCard).find(item => item.mime?.startsWith("audio/")) : reference;
     if (!item) throw new Error("A retained Artist stem has no actual playable native resource.");
     const row = el("div", null, "stem"), label = el("label", reference.label || reference.name || item.label || item.role || stemCard.title || "Stem"), mute = el("input"), node = el("audio"); mute.type = "checkbox"; mute.checked = true; node.controls = true; node.preload = "metadata"; node.src = mediaURL(item, stemCard); mute.onchange = () => node.muted = !mute.checked;
-    media.push(node); stemMedia.push(node); label.prepend(mute); row.append(label, node); stems.append(row); retain(() => node.pause(), expanded, card.viewScope); } box.append(stems); }
+    media.push(node); stemMedia.push(node); label.prepend(mute); row.append(label, node); if(reference.object&&state.file.profile==="E05"&&!nativePin(stemCard).outputView&&!nativePin(stemCard).hostView){const correction=el("div",null,"operation-result");row.append(button("Adjust selected stem",()=>retainedAudioCorrection(stemCard,null,correction,expanded)),button("Correct selected sample region",()=>retainedAudioCorrection(stemCard,null,correction,expanded,null,true)),correction);}stems.append(row); retain(() => node.pause(), expanded, card.viewScope); } box.append(stems); }
   const simultaneous = stemMedia.length ? stemMedia : media;
   if (simultaneous.length > 1) { const controls = el("div", null, "view-controls"); controls.append(button(stemMedia.length ? "Play stems" : "Play together", async () => { const time = simultaneous[0].currentTime; for (const node of media) if (!simultaneous.includes(node)) node.pause(); for (const node of simultaneous) node.currentTime = time; await Promise.all(simultaneous.map(node => node.play())); }), button("Pause together", () => simultaneous.forEach(node => node.pause()))); box.append(controls);
     simultaneous[0].addEventListener("timeupdate", () => { for (const node of simultaneous.slice(1)) if (!simultaneous[0].paused && Math.abs(node.currentTime - simultaneous[0].currentTime) > .08) node.currentTime = simultaneous[0].currentTime; }); }
@@ -460,6 +678,131 @@ async function audioView(card, expanded) {
   }
   if (card.viewGroup && media[0]) { card.viewGroup.audio ||= new Set(); card.viewGroup.audio.add(media[0]); retain(() => card.viewGroup.audio.delete(media[0]), expanded, card.viewScope); }
   return box;
+}
+// An exact retained native frame, rather than a free-running GIF/APNG
+// element, is the selection coordinate frame for this correction.
+async function retainedAnimationCorrection(card, offer, box, expanded) {
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),canvas=el("canvas"),stage=el("div",null,"media"),note=el("p","Choose an exact frame and a rectangle on the native sample preview.","caption"),controls=el("div",null,"actions");
+  canvas.setAttribute("aria-label","Actual selected native animation frame");canvas.style.width="100%";canvas.style.height="auto";canvas.style.touchAction="none";stage.append(canvas);
+  const number=(label,min,max,value)=>{const wrap=el("label",label),node=el("input");node.type="number";node.min=min;node.max=max;node.step=1;node.value=value;wrap.append(node);return [wrap,node];};
+  const [frameLabel,frame]=number("Preview frame (1-based)",1,offer.frameCount,1),
+    [firstLabel,first]=number("First affected frame",1,offer.frameCount,1),
+    [lastLabel,last]=number("Last affected frame (inclusive)",1,offer.frameCount,1);
+  const coordinates=[number("Left pixel boundary",0,offer.width-1,0),number("Top pixel boundary",0,offer.height-1,0),number("Right boundary (exclusive)",1,offer.width,offer.width),number("Bottom boundary (exclusive)",1,offer.height,offer.height)];
+  const targets=[],targetBox=el("section",null,"native-form"),targetList=el("div",null,"native-evidence");
+  const producer=el("select"),instruction=el("textarea");producer.setAttribute("aria-label","Enrolled Animation producer");
+  for(const [index,row] of offer.choices.entries()){const o=el("option",row.title||row.action);o.value=index;producer.append(o);}
+  instruction.placeholder="Describe the precise change within these frames and this region";instruction.setAttribute("aria-label","Requested animation correction");
+  let busy=false,preview=null,selected=false,start=null,generation=0,controller=null;
+  const rect=()=>coordinates.map(row=>Number(row[1].value));
+  const valid=()=>{const r=rect();return r.every(Number.isSafeInteger)&&r[0]>=0&&r[1]>=0&&r[0]<r[2]&&r[1]<r[3]&&r[2]<=offer.width&&r[3]<=offer.height;};
+  const paint=()=>{if(!preview)return;const ctx=canvas.getContext("2d");ctx.putImageData(preview,0,0);if(selected&&valid()){
+    const [x,y,z,w]=rect();ctx.strokeStyle="#ffb550";ctx.lineWidth=2;ctx.strokeRect(x*canvas.width/offer.width,y*canvas.height/offer.height,(z-x)*canvas.width/offer.width,(w-y)*canvas.height/offer.height);}};
+  const pick=e=>{const r=canvas.getBoundingClientRect();return [Math.max(0,Math.min(offer.width-1,Math.floor((e.clientX-r.left)*offer.width/r.width))),Math.max(0,Math.min(offer.height-1,Math.floor((e.clientY-r.top)*offer.height/r.height)))];};
+  canvas.onpointerdown=e=>{if(!preview||busy)return;start=pick(e);canvas.setPointerCapture(e.pointerId);};
+  canvas.onpointermove=e=>{if(!start)return;const p=pick(e),r=[Math.min(start[0],p[0]),Math.min(start[1],p[1]),Math.max(start[0],p[0])+1,Math.max(start[1],p[1])+1];coordinates.forEach((v,i)=>v[1].value=r[i]);selected=true;paint();};
+  canvas.onpointerup=e=>{if(!start)return;canvas.onpointermove(e);start=null;};
+  canvas.onpointercancel=()=>{start=null;};
+  for(const [,input] of coordinates)input.oninput=()=>{selected=true;paint();};
+  const previewFrame=async()=>{const index=Number(frame.value)-1;if(!Number.isSafeInteger(index)||index<0||index>=offer.frameCount){note.textContent="Select a frame in the actual retained sequence.";return;}
+    const g=++generation;controller?.abort();controller=new AbortController();preview=null;canvas.width=1;canvas.height=1;
+    try{const p=await rpc("nativeRetainedAnimationCorrection",{...nativePin(card),operation:"preview",object:card.id,frame:index,maxEdge:256},controller.signal);
+      if(g!==generation||!dialog.open)return;
+      if(p.namespace!==offer.namespace||p.revision!==offer.revision||p.object!==offer.object||p.frame!==index||p.sourceExtent?.[0]!==offer.width||p.sourceExtent?.[1]!==offer.height||!Number.isSafeInteger(p.width)||!Number.isSafeInteger(p.height)||p.width<1||p.height<1||p.width>256||p.height>256||p.argb?.length!==p.width*p.height)throw new Error("Native animation preview identity or extent changed.");
+      canvas.width=p.width;canvas.height=p.height;const pixels=new Uint8ClampedArray(p.argb.length*4);
+      p.argb.forEach((v,i)=>{pixels[i*4]=(v>>>16)&255;pixels[i*4+1]=(v>>>8)&255;pixels[i*4+2]=v&255;pixels[i*4+3]=v>>>24;});
+      preview=new ImageData(pixels,p.width,p.height);paint();note.textContent="Native sample preview, frame "+(index+1)+" of "+offer.frameCount+". Drag to select a region, or choose exact pixel boundaries.";
+    }catch(e){if(e.name!=="AbortError"&&g===generation)note.textContent=e.message;}};
+  let pointGeneration=0,pointController=null,pointRows=[],pointFrame=null,pointNext=null;
+  if(offer.kinematicSupported===true){
+    const select=el("select"),pointNote=el("p","Inspect actual solved point coordinates for a preview frame strictly inside your selected frame cuts.","caption");
+    select.setAttribute("aria-label","Actual native region and point");
+    const numeric=(label)=>{const row=el("label",label),input=el("input");input.type="number";input.step="any";row.append(input);return [row,input];};
+    const values=["Target x (px)","Target y (px)","Target velocity x (px/s)","Target velocity y (px/s)","Positive soft weight"].map(numeric);
+    const show=()=>{const p=pointRows[Number(select.value)];if(!p)return;
+      [...p.position,...p.velocity].forEach((value,i)=>values[i][1].value=value);values[4][1].value="";
+      pointNote.textContent="Actual point "+p.region+" / "+p.point+" at sample "+(p.frame+1)+". "+(p.actuator?"Enrolled actuator maximum "+p.actuator.maximumForce+" "+p.actuator.forceUnit+"; position tolerance "+p.actuator.positionTolerance+" px; velocity tolerance "+p.actuator.velocityTolerance+" px/s.":"Exact authored bounds enforced by native solver.");
+    };
+    select.onchange=show;
+    const load=async(after)=>{const index=Number(frame.value)-1;
+      if(!Number.isSafeInteger(index)||index<0||index>=offer.frameCount){pointNote.textContent="Choose an actual frame.";return;}
+      if(after!==0&&index!==pointFrame){pointNote.textContent="The frame changed. Read the first page again.";return;}
+      const g=++pointGeneration;pointController?.abort();pointController=new AbortController();pointRows=[];select.replaceChildren();pointNote.textContent="Reading actual solved Motion points…";
+      try{
+        const page=await rpc("nativeRetainedAnimationCorrection",{...nativePin(card),operation:"points",object:card.id,frame:index,after,limit:32},pointController.signal);
+        if(g!==pointGeneration||!dialog.open)return;
+        if(page.namespace!==offer.namespace||page.revision!==offer.revision||page.object!==offer.object||page.frame!==index||!Array.isArray(page.points))throw Error("Actual retained point authority changed.");
+        pointFrame=index;pointNext=page.next;pointRows=page.points.filter(p=>p.anchor!==true&&p.selectable!==false);
+        pointRows.forEach((p,i)=>{const option=el("option",p.region+" / point "+p.point);option.value=i;select.append(option);});
+        if(pointRows.length){show();}else pointNote.textContent="No selectable soft point in this page. Authored anchors remain protected.";
+      }catch(problem){if(problem.name!=="AbortError"&&g===pointGeneration)pointNote.textContent=problem.message;}
+    };
+    const refresh=()=>{targetList.replaceChildren(...targets.map((p,i)=>{const row=el("div",null,"actions");row.append(el("span",p.region+" / point "+p.point+" / frame "+(p.frame+1)+" → "+p.position.join(", ")),button("Remove",()=>{targets.splice(i,1);refresh();}));return row;}));};
+    const add=button("Add actual point target",()=>{const p=pointRows[Number(select.value)],a=Number(first.value)-1,z=Number(last.value);
+      const numbers=values.map(row=>Number(row[1].value));
+      if(!p||pointFrame!==Number(frame.value)-1||p.frame<=a||p.frame>=z||values.some(row=>!row[1].value.trim())||!numbers.every(Number.isFinite)||numbers[4]<=0||targets.length>=64){
+        pointNote.textContent="Inspect an actual non-anchor point strictly inside the frame cuts; enter all finite targets and a positive weight.";return;}
+      if(targets.some(row=>row.region===p.region&&row.point===p.point&&row.frame===p.frame)){pointNote.textContent="Remove the previous target for this exact point and frame first.";return;}
+      targets.push({region:p.region,point:p.point,frame:p.frame,position:numbers.slice(0,2),velocity:numbers.slice(2,4),weight:numbers[4]});refresh();
+    });
+    targetBox.append(el("h3",offer.targetsRequired?"Required native Motion point targets":"Optional native Motion point targets"),button("Read actual points",()=>load(0)),button("Next point page",()=>{if(pointNext!=null)load(pointNext);else pointNote.textContent="End of actual point pages.";}),select,...values.map(row=>row[0]),add,pointNote,targetList);
+  }
+  const close=()=>{generation++;pointGeneration++;controller?.abort();pointController?.abort();dialog.close();dialog.remove();};
+  const apply=button("Correct selected frames",async node=>{const a=Number(first.value)-1,z=Number(last.value);
+    if(busy||!preview||!selected||!valid()||!Number.isSafeInteger(a)||!Number.isSafeInteger(z)||a<0||a>=z||z>offer.frameCount||!instruction.value.trim()){
+      note.textContent="Inspect a frame, select a region and an exact frame interval, and describe the change.";return;}
+    if(offer.targetsRequired&&!targets.length){note.textContent="Select at least one actual eligible Motion target in this interval.";return;}
+    if(targets.some(p=>p.frame<=a||p.frame>=z)){note.textContent="All selected native point targets must remain strictly inside the frame cuts.";return;}
+    busy=true;node.disabled=true;const choice=offer.choices[Number(producer.value)];
+    try{const result=await rpc("nativeRetainedAnimationCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,firstFrame:a,lastFrameExclusive:z,rect:rect(),instruction:instruction.value.trim(),kinematicTargets:targets,...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
+      const durable=result.protocol==="asterion.action-task/1";
+      if(!result.correction||result.correction.source!==card.id||durable!==(choice.execution==="task")||
+        durable&&!result.task?.id||!durable&&!result.animationCorrectionEvidence)throw new Error("No actual scoped native correction execution or owned verification returned.");
+      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected animation candidate"));
+      if(!durable)comparison.append(valueView(result.animationCorrectionEvidence));box.append(comparison);await operationOutputs(result,comparison,card,expanded);
+    }catch(problem){busy=false;node.disabled=false;note.textContent=problem.message;}
+  },"primary");
+  controls.append(apply,button("Close",()=>{if(!busy)close();}));
+  panel.append(el("h2","Protected animation correction"),frameLabel,button("Inspect exact frame",previewFrame),stage,note,firstLabel,lastLabel,...coordinates.map(v=>v[0]),targetBox,producer,instruction,
+    el("p",offer.motionBound===true?"The owned Motion solver preserves source authority and checks actual unaffected sample values, not a post-hoc splice. Actual point targets preserve the exact cut states and unselected motion regions.":"The owned producer splices only the admitted frame and region samples. Earlier protected samples remain protected. Visual quality is not yet empirically qualified.","caption"),controls);
+  dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();await previewFrame();
+}
+
+async function retainedSpatialAnimationCorrection(card, offer, box, expanded) {
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),note=el("p",null,"caption"),clock=el("div",null,"native-evidence");
+  const count=offer.intervalCount;
+  if(!Number.isSafeInteger(count)||count<=0||!offer.choices?.length)throw Error("No actual native mechanical intervals.");
+  const number=label=>{const row=el("label",label),node=el("input");node.type="number";node.min=1;node.max=count;node.step=1;node.value=1;row.append(node);return [row,node];};
+  const [firstLabel,first]=number("First mechanical interval"),[lastLabel,last]=number("Last mechanical interval (inclusive)");
+  const producer=el("select"),instruction=el("textarea");producer.setAttribute("aria-label","Enrolled spatial Animation action");
+  offer.choices.forEach((row,index)=>{const option=el("option",row.title||row.action);option.value=index;producer.append(option);});
+  instruction.placeholder="Describe the change within these exact native mechanical intervals";
+  let busy=false,version=0,observed=null,controller=null;
+  const selection=()=>{const a=Number(first.value)-1,z=Number(last.value);if(!Number.isSafeInteger(a)||!Number.isSafeInteger(z)||a<0||a>=z||z>count)throw Error("Select an actual bounded mechanical interval.");return [a,z];};
+  const inspect=async()=>{let a,z;try{[a,z]=selection();}catch(problem){note.textContent=problem.message;return;}
+    const g=++version;observed=null;controller?.abort();controller=new AbortController();clock.replaceChildren(el("p","Reading exact native interval clocks."));
+    const read=async index=>{const p=await rpc("nativeRetainedSpatialAnimationCorrection",{...nativePin(card),operation:"intervals",object:card.id,after:index,limit:1},controller.signal);
+      if(p.namespace!==offer.namespace||p.revision!==offer.revision||p.object!==offer.object||p.intervalCount!==count||p.rows?.length!==1||p.rows[0].index!==index)throw Error("Actual mechanical interval or source changed.");return p.rows[0].clock;};
+    try{const [left,right]=await Promise.all([read(a),read(z-1)]);if(g!==version||!dialog.open)return;
+      observed=[a,z];clock.replaceChildren(el("h3","Exact first and last interval clocks"),valueView(left),valueView(right));note.textContent="";
+    }catch(problem){if(problem.name!=="AbortError"&&g===version)note.textContent=problem.message;}};
+  const close=()=>{version++;controller?.abort();dialog.close();dialog.remove();};
+  const apply=button("Correct selected mechanical intervals",async node=>{let a,z;try{[a,z]=selection();}catch(problem){note.textContent=problem.message;return;}
+    if(busy||!observed||observed[0]!==a||observed[1]!==z||!instruction.value.trim()){note.textContent="Read these exact interval clocks and describe the intended change.";return;}
+    busy=true;node.disabled=true;const choice=offer.choices[Number(producer.value)];
+    try{const result=await rpc("nativeRetainedSpatialAnimationCorrection",{...nativePin(card),operation:"invoke",object:card.id,
+      productionObject:choice.object,action:choice.action,firstStep:a,lastStepExclusive:z,instruction:instruction.value.trim(),
+      ...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
+      const durable=result.protocol==="asterion.action-task/1";
+      if(result.correction?.source!==card.id||durable!==(choice.execution==="task")||durable&&!result.task?.id||!durable&&!result.spatialCorrectionEvidence)throw Error("Actual scoped trajectory correction or owned verification is absent.");
+      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Scoped spatial trajectory candidate"));box.append(comparison);
+      await operationOutputs(result,comparison,card,expanded);
+    }catch(problem){busy=false;node.disabled=false;note.textContent=problem.message;}}, "primary");
+  panel.append(el("h2","Protected spatial trajectory correction"),el("p",count+" mechanical intervals · "+offer.frameCount+" rendered frames. Select mechanical intervals, not frame indices."),
+    firstLabel,lastLabel,button("Read selected native interval clocks",inspect),clock,producer,instruction,
+    el("p","The actual enrolled solver preserves the rest scene, camera, Motion source revisions, unselected intervals and exact cut states. No spatial edit is approximated by a pixel splice.","caption"),
+    note,apply,button("Close",()=>{if(!busy)close();}));
+  dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();await inspect();
 }
 async function animation(card, expanded) {
   const box = el("div"), wrap = el("div", null, "media"), v = card.native, video = items(card).find(m => m.mime?.startsWith("video/")), apng = items(card).find(m => ["image/apng", "image/png"].includes(m.mime));
@@ -477,6 +820,16 @@ async function animation(card, expanded) {
     slider.oninput = () => seek(Number(slider.value)); timeline.append(toggle, button("Previous", () => seek((frame + frames.length - 1) % frames.length)), slider, button("Next", () => seek((frame + 1) % frames.length)), clock); box.append(wrap, timeline); paint(0); retain(() => { playing = false; clearTimeout(timer); }, expanded, card.viewScope);
   } else if (apng) { const node = el("img"); node.alt = card.title; node.src = mediaURL(apng, card); wrap.append(node); box.append(wrap); }
   else { unavailable(wrap, "The native loop or sequence is unavailable in this revision."); box.append(wrap); }
+  const pin=nativePin(card);
+  if(state.file.profile==="E04"&&v.role==="executable.results"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision){
+    try{const offer=await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"prepare",object:card.id,...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
+      if(offer.available)box.append(button("Correct selected frames and region",()=>retainedAnimationCorrection(card,offer,box,expanded)));else if(offer.reason&&v.native2D===true)box.append(el("p",offer.reason,"caption"));
+    }catch(problem){box.append(el("p","Frame correction unavailable: "+problem.message,"caption"));}
+    if(v.native3D===true)try{const offer=await rpc("nativeRetainedSpatialAnimationCorrection",{...pin,operation:"prepare",object:card.id,...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
+      if(offer.available)box.append(button("Correct selected mechanical intervals",()=>retainedSpatialAnimationCorrection(card,offer,box,expanded)));
+      else if(offer.reason)box.append(el("p",offer.reason,"caption"));
+    }catch(problem){box.append(el("p","Spatial correction unavailable: "+problem.message,"caption"));}
+  }
   if (v.phases) box.append(valueView(v.phases)); if (v.contacts) box.append(relationships(v.contacts, card)); return box;
 }
 function relationships(relations, owner) {
@@ -527,20 +880,22 @@ async function motionView(card, expanded) {
   box.append(valueView({ target: v.target || v.targets, effect: v.effect, frame: v.frame, period: v.period, contacts: v.contacts, variation: v.variation, closure: v.closureTolerance })); return box;
 }
 function taxonomy(card) {
+  const draft = methodDraft(card);
   const v = card.native, nodes = new Map([...entries(v.nodes), ...entries(v.entries || v.leaves)]), roots = v.roots || [], box = el("div", null, "card-body"), toolbar = el("div", null, "taxonomy-toolbar"), search = el("input", null, "search"), tree = el("div", null, "taxonomy-tree");
   search.type = "search"; search.placeholder = "Find a branch or concept"; search.setAttribute("aria-label", "Search this methodology taxonomy"); toolbar.append(search); box.append(toolbar, tree);
   function branch(id, chain, query) { if (chain.has(id)) throw new Error("A cyclic taxonomy relationship prevents traversal."); const node = nodes.get(id); if (!node) return null;
     const next = new Set(chain); next.add(id); const children = [...(node.children || []), ...(node.leaves || [])].map(c => branch(c, next, query)).filter(Boolean), matches = !query || [node.name, node.label, node.description, id].filter(Boolean).join(" ").toLocaleLowerCase().includes(query);
     if (!matches && !children.length) return null;
-    if (node.children || node.leaves || node.kind === "branch") { const item = el("details"); item.open = Boolean(query); item.append(el("summary", node.name || node.label || id), button("Select this branch", () => { state.task.selections.push({ branch: id, kind: "constrained", value: id }); return selectFeature(card, id); }, "taxonomy-leaf"), ...children); return item; }
-    const leaf = button(node.name || node.label || id, async b => { const current = state.task.selections.findIndex(s => s.leaf === id); if (current >= 0) state.task.selections.splice(current, 1); else state.task.selections.push({ leaf: id, kind: "fixed", value: id }); b.setAttribute("aria-pressed", String(current < 0)); await selectFeature(card, id); }, "taxonomy-leaf"); leaf.setAttribute("aria-pressed", String(state.task.selections.some(s => s.leaf === id))); return leaf;
+    if (node.children || node.leaves || node.kind === "branch") { const item = el("details"); item.open = Boolean(query); item.append(el("summary", node.name || node.label || id), button("Select this branch", () => { draft.selected = true; draft.selections.push({ kind: "constrained", value: id }); return selectFeature(card, id); }, "taxonomy-leaf"), ...children); return item; }
+    const leaf = button(node.name || node.label || id, async b => { const current = draft.selections.findIndex(s => s.kind === "fixed" && s.value === id); draft.selected = true; if (current >= 0) draft.selections.splice(current, 1); else draft.selections.push({ kind: "fixed", value: id }); b.setAttribute("aria-pressed", String(current < 0)); await selectFeature(card, id); }, "taxonomy-leaf"); leaf.disabled = node.eligible === false || (v.excludedLeaves || []).includes(id); leaf.setAttribute("aria-pressed", String(draft.selections.some(s => s.kind === "fixed" && s.value === id))); return leaf;
   }
-  const render = () => tree.replaceChildren(...roots.map(id => branch(id, new Set(), search.value.toLocaleLowerCase().trim())).filter(Boolean)); search.oninput = render; render(); toolbar.append(button("Wildcard ×", () => { state.task.selections.push({ wildcard: true, kind: "wildcard", value: "X" }); status("A wildcard was added to the current construction request."); })); return box;
+  const render = () => tree.replaceChildren(...roots.map(id => branch(id, new Set(), search.value.toLocaleLowerCase().trim())).filter(Boolean)); search.oninput = render; render(); toolbar.append(button("Wildcard ×", () => { draft.selected = true; draft.selections.push({ kind: "wildcard", value: "X" }); status("A wildcard was added to the current construction request."); })); return box;
 }
 function controls(card) {
+  const draft = methodDraft(card);
   const source = Array.isArray(card.native) ? card.native : card.native.controls || [card.native]; const box = el("div", null, "card-body"); for (const control of Array.isArray(source) ? source : Object.entries(source).map(([id, value]) => ({ id, ...value }))) {
-    const row = el("div", null, "control"), label = el("label", control.title || control.name || control.id), input = el("input"), output = el("output"); input.type = "range"; input.min = -100; input.max = 100; input.step = 1; input.value = state.task.controls[control.id] ?? 0; input.setAttribute("aria-label", label.textContent); output.textContent = input.value;
-    input.oninput = () => { state.task.controls[control.id] = Number(input.value); output.textContent = input.value; }; row.append(label, input, output); box.append(row); if (control.description) box.append(el("p", control.description, "copy"));
+    const row = el("div", null, "control"), label = el("label", control.title || control.name || control.id), input = el("input"), output = el("output"); input.type = "range"; input.min = -100; input.max = 100; input.step = 1; input.value = draft.controls[control.id] ?? 0; input.setAttribute("aria-label", label.textContent); output.textContent = input.value;
+    input.oninput = () => { draft.controls[control.id] = Number(input.value); output.textContent = input.value; }; row.append(label, input, output); box.append(row); if (control.description) box.append(el("p", control.description, "copy"));
   } return box;
 }
 async function textView(card) {
@@ -548,22 +903,68 @@ async function textView(card) {
     toolbar = el("div", null, "view-controls"), position = el("output"), selected = el("output", null, "caption"), scope = card.viewScope;
   navigation.setAttribute("aria-label", "Written work structure"); text.tabIndex = 0; text.setAttribute("aria-label", "Actual authored text; select a passage");
   position.setAttribute("aria-live", "polite"); selected.setAttribute("aria-live", "polite"); let page = null, generation = 0, selectionTicket = 0;
+  let correctionSelection = null;
+  const correctionForm = el("section",null,"production-form"), corrections = el("div",null,"operation-result");
+  const correct = button("Correct selected text",async node=>{
+    if(!correctionSelection)return;
+    const captured=correctionSelection, ticket=selectionTicket, revision=generation;node.disabled=true;
+    try{
+      const prepared=await rpc("nativeText",{...captured.request,prepareRevision:true},request.signal);
+      if(scope.disposed||ticket!==selectionTicket||revision!==generation)return;
+      if(JSON.stringify(prepared.selection)!==JSON.stringify(captured.selection))throw new Error("The native correction no longer points to the exact selected passage.");
+      const choices=prepared.revisionChoices||[];
+      if(!choices.length)throw new Error("No compatible protected Writing action is available.");
+      const choose=el("select"), fields=el("div"), quote=el("p",captured.selection.textRange.text,"copy");
+      choose.setAttribute("aria-label","Native Writing operation");
+      for(const [index,choice] of choices.entries()){const option=el("option",(choice.title||"Writing")+" · "+words(choice.action));option.value=String(index);choose.append(option);}
+      const show=()=>{
+        fields.replaceChildren();
+        const d=choices[Number(choose.value)], defaults=d.inputDefaults||{}, fixed=d.fixedInputs||{}, roles=d.contract?.inputs||{};
+        if(JSON.stringify(d.selection)!==JSON.stringify(captured.selection)||fixed.documentAction!=="revise-selected")throw new Error("The prepared task does not bind the actual selected source.");
+        const parameters={...defaults}, instruction=el("textarea",null,"task-instructions");
+        instruction.placeholder=d.instructionPlaceholder||"Describe the change to this selected passage.";instruction.setAttribute("aria-label","Selected text correction");
+        fields.append(taskParameters((d.parameterControls||[]).filter(p=>!Object.hasOwn(fixed,p.id)),parameters),instruction,
+          button("Correct",async submit=>{
+            validateTaskFields(fields);if(!instruction.value.trim())throw new Error("Describe the change to the selected passage.");
+            submit.disabled=true;
+            try{
+              const inputs={...defaults,...parameters,instruction:instruction.value,...fixed};
+              const bound=Object.fromEntries(Object.keys(roles).filter(key=>Object.hasOwn(inputs,key)).map(key=>[key,inputs[key]]));
+              const result=await rpc("derivativeTask",{namespace:d.namespace,revision:d.revision,operation:"start",object:d.object,
+                action:d.action,inputs:bound,selection:d.selection});
+              if(result.protocol!=="asterion.action-task/1"||!result.task?.id)throw new Error("No durable correction task was admitted.");
+              correctionForm.replaceChildren();
+              await durableTask(result,corrections,card,true);
+            }finally{submit.disabled=false;}
+          },"primary"));
+      };
+      choose.onchange=()=>show();correctionForm.replaceChildren(el("h3","Correct selected text"),quote,
+        el("p","The original remains retained. The owned document producer protects unselected source text.","caption"),choose,fields,
+        button("Cancel",()=>correctionForm.replaceChildren()));show();
+    }finally{if(!scope.disposed&&ticket===selectionTicket&&revision===generation)node.disabled=false;}
+  });
+  correct.hidden=true;correct.disabled=true;
   const request = new AbortController(); retain(() => request.abort(), false, scope);
   const scalars = value => { let count = 0; for (const _ of value) count++; return count; };
   const boundary = (value, offset) => !(offset > 0 && offset < value.length && value.charCodeAt(offset) >= 0xdc00 && value.charCodeAt(offset) <= 0xdfff && value.charCodeAt(offset - 1) >= 0xd800 && value.charCodeAt(offset - 1) <= 0xdbff);
   const select = async (start, end) => {
     if (!page || start === end || !boundary(page.text, start) || !boundary(page.text, end)) return;
     const captured = page, ticket = ++selectionTicket, revision = generation;
-    const result = await rpc("nativeText", { ...nativePin(card), operation: "select", object: card.id, textPath: captured.textPath,
+    correct.disabled=true;correctionSelection=null;correctionForm.replaceChildren();
+    const selectionRequest={ ...nativePin(card), operation: "select", object: card.id, textPath: captured.textPath,
       sha256: captured.sha256, start: captured.start + scalars(captured.text.slice(0, start)), end: captured.start + scalars(captured.text.slice(0, end)),
-      text: captured.text.slice(start, end) }, request.signal);
+      text: captured.text.slice(start, end) };
+    const result = await rpc("nativeText",selectionRequest,request.signal);
     if (scope.disposed || revision !== generation || ticket !== selectionTicket) return;
     state.selection = { ...result.selection, ...nativePin(card) }; state.card = card; selectionCaption();
     selected.textContent = `Selected ${result.selection.textRange.end - result.selection.textRange.start} characters`;
+    if(result.retainedCorrectionAvailable){correctionSelection={request:selectionRequest,selection:result.selection};correct.hidden=false;correct.disabled=false;}
+    else correct.hidden=true;
     await showContext(card, { selectedText: result.selection.textRange.text, semanticLinks: result.selection.textRange.links });
   };
   const read = async changes => {
     const ticket = ++generation; selectionTicket++;
+    correctionSelection=null;correct.disabled=true;correct.hidden=true;correctionForm.replaceChildren();
     const q = { ...nativePin(card), operation: "read", object: card.id, maximumCharacters: 8192, structureLimit: 32,
       ...(page ? { textPath: page.textPath, sha256: page.sha256, start: page.start, structureAfter: page.structureAfter || 0 } : {}), ...changes };
     if (changes?.textPath && changes.textPath !== page?.textPath) delete q.sha256;
@@ -586,7 +987,7 @@ async function textView(card) {
   text.addEventListener("pointerup", selectionChanged); text.addEventListener("keyup", selectionChanged);
   const previous = button("Previous passage", () => read({ start: Math.max(0, page.start - 8192) })), next = button("Next passage", () => read({ start: page.next }));
   toolbar.append(previous, position, next, button("Select displayed passage", () => select(0, page.text.length)));
-  box.append(navigation, toolbar, text, selected); await read({ start: 0 }); return box;
+  box.append(navigation, toolbar, text, selected,correct,correctionForm,corrections); await read({ start: 0 }); return box;
 }
 async function identity(card, expanded) {
   const box = el("div", null, "card-body"), list = el("dl", null, "identity-data"); for (const key of ["name", "species", "transformation", "series", "personality", "lore", "powers", "status", "taxonomy"]) if (card.native[key] !== undefined) list.append(el("dt", words(key)), el("dd", display(card.native[key]))); box.append(list);
@@ -702,7 +1103,7 @@ async function musicGrammar(card, expanded) {
   const action = card.actions?.["Audition composition"];
   if (action?.state === "bound") { const parameters = {}, output = el("div", null, "operation-result"); box.append(nativeProducer(card), taskParameters(era.parameterControls, parameters));
     box.append(button("Construct and hear an original passage", async node => { node.disabled = true;
-      try { for (const name of ["bars", "tonic", "ticksPerBeat", "tempoBeatsPerMinute"]) if (!Number.isFinite(parameters[name])) throw new Error(`Set ${words(name)} using this era's native musical units.`);
+      try { validateTaskFields(box);for (const name of ["bars", "tonic", "ticksPerBeat", "tempoBeatsPerMinute"]) if (!Number.isFinite(parameters[name])) throw new Error(`Set ${words(name)} using this era's native musical units.`);
         const offer = card.taskProducer; if (!offer) throw new Error("Attach and select a Sound executable with the native score role.");
         const producer = { namespace: offer.namespace, revision: offer.revision, operation: offer.operation, constructionRole: offer.constructionRole,
           inputs: producerInputs(offer, { inputs: {}, parameters }), ...(offer.lease ? { lease: offer.lease, lease_epoch: offer.lease_epoch, generation: offer.generation } : {}), ...(offer.binding ? { binding: offer.binding } : {}) },
@@ -714,25 +1115,35 @@ async function musicGrammar(card, expanded) {
   }
   return box;
 }
-async function invoke(card, action, inputs = {}) {
+async function invoke(card, action, inputs = {}, captured = null) {
   if (action.state !== "bound") throw new Error("The selected operation is not available in this file.");
   if (["nativeCreator", "nativeCollection"].includes(action.binding?.hostOperation)) return creatorForm(card, action, inputs);
+  const name = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
   const declaration = native(action.declaration) || {}, creative = (action.mode || action.binding?.mode || declaration.mode) === "creative",
     resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
-  const availableInputs = { ...(card.native?.inputDefaults || {}), ...(declaration.inputDefaults || {}), ...(declaration.requestDefaults || {}), ...(action.binding?.requestDefaults || {}), ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs,
-    selections: state.task.selections, controls: state.task.controls, nativeInputs: state.task.inputs, task: state.task };
+  const task = captured?.task || taskFor(card, name), selection = captured ? captured.selection : state.selection;
+  const fixed = captured?.fixed || action.binding?.inputs || {};
+  const roles = captured?.contract?.inputs || (resumable ? declaration.requestContract?.inputs : declaration.contract?.inputs);
+  const availableInputs = { ...(card.native?.inputDefaults || {}), ...(declaration.inputDefaults || {}), ...(declaration.requestDefaults || {}), ...(action.binding?.requestDefaults || {}),
+    ...(captured?.defaults || {}), ...task.parameters, ...inputs };
+  // Supply these optional typed roles only if the action's actual contract
+  // declares them, or the native request defaults already own that role.
+  for (const [key, value] of Object.entries({selections:task.selections, controls:task.controls, nativeInputs:task.inputs, task})) {
+    if (!Object.hasOwn(inputs,key) && (roles ? Object.hasOwn(roles,key) : Object.hasOwn(availableInputs,key))) availableInputs[key] = value;
+  }
+  for (const [key, value] of Object.entries(fixed)) {
+    if (Object.hasOwn(inputs,key) && JSON.stringify(inputs[key]) !== JSON.stringify(value)) throw new Error("The request conflicts with signed input "+words(key));
+    availableInputs[key] = value;
+  }
+  const boundInputs = roles ? Object.fromEntries(Object.keys(roles).filter(key => Object.hasOwn(availableInputs,key)).map(key => [key,availableInputs[key]])) : availableInputs;
   if (resumable) {
-    const name = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
     if (!name) throw new Error("This task action is not bound to the selected native object.");
     return rpc("derivativeTask", { ...nativePin(card), operation: "start", object: card.id, action: name,
-      inputs: availableInputs, selection: state.selection, taskContext: state.task });
+      inputs: boundInputs, selection, taskContext: task });
   }
-  const roles = declaration.contract?.inputs, boundInputs = roles ? Object.fromEntries(Object.keys(roles).filter(name => Object.hasOwn(availableInputs, name)).map(name => [name, availableInputs[name]])) : availableInputs;
-  const actionName = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
-  const result = actionName
-    ? await rpc("derivativeAction", { ...nativePin(card), operation: "invoke", object: card.id, action: actionName,
-      inputs: boundInputs, selection: state.selection, task: state.task })
-    : await rpc("derivativeInvoke", { ...nativePin(card), object: card.id, operation: action.operation, creative, inputs: boundInputs, selection: state.selection, task: state.task });
+  const result = name
+    ? await rpc("derivativeAction", { ...nativePin(card), operation: "invoke", object: card.id, action: name, inputs: boundInputs, selection, task })
+    : await rpc("derivativeInvoke", { ...nativePin(card), object: card.id, operation: action.operation, creative, inputs: boundInputs, selection, task });
   if (card.handle.namespace === state.file.namespace && result.revision && result.revision !== state.file.revision) await load(); return result;
 }
 async function contextualAction(card, action) {
@@ -760,25 +1171,25 @@ function acceptsInput(slot, file) {
   const types = slot.acceptedMimeTypes || slot.mimeTypes || [], extensions = slot.extensions || [];
   return types.some(type => type === file.type || type.endsWith("/*") && file.type?.startsWith(type.slice(0, -1))) || extensions.some(ext => file.name?.toLocaleLowerCase().endsWith(ext.startsWith(".") ? ext.toLocaleLowerCase() : "." + ext.toLocaleLowerCase()));
 }
-function inputSlot(slot, card) {
+function inputSlot(slot, card, task) {
   const box = el("section", null, "native-input-slot"), title = el("h3", slot.label || words(slot.id)), list = el("div", null, "input-assets"), field = el("input"), message = el("output"), target = el("div", null, "input-drop-target");
   if (!slot.id || !(slot.acceptedMimeTypes?.length || slot.mimeTypes?.length || slot.extensions?.length)) throw new Error("This operation has an incomplete native input declaration.");
   field.type = "file"; field.multiple = slot.multiple === true; field.accept = [...(slot.acceptedMimeTypes || slot.mimeTypes || []), ...(slot.extensions || []).map(ext => ext.startsWith(".") ? ext : "." + ext)].join(","); field.hidden = true;
-  state.task.inputs[slot.id] ||= [];
-  const render = () => { list.replaceChildren(); for (const [index, handle] of state.task.inputs[slot.id].entries()) { const row = el("article", null, "input-asset"), details = el("div");
+  task.inputs[slot.id] ||= [];
+  const render = () => { list.replaceChildren(); for (const [index, handle] of task.inputs[slot.id].entries()) { const row = el("article", null, "input-asset"), details = el("div");
     details.append(el("strong", handle.filename || handle.label || slot.label), el("span", `${handle.mime} · ${(handle.size / 1048576).toFixed(2)} MiB`, "caption"));
     if (handle.mime?.startsWith("image/")) { const image = el("img"); image.src = mediaURL(handle, { handle }); image.alt = handle.filename || slot.label; row.append(image); }
     else if (handle.mime?.startsWith("audio/")) { const audio = el("audio"); audio.controls = true; audio.preload = "metadata"; audio.src = mediaURL(handle, { handle }); row.append(audio); }
-    row.append(details, button("Remove from task", () => { state.task.inputs[slot.id].splice(index, 1); render(); })); list.append(row); } };
+    row.append(details, button("Remove from task", () => { task.inputs[slot.id].splice(index, 1); render(); })); list.append(row); } };
   const importFiles = async files => { const selected = Array.from(files); if (!selected.length) return;
     if (!slot.multiple && selected.length !== 1) throw new Error(`${slot.label || words(slot.id)} accepts one file.`);
-    if (slot.maximumItems && selected.length + (slot.multiple ? state.task.inputs[slot.id].length : 0) > slot.maximumItems) throw new Error(`This input accepts at most ${slot.maximumItems} files.`);
+    if (slot.maximumItems && selected.length + (slot.multiple ? task.inputs[slot.id].length : 0) > slot.maximumItems) throw new Error(`This input accepts at most ${slot.maximumItems} files.`);
     for (const file of selected) { if (!acceptsInput(slot, file)) throw new Error(`${file.name} does not match the declared native input types.`); if (slot.maxBytes && file.size > slot.maxBytes) throw new Error(`${file.name} exceeds this input's declared resource limit.`); }
     const imported = []; target.setAttribute("aria-busy", "true");
     try { for (const file of selected) { message.textContent = `Importing ${file.name}…`; const response = await fetch("/import", { method: "POST", headers: { "X-Asterion": token, "X-Filename": encodeURIComponent(file.name), "Content-Type": file.type || "application/octet-stream" }, body: file }), body = await response.json();
       if (!response.ok || !body.ok) throw new Error(body.message || "The input file could not be imported."); const handle = body.result;
       if (!handle?.namespace || !handle.revision || !handle.object || !handle.resource || !handle.sha256) throw new Error("The imported resource has no exact native identity."); imported.push(handle); }
-      state.task.inputs[slot.id] = slot.multiple ? [...state.task.inputs[slot.id], ...imported] : imported; message.textContent = `${imported.length} ${imported.length === 1 ? "input is" : "inputs are"} ready for this task.`; render();
+      task.inputs[slot.id] = slot.multiple ? [...task.inputs[slot.id], ...imported] : imported; message.textContent = `${imported.length} ${imported.length === 1 ? "input is" : "inputs are"} ready for this task.`; render();
     } finally { target.removeAttribute("aria-busy"); } };
   field.onchange = () => { importFiles(field.files).catch(error); field.value = ""; };
   target.append(button(slot.chooseLabel || "Choose file", () => field.click()), el("span", "or drop a matching file here", "copy")); target.tabIndex = 0;
@@ -786,20 +1197,34 @@ function inputSlot(slot, card) {
   target.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); field.click(); } };
   box.append(title); if (slot.description) box.append(el("p", slot.description, "copy")); box.append(field, target, message, list); render(); return box;
 }
-function taskParameters(declarations, parameters = state.task.parameters) {
+function taskParameters(declarations, parameters = {}) {
   const box = el("div", null, "task-parameters");
   for (const declaration of declarations || []) { if (!declaration.id) continue; const row = el("label", declaration.label || words(declaration.id)); let field;
     if (declaration.options) { field = el("select"); for (const option of declaration.options) { const choice = el("option", option.label || display(option.value ?? option)); choice.value = JSON.stringify(option.value ?? option); field.append(choice); }
       if (parameters[declaration.id] !== undefined || declaration.default !== undefined) field.value = JSON.stringify(parameters[declaration.id] ?? declaration.default);
       field.onchange = () => parameters[declaration.id] = JSON.parse(field.value);
     } else if (declaration.type === "number" || declaration.type === "integer") { field = el("input"); field.type = "number"; if (declaration.minimum !== undefined) field.min = declaration.minimum; if (declaration.maximum !== undefined) field.max = declaration.maximum; field.step = declaration.step || (declaration.type === "integer" ? 1 : "any"); field.value = parameters[declaration.id] ?? declaration.default ?? "";
-      field.oninput = () => { if (field.checkValidity() && field.value !== "") parameters[declaration.id] = Number(field.value); else delete parameters[declaration.id]; }; }
+      field.required = !declaration.nullable;
+      let range=null;const lo=declaration.minimum,hi=declaration.maximum;
+      const update=()=>{const valid=field.checkValidity()&&field.value!==""&&Number.isFinite(field.valueAsNumber);
+        if(valid)parameters[declaration.id]=field.valueAsNumber;else if(declaration.nullable&&field.value==="")parameters[declaration.id]=null;else delete parameters[declaration.id];
+        if(range){range.disabled=!valid;if(valid)range.value=field.value;}};
+      if(Number.isFinite(lo)&&Number.isFinite(hi)&&hi>lo&&Number.isFinite(hi-lo)){
+        range=el("input");range.type="range";range.min=lo;range.max=hi;range.step=field.step;range.setAttribute("aria-label",(declaration.label||words(declaration.id))+" visual adjustment");
+        range.oninput=()=>{field.value=range.value;update();};row.append(range);
+      }
+      field.oninput=update;update(); }
     else if (declaration.type === "boolean") { field = el("input"); field.type = "checkbox"; field.checked = parameters[declaration.id] ?? declaration.default ?? false; field.onchange = () => parameters[declaration.id] = field.checked; }
-    else if (declaration.type === "text") { field = el("input"); field.type = "text"; field.value = parameters[declaration.id] ?? declaration.default ?? ""; field.oninput = () => parameters[declaration.id] = field.value; }
+    else if (declaration.type === "text") { field = el(declaration.multiline ? "textarea" : "input"); if (!declaration.multiline) field.type = "text"; field.value = parameters[declaration.id] ?? declaration.default ?? ""; field.oninput = () => { const tooLong=declaration.maximumCharacters!=null&&[...field.value].length>declaration.maximumCharacters; field.setCustomValidity(tooLong?"Exceeds the native text extent.":""); parameters[declaration.id] = declaration.nullable&&field.value===""?null:field.value; }; }
     else continue;
     if (declaration.default !== undefined && parameters[declaration.id] === undefined) parameters[declaration.id] = declaration.default;
     row.append(field); if (declaration.units) row.append(el("span", declaration.units, "caption")); box.append(row);
   } return box;
+}
+function validateTaskFields(root){
+  for(const field of root.querySelectorAll(".task-parameters input,.task-parameters select,.task-parameters textarea")){
+    if(!field.disabled&&!field.reportValidity())throw new Error("Complete the selected native operation controls before continuing.");
+  }
 }
 async function creatorForm(card, action, supplied = {}) {
   const name = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
@@ -826,7 +1251,7 @@ async function creatorForm(card, action, supplied = {}) {
     const finish = value => { if (!settled) { settled = true; dialog.close(); dialog.remove(); resolve(value); } };
     controls.append(button("Start construction", async node => {
       node.disabled = true;
-      try { const result = await rpc("derivativeAction", { ...nativePin(card), operation: "invoke", object: card.id, action: name,
+      try { validateTaskFields(form);const result = await rpc("derivativeAction", { ...nativePin(card), operation: "invoke", object: card.id, action: name,
           inputs: { ...values, instruction: instructions.value }, selection: state.selection }); finish(result); }
       catch (problem) { node.disabled = false; error(problem); }
     }, "primary"), button("Close", () => finish({ state: "cancelled", canonicalWrite: false })));
@@ -842,12 +1267,25 @@ async function durableCreator(initial, box, owner, expanded, automaticallyRun = 
   let latest = initial, live = true, running = false, stopping = false, opened = "";
   const scope = owner?.viewScope; retain(() => { live = false; stopping = true; }, expanded, scope);
   const terminal = phase => ["complete", "rejected", "cancelled"].includes(phase);
-  const request = operation => rpc("nativeCreator", { operation, job: id, consumerRevision: initial.producerRevision });
+  const promotion=initial.promotion;
+  const request = async operation => {
+    const value=promotion?await rpc("nativeOriginalCharacter",{operation,namespace:promotion.selection.namespace,revision:promotion.selection.revision,
+      expected:promotion.selection.revision,selection:promotion.selection,route:promotion.route,identity:promotion.identity}):
+      await rpc("nativeCreator", { operation, job: id, consumerRevision: initial.producerRevision });
+    if(operation!=="preview"&&value.job!==id)throw new Error("The returned construction job changed.");
+    if(promotion&&(value.promotion?.route!==promotion.route||value.promotion?.identity!==promotion.identity||
+      Object.keys(promotion.selection).some(key=>value.promotion?.selection?.[key]!==promotion.selection[key])))throw new Error("The selected original Character job changed.");
+    return value;
+  };
   const draw = async value => {
     latest = value; if (!live) return;
     status.textContent = `${words(value.phase || "pending")} · ${words(value.derivative || "file")} · checkpoint ${value.sequence ?? 0}`;
     detail.textContent = value.pending ? display(value.pending) : value.published ? "The independently reviewed file has been published." : "Construction, independent native inspection and publication retain separate checkpoints.";
     proceed.disabled = running || terminal(value.phase); pause.disabled = terminal(value.phase); cancel.disabled = terminal(value.phase);
+    preview.disabled = running || !value.previewAvailable;
+    review.replaceChildren();
+    if(value.verification?.witnesses){review.append(el("h4","Independent review"),valueView({verifierNamespace:value.verification.verifierNamespace,verifierRevision:value.verification.verifierRevision,candidateRevision:value.verification.candidateRevision,candidateSha256:value.verification.candidateSha256,independent:value.verification.independent===true,actualExecution:value.verification.actualExecution===true}));for(const [name,witness] of Object.entries(value.verification.witnesses))review.append(el("p",`${words(name)}: ${String(witness.verdict ?? "unknown")}`,"copy"));}
+    if(value.uncertainty!=null){review.append(el("h4","Retained uncertainty"),valueView(value.uncertainty));}
     if (value.phase === "complete" && value.targetFile?.hostView && opened !== value.targetFile.revision) {
       opened = value.targetFile.revision; output.replaceChildren(await embeddedFile(value.targetFile, expanded, scope));
     }
@@ -864,10 +1302,228 @@ async function durableCreator(initial, box, owner, expanded, automaticallyRun = 
     const value = await request(operation === "cancel" ? "cancel" : "inspect"); await draw(value);
     if (live && operation !== "cancel") detail.textContent = "Paused at the last durable construction checkpoint. Continue retains the exact request, source pins and independent policy.";
   };
+  const review=el("section",null,"detail-section");section.insertBefore(review,output);
+  const preview=button("Inspect unpublished candidate",async()=>{if(running||!latest.previewAvailable)return;const handle=await request("preview");if(!live)return;opened="";output.replaceChildren(el("p","Private candidate — not admitted or published.","incomplete-note"),await embeddedFile(handle,expanded,scope));});
   const proceed = button("Continue", run, "primary"), pause = button("Pause", () => interrupt("pause")), cancel = button("Cancel construction", () => interrupt("cancel"));
-  controls.append(proceed, pause, cancel, button("Refresh", async () => draw(await request("inspect")))); await draw(initial);
+  controls.append(proceed, pause, cancel, preview, button("Refresh", async () => draw(await request("inspect")))); await draw(initial);
   if (automaticallyRun && live && !terminal(latest.phase)) run().catch(error);
 }
+
+/** E09 owner review is a contextual Laboratory workspace, not a taxonomy
+ * destination. All durable state and identity decisions remain in WP07. */
+function researchScope(file, capability) {
+  const pin = nativePin(file);
+  if (file.profile !== "E09" || capability?.protocol !== "asterion.research-view/1" || capability.available !== true ||
+      capability.namespace !== pin.namespace || capability.revision !== pin.revision || pin.outputView || pin.hostView)
+    return null;
+  return { namespace: pin.namespace, revision: pin.revision, ownerSubmission: capability.ownerSubmission === true,
+    canonicalAdmission: capability.canonicalAdmission === true };
+}
+function researchRequest(scope, run, operation, fields = {}) {
+  const allowed = new Set(["start","inspect","advance","review","continueResearch","select","placement","submit","admit","cancel"]);
+  if (!allowed.has(operation) || !run || typeof run !== "string") throw new Error("Unbound native research operation.");
+  // A browser never submits host receipts, paths, discovery contents, keys
+  // or K07 mutation payloads. Those belong to the authorized opening host.
+  return rpc("nativeResearch", { ...fields, operation, run, namespace: scope.namespace, consumerRevision: scope.revision }).then(value => {
+    if (value.protocol !== "asterion.native-research/1" || value.run !== run || !Number.isSafeInteger(value.sequence) || value.sequence < 0)
+      throw new Error("Actual retained research checkpoint does not match this run.");
+    return value;
+  });
+}
+function researchChoice(parent, label, options) {
+  const row=el("label",label,"parameter"), select=el("select");
+  for (const option of options) {const node=el("option",option.label);node.value=String(select.options.length);select.append(node);}
+  row.append(select);parent.append(row);
+  return {node:select,value:()=>options[Number(select.value)]?.value};
+}
+function researchCheck(parent,label) {
+  const row=el("label",null,"parameter"), input=el("input");input.type="checkbox";
+  row.append(input,document.createTextNode(label));parent.append(row);return input;
+}
+function researchModal(title, build) {
+  const dialog=el("dialog",null,"native-creator-form"), pane=el("div",null,"card-body");
+  pane.append(el("h2",title));dialog.append(pane);document.body.append(dialog);
+  const close=()=>{if(dialog.open)dialog.close();dialog.remove();};
+  dialog.addEventListener("cancel",e=>{e.preventDefault();close();});
+  try { build(pane,close,dialog);dialog.showModal(); } catch(problem) {close();throw problem;}
+  return close;
+}
+async function researchPortrait(item, mount, alive) {
+  const source=item?.source,handle=source?.resource;
+  if (!handle?.object || !handle.namespace || !handle.revision || !source.mime?.startsWith("image/") ||
+      !/^[0-9a-f]{64}$/.test(source.sha256) || !Number.isSafeInteger(source.bytes) || source.bytes <= 0)
+    throw new Error("No exact original portrait resource is retained.");
+  const pin=nativePin(handle,handle);
+  const actual=await rpc("nativeQuery",{...pin,operation:"resourceInfo",id:handle.object});
+  if(actual.info?.sha256!==source.sha256||actual.info?.size!==source.bytes||actual.info?.mime!==source.mime)
+    throw new Error("Retained original portrait descriptor changed.");
+  if(!alive())return;
+  const image=el("img",null,"research-portrait");image.alt="Actual retained original portrait";image.loading="lazy";
+  image.src=mediaURL({...handle,resource:handle.object,mime:source.mime},{handle});
+  image.onerror=()=>{if(alive())mount.replaceChildren(el("p","Original image cannot be read with the current source grant.","unavailable"));};
+  mount.replaceChildren(image,el("p",item.identityVerified===true?"Native identity observation recorded; owner review remains separate.":"Unverified original portrait.","caption"));
+}
+function showResearchPortrait(item) {
+  researchModal("Retained original portrait",(pane,close,dialog)=>{
+    const preview=el("div",null,"research-original");pane.append(preview,button("Close",close));
+    preview.textContent="Reading actual original…";researchPortrait(item,preview,()=>dialog.isConnected).catch(problem=>{if(dialog.isConnected)unavailable(preview,problem.message);});
+  });
+}
+function launchResearch(scope, mount) {
+  const pin={...scope};
+  researchModal("Series and character research",(pane,close,dialog)=>{
+    const mode=researchChoice(pane,"Research objective",[{label:"Investigate a new series",value:"add-series"},{label:"Update characters in an existing SE",value:"update-characters"}]);
+    const input=el("input"), locale=el("input"), previous=el("input");input.type=locale.type=previous.type="text";
+    input.placeholder="Series title or exact existing SE identifier";locale.value=navigator.language||"en";
+    previous.placeholder="Existing durable run (optional)";
+    for(const [label,control] of [["Series reference",input],["Evidence language",locale],["Resume run",previous]]){
+      const row=el("label",label,"parameter");row.append(control);pane.append(row);
+    }
+    const message=el("p","Suggestions are not owner decisions. Canonical admission is a separately authorized operation.","caption");pane.append(message);
+    pane.append(button("Open research",async node=>{
+      node.disabled=true;
+      try{
+        const resume=previous.value.trim(),reference=input.value.trim(),language=locale.value.trim();
+        if(!resume&&(!reference||!language))throw new Error("Enter the actual series reference and evidence language.");
+        const run=resume||"research-"+crypto.randomUUID(), selected=mode.value();
+        const fields=resume?{}:{mode:selected,reference,locale:language,...(selected==="update-characters"?{series:reference}:{})};
+        const actual=await researchRequest(pin,run,resume?"inspect":"start",fields);
+        if(!dialog.isConnected||state.file?.namespace!==pin.namespace||state.file?.revision!==pin.revision||state.section!=="laboratory")return;
+        close();mount.replaceChildren();durableResearch(actual,pin,mount);
+      }catch(problem){if(dialog.isConnected){message.textContent=problem.message;node.disabled=false;}}
+    },"primary"),button("Close",close));
+  });
+}
+function durableResearch(initial,scope,mount) {
+  const run=initial.run, section=el("section",null,"native-task research-workspace"), heading=el("h3","Series and character research"),
+    status=el("p",null,"copy"), detail=el("p",null,"caption"), controls=el("div",null,"actions"), series=el("div"), roster=el("div");
+  section.append(heading,status,detail,controls,series,roster);mount.append(section);
+  let latest=initial, live=true, busy=false, offset=0, generation=0;const PAGE=8;
+  retain(()=>{live=false;generation++;},false);
+  const active=()=>live&&state.file?.namespace===scope.namespace&&state.file?.revision===scope.revision;
+  async function change(operation, fields={}) {
+    if(busy||!active())return;busy=true;
+    const captured=latest;section.setAttribute("aria-busy","true");for(const b of section.querySelectorAll("button"))b.disabled=true;
+    try{
+      const payload={...fields,...(operation==="inspect"?{}:{expectedSequence:captured.sequence}),
+        ...(["select","placement","submit"].includes(operation)?{proposalDigest:captured.proposalDigest}:{})};
+      const next=await researchRequest(scope,run,operation,payload);if(!active())return;latest=next;busy=false;draw();
+    }catch(problem){if(active()){busy=false;draw();detail.textContent=problem.message;}}
+    finally{section.removeAttribute("aria-busy");}
+  }
+  const decide=(row,decision,choice)=>change("select",{keys:[row.key],decision,...(choice?{identityChoices:{[row.key]:choice}}:{})});
+  function inspect(row) {
+    researchModal("Candidate evidence",(pane,close)=>{
+      pane.append(el("h3",row.name),valueView({aliases:row.aliases,affiliations:row.affiliations,classificationAlternatives:row.classificationAlternatives,
+        continuity:row.continuity,transformations:row.transformations,identityAlternatives:row.identityAlternatives,canonicalMatches:row.canonicalMatches,
+        evidence:row.evidence,unresolved:row.unresolved,portraitAttributions:row.portraitAttributions,portraitAttributionConflicts:row.portraitAttributionConflicts}));
+      for(const [i,item] of (row.portraits||[]).entries())pane.append(button("Inspect original "+(i+1)+" · "+(item.identityVerified?"native observation":"unverified"),()=>showResearchPortrait(item)));
+      pane.append(button("Close",close));
+    });
+  }
+  function include(row) {
+    const captured=latest.sequence,digest=latest.proposalDigest;
+    researchModal("Include "+row.name,(pane,close)=>{
+      const matches=row.canonicalMatches?.entries||[], identities=[{label:"Distinct new identity",value:null},
+        ...matches.filter(x=>x.lifecycle!=="retired").map(x=>({label:x.canonicalId+" · "+x.canonicalName,value:x.canonicalId}))];
+      const identity=researchChoice(pane,"Investigated identity",identities);
+      const distinct=researchCheck(pane,"Confirm distinct identity despite existing matches");
+      const portraits=row.portraits||[], portrait=researchChoice(pane,"Original portrait for reviewed identity",[
+        {label:"Let the native witness choose a compatible verified original",value:null},
+        ...portraits.map((x,i)=>({label:"Original "+(i+1)+" · "+(x.identityVerified?"native observation":"unverified"),value:x}))]);
+      const preview=el("div",null,"research-original");pane.append(preview);
+      let selection=0;portrait.node.onchange=()=>{const token=++selection,item=portrait.value();preview.replaceChildren();
+        if(item)researchPortrait(item,preview,()=>preview.isConnected&&token===selection).catch(problem=>{if(preview.isConnected&&token===selection)unavailable(preview,problem.message);});};
+      pane.append(button("Inspect selected original",()=>{const item=portrait.value();if(item)showResearchPortrait(item);}));
+      const ack=researchCheck(pane,"I explicitly acknowledge unavailable or unresolved visual evidence if no compatible verified portrait exists");
+      pane.append(button("Record inclusion",async()=>{
+        if(!active()||captured!==latest.sequence||digest!==latest.proposalDigest)throw new Error("Research evidence has changed. Reopen this candidate.");
+        const canonicalId=identity.value(), item=portrait.value();
+        if(!canonicalId&&matches.length&&!distinct.checked)throw new Error("Explicitly resolve the existing identity alternatives.");
+        const choice={mode:canonicalId?"existing":"new",...(canonicalId?{canonicalId}:{distinctFromMatches:distinct.checked}),
+          ...(item?{portraitSha256:item.source.sha256}:{}),acknowledgeUnverifiedPortrait:ack.checked};
+        close();await decide(row,"include",choice);
+      },"primary"),button("Back",close));
+    });
+  }
+  function choosePlacement(placement) {
+    const captured=latest.sequence,digest=latest.proposalDigest, names=placement.names||[], matches=placement.canonicalMatches?.entries||[],
+      related=placement.relatedCanonicalMatches?.entries||[], relations=placement.relations||[];
+    researchModal("Choose series placement",(pane,close)=>{
+      const choices=matches.filter(x=>x.lifecycle!=="retired").map(x=>({label:"Existing "+x.canonicalId+" · "+x.canonicalName,value:{mode:"existing",canonicalId:x.canonicalId}}));
+      if(latest.objective?.mode==="add-series")for(const name of names){
+        choices.push({label:"New independent series · "+name,value:{mode:"new-root",name}});
+        for(const entry of related){const parentId=entry.franchise||entry.canonicalId;if(!parentId||entry.lifecycle==="retired")continue;
+          for(const [relation,link] of relations.entries())if(!link.contested&&choices.length<256)choices.push({label:"New child "+name+" · "+parentId+" · "+link.role,value:{mode:"new-child",name,parentId,relation}});
+        }
+      }
+      if(!choices.length){unavailable(pane,"No currently investigated series placement is available.");pane.append(button("Close",close));return;}
+      const choice=researchChoice(pane,"Actual investigated series choices",choices), distinct=researchCheck(pane,"Confirm a distinct series despite existing alternatives"),
+        aliases=names.map(name=>({name,control:researchCheck(pane,"Admit investigated alias: "+name)}));
+      pane.append(valueView({relations,canonicalAlternatives:matches,relatedCanonicalMatches:related}));
+      pane.append(button("Record placement",async()=>{
+        if(!active()||captured!==latest.sequence||digest!==latest.proposalDigest)throw new Error("Research evidence has changed. Reopen placement.");
+        const value={...choice.value()};if(value.mode!=="existing"){value.aliases=aliases.filter(x=>x.control.checked).map(x=>x.name);value.distinctFromMatches=distinct.checked;}
+        close();await change("placement",{placement:value});
+      },"primary"),button("Back",close));
+    });
+  }
+  function draw(){
+    if(!active())return;const page=++generation,phase=latest.phase,proposal=latest.proposal,admission=latest.admission,objective=latest.objective||{};
+    status.textContent=(objective.reference||"Research")+" · "+words(phase)+" · checkpoint "+latest.sequence+" · Run: "+run;
+    detail.textContent=(latest.knowledgeOperationallyAdmitted?"Native report records operational Knowledge admission.":"Research and owner decisions do not themselves establish operational Knowledge.")+
+      (latest.boundedFrontierExhausted?" The bounded frontier is exhausted, not a proof of complete research.":"")+
+      (latest.boundedStop?" "+display(latest.boundedStop):"")+
+      (phase==="awaiting-host"?" Waiting for the opening host's authenticated discovery/acquisition receipt.":"")+
+      (admission?.blocked?" "+display(admission.blocked):"")+(latest.recoveryRequiresReplan?" Original-source recovery requires replanning before owner review.":"")+(latest.constructionQueueRenewalRequired?" Construction queue source authority must be renewed.":"");
+    controls.replaceChildren(button("Refresh retained checkpoint",()=>change("inspect")));series.replaceChildren();roster.replaceChildren();
+    if(phase==="investigating"){controls.append(button("Investigate next native step",()=>change("advance"),"primary"));if(proposal&&!latest.recoveryRequiresReplan)controls.append(button("Review current evidence",()=>change("review")));}
+    if(phase==="review"){
+      controls.append(button("Continue investigating",()=>change("continueResearch")));
+      if(scope.ownerSubmission){const submit=button("Authorize reviewed series and roster",()=>researchModal("Submit owner decisions",(pane,close)=>{
+        pane.append(el("p","Authorize only the retained inclusion and exclusion decisions and selected series placement. Unreviewed candidates remain undecided. Canonical admission is separate.","copy"),
+          button("Authorize",async()=>{close();await change("submit");},"primary"),button("Back",close));
+      }),"primary");submit.disabled=!latest.placementDecision||(latest.staleSelections||[]).length>0||latest.recoveryRequiresReplan===true;controls.append(submit);}
+    }
+    if(phase==="submitted")controls.append(button("Record authorized selection and learn preferences",()=>change("advance"),"primary"));
+    if(["approved","admitting"].includes(phase)&&scope.canonicalAdmission)controls.append(button("Continue authorized canonical admission",()=>change("admit"),"primary"));
+    if(["investigating","review","awaiting-host"].includes(phase))controls.append(button("Cancel investigation",()=>researchModal("Cancel investigation?",(pane,close)=>{
+      pane.append(el("p","Retained evidence and previous decisions are not silently replaced."),button("Cancel investigation",async()=>{close();await change("cancel");}),button("Back",close));
+    })));
+    if(latest.sourceRecovery?.length)series.append(el("h4","Retained source recovery"),valueView(latest.sourceRecovery));
+    if(latest.withdrawnSelections?.length)series.append(el("h4","Withdrawn selections"),valueView(latest.withdrawnSelections));
+    if(admission){series.append(el("h4","Canonical outcome"),el("p","Canonical write: "+(latest.canonicalWrite?"recorded":"not recorded")+" · External canonical write: "+(latest.externalCanonicalWrite?"recorded":"not recorded"),"caption"));if(admission.series)series.append(el("p",display(admission.series)));
+      series.append(el("p",Object.keys(admission.characters||{}).length+" actual Character admission records; operational construction remains separate.","caption"));}
+    if(!proposal)return;
+    const placement=proposal.placement||{};series.append(el("h4","Series placement"));
+    if(latest.placementDecision)series.append(valueView(latest.placementDecision));
+    if(phase==="review"&&scope.ownerSubmission&&!latest.recoveryRequiresReplan)series.append(button("Choose investigated series placement",()=>choosePlacement(placement)));
+    const candidates=proposal.candidates||[], stale=latest.staleSelections||[];
+    roster.append(el("h4",candidates.length+" investigated candidates"),el("p",stale.length+" selections require renewed review.","caption"));
+    if(phase==="review"&&scope.ownerSubmission)for(const key of stale.filter(k=>!candidates.some(c=>c.key===k)).slice(0,PAGE))
+      roster.append(button("Withdraw disappeared selection "+key,()=>decide({key},"undecided")));
+    offset=Math.min(offset,Math.max(0,Math.floor((candidates.length-1)/PAGE)*PAGE));
+    const grid=el("div",null,"research-roster");
+    for(const row of candidates.slice(offset,offset+PAGE)){
+      const card=el("article",null,"card-body research-candidate"),original=el("div",null,"research-original"),portraits=row.portraits||[];
+      const first=portraits.find(x=>x.identityVerified===true)||portraits[0];
+      if(first){original.append(el("p","Reading actual retained portrait…","caption"));researchPortrait(first,original,()=>active()&&page===generation&&original.isConnected).catch(problem=>{if(active()&&page===generation)unavailable(original,problem.message);});}
+      else unavailable(original,"No retained original portrait.");
+      card.append(original,el("h3",row.name),el("p",[row.classification||"Unresolved",row.identityConfidence,row.visualConfidence].filter(Boolean).map(words).join(" · "),"caption"),
+        el("p","Affiliation: "+display(row.affiliations)+" · Continuity: "+display(row.continuity),"copy"),
+        el("p","Owner decision: "+words(latest.decisions?.[row.key]||"undecided")+" · Suggestion: "+words(row.recommendation?.suggestion||"undecided"),"copy"),
+        button("Inspect candidate evidence and portrait alternatives",()=>inspect(row)));
+      if(phase==="review"&&scope.ownerSubmission&&!latest.recoveryRequiresReplan)card.append(button("Include with identity and portrait review",()=>include(row),"primary"),button("Exclude",()=>decide(row,"exclude")),button("Leave undecided",()=>decide(row,"undecided")));
+      grid.append(card);
+    }
+    roster.append(grid);const nav=el("div",null,"actions");
+    if(offset>0)nav.append(button("Previous candidates",()=>{offset=Math.max(0,offset-PAGE);draw();}));
+    if(offset+PAGE<candidates.length)nav.append(button("Next candidates",()=>{offset+=PAGE;draw();}));
+    roster.append(nav);
+  }
+  draw();
+}
+
 async function durableCollection(initial, box, owner, expanded, automaticallyRun = true) {
   const id = initial.run; if (!id) throw new Error("The actual native collection has no durable identity.");
   const section = el("section", null, "native-task"), status = el("p", null, "copy"), detail = el("div", null, "caption"), controls = el("div", null, "actions"), entries = el("div"), output = el("div");
@@ -913,9 +1569,9 @@ async function durableCollection(initial, box, owner, expanded, automaticallyRun
   controls.append(proceed, pause, cancel, button("Refresh", async () => draw(await request("inspect"))), button("Inspect entries", async () => { after = null; entries.replaceChildren(); await page(); }), more); more.hidden = true;
   draw(initial); if (automaticallyRun && live && !latest.populationComplete && latest.status !== "cancelled") run().catch(error);
 }
-function nativeProducer(card) {
-  const file = card.fileView || state.file, semanticRole = card.native.producerRole, box = el("label", "Production executable", "producer-binding"), select = el("select"), note = el("p", null, "caption");
-  const candidates = file.contextualOffers || (file.clips || []).flatMap(clip => (clip.offers || []).map(offer => ({ ...clip, ...offer }))), unique = new Map();
+function nativeProducer(card, suppliedOffers = null, suppliedRole = null) {
+  const file = card.fileView || state.file, semanticRole = suppliedRole || card.native.producerRole, box = el("label", "Production executable", "producer-binding"), select = el("select"), note = el("p", null, "caption");
+  const candidates = suppliedOffers || file.contextualOffers || (file.clips || []).flatMap(clip => (clip.offers || []).map(offer => ({ ...clip, ...offer }))), unique = new Map();
   for (const offer of candidates) {
     const roles = offer.contract?.inputs || {}, constructionRole = offer.constructionRole || Object.keys(roles).find(name => roles[name].semantic_id === semanticRole);
     if (!constructionRole || roles[constructionRole]?.semantic_id !== semanticRole || !offer.namespace || !offer.revision || !offer.operation) continue;
@@ -939,31 +1595,153 @@ function nativeCooperation(card, slot) {
     if (slot.requiresQuery && !(offer.grantedOperations || []).includes("query")) continue;
     unique.set(`${offer.namespace}:${offer.revision}:${offer.operation}`, offer);
   }
-  const offers = [...unique.values()], selected = new Set(), controls = [];
-  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected };
+  const offers = [...unique.values()], selected = new Set(), controls = [], driverPanels = [], driverSelections = new Map(), periodSelections = new Map(), intensitySelections = new Map(), knowledgeSelections = new Map();
+  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected, driverSelections, periodSelections, intensitySelections, knowledgeSelections };
   for (const [index, offer] of offers.entries()) {
     const row = el("label"), field = el("input"); field.type = "checkbox";
-    field.onchange = () => { if (field.checked) { if (!slot.multiple) { selected.clear(); for (const other of controls) if (other !== field) other.checked = false; } selected.add(index); } else selected.delete(index); };
-    controls.push(field); row.append(field, el("span", offer.title || `${offer.profile || "Knowledge"} · ${offer.namespace}`)); box.append(row);
+    const driverPanel = el("fieldset",null,"motion-drivers");driverPanel.hidden=true;driverPanels.push(driverPanel);
+    if(Array.isArray(offer.driverChoices)){
+      driverPanel.append(el("legend","Movements and affected source regions"));
+      const chosen=new Set(offer.driverChoices.map(driver=>driver.id));driverSelections.set(index,chosen);
+      const periods=new Map();periodSelections.set(index,periods);
+      const intensities=new Map();intensitySelections.set(index,intensities);
+      for(const driver of offer.driverChoices){
+        const label=el("label"), pick=el("input");pick.type="checkbox";pick.checked=true;
+        const periodPane=el("div",null,"motion-period"), intensityPane=el("div",null,"motion-intensity");
+        pick.onchange=()=>{if(pick.checked)chosen.add(driver.id);else chosen.delete(driver.id);periodPane.hidden=!pick.checked;intensityPane.hidden=!pick.checked;};
+        label.append(pick,el("span",driver.label||driver.id));driverPanel.append(label);
+        const info=[driver.effect,driver.target==null?null:"Affected source region: "+(typeof driver.target==="string"?driver.target:JSON.stringify(driver.target)),
+          driver.period==null?null:"Period: "+JSON.stringify(driver.period),driver.periodInterval==null?null:"Allowed: "+JSON.stringify(driver.periodInterval),
+          driver.dependencies?.length?"Requires: "+driver.dependencies.join(", "):null].filter(Boolean).join(" · ");
+        if(info)driverPanel.append(el("p",info,"caption"));
+        if(Array.isArray(driver.periodOptions)&&driver.periodOptions.length){
+          const label=el("label","Cycle period"), field=el("input"), caption=el("output","Automatic (within native interval)");
+          field.type="range";field.min="0";field.max=String(driver.periodOptions.length);field.step="1";field.value="0";
+          field.setAttribute("aria-label","Exact cycle period for "+(driver.label||driver.id));
+          field.oninput=()=>{
+            const option=Number(field.value);
+            if(!option){periods.delete(driver.id);caption.textContent="Automatic (within native interval)";return;}
+            const pair=driver.periodOptions[option-1];
+            if(!Array.isArray(pair)||pair.length!==2||!pair.every(n=>Number.isSafeInteger(n)&&n>0))throw new Error("Unrepresentable exact Motion period");
+            periods.set(driver.id,pair);caption.textContent=(pair[0]/pair[1]).toPrecision(4)+" s ("+pair.join("/")+" s)";
+          };
+          label.append(field,caption);periodPane.append(label);driverPanel.append(periodPane);
+        }
+        const intensity=driver.intensityControl;
+        if(intensity&&Number.isFinite(intensity.minimum)&&Number.isFinite(intensity.maximum)&&intensity.maximum>intensity.minimum){
+          const label=el("label","Movement intensity"), slider=el("input"), exact=el("input"), note=el("output","Original amplitude (1×)");
+          slider.type="range";slider.min="0";slider.max="1000";slider.step="1";
+          exact.type="number";exact.min=String(intensity.minimum);exact.max=String(intensity.maximum);exact.step="any";exact.value="1";
+          slider.setAttribute("aria-label","Movement intensity for "+(driver.label||driver.id));exact.setAttribute("aria-label","Exact intensity multiplier for "+(driver.label||driver.id));
+          const synchronize=()=>{
+            const n=exact.value.trim()===""?NaN:Number(exact.value);
+            if(!Number.isFinite(n)||n<intensity.minimum||n>intensity.maximum){intensities.set(driver.id,NaN);note.textContent="Outside authored intensity interval";return;}
+            slider.value=String(Math.round((n-intensity.minimum)/(intensity.maximum-intensity.minimum)*1000));
+            if(n===1)intensities.delete(driver.id);else intensities.set(driver.id,n);
+            note.textContent=n===1?"Original amplitude (1×)":n+"× authored harmonic amplitude";
+          };
+          exact.oninput=synchronize;slider.oninput=()=>{exact.value=String(intensity.minimum+(intensity.maximum-intensity.minimum)*Number(slider.value)/1000);synchronize();};
+          synchronize();label.append(slider,exact,note);intensityPane.append(label);driverPanel.append(intensityPane);
+        }
+      }
+    }
+    if(slot.id==="characterSources"&&Array.isArray(offer.knowledgeChoices)){
+      driverPanel.append(el("legend","Character features"));
+      const picked=new Map();knowledgeSelections.set(index,picked);
+      const filter=el("input");filter.type="search";filter.placeholder="Find a feature";filter.setAttribute("aria-label","Find actual Character features");
+      const entries=el("div",null,"knowledge-feature-list"),count=el("p","0 selected","caption");
+      for(const feature of offer.knowledgeChoices){
+        const label=el("label"),check=el("input");check.type="checkbox";
+        const representation=el("select");representation.setAttribute("aria-label","Representation of "+(feature.label||feature.id));
+        const all=el("option","All corresponding representations");all.value="";representation.append(all);
+        for(const row of feature.representations||[]){const option=el("option",row.label||row.id);option.value=row.id;representation.append(option);}
+        representation.disabled=true;
+        check.onchange=()=>{if(check.checked)picked.set(feature.id,representation.value||null);else picked.delete(feature.id);representation.disabled=!check.checked;count.textContent=picked.size+" selected";};
+        representation.onchange=()=>{if(check.checked)picked.set(feature.id,representation.value||null);};
+        label.dataset.search=[feature.label,feature.role,feature.id].filter(Boolean).join(" ").toLowerCase();
+        label.append(check,el("span",feature.label||feature.id),representation);entries.append(label);
+      }
+      filter.oninput=()=>{const q=filter.value.trim().toLowerCase();for(const row of entries.children)row.hidden=!row.dataset.search.includes(q);};
+      driverPanel.append(filter,count,entries);
+    }else if(slot.id==="themeSource"&&Array.isArray(offer.knowledgeChoices)){
+      driverPanel.append(el("legend","Theme version"));
+      const select=el("select");select.setAttribute("aria-label","Exact Theme version");
+      const empty=el("option","Choose version");empty.value="";select.append(empty);
+      for(const version of offer.knowledgeChoices){const option=el("option",version.label||version.id);option.value=version.id;select.append(option);}
+      select.onchange=()=>knowledgeSelections.set(index,select.value);
+      knowledgeSelections.set(index,"");
+      driverPanel.append(select,el("p","Construct the first verified feasible native state within the actual search grant.","caption"));
+    }else if(slot.id==="styleKnowledgeSource"){
+      const subject=el("select"),features=el("div",null,"knowledge-feature-list"),preview=el("img");
+      subject.setAttribute("aria-label","Actual native Art Style subject");preview.alt="Retained native subject";preview.hidden=true;
+      const theme=el("option","Use constructed Theme or already bound native subject");theme.value="";subject.append(theme);
+      for(const [i,row] of (offer.retainedSubjectChoices||[]).entries()){const option=el("option",row.label||row.handle.object);option.value=i;subject.append(option);}
+      const chosen={source:null,protected:new Set()};knowledgeSelections.set(index,chosen);
+      subject.onchange=()=>{
+        features.replaceChildren();chosen.protected.clear();
+        const row=subject.value===""?null:offer.retainedSubjectChoices[Number(subject.value)];chosen.source=row?.handle||null;
+        preview.hidden=!row?.resource;if(row?.resource)preview.src=mediaURL({resource:row.resource,mime:row.mime},{handle:row.handle});else preview.removeAttribute("src");
+        for(const id of row?.protectedFeatureChoices||[]){const check=el("input"),label=el("label");check.type="checkbox";check.onchange=()=>{if(check.checked)chosen.protected.add(id);else chosen.protected.delete(id);};label.append(check,el("span",id));features.append(label);}
+      };
+      driverPanel.append(el("p","Apply this Art Style to an actual retained native depiction or constructed Theme.","caption"),subject,preview,el("p","Protect existing native features","caption"),features);
+    }
+    field.onchange = () => {
+      if(field.checked){if(!slot.multiple){selected.clear();controls.forEach((other,i)=>{if(other!==field){other.checked=false;driverPanels[i].hidden=true;}});}selected.add(index);}
+      else selected.delete(index);
+      driverPanel.hidden=!field.checked||!(driverSelections.has(index)||knowledgeSelections.has(index));
+    };
+    controls.push(field); row.append(field, el("span", offer.title || `${offer.profile || "Knowledge"} · ${offer.namespace}`)); box.append(row,driverPanel);
   }
   if (!offers.length) box.append(el("p", "Attach a compatible Knowledge file to make a selection.", "caption"));
   return box;
 }
 function cooperationInputs(card) {
   const result = {};
-  for (const { slot, offers, selected } of Object.values(card.taskCooperation || {})) {
+  for (const { slot, offers, selected, driverSelections, periodSelections, intensitySelections, knowledgeSelections } of Object.values(card.taskCooperation || {})) {
     if (slot.required && !selected.size) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
     if ((!slot.multiple && selected.size > 1) || (slot.maximumSelections !== undefined && selected.size > slot.maximumSelections)) throw new Error(`Too many files selected for ${slot.label || words(slot.id)}.`);
     const handles = [...selected].sort((a, b) => a - b).map(index => {
       const offer = offers[index], handle = {};
-      for (const key of ["namespace", "revision", "operation", "lease", "lease_epoch", "generation", "selector", "binding"]) if (offer[key] !== undefined) handle[key] = offer[key];
+      for (const key of ["namespace", "revision", "operation", "lease", "lease_epoch", "generation", "selector", "binding", "object"]) if (offer[key] !== undefined) handle[key] = offer[key];
       for (const key of Object.keys(slot.requiredRelatedContracts || {})) {
         if (!offer[key]) throw new Error(`The related ${key} operation is unavailable.`);
         handle[key] = offer[key];
       }
+      if(driverSelections?.has(index)){
+        const chosen=driverSelections.get(index);
+        if(!chosen.size)throw new Error("Select at least one movement in "+(offer.title||"Motion"));
+        for(const driver of offer.driverChoices)if(chosen.has(driver.id))for(const dependency of driver.dependencies||[]){
+          if(!chosen.has(dependency))throw new Error((driver.label||driver.id)+" requires "+dependency);
+        }
+        handle.drivers=offer.driverChoices.filter(driver=>chosen.has(driver.id)).map(driver=>driver.id);
+        const periods=Object.fromEntries([...(periodSelections?.get(index)||new Map())].filter(([id])=>chosen.has(id)));
+        if(Object.keys(periods).length)handle.periods=periods;
+        const intensities=Object.fromEntries([...(intensitySelections?.get(index)||new Map())].filter(([id])=>chosen.has(id)));
+        if(Object.values(intensities).some(value=>!Number.isFinite(value)))throw new Error("Enter an intensity within the actual Motion interval.");
+        if(Object.keys(intensities).length)handle.intensities=intensities;
+      }
       return handle;
     });
     result[slot.id] = slot.multiple ? handles : handles[0] || null;
+    if(slot.id==="characterSources"){
+      result.characterSelections=[];
+      for(const index of selected){
+        const offer=offers[index],picked=knowledgeSelections?.get(index);
+        if(!(picked instanceof Map)||!picked.size)throw new Error("Choose actual features of each selected Character.");
+        for(const feature of offer.knowledgeChoices)if(picked.has(feature.id))
+          result.characterSelections.push({namespace:offer.namespace,revision:offer.revision,feature:feature.id,representation:picked.get(feature.id),conditioningPaths:[]});
+      }
+    }else if(slot.id==="themeSource"){
+      result.themeSelection=null;
+      if(selected.size){
+        const index=[...selected][0],offer=offers[index],version=knowledgeSelections?.get(index);
+        if(!version||!offer.themeSearch||!offer.knowledgeChoices.some(row=>row.id===version))throw new Error("Choose an actual Theme version.");
+        result.themeSelection={version,context:{},conditioningPaths:[],directRealization:"conditioning",...offer.themeSearch};
+      }
+    }else if(slot.id==="styleKnowledgeSource"){
+      const chosen=selected.size?knowledgeSelections.get([...selected][0]):null;
+      result.styleSelection=chosen?{subject:null,subjectSource:chosen.source,subjectPath:"",protectedFeatures:[...chosen.protected],conditioningPaths:[],directRealization:"conditioning"}:null;
+    }
   }
   return result;
 }
@@ -980,7 +1758,7 @@ function producerInputs(offer, task) {
   }
   return result;
 }
-async function durableTask(result, box, owner, expanded, automaticallyRun = true) {
+async function durableTask(result, box, owner, expanded, automaticallyRun = true, comparisonOriginal = null) {
   const id = result.task?.id; if (!id) throw new Error("The scheduler returned no actual task identity.");
   const section = el("section", null, "native-task"), heading = el("h3", "Retained production task"),
     stateText = el("p", null, "caption"), detail = el("p", null, "copy"), controls = el("div", null, "actions"), output = el("div", null, "operation-result"), pin = nativePin(owner);
@@ -996,6 +1774,31 @@ async function durableTask(result, box, owner, expanded, automaticallyRun = true
     if (task.status === "completed" && renderedCheckpoint !== task.checkpoint) {
       const restored = await request("result"); if (!live) return; output.replaceChildren();
       const rendered = await operationOutputs(restored, output, owner, expanded); if (!rendered) output.append(valueView(restored));
+      if(comparisonOriginal&&restored.reinspection?.scope==="same-native-evidence-reinspection"){
+        const originals=(comparisonOriginal.outputs||[]).filter(row=>row.object),alternatives=(restored.outputs||[]).filter(row=>row.object);
+        for(const row of originals)output.append(button("Verify protected reinspection comparison",async()=>{const original=await resolveCard(row,owner);await protectedRecognitionReview(original,alternatives,0);}));
+      }
+      if(restored.reinspection?.scope==="same-native-evidence-reinspection"&&restored.reinspection.task===id){
+        const inquiry=el("textarea");inquiry.setAttribute("aria-label","Reinspection instruction");inquiry.placeholder="Describe the observation, ambiguity or identity evidence you want reconsidered";
+        output.append(el("p","Reinspect the same captured originals and pinned Knowledge. This creates a separate evidence candidate; it does not assert protected-field equality or change canonical facts.","caption"),inquiry,
+          button("Reinspect retained evidence",async node=>{const instruction=inquiry.value.trim();if(!instruction)throw new Error("Describe the evidence to reconsider.");
+            node.disabled=true;try{const submitted=await request("reinspect",{instruction});
+              if(submitted.protocol!=="asterion.action-task/1"||!submitted.task?.id)throw new Error("No actual reinspection task was admitted.");
+              await durableTask(submitted,box,owner,expanded,true,restored);
+            }finally{if(live)node.disabled=false;}
+          }));
+      }
+      if(restored.variation?.scope==="same-native-request-fresh-seed"&&restored.variation.task===id){
+        output.append(button("Generate another variation from the same inputs",async node=>{
+          node.disabled=true;
+          try{
+            const submitted=await request("variation");
+            if(submitted.protocol!=="asterion.action-task/1"||!submitted.task?.id)throw new Error("No actual variation task was admitted.");
+            // Preserve the original output alongside the new durable task.
+            await durableTask(submitted,box,owner,expanded,true);
+          }finally{if(live)node.disabled=false;}
+        }));
+      }
       renderedCheckpoint = task.checkpoint; detail.textContent = "The complete output and its original execution evidence are retained. Canonical publication is a separate action.";
     }
   };
@@ -1042,48 +1845,289 @@ function retainedTasks(card, output, expanded) {
   };
   history.append(load, list, more); return history;
 }
+function retainedMethodologyInspection(handle, owner, expanded){
+  const box=el("details",null,"native-details"),content=el("div",null,"detail-section"),promotion=el("div",null,"actions"),work=el("div");
+  box.append(el("summary","Inspect native construction and provenance"),promotion,content,work);
+  const selection=Object.fromEntries(["namespace","revision","task","checkpoint","stage","index"].map(key=>[key,handle[key]]));
+  const promotionRequest=(operation,extra={})=>rpc("nativeOriginalCharacter",{operation,namespace:selection.namespace,revision:selection.revision,
+    expected:selection.revision,selection,...extra});
+  async function preparePromotion(){
+    promotion.replaceChildren();
+    const offer=await promotionRequest("prepare");
+    if(!offer.available||owner.viewScope?.disposed)return;
+    if(offer.protocol!=="asterion.original-character/1"||Object.keys(selection).some(key=>offer.selection?.[key]!==selection[key])||!offer.routes?.length)
+      throw new Error("The original Character offer does not bind this retained candidate.");
+    const inventory=offer.originalInventory;
+    if(inventory?.schema!=="asterion.original-character-source-inventory/1"||!inventory.completeNativeEnvelopeRetained||inventory.claimsCanonicalTruth!==false||!/^([a-f0-9]{64})$/.test(offer.sourceRoot)||!Array.isArray(inventory.rows)||!inventory.rows.length||inventory.rows.length>4096||inventory.rows.some(row=>typeof row.sourcePointer!=="string"||!row.sourcePointer.startsWith("/")||typeof row.role!=="string"||typeof row.contextEligible!=="boolean"||!/^([a-f0-9]{64})$/.test(row.digest)||!Number.isSafeInteger(row.nativeBytes)||row.nativeBytes<0))throw new Error("The producer has not exposed the authenticated original source inventory.");
+    if(digest!==null&&digest!==offer.sourceRoot)throw new Error("Original source inventory does not match the retained construction.");
+    digest=offer.sourceRoot;
+    promotion.append(button("Create independent Character Knowledge",()=>{
+      const dialog=el("dialog",null,"native-creator-form"),form=el("div",null,"card-body"),route=el("select"),name=el("input");
+      name.type="text";name.maxLength=256;name.placeholder="Character name";name.setAttribute("aria-label","Character name");
+      route.setAttribute("aria-label","Authorized File Creator destination");
+      for(const row of offer.routes){const option=el("option",row.title);option.value=row.route;route.append(option);}
+      const setIdentity=()=>{const chosen=offer.routes.find(row=>row.route===route.value);name.value=chosen?.identity??"";name.disabled=chosen?.identityFixed===true;};
+      route.addEventListener("change",setIdentity);setIdentity();
+      const controls=el("div",null,"actions");
+      controls.append(button("Create or reopen job",async node=>{
+        if(!name.value.trim())throw new Error("Enter the Character name.");node.disabled=true;
+        try{
+          const initial=await promotionRequest("start",{route:route.value,identity:name.value.trim()});
+          if(initial.protocol!=="asterion.native-creator/1"||initial.promotion?.route!==route.value||
+            Object.keys(selection).some(key=>initial.promotion?.selection?.[key]!==selection[key]))throw new Error("No exact original Character construction job was admitted.");
+          dialog.close();dialog.remove();if(owner.viewScope?.disposed)return;
+          work.replaceChildren();await durableCreator(initial,work,owner,expanded,true);
+        }catch(problem){node.disabled=false;error(problem);}
+      },"primary"),button("Close",()=>{dialog.close();dialog.remove();}));
+      const inventoryPane=el("section",null,"native-source-inventory"),rows=el("div"),navigation=el("div",null,"actions");let offset=0;
+      const renderInventory=()=>{rows.replaceChildren();navigation.replaceChildren();for(const fragment of inventory.rows.slice(offset,offset+16)){
+        const card=el("div",null,"record");card.append(el("strong",fragment.role),el("code",fragment.sourcePointer),el("small",fragment.nativeBytes+" native bytes · "+(fragment.contextEligible?"Context eligible; not omitted":"Requires operative preservation")),button("Inspect exact source fragment",async()=>{dialog.close();dialog.remove();await page(fragment.sourcePointer,0);}));rows.append(card);
+      }navigation.append(el("span",(offset+1)+"–"+Math.min(offset+16,inventory.rows.length)+" of "+inventory.rows.length));
+        if(offset>0)navigation.append(button("Previous",()=>{offset-=16;renderInventory();}));if(offset+16<inventory.rows.length)navigation.append(button("Next",()=>{offset+=16;renderInventory();}));};
+      inventoryPane.append(el("h3","Authenticated original source inventory"),el("p","Source root: "+offer.sourceRoot),el("p","This inventory is not an independent preservation verdict or canonical identity. The Creator's independent review must establish actual preservation."),rows,navigation);renderInventory();
+      dialog.addEventListener("cancel",()=>dialog.remove());form.append(el("h2","Create independent Character Knowledge"),
+        el("p","Preserve the selected native construction and its representations. Independent review precedes publication; canonical registration is separate.","copy"),
+        inventoryPane,route,name,controls);dialog.append(form);document.body.append(dialog);dialog.showModal();
+    },"primary"));
+  }
+  let digest=null,ticket=0,loaded=false;
+  async function page(pointer="",after=0){
+    const current=++ticket;
+    const pin=Object.fromEntries(["namespace","revision","task","checkpoint","stage","index"].map(key=>[key,handle[key]]));
+    const reply=await rpc("derivativeTask",{...pin,expected:pin.revision,operation:"candidate",pointer,after,limit:16});
+    if(current!==ticket||owner.viewScope?.disposed)return;
+    if(reply.protocol!=="asterion.methodology-candidate-inspection/1"||reply.pointer!==pointer||Object.keys(pin).some(key=>reply.selection?.[key]!==pin[key]))throw new Error("The returned page does not match the retained candidate.");
+    if(digest!==null&&reply.sourceDigest!==digest)throw new Error("The retained native construction changed.");digest=reply.sourceDigest;
+    const navigation=el("div",null,"view-controls");content.replaceChildren(el("p",pointer||"Complete retained native construction","caption"),el("p","Independent admission pending.","caption"),navigation);
+    if(pointer)navigation.append(button("Parent",()=>page(pointer.slice(0,pointer.lastIndexOf("/")))));
+    if(reply.kind==="text")content.append(el("p",reply.text,"copy"));
+    else for(const row of reply.entries||[]){
+      if(["object","array"].includes(row.kind)||row.truncated)content.append(button(row.key+" · "+row.kind+(row.extent==null?"":" ("+row.extent+")"),()=>page(row.pointer)));
+      else{const line=el("p",null,"copy");line.append(el("strong",row.key+": "),document.createTextNode(display(row.value)));content.append(line);}
+    }
+    if(after>0)navigation.append(button("First page",()=>page(pointer)));
+    if(reply.after!=null){if(reply.after<=after)throw new Error("Invalid candidate pagination cursor.");navigation.append(button("More",()=>page(pointer,reply.after)));}
+  }
+  box.addEventListener("toggle",()=>{if(box.open&&!loaded){loaded=true;page().catch(problem=>{loaded=false;error(problem);});preparePromotion().catch(problem=>{promotion.replaceChildren(el("p",String(problem.message||problem),"caption"));});}});return box;
+}
 async function operationOutputs(result, box, owner, expanded) {
   if (result.protocol === "asterion.native-collection/1") { await durableCollection(result, box, owner, expanded); return 1; }
   if (result.protocol === "asterion.native-creator/1") { await durableCreator(result, box, owner, expanded); return 1; }
   if (result.protocol === "asterion.action-task/1") { await durableTask(result, box, owner, expanded); return 1; }
   let count = 0;
+  if(result.recognitionCorrection){
+    const correction=result.recognitionCorrection,report=el("section",null,"detail-section");
+    report.append(el("h3","Scoped Identification reinspection"),el("p",correction.status==="verified-protected-candidates"?"Verified selected semantic changes; independent acceptance pending.":"No candidate met the exact protection check. Original evidence retained.","caption"));
+    for(const proof of correction.verified||[])report.append(el("h4","Verified selected observation"),valueView(proof.before),valueView(proof.after),valueView(proof.verification),
+      button("Inspect verified observation",async()=>{const selected=await resolveCard(proof.selection,owner);await selectFeature(selected,{nativePath:proof.selection.nativePath});}));
+    for(const rejected of correction.rejected||[])report.append(el("p","Unaccepted reading "+(Number(rejected.reading)+1)+": "+rejected.reason,"caption"));
+    box.append(report);
+  }
+  if(result.animationCorrectionEvidence){const evidence=el("section",null,"detail-section");evidence.append(el("h3","Actual owned animation correction verification"),valueView(result.animationCorrectionEvidence));box.append(evidence);}
+  if(result.spatialCorrectionEvidence){
+    const evidence=el("section",null,"detail-section");evidence.append(el("h3","Actual owned spatial correction verification"),valueView(result.spatialCorrectionEvidence));box.append(evidence);
+  }
   for (const value of result.outputs || []) {
     if (value.production) { const section = el("section", null, "native-population-result"); section.append(el("h3", `Candidate ${Number(value.index) + 1}`));
+      const retained=(result.methodologyCandidates||[]).find(handle=>handle.index===value.index);
+      if(retained)section.append(retainedMethodologyInspection(retained,owner,expanded));
       count += await operationOutputs(value.production, section, owner, expanded); box.append(section);
-    } else { box.append(await renderNative(await resolveCard(value, owner), expanded)); count++; }
+    } else { const card=await resolveCard(value,owner);if(result.taskCheckpoint)card.retainedTask=result.taskCheckpoint;box.append(await renderNative(card,expanded));count++; }
   }
   if (!result.outputs?.length && result.objects?.length) for (const object of result.objects) {
-    if (object.namespace && object.revision && object.object) { box.append(await renderNative(await resolveCard(object, owner), expanded)); count++; }
+    if (object.namespace && object.revision && object.object) { const card=await resolveCard(object,owner);if(result.taskCheckpoint)card.retainedTask=result.taskCheckpoint;box.append(await renderNative(card,expanded));count++; }
   }
   if (result.artifacts?.length) { const downloads = el("div", null, "actions");
-    for (const artifact of result.artifacts) { if (!artifact.resource || !artifact.mime) continue; const link = el("a", artifact.filename || words(artifact.format || "Download output"), "button");
-      link.href = mediaURL(artifact, { handle: { ...nativePin(artifact, owner), object: artifact.object } }); link.download = artifact.filename || ""; downloads.append(link); }
+    for (const artifact of result.artifacts) { if (!artifact.resource || !artifact.mime) continue; downloads.append(button(artifact.filename || words(artifact.format || "Download output"), async () => {
+      const pin = nativePin(artifact, owner);
+      const admitted = await rpc("nativeExport", { ...pin, object: artifact.resource, format: "retained-artifact" });
+      if (admitted.resource !== artifact.resource || admitted.namespace !== pin.namespace || admitted.revision !== pin.revision || admitted.sha256 !== artifact.sha256 || admitted.size !== artifact.size) throw new Error("Export descriptor differs from the retained artifact.");
+      const link = el("a"); link.href = mediaURL(admitted, { handle: pin }); link.download = admitted.filename || "native-output";
+      document.body.append(link); link.click(); link.remove();
+    })); }
     if (downloads.children.length) box.append(downloads);
   }
   return count;
 }
-async function production(card, expanded) {
-  const box = el("div", null, "card-body"), v = card.native; if (v.description || v.purpose) box.append(el("p", v.description || display(v.purpose), "copy"));
-  const instructions = el("textarea", null, "task-instructions"); instructions.placeholder = v.instructionPlaceholder || "Describe the result you want."; instructions.setAttribute("aria-label", "Production request");
-  const output = el("div", null, "operation-result"), actions = el("div", null, "actions"), bound = Object.entries(card.actions || {}).filter(([, a]) => a.state === "bound");
-  let cooperation = v.cooperationSlots || [];
-  if (bound.length && cooperation.length) {
-    const [name, action] = bound[0], declaration = native(action.declaration) || {}, resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
-    const prepared = await rpc(resumable ? "derivativeTask" : "derivativeAction", { ...nativePin(card), operation: "prepare", object: card.id, action: name });
-    cooperation = (prepared.taskPrompt || prepared.actionPrompt).cooperationSlots || [];
+function methodologySelection(descriptor, defaults = {}, draft = null) {
+  const box = el("section", null, "card-body"), search = el("input"), picker = el("select"), selected = el("div", null, "actions"), count = el("output");
+  const choices = [], slots = [], scores = {};
+  const walk = (id, parent, active) => {
+    if (active.has(id)) throw new Error("Cyclic Methodology branch.");
+    const node = descriptor.nodes[id]; if (!node) throw new Error("Unavailable Methodology branch.");
+    const path = parent + node.name, insertion = choices.length, next = new Set(active); next.add(id);
+    let leaves = 0;
+    for (const leaf of node.leaves || []) {
+      const row = descriptor.entries[leaf]; if (!row) throw new Error("Unavailable Methodology leaf.");
+      if (row.eligible) { choices.push({ kind: "fixed", value: leaf, label: path + " / " + row.name }); leaves++; }
+    }
+    for (const child of node.children || []) leaves += walk(child, path + " / ", next);
+    if (leaves) choices.splice(insertion, 0, { kind: "constrained", value: id, label: path + " · any eligible concept" });
+    return leaves;
+  };
+  for (const id of descriptor.roots) walk(id, "", new Set());
+  const wildcard = { kind: "wildcard", value: "X", label: "Wildcard ×" };
+  for (const row of defaults.selections || []) {
+    const choice = row.kind === "wildcard" ? wildcard : choices.find(c => c.kind === row.kind && c.value === row.value);
+    if (choice) slots.push(choice);
+    else throw new Error("A selected Methodology slot is unavailable at this exact revision: "+row.value);
   }
-  if (bound.length) { if (v.producerRole) box.append(nativeProducer(card)); card.taskCooperation = {}; for (const slot of cooperation) box.append(nativeCooperation(card, slot)); for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card)); box.append(taskParameters(v.parameterControls), instructions); for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
-    try { for (const slot of v.inputSlots || []) if (slot.required && !state.task.inputs[slot.id]?.length) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
-      const inputs = { instruction: instructions.value, ...cooperationInputs(card) };
-      if (v.producerRole) { const offer = card.taskProducer; if (!offer) throw new Error("Choose an attached executable with the required native construction role.");
-        inputs.producer = { namespace: offer.namespace, revision: offer.revision, operation: offer.operation, constructionRole: offer.constructionRole, inputs: producerInputs(offer, state.task),
-          ...(offer.lease ? { lease: offer.lease, lease_epoch: offer.lease_epoch, generation: offer.generation } : {}), ...(offer.binding ? { binding: offer.binding } : {}) };
-        inputs.context = { ...(action.binding?.inputs?.context || {}), nativeInputs: state.task.inputs, selection: state.selection, parameters: state.task.parameters };
-      }
-      const result = await invoke(card, action, inputs); output.replaceChildren(); const rendered = await operationOutputs(result, output, card, expanded); if (!rendered) output.append(valueView(result.observation || result.answer || { state: result.state, reason: result.reason, validation: result.validation })); } finally { node.disabled = false; }
-  }, "primary")); box.append(actions, output); } else box.append(el("p", v.unavailabilityReason || "The file has no available production operation in this revision.", "copy"));
-  const history = retainedTasks(card, output, expanded); if (history) box.append(history);
-  if (state.file.profile.startsWith("E") && state.file.clips?.length) { const clips = el("details", null, "native-details"); clips.append(el("summary", "Knowledge in this task")); for (const clip of state.file.clips) { const row = el("div", null, "clipped-knowledge"); row.append(button(clip.title || clip.namespace, () => selectNative(clip.object || clip.namespace)), button("Detach", async () => { await rpc("clipDetach", { namespace: clip.namespace, revision: clip.revision }); await load(); })); clips.append(row); } box.append(clips); } return box;
+  let visible = [];
+  search.type = "search"; search.placeholder = "Find a branch or leaf"; search.setAttribute("aria-label", "Find a Methodology concept");
+  picker.setAttribute("aria-label", "Choose a Methodology branch or leaf");
+  const filter = () => {
+    const query = search.value.trim().toLocaleLowerCase();
+    visible = choices.filter(c => (c.label + " " + c.value).toLocaleLowerCase().includes(query));
+    picker.replaceChildren(...visible.map((c, i) => { const option = el("option", c.label); option.value = String(i); return option; }));
+  };
+  const refresh = () => {
+    count.textContent = slots.length + " selected concept slots";
+    if(draft){draft.selected = true; draft.selections = slots.map(({kind,value}) => ({kind,value}));}
+    selected.replaceChildren(...slots.map((choice, index) => button(choice.label + " · Remove", () => { slots.splice(index, 1); refresh(); })));
+  };
+  search.oninput = filter;
+  const addWildcard = button("Add wildcard ×", () => { slots.push(wildcard); refresh(); }); addWildcard.disabled = !choices.length;
+  box.append(el("h3", "Concept selection"), search, picker, button("Add selected concept or branch", () => {
+    if (picker.value !== "" && visible[Number(picker.value)]) { slots.push(visible[Number(picker.value)]); refresh(); }
+  }), addWildcard, count, selected);
+  filter(); refresh();
+  for (const [id, declaration] of Object.entries(descriptor.controls || {})) {
+    const row = el("label", declaration.label || id, "control"), slider = el("input"), readout = el("output");
+    const initial = defaults.controls?.[id] ?? declaration.default;
+    if (!Number.isFinite(initial) || initial < -100 || initial > 100) throw new Error("Saved score is outside the signed visual control range.");
+    slider.type = "range"; slider.min = -100; slider.max = 100; slider.step = 0.1; slider.value = initial;
+    slider.setAttribute("aria-label", declaration.label || id);
+    scores[id] = initial; readout.textContent = String(initial);
+    slider.oninput = () => { scores[id] = Number(slider.value); if(draft)draft.controls[id]=scores[id]; readout.textContent = slider.value; }; row.append(slider, readout); box.append(row);
+    if (declaration.description) box.append(el("p", declaration.description, "copy"));
+  }
+  return { box, bind() {
+    if (!slots.length) throw new Error("Select at least one concept, branch or wildcard.");
+    return { selections: slots.map(({kind, value}) => ({kind, value})), controls: {...scores},
+      ...(descriptor.fixedCount == null ? {} : {count:descriptor.fixedCount}) };
+  }};
+}
+function contextKnowledge(card) {
+  const box=el("details",null,"native-details"), content=el("div",null,"card-body"), pin=nativePin(card);
+  box.append(el("summary","Contextual Knowledge"),content);
+  let generation=0, busy=false;
+  async function page(after=null) {
+    const current=++generation;
+    content.replaceChildren(el("p","Reading the current signed source grants…","caption"));
+    const request={operation:"list",expected:pin.revision,limit:16,...(after?{after}:{})};
+    const result=await rpc("nativeContextClips",request);
+    if(current!==generation||card.viewScope?.disposed)return;
+    if(result.protocol!=="asterion.context-clips/1"||result.receiverRevision!==pin.revision)throw new Error("The receiving workspace revision changed.");
+    content.replaceChildren(el("p","Select independently authorized source grants for this task. Changing context refreshes the production form.","copy"));
+    if(result.attachmentAvailable&&result.maximumAttachmentBytes>0)content.append(button("Attach independent Asterion file",()=>openSelection("/link",pin.revision,result.maximumAttachmentBytes)));
+    if(!result.entries?.length)content.append(el("p","No source grants on this page. Attach an independently authorized Knowledge file using the host's file selection.","caption"));
+    for(const entry of result.entries||[]){
+      const row=el("div",null,"clipped-knowledge"), details=el("div",null,"copy");
+      details.append(el("strong",entry.title||entry.namespace),el("p",[entry.profile,entry.purpose,entry.selected?"In context":entry.available?"Available":"Unavailable"].filter(Boolean).join(" · "),"caption"));
+      row.append(details);
+      if(entry.readHandle)row.append(button("Inspect source",()=>selectNative(entry.readHandle,state.file)));
+      const change=button(entry.selected?"Detach":"Select",async node=>{
+        if(busy)return;busy=true;node.disabled=true;
+        try{
+          const changed=await rpc("nativeContextClips",{operation:entry.selected?"detach":"select",expected:pin.revision,sourceNamespace:entry.namespace,sourceRevision:entry.revision});
+          if(entry.selected?!changed.detached:!changed.attached)throw new Error("The exact source context did not change.");
+          await load();
+        }finally{busy=false;node.disabled=false;}
+      });
+      change.disabled=!entry.available&&!entry.selected;row.append(change);content.append(row);
+    }
+    const nav=el("div",null,"actions");
+    if(after)nav.append(button("First sources",()=>page()));
+    if(result.after)nav.append(button("Next sources",()=>page(result.after)));
+    content.append(nav);
+  }
+  box.ontoggle=()=>{if(box.open)page().catch(error);else generation++;};
+  return box;
+}
+async function production(card, expanded) {
+  const box = el("div", null, "card-body"), v = card.native;
+  if (v.description || v.purpose) box.append(el("p", v.description || display(v.purpose), "copy"));
+  const output = el("div", null, "operation-result"), form = el("section", null, "production-form"), actions = el("div", null, "actions"),
+    bound = Object.entries(card.actions || {}).filter(([, a]) => a.state === "bound");
+  let generation = 0;
+  const renderResult = async result => { output.replaceChildren(); const rendered = await operationOutputs(result, output, card, expanded);
+    if (!rendered) output.append(valueView(result.observation || result.answer || { state: result.state, reason: result.reason, validation: result.validation })); };
+  const prepare = async (name, action) => {
+    const current = ++generation; form.replaceChildren(); form.setAttribute("aria-busy","true");
+    if (["nativeCreator","nativeCollection"].includes(action.binding?.hostOperation)) {
+      form.removeAttribute("aria-busy"); form.append(button(v.actionLabels?.[name] || words(name), async node => {
+        node.disabled = true; try { await renderResult(await creatorForm(card, action)); } finally { node.disabled = false; }
+      },"primary")); return;
+    }
+    const declaration = native(action.declaration) || {}, resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
+    const prepared = await rpc(resumable ? "derivativeTask" : "derivativeAction", { ...nativePin(card), operation:"prepare", object:card.id, action:name });
+    if(current!==generation||card.viewScope?.disposed)return;
+    const d = prepared.taskPrompt || prepared.actionPrompt;
+    if(!d || d.action!==name || d.object!==card.id || d.namespace!==nativePin(card).namespace || d.revision!==nativePin(card).revision)throw new Error("The prepared form does not belong to this exact operation.");
+    const fixed = d.fixedInputs || {}, defaults = d.inputDefaults || {}, task = taskFor(card,name), local = {...card, taskCooperation:{}, taskProducer:null};
+    const method = d.methodologySelection ? methodDraft(card) : null;
+    const ownMethod = method ? methodologySelection(d.methodologySelection, {...defaults,...(method.selected ? {selections:method.selections}:{}),controls:{...(defaults.controls||{}),...method.controls}},method) : null;
+    if(ownMethod)form.append(ownMethod.box);
+    const controls = (d.parameterControls || []).filter(p => !Object.hasOwn(fixed,p.id) && !(ownMethod && p.id==="count" && d.methodologySelection.fixedCount!=null));
+    for(const field of controls)if(!Object.hasOwn(task.parameters,field.id)&&Object.hasOwn(defaults,field.id))task.parameters[field.id]=defaults[field.id];
+    if(ownMethod && d.methodologySelection.fixedCount!=null)form.append(el("p","Population: "+d.methodologySelection.fixedCount,"caption"));
+    if(d.producerRole)form.append(nativeProducer(local,d.producers || [],d.producerRole));
+    for(const slot of d.cooperationSlots || []){if(Object.hasOwn(fixed,slot.id))form.append(el("p",(slot.label||words(slot.id))+": bound by this operation","caption"));else form.append(nativeCooperation(local,slot));}
+    for(const slot of d.inputSlots || []){
+      if(Object.hasOwn(fixed,"nativeInputs")){form.append(el("p",slot.label+": bound by this operation","caption"));continue;}
+      if(!Object.hasOwn(task.inputs,slot.id)&&Array.isArray(defaults.nativeInputs?.[slot.id]))task.inputs[slot.id]=defaults.nativeInputs[slot.id].slice();
+      form.append(inputSlot(slot,local,task));
+    }
+    form.append(taskParameters(controls,task.parameters));
+    const optional = el("details",null,"native-details"), instructions = el("textarea",null,"task-instructions");
+    instructions.placeholder=d.instructionPlaceholder||"Describe the result you want."; instructions.setAttribute("aria-label","Production request");
+    instructions.value=task.instruction ?? defaults.instruction ?? ""; optional.open=Boolean(instructions.value);
+    instructions.oninput=()=>task.instruction=instructions.value;
+    if(!d.hideInstruction && !Object.hasOwn(fixed,"instruction") && (d.contract?.inputs?.instruction || Object.hasOwn(defaults,"instruction"))){
+      optional.append(el("summary","Add a written instruction (optional)"),instructions);form.append(optional);
+    }
+    form.append(button(v.actionLabels?.[name] || words(name),async node=>{
+      node.disabled=true;
+      try{
+        validateTaskFields(form);
+        for(const slot of d.inputSlots||[])if(slot.required&&!(Object.hasOwn(fixed,"nativeInputs")?fixed.nativeInputs?.[slot.id]:task.inputs[slot.id])?.length)throw new Error("Choose "+(slot.label||words(slot.id))+" before continuing.");
+        for(const field of controls){
+          const value=task.parameters[field.id];
+          if(["number","integer"].includes(field.type)&&!(field.nullable&&value===null)&&(!Number.isFinite(value)||field.type==="integer"&&!Number.isInteger(value)||field.minimum!=null&&value<field.minimum||field.maximum!=null&&value>field.maximum))throw new Error("Set "+(field.label||words(field.id))+" within its native control range.");
+        }
+        const inputs={...cooperationInputs(local),...(ownMethod ? ownMethod.bind():{})};
+        if(d.studyForm){
+          const baseline={},candidate={};
+          for(const field of controls){
+            if(!Object.hasOwn(task.parameters,field.id))continue;
+            if(field.id.startsWith("study.Baseline."))baseline[field.id.slice("study.Baseline.".length)]=task.parameters[field.id];
+            else if(field.id.startsWith("study.Candidate."))candidate[field.id.slice("study.Candidate.".length)]=task.parameters[field.id];
+          }
+          if(d.inputSlots?.length){baseline.nativeInputs={...task.inputs};candidate.nativeInputs={...task.inputs};}
+          inputs.baselineInputs=baseline;inputs.candidateInputs=candidate;
+        }
+        if(!Object.hasOwn(fixed,"instruction")&&(d.contract?.inputs?.instruction||Object.hasOwn(defaults,"instruction")))inputs.instruction=optional.open?instructions.value:"";
+        if(d.producerRole){const offer=local.taskProducer;if(!offer)throw new Error("Choose an attached executable with the required native construction role.");
+          inputs.producer={namespace:offer.namespace,revision:offer.revision,operation:offer.operation,constructionRole:offer.constructionRole,inputs:producerInputs(offer,task),
+            ...(offer.lease?{lease:offer.lease,lease_epoch:offer.lease_epoch,generation:offer.generation}:{}),...(offer.binding?{binding:offer.binding}:{})};
+        }
+        await renderResult(await invoke(card,action,inputs,{task,selection:d.selection,contract:d.contract,fixed,defaults}));
+      }finally{node.disabled=false;}
+    },"primary"));
+    form.removeAttribute("aria-busy");
+  };
+  if(bound.length){
+    if(bound.length>1){const picker=el("select");picker.setAttribute("aria-label","Creation operation");
+      for(const [name] of bound){const option=el("option",v.actionLabels?.[name]||words(name));option.value=name;picker.append(option);}
+      picker.onchange=()=>{const row=bound.find(([name])=>name===picker.value);if(row)prepare(...row).catch(error);};
+      const label=el("label","Creation operation");label.append(picker);box.append(label);}
+    box.append(form,actions,output);await prepare(...bound[0]);
+  }else box.append(el("p",v.unavailabilityReason||"The file has no available production operation in this revision.","copy"));
+  const history=retainedTasks(card,output,expanded);if(history)box.append(history);
+  const pin=nativePin(card);
+  if(!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision&&
+      (state.file.profile.startsWith("E")||["K02","K05"].includes(state.file.profile)))box.prepend(contextKnowledge(card));
+  return box;
 }
 function recognitionPageBrowser(card, pagePath, title) {
   const box = el("details", null, "native-details"), content = el("div"); box.append(el("summary", title), content);
@@ -1109,6 +2153,75 @@ function recognitionPageBrowser(card, pagePath, title) {
   box.addEventListener("toggle", async () => { if (!box.open || loaded || loading) return; loading = true;
     try { await open(); loaded = true; } catch (failure) { error(failure); } finally { loading = false; }
   }); return box;
+}
+// Only exact producer-retained handles and actual observed subjects enter
+// this comparison. Selecting a compatible alternative is not new inference.
+async function protectedRecognitionReview(card, candidates, initialReading=0, work=null, expanded=false) {
+  const pin=nativePin(card);
+  if(pin.hostView||pin.outputView)throw Error("Open the exact local Identification producer for protected comparison.");
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),note=el("p",null,"caption"),evidence=el("section",null,"native-evidence");
+  const baseline=el("select"),alternate=el("select"),otherReading=el("select"),subject=el("select"),kind=el("select"),family=el("select");
+  for(const [node,label] of [[baseline,"Original interpretation"],[alternate,"Actual alternative output"],[otherReading,"Alternative interpretation"],[subject,"Observed subject region"],[kind,"Protected correction scope"],[family,"Actual observation family"]])node.setAttribute("aria-label",label);
+  const option=(node,label,value)=>{const row=el("option",label);row.value=value;node.append(row);};
+  const available=[{object:card.id,namespace:pin.namespace,revision:pin.revision,title:card.title},...candidates.filter(row=>row.object!==card.id&&row.namespace===pin.namespace&&row.revision===pin.revision&&!row.outputView&&!row.hostView)];
+  const unique=[...new Map(available.map(row=>[row.object,row])).values()];
+  unique.forEach((row,i)=>option(alternate,row.title||"Retained output "+(i+1),i));
+  if(unique.length>1)alternate.value="1";
+  for(const [key,label] of [["hypothesis","Identity hypothesis"],["attribute","One observation family"],["region","One region's semantic observation"]])option(kind,label,key);
+  let rows=[],next=null,generation=0,controller=null,baseCount=0,compared=null;
+  const invalidate=()=>{compared=null;evidence.replaceChildren();};
+  const read=async(object,index,after,signal)=>{const reply=await rpc("nativeRecognitionCorrection",{...pin,operation:"prepare",object,reading:index,after,limit:24},signal);
+    if(reply.namespace!==pin.namespace||reply.revision!==pin.revision||reply.object!==object||reply.reading!==index||!Number.isSafeInteger(reply.readingCount)||!Array.isArray(reply.subjects))throw Error("Actual retained recognition scope changed.");return reply;};
+  const subjectFields=()=>{family.replaceChildren();const row=rows[Number(subject.value)];
+    for(const key of row?.families||[])option(family,words(key),key);
+    family.disabled=kind.value!=="attribute";invalidate();};
+  const readBase=async(after=0)=>{const g=++generation;controller?.abort();controller=new AbortController();invalidate();note.textContent="Reading exact retained subject page…";
+    try{const index=baseline.value===""?initialReading:Number(baseline.value),page=await read(card.id,index,after,controller.signal);if(g!==generation||!dialog.open)return;
+      if(baseCount!==page.readingCount){baseCount=page.readingCount;baseline.replaceChildren();for(let i=0;i<baseCount;i++)option(baseline,"Interpretation "+(i+1),i);baseline.value=String(index);}
+      rows=page.subjects;next=page.next;subject.replaceChildren();rows.forEach((row,i)=>option(subject,"Region "+(Number(row.region)+1)+" · "+row.subject,i));subjectFields();note.textContent="Original interpretation and subject scope loaded.";
+    }catch(problem){if(problem.name!=="AbortError"&&g===generation)note.textContent=problem.message;}
+  };
+  const readAlternate=async()=>{invalidate();const row=unique[Number(alternate.value)];if(!row)return;
+    const g=++generation;controller?.abort();controller=new AbortController();otherReading.replaceChildren();
+    try{const page=await read(row.object,0,0,controller.signal);if(g!==generation||!dialog.open)return;
+      for(let i=0;i<page.readingCount;i++)option(otherReading,"Interpretation "+(i+1),i);
+      if(row.object===card.id&&page.readingCount>1)otherReading.value=String(Number(baseline.value)===0?1:0);
+    }catch(problem){if(problem.name!=="AbortError"&&g===generation)note.textContent=problem.message;}
+  };
+  baseline.onchange=()=>readBase();alternate.onchange=readAlternate;subject.onchange=subjectFields;kind.onchange=subjectFields;family.onchange=invalidate;otherReading.onchange=invalidate;
+  const compare=button("Verify actual protected fields",async node=>{const row=rows[Number(subject.value)],target=unique[Number(alternate.value)];
+    invalidate();if(!row||!target||otherReading.value===""||kind.value==="attribute"&&!family.value||kind.value==="hypothesis"&&!row.hasDecision){note.textContent="Select an actual observation and another retained interpretation.";return;}
+    node.disabled=true;const g=++generation;controller?.abort();controller=new AbortController();note.textContent="Comparing actual source evidence and all unselected semantic fields…";
+    try{const proof=await rpc("nativeRecognitionCorrection",{...pin,operation:"compare",object:card.id,reading:Number(baseline.value),alternativeObject:target.object,
+      alternativeReading:Number(otherReading.value),subject:row.subject,kind:kind.value,...(kind.value==="attribute"?{family:family.value}:{})},controller.signal);
+      if(g!==generation||!dialog.open)return;
+      if(proof.schema!=="asterion.retained-recognition-correction/1"||proof.object!==card.id||proof.alternativeObject!==target.object||proof.subject!==row.subject||
+        proof.verification?.sourceEvidence!=="exact"||proof.verification?.unselectedSemanticFields!=="exact"||proof.verification?.canonicalPublication!==false||!(proof.verification?.actualSemanticChanges>0))throw Error("The native operation did not certify actual protected comparison.");
+      compared=proof;note.textContent="Compatible retained alternative. Independent acceptance remains pending.";
+      evidence.replaceChildren(el("h3","Actual original observation"),valueView(proof.before),el("h3","Actual alternative observation"),valueView(proof.after),el("h3","Protected comparison evidence"),valueView(proof.verification),
+        button("Inspect this exact retained alternative",async()=>{if(compared!==proof)return;const selected=await resolveCard(proof.selection,card);await selectFeature(selected,{nativePath:proof.selection.nativePath});close();}));
+    }catch(problem){if(problem.name!=="AbortError"&&g===generation)note.textContent=problem.message;}finally{node.disabled=false;}
+  },"primary");
+  const close=()=>{generation++;controller?.abort();dialog.close();dialog.remove();};
+  const scoped=el("section",null,"native-form");
+  if(card.retainedTask&&work){
+    const instruction=el("textarea");instruction.setAttribute("aria-label","Scoped reinspection instruction");instruction.placeholder="Describe the actual selected observation to reconsider";
+    scoped.append(el("h3","Reinspect selected observation"),el("p","Reuses the original completed task and its captured evidence. A new interpretation must pass the independent protection check; rejected candidates remain inspectable.","caption"),instruction,
+      button("Start scoped reinspection",async node=>{
+        const row=rows[Number(subject.value)],text=instruction.value.trim();
+        if(!row||!text||kind.value==="attribute"&&!family.value||kind.value==="hypothesis"&&!row.hasDecision){note.textContent="Select the actual subject, scope and instruction first.";return;}
+        node.disabled=true;const scope={object:card.id,reading:Number(baseline.value),subject:row.subject,kind:kind.value,sourceTask:card.retainedTask,...(kind.value==="attribute"?{family:family.value}:{})};
+        try{
+          const submitted=await rpc("derivativeTask",{...pin,operation:"reinspect",task:card.retainedTask.task,instruction:text,scope});
+          if(submitted.protocol!=="asterion.action-task/1"||!submitted.task?.id)throw Error("No actual scoped task was admitted.");
+          close();await durableTask(submitted,work,card,expanded,true,{outputs:[{namespace:pin.namespace,revision:pin.revision,object:card.id}],taskCheckpoint:card.retainedTask});
+        }catch(problem){note.textContent=problem.message;node.disabled=false;}
+      },"primary"));
+  }
+  panel.append(el("h2","Protected Identification alternative review"),el("p","Choose actual retained interpretations. The native comparison rejects changed source evidence and unrelated fields. It neither edits canonical Knowledge nor performs new inference.","caption"),
+    el("label","Original interpretation"),baseline,subject,button("First subject page",()=>readBase()),button("Next subject page",()=>{if(next!=null)readBase(next);else note.textContent="End of subject pages.";}),
+    kind,family,alternate,otherReading,compare,note,evidence,scoped,button("Close",close));dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});document.body.append(dialog);dialog.showModal();
+  await readBase();await readAlternate();
 }
 function identificationView(card, expanded) {
   const v = card.native, box = el("div", null, "identification-result"), toolbar = el("div", null, "view-controls"),
@@ -1249,7 +2362,8 @@ function identificationView(card, expanded) {
     if (matches.length === 1) showSubject(matches[0]).catch(error);
     else if (matches.length > 1) { detail.replaceChildren(el("h3", "Overlapping subject evidence")); for (const index of matches) detail.append(button(subjects[index].label || `Subject ${index + 1}`, () => showSubject(index))); }
   };
-  toolbar.append(readingSelect, partitionPageSelect, partitionSelect); if (sourceObject && source?.namespace && source?.revision) toolbar.append(sourceButton({ ...source, object: sourceObject }, "Open source evidence", card));
+  toolbar.append(readingSelect, partitionPageSelect, partitionSelect);
+  if(!nativePin(card).hostView&&!nativePin(card).outputView&&(interpretations.length>1||card.retainedTask))toolbar.append(button("Review or reinspect protected observations",()=>protectedRecognitionReview(card,[],readingIndex,box,expanded))); if (sourceObject && source?.namespace && source?.revision) toolbar.append(sourceButton({ ...source, object: sourceObject }, "Open source evidence", card));
   const correction = el("details", null, "native-details"); correction.append(el("summary", "Correction and evidence search"), button("Inspect recorded corrections", () => selectPath("/correction"), "source-link"), valueView(v.correction, card));
   box.append(toolbar, stateLabel, layout, imageFacts, correction); imageExploration(stage, expanded, null, card.viewGroup, card.viewScope); update(); return box;
 }
@@ -1328,7 +2442,9 @@ async function showSection(id) {
   if (generation !== state.generation) return; state.file = selected;
   const content = await renderSections(state.file, id); if (generation !== state.generation) return; by("content").replaceChildren();
   if (state.file.missing?.length) by("content").append(el("p", "Required native content or operations for this section are unavailable in this revision.", "incomplete-note"));
-  if (state.file.selectedVersion) by("content").append(el("p", `Version: ${state.file.selectedVersion}`, "copy")); by("content").append(content);
+  if (state.file.selectedVersion) by("content").append(el("p", `Version: ${state.file.selectedVersion}`, "copy"));
+  if(id==="laboratory"){const scope=researchScope(state.file,state.capabilities?.research);if(scope){const panel=el("section",null,"card-body"),output=el("div");panel.append(button("Research series and review characters",()=>launchResearch(scope,output),"primary"),output);by("content").append(panel);}}
+  by("content").append(content);
 }
 async function expand(card) { dispose(true); const scope = viewScope(true); card = { ...card, viewScope: scope, viewPath: [] }; state.card = card; state.selection = card.handle; selectionCaption(); by("expanded-title").textContent = card.title; by("expanded-role").textContent = words(card.role || card.medium); const content = await renderNative(card, true); if (scope.disposed) return; by("expanded-content").replaceChildren(content); if (!by("expanded").open) by("expanded").showModal(); await selectNative(card.handle); }
 function selectionCaption() { const selected = state.selection, parts = [state.card?.title || state.file?.title || "This file"]; if (selected?.feature) parts.push(selected.feature); if (selected?.time !== undefined) parts.push(timeLabel(selected.time)); const quote = selected?.textRange?.text || selected?.text; if (quote) parts.push(`“${quote.slice(0, 100)}”`); by("selection-caption").textContent = parts.join(" · "); }
@@ -1356,9 +2472,17 @@ async function load() {
   for (const section of file.sections) { const node = button(section.title, () => showSection(section.id)); node.dataset.section = section.id; by("sections").append(node); }
   const id = file.sections.some(s => s.id === state.section) ? state.section : file.sections[0]?.id; if (id) await showSection(id); selectionCaption(); status();
 }
-function openSelection(mode) {
-  const picker = by("file"); picker.value = ""; picker.onchange = async () => { if (!picker.files.length) return; try { status(mode === "/open" ? "Opening file…" : "Binding selected knowledge…"); const response = await fetch(mode, { method: "POST", headers: { "X-Asterion": token }, body: picker.files[0] }), reply = await response.json(); if (!response.ok || !reply.ok) throw new Error(reply.message || "The file could not be opened.");
-    if (mode === "/open") { state.version = null; state.section = null; state.task = { selections: [], controls: {}, inputs: {}, parameters: {} }; by("conversation-log").replaceChildren(); } await load(); } catch (reason) { error(reason); } }; picker.click();
+function openSelection(mode,revision=state.file?.revision,maximumBytes=null) {
+  const picker = by("file"); picker.value = ""; picker.onchange = async () => { if (!picker.files.length) return; try {
+    if(mode==="/link"&&revision!==state.file?.revision)throw new Error("The receiving workspace revision changed.");
+    if(maximumBytes!==null&&picker.files[0].size>maximumBytes)throw new Error("Selected file exceeds the actual contextual source byte grant.");
+    status(mode === "/open" ? "Opening file…" : "Binding selected knowledge…");
+    const headers={"X-Asterion":token,...(mode==="/link"&&revision?{"X-Receiver-Revision":revision}:{})};
+    const response=await fetch(mode,{method:"POST",headers,body:picker.files[0]}),reply=await response.json();
+    if(!response.ok||!reply.ok)throw new Error(reply.message||"The file could not be opened.");
+    if(mode==="/link"&&state.file?.native&&(!reply.result?.attached||reply.result.recipient?.revision!==revision))throw new Error("The exact contextual source was not admitted.");
+    if (mode === "/open") { state.version = null; state.section = null; state.drafts.clear(); state.methodDrafts.clear(); by("conversation-log").replaceChildren(); } await load();
+  } catch(reason){error(reason);} }; picker.click();
 }
 async function ask(utterance, clarification, capturedContext, capturedPin) {
   const pin = capturedPin || nativePin(state.selection || state.file), context = capturedContext || { namespace: pin.namespace, revision: pin.revision, version: state.selection?.version || state.version, section: state.section, selection: state.selection, locale: navigator.language, units: "file-native" };

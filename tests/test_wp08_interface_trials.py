@@ -1,0 +1,122 @@
+"""Future D29 allocation regressions; no product execution in coding."""
+import unittest
+from asterion.owned.contracts import OwnedFault
+from asterion.owned.wp08_interface_trials import PROFILES, freeze_layout_trials, native_device_review_instrument
+
+class NativeInterfaceAllocation(unittest.TestCase):
+    def files(self):
+        return {p: {"namespace": f"00000000-0000-4000-8000-{i+1:012x}", "revision": f"{i+1:064x}"} for i,p in enumerate(PROFILES)}
+
+    def allocate(self, files):
+        return freeze_layout_trials(files=files, viewport=(1080, 1920), export_policy={},
+                                    max_input_bytes=1<<20, maximum_elements=100000)
+
+    def test_all_derivatives_and_machine_only_taxonomy(self):
+        trial=self.allocate(self.files())
+        self.assertEqual(set(trial["profiles"]), set(PROFILES))
+        self.assertEqual(trial["profiles"]["K07"]["reviewArtifactIds"], [])
+        self.assertFalse(any(s.get("kind")=="captureFrame" for s in trial["profiles"]["K07"]["experiment"]["steps"]))
+        for p in set(PROFILES)-{"K07"}:
+            self.assertTrue(trial["profiles"][p]["reviewArtifactIds"])
+            self.assertTrue(any(s.get("kind")=="captureFrame" for s in trial["profiles"][p]["experiment"]["steps"]))
+
+    def test_missing_and_duplicate_actual_files_fail(self):
+        files=self.files()
+        del files["E09"]
+        with self.assertRaises(OwnedFault): self.allocate(files)
+        files=self.files();files["E09"]=files["E08"]
+        with self.assertRaises(OwnedFault): self.allocate(files)
+
+    def test_native_review_cannot_be_substituted_by_candidate_claim(self):
+        descriptor=native_device_review_instrument(metric="D29/native-review",reviewer_namespace="e5ae8a98-6c8c-498d-ac7b-8cfb09eaf187",
+            reviewer_keys=["a"*64],criterion="Actual contextual selection",export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+        spec=descriptor["specification"]
+        self.assertEqual(spec["measure"],"owner-review")
+        self.assertTrue(spec["requireNativeInspection"])
+        self.assertFalse(spec["requireBlinded"])
+
+    def test_g17_requires_all_native_content_roles_and_actions(self):
+        from asterion.owned.wp08_g17_allocation import freeze_annex_profile
+        with self.assertRaises(OwnedFault):
+            freeze_annex_profile(profile="K01",file=self.files()["K01"],roles={},actions={},
+                export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+
+    def test_g17_rejects_status_only_observation(self):
+        from asterion.owned.wp08_g17_allocation import _semantic
+        for field in ("/status","/available","/request/operation","/revision"):
+            with self.assertRaises(OwnedFault): _semantic(field)
+        self.assertEqual(_semantic("/content/native/geometry"),"/content/native/geometry")
+
+    def test_g17_rejects_incomplete_release_allocation(self):
+        from asterion.owned.wp08_g17_allocation import require_g17_coverage
+        with self.assertRaises(OwnedFault):
+            require_g17_coverage([],annex_clauses=["actual-annex-clause"])
+
+    def test_creator_and_research_authority_are_not_implicitly_read_only(self):
+        from asterion.owned.experiment_authority import ExperimentCapability, OPERATIONS
+        for method,operation in (("nativeCreator","advance"),("nativeOriginalCharacter","start"),
+                                 ("nativeCollection","advance"),("nativeResearch","select")):
+            cap=ExperimentCapability(method,operation,{},1)
+            self.assertTrue(cap.mutates)
+            with self.assertRaises(OwnedFault): cap.validate(None)
+        self.assertFalse(ExperimentCapability("nativeCreator","inspect",{},1).mutates)
+        self.assertFalse(ExperimentCapability("nativeResearch","inspect",{},1).mutates)
+        self.assertNotIn("admit",OPERATIONS["nativeResearch"])
+        self.assertNotIn("submit",OPERATIONS["nativeResearch"])
+
+    def test_annex_registry_requires_each_actual_profile_action_and_target(self):
+        from asterion.owned.wp08_g17_allocation import annex_clause_registry,clause,action_matches
+        registry=annex_clause_registry()
+        for profile in PROFILES:
+            self.assertIn(clause(profile,"layout","fixed"),registry)
+        self.assertIn(clause("E03","action","diagonal-replacement"),registry)
+        self.assertIn(clause("E04","effect","long-planar-correction"),registry)
+        self.assertIn(clause("E08","effect","scoped-reinspection"),registry)
+        self.assertIn(clause("K01","coverage","all-derivatives"),registry)
+        self.assertNotIn(clause("K07","device","SM-S948B-native"),registry)
+        self.assertFalse(action_matches("diagonal-replacement",{"method":"nativeRetainedSurfaceCorrection","operation":"invoke","mode":"material"},{"nativeRetainedSurfaceCorrection"}))
+        self.assertTrue(action_matches("diagonal-replacement",{"method":"nativeRetainedSurfaceCorrection","operation":"invoke","mode":"retriangulate"},{"nativeRetainedSurfaceCorrection"}))
+        self.assertFalse(action_matches("scoped-reinspection",{"method":"derivativeTask","operation":"reinspect"},{"derivativeTask"}))
+
+    def test_review_requires_actual_capture_binding(self):
+        from asterion.owned.wp08_g17_allocation import attach_native_device_review
+        args=dict(profile="K01",target="SM-S948B-native",reviewer_namespace="e5ae8a98-6c8c-498d-ac7b-8cfb09eaf187",reviewer_keys=["a"*64],export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+        with self.assertRaises(OwnedFault):
+            attach_native_device_review({"reviewArtifactIds":["invented"],"experiment":{"steps":[]},"instruments":[]},**args)
+
+    def test_role_inventory_checks_all_actual_members_and_optional_absence(self):
+        from asterion.owned.wp08_g17_allocation import role_inventory_observation, ROLES
+        class Meter:
+            def charge(self, **kw): pass
+        roles = ROLES["K04"]
+        cards = [{"role": role, "id": role, "native": {"actual": role}, "handle": {"object": role}}
+                 for role in roles]
+        sections = ("overview", "grammar", "studies", "variation")
+        result = {}
+        for i, section in enumerate(sections):
+            rows = cards[:2] if i == 0 else [cards[i+1]]
+            result[section] = {"observation": {"operation": "derivativeDescribe"}, "result": {
+                "profile": "K04", "missing": [], "sections": [
+                    {"id": other, "loaded": i == j, "cards": rows if i == j else []}
+                    for j, other in enumerate(sections)]}}
+        for card in cards:
+            result[card["id"]] = {"observation": {"operation": "derivativeSelect"}, "result": {"content": card}}
+        step = {"id": "inventory", "kind": "interfaceRoleInventory", "file": "K04",
+                "sections": list(sections), "selections": {role: [role] for role in roles}}
+        self.assertEqual(role_inventory_observation(step, result, Meter())["nativeCardCount"], len(roles))
+        step["selections"][roles[-1]] = []
+        with self.assertRaises(OwnedFault):
+            role_inventory_observation(step, result, Meter())
+
+    def test_interface_media_membership_rejects_repeated_actual_handle(self):
+        from asterion.owned.conformance import Artifact
+        from asterion.owned.wp08_interface_trials import actual_artifact_membership
+        class Meter:
+            def charge(self, **kw): pass
+        rows = {"first": Artifact("first", "image/png", "a"*64, 32, "owner", "b"*64, resource="one"),
+                "second": Artifact("second", "image/png", "c"*64, 32, "owner", "b"*64, resource="two")}
+        step = {"id": "actual", "file": "E01", "kind": "interfaceArtifactMembership", "artifacts": ["first", "second"]}
+        self.assertEqual(actual_artifact_membership(step, rows, Meter())["count"], 2)
+        rows["second"] = Artifact("second", "image/png", "a"*64, 32, "owner", "b"*64, resource="one")
+        with self.assertRaises(OwnedFault):
+            actual_artifact_membership(step, rows, Meter())
