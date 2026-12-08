@@ -170,3 +170,16 @@ Recovered the actual preceding WP08 implementation at `393e2493acad1d68a2c0b1bd7
 - **WP08-CONTRACT-RECONCILIATION:** Reconcile newer shared, WP03, WP04, WP07 source enrollment and cross-producer calls, including E09 research dispatcher and operational original K01/K07 owner admission. Preserve other agents' changes in WP09 integration. Independent branches are intentionally not merged; actual producer dependencies are not all present on historical WP08 base.
 
 The source checkpoint is `8cbc030b9c4170ad6f0ff5bbb055bda3add6e1a5`; its actual delta from the recovered checkpoint is 11 commits, 13 changed files, 1502 insertions and 19 deletions. The machine-readable reconciliation is `implementation/checkpoint19_wp08_source_reconciliation.json`. WP08 is **not unconditionally source-complete**. No build, test, production execution, training, acquisition, migration, installation, deployment, device operation, canonical allocation or merge was performed. No qualification or gate acceptance is claimed. WP09 has not begun.
+
+
+## WP08 continuation — protected retained correction and independent interface allocations
+
+Source checkpoint: `70c5b0963861694e086d2d2dd274194f02927dee`. This continuation adds 17 commits, 13 changed files, 1,887 insertions and 67 deletions relative to `38f5da04` (before the reconciliation record). All earlier work remains intact.
+
+- Ordinary and recoverable spatial Animation correction: exact retained signed provenance, original presentation and actual protected interval verification; Android/browser interval selection.
+- Short planar Motion-bound correction: actual source, artwork and Motion pins, native solved-point pages and bounded soft-target selection, actual producer witness.
+- Identification: protected retained interpretation review compares actual evidence and unrelated native fields; does not manufacture new inference or canonical edits.
+- Surface: independently scoped whole-component material correction and selected-face refinement; actual owned result evidence and protected component comparison.
+- D29: actual profile/equipment counts, contextual edit and reopened linked/protected observations, conventional output reader allocations. G17: fixed role and real action/effect witnesses, exact signed independent instrument and CompleteProductPlan/task-reader bindings, incomplete coverage rejection, separately granted Creator/research host operations. Future regression source only.
+
+The exact producer-dependent gaps and integration obligations are in `checkpoint19_wp08_source_reconciliation.json`. Long planar protected correction, arbitrary protected new Identification inference, and further topology modes cannot be fabricated from interface controls. Clause-specific G17/D29 actual fixtures, physical created-package output observation and complete producer/host integration remain necessary. This is not unconditional WP08 source closure or product acceptance. WP09 has not started. No compilation, tests, product, training, inference, acquisition, benchmark, device operation or merge performed.
