@@ -15,7 +15,7 @@ from .resolver_native import const, record
 
 
 MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
-    "waveform", "spectral-window", "acoustic-decay", "voice-periodicity", "stem-additivity", "assertions", "owner-review"})
+    "waveform", "spectral-window", "acoustic-decay", "acoustic-arrivals", "voice-periodicity", "stem-additivity", "assertions", "owner-review"})
 
 
 def fail(message, **details):
@@ -104,6 +104,12 @@ def validate(specification):
             fail("A frozen spectral grid cannot count one observation more than once")
     if measure == "stem-additivity":
         positive(spec, "channel", integral=True, zero=True)
+    if measure == "acoustic-arrivals":
+        positive(spec, "channel", integral=True, zero=True)
+        if positive(spec, "maximumLag", integral=True) >= maximum // 2:
+            fail("Arrival search must fit the independently admitted PCM")
+        for field in ("lagScaleFrames", "levelScaleDb", "correlationScale", "minimumMeanSquare", "missingArrivalLoss"):
+            positive(spec, field)
     if measure == "voice-periodicity":
         positive(spec, "channel", integral=True, zero=True)
         if positive(spec, "minimumHz") >= positive(spec, "maximumHz"):

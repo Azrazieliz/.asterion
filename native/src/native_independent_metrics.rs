@@ -195,6 +195,7 @@ fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
         "numeric"=>numeric(actual,truth,spec,b),"sequence-edits"=>sequence(actual,truth,spec,b),"canonical-set"=>sets(actual,truth,spec,b),
         "point-samples"=>points(actual,truth,spec,b),"protected-rgba"=>protected(actual,truth,spec,b),"waveform"=>waveform(actual,truth,spec,b),
         "spectral-window"=>spectrum(actual,truth,spec,b),"acoustic-decay"=>audio::decay(actual,truth,spec,b),
+        "acoustic-arrivals"=>audio::arrivals(actual,truth,spec,b),
         "voice-periodicity"=>audio::pitch(actual,truth,spec,b),"stem-additivity"=>audio::stem_sum(actual,truth,spec,b),"assertions"=>assertions(actual,truth,spec,b),
         "owner-review"=>owner_review::measure(actual,truth,spec,b),
         _=>Err("E_UNSUPPORTED: independent measurement algorithm".into()),

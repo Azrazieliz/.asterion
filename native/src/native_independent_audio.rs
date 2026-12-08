@@ -98,6 +98,60 @@ pub(super) fn decay(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->R
         "scope":"observed decay only; does not establish room topology, listening quality or stability outside measured ranges"}))
 }
 
+pub(super) fn arrivals(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let a=&actual["response"];let t=&truth["response"];
+    let Some(origin)=t["originFrame"].as_u64()else{return Ok(None);};
+    if a["originFrame"].as_u64()!=Some(origin){return Err("E_INCOMPATIBLE: independently measured acoustic origins".into());}
+    let a=signal(a,spec,b)?;let t=signal(t,spec,b)?;
+    if a.rate!=t.rate{return Err("E_INCOMPATIBLE: independently measured acoustic clocks".into());}
+    let windows=list(&truth["windows"])?;
+    if windows.is_empty()||windows.len()>count(&spec["maximumChecks"])?{return Err("E_LIMIT: bounded independent arrival windows".into());}
+    let shift=count(&spec["maximumLag"])?;
+    let shift_signed=isize::try_from(shift)?;
+    let lag_scale=positive(&spec["lagScaleFrames"])?;let level_scale=positive(&spec["levelScaleDb"])?;
+    let correlation_scale=positive(&spec["correlationScale"])?;
+    let floor=positive(&spec["minimumMeanSquare"])?;let missing=positive(&spec["missingArrivalLoss"])?;
+    let mut next_start=0;let mut worst=0f64;let mut results=Vec::new();
+    let moments=|samples:&[f64],b:&mut Budget<'_>|->Result<(f64,f64)>{
+        b.charge((samples.len()as u64).checked_mul(5).ok_or("E_LIMIT: independent arrival window work")?,0)?;
+        let n=samples.len()as f64;let mean=samples.iter().sum::<f64>()/n;
+        Ok((mean,samples.iter().map(|x|(*x-mean).powi(2)).sum::<f64>()))
+    };
+    for window in windows{
+        b.branch()?;
+        let start=usize::try_from(window["startFrame"].as_u64().ok_or("E_TYPE: held-out arrival start")?)?;
+        let end=usize::try_from(window["endFrame"].as_u64().ok_or("E_TYPE: held-out arrival end")?)?;
+        if start<shift||start-shift<next_start||end.saturating_sub(start)<4||end>t.samples.len(){
+            return Err("E_RANGE: disjoint held-out arrival windows and lead-in".into());
+        }
+        next_start=end.checked_add(shift).ok_or("E_LIMIT: expanded held-out acoustic arrival window")?;
+        if next_start>a.samples.len(){return Ok(None);}
+        let target=&t.samples[start..end];let n=target.len()as f64;
+        let (mean,energy)=moments(target,b)?;if energy/n<floor{return Ok(None);}
+        let mut best:Option<(f64,isize,f64)>=None;
+        for lag in -shift_signed..=shift_signed{
+            b.branch()?;
+            let segment=&a.samples[start.checked_add_signed(lag).ok_or("E_LIMIT: acoustic shift")?..
+                end.checked_add_signed(lag).ok_or("E_LIMIT: acoustic shift")?];
+            let (other,observed)=moments(segment,b)?;if observed/n<floor{continue;}
+            b.charge((segment.len()as u64).checked_mul(5).ok_or("E_LIMIT: independent arrival correlation")?,0)?;
+            let correlation=(target.iter().zip(segment).map(|(x,y)|(*x-mean)*(*y-other)).sum::<f64>()/(energy*observed).sqrt()).clamp(-1.,1.);
+            if best.is_none_or(|(c,old,_)|correlation>c||(correlation==c&&lag.abs()<old.abs())){
+                best=Some((correlation,lag,10.*(observed/energy).log10()));
+            }
+        }
+        match best{
+            None=>{worst=worst.max(missing);results.push(json!({"window":window,"status":"expected-arrival-not-observed"}));}
+            Some((corr,lag,level))=>{
+                worst=worst.max((lag.unsigned_abs()as f64/lag_scale).max(level.abs()/level_scale).max((1.-corr)/correlation_scale));
+                results.push(json!({"window":window,"lagFrames":lag,"levelErrorDb":level,"correlation":corr}));
+            }
+        }
+    }
+    measured(worst,results.len(),json!({"sampleRate":a.rate,"windows":results,
+        "scope":"calibrated direct and reflected arrival windows only; no inferred mesh or listening-quality claim"}))
+}
+
 
 fn period(samples:&[f64],rate:u64,spec:&Value,b:&mut Budget<'_>)->Result<Option<f64>>{
     let low=positive(&spec["minimumHz"])?;let high=positive(&spec["maximumHz"])?;
@@ -209,6 +263,25 @@ pub(super) fn stem_sum(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)
 mod future_audio_observations{
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn held_out_arrival_detects_a_shift_and_calibrated_level_change()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let track=|samples:Vec<f64>|json!({"originFrame":0,"sampleRate":16000,"channels":1,"frames":samples.len(),
+            "audio":{"shape":[samples.len(),1],"dtype":"float64","values":samples}});
+        let pulse=[0.6,-0.2,0.7,-0.3];
+        let mut reference=vec![0.;28];reference[10..14].copy_from_slice(&pulse);
+        let mut changed=vec![0.;28];for (dst,x) in changed[11..15].iter_mut().zip(pulse){*dst=x*0.5;}
+        let actual=json!({"response":track(changed)});
+        let truth=json!({"response":track(reference),"windows":[{"startFrame":8,"endFrame":16}]});
+        let spec=json!({"channel":0,"maximumElements":28,"maximumChecks":2,"maximumLag":2,
+            "lagScaleFrames":1.,"levelScaleDb":6.,"correlationScale":0.1,"minimumMeanSquare":1e-8,"missingArrivalLoss":3.});
+        let observed=arrivals(&actual,&truth,&spec,&mut b)?.unwrap();
+        assert!(observed.loss>1.0&&observed.loss<1.01);
+        assert_eq!(arrivals(&json!({"response":track(vec![0.;28])}),&truth,&spec,&mut b)?.unwrap().loss,3.);
+        Ok(())
+    }
 
     #[test]
     fn linear_stems_need_an_observed_common_selection_origin()->Result<()>{
