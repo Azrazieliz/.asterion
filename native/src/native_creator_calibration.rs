@@ -93,11 +93,13 @@ impl NativeSession{
                 if !allowed.contains(reviewer)||reviewer==self.source.namespace()||reviewer==producer_ns||
                     body["schema"]!="asterion.portrait-reference-adjudication/1"||body["consumer"]!=self.source.namespace()||
                     body["predictionScoresSupplied"]!=false||body["canonicalWrite"]!=false||
+                    body["previewInspection"]["originalsInspected"]!=true||body["previewInspection"]["regionsInspected"]!=true||
                     body["excludedPredictionProducer"]["namespace"]!=producer_ns||body["excludedPredictionProducer"]["revision"]!=producer_rev||
                     !matches!(body["partition"].as_str(),Some("fit"|"selection"|"evaluation"))||
                     !matches!(body["decision"].as_str(),Some("same"|"distinct"))||payload["label"]!=json!(body["decision"]=="same"){
                     return Err("E_AUTHORITY: independently authorized original-pair adjudication required".into());
                 }
+                pin(&body["previewInspection"],"presentationDigest")?;
                 let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
                 if body["notBefore"].as_u64().is_none_or(|n|n>now)||body["expires"].as_u64().is_none_or(|n|n<=now){
                     return Err("E_REVOKED: independent reference use grant".into());
