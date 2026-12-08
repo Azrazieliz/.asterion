@@ -685,6 +685,83 @@ def acquire_motion_driver(tracks, basis, policy, *, evidence, context, budget):
         budget.release(retained)
 
 
+def _physical_equation_rows(observation, model, *, budget):
+    if (observation.get("kind") != "observed" or not observation.get("source") or not observation.get("evidence")
+            or not isinstance(observation.get("condition"), str) or not observation["condition"]
+            or not isinstance(observation.get("sourceWork"), str) or not observation["sourceWork"]):
+        fail("unattributed_motion_physical_evidence", "A physical equation needs its attributable independent observed source")
+    if observation.get("frame") != model["frame"] or observation.get("equationUnits") != model["equationUnits"]:
+        fail("incompatible_motion_physical_units", "Physical residuals must share the actual owned equation frame and units")
+    dimensions = len(model["equationUnits"])
+    values = _vector(observation["right"], dimensions, "physical.right")
+    sigma = _vector(observation["sigma"], dimensions, "physical.sigma", positive=True)
+    for equation in range(dimensions):
+        row = []
+        for parameter in model["parameters"]:
+            coefficient = 0.0
+            for term in parameter["terms"]:
+                budget.charge(work=1)
+                if term["equation"] != equation:
+                    continue
+                signal_kind = term["signal"]
+                signals = observation.get("signals", {})
+                signal = signals.get(signal_kind) if isinstance(signals, dict) else None
+                if signal_kind not in ("acceleration", "velocity", "deformation", "load") or not isinstance(signal, dict):
+                    fail("unobserved_motion_physical_signal", "Physical equations cannot substitute an unmeasured acceleration or force")
+                if signal.get("units") != term["signalUnits"]:
+                    fail("incompatible_motion_physical_signal", "Each actual equation incidence preserves its native signal units")
+                component = _integer(term["component"], "physical.component", minimum=0)
+                if component >= len(signal.get("value", ())) or not signal.get("evidence"):
+                    fail("unobserved_motion_physical_signal", "Physical equations cannot substitute an unmeasured acceleration or force")
+                coefficient += finite(term["factor"]) * finite(signal["value"][component])
+            row.append(finite(coefficient))
+        yield equation, row, values[equation], sigma[equation]
+
+
+def observe_heldout_motion_physics(fitted, fitting, selection, policy, *, budget):
+    """Rebuild actual independent observed forces without re-running the fit.
+
+    Caller first resolves immutable source Objects and capture partitions.
+    This checks held-out force equations, not a held-out generated animation.
+    """
+    fit_works = {row["sourceWork"] for row in fitting if row.get("kind") == "observed"}
+    fit_roots = {root for row in fitting if row.get("kind") == "observed" for root in row["evidence"]}
+    observed = [row for row in selection if row.get("kind") == "observed"]
+    select_works = {row["sourceWork"] for row in observed}
+    select_roots = {root for row in observed for root in row["evidence"]}
+    minimum = _integer(policy.get("minimumSelectionWorks", 1), "physical.minimumSelectionWorks")
+    if len(select_works) < minimum:
+        return {"state": "unresolved", "reason": "insufficient-independent-observed-force-works",
+                "actualWorks": sorted(select_works), "requiredWorks": minimum}
+    if fit_works & select_works or fit_roots & select_roots:
+        fail("motion_source_leakage", "An original source work or root cannot validate its own physical fit")
+    maximum = _positive(policy.get("maximumPhysicalSelectionResidualSigma", policy.get("maximumSelectionRms")),
+                        "physical.maximumSelectionResidualSigma")
+    model = fitted["model"]
+    coefficients = [finite(fitted["parameters"][row["id"]]["value"]) for row in model["parameters"]]
+    records, failed = [], 0
+    reserved = 0
+    try:
+        for observation in observed:
+            for equation, row, target, sigma in _physical_equation_rows(observation, model, budget=budget):
+                work = len(row) * 2 + 1
+                budget.charge(work=work, reserve=768 + 32 * len(row))
+                reserved += 768 + 32 * len(row)
+                predicted = finite(sum(term * coefficient for term, coefficient in zip(row, coefficients)))
+                residual = finite(abs(predicted-target)/sigma)
+                failed += residual > maximum
+                records.append({"observation": observation.get("id"), "sourceWork": observation["sourceWork"],
+                                "condition": observation["condition"], "equation": equation, "predicted": predicted,
+                                "observed": target, "sigma": sigma, "errorSigma": residual})
+        out = {"state": "verified-heldout-force-equations" if not failed else "violating",
+               "records": records, "sourceWorks": sorted(select_works), "maximumResidualSigma": maximum,
+               "failedEquationCount": failed, "actualMotionAcceptance": "required"}
+        budget.charge(output=len(canonical(out)))
+        return out
+    finally:
+        budget.release(reserved)
+
+
 def fit_motion_physical_parameters(observations, model, policy, *, budget):
     """Constrained actual acceleration/deformation residual identification.
 
@@ -703,7 +780,10 @@ def fit_motion_physical_parameters(observations, model, policy, *, budget):
         if not isinstance(parameter["id"], str) or not parameter["id"] or not parameter.get("units") or not parameter.get("terms") or len(parameter["bounds"]) != 2 or \
                 not finite(parameter["bounds"][0]) <= finite(parameter["initial"]) <= finite(parameter["bounds"][1]):
             fail("invalid_motion_physical_model", "An owned physical parameter needs an actual role, units, incidences and admitted initial envelope")
-    conditions = {row["condition"] for row in observations if row.get("kind") == "observed"}
+    if any(row.get("kind") not in ("observed","simulated") for row in observations):
+        fail("unattributed_motion_physical_evidence", "Separate an observed source from an authored simulation")
+    observed = [row for row in observations if row["kind"] == "observed"]
+    conditions = {row["condition"] for row in observed}
     if len(conditions) < _integer(model["minimumIndependentObservedConditions"], "minimumIndependentObservedConditions"):
         return {"state": "unidentified-physical-parameters", "reason": "insufficient-independent-observed-conditions", "conditions": sorted(conditions)}
     design, target, deviations, work_ids, support = [], [], [], [], []
@@ -714,61 +794,46 @@ def fit_motion_physical_parameters(observations, model, policy, *, budget):
         for term in parameter["terms"]:
             if _integer(term["equation"], "physical.equation", minimum=0) >= dimensions or not term.get("signalUnits"):
                 fail("invalid_motion_physical_model", "An actual parameter incidence addresses an absent equation or unit scope")
-    for observation in observations:
-        if observation.get("kind") not in ("observed", "simulated") or not observation.get("source") or not observation.get("evidence") or not isinstance(observation.get("condition"), str) or not isinstance(observation.get("sourceWork"), str):
-            fail("unattributed_motion_physical_evidence", "Physical residuals need actual source, condition and simulated/observed distinction")
-        if observation.get("frame") != model["frame"] or observation.get("equationUnits") != model["equationUnits"]:
-            fail("incompatible_motion_physical_units", "Physical residuals must share the actual owned equation frame and units")
-        values = _vector(observation["right"], dimensions, "physical.right")
-        sigma = _vector(observation["sigma"], dimensions, "physical.sigma", positive=True)
-        for equation in range(dimensions):
-            row = []
-            for parameter in parameters:
-                coefficient = 0.0
-                for term in parameter["terms"]:
-                    budget.charge(work=1)
-                    if term["equation"] != equation:
-                        continue
-                    signal = observation["signals"][term["signal"]]
-                    if term["signal"] not in ("acceleration", "velocity", "deformation", "load") or signal["units"] != term["signalUnits"]:
-                        fail("incompatible_motion_physical_signal", "Each actual equation incidence must preserve its native signal units")
-                    component = _integer(term["component"], "physical.component", minimum=0)
-                    if component >= len(signal["value"]) or not signal.get("evidence"):
-                        fail("unobserved_motion_physical_signal", "Physical fitting cannot substitute an unmeasured acceleration or force")
-                    coefficient += finite(term["factor"]) * finite(signal["value"][component])
-                row.append(finite(coefficient))
-            design.append(row)
-            target.append([values[equation]])
-            deviations.append(sigma[equation])
-            work_ids.append((observation["kind"], observation["sourceWork"], observation["condition"]))
-            support.append({"source": observation["source"], "kind": observation["kind"], "condition": observation["condition"],
-                "equation": equation, "evidence": observation["evidence"]})
-    if not design:
-        return {"state": "unidentified-physical-parameters", "reason": "no-actual-equation-observations"}
-    allocation = 8 * (16 * len(design) * len(parameters) + 16 * len(parameters) ** 2)
-    budget.charge(reserve=allocation, work=len(design)*len(parameters)**2)
+    row_storage = len(observed) * dimensions * (768 + 80 * len(parameters))
+    budget.charge(reserve=row_storage, work=len(observed))
     try:
-        free = [index for index, parameter in enumerate(parameters) if parameter["bounds"][0] != parameter["bounds"][1]]
-        weighted = np.asarray(design, dtype=np.float64)[:, free] / np.asarray(deviations, dtype=np.float64)[:, None]
-        if not np.isfinite(weighted).all():
-            fail("numeric_motion_acquisition", "Actual physical uncertainty weights exceed the numerical domain")
-        if free:
-            _, singular, right = np.linalg.svd(weighted, full_matrices=len(design) < len(free))
-        else:
-            singular, right = np.asarray([], dtype=np.float64), np.zeros((0, 0), dtype=np.float64)
-        threshold = (float(singular[0]) if len(singular) else 0.0) * policy["rankTolerance"]
-        rank = int(np.count_nonzero(singular > threshold))
-        if free and (rank < len(free) or singular[-1] <= 0 or singular[0] / singular[-1] > policy["maximumConditionNumber"]):
-            nullspace = [[float(direction[free.index(index)]) if index in free else 0.0 for index in range(len(parameters))] for direction in right[rank:]]
-            return {"state": "unidentified-physical-parameters", "rank": rank, "requiredRank": len(free), "singularValues": singular.tolist(),
-                "nullspace": nullspace, "freeParameterIndices": free, "parameters": [{"id": parameter["id"], "units": parameter["units"], "bounds": parameter["bounds"]} for parameter in parameters],
-                "support": support, "reason": "actual-forcing-depth-mass-or-response-is-confounded"}
+        # Simulations cannot supply a missing observed identification direction.
+        for observation in observed:
+            for equation, row, right, sigma in _physical_equation_rows(observation, model, budget=budget):
+                design.append(row)
+                target.append([right])
+                deviations.append(sigma)
+                work_ids.append((observation["kind"], observation["sourceWork"], observation["condition"]))
+                support.append({"source": observation["source"], "kind": observation["kind"], "condition": observation["condition"],
+                    "equation": equation, "evidence": observation["evidence"]})
+        if not design:
+            return {"state": "unidentified-physical-parameters", "reason": "no-actual-equation-observations"}
+        allocation = 8 * (16 * len(design) * len(parameters) + 16 * len(parameters) ** 2)
+        budget.charge(reserve=allocation, work=len(design)*len(parameters)**2)
+        try:
+            free = [index for index, parameter in enumerate(parameters) if parameter["bounds"][0] != parameter["bounds"][1]]
+            weighted = np.asarray(design, dtype=np.float64)[:, free] / np.asarray(deviations, dtype=np.float64)[:, None]
+            if not np.isfinite(weighted).all():
+                fail("numeric_motion_acquisition", "Actual physical uncertainty weights exceed the numerical domain")
+            if free:
+                _, singular, right = np.linalg.svd(weighted, full_matrices=len(design) < len(free))
+            else:
+                singular, right = np.asarray([], dtype=np.float64), np.zeros((0, 0), dtype=np.float64)
+            threshold = (float(singular[0]) if len(singular) else 0.0) * policy["rankTolerance"]
+            rank = int(np.count_nonzero(singular > threshold))
+            if free and (rank < len(free) or singular[-1] <= 0 or singular[0] / singular[-1] > policy["maximumConditionNumber"]):
+                nullspace = [[float(direction[free.index(index)]) if index in free else 0.0 for index in range(len(parameters))] for direction in right[rank:]]
+                return {"state": "unidentified-physical-parameters", "rank": rank, "requiredRank": len(free), "singularValues": singular.tolist(),
+                    "nullspace": nullspace, "freeParameterIndices": free, "parameters": [{"id": parameter["id"], "units": parameter["units"], "bounds": parameter["bounds"]} for parameter in parameters],
+                    "support": support, "reason": "actual-forcing-depth-mass-or-response-is-confounded"}
+        finally:
+            budget.release(allocation)
+        coefficients, fit = robust_regression(design, target, deviations, work_ids,
+            [[parameter["bounds"] for parameter in parameters]], [[parameter["initial"] for parameter in parameters]], policy, budget=budget)
+        values = coefficients[0]
+        return {"state": "native-physical-parameters-fitted", "parameters": {parameter["id"]: {"value": value, "units": parameter["units"],
+            "bounds": parameter["bounds"], "terms": deepcopy(parameter["terms"])} for parameter, value in zip(parameters, values)},
+            "model": deepcopy(model), "fit": fit, "support": support, "observedConditions": sorted(conditions),
+            "simulatedEvidenceIsObservedEvidence": False, "heldoutPhysicalInteractionsAndMorphology": "required"}
     finally:
-        budget.release(allocation)
-    coefficients, fit = robust_regression(design, target, deviations, work_ids,
-        [[parameter["bounds"] for parameter in parameters]], [[parameter["initial"] for parameter in parameters]], policy, budget=budget)
-    values = coefficients[0]
-    return {"state": "native-physical-parameters-fitted", "parameters": {parameter["id"]: {"value": value, "units": parameter["units"],
-        "bounds": parameter["bounds"], "terms": deepcopy(parameter["terms"])} for parameter, value in zip(parameters, values)},
-        "model": deepcopy(model), "fit": fit, "support": support, "observedConditions": sorted(conditions),
-        "simulatedEvidenceIsObservedEvidence": False, "heldoutPhysicalInteractionsAndMorphology": "required"}
+        budget.release(row_storage)

@@ -52,7 +52,9 @@ def physical_fit_functions(policy):
         All(G(parameter,"/terms"),Both(Q("ge",G(V("item"),"/equation"),C(0)),
             Q("lt",G(V("item"),"/equation"),Len(equations)),unit_nonempty(G(V("item"),"/signalUnits")))))
     observed=Filter(V("rows"),Q("eq",G(V("item"),"/observationKind",C(None)),C("observed")))
-    work_isolated=All(Call("fit.works",V("heldout")),Q("eq",Q("in",V("item"),Call("fit.works",V("fit"))),C(False)))
+    work_isolated=Both(
+        All(Call("fit.works",V("heldout")),Q("eq",Q("in",V("item"),Call("fit.works",V("fit"))),C(False))),
+        All(Call("fit.roots",V("heldout")),Q("eq",Q("in",V("item"),Call("fit.roots",V("fit"))),C(False))))
     grouped_rank=Q("ge",Len(Unique(Map(V("fit"),G(V("item"),"/condition")))),G(model,"/minimumIndependentObservedConditions"))
     known_parameter=At(parameters,index)
     all_values=V("coefficients")

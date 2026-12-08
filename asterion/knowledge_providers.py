@@ -4379,14 +4379,20 @@ class KnowledgeProvider:
                 fit["fit"]["untouchedTestWorks"] = untouched
                 driver.update(fit)
             if driver.get("physicalAcquisition") is not None:
-                from .knowledge_motion_acquisition import grounded_motion_evidence, fit_motion_physical_parameters
+                from .knowledge_motion_acquisition import grounded_motion_evidence, fit_motion_physical_parameters, observe_heldout_motion_physics
                 source = driver["physicalAcquisition"]
                 grounded, untouched = grounded_motion_evidence(source["observations"], evidence,
                     schema="asterion.motion-physical-measurement/1", context=context, budget=budget)
-                fitted = fit_motion_physical_parameters([row for row in grounded if row["partition"] == "fit"], source["model"], source["policy"], budget=budget)
+                fitting = [row for row in grounded if row["partition"] == "fit"]
+                selection = [row for row in grounded if row["partition"] == "selection"]
+                fitted = fit_motion_physical_parameters(fitting, source["model"], source["policy"], budget=budget)
                 fitted["untouchedTestWorks"] = untouched
                 if fitted["state"] != "native-physical-parameters-fitted":
                     fail("unresolved_motion_physics", "Actual force and response evidence does not identify a unique native physical interpretation", driver=identity, acquisition=fitted)
+                heldout = observe_heldout_motion_physics(fitted, fitting, selection, source["policy"], budget=budget)
+                fitted["independentObservations"] = heldout
+                if heldout["state"] != "verified-heldout-force-equations":
+                    fail("unverified_motion_physics", "Actual disjoint observed force equations must support physical parameter binding", driver=identity, acquisition=fitted)
                 bindings = source["bindings"]
                 if set(bindings) != set(fitted["parameters"]):
                     fail("incomplete_motion_physical_binding", "Every acquired physical parameter needs its actual native operative destination", driver=identity)

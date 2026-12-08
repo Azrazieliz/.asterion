@@ -1054,6 +1054,15 @@ continuation. No other branch is merged or changed.
   remain operative. Non-default sampler and other texture closures fail
   explicitly in this flat route. Independent reopen fixture not run.
 
+- K06 physical acquisition now identifies coefficients only from actual
+  observed equations, leaving rank deficiencies unresolved even if a
+  simulation would fill the missing direction. Before authored physical
+  parameters bind to operative driver fields, selection measurements
+  independently rebuild and compare forces under a declared uncertainty
+  bound. The phone-native fit now also rejects capture-root leakage in
+  addition to source-work reuse. Held-out animation/morphology and test
+  works remain separate. Future source fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

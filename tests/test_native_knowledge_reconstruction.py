@@ -254,6 +254,9 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         self.assertFalse(result["parameters"]["damping"]["acquired"])
         self.assertEqual([row["source"] for row in result["independentObservations"]],["real-heldout"])
         self.assertFalse(result["simulatedEvidenceIsObservedEvidence"])
+        rows[2]["sourceRoots"] = rows[0]["sourceRoots"]
+        with self.assertRaises(Exception):
+            self.invoke(program,{"rows":rows},ordinary_contract("fixture","actual-physical-Motion-fit",["rows"],["result"]))
 
     def test_exact_grid_ticks_cannot_hide_intertick_occlusion_or_missing_support(self):
         p={**policy(),"maximumInterpolationGap":.2}

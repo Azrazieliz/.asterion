@@ -1700,6 +1700,34 @@ class MotionAcquisitionSourceTests(unittest.TestCase):
         self.assertEqual(len(result["nullspace"]), 1)
         self.assertAlmostEqual(sum(result["nullspace"][0]), 0.0, places=10)
 
+    def test_simulation_cannot_supply_rank_and_heldout_calibration_cannot_fit_itself(self):
+        from asterion.knowledge_motion_acquisition import fit_motion_physical_parameters, observe_heldout_motion_physics
+        from asterion.owned.contracts import OwnedFault
+        parameters = [{"id": role, "units": "kg" if role == "mass" else "N s/m", "bounds": [.1, 10.], "initial": 1.,
+            "terms": [{"equation": 0, "signal": signal, "component": 0, "signalUnits": units, "factor": 1.}]}
+            for role, signal, units in (("mass", "acceleration", "m/s2"), ("damping", "velocity", "m/s"))]
+        model = {"parameters": parameters, "minimumIndependentObservedConditions": 2, "equationUnits": ["N"], "frame": "world"}
+        def row(name, acceleration, velocity, right, kind="observed"):
+            return {"id":name,"sourceWork":name,"source":{"id":name},"condition":name,"kind":kind,
+                "frame":"world","equationUnits":["N"],"evidence":[name],"right":[right],"sigma":[.1],
+                "signals":{"acceleration":{"value":[acceleration],"units":"m/s2","evidence":[name]},
+                           "velocity":{"value":[velocity],"units":"m/s","evidence":[name]}}}
+        fitting = [row("fit1", 1., 1., 3.), row("fit2", 2., 2., 6.), row("simulation", 0., 1., 1., "simulated")]
+        budget = Budget(4 << 20, 1000000, 4 << 20)
+        policy = {"rankTolerance": 1e-12, "maximumConditionNumber": 1e8, "maximumPhysicalSelectionResidualSigma": 1.}
+        candidate = fit_motion_physical_parameters(fitting, model, policy, budget=budget)
+        self.assertEqual(candidate["rank"], 1)
+        self.assertEqual(candidate["state"], "unidentified-physical-parameters")
+        frozen = {"model":model,"parameters":{"mass":{"value":2.},"damping":{"value":1.}}}
+        actual = row("hold", 1., .5, 2.5)
+        self.assertEqual(observe_heldout_motion_physics(frozen, fitting, [actual], policy, budget=budget)["state"],
+                         "verified-heldout-force-equations")
+        actual["right"] = [5.]
+        self.assertEqual(observe_heldout_motion_physics(frozen, fitting, [actual], policy, budget=budget)["state"], "violating")
+        actual["evidence"] = ["fit1"]
+        with self.assertRaises(OwnedFault):
+            observe_heldout_motion_physics(frozen, fitting, [actual], policy, budget=budget)
+
     def test_motion_measurement_cannot_claim_altered_values_or_open_untouched_test_work(self):
         from asterion.knowledge_motion_acquisition import grounded_motion_evidence
         record = {"id": "observed-region", "sourceWork": "source-work", "partition": "fit", "evidence": ["root"], "value": [1.0],
