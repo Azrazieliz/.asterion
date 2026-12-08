@@ -98,7 +98,7 @@ def mechanical_schema(limits):
         **cooperation_schema(limits)})
     schema["properties"]["liquidChannel"]=object_schema({
         "schema":{"const":"asterion.native-conserved-shallow-liquid-channel/1"},
-        "boundary":{"enum":["periodic","reflecting"]},"component":label,"verticalAxis":{**integer_,"maximum":2},"initialState":arr(vector(3),limits["coordinates"],3),
+        "boundary":{"enum":["periodic","reflecting"]},"component":label,"verticalAxis":{**integer_,"maximum":2},"initialState":arr({"oneOf":[vector(3),vector(4)]},limits["coordinates"],3),
         "minimumDepthMetres":positive,"cellLengthMetres":positive,"channelWidthMetres":positive,
         "gravityMetresPerSecondSquared":positive,"linearDragPerSecond":nonnegative,"courantLimit":{**positive,"maximum":0.45},
         "maximumVolumeResidualCubicMetres":positive,"maximumTracerResidualCubicMetres":positive,
@@ -107,6 +107,10 @@ def mechanical_schema(limits):
         "accelerationMetresPerSecondSquared":arr(number,limits["steps"],1),
         "coordinateTargets":arr(object_schema({"cell":integer_,"coordinate":integer_,"bedLevelMetres":number}),limits["coordinates"],1)})
     liquid_palette=arr({**nonnegative,"maximum":1},3,3)
+    schema["properties"]["liquidChannel"]["properties"]["grid"]=object_schema({
+        "schema":{"const":"asterion.native-conserved-shallow-liquid-rectangular-grid/1"},
+        "rows":{**integer_,"minimum":2},"columns":{**integer_,"minimum":2},"maximumPlanarCellBindingErrorMetres":positive,
+        "accelerationAcrossMetresPerSecondSquared":arr(number,limits["steps"],1)})
     schema["properties"]["liquidChannel"]["properties"]["allowDryCells"]={"type":"boolean"}
     schema["properties"]["liquidChannel"]["properties"]["wetnessMaterialTargets"]=arr(object_schema({
         "cell":integer_,"material":integer_}),limits["coordinates"])

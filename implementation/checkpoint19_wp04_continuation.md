@@ -2473,7 +2473,10 @@ continuation. No other branch is merged or changed.
   wetting on this same grid, with independently required native per-cell
   MASK samples at the exact render clock. It does not claim unsampled
   dry-front pixel timing, arbitrary fluid-solid dynamics, or general
-  three-dimensional liquids. An optional owned material map now
+  three-dimensional liquids. A separately signed rectangular grid now
+  carries actual two-axis horizontal momentum and transverse tracer flux,
+  checks conserved totals, and independently binds each visible vertical
+  sample to its metric cell centre. An optional owned material map now
   shows the same transported tracer in actual native linear RGB channels
   and conventional material exports, using the exact verified scene clock. Staged render consumes the checked
   bounded solver output; the channel solve itself is currently atomic.

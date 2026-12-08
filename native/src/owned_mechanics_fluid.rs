@@ -5,6 +5,7 @@ use super::{bytes,cycle,interval,real,size,Budget,Result,Value};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
+#[path="owned_mechanics_fluid_grid.rs"]mod grid;
 type State=[f64;3]; // depth, discharge density, passive volume fraction × depth
 fn read(v:&Value)->Result<State>{
     let v=v.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual fluid depth, discharge and tracer mass")?;
@@ -138,6 +139,10 @@ fn integrate(initial:&[State],bed:&[f64],clock:&[Value],max_steps:usize,config:&
     }
     Ok((frames,water,worst,stepped))
 }
+fn visual_state(v:&Value)->Result<[f64;3]>{
+    let v=v.as_array().filter(|v|matches!(v.len(),3|4)).ok_or("E_SHAPE: actual channel or grid liquid appearance state")?;
+    Ok([real(&v[0])?,real(&v[1])?,real(&v[2])?])
+}
 fn dye_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(targets)=config.get("dyeMaterialTargets")else{return Ok(Value::Null)};
     let targets=targets.as_array().filter(|v|v.len()<=4096).ok_or("E_LIMIT: actual liquid dye material slots")?;
@@ -155,7 +160,7 @@ fn dye_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:&[Va
         if !used.insert(material){return Err("E_BINDING: exclusive actual liquid dye authority per material slot".into());}
         let clear=palette(&target["clearLinearRGB"])?;let dye=palette(&target["fullLinearRGB"])?;
         let color=|state:&Value|->Result<Value>{
-            let [h,_,density]=read(state.as_array().and_then(|v|v.get(cell)).ok_or("E_BINDING: actual native liquid tracer cell")?)?;
+            let [h,_,density]=visual_state(state.as_array().and_then(|v|v.get(cell)).ok_or("E_BINDING: actual native liquid tracer cell")?)?;
             let fraction=if h==0.&&density==0.{0.}else{density/h};
             if !(0. ..=1.).contains(&fraction){return Err("E_EVIDENCE: actual advected dye fraction".into());}
             Ok(json!(std::array::from_fn::<_,3,_>(|k|clear[k]*(1.-fraction)+dye[k]*fraction)))
@@ -184,7 +189,7 @@ fn wetness_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:
         covered.insert(cell);
         b.reserve(bytes(clock.len(),192)?.checked_add(2048).ok_or("E_LIMIT: separately retained wetness mask clock")?)?;
         let mask=|values:&Value|->Result<Value>{
-            let [h,_,_]=read(array(values)?.get(cell).ok_or("E_BINDING: actual wetness cell state")?)?;
+            let [h,_,_]=visual_state(array(values)?.get(cell).ok_or("E_BINDING: actual wetness cell state")?)?;
             Ok(json!([if h>0.{1.}else{0.}]))
         };
         let mut values=vec![mask(initial)?];
@@ -223,41 +228,47 @@ pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         *entry=Some(level);
     }
     let bed=bed.into_iter().map(|v|v.ok_or_else(||"E_BINDING: exactly one original bed height per actual liquid cell".into())).collect::<Result<Vec<_>>>()?;
-    let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
     let periodic=input["periodic"]==true;
-    let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
-    if maximum_warm>64||!periodic&&maximum_warm!=0{return Err("E_SCOPE: bounded warm starts belong to a signed periodic liquid request".into());}
-    let tolerance=[real(&config["maximumPeriodicDepthDifferenceMetres"])?,real(&config["maximumPeriodicDischargeDifference"])?,real(&config["maximumPeriodicDyeDifference"])?];
-    if tolerance.iter().any(|v|*v<=0.){return Err("E_RANGE: independently declared positive liquid closure tolerances".into());}
-    let max_substeps=size(&program["fluid"]["maximumSubsteps"])?;
-    let area=real(&config["cellLengthMetres"])?*real(&config["channelWidthMetres"])?;
-    let ledger_tolerance=[real(&config["maximumVolumeResidualCubicMetres"])?,real(&config["maximumTracerResidualCubicMetres"])?];
-    let original_total=ledger(&original,area,b,c)?;
-    let mut initial=original;
-    let mut cycles=0usize;let mut total_steps=0usize;
-    let (mut frames,error,residual)=loop{
-        let remaining=max_substeps.checked_sub(total_steps).ok_or("E_LIMIT: actual aggregate liquid warm work")?;
-        let (frames,after,residual,steps,error)=b.with_live_scope(|b|->Result<_>{
-            let (frames,after,residual,steps)=integrate(&initial,&bed,clock,remaining,config,b,c)?;
-            let mut error=[0f64;3];
-            for (a,z) in initial.iter().zip(&after){for i in 0..3{
-                b.charge(12,c)?;
-                let delta=interval::Range::exact(a[i]).sub(interval::Range::exact(z[i]));
-                if !delta.defined{return Err("E_NUMERIC: actual liquid seam residual".into());}
-                error[i]=error[i].max(delta.low.abs().max(delta.high.abs()));
-            }}
-            check_conserved(original_total,ledger(&after,area,b,c)?,ledger_tolerance)?;
-            Ok((frames,after,residual,steps,error))
-        })?;
-        total_steps=total_steps.checked_add(steps).ok_or("E_LIMIT: actual aggregate advanced liquid work")?;
-        if !periodic||(0..3).all(|i|error[i]<=tolerance[i]){
-            for frame in &frames{let retained=super::held(frame,b,c)?;b.reserve(retained)?;}
-            break (frames,error,residual);
-        }
-        if cycles==maximum_warm{
-            return Err("E_UNIDENTIFIED: actual liquid phase did not close in depth, momentum and advected material".into());
-        }
-        cycles+=1;drop(frames);initial=after;
+    let (initial_state,mut frames,evidence)=if !config["grid"].is_null(){
+        grid::solve(program,config,clock,&bed,periodic,b,c)?
+    }else{
+        let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
+        let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
+        if maximum_warm>64||!periodic&&maximum_warm!=0{return Err("E_SCOPE: bounded warm starts belong to a signed periodic liquid request".into());}
+        let tolerance=[real(&config["maximumPeriodicDepthDifferenceMetres"])?,real(&config["maximumPeriodicDischargeDifference"])?,real(&config["maximumPeriodicDyeDifference"])?];
+        if tolerance.iter().any(|v|*v<=0.){return Err("E_RANGE: independently declared positive liquid closure tolerances".into());}
+        let max_substeps=size(&program["fluid"]["maximumSubsteps"])?;
+        let area=real(&config["cellLengthMetres"])?*real(&config["channelWidthMetres"])?;
+        let ledger_tolerance=[real(&config["maximumVolumeResidualCubicMetres"])?,real(&config["maximumTracerResidualCubicMetres"])?];
+        let original_total=ledger(&original,area,b,c)?;
+        let mut initial=original;
+        let mut cycles=0usize;let mut total_steps=0usize;
+        let (mut frames,error,residual)=loop{
+            let remaining=max_substeps.checked_sub(total_steps).ok_or("E_LIMIT: actual aggregate liquid warm work")?;
+            let (frames,after,residual,steps,error)=b.with_live_scope(|b|->Result<_>{
+                let (frames,after,residual,steps)=integrate(&initial,&bed,clock,remaining,config,b,c)?;
+                let mut error=[0f64;3];
+                for (a,z) in initial.iter().zip(&after){for i in 0..3{
+                    b.charge(12,c)?;
+                    let delta=interval::Range::exact(a[i]).sub(interval::Range::exact(z[i]));
+                    if !delta.defined{return Err("E_NUMERIC: actual liquid seam residual".into());}
+                    error[i]=error[i].max(delta.low.abs().max(delta.high.abs()));
+                }}
+                check_conserved(original_total,ledger(&after,area,b,c)?,ledger_tolerance)?;
+                Ok((frames,after,residual,steps,error))
+            })?;
+            total_steps=total_steps.checked_add(steps).ok_or("E_LIMIT: actual aggregate advanced liquid work")?;
+            if !periodic||(0..3).all(|i|error[i]<=tolerance[i]){
+                for frame in &frames{let retained=super::held(frame,b,c)?;b.reserve(retained)?;}
+                break (frames,error,residual);
+            }
+            if cycles==maximum_warm{
+                return Err("E_UNIDENTIFIED: actual liquid phase did not close in depth, momentum and advected material".into());
+            }
+            cycles+=1;drop(frames);initial=after;
+        };
+        (json!(initial),frames,json!({"observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":error,
+            "warmCycles":cycles,"verifiedSubsteps":total_steps}))
     };
     let n=size(&input["coordinates"])?;
     let mut mapping=Vec::new();let mut used_cells=std::collections::BTreeSet::new();
@@ -282,7 +293,6 @@ pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         }
         Ok(json!(targets))
     };
-    let initial_state=json!(initial);
     let initial_targets=values(&initial_state,b)?;
     for frame in &mut frames{frame["targets"]=values(&frame["state"],b)?;}
     let mut materials=dye_material_channels(config,&initial_state,&frames,clock,b,c)?;
@@ -292,11 +302,13 @@ pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         let Value::Array(mut channels)=wetness["channels"].take()else{return Err("E_BINDING: actual wetness curves".into())};
         materials["channels"].as_array_mut().ok_or("E_BINDING: actual dye curves")?.append(&mut channels);
     }
-    Ok(json!({"state":"native-conserved-channel-dynamics","initialState":initial_state,"dyeMaterialChannels":materials,
+    let mut result=json!({"state":"native-conserved-channel-dynamics","initialState":initial_state,"dyeMaterialChannels":materials,
         "initialTargets":initial_targets,"frames":frames,"exactSourceClock":clock,
-        "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":error,
-        "closureRequired":periodic,"actualCellBedLevelsMetres":bed,"wellBalancedBedPressureSource":true,"warmCycles":cycles,"verifiedSubsteps":total_steps,"wetOnly":config["allowDryCells"]!=true,
-        "wetnessObservation":"step-values-at-declared-render-clock; no unsampled dry-front pixel claim","geometryMutated":false}))
+        "closureRequired":periodic,"actualCellBedLevelsMetres":bed,"wellBalancedBedPressureSource":true,"wetOnly":config["allowDryCells"]!=true,
+        "wetnessObservation":"step-values-at-declared-render-clock; no unsampled dry-front pixel claim","geometryMutated":false});
+    let Value::Object(fields)=evidence else{return Err("E_INTEGRITY: actual independent liquid evidence")};
+    for (key,value) in fields{result[key.as_str()]=value;}
+    Ok(result)
 }
 
 pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -333,6 +345,42 @@ pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         else if original_velocity[i]!=0.{return Err("E_SCOPE: unmodeled lateral motion in fixed-grid liquid surface".into());}
     }
     if seen.values().any(|mask|*mask!=7){return Err("E_BINDING: complete original XYZ liquid surface vertices".into());}
+    if let Some(grid)=input["channel"].get("grid").filter(|v|!v.is_null()){
+        let rows=size(&grid["rows"])?;let columns=size(&grid["columns"])?;
+        let dx=real(&input["channel"]["cellLengthMetres"])?;
+        let dz=real(&input["channel"]["channelWidthMetres"])?/rows as f64;
+        let error=real(&grid["maximumPlanarCellBindingErrorMetres"])?;
+        if error<=0.||error>=0.25*dx.min(dz){return Err("E_SCOPE: actual liquid grid surface registration bound".into());}
+        let targets=array(&input["channel"]["coordinateTargets"])?;
+        let mut by_vertex=std::collections::BTreeMap::<usize,[f64;3]>::new();
+        for (i,bind) in bindings.iter().enumerate(){
+            b.charge(24,c)?;b.reserve(96)?;
+            by_vertex.entry(size(&bind["vertex"])?).or_default()[size(&bind["axis"])?]=original_coordinates[i];
+        }
+        let planes=(0..3).filter(|k|*k!=axis).collect::<Vec<_>>();
+        let world=|target:&Value|->Result<[f64;2]>{
+            let coord=size(&target["coordinate"])?;
+            if !vertical.contains(&coord){return Err("E_BINDING: only a native vertical surface coordinate may carry a liquid cell".into());}
+            let vertex=size(&bindings[coord]["vertex"])?;
+            let p=by_vertex.get(&vertex).ok_or("E_BINDING: actual XYZ liquid surface vertex")?;
+            Ok([p[planes[0]],p[planes[1]]])
+        };
+        let origin=world(targets.iter().find(|v|v["cell"].as_u64()==Some(0)).ok_or("E_BINDING: native grid anchor cell")?)?;
+        for target in targets{
+            b.charge(64,c)?;
+            let cell=size(&target["cell"])?;
+            if cell/columns>=rows{return Err("E_BINDING: actual native grid cell index".into());}
+            let observed=world(target)?;
+            let indices=[(cell%columns)as f64,(cell/columns)as f64];
+            for (k,spacing) in [dx,dz].into_iter().enumerate(){
+                let span=interval::Range::exact(indices[k]).mul(interval::Range::exact(spacing));
+                let delta=interval::Range::exact(observed[k]).sub(interval::Range::exact(origin[k])).sub(span);
+                if !delta.defined||delta.low< -error||delta.high>error{
+                    return Err("E_BINDING: actual rendered liquid surface vertex does not coincide with its admitted cell centre".into());
+                }
+            }
+        }
+    }
     let coordinates=|targets:&Value,b:&mut Budget|->Result<Vec<f64>>{
         let targets=targets.as_array().filter(|v|v.len()==vertical.len())
             .ok_or("E_SCOPE: directly mapped independent liquid surface must cover every actual vertical coordinate")?;
