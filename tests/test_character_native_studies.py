@@ -239,8 +239,10 @@ class NativeCharacterStudyTests(unittest.TestCase):
             "minimumAreaRatio":0.5,"minimumDoubleArea":0.5,"scope":"measured local handedness grid","evidence":[root]}}
         model["localCorrection"]={"schema":"asterion.character-study-local-edit-policy/1","anchors":["anchor/end"],
             "maximumTargets":1,"maximumDisplacement":1.0,"protectedInterior":[{
-                "path":"/paths/0","scope":"held-out retained interior pixel","evidence":[hold],
-                "witnesses":[{"pixel":[3,2],"radius":0}]}]}
+                "path":"/paths/0","scope":"held-out retained nonempty and empty pixel membership","evidence":[hold],
+                "witnesses":[{"pixel":[3,2],"radius":0},{"pixel":[7,7],"radius":0,"membership":"outside"}]}],
+            "protectedExterior":{"schema":"asterion.character-study-exterior-protection/1","scope":"retained independent study bottom row",
+                "editableRectangle":[0,0,8,7],"evidence":[hold]}}
         model["representation"]=self.study
         prepared=prepare_model(model,native,self.knowledge,{"anchor":self.feature},[root,hold],self.assembly.budget)
         self.assembly.records["objects"][self.study]["payload"]=deepcopy(native)
@@ -259,10 +261,19 @@ class NativeCharacterStudyTests(unittest.TestCase):
         self.assertEqual(changed["paths"][1],native["paths"][1])
         self.assertEqual(changed["palette"],native["palette"])
         self.assertTrue(result["checks"]["heldoutInterior"][0]["valid"])
+        self.assertTrue(result["checks"]["heldoutExterior"]["complete"])
+        self.assertEqual(result["checks"]["heldoutExterior"]["checkedExteriorPixels"],8)
         self.assertFalse(result["canonicalMutation"])
         self.assertFalse(changed["studyLocalCorrection"]["published"])
         with self.assertRaises(Exception):
             self.invoke(program,{"request":request},outputs)
+        narrow=deepcopy(prepared)
+        narrow["localCorrection"]["protectedExterior"]["editableRectangle"]=[0,0,1,1]
+        narrow_program=compile_study_local_correction(self.namespace,{"models":{"canonical":narrow}})
+        escaped=deepcopy(request)
+        escaped["targets"][0]["displacement"]=[0.,0.8]
+        with self.assertRaises(Exception):
+            self.invoke(narrow_program,{"request":escaped},outputs,pin_local_source=True)
         bad=deepcopy(request)
         bad["targets"].append({"anchor":"anchor/end","displacement":[0.0,0.5]})
         with self.assertRaises(Exception):

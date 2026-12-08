@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_plate_regions.rs"]
 mod region_discovery;
 #[path="owned_character_plate_tracing.rs"]mod plate_tracing;
+#[path="owned_character_plate_preservation.rs"]mod plate_preservation;
 
 fn count(value:&Value,key:&str)->Result<usize>{
     Ok(usize::try_from(value[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_TYPE: bounded plate {key}"))?)?)
@@ -510,6 +511,10 @@ mod tests{
 pub fn verify_coverage(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let width=u32::try_from(count(request,"width")?)?;let height=u32::try_from(count(request,"height")?)?;
+    if let Some(exterior)=request.get("exteriorProtection").filter(|v|!v.is_null()){
+        if request.get("witnesses").is_some(){return Err("E_TYPE: separate sparse membership and whole native study exterior proofs".into());}
+        return plate_preservation::observe(exterior,width,height,b,c);
+    }
     let witnesses=request["witnesses"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual pigment membership witnesses")?;
     let tree=crate::native_program::value_bytes(&request["path"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(tree.checked_mul(2).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: independent pigment canvas metadata")?)?;
@@ -529,13 +534,18 @@ pub fn verify_coverage(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value
         let x=u32::try_from(coordinates[0].as_u64().ok_or("E_TYPE: actual pigment x position")?)?;
         let y=u32::try_from(coordinates[1].as_u64().ok_or("E_TYPE: actual pigment y position")?)?;
         let radius=u32::try_from(witness["radius"].as_u64().ok_or("E_TYPE: actual pigment radius")?)?;
+        let expected=match witness.get("membership").and_then(Value::as_str){
+            None if witness.get("membership").is_none()=>255,
+            Some("inside")=>255,Some("outside")=>0,
+            _=>return Err("E_TYPE: exact enrolled inside or outside native path membership".into()),
+        };
         let Some(left)=x.checked_sub(radius) else{return Ok(json!({"complete":false}))};
         let Some(top)=y.checked_sub(radius) else{return Ok(json!({"complete":false}))};
         let Some(right)=x.checked_add(radius).filter(|v|*v<width) else{return Ok(json!({"complete":false}))};
         let Some(bottom)=y.checked_add(radius).filter(|v|*v<height) else{return Ok(json!({"complete":false}))};
         for row in top..=bottom{
             b.charge(u64::from(right-left)+1,c)?;
-            if (left..=right).any(|column|mask.get_pixel(column,row).0[3]!=255){return Ok(json!({"complete":false}));}
+            if (left..=right).any(|column|mask.get_pixel(column,row).0[3]!=expected){return Ok(json!({"complete":false}));}
         }
     }
     Ok(json!({"complete":true,"checkedPatches":witnesses.len(),"method":"isolate-and-rasterize-actual-closed-cubic-region"}))

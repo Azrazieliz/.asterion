@@ -999,6 +999,13 @@ continuation. No other branch is merged or changed.
   source binding, and boundary verification is still separate. Fixture
   source adds an unrelated component and was not executed.
 
+- K01 checked local study correction can now independently rasterize the
+  actual baseline and candidate native plates within the same resource budget.
+  A signed optional feature rectangle protects every exterior RGBA pixel;
+  enrolled sparse regions can verify both filled and empty patches. Failed
+  preservation returns no accepted local candidate and does not change
+  canonical authority. Own assets only; fixture source not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

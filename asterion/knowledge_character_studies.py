@@ -347,14 +347,28 @@ def prepare_model(model, native, character, feature_ids, allowed_evidence, budge
             for sample in witnesses:
                 pixel=sample.get("pixel") if isinstance(sample,dict) else None
                 radius=sample.get("radius") if isinstance(sample,dict) else None
-                if (not isinstance(pixel,list) or len(pixel)!=2 or type(radius) is not int or radius<0 or
+                membership=sample.get("membership","inside") if isinstance(sample,dict) else None
+                if (not isinstance(pixel,list) or len(pixel)!=2 or type(radius) is not int or radius<0 or membership not in ("inside","outside") or
                     any(type(v) is not int or v-radius<0 or v+radius>=native[axis]
                         for v,axis in zip(pixel,("width","height")))):
                     fail("invalid_study_local_edit", "Held-out raster evidence must fit the exact enrolled independent canvas")
             budget.charge(work=len(witnesses),reserve=384*len(witnesses)+512)
             protected_interior.append({**deepcopy(row),"id":path["id"]})
+        exterior=local.get("protectedExterior")
+        if exterior is not None:
+            if not isinstance(exterior,dict) or exterior.get("schema")!="asterion.character-study-exterior-protection/1":
+                fail("invalid_study_local_edit","Native exterior comparison requires an exact owner-enrolled feature cut")
+            evidence(exterior)
+            cut=exterior.get("editableRectangle")
+            width,height=native.get("width"),native.get("height")
+            if (not isinstance(cut,list) or len(cut)!=4 or any(type(v) is not int for v in cut) or
+                type(width) is not int or type(height) is not int or
+                not 0<=cut[0]<cut[2]<=width or not 0<=cut[1]<cut[3]<=height or
+                (cut[2]-cut[0])*(cut[3]-cut[1])>=width*height):
+                fail("invalid_study_local_edit","The exact native study needs a nonempty gesture cut and a nonempty protected exterior")
+            exterior={**deepcopy(exterior),"width":width,"height":height}
         result["localCorrection"] = {**deepcopy(local), "maximumTargets":maximum, "maximumDisplacement":displacement,
-            "protectedInterior":protected_interior}
+            "protectedInterior":protected_interior,"protectedExterior":exterior}
     result["triggerPaths"] = sorted({item["target"][field] for item in anchors for field in ("sourcePath", "sourceFramePath", "sourceUnitsPath")}|
         {item[field] for item in appearances for field in ("sourcePath", "colorSpacePath")})
     return result
@@ -629,6 +643,15 @@ def compile_study_local_correction(namespace, specification):
                     valid=Both(G(V("beforeMembership"),"/complete"),G(V("afterMembership"),"/complete")),
                     original=V("beforeMembership"),changed=V("afterMembership")))
         protected_fill = List(*[independent_fill(row) for row in local.get("protectedInterior",[])])
+        exterior=local.get("protectedExterior")
+        exterior_proof=R(complete=C(False),state=C("not-enrolled"),scope=C("no whole exterior raster proof enrolled"))
+        if exterior is not None:
+            dimensions=Both(*[Q("eq",G(V("native"),"/"+axis),C(exterior[axis])) for axis in ("width","height")])
+            exterior_proof=L([("signedCanvas",Require(dimensions,C(True),"actual-signed-native-study-exterior-canvas")),
+                ("observed",{"op":"media.verify-plate-coverage","request":R(width=C(exterior["width"]),height=C(exterior["height"]),
+                    exteriorProtection=R(studyIdentity=C(model["representation"]),editableRectangle=C(exterior["editableRectangle"]),
+                        baselineStudy=V("native"),candidateStudy=V("changed")))}),
+            ],Merge(V("observed"),R(sourceEvidence=C(exterior["evidence"]),scope=C(exterior["scope"]))))
         body = L([
             ("authority",Require(scope,C(True),"actual-independent-study-local-source-revision-and-frame")),
             ("targets",Require(Both(Q("gt",Len(targets),C(0)),Q("le",Len(targets),C(local["maximumTargets"])),
@@ -649,11 +672,12 @@ def compile_study_local_correction(namespace, specification):
             ("solution",call("solve",V("rows"))),
             ("changed",{"op":"patch","value":V("native"),"changes":changes}),
             ("equations",call("verify-rows",V("native"),V("changed"),V("rows"),G(V("solution"),"/multipliers"),V("native"))),
-            ("heldoutInterior",Require(Both(G(V("equations"),"/valid"),unchanged_controls),
+            ("heldoutMembership",Require(Both(G(V("equations"),"/valid"),unchanged_controls),
                 protected_fill,"local-study-gesture-may-not-alter-protected-content-or-acquired-orientation")),
-            ("checks",Merge(V("equations"),R(heldoutInterior=V("heldoutInterior")))),
-        ],Require(Both(Q("eq",Len(Filter(V("heldoutInterior"),Q("eq",G(V("item"),"/valid"),C(False)))),C(0)),
-            Q("ne",V("changed"),V("native"))),
+            ("exterior",exterior_proof),
+            ("checks",Merge(V("equations"),R(heldoutInterior=V("heldoutMembership"),heldoutExterior=V("exterior")))),
+        ],Require(Both(Q("eq",Len(Filter(V("heldoutMembership"),Q("eq",G(V("item"),"/valid"),C(False)))),C(0)),
+            T(C(exterior is None),C(True),G(V("exterior"),"/complete")),Q("ne",V("changed"),V("native"))),
             R(state=C("checked-private-independent-study-candidate"),source=handle,
                 candidate=Merge(source,R(payload=Merge(V("changed"),R(studyLocalCorrection=R(
                     model=C(name),source=handle,targets=targets,verified=V("checks"),
