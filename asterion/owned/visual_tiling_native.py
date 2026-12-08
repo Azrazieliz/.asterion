@@ -51,7 +51,7 @@ def tiled_program(profile,namespace,plan,operations):
     def resource(operation,**fields):
         return {"op":"native.query","request":scoped_request(source_handle,operation=C(operation),id=G(source_handle,"/object"),**fields)}
     def condition(codec,window):
-        return resource("conditionImage",codec=C(codec),maximumSourceBytes=C(plan["maximum_source_bytes"]),
+        return resource("conditionImage",codec=codec,maximumSourceBytes=C(plan["maximum_source_bytes"]),
             maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]),
             conditioningChannels=C(plan["source_conditioning_channels"]),window=window)
     def exact_tile(codec,origin):
@@ -59,8 +59,14 @@ def tiled_program(profile,namespace,plan,operations):
             maximumSourceBytes=C(plan["maximum_source_bytes"]),maximumPixels=C(p["maximumPixels"]),
             conditioningExtent=C([width,height]),conditioningChannels=C(plan["source_conditioning_channels"]),
             window=C(None),origin=origin)
-    legacy=L([("original",Call("read_resource",source_handle))],
-        invoke("hires_source_decode",R(bytes=G(V("original"),"/bytes"))))
+    # Never silently fall through to complete original decoding. The admitted
+    # native source codecs have actual bounded resource implementations.
+    codec_for=lambda mime:T(Q("eq",mime,C("image/png")),C("png"),T(Q("eq",mime,C("image/jpeg")),C("jpeg"),
+        Require(Q("eq",mime,C("image/webp")),C("webp"),"supported-bounded-original-image-codec")))
+    def scaled_tile(codec,origin,canvas):
+        return resource("conditionImage",codec=codec,mode=C("scaled-source-tile"),maximumSourceBytes=C(plan["maximum_source_bytes"]),
+            maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]),conditioningChannels=C(plan["source_conditioning_channels"]),
+            window=C(None),origin=origin,outputCanvas=canvas)
 
     defaults={name:T(Q("eq",G(captured,"/"+name,C(None)),C(None)),C(value),G(captured,"/"+name)) for name,value in plan["request_defaults"].items()}
     define("request",[],Merge(captured,R(**defaults)));request=call("request")
@@ -86,6 +92,8 @@ def tiled_program(profile,namespace,plan,operations):
         ("protectionAdmission",Require(Q("eq",G(V("request"),"/nativeProtection",C(None)),C(None)),C(True),
             "high-resolution-protection-must-use-nativeEdit-protected-rectangles")),
         ("edit",G(V("request"),"/nativeEdit",C(None))),
+        ("referenceMode",G(V("request"),"/nativeReferenceMode",C("reconstruction"))),
+        ("referenceAdmission",Require(Either(Q("eq",V("referenceMode"),C("reconstruction")),Q("eq",V("referenceMode"),C("creative-reference"))),C(True),"actual-native-reference-mode")),
         ("editAdmission",T(Q("eq",V("edit"),C(None)),C(True),
             Require(Both(Q("eq",G(V("edit"),"/schema"),C("asterion.image-region-correction/1")),
                 Q("gt",Len(G(V("edit"),"/regions")),C(0)),valid_regions(G(V("edit"),"/regions")),
@@ -104,21 +112,18 @@ def tiled_program(profile,namespace,plan,operations):
             ("handle",At(Require(Q("eq",Len(V("sources")),C(1)),V("sources"),"one-exact-native-reference-per-high-resolution-construction"),C(0))),
             ("info",G(resource("resourceInfo"),"/info")),
             ("sourceSize",Require(Q("le",G(V("info"),"/size"),C(plan["maximum_source_bytes"])),G(V("info"),"/size"),"exact-high-resolution-original-source-grant")),
-            ("decoded",T(Q("eq",G(V("info"),"/mime"),C("image/png")),condition("png",C(None)),
-                T(Q("eq",G(V("info"),"/mime"),C("image/jpeg")),condition("jpeg",C(None)),
-                    T(Q("eq",G(V("info"),"/mime"),C("image/webp")),condition("webp",C(None)),legacy)))),
+            ("decoded",condition(codec_for(G(V("info"),"/mime")),C(None))),
             ("sourceLatent",G(invoke("source_codec",R(media=G(V("decoded"),"/pixels"))),"/outputs/latent"))],
             R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),native=G(V("decoded"),"/native"),latent=V("sourceLatent"))))),
         ("editSourceAdmission",T(Q("eq",V("edit"),C(None)),C(True),
-            Require(Both(Q("eq",Len(V("sources")),C(1)),Either(Q("eq",G(V("source"),"/native/mime"),C("image/png")),
-                    Q("eq",G(V("source"),"/native/conditioning/implementation",C(None)),C("authenticated-range-webp-rolling-scanlines"))),
+            Require(Both(Q("eq",Len(V("sources")),C(1)),Q("eq",V("referenceMode"),C("reconstruction")),
                 Q("eq",G(V("source"),"/native/width"),V("width")),Q("eq",G(V("source"),"/native/height"),V("height"))),
                 C(True),"exact-correction-needs-supported-native-decoded-source-and-original-oriented-extent"))),
         ("flowInputs",R(state=V("noise"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),
         ("overview",G(T(Q("eq",V("source"),C(None)),invoke("flow",V("flowInputs")),
             invoke("flow_source",Merge(V("flowInputs"),R(source=G(V("source"),"/latent"))))),"/outputs/state"))],
         R(schema=C("asterion.high-resolution-state/1"),width=V("width"),height=V("height"),columns=V("columns"),rows=V("rows"),count=V("tiles"),index=C(0),
-            encoded=V("encoded"),condition=V("condition"),overview=V("overview"),source=V("source"),edit=V("edit"),editSource=C(None),tiles=C([]),artifacts=C([])))
+            encoded=V("encoded"),condition=V("condition"),overview=V("overview"),source=V("source"),referenceMode=V("referenceMode"),edit=V("edit"),editSource=C(None),tiles=C([]),artifacts=C([])))
     define("initialize",["request"],initialize)
     # Sample the original global latent field at physical tile locations. The
     # field remains independently retained; detail does not rewrite it.
@@ -140,13 +145,25 @@ def tiled_program(profile,namespace,plan,operations):
     # retained-source operation, independent of the model's locality claims.
     edit=G(state,"/edit",C(None))
     exact=L([("handle",G(state,"/source/handle")),
-        ("original",exact_tile(T(Q("eq",G(state,"/source/native/mime"),C("image/png")),C("png"),C("webp")),List(V("x"),V("y"))))],
+        ("original",exact_tile(codec_for(G(state,"/source/native/mime")),List(V("x"),V("y"))))],
         Require(Both(Q("eq",G(V("original"),"/sourceSha256"),G(state,"/source/sha256")),
             Q("eq",G(V("original"),"/native/width"),G(state,"/width")),
             Q("eq",G(V("original"),"/native/height"),G(state,"/height")),
             Q("eq",G(V("original"),"/native/otherColorMetadata"),C(False)),
             Q("le",G(V("original"),"/native/sourceBitDepth"),C(p["bitDepth"]))),
             V("original"),"authenticated-exact-source-samples-and-admitted-color-precision"))
+    # Reconstruction uses local reference pixels at the requested global
+    # scale; creative-reference uses the independent global composition.
+    source=G(state,"/source",C(None))
+    same_extent=Both(Q("eq",G(source,"/native/width"),G(state,"/width")),Q("eq",G(source,"/native/height"),G(state,"/height")))
+    reference_detail=L([("handle",G(source,"/handle")),
+        ("local",T(same_extent,exact_tile(codec_for(G(source,"/native/mime")),List(V("x"),V("y"))),
+            scaled_tile(codec_for(G(source,"/native/mime")),List(V("x"),V("y")),List(G(state,"/width"),G(state,"/height")))))],
+        Require(Both(Q("eq",G(V("local"),"/sourceSha256"),G(source,"/sha256")),
+            Q("eq",G(V("local"),"/native/width"),G(source,"/native/width")),
+            Q("eq",G(V("local"),"/native/height"),G(source,"/native/height"))),G(V("local"),"/pixels"),"authenticated-reference-local-detail"))
+    detail_condition=T(Q("eq",source,C(None)),C(None),T(Q("eq",G(state,"/referenceMode"),C("reconstruction")),
+        T(Q("eq",edit,C(None)),reference_detail,G(V("exact"),"/pixels")),C(None)))
     overlaps=Both(Q("lt",At(region,C(0)),Z("add",V("x"),C(width))),
         Q("lt",V("x"),Z("add",At(region,C(0)),At(region,C(2)))),
         Q("lt",At(region,C(1)),Z("add",V("y"),C(height))),
@@ -160,12 +177,13 @@ def tiled_program(profile,namespace,plan,operations):
             Require(Either(Q("eq",G(state,"/editSource",C(None)),C(None)),Q("eq",G(state,"/editSource",C(None)),V("metadata"))),
                 V("metadata"),"identical-original-color-metadata-across-source-tiles")))),
         ("active",T(Q("eq",edit,C(None)),C(True),Q("gt",Len(Filter(G(edit,"/regions"),overlaps)),C(0)))),
+        ("localReference",T(V("active"),detail_condition,C(None))),
         ("condition",T(V("active"),Call("construction.context",R(nativeConstruction=G(request,"/nativeConstruction",C(None)),
             imageConstruction=R(scope=C("native-detail-of-retained-global-composition"),extent=List(G(state,"/width"),G(state,"/height")),
-                origin=List(V("x"),V("y")),tileExtent=C([width,height]),editSelection=edit,overviewDigest={"op":"digest","domain":"owned-global-image-latent/v1","value":G(state,"/overview")})),
+                origin=List(V("x"),V("y")),tileExtent=C([width,height]),referenceMode=G(state,"/referenceMode"),editSelection=edit,overviewDigest={"op":"digest","domain":"owned-global-image-latent/v1","value":G(state,"/overview")})),
             G(state,"/encoded/context"),G(state,"/encoded/mask")),C(None))),
-        ("sourceLatent",T(V("active"),T(Q("eq",edit,C(None)),source_tile,
-            G(invoke("source_codec",R(media=G(V("exact"),"/pixels"))),"/outputs/latent")),C(None))),
+        ("sourceLatent",T(V("active"),T(Q("eq",V("localReference"),C(None)),source_tile,
+            G(invoke("source_codec",R(media=V("localReference"))),"/outputs/latent")),C(None))),
         ("noise",T(V("active"),{"op":"random","seed":G(request,"/seed"),"stream":"owned-global-detail-noise","shape":C(latent),"distribution":"normal",
             "origin":List(C(0),C(0),Z("div",V("y"),C(factor)),Z("div",V("x"),C(factor))),
             "globalShape":List(C(1),C(channels),Z("add",Z("mul",Z("sub",G(state,"/rows"),C(1)),C(sy//factor)),C(lh)),Z("add",Z("mul",Z("sub",G(state,"/columns"),C(1)),C(sx//factor)),C(lw)))},C(None))),
@@ -179,7 +197,7 @@ def tiled_program(profile,namespace,plan,operations):
             taskArtifactName=V("name"),construction=V("scope"),nativeRole=T(Q("eq",edit,C(None)),C("actual-owned-generated-detail-tile"),C("exact-source-and-owned-correction-candidate-tile")))),
         ("tile",R(id=V("id"),sha256=G(V("encoded"),"/sha256"),origin=List(V("x"),V("y")),extent=C([width,height]),
             overviewDigest={"op":"digest","domain":"owned-global-image-latent/v1","value":G(state,"/overview")},
-            correctionCandidateConstructed=V("active")))],
+            correctionCandidateConstructed=V("active"),localReferenceConditioned=Q("ne",V("localReference"),C(None))))],
         R(state=Merge(state,R(index=Z("add",G(state,"/index"),C(1)),editSource=V("editSource"),tiles=Concat(G(state,"/tiles"),List(V("tile"))),
             artifacts=Concat(G(state,"/artifacts"),List(V("artifact"))))),artifact=V("artifact")))
     define("step",["state","scope"],step)
@@ -192,7 +210,7 @@ def tiled_program(profile,namespace,plan,operations):
         R(retained=At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),"journal-authenticated-exact-generated-image-tile"),C(0)))),"tile")
     final=native_result(profile,namespace,plan,payload=R(width=G(state,"/width"),height=G(state,"/height"),native2D=C(True),nativeTiles=G(state,"/tiles")),
         construction=R(scope=V("scope"),overview=G(state,"/overview"),source=G(state,"/source"),tiles=G(state,"/tiles"),tileExtent=C([width,height]),
-            overlap=C(overlap),editSelection=G(state,"/edit",C(None)),editSourceMetadata=G(state,"/editSource",C(None)),globalNativeConditioning=G(state,"/condition/retained"),exportVerification=G(V("png"),"/metadata"),
+            overlap=C(overlap),referenceMode=G(state,"/referenceMode"),editSelection=G(state,"/edit",C(None)),editSourceMetadata=G(state,"/editSource",C(None)),globalNativeConditioning=G(state,"/condition/retained"),exportVerification=G(V("png"),"/metadata"),
             acquisition=C(plan["acquisition"]),monolithicInferenceEquivalenceAsserted=C(False),independentHighResolutionIdentityAndArtisticAcceptance=C("pending")),
         encoded=V("png"),format_="png",medium="media:image")
     finish=L([("blocks",blocks),("png",invoke("tiles_export",R(media=R(schema=C("asterion.image-tiles/1"),extent=List(G(state,"/width"),G(state,"/height")),
