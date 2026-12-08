@@ -186,6 +186,17 @@ continuation. No other branch is merged or changed.
   at cut boundaries, and end-to-end correction fixtures remain open. The future
   kernel fixture is authored, not run.
 
+- Initial K01 assembly and direct Character plate fitting can now derive visible
+  subpixel contour observations from explicitly authorized, hash-verified
+  registered PNG alpha evidence. Authored guide rays select visibility windows,
+  not the edge coordinates. The native observer enumerates pixel-cell
+  intersections and interior bilinear extrema; multi-crossing, tangency, opaque
+  or otherwise unresolved probes do not become observed points. Evidence pins
+  and observation methods survive fitting; independent held-out sources remain
+  required. This is a connected path for transparent planar evidence, not
+  unregistered photograph/paint segmentation or general automatic region
+  discovery; those and appearance/occlusion acquisition remain open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

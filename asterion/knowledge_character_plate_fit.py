@@ -24,6 +24,18 @@ def plate_policy(source, allowed):
     result["maximumHoldoutError"] = finite(source["maximumHoldoutError"])
     if min(result["minimumNormalDeterminant"], result["maximumHoldoutError"]) <= 0:
         fail("invalid_character_plate_fit", "The plate fit needs explicit positive numerical and evidence tolerances")
+    raster = ("maximumRasterSources", "maximumRasterBytes", "maximumRasterPixels", "maximumProbeCells",
+              "alphaThreshold", "minimumAlphaContrast", "minimumSigmaPixels")
+    if any(key in source for key in raster):
+        for key in raster[:4]:
+            if type(source.get(key)) is not int or source[key] <= 0:
+                fail("invalid_character_plate_fit", "Raster contour acquisition needs explicit source and probe bounds")
+            result[key] = source[key]
+        for key in raster[4:]:
+            result[key] = finite(source[key])
+        if not (0 < result["alphaThreshold"] < 255 and 0 < result["minimumAlphaContrast"] <= 255
+                and 0 < result["minimumSigmaPixels"]):
+            fail("invalid_character_plate_fit", "Raster contour evidence needs calibrated alpha and uncertainty limits")
     return result
 
 
@@ -63,7 +75,8 @@ def compile_plate_fit(policy):
             (G(V("segment"),"/start"),V("control1"),V("control2"),G(V("segment"),"/end")))])),"axis")
     error_axis = sq(A("sub",At(V("predicted"),V("axis")),At(G(s,"/point"),V("axis"))))
     error = L([("basis",call("basis",s)),("predicted",prediction)], R(
-        evidence=G(s,"/evidence"),parameter=t,error=A("sqrt",total(Map(C([0,1]),error_axis,"axis")))))
+        evidence=G(s,"/evidence"),method=G(s,"/observationMethod",C("supplied-native-observation")),
+        parameter=t,error=A("sqrt",total(Map(C([0,1]),error_axis,"axis")))))
     solved = L([
         ("axes",Map(C([0,1]),{"op":"linear.solve","matrix":V("matrix"),"right":List(rhs(0),rhs(1))},"axis")),
         ("control1",Map(V("axes"),At(V("item"),C(0)))),
@@ -72,7 +85,9 @@ def compile_plate_fit(policy):
         ("verified",Q("eq",Len(Filter(V("errors"),Q("le",G(V("item"),"/error"),P("maximumHoldoutError")))),Len(V("check")))),
     ],R(valid=V("verified"),state=T(V("verified"),C("fitted-independent-contour"),C("heldout-disagreement")),
         command=T(V("verified"),R(op=C("cubic"),control1=V("control1"),control2=V("control2"),point=G(V("segment"),"/end")),C(None)),
-        verification=V("errors"),unobservedSamples=V("unobserved")))
+        verification=V("errors"),fitEvidence=Map(V("fit"),R(evidence=G(s,"/evidence"),
+            method=G(s,"/observationMethod",C("supplied-native-observation")),parameter=G(s,"/parameter")),"s"),
+        unobservedSamples=V("unobserved")))
     solve = L([("fitRows",Map(V("fit"),call("row",V("item"),V("segment")))),("matrix",matrix),
         ("determinant",A("sub",A("mul",At(At(V("matrix"),C(0)),C(0)),At(At(V("matrix"),C(1)),C(1))),sq(At(At(V("matrix"),C(0)),C(1)))))],
         T(Q("ge",V("determinant"),P("minimumNormalDeterminant")), solved,
@@ -113,7 +128,9 @@ def compile_plate_fit(policy):
         Q("gt",P("maximumSamples"),C(0)),Q("gt",P("minimumNormalDeterminant"),C(0.)),
         Q("gt",P("maximumHoldoutError"),C(0.)),Q("gt",Len(P("evidence")),C(0)))
     output=L([("admission",Require(policy_guard,C(True),"actual-native-plate-construction-policy")),
-        ("source",request),("frame",G(V("source"),"/frame")),("regions",G(V("source"),"/regions")),
+        ("source",T(Q("ne",G(request,"/rasterEvidence",C(None)),C(None)),
+            {"op":"media.observe-plate-contours","request":request,"policy":V("policy")},request)),
+        ("frame",G(V("source"),"/frame")),("regions",G(V("source"),"/regions")),
         ("fitted",Require(Both(Q("gt",Len(V("regions")),C(0)),Q("le",Len(V("regions")),P("maximumRegions")),
              Q("gt",Len(V("frame")),C(0)),Q("gt",Len(G(V("source"),"/units")),C(0)),
              Q("gt",G(V("source"),"/width"),C(0)),Q("gt",G(V("source"),"/height"),C(0)),
