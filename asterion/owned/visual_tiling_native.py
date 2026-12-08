@@ -36,7 +36,7 @@ def _request(value,replacement):
 def tiled_program(profile,namespace,plan,operations):
     p=tiling_policy(plan["high_resolution"],plan["extent"],plan["codec_factor"])
     entries={key:operations[name] for key,name in plan["entries"].items()}
-    if not {"context","construction_labels","construction_fields","flow","flow_source","codec","tile_retain","edit_tile_retain","tiles_export","hires_source_decode","source_codec"}<=entries.keys():
+    if not {"context","construction_labels","construction_fields","flow","flow_source","codec","tile_retain","edit_tile_retain","tiles_export","hires_source_decode","source_codec","edit_localization"}<=entries.keys():
         raise OwnedFault("incomplete_plan","Native multiscale construction needs its actual owned field, codec and streamed artifact path")
     functions={**uuid_functions(),**resource_functions(),**native_functions(namespace,plan,entries)}
     define=lambda name,args,body:functions.update({"hires."+name:{"parameters":args,"body":body}})
@@ -77,27 +77,42 @@ def tiled_program(profile,namespace,plan,operations):
     maximum=lambda a,b:T(Q("gt",a,b),a,b)
     minimum=lambda a,b:T(Q("lt",a,b),a,b)
     ceildiv=lambda n,d:Z("div",Z("add",n,Z("sub",d,C(1))),d)
-    # Explicit native selections are half-open rectangles in the original
-    # presentation-oriented pixel frame. A protected rectangle always wins.
+    # Explicit native selections are half-open rectangles and weighted row runs
+    # in the oriented source frame. Protected rectangles/runs always win.
     rect=V("rect")
     define("validRect",["rect","canvasWidth","canvasHeight"],Both(Q("eq",Len(rect),C(4)),
         Q("ge",At(rect,C(0)),C(0)),Q("ge",At(rect,C(1)),C(0)),
         Q("gt",At(rect,C(2)),C(0)),Q("gt",At(rect,C(3)),C(0)),
         Q("le",Z("add",At(rect,C(0)),At(rect,C(2))),V("canvasWidth")),
         Q("le",Z("add",At(rect,C(1)),At(rect,C(3))),V("canvasHeight"))))
+    run=V("run")
+    define("validRun",["run","canvasWidth","canvasHeight"],Both(Either(Q("eq",Len(run),C(3)),Q("eq",Len(run),C(4))),
+        Q("ge",At(run,C(0)),C(0)),Q("lt",At(run,C(0)),V("canvasHeight")),
+        Q("ge",At(run,C(1)),C(0)),Q("gt",At(run,C(2)),C(0)),
+        Q("le",Z("add",At(run,C(1)),At(run,C(2))),V("canvasWidth")),
+        T(Q("eq",Len(run),C(4)),Both(Q("gt",At(run,C(3)),C(0)),Q("le",At(run,C(3)),C(65535))),C(True))))
     region=V("item")
+    valid_runs=lambda runs:Q("eq",Len(Filter(runs,call("validRun",region,V("width"),V("height")))),Len(runs))
     valid_regions=lambda regions:Q("eq",Len(Filter(regions,call("validRect",region,V("width"),V("height")))),Len(regions))
+    selection_summary=lambda e:T(Q("eq",e,C(None)),C(None),R(schema=G(e,"/schema"),localization=G(e,"/localization"),feature=G(e,"/feature"),
+        selectionDigest={"op":"digest","domain":"owned-native-image-selection/v1","value":e},regionCount=Len(G(e,"/regions")),maskRunCount=Len(G(e,"/maskRuns")),
+        protectedRegionCount=Len(G(e,"/protected")),protectedRunCount=Len(G(e,"/protectedRuns")),featherPixels=G(e,"/featherPixels")))
     initialize=L([("request",V("request")),("width",G(V("request"),"/width")),("height",G(V("request"),"/height")),
         ("extent",Require(Both(Q("gt",V("width"),C(0)),Q("gt",V("height"),C(0)),Q("le",Z("mul",V("width"),V("height")),C(p["maximumPixels"]))),C(True),"actual-high-resolution-output-pixel-grant")),
         ("protectionAdmission",Require(Q("eq",G(V("request"),"/nativeProtection",C(None)),C(None)),C(True),
             "high-resolution-protection-must-use-nativeEdit-protected-rectangles")),
         ("edit",G(V("request"),"/nativeEdit",C(None))),
+        ("edit",T(Q("eq",V("edit"),C(None)),C(None),Merge(C({"regions":[],"protected":[],"maskRuns":[],"protectedRuns":[],"featherPixels":0,"localization":"explicit","feature":None}),V("edit")))),
         ("referenceMode",G(V("request"),"/nativeReferenceMode",C("reconstruction"))),
         ("referenceAdmission",Require(Either(Q("eq",V("referenceMode"),C("reconstruction")),Q("eq",V("referenceMode"),C("creative-reference"))),C(True),"actual-native-reference-mode")),
         ("editAdmission",T(Q("eq",V("edit"),C(None)),C(True),
             Require(Both(Q("eq",G(V("edit"),"/schema"),C("asterion.image-region-correction/1")),
-                Q("gt",Len(G(V("edit"),"/regions")),C(0)),valid_regions(G(V("edit"),"/regions")),
-                valid_regions(G(V("edit"),"/protected")),Q("ge",G(V("edit"),"/featherPixels"),C(0))),
+                Either(Both(Q("eq",G(V("edit"),"/localization"),C("explicit")),
+                    Q("gt",Z("add",Len(G(V("edit"),"/regions")),Len(G(V("edit"),"/maskRuns"))),C(0))),
+                    Both(Q("eq",G(V("edit"),"/localization"),C("acquired-feature")),Q("ne",G(V("edit"),"/feature"),C(None)))),
+                valid_regions(G(V("edit"),"/regions")),valid_regions(G(V("edit"),"/protected")),
+                valid_runs(G(V("edit"),"/maskRuns")),valid_runs(G(V("edit"),"/protectedRuns")),
+                Q("ge",G(V("edit"),"/featherPixels"),C(0))),
                 C(True),"actual-native-region-correction-selection"))),
         ("columns",ceildiv(maximum(C(1),Z("sub",V("width"),C(overlap))),C(sx))),
         ("rows",ceildiv(maximum(C(1),Z("sub",V("height"),C(overlap))),C(sy))),
@@ -105,7 +120,7 @@ def tiled_program(profile,namespace,plan,operations):
         ("encoded",invoke("context",R(text=G(V("request"),"/instruction")))),
         ("condition",Call("construction.context",R(nativeConstruction=G(V("request"),"/nativeConstruction",C(None)),
             imageConstruction=R(scope=C("complete-global-overview"),extent=List(V("width"),V("height")),
-                editSelection=V("edit"))),G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
+                editSelection=selection_summary(V("edit")))),G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
         ("noise",{"op":"random","seed":G(V("request"),"/seed"),"stream":"owned-high-resolution-overview","shape":C(latent),"distribution":"normal"}),
         ("sources",G(V("request"),"/nativeInputs/source",C([]))),
         ("source",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
@@ -168,6 +183,11 @@ def tiled_program(profile,namespace,plan,operations):
         Q("lt",V("x"),Z("add",At(region,C(0)),At(region,C(2)))),
         Q("lt",At(region,C(1)),Z("add",V("y"),C(height))),
         Q("lt",V("y"),Z("add",At(region,C(1)),At(region,C(3)))))
+    overlap_run=Both(Q("ge",At(region,C(0)),V("y")),Q("lt",At(region,C(0)),Z("add",V("y"),C(height))),
+        Q("lt",At(region,C(1)),Z("add",V("x"),C(width))),Q("lt",V("x"),Z("add",At(region,C(1)),At(region,C(2)))))
+    feature_mode=T(Q("eq",edit,C(None)),C(False),Q("eq",G(edit,"/localization"),C("acquired-feature")))
+    edit_incidence=Either(Q("gt",Len(Filter(G(edit,"/regions"),overlaps)),C(0)),Q("gt",Len(Filter(G(edit,"/maskRuns"),overlap_run)),C(0)),
+        Both(feature_mode,Q("eq",Len(G(edit,"/regions")),C(0)),Q("eq",Len(G(edit,"/maskRuns")),C(0))))
     metadata=R(sourceBitDepth=G(V("exact"),"/native/sourceBitDepth"),
         srgbIntent=G(V("exact"),"/native/srgbIntent"),otherColorMetadata=G(V("exact"),"/native/otherColorMetadata"))
     step=L([("x",Z("mul",Z("rem",G(state,"/index"),G(state,"/columns")),C(sx))),
@@ -176,12 +196,13 @@ def tiled_program(profile,namespace,plan,operations):
         ("editSource",T(Q("eq",edit,C(None)),C(None),L([("metadata",metadata)],
             Require(Either(Q("eq",G(state,"/editSource",C(None)),C(None)),Q("eq",G(state,"/editSource",C(None)),V("metadata"))),
                 V("metadata"),"identical-original-color-metadata-across-source-tiles")))),
-        ("active",T(Q("eq",edit,C(None)),C(True),Q("gt",Len(Filter(G(edit,"/regions"),overlaps)),C(0)))),
+        ("active",T(Q("eq",edit,C(None)),C(True),edit_incidence)),
         ("localReference",T(V("active"),detail_condition,C(None))),
         ("condition",T(V("active"),Call("construction.context",R(nativeConstruction=G(request,"/nativeConstruction",C(None)),
             imageConstruction=R(scope=C("native-detail-of-retained-global-composition"),extent=List(G(state,"/width"),G(state,"/height")),
-                origin=List(V("x"),V("y")),tileExtent=C([width,height]),referenceMode=G(state,"/referenceMode"),editSelection=edit,overviewDigest={"op":"digest","domain":"owned-global-image-latent/v1","value":G(state,"/overview")})),
+                origin=List(V("x"),V("y")),tileExtent=C([width,height]),referenceMode=G(state,"/referenceMode"),editSelection=selection_summary(edit),overviewDigest={"op":"digest","domain":"owned-global-image-latent/v1","value":G(state,"/overview")})),
             G(state,"/encoded/context"),G(state,"/encoded/mask")),C(None))),
+        ("featureProbability",T(Both(V("active"),feature_mode),G(invoke("edit_localization",R(image=G(V("exact"),"/pixels"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"))),"/outputs/probability"),C(None))),
         ("sourceLatent",T(V("active"),T(Q("eq",V("localReference"),C(None)),source_tile,
             G(invoke("source_codec",R(media=V("localReference"))),"/outputs/latent")),C(None))),
         ("noise",T(V("active"),{"op":"random","seed":G(request,"/seed"),"stream":"owned-global-detail-noise","shape":C(latent),"distribution":"normal",
@@ -190,14 +211,14 @@ def tiled_program(profile,namespace,plan,operations):
         ("latent",T(V("active"),G(invoke("flow_source",R(state=V("noise"),source=V("sourceLatent"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),"/outputs/state"),C(None))),
         ("pixels",T(V("active"),G(invoke("codec",R(latent=V("latent"))),"/outputs/media"),C(None))),
         ("encoded",T(Q("eq",edit,C(None)),invoke("tile_retain",R(media=R(pixels=V("pixels"),origin=List(V("x"),V("y"))))),
-            invoke("edit_tile_retain",R(media=R(pixels=V("pixels"),sourcePixels=G(V("exact"),"/sourcePixels"),origin=List(V("x"),V("y"))))))),
+            invoke("edit_tile_retain",R(media=R(pixels=V("pixels"),sourcePixels=G(V("exact"),"/sourcePixels"),featureMode=feature_mode,featureProbability=V("featureProbability"),origin=List(V("x"),V("y"))))))),
         ("id",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),tile=G(state,"/index")))),
         ("name",Concat(C("generated-image-tile-"),{"op":"digest","domain":"owned-image-tile-name/v1","value":V("id")})),
         ("artifact",R(id=V("id"),bytes=G(V("encoded"),"/bytes"),mime=G(V("encoded"),"/mime"),sha256=G(V("encoded"),"/sha256"),filename=Concat(V("name"),C(".astile")),
             taskArtifactName=V("name"),construction=V("scope"),nativeRole=T(Q("eq",edit,C(None)),C("actual-owned-generated-detail-tile"),C("exact-source-and-owned-correction-candidate-tile")))),
         ("tile",R(id=V("id"),sha256=G(V("encoded"),"/sha256"),origin=List(V("x"),V("y")),extent=C([width,height]),
             overviewDigest={"op":"digest","domain":"owned-global-image-latent/v1","value":G(state,"/overview")},
-            correctionCandidateConstructed=V("active"),localReferenceConditioned=Q("ne",V("localReference"),C(None))))],
+            correctionCandidateConstructed=V("active"),featureLocalizationRetained=Both(V("active"),feature_mode),localReferenceConditioned=Q("ne",V("localReference"),C(None))))],
         R(state=Merge(state,R(index=Z("add",G(state,"/index"),C(1)),editSource=V("editSource"),tiles=Concat(G(state,"/tiles"),List(V("tile"))),
             artifacts=Concat(G(state,"/artifacts"),List(V("artifact"))))),artifact=V("artifact")))
     define("step",["state","scope"],step)
