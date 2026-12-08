@@ -190,3 +190,26 @@ The reconciliation JSON enumerates actual source gaps, WP09 conflict paths, part
 
 Only the authorized WP07 branch was modified. No build, compilation, test execution, actual acquisition, training, inference, benchmarking, migration, media generation, installation, deployment or device operation occurred. No WP04/WP08/WP09 implementation or merge performed by this continuation.
 
+## Continuation — concrete WP07 source implementation checklist
+
+- Starting remote checkpoint: `10ea65cb6274e037ffd4fedde6f33dca93c11afb`.
+- Actual implementation checkpoint: `406cc774498a8bdd6cdb269ab4ab5794606c4f14`.
+- Verified comparison: 33 source commits, 20 changed source files, +1212/−147 lines, zero divergence.
+- Reconciliation record checkpoint: `3f343441ef30be82731dfa1d9e8796004b7d7784`.
+
+The previously recorded concrete WP07-local continuation gaps now have corresponding source implementation:
+
+| Group | Actual correction | Representative implementation commit |
+|---|---|---|
+| A | Nonlinear correspondence through stable typed semantic collection identities, reordered/variable-cardinality native rows, ambiguity rejection and unrelated-coordinate preservation; existing protected independent learning release remains the path. | `d32c724d` |
+| B | Source-bound measured modality extraction, exact original and measured digests, companion evidence lineage, signed actual successor construction/architecture/observation/fit/discovery contracts. | `bc0a7b3f`, `02a75a74`, `e412d4dc` |
+| C | Actual WP03/WP04 emitted native visual, physical, motion and voice construction inventory, retaining existing E03 asset and exact independent operative preservation path. | `f7d9eb95`, `90ff1935` |
+| D | Complete exact original Unicode scalar windows with bounded lexical structure and existing E07 original-span interpretation, no invented spans or new linguistic engine. | `d7f1ee4a`, `4792dc3e` |
+| E | Native-resolution independent original-region inspection, signed attestation required by enrollment, explicit producer case/rights preflight and separate prediction/blind-review transfer through trusted Android host grants. | `bf2be825`, `e2c11377`, `9fbbec19`, `5ae71691` |
+| F | Immutable terminal conflict receipt and owner-approved exact successor transaction; same independent Character file and same collection task, fresh complete authority snapshot, idempotent restart/recovery, no CH reallocation. | `a304f7a0`, `705759c8`, `7847b7ff`, `406cc774` |
+| PHONE | Bounded original image tile/descriptor handling, live rights, memory and byte limits, cancellation and durable sequence/task recovery; preserve existing shared worker/acceleration and acquisition paths. | `bec0923d`, `bf2be825`, `7847b7ff` |
+
+Future fixtures were added for semantic-row mutation, actual measured multimodal extraction, realized original-source inventory, contiguous Unicode windows and exact terminal-conflict successor. They were **not executed**. No build, product run, acquisition, training, inference, benchmark, migration, device operation, media generation or deployment. No modification or merge on another branch.
+
+**Handoff distinction:** the finite prior source implementation checklist is addressed and mapped in the reconciliation JSON; its seven entries have no outstanding concrete local item from that checklist. This is not a certification of full normative WP07 source closure. A full obligation audit, actual cross-branch reconciliation, independently granted specialist/evidence/partner and reviewer enrollment, and subsequent authorized empirical qualification are distinct. WP09 may preserve and inspect the actual source for integration, but `wp09Ready=false` remains until final readiness is justified. ASRC-012 remains open. Do not expand the controlling specification into arbitrary universal mechanism synthesis or arbitrary document-format parsing. The next audit must identify exact actual unmet normative obligations rather than repeat broad unspecific gap labels.
+
