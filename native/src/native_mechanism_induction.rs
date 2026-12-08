@@ -1110,7 +1110,51 @@ fn controlled_contrasts(declarations:&[(&str,&Value)],sample_works:&BTreeMap<&st
     }
     Ok(witnesses)
 }
+// A checkpoint is a private candidate search frontier, not a proof.
+// The signed E09 work journal is its authority. The pure continuation
+// operation also accepts ordinary data, so never allow a resumed expression
+// to introduce effects, arbitrary calls or another discovery evaluator.
+fn check_discovered_term(value:&Value,budget:&mut Budget<'_>,depth:u32)->Result<()>{
+    budget.charge(1,0)?;
+    if depth>budget.limits.depth.min(96){return Err("E_LIMIT: retained discovery term depth".into());}
+    match value{
+        Value::Object(fields)=>{
+            if let Some(op)=fields.get("op").and_then(Value::as_str){
+                if op=="const"{return Ok(());}
+                if !matches!(op,"input"|"var"|"get"|"array"|"record"|"if"|"compare"|"not"|"and"|"or"|
+                    "arithmetic"|"map"|"filter"|"fold"|"concat"|"let"|"length"|"sort"|"unique"|"group"|"at"){
+                    return Err("E_PERMISSION: retained induction expression is outside the native discovery grammar".into());
+                }
+            }
+            for child in fields.values(){check_discovered_term(child,budget,depth+1)?;}
+        },
+        Value::Array(items)=>for child in items{check_discovered_term(child,budget,depth+1)?;},
+        _=>{}
+    }
+    Ok(())
+}
+fn observed_variation(out:&Field<'_>,samples:&[Sample<'_>])->Result<bool>{
+    let mut fit=samples.iter().filter(|s|!s.selection);
+    let first=typed(fit.next().ok_or("E_EVIDENCE: fit partition")?.output,out)?;
+    for s in fit{
+        let next=typed(s.output,out)?;
+        if if out.kind=="number"{numeric(first)?!=numeric(next)?}else{first!=next}{return Ok(true);}
+    }
+    Ok(false)
+}
+fn selected_alternative(body:&Value,witness:&Value,out:&Field<'_>)->bool{
+    witness["path"]==out.path&&witness["alternatives"].as_array().is_some_and(|rows|rows.iter().any(|row|
+        if out.kind=="number"{row["body"]==*body}else{row==body}))
+}
 pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,budget:&mut Budget<'_>)->Result<Value>{
+    induce_search(evidence,id,derivative,contract,&Value::Null,budget)
+}
+pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Value,search:&Value,budget:&mut Budget<'_>)->Result<Value>{
+    let action=if search.is_null(){"atomic"}else{operative::field(search,"operation")?};
+    if !matches!(action,"atomic"|"advance"|"finalize")||(!search.is_null()&&action=="atomic"){
+        return Err("E_OPERATION: bounded native mechanism discovery continuation".into());
+    }
+    let prior=&search["checkpoint"];
     if contract["effects"]!=json!([])||contract["owner_revision"]!="self"||contract["numeric_policy"]!="strict-reference-v1"{
         return Err("E_PERMISSION: mechanism induction requires a pure self-owned native contract".into());
     }
@@ -1123,7 +1167,9 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
     // vectors and retained witnesses before allocating. The enclosing Machine
     // lends only its free shared memory; work and cancellation remain shared.
     let extent=value_bytes(evidence,budget.limits.memory_bytes,0)?;
-    let ceiling=extent.checked_mul(8).and_then(|v|v.checked_add(32<<20)).ok_or("E_LIMIT: induction workspace")?;
+    let checkpoint_extent=value_bytes(prior,budget.limits.memory_bytes,0)?;
+    let ceiling=extent.checked_mul(8).and_then(|v|v.checked_add(32<<20))
+        .and_then(|v|v.checked_add(checkpoint_extent.checked_mul(3)?)).ok_or("E_LIMIT: induction workspace")?;
     if ceiling>budget.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: bounded mechanism discovery workspace".into());}
     budget.charge(extent.div_ceil(8)+1,0)?;
     for source in sources{
@@ -1212,13 +1258,81 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
             return Err("E_EVIDENCE: measurement ports differ from operative contract".into());
         }
     }
+    let scope=operative::digest("native-mechanism-search-scope/1",&json!({
+        "mechanism":id,"derivative":derivative,"contract":contract,"inputs":input_fields,"outputs":output_fields,
+        "roots":roots,"partitions":group_split,"observationOrder":samples.iter().map(|s|json!([s.root,s.id,s.selection])).collect::<Vec<_>>()
+    }))?;
+    let mut checkpoint=if prior.is_null(){
+        json!({"schema":"asterion.mechanism-search/1","scope":scope,"mechanism":id,"derivative":derivative,
+            "sourceRoots":roots,"fieldCount":outs.len(),"nextField":0,"completed":[],"state":"searching",
+            "canonicalWrite":false,"independentlyAccepted":false})
+    }else{
+        if prior["schema"]!="asterion.mechanism-search/1"||prior["scope"]!=scope||prior["mechanism"]!=id||
+            prior["derivative"]!=derivative||prior["sourceRoots"]!=json!(roots)||prior["fieldCount"]!=outs.len()||
+            prior["independentlyAccepted"]!=false||prior["canonicalWrite"]!=false{
+            return Err("E_REBASE_REQUIRED: discovery checkpoint differs from exact observed mechanism scope".into());
+        }
+        prior.clone()
+    };
+    let completed=checkpoint["completed"].as_array().filter(|rows|rows.len()<=outs.len()).ok_or("E_INTEGRITY: bounded ordered discovery field frontier")?;
+    let cursor=completed.len();
+    if checkpoint["nextField"]!=cursor||checkpoint["state"]!=if cursor==outs.len(){"ready"}else{"searching"}{
+        return Err("E_INTEGRITY: discovery checkpoint cursor".into());
+    }
     let mut laws=BTreeMap::new();let mut witnesses=Vec::new();let mut variable=false;
-    for out in &outs{
-        budget.check()?;
-        let (body,witness,changes)=if out.kind=="number"{numeric_law(out,&ins,&samples,budget)?}else{structural_law(out,&ins,&samples,budget)?};
-        variable|=changes;laws.insert(out.path.to_owned(),body);witnesses.push(witness);
+    for (out,row) in outs.iter().zip(completed){
+        budget.branch()?;
+        if row["path"]!=out.path||!row["body"].is_object()||!selected_alternative(&row["body"],&row["witness"],out){
+            return Err("E_INTEGRITY: retained discovered field does not match its measured alternative".into());
+        }
+        check_discovered_term(&row["body"],budget,0)?;
+        if row["variable"]!=observed_variation(out,&samples)?{
+            return Err("E_INTEGRITY: retained variable response differs from the measured fit".into());
+        }
+        variable|=row["variable"]==true;
+        laws.insert(out.path.to_owned(),row["body"].clone());witnesses.push(row["witness"].clone());
+    }
+    if action=="finalize"&&cursor!=outs.len(){
+        return Err("E_PENDING: all measured fields must complete their discovery frontier before final replay".into());
+    }
+    if action=="advance"{
+        if let Some(out)=outs.get(cursor){
+            budget.check()?;
+            let found=if out.kind=="number"{numeric_law(out,&ins,&samples,budget)}else{structural_law(out,&ins,&samples,budget)};
+            let (body,witness,changes)=match found{
+                Ok(found)=>found,
+                Err(error)if ["E_UNIDENTIFIED","E_FALSIFIED"].iter().any(|prefix|error.to_string().starts_with(*prefix))=>{
+                    // Return the actual exhausted field without destroying
+                    // completed searches or claiming an invented mechanism.
+                    return Ok(json!({"schema":"asterion.mechanism-discovery-result/1","state":"unidentified",
+                        "checkpoint":checkpoint,"failure":{"path":out.path,"reason":error.to_string(),
+                            "additionalEvidenceOrSearchRequired":true},"independentlyAccepted":false,"canonicalWrite":false}));
+                },
+                Err(error)=>return Err(error)
+            };
+            check_discovered_term(&body,budget,0)?;
+            if !selected_alternative(&body,&witness,out)||changes!=observed_variation(out,&samples)?{
+                return Err("E_INTEGRITY: newly discovered field lacks its actual measured alternative".into());
+            }
+            checkpoint["completed"].as_array_mut().ok_or("E_INTEGRITY: discovery frontier")?
+                .push(json!({"path":out.path,"body":body,"witness":witness,"variable":changes}));
+            checkpoint["nextField"]=json!(cursor+1);
+            checkpoint["state"]=json!(if cursor+1==outs.len(){"ready"}else{"searching"});
+        }
+        let result=json!({"schema":"asterion.mechanism-discovery-result/1","state":checkpoint["state"],
+            "checkpoint":checkpoint,"independentlyAccepted":false,"canonicalWrite":false});
+        value_bytes(&result,budget.limits.memory_bytes/2,0)?;
+        return Ok(result);
+    }
+    if action=="atomic"{
+        for out in &outs{
+            budget.check()?;
+            let (body,witness,changes)=if out.kind=="number"{numeric_law(out,&ins,&samples,budget)?}else{structural_law(out,&ins,&samples,budget)?};
+            variable|=changes;laws.insert(out.path.to_owned(),body);witnesses.push(witness);
+        }
     }
     if !variable{return Err("E_UNIDENTIFIED: observations contain no variable output response".into());}
+    let checkpoint_digest=if action=="finalize"{Some(operative::digest("native-mechanism-search-checkpoint/1",&checkpoint)?)}else{None};
     let first=samples.iter().find(|s|!s.selection).ok_or("E_EVIDENCE: fit partition")?.output;
     for s in &samples{if !shape_matches(first,s.output,"",&laws,budget,0)?{
         return Err("E_UNIDENTIFIED: changing output topology lacks an observed structural law".into());
@@ -1288,6 +1402,7 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
     if controlled.iter().any(|w|w["supported"]!=true){return Err("E_FALSIFIED: measured controlled contrast refutes the induced mechanism".into());}
     result["induction"]=json!({"schema":"asterion.induced-mechanism/1","mechanism":id,"derivative":derivative,
         "sourceRoots":roots,"sourceWorkPartitions":group_split,"measurements":witnesses,"constructionReplays":replays,
+        "searchCheckpointDigest":checkpoint_digest,"searchScope":scope,
         "counterfactuals":interventions,"observedControlledContrasts":controlled,"independentlyAccepted":false,"canonicalWrite":false,
         "unresolved":["causal identifiability","unobserved-domain extrapolation","independent operative review"]});
     value_bytes(&result,budget.limits.memory_bytes,0)?;Ok(result)
@@ -1372,6 +1487,14 @@ mod discovery_fixtures{
         let paths=vec![json!("/force")];
         assert_eq!(controlled_input_paths(&a,&b,&paths,&ins,&mut budget)?,vec!["/force".to_owned()]);
         assert!(controlled_input_paths(&a,&confounded,&paths,&ins,&mut budget).is_err());
+        Ok(())
+    }
+    #[test]
+    fn retained_discovery_grammar_rejects_effects_but_preserves_literal_data()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        check_discovered_term(&json!({"op":"const","value":{"op":"native.invoke","literal":"ordinary source data"}}),&mut b,0)?;
+        assert!(check_discovered_term(&json!({"op":"native.invoke","request":{"op":"const","value":{}}}),&mut b,0).is_err());
+        assert!(check_discovered_term(&json!({"op":"record","fields":{"bad":{"op":"mechanism.induce"}}}),&mut b,0).is_err());
         Ok(())
     }
     #[test]
