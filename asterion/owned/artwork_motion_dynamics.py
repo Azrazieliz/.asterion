@@ -154,27 +154,38 @@ def functions(namespace, operation, policy):
         ("old",call("correction-dv",V("knots"),V("sampled"),V("edit"),Z("sub",V("step"),C(1)),V("index"))),
         ("damped",A("mul",A("exp",A("neg",A("mul",G(V("dynamics"),"/damping"),V("dt")))),V("old"))),
         ("load",A("div",A("sub",V("current"),V("damped")),A("mul",V("dt"),At(G(V("dynamics"),"/inverseMass"),V("index"))))),
-    ],Require(Q("le",A("abs",V("load")),G(V("actuator"),"/maximumForce")),V("load"),
-        "actual-derived-planar-command-within-enrolled-load-limit"))))
+    ],A("mul",V("gain"),V("load")))))
     point_command=Map(C([0,1]),At(V("command"),coordinate_index),"axis")
-    command=L([("dt",span_dt(V("step"))),("command",Map(Range(C(0),V("extent")),loading,"index"))],
-        Require(_all(V("targets"),Q("le",Call("style.norm",point_command),
-            G(call("correction-actuator",V("artwork"),target),"/maximumForce")),"target"),
-            V("command"),"actual-planar-command-resultant-within-enrolled-load-limit"))
-    define("correction-loads",["artwork","sampled","targets","edit","priorSolved"],L([
+    command=L([("dt",span_dt(V("step")))],Map(Range(C(0),V("extent")),loading,"index"))
+    def at_cut(frame):
+        return Either(Q("le",frame,G(V("edit"),"/firstFrame")),
+            Q("ge",frame,Z("sub",G(V("edit"),"/lastFrameExclusive"),C(1))))
+    original_knot=V("originalKnot")
+    other_knot=V("otherKnot")
+    keys=lambda row:R(frame=G(row,"/frame"),index=G(row,"/index"))
+    compatible=_all(V("knots"),Both(
+        T(at_cut(G(original_knot,"/frame")),Q("eq",G(original_knot,"/offset"),C(0.0)),C(True)),
+        _all(Filter(V("knots"),Q("eq",keys(original_knot),keys(other_knot)),"otherKnot"),
+            Q("eq",G(original_knot,"/offset"),G(other_knot,"/offset")),"otherKnot")),"originalKnot")
+    define("propose-correction-direction",["artwork","sampled","targets","edit","priorSolved","gain"],L([
         ("dynamics",G(V("artwork"),"/dynamics")),
         ("extent",Z("mul",G(V("artwork"),"/pointCount"),C(2))),
         ("authority",Require(Both(Q("eq",Len(G(V("priorSolved"),"/frames")),Len(G(V("sampled"),"/times"))),
             Q("eq",Len(G(V("dynamics"),"/inverseMass")),V("extent")),
             _all(G(V("dynamics"),"/inverseMass"),Q("gt",V("item"),C(0.0))),
-            Q("ge",G(V("dynamics"),"/damping"),C(0.0))),C(True),"actual-physical-parent-clock-and-positive-diagonal-image-metric")),
-        ("knots",knots),
-    ],R(firstStep=Z("add",G(V("edit"),"/firstFrame"),C(1)),lastStep=G(V("edit"),"/lastFrameExclusive"),
+            Q("ge",G(V("dynamics"),"/damping"),C(0.0)),Q("gt",V("gain"),C(0.0)),Q("le",V("gain"),C(1.0))),
+            C(True),"actual-physical-parent-clock-and-positive-diagonal-image-metric")),
+        ("knots",knots),("compatible",compatible),
+    ],R(compatible=V("compatible"),loads=T(V("compatible"),R(firstStep=Z("add",G(V("edit"),"/firstFrame"),C(1)),
+        lastStep=G(V("edit"),"/lastFrameExclusive"),
         values=Map(Range(Z("add",G(V("edit"),"/firstFrame"),C(1)),Z("add",G(V("edit"),"/lastFrameExclusive"),C(1))),
             command,"step"),
         method=C("closed-sparse-kinematic-knot-diagonal-mass-damping-feed-forward"),
         forceUnit=C("image-coordinate-load"),authority=C("bounded-enrolled-actuators-not-original-Motion-law"),
-        continuousLoadTransferProved=C(False))))
+        continuousLoadTransferProved=C(False)),C(None)))))
+    define("correction-direction",["artwork","sampled","targets","edit","priorSolved","gain"],L([
+        ("direction",call("propose-correction-direction",V("artwork"),V("sampled"),V("targets"),V("edit"),V("priorSolved"),V("gain"))),
+    ],Require(G(V("direction"),"/compatible"),G(V("direction"),"/loads"),"compatible-exact-target-knots-and-closed-planar-actuator-cuts")))
 
     def active_load(values,step,extent):
         # A retained step is numerically untouched if the new patch is zero.
@@ -188,28 +199,40 @@ def functions(namespace, operation, policy):
             Q("eq",G(loads,"/authority"),C("bounded-enrolled-actuators-not-original-Motion-law")),
             Q("eq",Len(G(loads,"/values")),Z("add",Z("sub",G(loads,"/lastStep"),G(loads,"/firstStep")),C(1))),
             _all(G(loads,"/values"),Q("eq",Len(V("item")),V("extent"))))
-    define("merge-physical-correction-loads",["artwork","sampled","targets","prior","update"],T(Q("eq",V("prior"),C(None)),V("update"),L([
+    admitted_command=Both(
+        _all(Range(C(0),V("extent")),Either(Q("eq",At(V("command"),V("item")),C(0.0)),
+            Q("gt",Len(Filter(V("targets"),Q("eq",G(V("target"),"/globalPoint"),Z("div",V("item"),C(2))),"target")),C(0)))),
+        _all(V("targets"),Q("le",Call("style.norm",point_command),
+            G(call("correction-actuator",V("artwork"),target),"/maximumForce")),"target"))
+    define("combined-physical-correction-candidate",["artwork","sampled","targets","prior","update"],L([
         ("extent",Z("mul",G(V("artwork"),"/pointCount"),C(2))),
-        ("authority",Require(Both(admit_loads(V("prior")),admit_loads(V("update"))),
+        ("authority",Require(Both(T(Q("eq",V("prior"),C(None)),C(True),admit_loads(V("prior"))),admit_loads(V("update"))),
             C(True),"actual-signed-native-physical-command-incidence")),
-        ("first",T(Q("le",G(V("prior"),"/firstStep"),G(V("update"),"/firstStep")),G(V("prior"),"/firstStep"),G(V("update"),"/firstStep"))),
-        ("last",T(Q("ge",G(V("prior"),"/lastStep"),G(V("update"),"/lastStep")),G(V("prior"),"/lastStep"),G(V("update"),"/lastStep"))),
+        ("first",T(Q("eq",V("prior"),C(None)),G(V("update"),"/firstStep"),
+            T(Q("le",G(V("prior"),"/firstStep"),G(V("update"),"/firstStep")),G(V("prior"),"/firstStep"),G(V("update"),"/firstStep")))),
+        ("last",T(Q("eq",V("prior"),C(None)),G(V("update"),"/lastStep"),
+            T(Q("ge",G(V("prior"),"/lastStep"),G(V("update"),"/lastStep")),G(V("prior"),"/lastStep"),G(V("update"),"/lastStep")))),
         ("loads",Map(Range(V("first"),Z("add",V("last"),C(1))),L([
             ("older",active_load(V("prior"),V("step"),V("extent"))),("fresh",active_load(V("update"),V("step"),V("extent"))),
             ("command",Map(Range(C(0),V("extent")),L([
                 ("oldValue",At(V("older"),V("index"))),("delta",At(V("fresh"),V("index")))],
                 T(Q("eq",V("delta"),C(0.0)),V("oldValue"),
                     T(Q("eq",V("oldValue"),C(0.0)),V("delta"),A("add",V("oldValue"),V("delta"))))),"index")),
-        ],Require(Both(
-            _all(Range(C(0),V("extent")),Either(Q("eq",At(V("command"),V("item")),C(0.0)),
-                Q("gt",Len(Filter(V("targets"),Q("eq",G(V("target"),"/globalPoint"),Z("div",V("item"),C(2))),"target")),C(0)))),
-            _all(V("targets"),Q("le",Call("style.norm",point_command),
-                G(call("correction-actuator",V("artwork"),target),"/maximumForce")),"target")),
-            V("command"),"combined-planar-actuator-loads-preserve-authority-and-fit-enrolled-resultant")),"step")),
-    ],R(firstStep=V("first"),lastStep=V("last"),values=V("loads"),
+        ],R(admitted=admitted_command,values=V("command"))),"step")),
+    ],R(admitted=_all(V("loads"),G(V("item"),"/admitted")),loads=R(firstStep=V("first"),lastStep=V("last"),
+        values=Map(V("loads"),G(V("item"),"/values")),
         method=C("retained-signed-physical-commands-plus-closed-local-perturbation"),forceUnit=C("image-coordinate-load"),
         authority=C("bounded-enrolled-actuators-not-original-Motion-law"),continuousLoadTransferProved=C(False),
         priorCommandDigest={"op":"digest","domain":"owned-planar-physical-command/v1","value":V("prior")}))))
+    def require_admitted(candidate,code):
+        return L([("loadCandidate",candidate)],Require(G(V("loadCandidate"),"/admitted"),G(V("loadCandidate"),"/loads"),code))
+    define("merge-physical-correction-loads",["artwork","sampled","targets","prior","update"],
+        require_admitted(call("combined-physical-correction-candidate",V("artwork"),V("sampled"),V("targets"),V("prior"),V("update")),
+            "combined-planar-actuator-loads-preserve-authority-and-fit-enrolled-resultant"))
+    define("correction-loads",["artwork","sampled","targets","edit","priorSolved"],
+        require_admitted(call("combined-physical-correction-candidate",V("artwork"),V("sampled"),V("targets"),C(None),
+            call("correction-direction",V("artwork"),V("sampled"),V("targets"),V("edit"),V("priorSolved"),C(1.0))),
+            "actual-planar-command-resultant-within-enrolled-load-limit"))
     define("prepare-physical-correction-loads",["artwork","sampled","targets","edit","priorSolved","priorLoads"],L([
         ("updatedTargets",call("admit-targets",V("artwork"),V("sampled"),G(V("edit"),"/kinematicTargets"),V("edit"))),
         ("actualUpdate",call("correction-loads",V("artwork"),V("sampled"),V("updatedTargets"),V("edit"),V("priorSolved"))),
@@ -217,7 +240,7 @@ def functions(namespace, operation, policy):
 
     point_value=At(G(V("pose"),"/points"),point)
     measured_velocity=Map(C([0,1]),At(G(V("pose"),"/velocity"),coordinate_index),"axis")
-    define("verify-physical-correction",["artwork","targets","solved","loads"],L([
+    define("physical-target-measurements",["artwork","targets","solved"],L([
         ("checks",Map(V("targets"),L([
             ("actuator",call("correction-actuator",V("artwork"),target)),
             ("pose",At(G(V("solved"),"/frames"),knot)),
@@ -225,11 +248,17 @@ def functions(namespace, operation, policy):
             ("velocityError",Call("style.norm",Call("style.sub",measured_velocity,G(target,"/velocity"))))],
             R(region=G(target,"/region"),point=G(target,"/point"),frame=knot,positionErrorPx=V("positionError"),
                 velocityErrorPxPerSecond=V("velocityError"),evidence=G(V("actuator"),"/evidence"),
+                normalizedError=A("max",A("div",V("positionError"),G(V("actuator"),"/positionTolerance")),
+                    A("div",V("velocityError"),G(V("actuator"),"/velocityTolerance"))),
                 passed=Both(Q("le",V("positionError"),G(V("actuator"),"/positionTolerance")),
                     Q("le",V("velocityError"),G(V("actuator"),"/velocityTolerance"))))),"target"))
-    ],Require(Both(G(V("solved"),"/converged"),_all(V("checks"),G(V("item"),"/passed"))),
+    ],R(checks=V("checks"),passed=_all(V("checks"),G(V("item"),"/passed")),
+        score=Fold(V("checks"),C(0.0),A("max",V("acc"),G(V("item"),"/normalizedError"))))))
+    define("verify-physical-correction",["artwork","targets","solved","loads"],L([
+        ("measurement",call("physical-target-measurements",V("artwork"),V("targets"),V("solved"))),
+    ],Require(Both(G(V("solved"),"/converged"),G(V("measurement"),"/passed")),
         Merge(V("solved"),R(kinematicControls=V("targets"),
-            physicalCorrection=R(loads=V("loads"),targetChecks=V("checks"),discreteCoupledMechanicsVerified=C(True),
+            physicalCorrection=R(loads=V("loads"),targetChecks=G(V("measurement"),"/checks"),discreteCoupledMechanicsVerified=C(True),
                 continuousLoadTransferProved=C(False)))),
         "actual-post-solve-planar-actuation-must-attain-targets-and-close-mechanical-obligations")))
 

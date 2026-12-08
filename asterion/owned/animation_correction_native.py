@@ -34,8 +34,7 @@ def animation_correction_functions(namespace, plan):
             Q("eq",G(current,"/authority"),G(old,"/authority")),Q("eq",regions,G(old,"/pointRegions")),
             Q("eq",Len(frames),Len(old_frames))),C(True),"same-pinned-artwork-correspondences-Motion-laws-and-clock")),
         ("checks",Map(Range(C(0),Len(frames)),unaffected,"sample"))],
-        Require(Both(Q("eq",Len(Filter(V("checks"),Q("eq",V("item"),C(False)))),C(0)),Q("ne",frames,old_frames)),
-            C(True),"actual-nonempty-planar-kinematic-change-preserves-outside-path-and-cut-derivatives"))
+        Both(Q("eq",Len(Filter(V("checks"),Q("eq",V("item"),C(False)))),C(0)),Q("ne",frames,old_frames)))
     protection=V("protection")
     height,width=plan["extent"][-2:]
     pixels=C(height*width)
@@ -107,4 +106,7 @@ def animation_correction_functions(namespace, plan):
         "animation.source-artwork": function(["edit"],read_at("/payload/motionConstruction/artwork","complete-pinned-short-animation-artwork")),
         "animation.source-latent": function(["edit"],read_at("/payload/latent","complete-pinned-short-animation-latent")),
         "animation.motion-boundary": function(["motion","digest"],motion_boundary),
-        "animation.check-kinematic": function(["boundary","old","edit"],boundary_check)}
+        "animation.kinematic-scope": function(["boundary","old","edit"],boundary_check),
+        "animation.check-kinematic": function(["boundary","old","edit"],
+            Require(Call("animation.kinematic-scope",current,old,edit),
+                C(True),"actual-nonempty-planar-kinematic-change-preserves-outside-path-and-cut-derivatives"))}

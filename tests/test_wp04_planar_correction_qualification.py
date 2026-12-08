@@ -150,9 +150,14 @@ def test_frozen_signed_long_planar_correction_readback():
             actual, retained_latent = _window(after, revised, changed_window, case["maximumWindowBytes"])
             assert previous["firstFrame"] == actual["firstFrame"] == frontier
             assert previous["shape"] == actual["shape"]
-            assert original_latent == retained_latent
-            for earlier, later in zip(original_latent["values"], retained_latent["values"], strict=True):
-                assert struct.pack("<d", earlier) == struct.pack("<d", later)
+            for key in ("schema", "originFrame", "codecFactor", "shape"):
+                assert original_latent[key] == retained_latent[key]
+            replayed_latent = all(struct.pack("<d", earlier) == struct.pack("<d", later)
+                for earlier, later in zip(original_latent["values"], retained_latent["values"], strict=True))
+            if appearance_only:
+                latent_changed |= not replayed_latent
+            else:
+                assert replayed_latent
             count = actual["shape"][2]
             window_changes = 0
             for index, (original, observed) in enumerate(zip(previous["values"], actual["values"], strict=True)):
@@ -169,6 +174,37 @@ def test_frozen_signed_long_planar_correction_readback():
         assert changed > 0 and frontier == new["frameCount"]
         if appearance_only:
             assert latent_changed
+        if case.get("requireNonlinearInverseReplay") is True:
+            assert not appearance_only and old["motionBound"] is True
+            previous_motion = _value(before, prior, "/payload/motionConstruction")
+            actual_motion = _value(after, revised, "/payload/motionConstruction")
+            actual_solve = actual_motion["solved"]
+            inverse = actual_solve["physicalCorrection"]["inverseSearch"]
+            trials = inverse["completedTrials"]
+            assert 2 <= len(trials) <= 12
+            measured = [row for row in trials if row["measuredScore"] is not None]
+            assert len(measured) >= 2  # actual replay, not only preflight force-limit backtracking
+            assert trials[-1]["state"] == "accepted-after-complete-actual-replay"
+            assert inverse["exactSignedExteriorObserved"] is True and inverse["nonlinearConvergenceGuaranteed"] is False
+            assert actual_solve["converged"] is True and actual_solve["nativeMechanicalCycle"]["converged"] is True
+            controls = actual_motion["kinematicControls"]
+            envelopes = {(item["region"], item["point"]): item
+                for item in actual_motion["artwork"]["dynamics"]["correctionActuators"]}
+            def score(poses):
+                maximum = 0.0
+                for target in controls:
+                    authority = envelopes[target["region"], target["point"]]
+                    point = target["globalPoint"]
+                    frame = poses[target["frame"]]
+                    maximum = max(maximum, math.dist(frame["points"][point],target["position"])/authority["positionTolerance"],
+                        math.dist(frame["velocity"][2*point:2*point+2],target["velocity"])/authority["velocityTolerance"])
+                return maximum
+            old_score, final_score = score(previous_motion["solved"]["frames"]), score(actual_solve["frames"])
+            assert final_score < old_score and final_score <= 1
+            assert math.isclose(trials[-1]["measuredScore"], final_score, rel_tol=1e-10, abs_tol=1e-10)
+            accepted = [row["measuredScore"] for row in measured if row["state"] in
+                ("improved-but-unresolved", "accepted-after-complete-actual-replay")]
+            assert all(a > b for a,b in zip([old_score,*accepted],accepted))
         data = _resource(after, revised, revised["playableResource"], revised["playableSha256"], case["maximumPlayableBytes"])
     from PIL import Image, ImageSequence
     timeline = read_apng_clock(data)

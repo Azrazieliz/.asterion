@@ -1006,6 +1006,16 @@ continuation. No other branch is merged or changed.
   preservation returns no accepted local candidate and does not change
   canonical authority. Own assets only; fixture source not run.
 
+- E04 long planar physical corrections now stage a resource-bounded
+  backtracking inverse search with actual nonlinear and periodic physical
+  replays. Measured actuator-normalized residual must strictly improve while
+  the signed exterior and cut states remain exactly protected. Rejected
+  force envelopes do not enter dynamics, attempted admitted loads are
+  digested, and an unsuccessful search cannot publish. Internal signed
+  intermediate state advances to /7; this does not rewrite published animation.
+  This is not a general convergence or load-transfer certificate, and short
+  corrections keep the existing path. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -1016,7 +1026,7 @@ continuation. No other branch is merged or changed.
 - K01 / ASRC-012: automatic semantic regions and hidden textured/material
   completion beyond isolated charts/patches and silhouette envelopes; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
-- E03/E04: arbitrary scoped topology replacement, broader coupled nonlinear physical planar correction,
+- E03/E04: arbitrary scoped topology replacement, more general and short-path inverse physical planar correction,
   independent standalone long-loop synthesis, within-stage force-based planar
   recovery, and checkpointing within individual generated spatial candidates
   or individual periodic verification intervals remain. Continue from `asterion/owned/artwork_motion_native.py` and

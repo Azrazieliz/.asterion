@@ -198,10 +198,22 @@ class NativeArtworkAlgebra(unittest.TestCase):
         invalid["artwork"]["dynamics"]["correctionActuators"][0]["maximumForce"]=.2
         with self.assertRaisesRegex(Exception,"within-enrolled-load-limit"):
             self.evaluate("artwork.correction-loads",invalid)
+        candidate=lambda gain: self.evaluate("artwork.propose-correction-direction",{**invalid,"gain":gain})
+        raw=candidate(1.0)
+        backed_off=candidate(0.5)
+        assert raw["compatible"] and backed_off["compatible"]
+        def enroll(update):
+            return self.evaluate("artwork.combined-physical-correction-candidate",{"artwork":invalid["artwork"],
+                "sampled":sampled,"targets":[target],"prior":None,"update":update})
+        assert enroll(raw["loads"])["admitted"] is False
+        allowed=enroll(backed_off["loads"])
+        assert allowed["admitted"] is True
+        assert allowed["loads"]["values"][1][0]==-.125
         invalid=deepcopy(inputs)
         invalid["targets"][0]["velocity"]=[.25,0.]
         with self.assertRaisesRegex(Exception,"closed-planar-actuator-cuts"):
             self.evaluate("artwork.correction-loads",invalid)
+        assert candidate(0.5)=={"compatible":False,"loads":None}
 
     def test_repeated_physical_correction_keeps_first_command_and_checks_summed_resultant(self):
         def actuator(point):

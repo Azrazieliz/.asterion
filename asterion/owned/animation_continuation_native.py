@@ -244,15 +244,19 @@ def window_program(namespace, plan, entries, functions):
         ("targets",T(Both(Q("ne",parent,C(None)),V("hasMotion")),
             Call("artwork.correction-targets",G(V("pendingMotion"),"/artwork"),G(V("pendingMotion"),"/sampled"),
                 G(V("pendingMotion"),"/controls"),V("edit"),G(parent,"/kinematicControls")),C([]))),
-        ("loads",T(Both(V("physical"),Q("ne",parent,C(None))),
-            Call("artwork.prepare-physical-correction-loads",G(V("pendingMotion"),"/artwork"),G(V("pendingMotion"),"/sampled"),
-                V("targets"),V("edit"),G(parent,"/oldSolved"),G(parent,"/physicalLoads")),C(None))),
-        ("physicalPlan",T(V("physical"),Call("artwork.dynamic-plan-with-loads",G(V("pendingMotion"),"/artwork"),
-            G(V("pendingMotion"),"/sampled"),G(V("pendingMotion"),"/receiver"),V("loads")),C(None))),
-    ],R(schema=C("asterion.planar-window-state/6"),total=V("total"),offset=C(0),delay=V("time"),
+        ("inverse",T(Both(V("physical"),Q("ne",parent,C(None))),L([
+            ("updated",Call("artwork.admit-targets",G(V("pendingMotion"),"/artwork"),G(V("pendingMotion"),"/sampled"),
+                G(V("edit"),"/kinematicTargets"),V("edit"))),
+            ("oldMetric",Call("artwork.physical-target-measurements",G(V("pendingMotion"),"/artwork"),V("targets"),G(parent,"/oldSolved"))),
+        ],R(updated=V("updated"),best=G(parent,"/oldSolved"),bestLoads=G(parent,"/physicalLoads"),
+            bestScore=G(V("oldMetric"),"/score"),gainIndex=C(0),history=C([]))),C(None))),
+        ("physicalPlan",T(Both(V("physical"),Q("eq",V("inverse"),C(None))),
+            Call("artwork.dynamic-plan-with-loads",G(V("pendingMotion"),"/artwork"),G(V("pendingMotion"),"/sampled"),
+                G(V("pendingMotion"),"/receiver"),C(None)),C(None))),
+    ],R(schema=C("asterion.planar-window-state/7"),total=V("total"),offset=C(0),delay=V("time"),
         encoded=V("encoded"),artwork=V("artwork"),motion=C(None),basisEditable=V("basisEditable"),currentEditable=V("currentEditable"),
         predecessor=parent,edit=V("edit"),targets=V("targets"),
-        pendingMotion=V("pendingMotion"),physicalPlan=V("physicalPlan"),shooting=C(None),
+        pendingMotion=V("pendingMotion"),physicalPlan=V("physicalPlan"),inverse=V("inverse"),shooting=C(None),
         solveFrames=C([]),mechanicalFailure=C(None),
         initialCompletion=C(None),initialInspection=C(None),
         anchor=C(None),nativeTail=C(None),journal=C([]),nativeWindows=C([]),overlaps=C([]),corrections=C([]))))
@@ -266,19 +270,75 @@ def window_program(namespace, plan, entries, functions):
             ("parent",G(state,"/predecessor")),
             ("retainedParent",T(Q("eq",V("parent"),C(None)),C(None),R(source=G(V("parent"),"/source"),
                 oldSolved=G(V("parent"),"/oldSolved"),editable=G(V("parent"),"/editable"),windows=G(V("parent"),"/windows")))),
-        ],Merge(state,R(pendingMotion=C(None),physicalPlan=C(None),shooting=C(None),solveFrames=C([]),targets=C([]),
+        ],Merge(state,R(pendingMotion=C(None),physicalPlan=C(None),inverse=C(None),shooting=C(None),solveFrames=C([]),targets=C([]),
             motion=V("nextMotion"),predecessor=V("retainedParent")))),
             Merge(state,R(mechanicalFailure=R(state=C("unclosed-planar-trajectory"),result=solved))))
-    define("prepare-next-physical-stage",["state","captured"],L([
-        ("setup",G(state,"/physicalPlan")),("pending",G(state,"/pendingMotion")),
-        ("trial",invoke("artwork_cycle_stage",Merge(G(V("setup"),"/cycleInput"),R(frontier=G(state,"/shooting")))))],
-        T(Q("eq",G(V("trial"),"/state"),C("completed")),L([
-            ("actual",Call("artwork.dynamic-realize",G(V("pending"),"/artwork"),G(V("pending"),"/sampled"),
-                G(V("setup"),"/constraints"),G(V("trial"),"/solution"))),
-            ("solved",T(Both(G(V("actual"),"/converged"),Q("ne",G(V("setup"),"/loads"),C(None))),
-                Call("artwork.verify-physical-correction",G(V("pending"),"/artwork"),G(state,"/targets"),
-                    V("actual"),G(V("setup"),"/loads")),V("actual")))],commit_planar_solve(V("solved"))),
-            Merge(state,R(shooting=G(V("trial"),"/frontier"))))))
+    # Bounded preconditioned residual search, not an inverse/Jacobian
+    # certificate. Every attempted load is checked before invoking the real
+    # nonlinear, periodic/contact-constrained solver. A full closed replay
+    # must decrease the measured error and preserve the signed exterior.
+    gains=C([1.0,0.5,0.25,0.125])
+    attempt_limit=C(12)
+    inverse=G(state,"/inverse")
+    pending=G(state,"/pendingMotion")
+    inverse_gain=At(gains,G(inverse,"/gainIndex"))
+    def trace(status,score=C(None)):
+        return Concat(G(inverse,"/history"),List(R(gain=inverse_gain,state=status,measuredScore=score,
+            replayedLoadDigest=T(Q("eq",G(state,"/physicalPlan"),C(None)),C(None),
+                {"op":"digest","domain":"owned-planar-physical-command/v1","value":G(state,"/physicalPlan/loads")}))))
+    def unresolved_inverse(reason):
+        return Merge(state,R(mechanicalFailure=R(state=C("unresolved-bounded-planar-inverse-correction"),
+            reason=C(reason),bestMeasuredScore=G(inverse,"/bestScore"),trials=G(inverse,"/history"),published=C(False))))
+    def compact(actual):
+        return R(frames=Map(G(actual,"/frames"),R(points=G(V("item"),"/points"),velocity=G(V("item"),"/velocity"))))
+    define("continue-inverse",["state","status","measurement","actual","adopt"],L([
+        ("score",G(V("measurement"),"/score",C(None))),
+    ],Merge(state,R(shooting=C(None),physicalPlan=C(None),inverse=Merge(inverse,R(
+        gainIndex=T(V("adopt"),C(0),Z("add",G(inverse,"/gainIndex"),C(1))),
+        best=T(V("adopt"),compact(V("actual")),G(inverse,"/best")),
+        bestLoads=T(V("adopt"),G(state,"/physicalPlan/loads"),G(inverse,"/bestLoads")),
+        bestScore=T(V("adopt"),V("score"),G(inverse,"/bestScore")),history=trace(V("status"),V("score"))))))))
+    define("plan-inverse-trial",["state"],T(Both(Q("lt",Len(G(inverse,"/history")),attempt_limit),
+        Q("lt",G(inverse,"/gainIndex"),Len(gains)),Q("gt",G(inverse,"/bestScore"),C(0.0))),L([
+        ("direction",Call("artwork.propose-correction-direction",G(pending,"/artwork"),G(pending,"/sampled"),G(inverse,"/updated"),
+            G(state,"/edit"),G(inverse,"/best"),inverse_gain)),
+    ],T(G(V("direction"),"/compatible"),L([
+        ("candidate",Call("artwork.combined-physical-correction-candidate",G(pending,"/artwork"),G(pending,"/sampled"),
+            G(state,"/targets"),G(inverse,"/bestLoads"),G(V("direction"),"/loads"))),
+    ],T(G(V("candidate"),"/admitted"),
+        Merge(state,R(physicalPlan=Call("artwork.dynamic-plan-with-loads",G(pending,"/artwork"),
+            G(pending,"/sampled"),G(pending,"/receiver"),G(V("candidate"),"/loads")))),
+        call("continue-inverse",state,C("outside-enrolled-actuator-envelope"),C(None),C(None),C(False)))),
+        unresolved_inverse("incompatible-exact-kinematic-knots-or-closed-cut"))),
+        unresolved_inverse("no-nonempty-admissible-measured-descent-within-bounded-search")))
+    define("finish-inverse-trial",["state","captured","actual"],T(G(V("actual"),"/converged"),L([
+        ("motion",Merge(pending,R(solved=V("actual")))),
+        ("inScope",Call("animation.kinematic-scope",Call("animation.motion-boundary",V("motion"),G(state,"/artwork/sourceSha256")),
+            G(state,"/predecessor/oldBoundary"),G(state,"/edit"))),
+        ("measurement",Call("artwork.physical-target-measurements",G(pending,"/artwork"),G(state,"/targets"),V("actual"))),
+        ("better",Both(V("inScope"),Q("lt",G(V("measurement"),"/score"),G(inverse,"/bestScore")))),
+    ],T(Both(V("better"),G(V("measurement"),"/passed")),L([
+        ("verified",Call("artwork.verify-physical-correction",G(pending,"/artwork"),G(state,"/targets"),
+            V("actual"),G(state,"/physicalPlan/loads"))),
+        ("solved",Merge(V("verified"),R(physicalCorrection=Merge(G(V("verified"),"/physicalCorrection"),
+            R(inverseSearch=R(method=C("bounded-diagonal-residual-descent-with-full-native-replay"),
+                completedTrials=trace(C("accepted-after-complete-actual-replay"),G(V("measurement"),"/score")),
+                exactSignedExteriorObserved=C(True),nonlinearConvergenceGuaranteed=C(False),
+                signedPriorLoadDigest={"op":"digest","domain":"owned-planar-physical-command/v1",
+                    "value":G(state,"/predecessor/physicalLoads")}))))))],
+        commit_planar_solve(V("solved"))),
+        call("continue-inverse",state,T(V("inScope"),T(V("better"),C("improved-but-unresolved"),C("no-measured-descent")),
+            C("signed-exterior-or-cut-changed")),V("measurement"),V("actual"),V("better")))),
+        call("continue-inverse",state,C("native-mechanics-or-contact-unresolved"),C(None),C(None),C(False))))
+    define("prepare-next-physical-stage",["state","captured"],T(Q("eq",G(state,"/physicalPlan"),C(None)),
+        call("plan-inverse-trial",state),L([
+            ("setup",G(state,"/physicalPlan")),
+            ("trial",invoke("artwork_cycle_stage",Merge(G(V("setup"),"/cycleInput"),R(frontier=G(state,"/shooting")))))],
+            T(Q("eq",G(V("trial"),"/state"),C("completed")),L([
+                ("actual",Call("artwork.dynamic-realize",G(pending,"/artwork"),G(pending,"/sampled"),
+                    G(V("setup"),"/constraints"),G(V("trial"),"/solution"))),
+            ],T(Q("eq",inverse,C(None)),commit_planar_solve(V("actual")),call("finish-inverse-trial",state,defer,V("actual")))),
+            Merge(state,R(shooting=G(V("trial"),"/frontier")))))))
     define("prepare-next-motion-frame",["state","captured"],L([
         ("pending",G(state,"/pendingMotion")),
         ("frontier",G(state,"/solveFrames")),
@@ -449,7 +509,7 @@ def window_program(namespace, plan, entries, functions):
     next_state=G(V("step"),"/state")
     stage=L([("scope",scope),("captured",request),
         ("state",T(first,call("initialize",defer),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.planar-animation-continuation/1")),
-            Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),C("asterion.planar-window-state/6")),
+            Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),C("asterion.planar-window-state/7")),
             Q("eq",G(prior,"/planar/offset"),Len(G(prior,"/planar/journal"))),
             T(Q("eq",G(prior,"/planar/pendingMotion"),C(None)),Q("eq",Len(G(prior,"/planar/solveFrames")),C(0)),
                 Both(Q("eq",G(prior,"/planar/offset"),C(0)),
@@ -457,7 +517,7 @@ def window_program(namespace, plan, entries, functions):
             G(prior,"/planar"),"actual-authenticated-planar-animation-lineage"))),
         ("done",Q("eq",G(state,"/offset"),G(state,"/total"))),
         ("preflight",Q("ne",G(state,"/pendingMotion"),C(None))),
-        ("physical",Q("ne",G(state,"/physicalPlan"),C(None))),
+        ("physical",G(state,"/pendingMotion/physical",C(False))),
         ("step",T(first,R(state=state,artifacts=C([])),T(V("done"),R(state=state,artifacts=C([])),
             T(V("preflight"),R(state=T(V("physical"),call("prepare-next-physical-stage",state,defer),
                 call("prepare-next-motion-frame",state,defer)),artifacts=C([])),
@@ -469,12 +529,14 @@ def window_program(namespace, plan, entries, functions):
             completedMotionFrames=T(Q("eq",G(next_state,"/pendingMotion"),C(None)),Len(G(next_state,"/motion/solved/frames",C([]))),
                 Len(G(next_state,"/shooting/replay/frames",G(next_state,"/solveFrames")))),
             completedShootingIterations=Len(G(next_state,"/shooting/trace",G(next_state,"/motion/solved/nativeMechanicalCycle/trace",C([])))),
+            completedInverseTrials=Len(G(next_state,"/inverse/history",G(next_state,"/motion/solved/physicalCorrection/inverseSearch/completedTrials",C([])))),
             artifacts=Concat(prior_artifacts,G(V("step"),"/artifacts")),outputs=C([]),objects=C([]))))],
         R(protocol=C("asterion.continuation/1"),status=T(Q("ne",V("failure"),C(None)),C("failed"),T(V("done"),C("completed"),C("yielded"))),
             phase=T(V("done"),T(mov,C("assembled-planar-MOV"),C("assembled-planar-APNG")),T(first,C("retained-source-artwork-and-clock"),
                 T(V("preflight"),T(Q("eq",G(next_state,"/pendingMotion"),C(None)),C("retained-planar-Motion-trajectory"),
-                    T(V("physical"),T(Q("eq",G(next_state,"/shooting/replay",C(None)),C(None)),C("retained-native-planar-shooting-iterate"),
-                        C("retained-native-planar-verified-interval")),C("retained-native-planar-motion-frame"))),
+                    T(V("physical"),T(Q("eq",G(next_state,"/physicalPlan"),C(None)),C("retained-native-planar-inverse-decision"),
+                        T(Q("eq",G(next_state,"/shooting/replay",C(None)),C(None)),C("retained-native-planar-shooting-iterate"),
+                            C("retained-native-planar-verified-interval"))),C("retained-native-planar-motion-frame"))),
                     C("retained-native-temporal-window")))),
             nativeState=V("result"),continuation=T(Both(Q("eq",V("failure"),C(None)),Q("eq",V("done"),C(False))),
                 R(schema=C("asterion.planar-animation-continuation/1"),scope=V("scope"),planar=next_state),C(None)),
