@@ -8,6 +8,7 @@ use serde_json::{json,Map,Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_paths.rs"]mod paths;
+#[path="native_mechanism_abstraction.rs"]mod abstraction;
 
 const MAX_SAMPLES:usize=256;
 const MAX_FIELDS:usize=48;
@@ -1365,6 +1366,17 @@ pub(crate) fn independent_output_match(scope:&Value,expected:&Value,actual:&Valu
     Ok(&normalized==expected)
 }
 
+/// Reconstruct the exact pre-abstraction term for the independent
+/// retained-search audit. No caller-supplied witness can substitute for
+/// expansion of the actual portable function body.
+pub(crate) fn expanded_induced_body(program:&Value,budget:&mut Budget<'_>)->Result<Value>{
+    let body=abstraction::expand(program,budget)?;
+    check_discovered_term(&body,budget,0)?;
+    if program["induction"]["expandedBodyDigest"]!=operative::digest("induced-expanded-body",&body)?{
+        return Err("E_INTEGRITY: emitted abstraction changes its discovered native term".into());
+    }
+    Ok(body)
+}
 fn selected_alternative(body:&Value,witness:&Value,out:&Field<'_>)->bool{
     witness["path"]==out.path&&witness["alternatives"].as_array().is_some_and(|rows|rows.iter().any(|row|
         if out.kind=="number"{row["body"]==*body}else{row==body}))
@@ -1568,7 +1580,20 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     }}
     let mut used=BTreeSet::new();let body=assemble(first,"",&laws,&mut used,budget,0)?;
     if used.len()!=laws.len(){return Err("E_EVIDENCE: overlapping or unused measured output fields".into());}
-    let mut result=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body});
+    let original=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body});
+    let (compact,functions,mut abstractions)=abstraction::mine(&laws,&outs,&ins,budget)?;
+    let mut result=original.clone();
+    if functions.as_object().is_some_and(|m|!m.is_empty()){
+        let mut compact_used=BTreeSet::new();
+        let compact_body=assemble(first,"",&compact,&mut compact_used,budget,0)?;
+        if compact_used.len()!=laws.len(){return Err("E_INTEGRITY: compact abstraction lost an actual output law".into());}
+        result["body"]=compact_body;result["functions"]=functions;
+        if abstraction::expand(&result,budget)?!=original["body"]{
+            return Err("E_INTEGRITY: learned portable abstraction does not expand to the actual measured terms".into());
+        }
+    }
+    let expanded_digest=operative::digest("induced-expanded-body",&original["body"])?;
+    let mut abstraction_replays=Vec::new();
     // Execute the emitted ordinary AST itself on the original observations.
     // This is a construction-stage replay, not an independent acceptance.
     // No dynamic source program is evaluated: the AST above was constructed
@@ -1578,7 +1603,16 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     for s in &samples{
         budget.check()?;
         contracts::require_all(&typed_contract.preconditions,s.input,budget)?;
+        let before=budget.work;
         let evaluated=budget.with_memory_cap(replay_limit,|b|super::execute(&result,s.input,b,&mut |_,_,_,_|Err("E_EFFECT: induced program cannot call a host".into())))?;
+        let compact_work=budget.work.saturating_sub(before);
+        if result["functions"].as_object().is_some_and(|m|!m.is_empty()){
+            let before=budget.work;
+            let unfactored=budget.with_memory_cap(replay_limit,|b|super::execute(&original,s.input,b,&mut |_,_,_,_|Err("E_EFFECT: unfactored induced law is pure".into())))?;
+            if unfactored!=evaluated{return Err("E_INTEGRITY: emitted native abstraction changes exact numerical behavior".into());}
+            abstraction_replays.push(json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},
+                "compactWork":compact_work,"unfactoredWork":budget.work.saturating_sub(before),"exactOutput":true}));
+        }
         contracts::require_all(&typed_contract.postconditions,&evaluated,budget)?;
         if !shape_matches(s.output,&evaluated,"",&laws,budget,0)?{return Err("E_INTEGRITY: emitted mechanism changes measured output shape".into());}
         for f in &outs{
@@ -1629,10 +1663,12 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     // A real source-attested contrast that refutes this hypothesis must
     // prevent admission, not be relegated to a descriptive warning.
     if controlled.iter().any(|w|w["supported"]!=true){return Err("E_FALSIFIED: measured controlled contrast refutes the induced mechanism".into());}
+    abstractions["measuredReplays"]=json!(abstraction_replays);
+    abstractions["independentCostReviewRequired"]=json!(true);
     result["induction"]=json!({"schema":"asterion.induced-mechanism/1","mechanism":id,"derivative":derivative,
         "sourceRoots":roots,"measurementSourceRoots":measurement_sources,"measurementBindings":measurement_bindings,
         "sourceWorkPartitions":group_split,"sourceLineageComponents":lineage_components,"measurementScope":{"inputs":input_fields,"outputs":output_fields},"measurements":witnesses,"constructionReplays":replays,
-        "searchCheckpointDigest":checkpoint_digest,"searchScope":scope,
+        "searchCheckpointDigest":checkpoint_digest,"searchScope":scope,"expandedBodyDigest":expanded_digest,"abstractions":abstractions,
         "counterfactuals":interventions,"observedControlledContrasts":controlled,"independentlyAccepted":false,"canonicalWrite":false,
         "unresolved":["causal identifiability","unobserved-domain extrapolation","independent operative review"]});
     value_bytes(&result,budget.limits.memory_bytes,0)?;Ok(result)
