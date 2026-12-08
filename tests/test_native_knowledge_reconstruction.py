@@ -221,6 +221,16 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         self.assertAlmostEqual(observed[2],math.sin(math.pi/8))
         self.assertAlmostEqual(observed[3],math.cos(math.pi/8))
 
+    def test_owned_periodic_cubic_fitting_basis_preserves_exact_wrapped_local_support(self):
+        p={**policy(),"periodicBasis":"periodic-cubic","cyclicCubicControls":4}
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        program=Program(R(at=Call("motion.basis",I("/phase"))),functions)
+        contract=ordinary_contract("fixture","actual-periodic-cubic-basis",["phase"],["at"])
+        self.assertEqual(self.invoke(program,{"phase":0.},contract)["at"],[1.,0.,0.,0.])
+        expected=[.5625,.5625,-.0625,-.0625]
+        for phase in (.125,1.125,-.875):
+            self.assertEqual(self.invoke(program,{"phase":phase},contract)["at"],expected)
+
     def test_exact_grid_ticks_cannot_hide_intertick_occlusion_or_missing_support(self):
         p={**policy(),"maximumInterpolationGap":.2}
         def window_source(times,visible):

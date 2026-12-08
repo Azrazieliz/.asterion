@@ -26,13 +26,37 @@ def motion_functions(policy):
     selection_separation=finite(policy.get("minimumSelectionPeriodSeparation",policy["minimumPeriodSeparation"]))
     if selection_separation<=0:
         fail("invalid_motion_acquisition","Period selection needs a positive calibrated independent alternative margin")
+    basis_kind=policy.get("periodicBasis","harmonic")
+    if basis_kind not in ("harmonic","periodic-cubic"):
+        fail("invalid_motion_acquisition","An acquired temporal basis must have its actual owned numeric implementation")
+    control_count=policy.get("cyclicCubicControls")
+    if basis_kind=="periodic-cubic" and (type(control_count) is not int or not 4<=control_count<=policy["phaseSamples"]):
+        fail("invalid_motion_acquisition","Periodic cubic needs identifiable independent control support on the admitted phase grid")
+    width=1+2*policy["harmonics"] if basis_kind=="harmonic" else control_count
     f=regression_functions(policy)
     def define(name,args,body): f[name]={"parameters":args,"body":body}
     define("motion.time",["clock"],T(kind_is(V("clock"),"object"),
         Require(Q("gt",G(V("clock"),"/denominator"),C(0)),A("div",G(V("clock"),"/numerator"),G(V("clock"),"/denominator")),"actual-motion-clock"),V("clock")))
-    angular=A("mul",C(2*math.pi),V("phase"),V("order"))
-    define("motion.basis",["phase"],Concat(List(C(1.0)),Flat(Map(C(list(range(1,policy["harmonics"]+1))),
-        List(A("sin",angular),A("cos",angular)),"order"))))
+    if basis_kind=="harmonic":
+        angular=A("mul",C(2*math.pi),V("phase"),V("order"))
+        define("motion.basis",["phase"],Concat(List(C(1.0)),Flat(Map(C(list(range(1,policy["harmonics"]+1))),
+            List(A("sin",angular),A("cos",angular)),"order"))))
+    else:
+        u,u2,u3=(V(key) for key in ("fraction","square","cube"))
+        coefficients=List(
+            A("add",A("mul",C(-.5),u),u2,A("mul",C(-.5),u3)),
+            A("add",C(1.),A("mul",C(-2.5),u2),A("mul",C(1.5),u3)),
+            A("add",A("mul",C(.5),u),A("mul",C(2.),u2),A("mul",C(-1.5),u3)),
+            A("add",A("mul",C(-.5),u2),A("mul",C(.5),u3)))
+        define("motion.basis",["phase"],L([
+            ("coordinate",A("mul",V("phase"),C(control_count))),
+            ("integer",A("floor",V("coordinate"))),
+            ("base",G({"op":"rational","value":V("integer")},"/numerator")),
+            ("fraction",A("sub",V("coordinate"),V("integer"))),
+            ("square",A("mul",u,u)),("cube",A("mul",u,u2)),("coefficients",coefficients)],
+            Map(Range(C(0),C(control_count)),Sum(Map(C([0,1,2,3]),
+                T(Q("eq",Z("rem",Z("add",V("base"),Z("sub",V("offset"),C(1))),C(control_count)),V("control")),
+                    At(V("coefficients"),V("offset")),C(0.)),"offset")),"control")))
     track=V("track")
     samples=G(track,"/samples")
     define("motion.track",["track"],Require(Both(Q("ge",Len(samples),C(policy["minimumTrackSamples"])),
@@ -46,7 +70,6 @@ def motion_functions(policy):
     define("motion.rows",["track","period","offset"],Map(Filter(G(V("track"),"/samples"),All(G(V("item"),"/visible"),Q("eq",V("item"),C(True)))),
         Merge(sample,R(x=Call("motion.basis",A("sub",A("div",A("sub",G(sample,"/time"),Call("motion.time",G(V("track"),"/phaseOrigin"))),V("period")),V("offset"))),
             y=G(sample,"/value"),sourceWork=G(V("track"),"/sourceWork"))),"sample"))
-    width=1+2*policy["harmonics"]
     define("motion.regress",["rows"],L([("outputs",Len(G(At(V("rows"),C(0)),"/y")))],
         Require(Both(Q("ge",Len(V("rows")),C(max(width,policy["minimumTrackSamples"]))),Q("le",V("outputs"),C(policy["maximumDimensions"]))),
             Call("reg.fit",V("rows"),Map(Range(C(0),V("outputs")),C([[-policy["coefficientBound"],policy["coefficientBound"]]]*width)),
@@ -230,6 +253,13 @@ def motion_functions(policy):
             C(policy["minimumPeriodSeparation"]))))],
         T(Q("eq",Len(V("shortlist")),C(1)),R(chosen=V("leading"),scope=C("separated-by-fit-source"),
             evaluations=C([]),independentProducedCycleAcceptance=C(False)),select_with_actual_tracks)))
+    fitted=G(V("fitState"),"/beta")
+    basis_state=(R(offset=Map(fitted,At(V("item"),C(0))),
+        harmonics=Map(C(list(range(1,policy["harmonics"]+1))),R(order=V("order"),
+            sin=Map(fitted,At(V("item"),Z("sub",Z("mul",V("order"),C(2)),C(1)))),
+            cos=Map(fitted,At(V("item"),Z("mul",V("order"),C(2))))),"order"))
+        if basis_kind=="harmonic" else R(controls=Map(Range(C(0),C(control_count)),
+            Map(fitted,At(V("item"),V("control"))),"control")))
     define("motion.selected",["fit","selection","candidates","scope"],L([
         ("ranking",Call("motion.select-period",V("candidates"),V("selection"))),("chosen",G(V("ranking"),"/chosen")),
         ("period",G(V("chosen"),"/period")),("reference",Call("motion.cycle",At(V("fit"),C(0)),V("period"))),
@@ -237,15 +267,13 @@ def motion_functions(policy):
         ("fitState",Call("motion.regress",Flat(Map(V("aligned"),G(V("item"),"/rows"))))),
         ("checks",Map(Flat(Map(V("selectionAligned"),G(V("item"),"/rows"))),Call("reg.distance",V("item"),G(V("fitState"),"/beta")))),
         ("rms",A("sqrt",A("div",residual_sum,Len(V("checks")))))],
-        Require(Q("le",V("rms"),C(policy["maximumSelectionRms"])),R(schema=C("asterion.fitted-native-periodic-field/1"),kind=C("harmonic"),
-            period=G(V("chosen"),"/clock"),domain=V("scope"),offset=Map(G(V("fitState"),"/beta"),At(V("item"),C(0))),
-            harmonics=Map(C(list(range(1,policy["harmonics"]+1))),R(order=V("order"),
-                sin=Map(G(V("fitState"),"/beta"),At(V("item"),Z("sub",Z("mul",V("order"),C(2)),C(1)))),
-                cos=Map(G(V("fitState"),"/beta"),At(V("item"),Z("mul",V("order"),C(2))))),"order"),
+        Require(Q("le",V("rms"),C(policy["maximumSelectionRms"])),Merge(R(
+            schema=C("asterion.fitted-native-periodic-field/1"),kind=C(basis_kind),basis=C(basis_kind),
+            period=G(V("chosen"),"/clock"),phase=C(0.),domain=V("scope"),
             alignment=Concat(V("aligned"),V("selectionAligned")),candidates=V("candidates"),periodSelection=V("ranking"),
             numericalWitness=V("fitState"),selectionRms=V("rms"),
             phaseGauge=R(sourceWork=G(At(V("fit"),C(0)),"/sourceWork"),origin=G(At(V("fit"),C(0)),"/phaseOrigin")),
-            hiddenGeometryAndForces=C("not-inferred-from-periodic-fields-alone"),wholeStateSeamAcceptance=C("required")),"independent-native-motion-fit-not-supported")))
+            hiddenGeometryAndForces=C("not-inferred-from-periodic-fields-alone"),wholeStateSeamAcceptance=C("required")),basis_state),"independent-native-motion-fit-not-supported")))
     define("fit.system",["system","rows"],L([("result",{"op":"attempt","value":Call("motion.compute",V("rows"))})],
         T(G(V("result"),"/accepted"),R(system=V("system"),state=C("fitted"),fit=Call("fit.envelope",V("rows"),C("periodic-field"),G(V("result"),"/value"),
             List(R(scope=C("native cyclic Motion reconstruction"),status=C("independent-whole-state-cycle-acceptance-required"),sourceUncertainty=Map(V("rows"),G(V("item"),"/uncertainty",[])))))),

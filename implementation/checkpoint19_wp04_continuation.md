@@ -611,6 +611,12 @@ continuation. No other branch is merged or changed.
   occluded source intervals still do not supply fitting evidence. This
   preserves source motion observations, not arbitrary receiver-loop acceptance.
 
+- K06 phone-native acquisition now fits either the owned harmonic basis
+  or a declared cyclic cubic control lattice. It uses actual wrapped local
+  support, the existing rank-checked bounded regression and the independent
+  period/alignment selection. The resulting control coefficients use the
+  same periodic-cubic representation understood by the native receiver.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
