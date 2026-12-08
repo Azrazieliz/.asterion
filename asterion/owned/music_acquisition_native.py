@@ -1,0 +1,86 @@
+"""Exact-source portable music measurements and separate metrical hypotheses."""
+from .contracts import OwnedFault
+from .production_native import length, native_invocation, resource_functions, scoped_request
+from .resolver_native import at, bind, branch, call, compare, const, get, record, require, var
+
+
+def observation_policy(profile, codec, sample_rate):
+    """Bounds and statistical priors. Calibrated certainty is never implied."""
+    override = profile.get("native_music_observation", {})
+    if not isinstance(override, dict):
+        raise OwnedFault("invalid_resource_profile", "Music observation policy must use typed source controls")
+    frame = override.get("frameSamples", 1 << (max(16, sample_rate // 20) - 1).bit_length())
+    if type(frame) is not int or frame < 16 or frame & (frame - 1):
+        raise OwnedFault("invalid_resource_profile", "Music analysis frame length must be radix-two")
+    hop = override.get("hopSamples", frame // 4)
+    if type(hop) is not int or not 1 <= hop <= frame:
+        raise OwnedFault("invalid_resource_profile", "Music analysis needs a positive hop no larger than its frame")
+    max_samples = min(profile["maximum_output_samples"], codec["maximumFrames"])
+    positives = {
+        "frameSamples": frame, "hopSamples": hop, "maximumSamples": max_samples,
+        "maximumChannels": codec["maximumChannels"],
+        "maximumFrames": override.get("maximumFrames", max(1, max_samples // hop + 1)),
+        "minimumPulseCycles": override.get("minimumPulseCycles", 4),
+        "maximumHypotheses": override.get("maximumHypotheses", 6),
+        "changeContextFrames": override.get("changeContextFrames", 8),
+    }
+    if any(type(value) is not int or value <= 0 for value in positives.values()):
+        raise OwnedFault("invalid_resource_profile", "Music observation limits must be actual positive declared counts")
+    return {**positives, **{key: override.get(key, default) for key, default in {
+        "minimumTempoBpm": 45.0, "maximumTempoBpm": 220.0, "minimumPulseCorrelation": 0.4,
+        "minimumPulseMargin": 0.1, "minimumSpectralHz": 50.0, "maximumSpectralHz": 5500.0,
+        "referenceA4Hz": 440.0, "minimumFlux": 0.001, "onsetMadMultiplier": 3.0, "minimumChangeContrast": 0.3,
+    }.items()}}
+
+
+def acquire_contract(operation):
+    from ..knowledge_providers import ordinary_contract
+    c = ordinary_contract("sound", operation, ["resource", "originalSha256", "track", "selectPulseHypothesis"],
+        ["observation", "source", "beatCalibration"], nullable=["track", "selectPulseHypothesis"])
+    c["outputs"]["observation"].update(semantic_id="asterion:sound/observed-musical-structure",
+        native_type="asterion:native-musical-observation")
+    c["outputs"]["beatCalibration"].update(semantic_id="asterion:sound/source-beat-clock",
+        native_type="asterion:musical-clock-observation")
+    return c
+
+
+def observation_program(namespace, plan, operations):
+    entries = {name: operations[operation] for name, operation in plan["entries"].items()}
+    inputs = {"op":"input", "path":""}
+    handle = get(inputs, "/resource")
+    sha = get(inputs, "/originalSha256")
+    original_bytes = get(var("original"), "/bytes")
+    original_sha = {"op":"bytes.sha256", "value":original_bytes}
+    hypotheses = get(var("observed"), "/pulse/hypotheses")
+    selector = get(inputs, "/selectPulseHypothesis", None)
+    calibration = branch(compare("eq", selector, const(None)), record(
+        state=const("not-explicitly-selected"), hypotheses=hypotheses, selected=const(None),
+        mayAssignTranscriptionFacts=const(False), musicalClockKnown=const(False)),
+        require({"op":"and", "items":[compare("ge",selector,const(0)),compare("lt",selector,length(hypotheses))]},
+            record(state=const("selected-observation-hypothesis"), hypotheses=hypotheses, selected=at(hypotheses,selector),
+                sourceSha256=sha, coordinate=const("source-sample-index-from-first-decoded-frame"),
+                musicalClockKnown=const(False), mayAssignTranscriptionFacts=const(False)),
+            "pulse-alignment-must-select-an-actual-native-hypothesis"))
+    body = bind([
+        ("metadata", get({"op":"native.query", "request":scoped_request(handle, operation=const("resourceInfo"),
+            id=get(handle, "/object"))}, "/info")),
+        ("admission", require({"op":"and","items":[
+            compare("eq", get(var("metadata"), "/sha256"),sha),
+            compare("gt", get(var("metadata"), "/size"),const(0)),
+            compare("le", get(var("metadata"), "/size"),const(plan["maximum_source_bytes"]))]},
+            const(True),"exact-retained-authorized-source-size-and-revision")),
+        ("original", call("read_resource", handle)),
+        ("bound", require({"op":"and","items":[compare("eq", get(var("original"), "/metadata/sha256"),sha),
+            compare("eq", original_sha, sha)]},const(True),"actual-original-PCM-source-bytes")),
+        ("decoded", get(native_invocation(namespace,entries["decode"],record(bytes=original_bytes,track=get(inputs,"/track",None))),"/result")),
+        ("decoded", require(compare("eq",get(var("decoded"),"/sourceSha256"),sha),var("decoded"),"decoder-observed-the-exact-original")),
+        ("observed", get(native_invocation(namespace,entries["measure"],record(
+            signal=get(var("decoded"),"/audio"),sampleRate=get(var("decoded"),"/sampleRate"))),"/result/observation")),
+    ], record(observation=var("observed"),beatCalibration=calibration,source=record(handle=handle,sha256=sha,
+        size=get(var("metadata"),"/size"),mime=get(var("metadata"),"/mime"),
+        track=get(var("decoded"),"/native/track",None), containerClock=get(var("decoded"),"/native/timeBase",None),
+        startTimestamp=get(var("decoded"),"/native/startTimestamp",None),
+        encoderDelay=get(var("decoded"),"/native/encoderDelay",None),encoderPadding=get(var("decoded"),"/native/encoderPadding",None),
+        scope=const("actual-original-independent-signal-observations"),
+        readOnly=const(True))))
+    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":resource_functions(),"body":body}

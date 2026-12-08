@@ -479,6 +479,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") in ("native-score-audio","native-long-sound-task"):
         from .sound_native import sound_program
         return sound_program(namespace, plan, operations)
+    if plan.get("kind") == "native-original-music-observation":
+        from .music_acquisition_native import observation_program
+        return observation_program(namespace, plan, operations)
     if plan.get("kind") == "native-discourse-document":
         from .discourse_native import discourse_program
         return discourse_program(namespace, plan, operations)
