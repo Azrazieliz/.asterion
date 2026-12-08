@@ -97,6 +97,7 @@ class ExecutableNativeConstructor:
             assembly.data["ownedDefaultTaxonomy"] = {"object": default_object, "revision": default_taxonomy["revision"], "operation": assembly.operation(default_operation)}
         entries, codecs, plans, studies = [], [], [], []
         audio_study_operations={};audio_observation_operations={};audio_alignment_operations={}
+        calibration_revision_candidates = []
         policy = item.objective["export_policy"]
         maximum_input = item.objective["maximum_input_bytes"]
         capacities = configuration["resource_profiles"]
@@ -132,7 +133,7 @@ class ExecutableNativeConstructor:
             outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
                 "audio":["audio","sampleRate","sourceSha256","native"],
                 "video":["frames","positions","durations","sourceSha256","native"],
-                "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_=="gif" or settings.get("layout")=="image-tiles" else [])]
+                "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_=="gif" or settings.get("layout") in ("image-tiles","native-exact-correction") else [])]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
                 "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","gif","ugoira","mov") else [input_],
@@ -201,6 +202,14 @@ class ExecutableNativeConstructor:
                 defaults["nativeConstruction"]=None
             if item.derivative in ("E01","E02","E04"):
                 defaults["nativeProtection"]=None
+            if item.derivative in ("E01","E02"):
+                from .visual_knowledge_native import visual_knowledge_defaults,visual_knowledge_slots,visual_knowledge_controls
+                defaults.update(visual_knowledge_defaults())
+                defaults["nativeReferenceMode"]="reconstruction"
+                visual_slots=visual_knowledge_slots()
+                visual_controls=visual_knowledge_controls()
+            else:
+                visual_slots=[];visual_controls={}
             if item.derivative=="E03":
                 defaults["referenceCameras"]=[]
                 defaults["surfaceFit"]=None
@@ -275,18 +284,22 @@ class ExecutableNativeConstructor:
                         from .visual_tiling_native import tiling_policy
                         factor=2**len(spec.codec_widths)
                         high=tiling_policy(profile["high_resolution"],extent,factor)
+                        plan.update(maximum_source_bytes=profile["maximum_source_bytes"],maximum_source_pixels=high["maximumPixels"],source_conditioning_channels=spec.input_channels)
+                        native_entries["exact_edit_export"]=codec(prefix+"native-exact-correction","png",layout="native-exact-correction",maximumPixels=math.prod(extent))
                         provenance=assets["high_resolution_acquisition"]
                         if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
                             raise OwnedFault("unacquired_high_resolution","Global overview, absolute-position detail and seam fidelity require actual owned multiscale acquisition evidence")
                         native_entries["tile_retain"]=codec(prefix+"retained-native-image-tile","asterion-image-tile",layout="native-image-tile",maximumTilePixels=math.prod(extent))
+                        native_entries["edit_tile_retain"]=codec(prefix+"retained-exact-source-and-correction-tile","asterion-image-tile",layout="native-image-tile",sampleFormat="exact-source-and-candidate-rgba16",maximumTilePixels=math.prod(extent),editCalibration=assets["edit_calibration"])
                         native_entries["tiles_export"]=codec(prefix+"complete-stream-image","png",layout="image-tiles",maximumTilePixels=math.prod(extent),**high)
                         native_entries["hires_source_decode"]=codec(prefix+"source-image-overview","image",kernel="media.decode",
                             conditioningChannels=spec.input_channels,conditioningExtent=[extent[1],extent[0]],maximumPixels=high["maximumPixels"])
                         image_task="produce/high-resolution-task/"+label
-                        image_defaults={**defaults,"width":extent[1],"height":extent[0]}
+                        image_defaults={**defaults,"width":extent[1],"height":extent[0],"nativeEdit":None,"nativeReferenceMode":"reconstruction"}
                         image_request=contract(image_task+"/request",["instruction","seed","revision",*image_defaults],
-                            ["artifacts","objects","outputs","construction","state"],nullable=defaults)
+                            ["artifacts","objects","outputs","construction","state"],nullable=(*defaults,"nativeEdit"))
                         plans.append({**plan,"operation":image_task,"kind":"native-tiled-image-task","high_resolution":high,"codec_factor":factor,"acquisition":provenance,
+                            "maximum_source_bytes":profile["maximum_source_bytes"],"source_conditioning_channels":spec.input_channels,
                             "mode":"creative","continuation_protocol":"asterion.continuation/1","request_contract":image_request,"request_defaults":image_defaults,"input_defaults":{},
                             "contract":contract(image_task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                                 ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
@@ -298,7 +311,14 @@ class ExecutableNativeConstructor:
                                 "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
                             "parameterControls":[{"id":"width","label":"Image width","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[1]},
                                 {"id":"height","label":"Image height","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[0]}],
-                            "inputDefaults":image_defaults,"nativeStateRetained":True},role="executable.production")
+                            "inputDefaults":image_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,
+                             "contextualOperations":{**visual_controls,"nativeReferenceMode":{"input":"nativeReferenceMode","choices":[{"id":"reconstruction","label":"Reconstruct from original local detail"},{"id":"creative-reference","label":"Construct a new composition using reference"}],"default":"reconstruction"},
+                                 "nativeEdit":{"input":"nativeEdit","schema":"asterion.image-region-correction/1",
+                                 "coordinateFrame":"EXIF-oriented-original-pixels","regions":"half-open rectangles [x,y,width,height]",
+                                 "protected":"half-open rectangles [x,y,width,height]","featherPixels":"nonnegative integer, inward only for rectangles",
+                                 "maskRuns":"sorted disjoint [y,x,length,optional uint16 coverage] runs","protectedRuns":"sorted disjoint [y,x,length] runs; protection always wins",
+                                 "localization":{"default":"explicit","choices":["explicit","acquired-feature"],"feature":"typed selected feature/role/anchor; required for acquired-feature","ambiguity":"block publication until resolved"},
+                                 "sourceRole":"source","requiresOriginalExtent":True,"promptRequired":False}}},role="executable.production")
                     if item.derivative=="E01":
                         from .illustration_native import drawing_profile,drawing_schema
                         from .illustration_continuation_native import continuation_policy
@@ -310,6 +330,23 @@ class ExecutableNativeConstructor:
                         native_entries["drawing"]=decoder(prefix+"analytic-drawing",drawing_schema(drawing),"analytic_drawing",
                             {**profile,"decode_policy":drawing["decodePolicy"]},native_capacity)
                         native_entries["drawing_export"]=codec(prefix+"analytic-png","png",layout="native-illustration")
+                        # A completed K04 vector/paint result is not an anatomy
+                        # proposal. Render it directly with E01's own compositor
+                        # rather than solve/reinterpret the subject again.
+                        vector_operation="produce/vector-paint/"+label
+                        vector_defaults={"nativeIllustration":None}
+                        plans.append({**plan,"operation":vector_operation,"kind":"native-vector-raster",
+                            "entries":{"drawing_export":native_entries["drawing_export"]},
+                            "input_defaults":vector_defaults,
+                            "contract":contract(vector_operation,["instruction","seed","revision","nativeIllustration"],
+                                ["artifacts","objects","outputs","construction","state"])})
+                        assembly.object("production/vector-paint/"+label,"owned:production-interface",{
+                            "title":"Native vector and paint realization",
+                            "description":"Realize an already constructed native vector and paint state without replacing its anatomy or style.",
+                            "actions":{"produce":{"operation":vector_operation,"mode":"creative"}},
+                            "actionLabels":{"produce":"Rasterize native vector and paint"},
+                            "inputSlots":[],"parameterControls":[],"inputDefaults":vector_defaults,
+                            "nativeStateRetained":True},role="executable.production")
                         drawing_operation="produce/drawing/"+label
                         drawing_defaults={**defaults,"nativeDrawing":None,"drawingConstraints":[],"editableParameters":None,
                             "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[]}
@@ -329,10 +366,11 @@ class ExecutableNativeConstructor:
                         assembly.object("production/drawing/"+label,"owned:production-interface",{
                             "title":"Anatomical and planar drawing","description":"Construct articulated anatomy, original planar curves, projective contours and material paint from the requested composition.",
                             "actions":{"produce":{"operation":drawing_operation,"taskOperation":drawing_task,"continuationProtocol":"asterion.continuation/1","mode":"creative"}},"actionLabels":{"produce":"Construct editable drawing"},
-                            "inputSlots":[],"cooperationSlots":[{"id":"styleSource","label":"Art Style","semanticRole":"asterion:style/native",
+                            "inputSlots":[],"cooperationSlots":[*visual_slots,{"id":"styleSource","label":"Apply Art Style to finished drawing","semanticRole":"asterion:style/native",
                                 "multiple":False,"required":False,"requiredContract":ordinary_contract("style","apply",["native","protectedFeatures","seed"],
                                     ["native","protectedFeatures","receiverModified"],nullable=["seed"])}],
-                            "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True},role="executable.production")
+                            "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True,
+                            "contextualOperations":visual_controls},role="executable.production")
                     if item.derivative=="E04":
                         from .animation_exports import format_control, gif_policy
                         from .motion_verification_native import related_verifier
@@ -460,7 +498,7 @@ class ExecutableNativeConstructor:
                             "inputSlots":[{"id":"source","label":"Calibrated source or reference","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
                                 "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
                             "parameterControls":[{"id":"exposure","label":"Display exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
-                            "inputDefaults":physical_defaults,"nativeStateRetained":True},role="executable.production")
+                            "inputDefaults":physical_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,"contextualOperations":visual_controls},role="executable.production")
                         physical_tiled="produce/physical-high-resolution-task/"+label
                         physical_tiled_defaults={**physical_defaults,"width":extent[1],"height":extent[0]}
                         plans.append({**plan,"operation":physical_tiled,"kind":"native-spectral-tiled-task","physical_context_count":physical_context_count,
@@ -479,10 +517,15 @@ class ExecutableNativeConstructor:
                             "parameterControls":[{"id":"width","label":"Image width","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[1]},
                                 {"id":"height","label":"Image height","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[0]},
                                 {"id":"exposure","label":"Display exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
-                            "inputDefaults":physical_tiled_defaults,"nativeStateRetained":True},role="executable.production")
-                        from .radiance_inverse_native import inverse_profile,inverse_schema,radiometric_calibration
+                            "inputDefaults":physical_tiled_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,"contextualOperations":visual_controls},role="executable.production")
+                        from .radiance_inverse_native import inverse_profile,inverse_schema,acquired_radiometric_calibration
                         inverse=inverse_profile(physical["inverse"])
-                        calibration=radiometric_calibration(assets["radiometric_calibration"],physical["transport"],actual)
+                        calibration,calibration_promotion=acquired_radiometric_calibration(assets,physical["transport"],actual,item,budget)
+                        if calibration_promotion is not None:
+                            calibration_revision_candidates.append({**calibration_promotion,"resourceProfile":label})
+                            assembly.object("calibration/revision/"+label,"owned:radiometric-calibration-revision",
+                                {**calibration_promotion,"title":"Measured calibration revision candidate","calibration":calibration},
+                                role="executable.evolution",evidence=[calibration_promotion["candidateRoot"],*calibration["evidence"]])
                         provenance=assets["radiometric_inverse_acquisition"]
                         if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
                             raise OwnedFault("unacquired_radiometry","Inverse scene/material/camera construction requires its actual owned acquisition evidence")
@@ -499,10 +542,31 @@ class ExecutableNativeConstructor:
                         native_entries["inverse_fit"]=prefix+"inverse-transport"
                         codecs.append({"operation":native_entries["inverse_fit"],"program":{"schema":"asterion.inverse-transport/1","numericPolicy":"strict-reference-v1",
                             "policy":inverse,"calibration":calibration,"transport":{**physical["transport"],"schema":"asterion.transport/1","numericPolicy":"strict-reference-v1",
-                                "sceneInput":"scene","cameraInput":"camera","extentInput":"extent","maximumExtent":[extent[1],extent[0]]}},
+                                "sceneInput":"scene","cameraInput":"camera","extentInput":"extent","maximumExtent":[extent[1],extent[0]],
+                                "rasterWindowInput":"rasterWindow","maximumRasterPixels":high["maximumPixels"]}},
                             "kernel":"media.inverse-transport","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["inverse_fit"],["hypotheses","observations","protectedPaths","seed","state"],
                                 ["state","complete","phase","result","stageSteps","authority"],nullable=["state"])})
+                        calibration_operation="acquire/sensor-calibration/"+label
+                        calibration_inputs=["instruction","seed","revision","nativeInputs","calibrationRoot","calibrationFitPolicy"]
+                        plans.append({**plan,"operation":calibration_operation,"kind":"native-sensor-calibration",
+                            "inverse_profile":inverse,"sensor_transport":physical["transport"],
+                            "calibration_evidence":{root:row["sha256"] for root,row in actual.items() if isinstance(row.get("sha256"),str) and len(row["sha256"])==64},
+                            "entries":{"document_decode":native_entries["inverse_calibration_decode"],"export":native_entries["radiometry_export"]},
+                            "input_defaults":{},"contract":contract(calibration_operation,calibration_inputs,["artifacts","objects","outputs","construction","state"])})
+                        assembly.object("production/sensor-calibration/"+label,"owned:production-interface",{
+                            "title":"Measured spectral sensor calibration","description":"Fit an independently measured spectral basis and repeated exact original capture pairs; inspect source-work-disjoint response and temporal noise residuals before any separate asset promotion.",
+                            "actions":{"produce":{"operation":calibration_operation,"mode":"creative"}},
+                            "actionLabels":{"produce":"Fit calibration candidate"},
+                            "inputSlots":[{"id":"source","label":"Registered repeated original exposures","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
+                                "extensions":[],"required":True,"multiple":True,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]},
+                                {"id":"calibration","label":"Independent spectral/reference measurements and capture selection","acceptedMimeTypes":["application/json"],
+                                    "extensions":[".json"],"required":True,"multiple":False,"maxBytes":inverse["maximumCalibrationBytes"],"nativeRoles":["calibration"],
+                                    "nativeSelection":{"schema":"asterion.sensor-calibration-observations/1","fitAndHeldOutSourceWorks":True,"exactOriginalWindows":True}}],
+                            "contextualOperations":{"calibrationRoot":{"kind":"exact-authorized-evidence-root"},
+                                "calibrationFitPolicy":{"kind":"explicit-calibration-fit-policy","fields":["minimumValidPixels","minimumVariance","clippedLow","clippedHigh",
+                                    "maximumFitResponseRms","maximumHeldResponseRms","maximumFitNoiseRms","maximumHeldNoiseRms"]}},
+                            "parameterControls":[],"nativeStateRetained":True},role="executable.production")
                         inverse_operation="produce/inverse/"+label
                         inverse_defaults={**defaults,"calibration":None,"initialHypotheses":None,"physicalConstraints":[],"protectedPaths":[],"authorityChecks":[],
                             "outputCamera":None,"exposure":physical["display_exposure"],"toneMapping":physical["tone_mapping"]}
@@ -523,9 +587,12 @@ class ExecutableNativeConstructor:
                             "inputSlots":[{"id":"source","label":"Original fit and independent comparison images","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
                                 "extensions":[],"required":True,"multiple":True,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]},
                                 {"id":"calibration","label":"Source camera and sensor measurements","acceptedMimeTypes":["application/json"],"extensions":[".json"],
-                                    "required":False,"multiple":False,"maxBytes":inverse["maximumCalibrationBytes"],"nativeRoles":["calibration"]}],
+                                    "required":False,"multiple":False,"maxBytes":inverse["maximumCalibrationBytes"],"nativeRoles":["calibration"],
+                                    "nativeSelection":{"schema":"asterion.radiometric-observations/1","sourceExtent":"oriented original [width,height]",
+                                        "windows":"independently selected disjoint original windows with exact origin, extent and optional Boolean mask",
+                                        "fullOriginalWhenWithinGrant":True,"heldOutOriginalsNeverFit":True}}],
                             "parameterControls":[{"id":"exposure","label":"Output exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
-                            "inputDefaults":inverse_defaults,"nativeStateRetained":True},role="executable.production")
+                            "inputDefaults":inverse_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,"contextualOperations":visual_controls},role="executable.production")
                         inverse_tiled="produce/inverse-high-resolution-task/"+label
                         inverse_tiled_defaults={**inverse_defaults,"width":extent[1],"height":extent[0]}
                         plans.append({**inverse_plan,"operation":inverse_tiled,"kind":"native-inverse-tiled-task","high_resolution":high,
@@ -545,7 +612,7 @@ class ExecutableNativeConstructor:
                             "parameterControls":[{"id":"width","label":"Image width","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[1]},
                                 {"id":"height","label":"Image height","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[0]},
                                 {"id":"exposure","label":"Display exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
-                            "inputDefaults":inverse_tiled_defaults,"nativeStateRetained":True},role="executable.production")
+                            "inputDefaults":inverse_tiled_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,"contextualOperations":visual_controls},role="executable.production")
                 elif item.derivative=="E05":
                     from .acoustics_native import acoustic_policy
                     physical_acoustics=acoustic_policy(profile["physical_acoustics"])
@@ -1327,6 +1394,12 @@ class ExecutableNativeConstructor:
                     "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
                     **({"cooperationSlots":cooperation_slots} if cooperation_slots else {}),
+                    **({"cooperationSlots":visual_slots,
+                        "contextualOperations":{**visual_controls,"nativeReferenceMode":{"input":"nativeReferenceMode","choices":[
+                            {"id":"reconstruction","label":"Reconstruct from reference"},
+                            {"id":"creative-reference","label":"Construct a new composition using reference"},
+                            {"id":"selective-correction","label":"Correct selected feature with source protection"}],"default":"reconstruction"}}}
+                        if item.derivative in ("E01","E02") else {}),
                     "parameterControls":production_controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative in ("E05","E06") else defaults,
                     "nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
@@ -1365,6 +1438,81 @@ class ExecutableNativeConstructor:
                             for role,name in (("referenceIdentity","First Character"),("candidateIdentity","Second Character"))],
                         "parameterControls":[{"id":"transcript","label":"Shared spoken text or lyrics","type":"string"},*controls]},
                         role="executable.production")
+        if item.derivative in ("E01","E02"):
+            for source_plan in tuple(plans):
+                if source_plan.get("kind")=="native-tiled-image-task":
+                    production_operation=source_plan["operation"]
+                    study_operation="study/visual/"+production_operation.removeprefix("produce/")
+                    study_request=contract(study_operation+"/request",["instruction","seed","revision",
+                        "baselineInputs","candidateInputs","changedInputRoles"],["artifacts","objects","outputs","construction","state"])
+                    plans.append({**source_plan,"operation":study_operation,"kind":"native-tiled-image-study-task",
+                        "production_operation":production_operation,
+                        "production_request_defaults":source_plan["request_defaults"],
+                        "production_request_contract":source_plan["request_contract"],
+                        "request_contract":study_request,"request_defaults":{},"input_defaults":{},
+                        "contract":contract(study_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                            ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                    assembly.object("production/"+study_operation,"owned:production-interface",{
+                        "title":"Matched high-resolution production study",
+                        "description":"Construct both complete images in one recoverable native task, preserving actual tiles, PNG exports and constructions under matched controls.",
+                        "actions":{"compare":{"operation":study_operation,"taskOperation":study_operation,
+                            "continuationProtocol":"asterion.continuation/1","mode":"creative"}},
+                        "actionLabels":{"compare":"Create matched high-resolution study"},
+                        "inputSlots":[],"parameterControls":[],"nativeStateRetained":True,
+                        "contextualOperations":{"baselineInputs":{"input":"baselineInputs","contract":source_plan["request_contract"],
+                                "defaults":source_plan["request_defaults"]},
+                            "candidateInputs":{"input":"candidateInputs","contract":source_plan["request_contract"],
+                                "defaults":source_plan["request_defaults"]},
+                            "changedInputRoles":{"input":"changedInputRoles","choices":sorted(set(source_plan["request_contract"]["inputs"])-{"seed","revision","namespace"})}}
+                        },role="executable.production")
+                    portfolio_operation="produce/composition-portfolio/"+production_operation.rsplit("/",1)[-1]
+                    portfolio_request=contract(portfolio_operation+"/request",["instruction","seed","revision",
+                        "productionInputs","candidateCount","maximumAttempts","minimumCompositionDistance"],
+                        ["artifacts","objects","outputs","construction","state"])
+                    plans.append({**source_plan,"operation":portfolio_operation,"kind":"native-visual-portfolio-task",
+                        "production_operation":production_operation,
+                        "production_request_defaults":source_plan["request_defaults"],
+                        "production_request_contract":source_plan["request_contract"],
+                        "request_contract":portfolio_request,"request_defaults":{},"input_defaults":{},
+                        "contract":contract(portfolio_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                            ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                    assembly.object("production/"+portfolio_operation,"owned:production-interface",{
+                        "title":"Native composition alternatives",
+                        "description":"Construct multiple independent full-resolution images under the same actual Knowledge and brief. Screen duplicate and insufficiently different decoded global compositions; retain every attempted result for independent artistic and identity review.",
+                        "actions":{"produce":{"operation":portfolio_operation,"taskOperation":portfolio_operation,
+                            "continuationProtocol":"asterion.continuation/1","mode":"creative"}},
+                        "actionLabels":{"produce":"Construct composition alternatives"},"inputSlots":[],
+                        "parameterControls":[{"id":"candidateCount","label":"Requested alternatives","type":"integer","minimum":2,"maximum":8,"default":3},
+                            {"id":"maximumAttempts","label":"Bounded composition attempts","type":"integer","minimum":2,"maximum":8,"default":6},
+                            {"id":"minimumCompositionDistance","label":"Minimum coarse composition distance","type":"number","minimum":0.001,"maximum":1}],
+                        "nativeStateRetained":True,"contextualOperations":{"productionInputs":{"input":"productionInputs",
+                            "contract":source_plan["request_contract"],"defaults":source_plan["request_defaults"]},
+                            "minimumCompositionDistance":{"input":"minimumCompositionDistance","scope":"actual global overview screening only",
+                                "independentArtisticAcceptanceRequired":True}}},
+                        role="executable.production")
+                    continue
+                if source_plan.get("continuation_protocol") or source_plan.get("kind") not in (
+                        "native-visual-flow","native-analytic-drawing","native-spectral-image","native-inverse-image"):
+                    continue
+                production_operation=source_plan["operation"]
+                study_operation="study/visual/"+production_operation.removeprefix("produce/")
+                study_contract=contract(study_operation,["instruction","seed","revision","baselineInputs","candidateInputs",
+                    "changedInputRoles","baselineSource"],["artifacts","objects","outputs","construction","state"],nullable=["baselineSource"])
+                plans.append({**source_plan,"operation":study_operation,"kind":"native-visual-study",
+                    "production_operation":production_operation,"production_contract":source_plan["contract"]["id"],
+                    "entries":{},"input_defaults":{"baselineSource":None},"contract":study_contract})
+                assembly.object("production/"+study_operation,"owned:production-interface",{
+                    "title":"Matched production study","description":"Compare actual completed PNG productions, with explicit changed controls or a pinned historical revision. Review outputs and retained constructions independently.",
+                    "actions":{"compare":{"operation":study_operation,"mode":"creative"}},
+                    "actionLabels":{"compare":"Create matched visual study"},"inputSlots":[],"parameterControls":[],
+                    "inputDefaults":{"baselineSource":None},"nativeStateRetained":True,
+                    "cooperationSlots":[{"id":"baselineSource","label":"Historical producer revision",
+                        "semanticRole":"asterion:native/construction","requiredContract":source_plan["contract"],
+                        "multiple":False,"required":False}],
+                    "contextualOperations":{"baselineInputs":{"input":"baselineInputs","contract":source_plan["contract"]},
+                        "candidateInputs":{"input":"candidateInputs","contract":source_plan["contract"]},
+                        "changedInputRoles":{"input":"changedInputRoles","choices":sorted(source_plan["contract"]["inputs"])}}
+                    },role="executable.production")
         if item.derivative=="E09":
             for plan in plans:
                 if plan.get("kind")=="native-neutral-file" and plan.get("derivative")=="K01":
@@ -1424,6 +1572,8 @@ class ExecutableNativeConstructor:
             assembly.data["soundRegionCorrectionOperations"]=[
                 plan["operation"] for plan in plans if plan.get("native_stem_correction")=="region"]
             assembly.data["musicAlignmentOperations"]=audio_alignment_operations
+        if calibration_revision_candidates:
+            assembly.data["radiometricCalibrationRevisionCandidates"]=calibration_revision_candidates
         if item.derivative in ("E07","E09"):
             assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]
         if item.derivative=="E07":
