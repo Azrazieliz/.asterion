@@ -225,6 +225,14 @@ continuation. No other branch is merged or changed.
   an exact endpoint criterion; wider measured temporal/appearance fidelity
   and generative standalone loop construction remain open.
 
+- The independently derived swept contact path now certifies positive-area
+  overlap for a common coordinate plane, including translating planes when
+  native position expressions are identical. Strict directed projected
+  vertex/centroid containment and proper edge crossing distinguish planar
+  contact from an adjacent edge or merely near-coplanar samples. This is a
+  contact witness, not permission for load-bearing contact or proof of
+  solid penetration. General moving oblique or grazing contacts remain open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

@@ -154,6 +154,47 @@ fn transverse_crossing(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Res
     }
     Ok(None)
 }
+// Strict positive-area coplanar intersection, independently enclosed over a
+// full path cell. The plane coordinate must be proved exactly equal by
+// constant interval values or identical owned expressions, not be merely
+// near coplanar at a sampled midpoint. A contact patch is not evidence
+// of solid penetration, authorized load-bearing contact, or permission to
+// bypass a mechanical constraint.
+fn coplanar_contact(a:[Point;3],z:[Point;3],common:[bool;3],b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,&'static str,usize,usize)>>{
+    b.charge(96,c)?;
+    let plane=(0..3).find(|axis|{
+        let k=*axis;
+        let level=a[0][k].low;
+        a.iter().chain(&z).all(|p|p[k].defined&&(common[k]||p[k].low==level&&p[k].high==level))
+    });
+    let Some(axis)=plane else{return Ok(None)};
+    let project=|p:Point|[p[(axis+1)%3],p[(axis+2)%3]];
+    let a=a.map(project);let z=z.map(project);
+    let orient=|x:[Range;2],y:[Range;2],p:[Range;2]|y[0].sub(x[0]).mul(p[1].sub(x[1])).sub(y[1].sub(x[1]).mul(p[0].sub(x[0])));
+    let sign=|v:Range|if v.defined&&v.low>0.{1}else if v.defined&&v.high<0.{-1}else{0};
+    let aa=sign(orient(a[0],a[1],a[2]));let zz=sign(orient(z[0],z[1],z[2]));
+    if aa==0||zz==0{return Ok(None);}
+    let inside=|p:[Range;2],face:[[Range;2];3],winding:i32|(0..3).all(|i|sign(orient(face[i],face[(i+1)%3],p))==winding);
+    for(side,(source,target,winding))in [(a,z,zz),(z,a,aa)].into_iter().enumerate(){
+        for(v,p)in source.into_iter().enumerate(){
+            b.charge(192,c)?;
+            if inside(p,target,winding){return Ok(Some((axis,"vertex-in-open-face",side,v)));}
+        }
+        let centroid=std::array::from_fn(|k|source[0][k].add(source[1][k]).add(source[2][k]).div(Range::exact(3.)));
+        b.charge(192,c)?;
+        if inside(centroid,target,winding){return Ok(Some((axis,"centroid-in-open-face",side,0)));}
+    }
+    for i in 0..3{
+        for j in 0..3{
+            b.charge(256,c)?;
+            let p=a[i];let q=a[(i+1)%3];let x=z[j];let y=z[(j+1)%3];
+            if sign(orient(p,q,x))*sign(orient(p,q,y))<0&&sign(orient(x,y,p))*sign(orient(x,y,q))<0{
+                return Ok(Some((axis,"proper-planar-edge-crossing",i,j)));
+            }
+        }
+    }
+    Ok(None)
+}
 fn contact_gap(policy:&Value)->Result<Option<f64>>{
     policy.get("contactObservationMetres").map(|value|{
         let gap=real(value)?;
@@ -265,14 +306,28 @@ fn primitive(index:usize,triangle:&Triangle,sources:&[Value],path:&Path<'_>,time
     }
     b.reserve(4096)?;Ok(json!({"triangle":index,"state":if valid{"proved"}else{"unresolved"},"coverageComplete":true,"intervals":records}))
 }
+fn shared_plane_expression(a:&Triangle,z:&Triangle,sources:&[Value],b:&mut Budget,c:&AtomicBool)->Result<[bool;3]>{
+    let mut matched=[true;3];
+    for axis in 0..3{
+        let first=&sources[a.vertices[0]]["position"][axis];
+        for id in a.vertices.into_iter().skip(1).chain(z.vertices){
+            let next=&sources[id]["position"][axis];
+            let work=crate::native_program::value_bytes(first,b.max_bytes,0)?
+                .checked_add(crate::native_program::value_bytes(next,b.max_bytes,0)?).ok_or("E_LIMIT: planar expression identity work")?;
+            b.charge(work,c)?;
+            if first!=next{matched[axis]=false;break;}
+        }
+    }
+    Ok(matched)
+}
 fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let contact=contact_gap(policy)?;
     let limit=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
     if limit==0||depth==0||depth>53||width<=0.||width>1.{return Err("E_TYPE: actual continuous collision partition policy".into());}
     let extent=limit.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: collision interval extent")?;
     b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: collision interval/output admission")?)?;
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut near=None;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut near=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;
             if topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;let am=midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?);
@@ -284,16 +339,27 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                         if vertex_only{topological=Some("shared-vertex-separating-halfspaces");}
                     }}
             }
-            if axis.is_none()&&topological.is_none(){crossing=transverse_crossing(a,z,b,c)?;}
+            if axis.is_none()&&topological.is_none(){
+                crossing=transverse_crossing(a,z,b,c)?;
+                if crossing.is_none(){
+                    let common=match common_plane{
+                        Some(value)=>value,
+                        None=>{let value=shared_plane_expression(&triangles[first],&triangles[second],sources,b,c)?;common_plane=Some(value);value}
+                    };
+                    planar_contact=coplanar_contact(a,z,common,b,c)?;
+                }
+            }
             if let Some(gap)=contact{
                 if let Some(vertex)=triangles[first].vertices.iter().find(|vertex|triangles[second].vertices.contains(*vertex)){
                     near=Some(json!({"state":"within-distance","sharedNativeVertex":vertex,"distanceUpperSquaredSquareMetres":0.}));
                 }else if crossing.is_some(){
                     near=Some(json!({"state":"within-distance","cause":"observed-transverse-intersection","distanceUpperSquaredSquareMetres":0.}));
+                }else if planar_contact.is_some(){
+                    near=Some(json!({"state":"within-distance","cause":"proved-coplanar-area-contact","distanceUpperSquaredSquareMetres":0.}));
                 }else{near=proximity(a,z,gap,b,c)?;}
             }
         }
-        if ((crossing.is_none()&&axis.is_none()&&topological.is_none())||(contact.is_some()&&near.is_none()))&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
+        if ((crossing.is_none()&&planar_contact.is_none()&&axis.is_none()&&topological.is_none())||(contact.is_some()&&near.is_none()))&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
         let separated=axis.is_some()||topological.is_some();proved&=separated;
         penetration|=crossing.is_some();
@@ -302,9 +368,12 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
             "localEdge":[edge,(edge+1)%3],"edgeParameter":[bounds[0].low,bounds[0].high],
             "faceBarycentric":bounds[1..].iter().map(|value|[value.low,value.high]).collect::<Vec<_>>(),
             "barycentricCornerOrder":[1,2,0]}));
+        let contact_patch=planar_contact.map(|(axis,kind,a,z)|json!({"planeAxis":axis,"predicate":kind,
+            "localWitness":[a,z],"authorization":"unresolved","penetrationInferred":false}));
         records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,
-            "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}else{"unresolved-overlap"},
-            "axis":axis,"topologyPredicate":topological,"transverseWitness":witness,
+            "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}
+                else if contact_patch.is_some(){"proved-coplanar-area-contact"}else{"unresolved-overlap"},
+            "axis":axis,"topologyPredicate":topological,"transverseWitness":witness,"coplanarContactWitness":contact_patch,
             "surfaceProximity":near.or_else(||contact.map(|_|json!({"state":"unresolved"}))),"paddingRule":"sum-of-actual-triangle-thicknesses-times-axis-L1-upper-bound"}));
     }
     b.reserve(4096)?;Ok(json!({"triangles":[first,second],"intervals":records,"coverageComplete":true,"state":if proved{"proved"}else if penetration{"violating"}else{"unresolved"}}))
@@ -417,5 +486,24 @@ mod tests{
         assert!(shared_vertex_only(a,z));
         assert!(shared_vertex_only(z,a));
         assert!(!shared_vertex_only([Range::interval(-0.1,1.),a[1]],z));
+    }
+}
+
+#[cfg(test)]
+mod planar_contact_tests{
+    use super::*;
+    #[test]
+    fn exact_plane_overlap_is_not_inferred_from_approximately_coplanar_motion(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,1<<20);
+        let plane=|x,y,z|[Range::exact(x),Range::exact(y),z];
+        let flat=Range::exact(0.);
+        let first=[plane(0.,0.,flat),plane(3.,0.,flat),plane(0.,3.,flat)];
+        let interior=[plane(0.5,0.5,flat),plane(2.,0.5,flat),plane(0.5,2.,flat)];
+        assert_eq!(coplanar_contact(first,interior,[false;3],&mut budget,&cancel).unwrap().unwrap().1,"centroid-in-open-face");
+        let moving=interior.map(|[x,y,_]|[x,y,Range::interval(-1e-12,1e-12)]);
+        assert!(coplanar_contact(first,moving,[false;3],&mut budget,&cancel).unwrap().is_none());
+        let adjacent=[plane(0.,0.,flat),plane(3.,0.,flat),plane(0.,-3.,flat)];
+        assert!(coplanar_contact(first,adjacent,[false;3],&mut budget,&cancel).unwrap().is_none());
     }
 }
