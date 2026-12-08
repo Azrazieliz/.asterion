@@ -673,7 +673,7 @@ final class NativeResultPane {
             final Spinner mode=new Spinner(context);final ArrayList<String> modes=new ArrayList<>(),modeTitles=new ArrayList<>();
             modes.add("geometry");modeTitles.add("Reference-based surface fit");
             JSONArray admittedModes=offer.optJSONArray("requestModes");if(admittedModes!=null)for(int i=0;i<admittedModes.length();i++){
-                String key=admittedModes.optString(i);if("material".equals(key)||"refine".equals(key)){modes.add(key);modeTitles.add("material".equals(key)?"Whole-component material revision":"Selected face refinement");}}
+                String key=admittedModes.optString(i);if("material".equals(key)||"refine".equals(key)||"retriangulate".equals(key)){modes.add(key);modeTitles.add("material".equals(key)?"Selected component or face material revision":"refine".equals(key)?"Selected face refinement":"Exact interior-diagonal replacement");}}
             mode.setContentDescription("Scoped surface correction mode");mode.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,modeTitles));panel.addView(mode);
             for(int i=0;i<regions.length();i++){
                 JSONObject region=regions.optJSONObject(i);if(region==null)return;
@@ -685,23 +685,62 @@ final class NativeResultPane {
                 TextView hint=new TextView(context);hint.setText("Leave an entire field group empty to preserve it.");materialPanel.addView(hint);
                 for(int k=0;k<fields.length;k++){EditText field=new EditText(context);field.setHint(captions[k]+" (0–1)");field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);field.setContentDescription(region.optString("label")+" "+captions[k]);fields[k]=field;materialPanel.addView(field);}
                 materialFields.add(fields);materialPanel.setVisibility(View.GONE);
-                all.setOnCheckedChangeListener((b,checked)->{boolean material="material".equals(modes.get(mode.getSelectedItemPosition()));for(CheckBox part:labels)part.setEnabled(!checked&&!material);materialPanel.setVisibility(checked&&material?View.VISIBLE:View.GONE);});
+                Runnable materialVisibility=()->{int index=mode.getSelectedItemPosition();boolean material=index>=0&&"material".equals(modes.get(index));boolean any=all.isChecked();for(CheckBox part:labels)any|=part.isChecked();materialPanel.setVisibility(any&&material?View.VISIBLE:View.GONE);};
+                all.setOnCheckedChangeListener((b,checked)->{for(CheckBox part:labels)part.setEnabled(!checked);materialVisibility.run();});
+                for(CheckBox part:labels)part.setOnCheckedChangeListener((b,checked)->materialVisibility.run());
             }
             Spinner producer=new Spinner(context);ArrayList<String> names=new ArrayList<>();for(int i=0;i<choices.length();i++)names.add(choices.optJSONObject(i).optString("title","Surface fitter"));
             producer.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,names));panel.addView(producer);
             Button pick=action("Choose independent reference views",()->{});panel.addView(pick);TextView imported=new TextView(context);panel.addView(imported);
             EditText inserted=new EditText(context);inserted.setHint("Maximum inserted vertices");inserted.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);inserted.setVisibility(View.GONE);panel.addView(inserted);
+            LinearLayout edgePanel=new LinearLayout(context);edgePanel.setOrientation(1);edgePanel.setVisibility(View.GONE);panel.addView(edgePanel);
+            Spinner edgeComponent=new Spinner(context),edgeChoice=new Spinner(context);edgeComponent.setContentDescription("Actual component for diagonal selection");edgeChoice.setContentDescription("Actual native interior edge");
+            ArrayList<String> componentNames=new ArrayList<>();for(int i=0;i<regions.length();i++)componentNames.add(regions.optJSONObject(i).optString("label"));
+            edgeComponent.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,componentNames));edgePanel.addView(edgeComponent);
+            Button readEdges=action("Read actual interior edges",()->{}),moreEdges=action("Next edge page",()->{});edgePanel.addView(readEdges);edgePanel.addView(moreEdges);edgePanel.addView(edgeChoice);
+            TextView edgeNote=new TextView(context),edgeDetail=new TextView(context),selectedEdges=new TextView(context);edgePanel.addView(edgeNote);edgePanel.addView(edgeDetail);edgePanel.addView(selectedEdges);
+            final ArrayList<JSONObject> edgeRows=new ArrayList<>(),edgeEdits=new ArrayList<>();
+            final int[] edgeGeneration={0},edgeNext={-1};final String[] edgeContext={null};
+            final java.util.function.IntFunction<JSONArray> labelsFor=index->{JSONArray labels=new JSONArray(),actual=regions.optJSONObject(index).optJSONArray("faceLabels");for(int k=0;k<faces.get(index).size();k++)if(faces.get(index).get(k).isChecked())labels.put(actual.optJSONObject(k).optString("label"));return labels;};
+            Runnable showEdgeEdits=()->{StringBuilder lines=new StringBuilder();for(JSONObject row:edgeEdits)lines.append(row.optString("component")).append(" / ").append(row.optString("faceLabel")).append(" / ").append(row.optJSONArray("edge")).append("\n");selectedEdges.setText(lines.toString());};
+            edgePanel.addView(action("Add selected native edge",()->{int index=edgeChoice.getSelectedItemPosition(),ci=edgeComponent.getSelectedItemPosition();if(index<0||index>=edgeRows.size()||ci<0)return;
+                JSONObject row=edgeRows.get(index);String component=regions.optJSONObject(ci).optString("component");JSONArray labels=labelsFor.apply(ci);
+                if(!component.equals(row.optString("component"))||!(component+labels.toString()).equals(edgeContext[0])){edgeNote.setText("Read actual edge incidence for the current selected labels.");return;}
+                for(JSONObject prior:edgeEdits)if(prior.optString("component").equals(component)&&prior.optJSONArray("edge").toString().equals(row.optJSONArray("edge").toString())){edgeNote.setText("This actual edge is already selected.");return;}
+                edgeEdits.add(row);showEdgeEdits.run();
+            }));
+            edgePanel.addView(action("Remove last selected edge",()->{if(!edgeEdits.isEmpty())edgeEdits.remove(edgeEdits.size()-1);showEdgeEdits.run();}));
             EditText instruction=new EditText(context);instruction.setHint("Describe the precise scoped surface correction");instruction.setMinLines(2);panel.addView(instruction);
             ScrollView scroll=new ScrollView(context);scroll.addView(panel);AlertDialog edit=new AlertDialog.Builder(context).setTitle("Protected native surface correction").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Submit correction",null).create();
             final JSONArray[] sources={new JSONArray()};final int[] generation={0};final boolean[] importing={false};
+            java.util.function.IntConsumer loadEdges=after->{int ci=edgeComponent.getSelectedItemPosition();if(ci<0||ci>=regions.length())return;
+                final String component=regions.optJSONObject(ci).optString("component");final JSONArray labels=labelsFor.apply(ci);
+                if(labels.length()==0){edgeNote.setText("Select explicit actual face labels for this component.");return;}
+                final String scope=component+labels.toString();if(after!=0&&!scope.equals(edgeContext[0])){edgeNote.setText("Selection changed. Read the first edge page again.");return;}
+                int ticket=++edgeGeneration[0];edgeRows.clear();edgeChoice.setAdapter(null);readEdges.setEnabled(false);moreEdges.setEnabled(false);edgeNote.setText("Reading exact native edge incidence…");
+                worker.execute(()->{try{
+                    JSONObject page=new JSONObject(file.request(pin(handle,"nativeRetainedSurfaceCorrection").put("operation","edges").put("object",handle.getString("object"))
+                        .put("component",component).put("faceLabels",labels).put("after",after).put("limit",32).toString()));
+                    if(!handle.getString("namespace").equals(page.getString("namespace"))||!handle.getString("revision").equals(page.getString("revision"))||
+                        !handle.getString("object").equals(page.getString("object"))||!component.equals(page.getString("component"))||!labels.toString().equals(page.getJSONArray("faceLabels").toString()))throw new IOException("Actual native edge source changed.");
+                    JSONArray actual=page.getJSONArray("rows");ArrayList<JSONObject> rows=new ArrayList<>();ArrayList<String> labelsShown=new ArrayList<>();for(int i=0;i<actual.length();i++){JSONObject row=actual.getJSONObject(i);rows.add(row);labelsShown.add(row.optString("faceLabel")+" / vertices "+row.optJSONArray("edge")+" / faces "+row.optJSONArray("faceSlots"));}
+                    ui.post(()->{if(open&&edit.isShowing()&&ticket==edgeGeneration[0]){edgeRows.addAll(rows);edgeContext[0]=scope;edgeNext[0]=page.optInt("next",-1);
+                        edgeChoice.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labelsShown));readEdges.setEnabled(true);moreEdges.setEnabled(edgeNext[0]>=0);
+                        edgeNote.setText(rows.isEmpty()?"No actual interior edge in this page.":"Choose an actual native edge. The producer verifies protected geometry, UV and feature ancestry.");}});
+                }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()&&ticket==edgeGeneration[0]){readEdges.setEnabled(true);moreEdges.setEnabled(false);edgeNote.setText(String.valueOf(e.getMessage()));}});}});
+            };
+            readEdges.setOnClickListener(v->loadEdges.accept(0));moreEdges.setEnabled(false);moreEdges.setOnClickListener(v->{if(edgeNext[0]>=0)loadEdges.accept(edgeNext[0]);});
+            edgeComponent.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){edgeGeneration[0]++;edgeRows.clear();edgeChoice.setAdapter(null);edgeContext[0]=null;edgeDetail.setText("");readEdges.setEnabled(true);moreEdges.setEnabled(false);}public void onNothingSelected(AdapterView<?> p){}});
+            edgeChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){if(pos>=0&&pos<edgeRows.size()){JSONObject row=edgeRows.get(pos);edgeDetail.setText("Actual native endpoints: "+row.optJSONArray("positions")+"\nFace slots: "+row.optJSONArray("faceSlots"));}}public void onNothingSelected(AdapterView<?> p){}});
             mode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
                 public void onNothingSelected(android.widget.AdapterView<?> p){}
                 public void onItemSelected(android.widget.AdapterView<?> p,View v,int position,long id){
                     generation[0]++;sources[0]=new JSONArray();importing[0]=false;producer.setEnabled(true);
                     String selectedMode=modes.get(position);boolean material="material".equals(selectedMode),geometry="geometry".equals(selectedMode);
                     pick.setVisibility(geometry?View.VISIBLE:View.GONE);pick.setEnabled(geometry);inserted.setVisibility("refine".equals(selectedMode)?View.VISIBLE:View.GONE);
-                    for(int i=0;i<whole.size();i++){materialPanels.get(i).setVisibility(material&&whole.get(i).isChecked()?View.VISIBLE:View.GONE);for(CheckBox part:faces.get(i))part.setEnabled(!material&&!whole.get(i).isChecked());}
-                    imported.setText(geometry?"Independent original views are required.":material?"Select whole components and actual material values.":"Select actual faces and a bounded insertion count.");
+                    boolean diagonal="retriangulate".equals(selectedMode);edgePanel.setVisibility(diagonal?View.VISIBLE:View.GONE);
+                    for(int i=0;i<whole.size();i++){whole.get(i).setEnabled(!diagonal);if(diagonal)whole.get(i).setChecked(false);boolean any=whole.get(i).isChecked();for(CheckBox part:faces.get(i)){part.setEnabled(!whole.get(i).isChecked());any|=part.isChecked();}materialPanels.get(i).setVisibility(material&&any?View.VISIBLE:View.GONE);}
+                    imported.setText(geometry?"Independent original views are required.":material?"Select components or named faces and actual material values.":diagonal?"Choose explicit face labels and actual interior edges.":"Select actual faces and a bounded insertion count.");
                 }
             });
             producer.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
@@ -721,12 +760,12 @@ final class NativeResultPane {
                     }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()&&g==generation[0]){importing[0]=false;pick.setEnabled(mode.getSelectedItemPosition()>=0&&"geometry".equals(modes.get(mode.getSelectedItemPosition())));producer.setEnabled(true);mode.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
                 });
             });
-            edit.setOnDismissListener(d->generation[0]++);
+            edit.setOnDismissListener(d->{generation[0]++;edgeGeneration[0]++;});
             edit.setOnShowListener(d->edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
                 String selectedMode=modes.get(mode.getSelectedItemPosition());boolean geometry="geometry".equals(selectedMode),material="material".equals(selectedMode);
                 JSONArray selected=new JSONArray(),edits=new JSONArray();for(int i=0;i<regions.length();i++){JSONArray labels=new JSONArray(),actual=regions.getJSONObject(i).getJSONArray("faceLabels");
                     for(int j=0;j<faces.get(i).size();j++)if(faces.get(i).get(j).isChecked())labels.put(actual.getJSONObject(j).getString("label"));
-                    if(whole.get(i).isChecked()||!material&&labels.length()>0){
+                    if(whole.get(i).isChecked()||labels.length()>0){
                         String component=regions.getJSONObject(i).getString("component");selected.put(new JSONObject().put("component",component).put("faceLabels",whole.get(i).isChecked()?JSONObject.NULL:labels));
                         if(material){
                             EditText[] fields=materialFields.get(i);JSONObject revision=new JSONObject().put("component",component);JSONArray rgba=new JSONArray();boolean hasColor=false;
@@ -740,6 +779,13 @@ final class NativeResultPane {
                 JSONObject choice=choices.getJSONObject(producer.getSelectedItemPosition());
                 JSONObject q=pin(handle,"nativeRetainedSurfaceCorrection").put("operation","invoke").put("object",handle.getString("object")).put("productionObject",choice.getString("object")).put("action",choice.getString("action")).put("regions",selected).put("sources",geometry?sources[0]:new JSONArray()).put("instruction",requested).put("mode",selectedMode);
                 if(material)q.put("materialEdits",edits);
+                if("retriangulate".equals(selectedMode)){
+                    if(edgeEdits.isEmpty())throw new IOException("Select actual native interior edges.");
+                    JSONArray flips=new JSONArray();java.util.HashSet<String> required=new java.util.HashSet<>();
+                    for(int i=0;i<selected.length();i++){JSONObject region=selected.getJSONObject(i);JSONArray labels=region.optJSONArray("faceLabels");if(labels==null||labels.length()==0)throw new IOException("Select explicit actual face labels.");for(int k=0;k<labels.length();k++)required.add(new JSONArray().put(region.getString("component")).put(labels.getString(k)).toString());}
+                    java.util.HashSet<String> used=new java.util.HashSet<>();for(JSONObject row:edgeEdits){String key=new JSONArray().put(row.getString("component")).put(row.getString("faceLabel")).toString();if(!required.contains(key))throw new IOException("A selected edge no longer belongs to the actual selected region.");used.add(key);flips.put(new JSONObject().put("component",row.getString("component")).put("edge",row.getJSONArray("edge")));}
+                    if(!used.equals(required))throw new IOException("Choose at least one actual edge in each selected face label.");q.put("edgeFlips",flips);
+                }
                 if("refine".equals(selectedMode)){long maximum=Long.parseLong(inserted.getText().toString().trim());if(maximum<=0)throw new IOException("Enter a positive inserted-vertex limit.");q.put("maximumInsertedVertices",maximum);}
                 edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);pick.setEnabled(false);producer.setEnabled(false);mode.setEnabled(false);edit.setCancelable(false);
                 worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));if(result.optJSONObject("correction")==null||!handle.getString("object").equals(result.getJSONObject("correction").optString("source")))throw new IOException("No actual scoped native surface correction returned.");if(!selectedMode.equals(result.getJSONObject("correction").optString("mode"))||result.optJSONObject("surfaceCorrectionEvidence")==null)throw new IOException("The actual enrolled producer did not verify this correction mode.");
