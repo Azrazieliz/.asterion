@@ -143,24 +143,42 @@ fn points(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Opti
 fn protected(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let actual_frames=list(actual)?;let truth_frames=list(&truth["frames"])?;let masks=list(&truth["editableMasks"])?;
     let maximum=count(&spec["maximumElements"])?;
+    // Existing byte-RGBA instruments keep their exact previous meaning. A
+    // high-precision instrument must explicitly freeze the decoded sample
+    // domain. No implicit downconversion or alpha premultiplication is legal.
+    let format=match spec.get("sampleFormat"){None=> "rgba8",Some(v)=>v.as_str().ok_or("E_TYPE: independent sample format")?};
+    let (ceiling,depth)=match format{"rgba8"=>(255.,8),"rgba16"|"rgba16-expanded"=>(65535.,16),_=>return Err("E_TYPE: frozen independent RGBA sample format".into())};
     if actual_frames.len()!=truth_frames.len()||masks.len()!=truth_frames.len(){return measured(1.,1,json!({"frameCountMismatch":true}));}
     let mut compared=0usize;let mut errors=0usize;let mut all=0usize;
     for((a,t),mask)in actual_frames.iter().zip(truth_frames).zip(masks){
         b.charge(1,0)?;
         if a["width"]!=t["width"]||a["height"]!=t["height"]||a["duration"]!=t["duration"]{return measured(1.,1,json!({"extentOrExactClockChanged":true}));}
+        // 16-bit observations must attest the actual independent decoder's
+        // bit depth, not merely contain numeric values within 16-bit range.
+        if depth==16&&(a["bitDepth"].as_u64()!=Some(16)||t["bitDepth"].as_u64()!=Some(16)){return Ok(None);}
+        if format=="rgba16-expanded"&&[a,t].iter().any(|frame|frame["sampleFormat"]!="rgba16-expanded"||!matches!(frame["decodedSourceBitDepth"].as_u64(),Some(8|16))){return Ok(None);}
+        if depth==8&&[a,t].iter().any(|frame|frame.get("bitDepth").is_some_and(|v|v.as_u64()!=Some(8))){return Ok(None);}
+        if spec.get("requireColorAuthority").is_some_and(|v|v.as_bool()!=Some(true)&&v.as_bool()!=Some(false)){return Err("E_TYPE: frozen color-authority policy".into());}
+        if spec["requireColorAuthority"]==true||format=="rgba16-expanded"{
+            let(Some(ac),Some(tc))=(a.get("colorAuthority"),t.get("colorAuthority"))else{return Ok(None)};
+            if ac.is_null()||tc.is_null(){return Ok(None);}
+            let mut extent=0;
+            if !equal(ac,tc,&mut extent,maximum,0,b)?{return measured(1.,1,json!({"colorAuthorityChanged":true}));}
+        }
         let width=count(&t["width"])?;let height=count(&t["height"])?;
         let pixels=width.checked_mul(height).ok_or("E_LIMIT: independent pixel extent")?;
         all=all.checked_add(pixels).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: independent protected pixels")?;
-        let av=values(&a["rgba"],maximum.checked_mul(4).ok_or("E_LIMIT: pixel channels")?,b)?;
-        let tv=values(&t["rgba"],maximum*4,b)?;let mv=values(mask,maximum,b)?;
-        if av.len()!=pixels*4||tv.len()!=pixels*4||mv.len()!=pixels{return Err("E_TYPE: complete independently decoded RGBA/mask extent".into());}
-        for pixel in 0..pixels{b.charge(6,0)?;
+        let channels=pixels.checked_mul(4).ok_or("E_LIMIT: independent pixel channels")?;
+        let av=values(&a["rgba"],channels,b)?;let tv=values(&t["rgba"],channels,b)?;let mv=values(mask,pixels,b)?;
+        if av.len()!=channels||tv.len()!=channels||mv.len()!=pixels{return Err("E_TYPE: complete independently decoded RGBA/mask extent".into());}
+        for pixel in 0..pixels{b.charge(10,0)?;
             if mv[pixel]!=0.&&mv[pixel]!=1.{return Err("E_TYPE: exact independently protected edit mask".into());}
-            if av[pixel*4..pixel*4+4].iter().chain(&tv[pixel*4..pixel*4+4]).any(|v|*v<0.||*v>255.||v.fract()!=0.){return Err("E_TYPE: actual byte RGBA channels".into());}
+            if av[pixel*4..pixel*4+4].iter().chain(&tv[pixel*4..pixel*4+4]).any(|v|*v<0.||*v>ceiling||v.fract()!=0.){return Err("E_TYPE: actual integer RGBA channels in frozen domain".into());}
+            if format=="rgba16-expanded"{for(frame,values)in [(a,&av),(t,&tv)]{if frame["decodedSourceBitDepth"]==8&&values[pixel*4..pixel*4+4].iter().any(|v|*v%257.!=0.){return Err("E_TYPE: eight-bit samples must be losslessly expanded into the frozen common code domain".into());}}}
             if mv[pixel]==0.{compared+=1;if av[pixel*4..pixel*4+4]!=tv[pixel*4..pixel*4+4]{errors+=1;}}
         }
     }
-    measured(if compared==0{0.}else{errors as f64/compared as f64},compared,json!({"protectedPixels":compared,"changedProtectedPixels":errors,"sampledFrames":actual_frames.len()}))
+    measured(if compared==0{0.}else{errors as f64/compared as f64},compared,json!({"protectedPixels":compared,"changedProtectedPixels":errors,"sampledFrames":actual_frames.len(),"sampleFormat":format,"transparentRgbCompared":true}))
 }
 fn waveform(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let maximum=count(&spec["maximumElements"])?;let a=values(actual,maximum,b)?;let t=values(truth,maximum,b)?;
@@ -208,11 +226,14 @@ fn equal(left:&Value,right:&Value,extent:&mut usize,maximum:usize,depth:u32,b:&m
     }
 }
 fn assertions(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
-    let checks=list(&spec["checks"])?;if checks.len()>count(&spec["maximumChecks"])?{return Err("E_RESOURCE_EXHAUSTED: independent exact checks".into());}
+    let checks=list(&spec["checks"])?;if checks.is_empty(){return Err("E_EVIDENCE: independent exact checks cannot be empty".into());}if checks.len()>count(&spec["maximumChecks"])?{return Err("E_RESOURCE_EXHAUSTED: independent exact checks".into());}
     let mut failed=Vec::new();let mut unknown=Vec::new();
     for(index,check)in checks.iter().enumerate(){b.branch()?;
         let a=pointer(actual,&check["actual"])?;
-        let expected=if check.get("truth").is_some(){pointer(truth,&check["truth"])?}else{check.get("literal")};
+        let operands=["truth","literal","otherActual"].iter().filter(|name|check.get(**name).is_some()).count();
+        if operands!=1{return Err("E_TYPE: independent assertion needs exactly one comparison operand".into());}
+        let expected=if check.get("truth").is_some(){pointer(truth,&check["truth"])?}
+            else if check.get("otherActual").is_some(){pointer(actual,&check["otherActual"])?}else{check.get("literal")};
         let(Some(a),Some(t))=(a,expected)else{unknown.push(index);continue};
         let mut extent=0;let maximum=count(&spec["maximumElements"])?;
         let valid=match operative::field(check,"relation")?{
@@ -226,10 +247,89 @@ fn assertions(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<
     if !unknown.is_empty(){return Ok(None);}
     measured(if checks.is_empty(){0.}else{failed.len()as f64/checks.len()as f64},checks.len(),json!({"failedChecks":failed,"checked":checks.len()}))
 }
+// Independently evaluate actual numeric fields rather than trusting a
+// candidate's reported error, projected coordinate or contact success flag.
+fn component_actual_path(path:&Value)->Result<()> {
+    let path=path.as_str().ok_or("E_TYPE: independent actual operand")?;
+    if path.starts_with("/native_state/steps/"){
+        if path.split('/').nth(4)!=Some("result"){return Err("E_EVIDENCE: actual executed native result required".into());}
+    }else if !(path.starts_with("/conventional/")||path.starts_with("/independentVisual/")){
+        return Err("E_EVIDENCE: independent operand cannot select expected or request state".into());
+    }
+    Ok(())
+}
+fn vec3(value:&Value)->Result<[f64;3]>{
+    let row=list(value)?;if row.len()!=3{return Err("E_TYPE: independent three-dimensional sample".into());}
+    Ok([number(&row[0])?,number(&row[1])?,number(&row[2])?])
+}
+fn sub3(a:[f64;3],b:[f64;3])->[f64;3]{[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+fn dot3(a:[f64;3],b:[f64;3])->f64{a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+fn cross3(a:[f64;3],b:[f64;3])->[f64;3]{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn segment_triangle(origin:&Value,target:&Value,triangle:&Value)->Result<Option<f64>>{
+    // Bounded, independent geometric witness, not a proof of complete scene
+    // visibility. Near-degenerate and grazing intersections are unknown.
+    let origin=vec3(origin)?;let target=vec3(target)?;let vertices=list(triangle)?;
+    if vertices.len()!=3{return Err("E_TYPE: actual independent occluder triangle".into());}
+    let a=vec3(&vertices[0])?;let e1=sub3(vec3(&vertices[1])?,a);let e2=sub3(vec3(&vertices[2])?,a);
+    let direction=sub3(target,origin);let p=cross3(direction,e2);let det=dot3(e1,p);
+    let normal=cross3(e1,e2);let norm=dot3(normal,normal).sqrt();let length=dot3(direction,direction).sqrt();
+    if !norm.is_finite()||!length.is_finite()||norm<=0.||length<=0.{return Ok(None);}
+    let epsilon=1e-10;
+    if det.abs()<=epsilon*norm*length{
+        // A truly parallel disjoint segment does not intersect. Coplanar
+        // or numerically ambiguous observations cannot certify visibility.
+        let d0=dot3(sub3(origin,a),normal)/norm;
+        let d1=dot3(sub3(target,a),normal)/norm;
+        return Ok(if d0.abs()>epsilon*length&&d1.abs()>epsilon*length&&d0.signum()==d1.signum(){Some(0.)}else{None});
+    }
+    let from=sub3(origin,a);let q=cross3(from,e1);
+    let u=dot3(from,p)/det;let v=dot3(direction,q)/det;let t=dot3(e2,q)/det;
+    if ![u,v,t].iter().all(|x|x.is_finite()){return Ok(None);}
+    if u< -epsilon||v< -epsilon||u+v>1.+epsilon||t< -epsilon||t>1.+epsilon{return Ok(Some(0.));}
+    if u<=epsilon||v<=epsilon||u+v>=1.-epsilon||t<=epsilon||t>=1.-epsilon{return Ok(None);}
+    Ok(Some(1.))
+}
+fn numeric_components(side:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let components=list(&spec["actualComponents"])?;
+    let maximum=count(&spec["maximumElements"])?;
+    if components.is_empty()||components.len()>maximum.min(count(&spec["maximumChecks"])?){
+        return Err("E_RESOURCE_EXHAUSTED: exact independent component allocation".into());
+    }
+    let mut out=Vec::<f64>::new();
+    for component in components{b.branch()?;
+        let operation=operative::field(component,"operation")?;
+        let arity=match operation{"values"|"count"=>1,"difference"|"distance"|"ratio"=>2,"perspective-x"=>4,"perspective-normalized-x"|"segment-triangle"=>3,
+            _=>return Err("E_TYPE: independent actual component operation".into())};
+        let paths=list(&component["pointers"])?;if paths.len()!=arity{return Err("E_TYPE: exact independent component operands".into());}
+        let mut operands=Vec::with_capacity(arity);
+        for path in paths{component_actual_path(path)?;let Some(value)=pointer(side,path)?else{return Ok(None)};
+            if value.is_null(){return Ok(None);}operands.push(value);}
+        if operation=="values"{flatten(operands[0],&mut out,maximum,0,b)?;continue;}
+        let value=match operation{
+            "count"=>list(operands[0])?.len()as f64,
+            "difference"=>number(operands[0])?-number(operands[1])?,
+            "ratio"=>{let denominator=number(operands[1])?;if denominator==0.{return Ok(None);}number(operands[0])?/denominator},
+            "distance"=>{let left=values(operands[0],4,b)?;let right=values(operands[1],4,b)?;
+                if left.is_empty()||left.len()!=right.len(){return Ok(None);}
+                left.iter().zip(right).map(|(a,b)|(a-b).powi(2)).sum::<f64>().sqrt()},
+            "perspective-x"|"perspective-normalized-x"=>{let depth=number(operands[2])?;if depth<=0.{return Ok(None);}
+                number(operands[0])?*number(operands[1])?/depth+if arity==4{number(operands[3])?}else{0.}},
+            "segment-triangle"=>{let Some(value)=segment_triangle(operands[0],operands[1],operands[2])?else{return Ok(None)};value},
+            _=>unreachable!()};
+        if !value.is_finite(){return Ok(None);}
+        b.charge(64,0)?;if out.len()>=maximum{return Err("E_RESOURCE_EXHAUSTED: independent numeric component result".into());}out.push(value);
+    }
+    Ok(Some(json!(out)))
+}
 fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
     let Some(actual)=pointer(side,&spec["actual"])?else{return Ok(None)};
     let Some(truth)=pointer(truth,&spec["truth"])?else{return Ok(None)};
     if actual.is_null()||truth.is_null(){return Ok(None);}
+    if spec.get("actualComponents").is_some(){
+        if spec["measure"]!="numeric"||spec["actual"]!=""{return Err("E_TYPE: independent numeric component policy".into());}
+        let Some(projected)=numeric_components(side,spec,b)?else{return Ok(None)};
+        return numeric(&projected,truth,spec,b);
+    }
     match operative::field(spec,"measure")?{
         "numeric"=>numeric(actual,truth,spec,b),"sequence-edits"=>sequence(actual,truth,spec,b),"canonical-set"=>sets(actual,truth,spec,b),
         "point-samples"=>points(actual,truth,spec,b),"protected-rgba"=>protected(actual,truth,spec,b),"waveform"=>waveform(actual,truth,spec,b),
@@ -351,7 +451,24 @@ mod tests{
         let frame=|pixel:Value|json!({"width":1,"height":1,"duration":[1,24],"rgba":{"nativeBytes":pixel}});
         let actual=json!([frame(json!([4,5,7,255]))]);let truth=json!({"frames":[frame(json!([4,5,6,255]))],"editableMasks":[[0]]});
         let result=observed(&policy("protected-rgba"),&request(actual,truth))?;
-        assert_eq!(result["verdict"],"false");assert_eq!(result["measurementDetail"]["changedProtectedPixels"],1);Ok(())
+        assert_eq!(result["verdict"],"false");assert_eq!(result["measurementDetail"]["changedProtectedPixels"],1);
+        let empty=request(json!([frame(json!([4,5,7,255]))]),json!({"frames":[frame(json!([4,5,6,255]))],"editableMasks":[[1]]}));
+        assert_eq!(observed(&policy("protected-rgba"),&empty)?["verdict"],"unknown");Ok(())
+    }
+    #[test]fn rgba16_exact_protection_includes_hidden_rgb_and_source_profile()->Result<()>{
+        let mut spec=policy("protected-rgba");spec["sampleFormat"]=json!("rgba16");spec["requireColorAuthority"]=json!(true);
+        let frame=|pixel:Value|json!({"width":1,"height":1,"duration":null,"bitDepth":16,"rgba":pixel,
+            "colorAuthority":{"kind":"icc","sha256":"independently-decoded-profile"}});
+        let truth=json!({"frames":[frame(json!([32768,65534,42,0]))],"editableMasks":[[0]]});
+        let exact=request(json!([frame(json!([32768,65534,42,0]))]),truth.clone());
+        assert_eq!(observed(&spec,&exact)?["verdict"],"true");
+        let changed=request(json!([frame(json!([32769,65534,42,0]))]),truth.clone());
+        assert_eq!(observed(&spec,&changed)?["verdict"],"false");
+        let mut missing=exact.clone();missing["candidate"]["decoded"][0].as_object_mut().unwrap().remove("bitDepth");
+        assert_eq!(observed(&spec,&missing)?["verdict"],"unknown");
+        let mut wrong_profile=exact;wrong_profile["candidate"]["decoded"][0]["colorAuthority"]["sha256"]=json!("other-profile");
+        assert_eq!(observed(&spec,&wrong_profile)?["verdict"],"false");
+        Ok(())
     }
     #[test]fn empirical_losses_require_both_actual_sides()->Result<()>{
         let mut spec=policy("numeric");spec["kind"]=json!("empirical");spec["aggregation"]=json!("rmse");spec["lossNormalization"]=json!(2.);

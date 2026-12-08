@@ -4020,7 +4020,7 @@ class KnowledgeProvider:
         profile_id = assembly.identity("asterion.profile")
         assembly.program("theme.resolve", compile_theme(theme, profile_id), ordinary_contract("theme", "resolve", ["version"],
             ["version", "identity", "rules", "origins", "order", "content", "objects", "systems", "relations", "source", "state"]), dependencies=[profile_id])
-        from .knowledge_scene import compile_theme_construction, compile_theme_production
+        from .knowledge_scene import compile_theme_construction, compile_theme_production, compile_theme_study
         construction_inputs = ["version", "context", "seed", "maximumBranches", "maximumSolutions", "maximumFrontierStates"]
         construction_outputs = ["version", "solutions", "unresolved", "rejected", "explored", "remainingBranches", "completeDiscreteSearch",
             "requestedSolutionsReached", "globalContinuousInfeasibilityProved", "state", "source", "receiverModified", "resourceLimit", "continuation", "requiredAcceptance"]
@@ -4034,6 +4034,16 @@ class KnowledgeProvider:
             ordinary_contract("theme", "produce", [*construction_inputs, "instruction", "producer"],
                 ["construction", "outputs", "objects", "constructionReceipt", "scope", "receiverModified"]),
             dependencies=[assembly.operation("theme.construct")], creative=True)
+        study_inputs=["title","sides","controlledPaths","changedPaths","seed","maximumBranches","maximumSolutions","maximumFrontierStates","instruction","producer"]
+        assembly.program("theme.study",compile_theme_study(assembly.namespace,assembly.operation("theme.produce")),
+            ordinary_contract("theme","study",study_inputs,["artifacts","objects","outputs","realizations","scope","receiverModified"]),
+            dependencies=[assembly.operation("theme.produce"),assembly.operation("theme.construct")],creative=True)
+        for identity,object_id in version_ids.items():
+            assembly.records["objects"][object_id]["payload"]["actions"]["Construct controlled study"]={
+                "operation":"theme.study","mode":"creative","contextualSelection":{
+                    "baselineVersion":identity,"sides":"two complete version/context/solution selections",
+                    "controls":"exact unchanged context paths","changes":"exact varied context paths or version",
+                    "producer":"same pinned compatible artwork producer","actualResultsRequired":True}}
 
     def _studies(self, assembly, knowledge, descriptors, item, context, budget, domain, name):
         values = keyed(knowledge[name])
@@ -4143,7 +4153,7 @@ class KnowledgeProvider:
         assembly.program("style.apply", compile_style(style, profile_id, bindings), ordinary_contract("style", "apply", ["native", "protectedFeatures", "seed"],
             ["native", "protectedFeatures", "receiverModified"], nullable=["seed"]), dependencies=dependencies)
         from .knowledge_style import compile_style_program
-        from .knowledge_style_study import prepare_experiments,compile_variant,_pointer
+        from .knowledge_style_study import prepare_experiments,compile_variant,compile_cross_style_study,_pointer
         pass_operation=assembly.program("style.construct-passes",compile_style_program(style,profile_id,bindings,record_passes=True),
             ordinary_contract("style","construct-passes",["native","protectedFeatures","seed"],["native","passes","protectedFeatures","receiverModified"],nullable=["seed"]),
             dependencies=dependencies)
@@ -4183,9 +4193,17 @@ class KnowledgeProvider:
             assembly.program(operation,program,ordinary_contract("style","construct-experiment",["seed"],
                 ["artifacts","objects","outputs","source","protectedFeatures","scope","receiverModified"],nullable=["seed"]),
                 creative=True,dependencies=experiment_dependencies)
+            cross_operation="style/compare-standardized/"+name
+            assembly.program(cross_operation,compile_cross_style_study(assembly.namespace,assembly.operation("style.apply"),
+                assembly.operation("style.study.encode"),experiment,profile_id,name),
+                ordinary_contract("style","compare-standardized",["otherStyle","seed"],
+                    ["artifacts","objects","outputs","source","scope","receiverModified"],nullable=["seed"]),
+                dependencies=[profile_id,experiment["source"],assembly.operation("style.apply"),assembly.operation("style.study.encode")],creative=True)
             assembly.object("style/study-constructor/"+name,"style:study-constructor",{
                 **experiment,"title":experiment.get("title",name),
-                "actions":{"Construct comparison":{"operation":operation,"mode":"creative"}},
+                "actions":{"Construct comparison":{"operation":operation,"mode":"creative"},
+                    "Compare independently owned Style":{"operation":cross_operation,"mode":"creative","contextualSelection":{
+                        "otherStyle":"pinned compatible style.apply export","sameSubject":True,"promptRequired":False}}},
                 "independentArtisticAcceptance":"pending"},role="style.grammar",
                 binding="/studyConstruction/experiments/"+pointer_segment(name),preserve=["actions","independentArtisticAcceptance"])
         if experiments:
