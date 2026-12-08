@@ -115,7 +115,7 @@ fn external_receipt_body(s:&Value,receipt:&Value)->Result<Value>{
         label(effect,"canonicalId",128)?;label(effect,"entryRevision",4096)?;
     }
     Ok(json!({"run":s["id"],"scope":s["scope"],"producer":s["owner"],"revision":s["baseline"],
-        "submission":s["admission"]["submission"],"requestDigest":operative::digest("research-external-canonical-request",request)?,
+        "submission":s["admission"]["submission"],"nativeNamespace":pending["externalNamespace"],"requestDigest":operative::digest("research-external-canonical-request",request)?,
         "providerPackage":request["providerPackage"],"providerSigner":request["providerSigner"],
         "canonicalAuthority":mutation["canonicalAuthority"],"authorityEpoch":mutation["authorityEpoch"],"receipt":receipt}))
 }
@@ -169,6 +169,7 @@ impl NativeSession{
             return Err("E_PERMISSION: authenticated external canonical host and frozen owner submission required".into());
         }
         let body=external_receipt_body(s,receipt)?;
+        if body["nativeNamespace"]!=c["taxonomy"]["namespace"]{return Err("E_AUTHORITY: external canonical receipt belongs to a different K07".into());}
         b.charge(crate::native_program::value_bytes(&body,b.limits.memory_bytes,0)?.saturating_mul(4),0)?;
         let result=json!({"body":body,"digest":operative::digest("nexus-research-canonical-receipt",&body)?,
             "issuer":c["hostIssuer"],"signatureRequired":true});
@@ -352,6 +353,7 @@ impl NativeSession{
                             result["externalCanonical"]["mutation"]["ownerContext"]!=submission{
                             return Err("E_INTEGRITY: external authority request differs from signed research owner intent".into());
                         }
+                        s["admission"]["pending"]["externalNamespace"]=result["namespace"].clone();
                         s["admission"]["pending"]["externalRequest"]=result["externalCanonical"].clone();
                         s["admission"]["pending"]["externalReceipt"]=Value::Null;
                     }
