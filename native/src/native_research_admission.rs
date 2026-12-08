@@ -164,6 +164,25 @@ fn external_entry(taxonomy:&NativeSession,pending:&Value,authority:&Value,b:&mut
     Ok(Some(row))
 }
 impl NativeSession{
+    pub(super) fn research_canonical_preflight(&self,c:&Value,s:&Value,proof:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if self.embedded_library.is_some()||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true||
+            s["phase"]!="admitting"{return Err("E_PERMISSION: actual external canonical research host required".into());}
+        let pending=&s["admission"]["pending"];
+        if pending["externalNamespace"]!=c["taxonomy"]["namespace"]||pending["externalRequest"]["contract"]!="asterion.nexus-corpus/1"||
+            pending["externalRequest"]["mutation"]["ownerContext"]!=s["admission"]["submission"]{
+            return Err("E_AUTHORITY: no exact authorized external canonical intent".into());
+        }
+        let body=json!({"run":s["id"],"scope":s["scope"],"sequence":s["sequence"],"submission":s["admission"]["submission"],
+            "nativeNamespace":pending["externalNamespace"],"requestDigest":operative::digest("research-external-canonical-request",&pending["externalRequest"])?});
+        b.charge(6_400_000,0)?;
+        let digest=operative::digest("nexus-research-canonical-preflight",&body)?;
+        let verified=if proof.is_null(){false}else{
+            verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-canonical-preflight",&body,proof)?;
+            true
+        };
+        let result=json!({"body":body,"digest":digest,"issuer":c["hostIssuer"],"verifiedHostKey":verified});
+        b.output(&result)?;Ok(result)
+    }
     pub(super) fn research_canonical_digest(&self,c:&Value,s:&Value,receipt:&Value,b:&mut Budget<'_>)->Result<Value>{
         if self.embedded_library.is_some()||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true{
             return Err("E_PERMISSION: authenticated external canonical host and frozen owner submission required".into());
