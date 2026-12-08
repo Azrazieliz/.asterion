@@ -199,6 +199,14 @@ class ExecutableNativeConstructor:
                 defaults["nativeConstruction"]=None
             if item.derivative in ("E01","E02","E04"):
                 defaults["nativeProtection"]=None
+            if item.derivative in ("E01","E02"):
+                from .visual_knowledge_native import visual_knowledge_defaults,visual_knowledge_slots,visual_knowledge_controls
+                defaults.update(visual_knowledge_defaults())
+                defaults["nativeReferenceMode"]="reconstruction"
+                visual_slots=visual_knowledge_slots()
+                visual_controls=visual_knowledge_controls()
+            else:
+                visual_slots=[];visual_controls={}
             if item.derivative=="E03":
                 defaults["referenceCameras"]=[]
                 defaults["surfaceFit"]=None
@@ -291,8 +299,8 @@ class ExecutableNativeConstructor:
                                 "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
                             "parameterControls":[{"id":"width","label":"Image width","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[1]},
                                 {"id":"height","label":"Image height","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[0]}],
-                            "inputDefaults":image_defaults,"nativeStateRetained":True,
-                             "contextualOperations":{"nativeReferenceMode":{"input":"nativeReferenceMode","choices":[{"id":"reconstruction","label":"Reconstruct from original local detail"},{"id":"creative-reference","label":"Construct a new composition using reference"}],"default":"reconstruction"},
+                            "inputDefaults":image_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,
+                             "contextualOperations":{**visual_controls,"nativeReferenceMode":{"input":"nativeReferenceMode","choices":[{"id":"reconstruction","label":"Reconstruct from original local detail"},{"id":"creative-reference","label":"Construct a new composition using reference"}],"default":"reconstruction"},
                                  "nativeEdit":{"input":"nativeEdit","schema":"asterion.image-region-correction/1",
                                  "coordinateFrame":"EXIF-oriented-original-pixels","regions":"half-open rectangles [x,y,width,height]",
                                  "protected":"half-open rectangles [x,y,width,height]","featherPixels":"nonnegative integer, inward only for rectangles",
@@ -329,10 +337,11 @@ class ExecutableNativeConstructor:
                         assembly.object("production/drawing/"+label,"owned:production-interface",{
                             "title":"Anatomical and planar drawing","description":"Construct articulated anatomy, original planar curves, projective contours and material paint from the requested composition.",
                             "actions":{"produce":{"operation":drawing_operation,"taskOperation":drawing_task,"continuationProtocol":"asterion.continuation/1","mode":"creative"}},"actionLabels":{"produce":"Construct editable drawing"},
-                            "inputSlots":[],"cooperationSlots":[{"id":"styleSource","label":"Art Style","semanticRole":"asterion:style/native",
+                            "inputSlots":[],"cooperationSlots":[*visual_slots,{"id":"styleSource","label":"Apply Art Style to finished drawing","semanticRole":"asterion:style/native",
                                 "multiple":False,"required":False,"requiredContract":ordinary_contract("style","apply",["native","protectedFeatures","seed"],
                                     ["native","protectedFeatures","receiverModified"],nullable=["seed"])}],
-                            "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True},role="executable.production")
+                            "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True,
+                            "contextualOperations":visual_controls},role="executable.production")
                     if item.derivative=="E04":
                         from .animation_exports import format_control, gif_policy
                         from .motion_verification_native import related_verifier
@@ -460,7 +469,7 @@ class ExecutableNativeConstructor:
                             "inputSlots":[{"id":"source","label":"Calibrated source or reference","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
                                 "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
                             "parameterControls":[{"id":"exposure","label":"Display exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
-                            "inputDefaults":physical_defaults,"nativeStateRetained":True},role="executable.production")
+                            "inputDefaults":physical_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,"contextualOperations":visual_controls},role="executable.production")
                         physical_tiled="produce/physical-high-resolution-task/"+label
                         physical_tiled_defaults={**physical_defaults,"width":extent[1],"height":extent[0]}
                         plans.append({**plan,"operation":physical_tiled,"kind":"native-spectral-tiled-task","physical_context_count":physical_context_count,
@@ -479,7 +488,7 @@ class ExecutableNativeConstructor:
                             "parameterControls":[{"id":"width","label":"Image width","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[1]},
                                 {"id":"height","label":"Image height","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[0]},
                                 {"id":"exposure","label":"Display exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
-                            "inputDefaults":physical_tiled_defaults,"nativeStateRetained":True},role="executable.production")
+                            "inputDefaults":physical_tiled_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,"contextualOperations":visual_controls},role="executable.production")
                         from .radiance_inverse_native import inverse_profile,inverse_schema,radiometric_calibration
                         inverse=inverse_profile(physical["inverse"])
                         calibration=radiometric_calibration(assets["radiometric_calibration"],physical["transport"],actual)
@@ -525,7 +534,7 @@ class ExecutableNativeConstructor:
                                 {"id":"calibration","label":"Source camera and sensor measurements","acceptedMimeTypes":["application/json"],"extensions":[".json"],
                                     "required":False,"multiple":False,"maxBytes":inverse["maximumCalibrationBytes"],"nativeRoles":["calibration"]}],
                             "parameterControls":[{"id":"exposure","label":"Output exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
-                            "inputDefaults":inverse_defaults,"nativeStateRetained":True},role="executable.production")
+                            "inputDefaults":inverse_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,"contextualOperations":visual_controls},role="executable.production")
                         inverse_tiled="produce/inverse-high-resolution-task/"+label
                         inverse_tiled_defaults={**inverse_defaults,"width":extent[1],"height":extent[0]}
                         plans.append({**inverse_plan,"operation":inverse_tiled,"kind":"native-inverse-tiled-task","high_resolution":high,
@@ -545,7 +554,7 @@ class ExecutableNativeConstructor:
                             "parameterControls":[{"id":"width","label":"Image width","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[1]},
                                 {"id":"height","label":"Image height","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[0]},
                                 {"id":"exposure","label":"Display exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
-                            "inputDefaults":inverse_tiled_defaults,"nativeStateRetained":True},role="executable.production")
+                            "inputDefaults":inverse_tiled_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,"contextualOperations":visual_controls},role="executable.production")
                 elif item.derivative=="E05":
                     from .acoustics_native import acoustic_policy
                     physical_acoustics=acoustic_policy(profile["physical_acoustics"])
@@ -941,7 +950,12 @@ class ExecutableNativeConstructor:
                     "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
                     **({"cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
-                        "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]} if item.derivative=="E04" else {}),
+                        "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]} if item.derivative=="E04" else ({"cooperationSlots":visual_slots,
+                        "contextualOperations":{**visual_controls,"nativeReferenceMode":{"input":"nativeReferenceMode","choices":[
+                            {"id":"reconstruction","label":"Reconstruct from reference"},
+                            {"id":"creative-reference","label":"Construct a new composition using reference"},
+                            {"id":"selective-correction","label":"Correct selected feature with source protection"}],"default":"reconstruction"}}}
+                        if item.derivative in ("E01","E02") else {})),
                     "parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
                     assembly.object("production/vocal/"+label,"owned:production-interface",{
