@@ -127,6 +127,49 @@ fn compare_subject(a:&Value,z:&Value,scope:&Scope<'_>,b:&mut Budget<'_>,w:&mut W
     }
     w.mirrors+=1;Ok(())
 }
+// Selected-subject comparison scores are derived evidence. Their values
+// may change; canonical candidate identity and Character pins may not.
+fn compare_candidates(a:&Value,z:&Value,b:&mut Budget<'_>,w:&mut Witness)->Result<()>{
+    let old=a.as_array().ok_or("E_INTEGRITY: original actual candidates")?;
+    let new=z.as_array().ok_or("E_INTEGRITY: actual candidate comparison")?;
+    if old.len()!=new.len(){return Err("E_SCOPE: candidate coverage changed".into());}
+    for (left,right) in old.iter().zip(new){
+        b.charge(1,0)?;
+        let l=left.as_object().ok_or("E_INTEGRITY: actual candidate record")?;
+        let r=right.as_object().ok_or("E_INTEGRITY: actual candidate record")?;
+        if l.keys().ne(r.keys())||!left["identity"].is_string()||left["identity"]!=right["identity"]||left["character"]!=right["character"]{
+            return Err("E_SCOPE: canonical candidate authority changed".into());
+        }
+        for(k,v)in l{
+            if matches!(k.as_str(),"graph"|"probability"|"measuredQuantityCount"|"projection"|"status"){
+                // Authenticated producer-derived evidence, never a new
+                // canonical candidate. Do not count as primary correction.
+                eq(v,&r[k],b)?;
+            }else{unchanged(v,&r[k],b,w)?;}
+        }
+    }Ok(())
+}
+fn compare_trace(a:&Value,z:&Value,b:&mut Budget<'_>,w:&mut Witness)->Result<()>{
+    let old=a.as_array().ok_or("E_INTEGRITY: actual canonical page trace")?;
+    let new=z.as_array().ok_or("E_INTEGRITY: actual canonical page trace")?;
+    if old.len()!=new.len(){return Err("E_SCOPE: canonical trace coverage changed".into());}
+    for(l,r)in old.iter().zip(new){
+        let lm=l.as_object().ok_or("E_INTEGRITY: original canonical trace")?;
+        let rm=r.as_object().ok_or("E_INTEGRITY: corrected canonical trace")?;
+        if lm.keys().ne(rm.keys())||!l["page"].is_array(){return Err("E_SCOPE: actual canonical trace fields changed".into());}
+        for(k,v)in lm{
+            if k=="comparison"{
+                let lc=v.as_object().ok_or("E_INTEGRITY: actual comparison trace")?;
+                let rc=rm[k].as_object().ok_or("E_INTEGRITY: actual comparison trace")?;
+                if lc.keys().ne(rc.keys()){return Err("E_SCOPE: comparison trace field coverage changed".into());}
+                for(field,value)in lc{
+                    if field=="candidates"{compare_candidates(value,&rc[field],b,w)?;}
+                    else{unchanged(value,&rc[field],b,w)?;}
+                }
+            }else{unchanged(v,&rm[k],b,w)?;}
+        }
+    }Ok(())
+}
 fn compare_decision(a:&Value,z:&Value,scope:&Scope<'_>,b:&mut Budget<'_>,w:&mut Witness)->Result<()>{
     if a["subject"]!=z["subject"]||a["canonical_write"]!=false||z["canonical_write"]!=false{return Err("E_SCOPE: exact noncanonical observed-subject decision".into());}
     let old=a.as_object().ok_or("E_INTEGRITY: actual original decision")?;
@@ -137,6 +180,23 @@ fn compare_decision(a:&Value,z:&Value,scope:&Scope<'_>,b:&mut Budget<'_>,w:&mut 
             selected_value(value,&new[key],b,w)?;
         }else if scope.kind=="region"&&matches!(key.as_str(),"identity"|"status"|"complete"|"classificationComplete"|"characterization"){
             selected_value(value,&new[key],b,w)?;
+        }else if key=="candidates"{
+            compare_candidates(value,&new[key],b,w)?;
+        }else if key=="trace"{
+            compare_trace(value,&new[key],b,w)?;
+        }else if key=="rankSummary"{
+            let l=value.as_object().ok_or("E_INTEGRITY: actual original rank summary")?;
+            let r=new[key].as_object().ok_or("E_INTEGRITY: actual corrected rank summary")?;
+            if l.keys().ne(r.keys()){return Err("E_SCOPE: ranking field coverage changed".into());}
+            for(k,v)in l{
+                if matches!(k.as_str(),"best"|"runner"|"scored"|"missing"){eq(v,&r[k],b)?;}
+                else{unchanged(v,&r[k],b,w)?;}
+            }
+        }else if key=="missing_comparison_knowledge"{
+            // Exact coverage and canonical candidate set are checked in
+            // the candidate pages; this field is the selected decision's
+            // derived unavailable-comparison summary.
+            eq(value,&new[key],b)?;
         }else{
             unchanged(value,&new[key],b,w)?;
         }
@@ -150,7 +210,7 @@ fn compare_projection(a:&Value,z:&Value,scope:&Scope<'_>,kind:&str,b:&mut Budget
     if kind=="subjects"&&a["identity"]==scope.subject&&z["identity"]==scope.subject&&matches!(scope.kind,"attribute"|"region"){
         return compare_subject(a,z,scope,b,w);
     }
-    if kind=="identifications"&&a["subject"]==scope.subject&&z["subject"]==scope.subject&&matches!(scope.kind,"hypothesis"|"region"){
+    if kind=="identifications"&&a["subject"]==scope.subject&&z["subject"]==scope.subject&&matches!(scope.kind,"hypothesis"|"attribute"|"region"){
         return compare_decision(a,z,scope,b,w);
     }
     // A partition group's decision is a derived mirror of its member
@@ -341,6 +401,15 @@ impl NativeSession{
                 // observation/decision as an actual derived mirror.
                 if page.descriptor["kind"]=="subject-partitions"{
                     compare_projection(&a,&z,&scope,"partitions",b,&mut proof,0)
+                }else if page.descriptor["selection"]["subject"]==scope.subject{
+                    let left=a.as_object().ok_or("E_INTEGRITY: actual selected candidate page")?;
+                    let right=z.as_object().ok_or("E_INTEGRITY: actual selected candidate page")?;
+                    if left.keys().ne(right.keys()){return Err("E_SCOPE: candidate evidence page fields changed".into());}
+                    for(k,v)in left{
+                        if k=="candidates"{compare_candidates(v,&right[k],b,&mut proof)?;}
+                        else if k=="trace"{compare_trace(v,&right[k],b,&mut proof)?;}
+                        else{unchanged(v,&right[k],b,&mut proof)?;}
+                    }Ok(())
                 }else{unchanged(&a,&z,b,&mut proof)}
             })?;
             checked_pages=checked_pages.checked_add(1).ok_or("E_LIMIT: recognition page verification count")?;
