@@ -961,19 +961,37 @@ function nativeCooperation(card, slot) {
     if (slot.requiresQuery && !(offer.grantedOperations || []).includes("query")) continue;
     unique.set(`${offer.namespace}:${offer.revision}:${offer.operation}`, offer);
   }
-  const offers = [...unique.values()], selected = new Set(), controls = [];
-  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected };
+  const offers = [...unique.values()], selected = new Set(), controls = [], driverPanels = [], driverSelections = new Map();
+  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected, driverSelections };
   for (const [index, offer] of offers.entries()) {
     const row = el("label"), field = el("input"); field.type = "checkbox";
-    field.onchange = () => { if (field.checked) { if (!slot.multiple) { selected.clear(); for (const other of controls) if (other !== field) other.checked = false; } selected.add(index); } else selected.delete(index); };
-    controls.push(field); row.append(field, el("span", offer.title || `${offer.profile || "Knowledge"} · ${offer.namespace}`)); box.append(row);
+    const driverPanel = el("fieldset",null,"motion-drivers");driverPanel.hidden=true;driverPanels.push(driverPanel);
+    if(Array.isArray(offer.driverChoices)){
+      driverPanel.append(el("legend","Movements"));
+      const chosen=new Set(offer.driverChoices.map(driver=>driver.id));driverSelections.set(index,chosen);
+      for(const driver of offer.driverChoices){
+        const label=el("label"), pick=el("input");pick.type="checkbox";pick.checked=true;
+        pick.onchange=()=>{if(pick.checked)chosen.add(driver.id);else chosen.delete(driver.id);};
+        label.append(pick,el("span",driver.label||driver.id));driverPanel.append(label);
+        const info=[driver.effect,driver.target==null?null:typeof driver.target==="string"?driver.target:JSON.stringify(driver.target),
+          driver.period==null?null:"Period: "+JSON.stringify(driver.period),driver.periodInterval==null?null:"Allowed: "+JSON.stringify(driver.periodInterval),
+          driver.dependencies?.length?"Requires: "+driver.dependencies.join(", "):null].filter(Boolean).join(" · ");
+        if(info)driverPanel.append(el("p",info,"caption"));
+      }
+    }
+    field.onchange = () => {
+      if(field.checked){if(!slot.multiple){selected.clear();controls.forEach((other,i)=>{if(other!==field){other.checked=false;driverPanels[i].hidden=true;}});}selected.add(index);}
+      else selected.delete(index);
+      driverPanel.hidden=!field.checked||!driverSelections.has(index);
+    };
+    controls.push(field); row.append(field, el("span", offer.title || `${offer.profile || "Knowledge"} · ${offer.namespace}`)); box.append(row,driverPanel);
   }
   if (!offers.length) box.append(el("p", "Attach a compatible Knowledge file to make a selection.", "caption"));
   return box;
 }
 function cooperationInputs(card) {
   const result = {};
-  for (const { slot, offers, selected } of Object.values(card.taskCooperation || {})) {
+  for (const { slot, offers, selected, driverSelections } of Object.values(card.taskCooperation || {})) {
     if (slot.required && !selected.size) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
     if ((!slot.multiple && selected.size > 1) || (slot.maximumSelections !== undefined && selected.size > slot.maximumSelections)) throw new Error(`Too many files selected for ${slot.label || words(slot.id)}.`);
     const handles = [...selected].sort((a, b) => a - b).map(index => {
@@ -982,6 +1000,14 @@ function cooperationInputs(card) {
       for (const key of Object.keys(slot.requiredRelatedContracts || {})) {
         if (!offer[key]) throw new Error(`The related ${key} operation is unavailable.`);
         handle[key] = offer[key];
+      }
+      if(driverSelections?.has(index)){
+        const chosen=driverSelections.get(index);
+        if(!chosen.size)throw new Error("Select at least one movement in "+(offer.title||"Motion"));
+        for(const driver of offer.driverChoices)if(chosen.has(driver.id))for(const dependency of driver.dependencies||[]){
+          if(!chosen.has(dependency))throw new Error((driver.label||driver.id)+" requires "+dependency);
+        }
+        handle.drivers=offer.driverChoices.filter(driver=>chosen.has(driver.id)).map(driver=>driver.id);
       }
       return handle;
     });
@@ -1175,7 +1201,7 @@ async function production(card, expanded) {
     for(const field of controls)if(!Object.hasOwn(task.parameters,field.id)&&Object.hasOwn(defaults,field.id))task.parameters[field.id]=defaults[field.id];
     if(ownMethod && d.methodologySelection.fixedCount!=null)form.append(el("p","Population: "+d.methodologySelection.fixedCount,"caption"));
     if(d.producerRole)form.append(nativeProducer(local,d.producers || [],d.producerRole));
-    for(const slot of d.cooperationSlots || [])form.append(nativeCooperation(local,slot));
+    for(const slot of d.cooperationSlots || []){if(Object.hasOwn(fixed,slot.id))form.append(el("p",(slot.label||words(slot.id))+": bound by this operation","caption"));else form.append(nativeCooperation(local,slot));}
     for(const slot of d.inputSlots || []){
       if(Object.hasOwn(fixed,"nativeInputs")){form.append(el("p",slot.label+": bound by this operation","caption"));continue;}
       if(!Object.hasOwn(task.inputs,slot.id)&&Array.isArray(defaults.nativeInputs?.[slot.id]))task.inputs[slot.id]=defaults.nativeInputs[slot.id].slice();

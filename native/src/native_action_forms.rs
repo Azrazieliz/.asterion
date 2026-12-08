@@ -10,8 +10,39 @@ fn cooperation_handle(offer:&Value)->Value{
     }Value::Object(value)
 }
 
+fn motion_driver_role(role:&str)->bool{
+    matches!(role,"asterion:motion/sample-times"|"asterion:motion/start")
+}
+
 impl NativeSession{
-    pub(super) fn action_cooperation(&self,payload:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Vec<Value>,Vec<Value>)>{
+    // A clip's bound operation does not authorize unrelated profile reads.
+    // Read the precise K06 root through the already admitted query capability.
+    fn motion_driver_choices(&self,offer:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let namespace=operative::field(offer,"namespace")?;
+        let revision=operative::field(offer,"revision")?;
+        let source=PackageSnapshot::new(self.source_at(namespace,revision)?);
+        let id=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Motion profile export")?.object.to_string();
+        let record=self.action_record(&source,"objects",&id,offer,b,cancel)?;
+        let extent=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
+        let _retained=self.reserve_external(extent)?;
+        let drivers=record.pointer("/payload/data/motion/drivers").and_then(Value::as_object).ok_or("E_INCOMPLETE: actual Motion drivers")?;
+        if drivers.is_empty(){return Err("E_INCOMPLETE: Motion has no actual drivers".into());}
+        let mut result=Vec::new();
+        for(id,driver)in drivers{
+            b.charge(1,0)?;
+            if id.is_empty()||!driver.is_object(){return Err("E_TYPE: actual Motion driver declaration".into());}
+            let dependencies=driver.get("dependencies").cloned().unwrap_or_else(||json!([]));
+            if dependencies.as_array().is_none_or(|rows|rows.iter().any(|key|key.as_str().is_none_or(|key|!drivers.contains_key(key)))){
+                return Err("E_REFERENT: Motion driver dependency does not resolve in its pinned profile".into());
+            }
+            let choice=json!({"id":id,"label":driver["title"].as_str().or_else(||driver["name"].as_str()).unwrap_or(id),
+                "representation":driver["representation"],"target":driver["target"],"effect":driver["effect"],
+                "period":driver["period"],"periodInterval":driver["periodInterval"],"dependencies":dependencies});
+            b.output(&choice)?;result.push(choice);
+        }
+        Ok(json!(result))
+    }
+    pub(super) fn action_cooperation(&self,payload:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Vec<Value>,Vec<Value>)>{
         let declared=payload["cooperationSlots"].as_array();
         if !payload["producerRole"].is_string()&&declared.is_none_or(Vec::is_empty){return Ok((Vec::new(),Vec::new()));}
         let available=self.contextual_clips_metered(cancel,b)?.into_iter().flat_map(|clip|clip["offers"].as_array().cloned().unwrap_or_default())
@@ -32,7 +63,7 @@ impl NativeSession{
                 let mut offer=primary.clone();let mut complete=true;
                 for(name,requirement)in related.into_iter().flatten(){
                     b.charge(1,0)?;
-                    if name.is_empty()||primary.get(name).is_some()||name=="drivers"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
+                    if name.is_empty()||primary.get(name).is_some()||name=="drivers"||name=="driverChoices"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
                     let contract:operative::contracts::Contract=serde_json::from_value(requirement["requiredContract"].clone())?;
                     let wanted=contract.fingerprint()?;
                     let matches=available.iter().filter(|candidate|candidate["namespace"]==primary["namespace"]&&candidate["revision"]==primary["revision"]&&
@@ -43,14 +74,19 @@ impl NativeSession{
                     if matches.len()!=1{complete=false;break;}
                     offer[name]=cooperation_handle(matches[0]);
                 }
-                if complete{selected.push(offer);}
+                if complete{
+                    if motion_driver_role(role){
+                        offer["driverChoices"]=self.motion_driver_choices(&offer,b,cancel)?;
+                    }
+                    selected.push(offer);
+                }
             }
             slot["offers"]=json!(selected);
             b.output(&slot)?;slots.push(slot);
         }Ok((producers,slots))
     }
     pub(super) fn validate_action_cooperation(&self,payload:&Value,inputs:&serde_json::Map<String,Value>,contract:&operative::contracts::Contract,
-            b:&mut Budget<'_>,cancel:&AtomicBool)->Result<()>{
+            b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if payload["cooperationSlots"].as_array().is_none_or(Vec::is_empty){return Ok(());}
         let(_,slots)=self.action_cooperation(payload,b,cancel)?;
         for slot in slots{
@@ -71,14 +107,29 @@ impl NativeSession{
                 }
                 let key=(operative::field(selection,"namespace")?,operative::field(selection,"revision")?,operative::field(selection,"operation")?);
                 if !seen.insert(key){return Err("E_IDENTITY: duplicate native cooperation selection".into());}
-                let found=offered.iter().any(|offer|["namespace","revision","operation","lease","lease_epoch","generation","binding"].iter()
+                let found=offered.iter().find(|offer|["namespace","revision","operation","lease","lease_epoch","generation","binding"].iter()
                     .all(|field|selection.get(*field).is_some()&&selection[*field]==offer[*field])&&
                     selection.get("selector").is_none_or(|selector|selector.as_str().is_some_and(|value|value==offer["selector"].as_str().unwrap_or("")))&&
                     related.into_iter().flatten().all(|(name,_)|selection.get(name).is_some()&&selection[name]==offer[name]));
-                if !found{return Err("E_REVOKED: selected native cooperation is unavailable, stale or not exactly compatible".into());}
+                let found=found.ok_or("E_REVOKED: selected native cooperation is unavailable, stale or not exactly compatible")?;
                 if let Some(drivers)=selection.get("drivers"){
-                    if slot["semanticRole"]!="asterion:motion/sample-times"||drivers.as_array().is_none_or(|rows|rows.iter().any(|id|id.as_str().is_none_or(str::is_empty))){
-                        return Err("E_TYPE: selected source-owned Motion driver identifiers".into());
+                    if !motion_driver_role(operative::field(&slot,"semanticRole")?){
+                        return Err("E_TYPE: driver selection requires a Motion operation".into());
+                    }
+                    let rows=drivers.as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: select at least one source-owned Motion driver")?;
+                    let actual=found["driverChoices"].as_array().ok_or("E_INCOMPLETE: readable Motion driver selection")?;
+                    let mut keys=BTreeSet::new();
+                    for row in rows{
+                        let key=row.as_str().filter(|key|!key.is_empty()).ok_or("E_TYPE: actual Motion driver identifier")?;
+                        if !keys.insert(key)||!actual.iter().any(|driver|driver["id"]==key){
+                            return Err("E_REFERENT: unknown or repeated Motion driver in selected revision".into());
+                        }
+                    }
+                    for driver in actual.iter().filter(|driver|driver["id"].as_str().is_some_and(|id|keys.contains(id))){
+                        for dependency in driver["dependencies"].as_array().into_iter().flatten(){
+                            let id=dependency.as_str().ok_or("E_TYPE: Motion driver dependency identifier")?;
+                            if !keys.contains(id){return Err(format!("E_INCOMPLETE: selected Motion driver requires {id}").into());}
+                        }
                     }
                 }
                 b.charge(crate::native_program::value_bytes(selection,b.limits.memory_bytes,0)?.div_ceil(32)+1,0)?;

@@ -248,8 +248,11 @@ public final class PackageView extends View implements AutoCloseable {
             }
             JSONArray cooperation=descriptor.optJSONArray("cooperationSlots");
             java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.CheckBox>> cooperationControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>>> driverControls=new java.util.LinkedHashMap<>();
             if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
                 JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");
+                if(fixedInputs!=null&&fixedInputs.has(id)){android.widget.TextView note=new android.widget.TextView(getContext());note.setText(slot.optString("label",id)+": bound by this operation");form.addView(note);continue;}
+                java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>> byOffer=new java.util.ArrayList<>();driverControls.put(id,byOffer);
                 android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(slot.optString("label",id));form.addView(heading);
                 JSONArray compatible=slot.getJSONArray("offers");java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
                 for(int j=0;j<compatible.length();j++){
@@ -257,7 +260,26 @@ public final class PackageView extends View implements AutoCloseable {
                     String title=offer.isNull("title")?"":offer.optString("title");
                     if(title.isEmpty())title=offer.optString("profile","Knowledge")+" · "+offer.getString("namespace");
                     choice.setText(title);choice.setContentDescription(title);choices.add(choice);form.addView(choice);
-                    if(!slot.optBoolean("multiple"))choice.setOnCheckedChangeListener((button,checked)->{if(checked)for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);});
+                    java.util.LinkedHashMap<String,android.widget.CheckBox> driverChoices=new java.util.LinkedHashMap<>();byOffer.add(driverChoices);
+                    LinearLayout driverPane=new LinearLayout(getContext());driverPane.setOrientation(LinearLayout.VERTICAL);driverPane.setPadding(24,0,0,0);driverPane.setVisibility(View.GONE);
+                    JSONArray drivers=offer.optJSONArray("driverChoices");
+                    if(drivers!=null)for(int k=0;k<drivers.length();k++){
+                        JSONObject driver=drivers.getJSONObject(k);String key=driver.getString("id");
+                        android.widget.CheckBox item=new android.widget.CheckBox(getContext());
+                        String detail=driver.isNull("effect")?"":" · "+driver.optString("effect");
+                        if(!driver.isNull("target"))detail+=" · "+String.valueOf(driver.opt("target"));
+                        if(!driver.isNull("period"))detail+="\nPeriod: "+String.valueOf(driver.opt("period"));
+                        if(!driver.isNull("periodInterval"))detail+=" · allowed: "+String.valueOf(driver.opt("periodInterval"));
+                        JSONArray dependencies=driver.optJSONArray("dependencies");
+                        if(dependencies!=null&&dependencies.length()>0)detail+="\nRequires: "+dependencies.toString();
+                        item.setText(driver.optString("label",key)+detail);item.setContentDescription(driver.optString("label",key)+detail);
+                        item.setChecked(true);driverChoices.put(key,item);driverPane.addView(item);
+                    }
+                    form.addView(driverPane);
+                    choice.setOnCheckedChangeListener((button,checked)->{
+                        if(checked&&!slot.optBoolean("multiple"))for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);
+                        driverPane.setVisibility(checked&&!driverChoices.isEmpty()?View.VISIBLE:View.GONE);
+                    });
                 }
                 if(compatible.length()==0){android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Attach a compatible Knowledge file to make a selection.");form.addView(note);}
                 cooperationControls.put(id,choices);
@@ -292,10 +314,23 @@ public final class PackageView extends View implements AutoCloseable {
                 if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
                     JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");JSONArray selected=new JSONArray(),compatible=slot.getJSONArray("offers");
                     java.util.ArrayList<android.widget.CheckBox> choices=cooperationControls.get(id);
+                    if(choices==null)continue; // signed fixed input
                     for(int j=0;j<choices.size();j++)if(choices.get(j).isChecked()){
                         JSONObject offer=compatible.getJSONObject(j),handle=new JSONObject();
                         for(String key:new String[]{"namespace","revision","operation","lease","lease_epoch","generation","selector","binding"})if(offer.has(key))handle.put(key,offer.get(key));
                         JSONObject related=slot.optJSONObject("requiredRelatedContracts");if(related!=null)for(java.util.Iterator<String> keys=related.keys();keys.hasNext();){String key=keys.next();handle.put(key,offer.getJSONObject(key));}
+                        java.util.LinkedHashMap<String,android.widget.CheckBox> drivers=driverControls.get(id).get(j);
+                        if(!drivers.isEmpty()){
+                            JSONArray picked=new JSONArray();for(java.util.Map.Entry<String,android.widget.CheckBox> entry:drivers.entrySet())if(entry.getValue().isChecked())picked.put(entry.getKey());
+                            if(picked.length()==0)throw new IOException("Select at least one movement in "+offer.optString("title","Motion"));
+                            JSONArray declared=offer.getJSONArray("driverChoices");for(int k=0;k<declared.length();k++){
+                                JSONObject driver=declared.getJSONObject(k);if(!drivers.get(driver.getString("id")).isChecked())continue;
+                                JSONArray dependencies=driver.getJSONArray("dependencies");for(int q=0;q<dependencies.length();q++){
+                                    String required=dependencies.getString(q);if(!drivers.containsKey(required)||!drivers.get(required).isChecked())throw new IOException(driver.optString("label",driver.getString("id"))+" requires "+required);
+                                }
+                            }
+                            handle.put("drivers",picked);
+                        }
                         selected.put(handle);
                     }
                     if(slot.optBoolean("required")&&selected.length()==0)throw new IOException("Choose "+slot.optString("label",id));

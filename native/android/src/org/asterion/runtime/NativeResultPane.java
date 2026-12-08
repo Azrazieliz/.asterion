@@ -226,7 +226,7 @@ final class NativeResultPane {
             final long at=displayedTime;
             worker.execute(()->{try{
                 JSONObject request=new JSONObject(exact.toString()).put("method","resultPick").put("width",W).put("height",H).put("x",nx).put("y",ny);
-                if(timed)file.request(pin(currentHandle,"mediaSeek").put("object",exact.getString("object")).put("milliseconds",at).toString());
+                if(timed)file.request(pin(exact,"mediaSeek").put("object",exact.getString("object")).put("milliseconds",at).toString());
                 JSONObject response=new JSONObject(file.request(request.toString()));
                 JSONObject target=response.optJSONObject("target");
                 ui.post(()->{if(!open||g!=generation)return;
