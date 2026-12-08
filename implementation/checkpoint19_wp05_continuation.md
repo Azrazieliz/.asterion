@@ -5,6 +5,7 @@ Started from the verified shared checkpoint 08dc826. WP01/02 are unchanged; WP06
 ## Implemented source
 
 - Independent acoustic-decay instrument consumes the independently decoded conventional PCM and held-out measured response, including the native NumPy tensor transport. It debits band/filter and actual tail fitting, compares only supported decay regimes, and returns unknown for silence or truncated/unsupported evidence. The first future fixture covers null evidence and malformed clock/shape. Paths: `native/src/native_independent_audio.rs`, `native/src/native_independent_metrics.rs`, `asterion/owned/independent_metrics.py`.
+- E05 laboratory cards expose `soundMode=auto|music|acoustic|hybrid` without requiring a written prompt. Ordinary and long Sound apply the selected mode to real score admission, including direct imported native scores; long Sound retains the constraint in its authenticated request and state. No synthetic default score is substituted if the admitted search cannot satisfy the mode. Paths: `asterion/owned/{sound_native,sound_continuation_native,executable_providers}.py`.
 
 ## Interface and integration boundary
 

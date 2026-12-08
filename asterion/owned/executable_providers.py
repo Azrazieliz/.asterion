@@ -209,7 +209,7 @@ class ExecutableNativeConstructor:
                 defaults["duration"]=profile["duration"]
                 defaults.update(nativeArtwork=None, motionSources=[], outputFormat="apng")
             elif item.derivative=="E05":
-                defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None)
+                defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto")
             elif item.derivative=="E06":
                 defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True)
             elif item.derivative=="E07":
@@ -237,6 +237,10 @@ class ExecutableNativeConstructor:
                 native_entries["construction_fields"]=tensor(prefix+"native-construction","native.construction",
                     {"labels":[1,nodes,labels],"fields":[1,nodes,16],"adjacency":[1,nodes,nodes],"valid":[1,nodes]},outputs=["context","mask"])
             controls=[]
+            if item.derivative=="E05":
+                controls.append({"id":"soundMode","label":"Sound construction","type":"choice","default":"auto",
+                    "options":[{"value":"auto","label":"From reference or direction"},{"value":"music","label":"Musical score"},
+                        {"value":"acoustic","label":"Acoustic events"},{"value":"hybrid","label":"Music and acoustic events"}]})
             if item.derivative in ("E01","E02","E04","E05","E06"):
                 extent=list(profile["extent"])
                 dimensions=3 if item.derivative=="E04" else 1 if item.derivative in ("E05","E06") else 2
@@ -913,7 +917,8 @@ class ExecutableNativeConstructor:
                     assembly.object("production/long-sound/"+label,"owned:production-interface",{
                         "title":"Complete Sound production","description":"Construct the complete form, continue actual source audio and processing state, and produce mastered audio with aligned components.",
                         "actions":{"produce":{"operation":sound_task_operation,"taskOperation":sound_task_operation,"mode":"creative","continuationProtocol":"asterion.continuation/1"}},
-                        "actionLabels":{"produce":"Create long sound"},"inputSlots":[],"parameterControls":[],"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
+                        "actionLabels":{"produce":"Create long sound"},"inputSlots":[],"parameterControls":controls,
+                        "inputDefaults":{**defaults,"instruction":""},"nativeStateRetained":True},role="executable.production")
                 source_required=item.derivative=="E08"
                 mime=["image/png","image/jpeg","image/webp"] if item.derivative in ("E01","E02","E03","E04","E08") else ["audio/wav","audio/flac","audio/mpeg"] if item.derivative in ("E05","E06") else ["text/plain","text/markdown"] if item.derivative=="E07" else ["text/plain","text/markdown","application/json"]
                 slots=[{"id":"source","label":"Source evidence" if source_required else "Source or reference","acceptedMimeTypes":mime,
@@ -932,12 +937,14 @@ class ExecutableNativeConstructor:
                     "inputSlots":slots,
                     **({"cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
                         "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]} if item.derivative=="E04" else {}),
-                    "parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
+                    "parameterControls":controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative=="E05" else defaults,
+                    "nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
                     assembly.object("production/vocal/"+label,"owned:production-interface",{
                         "title":"Sound with Voice","description":"Compose actual musical or spoken passages and realize their precise events through the selected Voice file.",
                         "actions":production_actions,"actionLabels":{"produce":"Create sound with Voice"},"inputSlots":slots,
-                        "producerRole":"asterion:sound/source-performance","parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
+                        "producerRole":"asterion:sound/source-performance","parameterControls":controls,
+                        "inputDefaults":{**defaults,"instruction":""},"nativeStateRetained":True},role="executable.production")
         if item.derivative=="E09":
             for plan in plans:
                 if plan.get("kind")=="native-neutral-file" and plan.get("derivative")=="K01":

@@ -191,17 +191,21 @@ def sound_task_program(namespace,plan,entries,functions):
         pins=G(context,"/pins"),dependencies=G(context,"/dependencyFingerprints"),numericPolicy=G(context,"/numericPolicy"))}
     source_score=G(V("request"),"/nativeScore",C(None))
     proposal=T(V("artist"),Call("artist.realize-score",V("nativeScore"),G(V("item"),"/value")),G(V("item"),"/value"))
+    capture=R(instruction=G(V("request"),"/instruction"),voiceRequested=Q("ne",V("voiceProvider"),C(None)),purpose=C("complete-long-form-native-sound"))
     define("initialize",["request"],L([
         ("request",Require(Both(Q("eq",Len(Entries(G(V("request"),"/processing",C({})))),C(0)),
             Q("eq",Len(G(V("request"),"/nativeInputs/source",C([]))),C(0))),V("request"),"long-production-uses-its-actual-causal-graph-and-native-score; independent-raw-evidence-needs-acquisition-first")),
         ("nativeScore",source_score),("voiceProvider",T(Q("eq",G(V("request"),"/voiceProvider",C(None)),C(None)),G(V("request"),"/producer",C(None)),G(V("request"),"/voiceProvider"))),
-        ("encoded",invoke("context",R(captured_context=R(instruction=G(V("request"),"/instruction"),voiceRequested=Q("ne",V("voiceProvider"),C(None)),purpose=C("complete-long-form-native-sound"))))),
+        ("soundMode",Call("sound.mode",G(V("request"),"/soundMode",C(None)))),
+        ("encoded",invoke("context",R(captured_context=T(Q("eq",V("soundMode"),C("auto")),capture,Merge(capture,R(soundMode=V("soundMode"))))))),
         *condition_bindings(R(nativeConstruction=V("nativeScore"))),
         ("artist",T(Q("eq",V("nativeScore"),C(None)),C(False),Q("in",C("ticksPerBeat"),{"op":"keys","value":G(V("nativeScore"),"/score")}))),
         ("decoded",T(Either(Q("eq",V("nativeScore"),C(None)),V("artist")),invoke("long_form",R(context_tensor=G(V("encoded"),"/context"),context_mask=G(V("encoded"),"/mask"))),
             R(complete=C(True),values=List(R(value=G(V("nativeScore"),"/score"),tokens=C(None)))))),
         ("complete",Require(G(V("decoded"),"/complete"),C(True),"complete-owned-long-form-search-required")),
-        ("trials",Map(G(V("decoded"),"/values"),R(proposal=V("item"),trial={"op":"attempt","value":call("admit",proposal)}))),
+        ("trials",Map(G(V("decoded"),"/values"),R(proposal=V("item"),trial={"op":"attempt","value":L(
+            [("realized",proposal)],Require(Call("sound.mode-matches",V("realized"),V("soundMode")),call("admit",V("realized")),
+                           "native-sound-score-conflicts-with-selected-mode"))}))),
         ("values",Map(Filter(V("trials"),G(V("item"),"/trial/accepted")),Merge(G(V("item"),"/proposal"),R(value=G(V("item"),"/trial/value"))))),
         ("selected",Call("choose",R(complete=C(True),values=V("values")),G(V("request"),"/seed"),G(V("request"),"/deterministic",C(False)))),
         ("score",G(V("selected"),"/value")),("samples",Call("score_samples",V("score"))),
@@ -211,7 +215,7 @@ def sound_task_program(namespace,plan,entries,functions):
         ("bindings",T(V("artist"),G(V("nativeScore"),"/score/arrangement/sourceOperators",C({})),C({}))),
         ("bindings",Call("sound.source-bindings",V("score"),V("bindings"),V("voiceProvider"))),
         ("bindings",Call("processing.roles",V("score"),V("bindings")))],
-        R(schema=C("asterion.long-sound-state/1"),score=V("score"),selected=V("selected"),rejected=Filter(V("trials"),{"op":"not","value":G(V("item"),"/trial/accepted")}),
+        R(schema=C("asterion.long-sound-state/1"),score=V("score"),soundMode=V("soundMode"),selected=V("selected"),rejected=Filter(V("trials"),{"op":"not","value":G(V("item"),"/trial/accepted")}),
             nativeScore=V("nativeScore"),voiceProvider=V("voiceProvider"),bindings=V("bindings"),context=G(V("encoded"),"/context"),mask=G(V("encoded"),"/mask"),
             sourceConditioning=G(V("construction_context"),"/retained"),samples=V("samples"),totalSamples=V("total"),offset=C(0),graphState=C(None),physicalState=C({}),sourceChannels=C({}),previous=C({}),chunks=C([]),artifacts=C([]))))
     state=V("state")
@@ -267,7 +271,7 @@ def sound_task_program(namespace,plan,entries,functions):
         ("handle",At(Require(Q("eq",Len(V("handles")),C(1)),V("handles"),"journal-authenticated-exact-audio-block"),C(0)))],V("handle")))
     define("blocks",["state","source","context"],Map(G(state,"/chunks"),R(startSample=G(V("chunk"),"/startSample"),
         retained=call("read-block",state,T(Q("eq",V("source"),C(None)),G(V("chunk"),"/mix"),At(G(V("chunk"),"/stems"),V("source"))),V("context"))),"chunk"))
-    retained=R(score=G(state,"/score"),nativeScore=G(state,"/nativeScore"),sourceConditioning=G(state,"/sourceConditioning"),selected=G(state,"/selected"),
+    retained=R(score=G(state,"/score"),soundMode=Call("sound.mode",G(state,"/soundMode",C(None))),nativeScore=G(state,"/nativeScore"),sourceConditioning=G(state,"/sourceConditioning"),selected=G(state,"/selected"),
         chunks=G(state,"/chunks"),graphState=G(state,"/graphState"),physicalState=G(state,"/physicalState"),sourceChannels=G(state,"/sourceChannels"),mastering=G(V("master"),"/measurement"),
         totalSamples=G(state,"/totalSamples"),sameTimeOrigin=C(True),empiricalAcceptance=C("pending"),canonicalAcceptance=C(False))
     final=native_result("E05",namespace,plan,payload=R(sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
