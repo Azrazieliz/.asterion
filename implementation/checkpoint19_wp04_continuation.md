@@ -2365,6 +2365,13 @@ continuation. No other branch is merged or changed.
   dissipated work. Strong coupling without that proof and simultaneous
   frictional jumps remain unadmitted.
 
+- E03 fit now corrects a missed feasible interior skin solution instead of
+  dropping the region when an aggregate least-squares optimum fails an
+  individual registered original. Bounded simplex/constraint projections
+  preserve actual allowed joint influences. The final decoded fit inputs
+  are checked per original with directed affine and distance bounds,
+  including registration uncertainty, before the distinct held-out gate.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

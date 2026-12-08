@@ -2,7 +2,7 @@
 //! returns. Fit no existing seam or joint state. Held-outs are never a
 //! numerical input and must still pass the independent decoded cap gate.
 use super::{count,finite,rows,vector,CapSkin,Point};
-use crate::{native_geometry::{exact_barycentric_point,exact_triangle_weights},owned_inference::Budget,Result};
+use crate::{native_geometry::{exact_affine_enclosure,exact_barycentric_point,exact_triangle_weights},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
@@ -14,6 +14,81 @@ fn sha(value:&Value)->Result<&str>{
         .ok_or_else(||"E_EVIDENCE: exact registered fit original digest".into())
 }
 type Datapoint=([[f64;3];4],Point,f64,f64);
+
+fn verify_weights(rows:&[Datapoint],w:[f64;4],dimension:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    use crate::owned_mechanics::interval::{Range,sqrt_range};
+    if w.iter().any(|v|!v.is_finite()||!(0.0..=1.0).contains(v)){
+        return Ok(None);
+    }
+    let sum=exact_affine_enclosure(&[1.;4],&w,-1.,b,c)?;
+    if sum[0]< -8.*f64::EPSILON||sum[1]>8.*f64::EPSILON{return Ok(None);}
+    let mut maximum=0f64;
+    for (columns,y,radius,limit) in rows{
+        let mut squared=Range::exact(0.);
+        for k in 0..3{
+            let column=columns.map(|v|v[k]);
+            let [low,high]=exact_affine_enclosure(&w[..dimension],&column[..dimension],-y[k],b,c)?;
+            squared=squared.add(Range::interval(low,high).square());
+        }
+        if !squared.defined{return Ok(None);}
+        let residual=sqrt_range(Range::interval(squared.low.max(0.),squared.high),b,c)?.add(Range::exact(*radius));
+        if !residual.defined||residual.high>*limit{return Ok(None);}
+        maximum=maximum.max(residual.high);
+    }
+    Ok(Some(maximum))
+}
+fn project_simplex(candidate:[f64;4],dimension:usize)->Option<[f64;4]>{
+    if candidate.iter().any(|x|!x.is_finite()){return None;}
+    let mut order=candidate;
+    order[..dimension].sort_by(|a,z|z.total_cmp(a));
+    let mut total=0.;let mut shift=None;
+    for (i,&entry) in order[..dimension].iter().enumerate(){
+        total+=entry;let candidate=(total-1.)/(i+1)as f64;
+        if entry>candidate{shift=Some(candidate);}
+    }
+    let shift=shift?;
+    let mut result=[0.;4];
+    for (w,&a) in result[..dimension].iter_mut().zip(&candidate[..dimension]){*w=(a-shift).max(0.);}
+    let sum=result.iter().sum::<f64>();
+    if sum<=0.||!sum.is_finite(){return None;}
+    for w in &mut result[..dimension]{*w/=sum;}
+    Some(result)
+}
+fn bounded_feasible(rows:&[Datapoint],dimension:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;4],f64)>>{
+    // Each registered bound is its own convex preimage of a ball. Opting
+    // for an overall RMS minimizer can miss a tight but jointly feasible
+    // measurement. Move toward violated balls with supporting halfspaces
+    // in the partition-of-unity plane, and independently recheck every
+    // actual registration ball. Failure to find a point is not a proof of
+    // infeasibility. No hold-out observations participate.
+    let mut w=std::array::from_fn(|i|if i<dimension{1./dimension as f64}else{0.});
+    for _ in 0..256{
+        let mut moved=false;
+        for (columns,y,radius,limit) in rows{
+            b.charge(192,c)?;
+            let p:Point=std::array::from_fn(|k|(0..dimension).map(|j|columns[j][k]*w[j]).sum::<f64>());
+            let residual:Point=std::array::from_fn(|k|p[k]-y[k]);
+            let distance=residual[0].hypot(residual[1]).hypot(residual[2]);
+            let guard=256.*f64::EPSILON*(1.+p.iter().chain(y).map(|v|v.abs()).fold(0.,f64::max));
+            let target=limit-radius-guard;
+            if !distance.is_finite()||target<=0.{return Ok(None);}
+            if distance<=target{continue;}
+            let leverage:[f64;4]=std::array::from_fn(|i|if i<dimension{
+                (0..3).map(|k|(columns[i][k]-columns[0][k])*(residual[k]/distance)).sum::<f64>()
+            }else{0.});
+            let mean=leverage.iter().sum::<f64>()/(dimension as f64);
+            let centered:[f64;4]=std::array::from_fn(|i|if i<dimension{leverage[i]-mean}else{0.});
+            let scale=centered.iter().map(|v|v*v).sum::<f64>();
+            if scale<=0.||!scale.is_finite(){return Ok(None);}
+            let step=(distance-target)/scale;
+            let Some(updated)=project_simplex(std::array::from_fn(|i|w[i]-step*centered[i]),dimension)else{return Ok(None);};
+            moved|=updated!=w;w=updated;
+        }
+        if let Some(error)=verify_weights(rows,w,dimension,b,c)?{return Ok(Some((w,error)));}
+        if !moved{break;}
+    }
+    Ok(None)
+}
 
 fn solve(rows:&[Datapoint],dimension:usize,b:&mut Budget,c:&AtomicBool)->Result<([f64;4],f64)>{
     // Enumerate the finite simplex faces. In each face eliminate one
@@ -72,14 +147,11 @@ fn solve(rows:&[Datapoint],dimension:usize,b:&mut Budget,c:&AtomicBool)->Result<
             best=Some((w,residual));
         }
     }
-    let (w,_)=best.ok_or("E_UNIDENTIFIED: independently registered fit returns do not admit a common cap interior skin law")?;
-    let mut maximum=0f64;
-    for (columns,y,radius,_) in rows{
-        b.charge(48,c)?;
-        let p:Point=std::array::from_fn(|k|(0..dimension).map(|j|columns[j][k]*w[j]).sum::<f64>());
-        maximum=maximum.max((p[0]-y[0]).hypot(p[1]-y[1]).hypot(p[2]-y[2])+radius);
+    if let Some((w,_))=best{
+        if let Some(maximum)=verify_weights(rows,w,dimension,b,c)?{return Ok((w,maximum));}
     }
-    Ok((w,maximum))
+    bounded_feasible(rows,dimension,b,c)?.ok_or_else(||
+        "E_UNIDENTIFIED: bounded correction did not find a common verified cap interior skin law".into())
 }
 pub(super) fn fit(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Value,rig_policy:&Value,attachment:&CapSkin<'_>,
     b:&mut Budget,c:&AtomicBool)->Result<Vec<Pin>>{
@@ -193,5 +265,23 @@ mod fixtures{
         let (weights,_) = solve(&[sample(1.),sample(-2.)],2,&mut b,&c).unwrap();
         assert!((weights[0]-0.75).abs()<1e-10&&(weights[1]-0.25).abs()<1e-10);
         assert!(solve(&[sample(0.),sample(0.)],2,&mut b,&c).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod bounded_fit_source_fixtures{
+    use super::*;
+    #[test]
+    fn tight_fit_observation_is_not_lost_to_the_unconstrained_rms_optimum(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<25);
+        let samples=[[0.,0.,0.],[1.,0.,0.],[0.,0.,0.],[0.,0.,0.]];
+        let data=[(samples,[0.2,0.,0.],0.001,0.03),(samples,[0.5,0.,0.],0.001,0.4),
+            (samples,[0.5,0.,0.],0.001,0.4)];
+        let (weights,_)=solve(&data,2,&mut b,&c).unwrap();
+        assert!(weights[1]<0.229&&weights[1]>0.171);
+        assert!(verify_weights(&data,weights,2,&mut b,&c).unwrap().is_some());
+        let impossible=[data[0],(samples,[0.8,0.,0.],0.001,0.03)];
+        assert!(solve(&impossible,2,&mut b,&c).is_err());
     }
 }
