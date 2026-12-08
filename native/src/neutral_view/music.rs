@@ -160,6 +160,40 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
 pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:&media::Grant<'_>,held:u64,state:&mut Value,c:&AtomicBool)->Result<Value>{
     let id=q["object"].as_str().ok_or("E_TYPE: musical object")?;let native=body(object(snapshot,id)?);
     if method=="viewScore"{
+        if matches!(q["operation"].as_str(),Some("inspect"|"inspectionRange")){
+            let panel=q["panel"].as_str().unwrap_or("panels");
+            if panel=="panels"{
+                let mut panels=Vec::new();
+                if score(native).is_some(){panels.push(json!({"id":"score","label":"Musical events"}));}
+                if native["stems"].as_array().is_some_and(|rows|!rows.is_empty()){panels.push(json!({"id":"components","label":"Independent audio components"}));}
+                for(key,label)in detail::panels(native){if key!="acoustics"{panels.push(json!({"id":key,"label":label}));}}
+                return Ok(json!({"object":id,"revision":snapshot["revision"],"panels":panels}));
+            }
+            if panel=="score"||panel=="components"{
+                if q["operation"]!="inspect"{return Err("E_OPERATION: no structural loop range for this panel".into());}
+                let index=usize::try_from(q["index"].as_u64().unwrap_or(0))?;
+                let mut rows=Vec::new();let total;let mut reservations=Vec::new();
+                if panel=="score"{
+                    let score=score(native).ok_or("E_UNAVAILABLE: actual score")?;total=score.events.len();
+                    for(i,event)in score.events.iter().enumerate().skip(index).take(16){
+                        check(c)?;let(a,z,mapped)=interval(&score,event,grant)?;
+                        reservations.push(grant.hold(value_memory(&[event])?.checked_add(8192).ok_or("E_LIMIT: musical event page")?)?);
+                        rows.push(json!({"index":i,"label":role(event),"path":format!("{}/events/{i}",score.path),"start":a,"end":z,"clock":if mapped{"seconds"}else{"native-ticks"},"native":event}));
+                    }
+                }else{
+                    let stems=native["stems"].as_array().ok_or("E_UNAVAILABLE: actual independent components")?;total=stems.len();
+                    for(i,stem)in stems.iter().enumerate().skip(index).take(16){
+                        check(c)?;grant.charge(1)?;let target=stem_id(stem)?;object(snapshot,target)?;
+                        let name=stem["label"].as_str().or_else(||stem["id"].as_str()).unwrap_or("Isolated component");
+                        reservations.push(grant.hold((target.len()as u64).checked_add(name.len()as u64).and_then(|n|n.checked_mul(4)).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: component inspection page")?)?);
+                        rows.push(json!({"index":i,"label":name,"object":target,"sameTimeOrigin":native["sameTimeOrigin"]==true}));
+                    }
+                }
+                if index>=total{return Err("E_RANGE: actual inspection page".into());}
+                return Ok(json!({"object":id,"revision":snapshot["revision"],"panel":panel,"rows":rows,"total":total,"next":if index+rows.len()<total{Some(index+rows.len())}else{None}}));
+            }
+            return detail::inspection(s,snapshot,q,grant,held,c);
+        }
         if matches!(q["operation"].as_str(),Some("detailPage"|"detailSelect"|"phraseLoop"|"spectrum"|"acousticChannel")){
             return detail::request(s,snapshot,q,grant,held,state,c);
         }

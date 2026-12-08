@@ -261,8 +261,9 @@ async function illustration(card, expanded) {
     media.append(image); const overlay = regions(card, media); imageExploration(image, expanded, overlay, card.viewGroup, card.viewScope); if (!expanded) image.onclick = () => expand(card).catch(error);
     const pin=nativePin(card);
     if(card.native.role==="executable.results"&&item.mime==="image/png"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision&&["E01","E02"].includes(state.file.profile)){
-      const capability=await rpc("nativeResultCorrection",{...pin,operation:"prepare",object:card.id});
-      if(capability.available)box.append(button("Correct a selected region",()=>rasterCorrection(card,item,capability,box,expanded)));
+      try{const capability=await rpc("nativeResultCorrection",{...pin,operation:"prepare",object:card.id});
+        if(capability.available)box.append(button("Correct a selected region",()=>rasterCorrection(card,item,capability,box,expanded)));
+      }catch(error){box.append(el("p","Correction unavailable: "+error.message,"caption"));}
     }
   } else { const scene = drawing(card, expanded); if (scene) media.append(scene);
     else if (card.native.layers?.length) { const image = el("img"), extent = card.native.extent || [card.native.width, card.native.height], width = Math.min(2048, Math.max(1, extent[0])), height = Math.min(2048, Math.max(1, extent[1]));

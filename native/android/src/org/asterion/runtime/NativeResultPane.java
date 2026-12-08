@@ -3,6 +3,9 @@ package org.asterion.runtime;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -150,6 +153,14 @@ final class NativeResultPane {
         final Button read=action("Read actual written work",()->readText());
         final Button correct=action("Correct selected image region",()->correctRegion());
         JSONObject correction;
+        JSONObject audioHandle,phraseRange;
+        long mixDuration,waveStart=-1,waveEnd;
+        final TextView audioSource=new TextView(context),waveLabel=new TextView(context);
+        final Button inspectAudio=action("Inspect audio structure",()->audioPage("panels",0));
+        final Button mix=action("Listen to complete result",()->restoreMix());
+        final Button waveButton=action("Read waveform at current time",()->loadWave());
+        final Waveform wave=new Waveform();
+        final LinearLayout audioTools=new LinearLayout(context);
         final Runnable next=()->pump();
         double yaw=0,pitch=0,zoom=1,clipStart=0;
         long duration=0,position=0,anchorTime,anchorPosition;
@@ -220,13 +231,17 @@ final class NativeResultPane {
             loop.setText("Loop");media.addView(clip);media.addView(play);media.addView(loop);
             seek.setMax(10000);media.addView(seek);media.addView(clock);root.addView(media);media.setVisibility(View.GONE);
             clip.setVisibility(View.GONE);
+            audioTools.setOrientation(1);audioTools.addView(audioSource);audioTools.addView(mix);
+            audioTools.addView(inspectAudio);audioTools.addView(waveButton);audioTools.addView(waveLabel);
+            audioTools.addView(wave,new LinearLayout.LayoutParams(-1,Math.round(140*context.getResources().getDisplayMetrics().density)));
+            root.addView(audioTools);audioTools.setVisibility(View.GONE);
             selection.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
                 public void onItemSelected(AdapterView<?> parent,View item,int position,long id){load(position);}
                 public void onNothingSelected(AdapterView<?> parent){}
             });
             seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
                 public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user&&duration>0){position=Math.min(duration-1,Math.round((double)duration*progress/10000));updateClock();}}
-                public void onStartTrackingTouch(SeekBar bar){dragging=true;pause();}
+                public void onStartTrackingTouch(SeekBar bar){dragging=true;pause();phraseRange=null;}
                 public void onStopTrackingTouch(SeekBar bar){dragging=false;draw();}
             });
             loop.setOnCheckedChangeListener((b,checked)->{if(playing==this){pause();toggle();}});
@@ -280,24 +295,30 @@ final class NativeResultPane {
         }
         void updateClock(){
             if(!dragging)seek.setProgress(duration==0?0:(int)Math.min(10000,Math.round((double)position*10000/duration)));
-            clock.setText(String.format(Locale.ROOT,"%.2f / %.2f s",position/1000.,duration/1000.));
+            clock.setText(String.format(Locale.ROOT,"%.2f / %.2f s",position/1000.,duration/1000.));wave.invalidate();
         }
         void load(int i){
             if(!open||i<0||i>=objects.size())return;
             pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
             correction=null;correct.setVisibility(View.GONE);correct.setEnabled(false);
+            audioHandle=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
             worker.execute(()->{try{
                 JSONObject info=new JSONObject(file.request(pin(handle,"resultPresentation").put("object",handle.getString("object")).toString()));
                 if(!handle.getString("object").equals(info.getString("object"))||!handle.getString("namespace").equals(info.getString("namespace"))||!handle.getString("revision").equals(info.getString("revision")))throw new IOException("E_INTEGRITY: presentation identity changed");
-                final JSONObject available=info.optBoolean("image")&&!handle.optBoolean("hostView")&&!handle.optBoolean("outputView")?
-                    new JSONObject(file.request(pin(handle,"nativeResultCorrection").put("operation","prepare").put("object",handle.getString("object")).toString())):null;
+                JSONObject prepared=null;String correctionError=null;
+                if(info.optBoolean("image")&&!handle.optBoolean("hostView")&&!handle.optBoolean("outputView")){
+                    try{prepared=new JSONObject(file.request(pin(handle,"nativeResultCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}
+                    catch(Exception unavailable){correctionError=unavailable.getMessage();}
+                }
+                final JSONObject available=prepared;final String unavailableCorrection=correctionError;
                 ui.post(()->{if(!open||g!=generation)return;
                     correction=available;correct.setVisibility(available!=null&&available.optBoolean("available")?View.VISIBLE:View.GONE);
                     presentation=info;mesh=info.optBoolean("mesh");playable=info.optBoolean("playable");audible="audio".equals(info.optString("medium"));
                     duration=info.optLong("durationMs",0);animation=info.optInt("animation",-1);clipStart=info.optDouble("startSeconds",0);
-                    detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native"));
+                    detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native")+(unavailableCorrection==null?"":"\nCorrection unavailable: "+unavailableCorrection));
+                    if(audible){audioHandle=handle;mixDuration=duration;audioSource.setText("Complete retained audio");mix.setEnabled(false);audioTools.setVisibility(View.VISIBLE);view.setVisibility(View.GONE);}
                     if(mesh)configureMesh(info);orbit.setVisibility(mesh?View.VISIBLE:View.GONE);media.setVisibility(playable&&duration>0?View.VISIBLE:View.GONE);
                     read.setVisibility(info.optBoolean("text")?View.VISIBLE:View.GONE);
                     JSONArray clips=info.optJSONArray("clips");
@@ -314,7 +335,7 @@ final class NativeResultPane {
             if(playing!=null)playing.pause();
             if(position>=duration-1)position=0;
             playing=this;play.setText("Pause");anchorTime=SystemClock.elapsedRealtime();anchorPosition=position;
-            if(audible)transport=new AudioTransport(file,currentHandle);
+            if(audible)transport=new AudioTransport(file,audioHandle==null?currentHandle:audioHandle);
             pump();
         }
         void pump(){
@@ -325,9 +346,9 @@ final class NativeResultPane {
                 position=loop.isChecked()?elapsed%duration:Math.min(duration-1,elapsed);
                 updateClock();if(end)pause();draw();return;
             }
-            final int g=generation;final AudioTransport audio=transport;final long at=position;final boolean repeat=loop.isChecked();
+            final int g=generation;final AudioTransport audio=transport;final long at=position;final JSONObject range=phraseRange;final boolean repeat=loop.isChecked()||range!=null;
             worker.execute(()->{try{
-                int tick=audio.advance((int)Math.min(Integer.MAX_VALUE,at/50),true,repeat,at);
+                int tick=audio.advance((int)Math.min(Integer.MAX_VALUE,at/50),true,repeat,at,range);
                 boolean finished=audio.finished();
                 ui.post(()->{if(!open||playing!=this||g!=generation)return;
                     position=finished?duration-1:Math.min(duration-1,Math.max(0,(long)tick*50));updateClock();
@@ -335,6 +356,102 @@ final class NativeResultPane {
                     syncPeer(this,()->{if(open&&playing==this&&g==generation)ui.postDelayed(next,30);});
                 });
             }catch(Exception error){ui.post(()->{if(open&&playing==this&&g==generation){pause();failure.report(error);}});}});
+        }
+        void resetWave(){wave.ticket++;waveButton.setEnabled(true);waveStart=-1;waveEnd=0;wave.rows.clear();waveLabel.setText("Select a waveform window to inspect the actual retained samples.");wave.invalidate();}
+        void restoreMix(){
+            if(!audible||currentHandle==null)return;pause();
+            audioHandle=currentHandle;duration=mixDuration;position=0;phraseRange=null;mix.setEnabled(false);
+            audioSource.setText("Complete retained audio");resetWave();updateClock();
+        }
+        void loadWave(){
+            if(!open||!audible||audioHandle==null||duration<=0)return;
+            final JSONObject handle=audioHandle;final long start=(position/2000)*2000,end=Math.min(duration,start+2000);
+            if(end<=start)return;waveButton.setEnabled(false);waveLabel.setText("Reading exact PCM sample extrema…");
+            final ArrayList<JSONObject> rows=new ArrayList<>();final long token=++wave.ticket;
+            worker.execute(()->{try{
+                long cursor=0,total=-1;
+                do{JSONObject q=pin(handle,"mediaWaveform").put("object",handle.getString("object"))
+                    .put("startSeconds",start/1000.).put("endSeconds",end/1000.).put("bins",192).put("startBin",cursor);
+                    JSONObject page=new JSONObject(file.request(q.toString()));
+                    if(!handle.getString("object").equals(page.getString("object"))||!handle.getString("revision").equals(page.getString("revision")))throw new IOException("E_INTEGRITY: waveform source changed");
+                    long bins=page.getLong("totalBins");if(total>=0&&bins!=total)throw new IOException("E_INTEGRITY: waveform bins changed");total=bins;
+                    JSONArray points=page.getJSONArray("bins");for(int k=0;k<points.length();k++){JSONObject row=points.getJSONObject(k);if(row.getLong("index")!=rows.size())throw new IOException("E_INTEGRITY: waveform order");rows.add(row);}
+                    if(page.isNull("nextBin"))break;long next=page.getLong("nextBin");if(next<=cursor||next!=rows.size()||next>=total)throw new IOException("E_INTEGRITY: waveform page cursor");cursor=next;
+                }while(rows.size()<192);
+                if(rows.size()!=total)throw new IOException("E_INTEGRITY: incomplete waveform window");
+                ui.post(()->{if(open&&wave.ticket==token&&audioHandle==handle){wave.rows.clear();wave.rows.addAll(rows);waveStart=start;waveEnd=end;waveLabel.setText(String.format(Locale.ROOT,"Actual PCM extrema · %.2f–%.2f s",start/1000.,end/1000.));wave.invalidate();waveButton.setEnabled(true);}});
+            }catch(Exception e){ui.post(()->{if(open&&wave.ticket==token&&audioHandle==handle){waveButton.setEnabled(true);waveLabel.setText("Waveform unavailable: "+e.getMessage());}});}});
+        }
+        final class Waveform extends View{
+            final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);final ArrayList<JSONObject> rows=new ArrayList<>();long ticket;
+            Waveform(){super(context);setContentDescription("Actual multichannel PCM waveform. Tap to seek within the inspected window.");}
+            @Override protected void onDraw(Canvas canvas){
+                super.onDraw(canvas);if(rows.isEmpty()||waveEnd<=waveStart)return;
+                JSONArray first=rows.get(0).optJSONArray("channels");if(first==null||first.length()==0)return;
+                float h=(float)getHeight()/first.length();canvas.drawColor(Color.rgb(20,30,36));paint.setColor(Color.rgb(138,190,195));paint.setStrokeWidth(1);
+                for(int i=0;i<rows.size();i++){JSONArray channels=rows.get(i).optJSONArray("channels");if(channels==null||channels.length()!=first.length())continue;
+                    float x=(i+.5f)*getWidth()/rows.size();for(int k=0;k<channels.length();k++){JSONObject v=channels.optJSONObject(k);if(v==null)continue;double a=v.optDouble("min"),b=v.optDouble("max");if(!Double.isFinite(a)||!Double.isFinite(b))continue;
+                        float middle=(k+.5f)*h;canvas.drawLine(x,middle-(float)Math.max(-1,Math.min(1,b))*h*.45f,x,middle-(float)Math.max(-1,Math.min(1,a))*h*.45f,paint);}}
+                if(position>=waveStart&&position<=waveEnd){paint.setColor(Color.WHITE);float x=(float)(position-waveStart)*getWidth()/(waveEnd-waveStart);canvas.drawLine(x,0,x,getHeight(),paint);}
+            }
+            @Override public boolean onTouchEvent(android.view.MotionEvent e){
+                if(rows.isEmpty()||waveEnd<=waveStart)return false;
+                if(e.getAction()==android.view.MotionEvent.ACTION_UP){pause();phraseRange=null;position=Math.max(0,Math.min(duration-1,waveStart+Math.round((waveEnd-waveStart)*Math.max(0,Math.min(1,e.getX()/getWidth())))));updateClock();performClick();}
+                return true;
+            }
+            @Override public boolean performClick(){super.performClick();return true;}
+        }
+        void audioPage(String panel,int index){
+            if(!open||!audible||currentHandle==null)return;
+            pause();final JSONObject handle=currentHandle;final int g=++generation;
+            worker.execute(()->{try{
+                JSONObject q=pin(handle,"viewScore").put("object",handle.getString("object")).put("operation","inspect").put("panel",panel).put("index",index);
+                JSONObject page=new JSONObject(file.request(q.toString()));
+                if(!handle.getString("object").equals(page.getString("object"))||!handle.getString("revision").equals(page.getString("revision")))throw new IOException("E_INTEGRITY: musical inspection identity changed");
+                ui.post(()->{if(open&&g==generation)showAudioPage(panel,index,page);});
+            }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
+        }
+        void showAudioPage(String panel,int index,JSONObject page){
+            LinearLayout content=new LinearLayout(context);content.setOrientation(1);ScrollView scroll=new ScrollView(context);scroll.addView(content);
+            AlertDialog menu=new AlertDialog.Builder(context).setTitle("Retained audio · "+panel).setView(scroll).setNegativeButton("Close",null).create();
+            JSONArray rows=page.optJSONArray("panels");
+            if(rows!=null){for(int k=0;k<rows.length();k++){JSONObject entry=rows.optJSONObject(k);if(entry!=null)content.addView(action(entry.optString("label"),()->{menu.dismiss();audioPage(entry.optString("id"),0);}));}}
+            else{JSONArray entries=page.optJSONArray("rows");if(entries!=null)for(int k=0;k<entries.length();k++){
+                JSONObject row=entries.optJSONObject(k);if(row==null)continue;String caption=row.optString("label");
+                if("components".equals(panel)){content.addView(action("Listen: "+caption,()->{menu.dismiss();selectComponent(row);}));continue;}
+                boolean mapped="seconds".equals(row.optString("clock"));TextView title=new TextView(context);
+                title.setText(caption+String.format(Locale.ROOT," · %.3f–%.3f %s",row.optDouble("start"),row.optDouble("end"),mapped?"s":"native ticks"));content.addView(title);
+                JSONObject nativeValue=row.optJSONObject("native");if(nativeValue!=null){TextView facts=new TextView(context);StringBuilder summary=new StringBuilder();for(String key:new String[]{"pitch","frequency_hz","language","stress","boundary","motif","literalSpan","voicing"})if(nativeValue.has(key))summary.append(key).append(": ").append(nativeValue.opt(key)).append("  ");facts.setText(summary);content.addView(facts);}
+                if(mapped){content.addView(action("Seek to this interval",()->{menu.dismiss();restoreMix();position=Math.max(0,Math.min(duration-1,(long)(row.optDouble("start")*1000)));updateClock();}));
+                    if(!"score".equals(panel))content.addView(action("Loop exact interval",()->{menu.dismiss();loopInterval(panel,row.optInt("index"));}));}
+                else{TextView note=new TextView(context);note.setText("No audio clock correspondence is recorded.");content.addView(note);}
+            }
+            if(index>0)content.addView(action("Previous page",()->{menu.dismiss();audioPage(panel,Math.max(0,index-16));}));
+            if(!page.isNull("next"))content.addView(action("Next page",()->{menu.dismiss();audioPage(panel,page.optInt("next"));}));
+            content.addView(action("All inspection panels",()->{menu.dismiss();audioPage("panels",0);}));
+            }
+            if(content.getChildCount()==0){TextView note=new TextView(context);note.setText("No applicable retained score, phoneme alignment or independent component.");content.addView(note);}
+            menu.show();
+        }
+        void selectComponent(JSONObject row){
+            pause();final JSONObject original=currentHandle;final int g=++generation;final long previous=position;
+            worker.execute(()->{try{
+                JSONObject handle=new JSONObject(original.toString()).put("object",row.getString("object"));
+                JSONObject info=new JSONObject(file.request(pin(handle,"resultPresentation").put("object",handle.getString("object")).toString()));
+                if(!handle.getString("object").equals(info.getString("object"))||!handle.getString("revision").equals(info.getString("revision"))||!"audio".equals(info.optString("medium"))||!info.optBoolean("playable"))throw new IOException("E_INTEGRITY: independent playable component is unavailable");
+                long length=info.getLong("durationMs");if(length<=0)throw new IOException("E_RANGE: component duration");
+                ui.post(()->{if(open&&g==generation){audioHandle=handle;duration=length;position=row.optBoolean("sameTimeOrigin")?Math.min(previous,length-1):0;phraseRange=null;mix.setEnabled(true);audioSource.setText(row.optString("label")+" · independent retained component");resetWave();updateClock();toggle();}});
+            }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
+        }
+        void loopInterval(String panel,int index){
+            restoreMix();final JSONObject handle=currentHandle;final int g=++generation;
+            worker.execute(()->{try{
+                JSONObject range=new JSONObject(file.request(pin(handle,"viewScore").put("object",handle.getString("object")).put("operation","inspectionRange").put("panel",panel).put("index",index).toString()));
+                if(!handle.getString("object").equals(range.getString("object"))||!handle.getString("revision").equals(range.getString("revision")))throw new IOException("E_INTEGRITY: phrase clock identity changed");
+                long start=range.getLong("startFrame"),end=range.getLong("endFrame"),rate=range.getLong("sampleRate");
+                if(rate<=0||start<0||end<=start)throw new IOException("E_RANGE: phrase sample interval");
+                ui.post(()->{if(open&&g==generation){phraseRange=range;position=start*1000/rate;audioSource.setText("Complete retained audio · exact interval loop");updateClock();toggle();}});
+            }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
         }
         void pick(float x,float y){
             if(!open||displayedRequest==null||presentation==null||!(mesh||presentation.optBoolean("image")))return;
@@ -420,6 +537,7 @@ final class NativeResultPane {
         void draw(){draw(true,()->{});}
         void draw(boolean primary,Runnable completed){
             if(!open||currentHandle==null||presentation==null){completed.run();return;}
+            if(audible){wave.invalidate();if(primary)syncPeer(this,completed);else completed.run();return;}
             final JSONObject handle=currentHandle;final int g=++generation;final double y=yaw,p=pitch,z=zoom,start=clipStart;
             final int anim=animation;final long at=position;final boolean timed=playable&&!audible&&!mesh, isMesh=mesh;
             final JSONObject target=nativeTarget;final JSONArray selectedParts=isolation;final String displayMode=mode,axis=sectionAxis;

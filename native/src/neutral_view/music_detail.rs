@@ -19,7 +19,7 @@ fn vocal(native:&Value)->bool{score(native).is_some_and(|score|score.value["sour
     .any(|row|row["vocal"]["passages"].as_array().is_some_and(|rows|!rows.is_empty()))))}
 pub(super) fn panels(native:&Value)->Vec<(&'static str,&'static str)>{
     let mut result=Vec::new();if musical(native).is_some(){result.push(("phrases","Phrases and motifs"));result.push(("harmony","Harmony and voicing"));}
-    if vocal(native){result.push(("lyrics","Lyrics and phrasing"));}if audible(native){result.push(("acoustics","Acoustic spectrum"));}result
+    if vocal(native){result.push(("lyrics","Lyrics and phrasing"));}if native["performance"]["units"].as_array().is_some_and(|rows|!rows.is_empty()){result.push(("voiceUnits","Voice phonemes and timing"));}if audible(native){result.push(("acoustics","Acoustic spectrum"));}result
 }
 pub(super) fn available(native:&Value)->bool{musical(native).is_some()||vocal(native)||audible(native)}
 fn selected_panel(native:&Value,panel:&str)->Result<()>{if !panels(native).iter().any(|(key,_)|*key==panel){return Err("E_UNAVAILABLE: actual retained musical panel".into());}Ok(())}
@@ -45,6 +45,16 @@ fn entries<'a>(native:&'a Value,kind:&str,start:usize,maximum:usize,grant:&media
                     add(format!("{phrase_path}/harmony/{harmonic_index}"),chord,title,a,z,mapped,None)?;
                 }}
             }
+        }
+    }else if kind=="voiceUnits"{
+        let performance=&native["performance"];
+        let rate=performance["sampleRate"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual vocal sample clock")?;
+        let count=performance["sampleCount"].as_u64().ok_or("E_TYPE: actual vocal sample extent")?;
+        for(index,unit)in performance["units"].as_array().ok_or("E_TYPE: retained vocal phonemes")?.iter().enumerate(){
+            let first=unit["startSample"].as_u64().ok_or("E_TYPE: actual phoneme start")?;
+            let end=unit["endSample"].as_u64().filter(|n|*n>first&&*n<=count).ok_or("E_RANGE: actual phoneme extent")?;
+            let title=unit["symbol"].as_str().or_else(||unit["phone"].as_str()).ok_or("E_IDENTITY: actual retained phoneme")?;
+            add(format!("/performance/units/{index}"),unit,title,first as f64/rate as f64,end as f64/rate as f64,true,None)?;
         }
     }else if kind=="lyrics"{
         let score=score(native).ok_or("E_INCOMPLETE: actual lyric event score")?;
@@ -76,12 +86,28 @@ fn exact_range(s:&NativeSession,snapshot:&Value,id:&str,row:&Detail<'_>,grant:&m
     if !row.mapped{return Err("E_UNAVAILABLE: score has no actual audio time correspondence".into());}
     let info=media::audio_in(grant,snapshot,&json!({"object":id,"frames":0}),c)?;let _info=grant.hold(value_memory(&[&info])?)?;
     let rate=info["sampleRate"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual acoustic sample clock")?;let duration=info["lengthFrames"].as_u64().ok_or("E_TYPE: actual acoustic duration")?;
-    let first=(row.start*rate as f64).floor();let last=(row.end*rate as f64).ceil();
+    let (first,last)=if row.path.starts_with("/performance/units/"){
+        let native=body(object(snapshot,id)?);if native["performance"]["sampleRate"]!=rate||native["performance"]["sampleCount"]!=duration{return Err("E_INTEGRITY: vocal timing differs from retained audio clock".into());}
+        (row.value["startSample"].as_u64().ok_or("E_TYPE: actual vocal start")? as f64,row.value["endSample"].as_u64().ok_or("E_TYPE: actual vocal end")? as f64)
+    }else{((row.start*rate as f64).floor(),(row.end*rate as f64).ceil())};
     if !first.is_finite()||!last.is_finite()||first<0.||last>duration as f64||first>=last{return Err("E_RANGE: actual phrase falls outside retained audio".into());}
     let _=s;let _=held;
     Ok(json!({"object":id,"revision":snapshot["revision"],"startFrame":first as u64,"endFrame":last as u64,"sampleRate":rate,"nativePath":row.path,
         "clockRounding":"floor start and ceil end; at most one sample at each boundary","sourceSeconds":[row.start,row.end]}))
 }
+pub(super) fn inspection(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<Value>{
+    let id=q["object"].as_str().ok_or("E_TYPE: actual musical object")?;
+    let native=body(object(snapshot,id)?);let kind=q["panel"].as_str().ok_or("E_TYPE: musical inspection panel")?;
+    let index=usize::try_from(q["index"].as_u64().unwrap_or(0))?;
+    let limit=if q["operation"]=="inspectionRange"{1}else{16};
+    let(rows,total)=entries(native,kind,index,limit,grant,c)?;
+    if q["operation"]=="inspectionRange"{return exact_range(s,snapshot,id,&rows[0],grant,held,c);}
+    let mut bytes=16384u64;for row in &rows{bytes=bytes.checked_add(value_memory(&[row.value])?).and_then(|n|n.checked_add(row.label.len()as u64+row.path.len()as u64+4096)).ok_or("E_LIMIT: retained inspection page")?;}
+    let _projection=grant.hold(bytes)?;
+    let records=rows.iter().map(|row|json!({"index":row.index,"label":row.label,"path":row.path,"start":row.start,"end":row.end,"clock":if row.mapped{"seconds"}else{"native-ticks"},"native":row.value,"literalLyric":row.lyric})).collect::<Vec<_>>();
+    Ok(json!({"object":id,"revision":snapshot["revision"],"panel":kind,"rows":records,"total":total,"next":if index+rows.len()<total{Some(index+rows.len())}else{None}}))
+}
+
 pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,held:u64,state:&mut Value,c:&AtomicBool)->Result<Value>{
     let id=q["object"].as_str().ok_or("E_TYPE: actual musical object")?;let native=body(object(snapshot,id)?);
     let operation=q["operation"].as_str().ok_or("E_TYPE: actual musical inspection operation")?;
