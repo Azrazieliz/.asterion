@@ -585,7 +585,12 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
     let mut normal=norm(std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].normal[c]*weights[i]).sum()));
     if !triangle.front{normal=mul(normal,-1.);}
     if let Some((texture,scale))=&material.normal_texture{
-        let sampled=tex(texture,false);let n=norm([(sampled[0]*2.-1.)*scale,(sampled[1]*2.-1.)*scale,sampled[2]*2.-1.]);
+        let sampled=tex(texture,false);
+        // Pre-scale before the Euclidean norm so a finite authored
+        // normal-map gain does not collapse through binary32 overflow.
+        let tangent_sample=[(sampled[0]*2.-1.)*scale,(sampled[1]*2.-1.)*scale,sampled[2]*2.-1.];
+        let largest=tangent_sample.iter().map(|v|v.abs()).fold(0.,f32::max);
+        let n=if largest>0.&&largest.is_finite(){norm(tangent_sample.map(|v|v/largest))}else{norm(tangent_sample)};
         let (tangent,bitangent)=if let Some(tangents)=&triangle.geometry.tangents{
             let t=std::array::from_fn::<_,4,_>(|c|(0..3).map(|i|tangents[triangle.indices[i]][c]*original[i]).sum());
             let t3=direction(triangle.instance.world,[t[0],t[1],t[2]]);let tangent=norm(sub(t3,mul(normal,dot(normal,t3))));
@@ -1622,7 +1627,9 @@ mod tests{
         let mut base=authored_material_fixture();
         base["materials"][0]=json!({"baseColor":[0.45,0.42,0.38,1.],"metallic":0.2,"roughness":0.25,"doubleSided":true,
             "baseTexture":{"shape":[1,2,4],"values":[220,70,30,255,45,95,200,255],"offset":[-0.25,0.],
-                "sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"clamp"}}});
+                "sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"clamp"}},
+            "normalTexture":{"shape":[1,1,4],"values":[215,123,238,255],"strength":0.0},
+            "occlusionTexture":{"shape":[1,1,4],"values":[25,255,255,255],"strength":0.0}});
         for component in [0,1]{
             base["components"][component]["uvs"]=json!([[0.5,0.5],[0.5,0.5],[0.5,0.5]]);
         }
@@ -1633,6 +1640,8 @@ mod tests{
             ("metallic-factor","GGX-metallic-factor-before-blue-texture-channel",json!([[0.2],[0.8],[0.2]]),json!([0.5])),
             ("roughness-factor","GGX-roughness-factor-before-green-texture-channel-and-renderer-floor",json!([[0.25],[0.75],[0.25]]),json!([0.5])),
             ("base-color-uv-offset","base-sampler-absolute-UV-offset-before-wrap-and-filter",json!([[-0.25,0.],[0.25,0.],[-0.25,0.]]),json!([0.,0.])),
+            ("normal-map-scale","actual-normal-map-tangent-space-axis-scale-before-normalization",json!([[0.],[1.],[0.]]),json!([0.5])),
+            ("occlusion-map-strength","actual-occlusion-map-strength-on-ambient-and-hemisphere-light",json!([[0.],[1.],[0.]]),json!([0.5])),
         ];
         let mut work=0;
         for (property,path,values,midpoint) in cases{
@@ -1673,6 +1682,8 @@ mod tests{
             match property{
                 "metallic-factor"=>evaluated["metallic"]=json!(0.5),
                 "roughness-factor"=>evaluated["roughness"]=json!(0.5),
+                "normal-map-scale"=>evaluated["normalTexture"]["strength"]=json!(0.5),
+                "occlusion-map-strength"=>evaluated["occlusionTexture"]["strength"]=json!(0.5),
                 _=>evaluated["baseTexture"]["offset"]=json!([0.,0.]),
             }
             oracle["materials"].as_array_mut().unwrap().push(evaluated);

@@ -3,13 +3,15 @@
 use super::*;
 
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
-enum Property{Color,Emissive,Opacity,Visibility,Metallic,Roughness,BaseUvOffset}
+enum Property{Color,Emissive,Opacity,Visibility,Metallic,Roughness,BaseUvOffset,NormalMapScale,OcclusionMapStrength}
 impl Property{
-    const ALL:[Self;7]=[Self::Color,Self::Emissive,Self::Opacity,Self::Visibility,Self::Metallic,Self::Roughness,Self::BaseUvOffset];
+    const ALL:[Self;9]=[Self::Color,Self::Emissive,Self::Opacity,Self::Visibility,Self::Metallic,Self::Roughness,Self::BaseUvOffset,
+        Self::NormalMapScale,Self::OcclusionMapStrength];
     fn parse(value:&Value)->Result<Self>{match value.as_str(){
         Some("base-color-linear-rgb")=>Ok(Self::Color),Some("emissive-linear-rgb")=>Ok(Self::Emissive),
         Some("blend-opacity")=>Ok(Self::Opacity),Some("surface-visibility")=>Ok(Self::Visibility),Some("metallic-factor")=>Ok(Self::Metallic),
         Some("roughness-factor")=>Ok(Self::Roughness),Some("base-color-uv-offset")=>Ok(Self::BaseUvOffset),
+        Some("normal-map-scale")=>Ok(Self::NormalMapScale),Some("occlusion-map-strength")=>Ok(Self::OcclusionMapStrength),
         _=>Err("E_UNSUPPORTED: typed native material property".into()),
     }}
     fn width(self)->usize{match self{
@@ -20,17 +22,23 @@ impl Property{
         Self::Visibility=>!material.blend&&material.mask.is_some_and(|cut|cut.is_finite()&&cut>=0.),
         Self::Emissive|Self::Metallic|Self::Roughness=>!material.unlit,
         Self::Color=>true,Self::BaseUvOffset=>material.base_texture.is_some(),
+        Self::NormalMapScale=>!material.unlit&&material.normal_texture.is_some(),
+        Self::OcclusionMapStrength=>!material.unlit&&material.occlusion_texture.is_some(),
     }}
     fn value(self,material:&Material,k:usize)->Option<f32>{Some(match self{
         Self::Color=>material.base[k],Self::Emissive=>material.emissive[k],Self::Opacity=>material.base[3],Self::Visibility=>material.mask?,
         Self::Metallic=>material.metallic,Self::Roughness=>material.roughness,
         Self::BaseUvOffset=>material.base_texture.as_ref()?.transform[k][2],
+        Self::NormalMapScale=>material.normal_texture.as_ref()?.1,
+        Self::OcclusionMapStrength=>material.occlusion_texture.as_ref()?.1,
     })}
     fn write(self,material:&mut Material,k:usize,value:f32)->Result<()>{match self{
         Self::Color=>material.base[k]=value,Self::Emissive=>material.emissive[k]=value,Self::Opacity=>material.base[3]=value,
         Self::Visibility=>if value==0.{material.mask=Some(2.);},
         Self::Metallic=>material.metallic=value,Self::Roughness=>material.roughness=value,
         Self::BaseUvOffset=>material.base_texture.as_mut().ok_or("E_BINDING: sampled base texture absent")?.transform[k][2]=value,
+        Self::NormalMapScale=>material.normal_texture.as_mut().ok_or("E_BINDING: actual animated native normal map")?.1=value,
+        Self::OcclusionMapStrength=>material.occlusion_texture.as_mut().ok_or("E_BINDING: actual animated native occlusion map")?.1=value,
     }Ok(())}
     fn renderer_path(self)->&'static str{match self{
         Self::Color=>"base-linear-factor-before-texture-and-lighting",
@@ -40,6 +48,8 @@ impl Property{
         Self::Metallic=>"GGX-metallic-factor-before-blue-texture-channel",
         Self::Roughness=>"GGX-roughness-factor-before-green-texture-channel-and-renderer-floor",
         Self::BaseUvOffset=>"base-sampler-absolute-UV-offset-before-wrap-and-filter",
+        Self::NormalMapScale=>"actual-normal-map-tangent-space-axis-scale-before-normalization",
+        Self::OcclusionMapStrength=>"actual-occlusion-map-strength-on-ambient-and-hemisphere-light",
     }}
 }
 fn sampler_preserved(a:Option<&Texture>,z:Option<&Texture>,animated_offset:bool)->bool{
@@ -82,7 +92,7 @@ fn channel(row:&Value)->Result<(Property,bool,&[Value])>{
 }
 fn real(value:&Value,property:Property)->Result<f64>{
     let wide=f64::from(f32::MAX);
-    let bounds=match property{Property::Emissive=>0.0..=wide,Property::BaseUvOffset=>-wide..=wide,_=>0.0..=1.};
+    let bounds=match property{Property::Emissive=>0.0..=wide,Property::BaseUvOffset|Property::NormalMapScale=>-wide..=wide,_=>0.0..=1.};
     value.as_f64().filter(|v|v.is_finite()&&bounds.contains(v))
         .ok_or_else(||"E_RANGE: native authored material factor or texture coordinate".into())
 }
@@ -296,8 +306,6 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
             ||!sampler_preserved(old.emissive_texture.as_ref(),new.emissive_texture.as_ref(),false)
             ||!sampler_preserved(old.normal_texture.as_ref().map(|(t,_)|t),new.normal_texture.as_ref().map(|(t,_)|t),false)
             ||!sampler_preserved(old.occlusion_texture.as_ref().map(|(t,_)|t),new.occlusion_texture.as_ref().map(|(t,_)|t),false)
-            ||old.normal_texture.as_ref().map(|(_,n)|n.to_bits())!=new.normal_texture.as_ref().map(|(_,n)|n.to_bits())
-            ||old.occlusion_texture.as_ref().map(|(_,n)|n.to_bits())!=new.occlusion_texture.as_ref().map(|(_,n)|n.to_bits())
             ||(!slots.contains_key(&(i,Property::Visibility))&&old.mask.map(f32::to_bits)!=new.mask.map(f32::to_bits))
             ||old.blend!=new.blend||old.unlit!=new.unlit||old.double_sided!=new.double_sided{
             return Err("E_BINDING: native material animation changed an unaffected sampler or shader setting".into());

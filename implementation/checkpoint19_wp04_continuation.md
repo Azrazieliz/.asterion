@@ -2273,6 +2273,15 @@ continuation. No other branch is merged or changed.
   forces within the actual cone. Unknown active sets and singular
   wrenches stay unresolved.
 
+- E04 typed scoped material curves now drive actual normal-map scale
+  and ambient-occlusion texture strength without changing source texture
+  or sampler incidence. Independent render-state checks and conventional
+  reopening compare the same animated properties and continuous source
+  keys; portable playback uses the standard
+  [glTF material pointers](https://github.com/KhronosGroup/glTF/blob/main/specification/2.0/ObjectModel.adoc#4-core-pointers)
+  on the actual retained source maps. Unlit or missing-target maps cannot
+  stand in for these effects.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

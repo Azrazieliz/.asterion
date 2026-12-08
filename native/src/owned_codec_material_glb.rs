@@ -10,7 +10,7 @@ fn unsupported(reason:&'static str)->Box<dyn std::error::Error>{Box::new(mechani
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_EXPORT: conventional material animation index")?)?)}
 fn rows(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_EXPORT: conventional material animation extent".into())}
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Factor{Metallic,Roughness,Color,Opacity,Visibility,Emissive,UvOffset}
+enum Factor{Metallic,Roughness,Color,Opacity,Visibility,Emissive,UvOffset,NormalMapScale,OcclusionMapStrength}
 impl Factor{
     fn suffix(self)->&'static str{match self{
         Self::Metallic=>"/pbrMetallicRoughness/metallicFactor",Self::Roughness=>"/pbrMetallicRoughness/roughnessFactor",
@@ -21,6 +21,8 @@ impl Factor{
         Self::Visibility=>"/alphaCutoff",
         Self::Emissive=>"/emissiveFactor",
         Self::UvOffset=>"/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
+        Self::NormalMapScale=>"/normalTexture/scale",
+        Self::OcclusionMapStrength=>"/occlusionTexture/strength",
     }}
     fn width(self)->usize{match self{Self::Color|Self::Opacity=>4,Self::Emissive=>3,Self::UvOffset=>2,_=>1}}
     fn ty(self)->&'static str{match self.width(){4=>"VEC4",3=>"VEC3",2=>"VEC2",_=>"SCALAR"}}
@@ -34,6 +36,7 @@ fn output_shape(row:&Value)->Result<(usize,Factor,&str)>{
         Some("metallic-factor")=>Factor::Metallic,Some("roughness-factor")=>Factor::Roughness,
         Some("base-color-linear-rgb")=>Factor::Color,Some("blend-opacity")=>Factor::Opacity,Some("surface-visibility")=>Factor::Visibility,
         Some("emissive-linear-rgb")=>Factor::Emissive,Some("base-color-uv-offset")=>Factor::UvOffset,
+        Some("normal-map-scale")=>Factor::NormalMapScale,Some("occlusion-map-strength")=>Factor::OcclusionMapStrength,
         _=>return Err(unsupported("the conventional alternate has no matching material property")),
     };
     let interpolation=match (factor,row["interpolation"].as_str()){
@@ -52,7 +55,7 @@ pub(super) fn check_profile(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<(
 }
 fn material_factor(factor:Factor,material:&Value)->Result<(f64,[f64;4])>{
     let unlit=!material["extensions"]["KHR_materials_unlit"].is_null();
-    if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Emissive)&&unlit{
+    if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Emissive|Factor::NormalMapScale|Factor::OcclusionMapStrength)&&unlit{
         return Err(unsupported("the material curve needs an actual lit renderer path"));
     }
     if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Color|Factor::Opacity)
@@ -72,6 +75,11 @@ fn material_factor(factor:Factor,material:&Value)->Result<(f64,[f64;4])>{
     if factor==Factor::UvOffset&&(!material.pointer("/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform")
         .is_some_and(Value::is_object)){
         return Err(unsupported("native UV offset needs an existing portable base-texture transform"));
+    }
+    for (property,slot) in [(Factor::NormalMapScale,"normalTexture"),(Factor::OcclusionMapStrength,"occlusionTexture")]{
+        if factor==property&&(!material[slot].is_object()||material[slot]["index"].as_u64().is_none()){
+            return Err(unsupported("animated normal or occlusion gain requires its actual attached original portable texture"));
+        }
     }
     let strength=if factor==Factor::Emissive{
         material.pointer("/extensions/KHR_materials_emissive_strength/emissiveStrength").map(number).transpose()?.unwrap_or(1.)
@@ -185,8 +193,8 @@ fn key_values(factor:Factor,row:&Value,strength:f64,base:[f64;4])->Result<[f64;4
         }else{value/strength};
         if factor==Factor::Visibility{
             if projected<0.||projected>f64::from(f32::MAX){return Err("E_RANGE: actual portable MASK cutoff".into());}
-        }else if factor==Factor::UvOffset{
-            if projected.abs()>f64::from(f32::MAX){return Err("E_RANGE: actual portable UV offset".into());}
+        }else if matches!(factor,Factor::UvOffset|Factor::NormalMapScale){
+            if projected.abs()>f64::from(f32::MAX){return Err("E_RANGE: actual signed portable UV offset or normal scale".into());}
         }else if !(0.0..=1.0).contains(&projected){
             return Err(unsupported("the actual material factor does not fit the conventional normalized domain"));
         }
@@ -673,6 +681,28 @@ mod fixtures{
         let (_,mixed)=super::super::glb(&mesh,&mut b,&c)?;
         assert_eq!(mixed["materialFactorCurveObservation"]["actualChannels"],2);
         assert!(number(&mixed["materialFactorCurveObservation"]["decodedFullIntervalAbsoluteFactorErrorBound"])?<1e-6);
+        mesh["components"].as_array_mut().unwrap().truncate(1);
+        mesh["components"][0]["uv"]=json!([[0.,0.],[1.,0.],[0.,1.]]);
+        let encoded=super::super::png(&[220,118,230,255],1,1)?;
+        use sha2::{Digest,Sha256};
+        let digest=format!("{:x}",Sha256::digest(&encoded));
+        mesh["sourceGltf"]=json!({"document":{"textures":[{"source":0}]},"images":[{"index":0,
+            "state":"materialized","mime":"image/png","bytes":{"nativeBytes":encoded},"sha256":digest}]});
+        mesh["materials"][0]["gltf"]=json!({"normalTexture":{"index":0,"scale":1.},
+            "occlusionTexture":{"index":0,"strength":1.}});
+        mesh["timeline"]["materialChannels"]["channels"]=json!([
+            {"component":"surface","material":0,"property":"normal-map-scale","interpolation":"linear","values":[[-0.75],[0.5]]},
+            {"component":"surface","material":0,"property":"occlusion-map-strength","interpolation":"smooth-c1","values":[[0.],[1.]]}]);
+        let(standard,proof)=super::super::glb(&mesh,&mut b,&c)?;
+        assert_eq!(proof["materialFactorCurveObservation"]["actualChannels"],2);
+        let reopened=parsed(&standard)?;
+        let doc:Value=serde_json::from_slice(&reopened.json)?;
+        let channels=rows(&doc["animations"][0]["channels"])?;
+        for expected in ["/materials/0/normalTexture/scale","/materials/0/occlusionTexture/strength"]{
+            assert!(channels.iter().any(|row|row["target"]["extensions"][EXT]["pointer"]==expected));
+        }
+        mesh["materials"][0]["gltf"].as_object_mut().unwrap().remove("normalTexture");
+        assert!(super::super::glb(&mesh,&mut b,&c).is_err());
         Ok(())
     }
 }
