@@ -17,6 +17,7 @@ import stat
 from .contracts import OwnedFault, digest
 from .conformance import CompleteProductPlan, NativeIndependentInstrument, strict_json, reserved
 from .conventional_observation import observe_outputs
+from .visual_observation import observe_visual_edits
 from .native_evaluation import observed_fingerprint, save_evaluation_record
 from .native_experiments import NativeExperimentSession, recovery_submission
 from .ownership import MemoryOwner
@@ -34,9 +35,10 @@ class ObservedProduct:
     outputs: dict
     receipts: list
     conventional: dict
+    independentVisual: dict
 
 
-def replay_content(result, decoded):
+def replay_content(result, decoded, visual=None):
     """The actual semantic/export state, excluding measured execution timing.
 
     Only transport-level receipts/counters are removed, at the exact native
@@ -57,7 +59,7 @@ def replay_content(result, decoded):
         "receiversBefore": state["receiversBefore"], "receiversAfter": state["receiversAfter"],
         "outputs": {identity: {"mediaType": artifact.media_type, "namespace": artifact.namespace, "revision": artifact.revision,
             "sha256": artifact.sha256, "size": artifact.size} for identity, artifact in result.outputs.items()},
-        "conventional": decoded.records}
+        "conventional": decoded.records, "independentVisual": visual or {}}
 
 
 class FullProductValidation:
@@ -195,12 +197,14 @@ class FullProductValidation:
                                 fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
                             decoded = lifetime.enter_context(observe_outputs(result, request.get("outputObservations", {}).get(side, {}), budget,
                                 authorities=self.output_authorities, scratch_root=self.scratch_root))
-                            fingerprint = observed_fingerprint(replay_content(result, decoded), budget)
+                            visual = observe_visual_edits(result, request.get("visualObservations", {}).get(side, {}), task["truth"], budget)
+                            retained.claim(visual)
+                            fingerprint = observed_fingerprint(replay_content(result, decoded, visual), budget)
                             previous = row["actualOutputs"].get(side)
                             if previous is not None and previous != fingerprint:
                                 fail("replay_changed", "Independent decoding of retained trial evidence changed")
                             row["actualOutputs"][side] = fingerprint
-                            outputs[side] = ObservedProduct(result.profile, result.native_state, result.outputs, result.receipts, decoded.records)
+                            outputs[side] = ObservedProduct(result.profile, result.native_state, result.outputs, result.receipts, decoded.records, visual)
                             retained.claim(state)
                             save_evaluation_record(self.journal, state, budget)
                         for observable, binding in frozen["instruments"].items():
