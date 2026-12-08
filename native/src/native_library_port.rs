@@ -27,7 +27,7 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
     let fields:&[&str]=match operation {
         "collections"=>&["operation"],
         "children"=>&["operation","collectionId","folderToken","cursor","limit"],
-        "metadata"=>&["operation","assetToken"],
+        "metadata"=>&["operation","assetToken","assetId","contentPin"],
         "originalRange"=>&["operation","assetToken","assetId","contentPin","offset","length"],
         "originalStreamOpen"=>&["operation","assetToken","assetId","contentPin","maximumBytes"],
         "originalStreamNext"=>&["operation","stream","assetId","contentPin","offset","length"],
@@ -37,6 +37,11 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
     let object=request.as_object().ok_or("E_SCHEMA: typed embedded Library request")?;
     if object.keys().any(|key|!fields.contains(&key.as_str())){
         return Err("E_PERMISSION: unsupported field in embedded Library read".into());
+    }
+    let pinned_metadata=operation=="metadata"&&(object.contains_key("assetId")||object.contains_key("contentPin"));
+    if pinned_metadata&&["assetId","contentPin"].iter().any(|key|
+        request[*key].as_str().is_none_or(|value|value.is_empty()||value.len()>8192)){
+        return Err("E_SCHEMA: pinned Library metadata needs both exact asset identity and content pin".into());
     }
     if operation=="originalStreamOpen"&&request["maximumBytes"].as_u64().is_none_or(|n|n==0||n>b.limits.read_bytes){
         return Err("E_RESOURCE: finite Library stream extent within the admitted read profile".into());
@@ -64,6 +69,15 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
         observed["authorityWrite"]!=false||!observed["data"].is_object(){
         return Err("E_INTEGRITY: embedded Library observation changed scope".into());
     }
+    if pinned_metadata{
+        let data=&observed["data"];
+        let source_pin=if data["sourceRevision"].is_null(){&data["originalSha256"]}else{&data["sourceRevision"]};
+        if data["assetId"]!=request["assetId"]||source_pin!=&request["contentPin"]||
+            data["metadataRevision"].as_str().is_none_or(|revision|revision.len()!=64||
+                !revision.bytes().all(|n|n.is_ascii_digit()||matches!(n,b'a'..=b'f'))){
+            return Err("E_STALE: Library metadata is not bound to the exact original and observed metadata revision".into());
+        }
+    }
     let digest=operative::digest("embedded-nexus-library-observation/v1",&observed)?;
     observed["observationDigest"]=json!(digest);
     let extent=crate::native_program::value_bytes(&observed,b.limits.memory_bytes,0)?;
@@ -83,5 +97,19 @@ mod future_library_port_fixtures{
         assert!(query(&port,&bad,&mut b).is_err());
         let mut bad=read;bad["library"]["uri"]=json!("content://arbitrary");
         assert!(query(&port,&bad,&mut b).is_err());
+    }
+    #[test]fn exact_source_metadata_preserves_ratings_and_rejects_retargeting(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let port:EmbeddedLibrary=Arc::new(|_,_|Ok(json!({
+            "operation":"metadata","claimsCanonicalTruth":false,"authorityWrite":false,
+            "data":{"assetId":"asset","sourceRevision":"original-rev","metadataRevision":"a".repeat(64),
+                "effectiveOwnerRating":0,"ratings":[{"score":0}],"observations":[{"tag":"observed"}]}
+        }).to_string()));
+        let mut read=json!({"library":{"operation":"metadata","assetToken":"locator","assetId":"asset","contentPin":"original-rev"}});
+        assert_eq!(query(&port,&read,&mut b).unwrap()["data"]["effectiveOwnerRating"],0);
+        read["library"]["assetId"]=json!("another-asset");
+        assert!(query(&port,&read,&mut b).is_err());
+        read["library"].as_object_mut().unwrap().remove("assetId");
+        assert!(query(&port,&read,&mut b).is_err());
     }
 }

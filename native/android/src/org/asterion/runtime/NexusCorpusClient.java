@@ -95,15 +95,19 @@ public final class NexusCorpusClient implements Closeable {
                 "E_AUTHORITY: Nexus provider ownership or signing certificate changed");
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_AUTHORITY: cannot verify corpus provider",error);}
     }
-    private synchronized JSONObject call(String operation,JSONObject request)throws IOException {
-        try{checkProvider(endpoint);require(!Thread.currentThread().isInterrupted(),"E_CANCELLED: corpus operation interrupted");
+    private JSONObject call(String operation,JSONObject request)throws IOException {
+        return call(operation,request,maximumReplyBytes);
+    }
+    private synchronized JSONObject call(String operation,JSONObject request,int replyBytes)throws IOException {
+        try{require(replyBytes>=4096&&replyBytes<=maximumReplyBytes,"E_RESOURCE: admitted Nexus reply budget");
+            checkProvider(endpoint);require(!Thread.currentThread().isInterrupted(),"E_CANCELLED: corpus operation interrupted");
             JSONObject body=copy(request).put("contract",CONTRACT);String text=body.toString();
-            require(text.getBytes(StandardCharsets.UTF_8).length<=maximumReplyBytes,"E_RESOURCE: corpus request exceeds admitted metadata slice");
+            require(text.getBytes(StandardCharsets.UTF_8).length<=replyBytes,"E_RESOURCE: corpus request exceeds admitted metadata slice");
             Bundle extras=new Bundle();extras.putInt("protocol_version",1);extras.putString("request_json",text);
-            extras.putInt("maximum_reply_bytes",maximumReplyBytes);
+            extras.putInt("maximum_reply_bytes",replyBytes);
             Bundle reply=client.call(PREFIX+operation,null,extras);
             require(reply!=null,"E_UNAVAILABLE: Nexus corpus contract not implemented");String encoded=reply.getString("result_json");
-            require(encoded!=null&&encoded.getBytes(StandardCharsets.UTF_8).length<=maximumReplyBytes,"E_RESOURCE: Nexus corpus reply extent");
+            require(encoded!=null&&encoded.getBytes(StandardCharsets.UTF_8).length<=replyBytes,"E_RESOURCE: Nexus corpus reply extent");
             JSONObject result=new JSONObject(encoded);require(CONTRACT.equals(result.optString("contract")),"E_UNSUPPORTED: Nexus corpus contract version");
             require(operation.equals(result.optString("operation"))&&body.getString("requestId").equals(result.optString("requestId")),
                 "E_INTEGRITY: corpus reply is not bound to the exact request");
@@ -137,14 +141,18 @@ public final class NexusCorpusClient implements Closeable {
         if(capabilities==null)capabilities();
         checkProvider(endpoint);
     }
-    public synchronized JSONObject collections()throws IOException {
-        try{requireEmbedded();JSONObject result=call("collections",request());result.getJSONArray("collections");return result;}
+    public JSONObject collections()throws IOException {return collections(maximumReplyBytes);}
+    private synchronized JSONObject collections(int replyBytes)throws IOException {
+        try{requireEmbedded();JSONObject result=call("collections",request(),replyBytes);result.getJSONArray("collections");return result;}
         catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: Library collections",e);}
     }
-    public synchronized JSONObject libraryChildren(String collectionId,String folderToken,String cursor,int limit)throws IOException {
+    public JSONObject libraryChildren(String collectionId,String folderToken,String cursor,int limit)throws IOException {
+        return libraryChildren(collectionId,folderToken,cursor,limit,maximumReplyBytes);
+    }
+    private synchronized JSONObject libraryChildren(String collectionId,String folderToken,String cursor,int limit,int replyBytes)throws IOException {
         try{requireEmbedded();require(collectionId!=null&&!collectionId.isEmpty()&&limit>=1&&limit<=100,"E_RESOURCE: bounded Library page");
             JSONObject result=call("libraryChildren",request().put("collectionId",collectionId)
-                .put("folderToken",folderToken==null?JSONObject.NULL:folderToken).put("cursor",cursor==null?JSONObject.NULL:cursor).put("limit",limit));
+                .put("folderToken",folderToken==null?JSONObject.NULL:folderToken).put("cursor",cursor==null?JSONObject.NULL:cursor).put("limit",limit),replyBytes);
             require(collectionId.equals(result.getString("collectionId")),"E_INTEGRITY: Library page changed source");
             JSONArray entries=result.getJSONArray("entries");require(entries.length()<=limit,"E_RESOURCE: Library page extent");
             for(int i=0;i<entries.length();i++){JSONObject row=entries.getJSONObject(i);
@@ -158,9 +166,12 @@ public final class NexusCorpusClient implements Closeable {
             nonempty(result,"consistency");return result;
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: Library children",e);}
     }
-    public synchronized JSONObject libraryMetadata(String assetToken,boolean resolveContentRating)throws IOException {
+    public JSONObject libraryMetadata(String assetToken,boolean resolveContentRating)throws IOException {
+        return libraryMetadata(assetToken,resolveContentRating,maximumReplyBytes);
+    }
+    private synchronized JSONObject libraryMetadata(String assetToken,boolean resolveContentRating,int replyBytes)throws IOException {
         try{requireEmbedded();require(assetToken!=null&&!assetToken.isEmpty(),"E_SCHEMA: exact Library asset locator");
-            JSONObject asset=call("libraryMetadata",request().put("assetToken",assetToken).put("resolveContentRating",resolveContentRating)).getJSONObject("asset");
+            JSONObject asset=call("libraryMetadata",request().put("assetToken",assetToken).put("resolveContentRating",resolveContentRating),replyBytes).getJSONObject("asset");
             // Preserve exact metadata and rating epistemic states; never coerce null to zero.
             nonempty(asset,"assetId");if(!asset.isNull("originalSha256"))digest(asset.getString("originalSha256"));return asset;
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: Library metadata",e);}
@@ -185,17 +196,23 @@ public final class NexusCorpusClient implements Closeable {
             String operation=request.getString("operation");
             switch(operation){
                 case "collections":
-                    result=new JSONObject().put("collections",collections().getJSONArray("collections"));break;
+                    result=new JSONObject().put("collections",collections(maxReply).getJSONArray("collections"));break;
                 case "children":{
                     JSONObject page=libraryChildren(nonempty(request,"collectionId"),request.isNull("folderToken")?null:request.getString("folderToken"),
-                        request.isNull("cursor")?null:request.getString("cursor"),request.getInt("limit"));
+                        request.isNull("cursor")?null:request.getString("cursor"),request.getInt("limit"),maxReply);
                     result=new JSONObject().put("collectionId",page.getString("collectionId")).put("entries",page.getJSONArray("entries"))
                         .put("next",page.get("next")).put("complete",page.getBoolean("complete")).put("consistency",page.getString("consistency"));break;
                 }
                 case "metadata":
                     // Do not hash the original as an unnoticed side effect of
                     // a metadata query. Nexus reports actual ratings as stored.
-                    result=libraryMetadata(request.getString("assetToken"),false);break;
+                    result=libraryMetadata(request.getString("assetToken"),false,maxReply);
+                    if(request.has("assetId")||request.has("contentPin")){
+                        String pin=result.isNull("sourceRevision")?nonempty(result,"originalSha256"):nonempty(result,"sourceRevision");
+                        require(pin.equals(nonempty(request,"contentPin"))&&result.getString("assetId").equals(nonempty(request,"assetId")),
+                            "E_STALE: Library metadata retargeted");
+                    }
+                    break;
                 case "originalRange":{
                     long offset=request.getLong("offset");int length=request.getInt("length");
                     require(length>0&&length<=32768&&offset>=0&&offset<=Long.MAX_VALUE-length&&length*2L<=maxReply/2,

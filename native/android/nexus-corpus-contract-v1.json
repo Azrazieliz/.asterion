@@ -367,7 +367,9 @@
         ],
         "metadata": [
           "operation",
-          "assetToken"
+          "assetToken",
+          "assetId",
+          "contentPin"
         ],
         "originalRange": [
           "operation",
@@ -399,6 +401,8 @@
           "contentPin"
         ]
       },
+      "metadataPin": "assetId and contentPin are optional as a pair for browsing; an exact re-observation verifies both and the returned metadataRevision. Reading metadata does not implicitly hash the original.",
+      "metadataTransportBudget": "The native admitted metadata reply extent is forwarded to the existing Nexus Binder provider for collections, children and metadata. Provider page continuations are preserved.",
       "maximumReadBlockBytes": 32768,
       "reply": [
         "operation",
