@@ -72,6 +72,29 @@ fn authorities<'a>(configuration:&'a Value,requests:&[(String,Value)])->Result<V
 pub(super) fn validate_successor_scope(plan:&Value,configuration:&Value)->Result<()>{
     let requests=frozen_requests(plan)?;authorities(configuration,&requests)?;Ok(())
 }
+/// Validate independence across all frozen source grants before any trial
+/// publishes. A failed later trial must not discover a known leakage only
+/// after an earlier derivative was already published.
+fn preflight_trial_lineage(requests:&[(String,Value)],grants:&[&Value],now:u64,b:&mut Budget<'_>)->Result<()>{
+    let mut roots=BTreeSet::new();let mut groups=BTreeSet::new();
+    for ((_,request),grant) in requests.iter().zip(grants){
+        let mut local_roots=BTreeSet::new();let mut local_groups=BTreeSet::new();
+        for id in request["evidence"].as_array().ok_or("E_EVIDENCE: frozen successor evidence")?{
+            b.branch()?;
+            let source=super::evidence::actual_source(&grant["hostOptions"]["taskRuntime"]["creator"],id.as_str().ok_or("E_EVIDENCE: exact successor source")?,now)?;
+            let root=source["sha256"].as_str().or_else(||source["digest"].as_str()).or_else(||source["root"].as_str()).ok_or("E_EVIDENCE: exact held-out original root")?;
+            Digest::from_str(root)?;local_roots.insert(root.to_owned());
+            for group in source["groups"].as_array().ok_or("E_EVIDENCE: exact successor original group")?{
+                local_groups.insert(group.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact successor group")?.to_owned());
+            }
+        }
+        if local_roots.is_empty()||local_groups.is_empty()||!local_roots.is_disjoint(&roots)||!local_groups.is_disjoint(&groups){
+            return Err("E_EVIDENCE: independent successor trial grants overlap original work lineage".into());
+        }
+        roots.extend(local_roots);groups.extend(local_groups);
+    }
+    Ok(())
+}
 fn candidate_binding(candidate:&Value)->Value{
     json!({"namespace":candidate["namespace"],"revision":candidate["revision"],"manifestChunk":candidate["manifestChunk"],"sha256":candidate["candidateSha256"]})
 }
@@ -82,7 +105,7 @@ fn checked_trial(result:&Value,candidate:&Value,id:&str,request:&Value)->Result<
         result["creator"]!=candidate_binding(candidate)||result["complete"]!=true||
         result["predecessorAbsent"]!=true||result["seedExecutableAbsent"]!=true||result["actualNewDerivativeConstruction"]!=true||
         produced["profile"]!=request["derivative"]||produced["namespace"]==candidate["namespace"]||
-        review["independent"]!=true||review["actualExecution"]!=true||review["candidateRevision"]!=produced["revision"]||
+        review["independent"]!=true||review["actualExecution"]!=true||review["verifierNamespace"]==candidate["namespace"]||review["verifierNamespace"]==produced["namespace"]||review["candidateRevision"]!=produced["revision"]||
         review["candidateSha256"]!=produced["sha256"]||
         witnesses.values().any(|w|w["verdict"]!="true")||
         request["obligations"].as_array().is_none_or(|rows|rows.iter().any(|key|key.as_str().is_none_or(|k|!witnesses.contains_key(k))))||
@@ -90,6 +113,8 @@ fn checked_trial(result:&Value,candidate:&Value,id:&str,request:&Value)->Result<
         return Err("E_INCOMPLETE: actual successor trial does not bind independent publication of the frozen derivative".into());
     }
     NamespaceId::from_str(operative::field(produced,"namespace")?)?;
+    NamespaceId::from_str(operative::field(review,"verifierNamespace")?)?;
+    Digest::from_str(operative::field(review,"verifierRevision")?)?;
     for key in ["revision","sha256","manifestChunk"]{Digest::from_str(operative::field(produced,key)?)?;}
     Ok(())
 }
@@ -146,9 +171,13 @@ impl NativeSession{
         }
         for modality in ["image","audio","video","geometry","text"]{
             let operations=data["observationOperations"][modality].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: actual successor raw-source perception catalog")?;
-            for operation in operations{if !child.source.reader.manifest().manifest.exports.contains_key(operation.as_str().ok_or("E_TYPE: actual raw-source observer name")?){
-                return Err("E_INCOMPLETE: actual successor raw-source perception is absent".into());
-            }}
+            for operation in operations{
+                b.charge(1,0)?;let name=operation.as_str().ok_or("E_TYPE: actual raw-source observer name")?;
+                let export=child.source.reader.manifest().manifest.exports.get(name).ok_or("E_INCOMPLETE: actual successor raw-source perception is absent")?;
+                if export.object.namespace.to_string()!=child.source.namespace(){return Err("E_EVALUATION: actual successor observation delegates to external competence".into());}
+                let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual successor observer body")?;
+                let _:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+            }
         }
         for derivative in ["K01","K04","K05","K06","E06","E07","E08"]{
             let operations=data["nativeReconstructionOperations"][derivative].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: actual successor lacks its derivative-specific native reconstruction fitter")?;
@@ -168,6 +197,10 @@ impl NativeSession{
 
     pub(super) fn creator_successor(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let requests=frozen_requests(&state["plan"])?;let grants=authorities(configuration,&requests)?;
+        if state["plan"]["successor"]["independentAcrossTrials"]==true{
+            let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+            preflight_trial_lineage(&requests,&grants,now,b)?;
+        }
         let candidate=state["candidate"].clone();let binding=candidate_binding(&candidate);
         if state["successorSuite"].is_null(){
             // A prior single-trial continuation cannot silently certify a
