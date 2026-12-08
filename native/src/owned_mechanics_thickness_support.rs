@@ -2,7 +2,7 @@
 //! actual signed material anchors retain a constant relative gap vector.
 //! Tangential shape motion is allowed; a separate plane bound must keep
 //! all non-anchored vertices on the outward side throughout the cell.
-use super::{all_defined,dot,plane_terms,subtract,Budget,Point,Range,Result,Triangle,Value};
+use super::{all_defined,cross,dot,plane_terms,subtract,Budget,Point,Range,Result,Triangle,Value};
 use crate::native_geometry::{exact_affine_enclosure,exact_radius_distance_order};
 use std::{cmp::Ordering,sync::atomic::AtomicBool};
 type Plain=[f64;3];
@@ -146,5 +146,166 @@ mod tests{
         let mut shifted=last;shifted[1]=point([0.6,0.,0.]);
         let changed=moving_corner(first,shifted,[0.25,0.25],Some(1.25),&mut b,&c).unwrap();
         assert!(changed.is_none_or(|proof|proof.anchors!=[0,0]));
+    }
+}
+
+#[derive(Clone,Copy)]
+pub(super) struct MovingFeature{
+    pub kind:&'static str,pub first:usize,pub second:usize,pub parameters:[Option<[f64;2]>;4],
+    pub direction:Point,pub squared:Range,pub thickness:Option<Ordering>,pub metric_threshold:Option<Ordering>,
+}
+fn enclosed(value:Range)->Option<[f64;2]>{value.defined.then_some([value.low,value.high])}
+fn squared_norm(value:Point)->Range{
+    value.into_iter().fold(Range::exact(0.),|sum,coordinate|sum.add(coordinate.square()))
+}
+fn scale(value:Point,amount:Range)->Point{value.map(|axis|axis.mul(amount))}
+fn add(a:Point,z:Point)->Point{std::array::from_fn(|i|a[i].add(z[i]))}
+fn positive(value:Range)->bool{value.defined&&value.low>0.}
+fn open(value:Range)->bool{positive(value)&&value.high<1.}
+fn supports(axis:Point,point:Point,others:impl IntoIterator<Item=Point>,outward:bool)->bool{
+    others.into_iter().all(|other|{
+        let bound=dot(axis,subtract(other,point));
+        bound.defined&&if outward{bound.high<=0.}else{bound.low>=0.}
+    })
+}
+#[derive(Clone,Copy)]
+struct OrderedMetric{direction:Point,squared:Range,thickness:Option<Ordering>,metric_threshold:Option<Ordering>}
+fn ordered_metric(direction:Point,squared:Range,thickness:Range,threshold:Option<f64>)->Option<OrderedMetric>{
+    if !positive(squared){return None;}
+    let thickness=strict_compare(squared,thickness);
+    let metric_threshold=threshold.and_then(|threshold|strict_compare(squared,Range::exact(threshold)));
+    (thickness.is_some()||metric_threshold.is_some()).then_some(OrderedMetric{direction,squared,thickness,metric_threshold})
+}
+fn vertex_triangle(k:usize,vertex_sheet:[Point;3],face:[Point;3],thickness:Range,threshold:Option<f64>,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<(OrderedMetric,Range,Range)>>{
+    b.charge(264,c)?;
+    let v=vertex_sheet[k];let e=subtract(face[1],face[0]);let f=subtract(face[2],face[0]);
+    let n=cross(e,f);let norm=squared_norm(n);
+    if !positive(norm){return Ok(None);}
+    let w=subtract(v,face[0]);
+    let gap=dot(n,w);
+    let squared=gap.square().div(norm);
+    let directed=scale(n,gap.neg().div(norm));
+    let Some(metric)=ordered_metric(directed,squared,thickness,threshold)else{return Ok(None);};
+    let (ee,ff,ef,ew,fw)=(squared_norm(e),squared_norm(f),dot(e,f),dot(e,w),dot(f,w));
+    // The projected point has the same line products as w: the
+    // normal component annihilates both exact in-plane edge vectors.
+    let u=ew.mul(ff).sub(fw.mul(ef)).div(norm);
+    let t=fw.mul(ee).sub(ew.mul(ef)).div(norm);
+    if !open(u)||!open(t)||u.add(t).high>=1.||
+        !supports(metric.direction,v,vertex_sheet.into_iter().enumerate().filter(|(i,_)|*i!=k).map(|(_,x)|x),true){
+        return Ok(None);
+    }
+    Ok(Some((metric,u,t)))
+}
+fn vertex_edge(k:usize,j:usize,vertex_sheet:[Point;3],edge_sheet:[Point;3],thickness:Range,threshold:Option<f64>,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<(OrderedMetric,Range)>>{
+    b.charge(192,c)?;
+    let (v,p)=(vertex_sheet[k],edge_sheet[j]);let edge=subtract(edge_sheet[(j+1)%3],p);
+    let norm=squared_norm(edge);
+    if !positive(norm){return Ok(None);}
+    let t=dot(subtract(v,p),edge).div(norm);
+    if !open(t){return Ok(None);}
+    let nearest=add(p,scale(edge,t));
+    let direction=subtract(nearest,v);
+    let Some(metric)=ordered_metric(direction,squared_norm(direction),thickness,threshold)else{return Ok(None);};
+    if !supports(direction,v,vertex_sheet.into_iter().enumerate().filter(|(i,_)|*i!=k).map(|(_,x)|x),true)
+        ||!supports(direction,p,[edge_sheet[(j+2)%3]],false){
+        return Ok(None);
+    }
+    // The exact closest line delta is orthogonal to the edge, so the
+    // third-face-corner support can use the more stable endpoint p.
+    Ok(Some((metric,t)))
+}
+fn edge_edge(i:usize,j:usize,a:[Point;3],z:[Point;3],thickness:Range,threshold:Option<f64>,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<(OrderedMetric,Range,Range)>>{
+    b.charge(288,c)?;
+    let p=a[i];let q=z[j];let e=subtract(a[(i+1)%3],p);let f=subtract(z[(j+1)%3],q);let w=subtract(q,p);
+    let cross=cross(e,f);let det=squared_norm(cross);
+    if !positive(det){return Ok(None);}
+    let (ee,ff,ef,ew,fw)=(squared_norm(e),squared_norm(f),dot(e,f),dot(e,w),dot(f,w));
+    let u=ff.mul(ew).sub(ef.mul(fw)).div(det);
+    let v=ef.mul(ew).sub(ee.mul(fw)).div(det);
+    if !open(u)||!open(v){return Ok(None);}
+    // The unconstrained closest points on two nonparallel lines have
+    // exact separation along their cross product. This avoids
+    // re-subtracting the correlated parametric contact positions.
+    let gap=dot(w,cross);
+    let direction=scale(cross,gap.div(det));
+    let Some(metric)=ordered_metric(direction,gap.square().div(det),thickness,threshold)else{return Ok(None);};
+    if !supports(direction,p,[a[(i+2)%3]],true)||!supports(direction,q,[z[(j+2)%3]],false){return Ok(None);}
+    Ok(Some((metric,u,v)))
+}
+pub(super) fn moving_features(a:[Point;3],z:[Point;3],radii:[f64;2],threshold:Option<f64>,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<MovingFeature>>{
+    if !all_defined(&a)||!all_defined(&z){return Ok(None);}
+    if let Some(corner)=moving_corner(a,z,radii,threshold,b,c)?{
+        return Ok(Some(MovingFeature{kind:"vertex-vertex",first:corner.anchors[0],second:corner.anchors[1],
+            parameters:[None;4],direction:corner.direction,squared:corner.squared,thickness:corner.thickness,
+            metric_threshold:corner.metric_threshold}));
+    }
+    let thickness=Range::exact(radii[0]).add(Range::exact(radii[1]));
+    if !thickness.defined{return Ok(None);}
+    let response=|m:OrderedMetric,kind:&'static str,first:usize,second:usize,parameters,reverse:bool|MovingFeature{
+        kind,first,second,parameters,direction:if reverse{m.direction.map(|v|v.neg())}else{m.direction},
+        squared:m.squared,thickness:m.thickness,metric_threshold:m.metric_threshold,
+    };
+    for side in 0..2{
+        let (point,other)=if side==0{(a,z)}else{(z,a)};
+        for i in 0..3{
+            if let Some((m,u,v))=vertex_triangle(i,point,other,thickness,threshold,b,c)?{
+                let (kind,first,second)=if side==0{("vertex-face",i,0)}else{("face-vertex",0,i)};
+                let parameters=if side==0{[None,None,enclosed(u),enclosed(v)]}else{[enclosed(u),enclosed(v),None,None]};
+                return Ok(Some(response(m,kind,first,second,parameters,side!=0)));
+            }
+        }
+        for i in 0..3{for j in 0..3{
+            if let Some((m,t))=vertex_edge(i,j,point,other,thickness,threshold,b,c)?{
+                let (kind,first,second)=if side==0{("vertex-edge",i,j)}else{("edge-vertex",j,i)};
+                let parameters=if side==0{[None,None,enclosed(t),None]}else{[enclosed(t),None,None,None]};
+                return Ok(Some(response(m,kind,first,second,parameters,side!=0)));
+            }
+        }}
+    }
+    for i in 0..3{for j in 0..3{
+        if let Some((m,u,v))=edge_edge(i,j,a,z,thickness,threshold,b,c)?{
+            return Ok(Some(response(m,"edge-edge",i,j,[enclosed(u),None,enclosed(v),None],false)));
+        }
+    }}
+    Ok(None)
+}
+
+#[cfg(test)]
+mod finite_feature_tests{
+    use super::*;
+    #[test]
+    fn moving_vertex_projects_into_an_actual_finite_face_and_not_its_plane_extension(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let point=|v:[f64;3]|v.map(Range::exact);
+        let mut upper=[[Range::interval(0.25,0.27),Range::interval(0.22,0.24),Range::interval(1.,1.05)],
+            point([0.3,0.6,1.8]),point([0.65,0.25,1.9])];
+        let lower=[point([0.,0.,0.]),point([1.,0.,0.]),point([0.,1.,0.])];
+        let proof=moving_features(upper,lower,[0.25,0.25],Some(1.25),&mut b,&c).unwrap().unwrap();
+        assert_eq!(proof.kind,"vertex-face");
+        assert_eq!(proof.first,0);
+        assert!(proof.parameters[2].is_some_and(|u|u[0]>0.&&u[1]<0.3));
+        assert_eq!(proof.thickness,Some(Ordering::Greater));
+        assert_eq!(proof.metric_threshold,Some(Ordering::Less));
+        upper[0][0]=Range::interval(1.25,1.3);
+        assert!(vertex_triangle(0,upper,lower,Range::exact(0.5),Some(1.25),&mut b,&c).unwrap().is_none());
+    }
+    #[test]
+    fn interior_skew_lines_require_actual_finite_edges_and_opposed_third_corners(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let point=|v:[f64;3]|v.map(Range::exact);
+        let left=[point([-1.,0.,0.]),point([1.,0.,0.]),point([0.,0.5,-1.])];
+        let h=Range::interval(0.75,0.78);
+        let mut right=[[Range::exact(0.25),Range::exact(-1.),h],[Range::exact(0.25),Range::exact(1.),h],point([0.5,0.,1.5])];
+        let (proof,s,t)=edge_edge(0,0,left,right,Range::exact(1.),Some(0.5),&mut b,&c).unwrap().unwrap();
+        assert!(open(s)&&open(t));
+        assert_eq!(proof.thickness,Some(Ordering::Less));
+        assert_eq!(proof.metric_threshold,Some(Ordering::Greater));
+        right[2][2]=Range::exact(0.25);
+        assert!(edge_edge(0,0,left,right,Range::exact(1.),Some(0.5),&mut b,&c).unwrap().is_none());
     }
 }

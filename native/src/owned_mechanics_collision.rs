@@ -820,7 +820,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut strict_moving_overlap=None;let mut moving_corner_envelope=None;let mut attempted_corner_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -1013,15 +1013,15 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                         }
                     }
                     if anchor_envelope.is_none(){
-                        attempted_corner_support=true;
-                        moving_corner_envelope=thickness_support::moving_corner(a,z,radii,contact,b,c)?;
+                        attempted_feature_support=true;
+                        moving_feature_envelope=thickness_support::moving_features(a,z,radii,contact,b,c)?;
                     }
                     // One actual pair of valid material points suffices
                     // for strict overlap even when closest-feature order
                     // changes. The outward upper bound must be strictly
                     // below the exact combined radius throughout the cell.
                     let radius=Range::exact(radii[0]).add(Range::exact(radii[1]));
-                    if anchor_envelope.is_none()&&moving_corner_envelope.and_then(|proof|proof.thickness).is_none()&&radius.defined&&radius.low>0.{
+                    if anchor_envelope.is_none()&&moving_feature_envelope.and_then(|proof|proof.thickness).is_none()&&radius.defined&&radius.low>0.{
                         let threshold=Range::exact(radius.low).square();
                         if threshold.defined{
                             if let Some(proof)=proximity(a,z,radius.low,b,c)?{
@@ -1034,12 +1034,12 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 }
             }
             if let Some(gap)=contact{
-                if !zero_thickness&&!attempted_corner_support&&anchor_envelope.is_none()
+                if !zero_thickness&&!attempted_feature_support&&anchor_envelope.is_none()
                     &&exact_envelope.is_none()&&thick.as_ref().and_then(|p|p.metric_threshold).is_none(){
                     // A separation axis does not by itself prove the
                     // requested finite distance. Observe independently
                     // in world coordinates, not in an affine reference.
-                    moving_corner_envelope=thickness_support::moving_corner(world_a,world_z,
+                    moving_feature_envelope=thickness_support::moving_features(world_a,world_z,
                         [triangles[first].radius,triangles[second].radius],Some(gap),b,c)?;
                 }
                 if let Some(vertex)=triangles[first].vertices.iter().find(|vertex|triangles[second].vertices.contains(*vertex)){
@@ -1061,9 +1061,9 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 }else if let Some(relation)=anchor_envelope.and_then(|proof|proof.metric_threshold){
                     near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
                         "cause":"exact-moving-signed-support-plane-distance","metricThresholdMetres":gap}));
-                }else if let Some(proof)=moving_corner_envelope.filter(|proof|proof.metric_threshold.is_some()){
+                }else if let Some(proof)=moving_feature_envelope.filter(|proof|proof.metric_threshold.is_some()){
                     near=Some(json!({"state":if proof.metric_threshold==Some(Ordering::Greater){"far"}else{"within-distance"},
-                        "cause":"directed-time-varying-finite-corner-support-distance","metricThresholdMetres":gap,
+                        "cause":"directed-time-varying-finite-feature-support-distance","metricThresholdMetres":gap,
                         "distanceSquaredSquareMetresEnclosure":[proof.squared.low,proof.squared.high]}));
                 }else if let Some((relation,square))=exact_envelope.as_ref().and_then(|proof|proof.observation.map(|relation|(relation,proof.square_metres))){
                     near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
@@ -1081,11 +1081,11 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
         let thick_separated=thick.as_ref().is_some_and(|p|p.thickness==Ordering::Greater)
             ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Greater)
             ||anchor_envelope.is_some_and(|p|p.relation==Ordering::Greater)
-            ||moving_corner_envelope.is_some_and(|p|p.thickness==Some(Ordering::Greater));
+            ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Greater));
         let thick_overlap=thick.as_ref().is_some_and(|p|p.thickness==Ordering::Less&&p.projected_open_area)
             ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Less)
             ||anchor_envelope.is_some_and(|p|p.relation==Ordering::Less)
-            ||moving_corner_envelope.is_some_and(|p|p.thickness==Some(Ordering::Less))||strict_moving_overlap.is_some();
+            ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Less))||strict_moving_overlap.is_some();
         let band_settled=thick_separated||admitted_thick||thick_overlap||exact_envelope.is_some()||anchor_envelope.is_some()
             ||thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area);
         let admitted_edge=moving_edge.is_some()&&admitted_constraint.is_some();
@@ -1177,12 +1177,20 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 "exactMaterialAnchorOffsetMetres":p.direction,"exactCoplanarVertices":p.exact_outward_plane_vertices,
                 "admittedConstraint":if admitted_thick{admitted_constraint}else{None},
                 "scope":"exact constant offset; independently directed outward support despite relative tangential deformation; no load claim"})),
-            "movingCornerEnvelope":moving_corner_envelope.map(|p|json!({
-                "finiteCentreSheetMinimizers":p.anchors,
+            "movingCornerEnvelope":moving_feature_envelope.filter(|p|p.kind=="vertex-vertex").map(|p|json!({
+                "finiteCentreSheetMinimizers":[p.first,p.second],
                 "worldDirectionEnclosure":p.direction.map(|range|[range.low,range.high]),
                 "minimumSquaredSquareMetresEnclosure":[p.squared.low,p.squared.high],
                 "gapVersusExactThicknessSum":p.thickness.map(|order|if order==Ordering::Less{"less"}else{"greater"}),
                 "scope":"independently discovered finite vertices and directed opposing support cones; never authorizes boundary contact or load"
+            })),
+            "movingFeatureEnvelope":moving_feature_envelope.filter(|p|p.kind!="vertex-vertex").map(|p|json!({
+                "finiteCentreSheetFeaturePair":p.kind,"actualLocalFeatures":[p.first,p.second],
+                "featureParameters":[[p.parameters[0],p.parameters[1]],[p.parameters[2],p.parameters[3]]],
+                "worldDirectionEnclosure":p.direction.map(|range|[range.low,range.high]),
+                "minimumSquaredSquareMetresEnclosure":[p.squared.low,p.squared.high],
+                "gapVersusExactThicknessSum":p.thickness.map(|order|if order==Ordering::Less{"less"}else{"greater"}),
+                "scope":"independently solved finite projection or line-pair minima; no boundary or load authority"
             })),
             "strictMovingEnvelopeOverlap":strict_moving_overlap,
             "parallelThicknessEnvelope":thick.map(|p|json!({

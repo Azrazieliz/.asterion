@@ -1749,6 +1749,17 @@ continuation. No other branch is merged or changed.
   contact, face/edge nearest switches and load authority remain separate.
   Future source fixtures were not executed.
 
+- Changing-gap thick contact now also independently projects actual
+  moving vertices onto opposite finite edges and faces and solves
+  nonparallel finite edge pairs. The directed kernels prove that the
+  nearest points stay within the real feature bounds and that the
+  untouched corners support the derived direction throughout each
+  cell. This closes strict changing-gap separation/overlap in those
+  regimes without treating an infinite supporting plane or line as an
+  actual surface. Degenerate feature switches, exact moving boundary
+  contact and load verification stay separately governed. Future
+  source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
