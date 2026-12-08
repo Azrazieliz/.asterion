@@ -8,6 +8,201 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 
 const SCHEMA:&str="asterion.intervention-search-learning/1";
+
+// An observed cross-representation law is a candidate, not an authority.
+// Discover the numeric relationship from admitted native paired observations;
+// the anchor, role, type and permissible primary interval remain owner-authored.
+#[derive(Clone)]
+struct PairSample{primary:f64,alternate:Vec<f64>,work:String,episode:String,construction:bool}
+struct PairEvidence{primary_scope:Value,alternate_scope:Value,samples:Vec<PairSample>}
+type Pairs=BTreeMap<(String,String,String),PairEvidence>;
+fn exact_scope(scope:&Value)->bool{
+    ["role","semanticType","semanticAnchor","representation"].iter().all(|k|scope[*k].as_str().is_some_and(|s|!s.is_empty()))&&
+        ["unit","units"].iter().any(|k|scope[*k].as_str().is_some_and(|s|!s.is_empty()))&&
+        ["frame","coordinateFrame"].iter().any(|k|scope[*k].as_str().is_some_and(|s|!s.is_empty()))
+}
+fn same_anchor(a:&Value,z:&Value)->bool{
+    exact_scope(a)&&exact_scope(z)&&["role","semanticType","semanticAnchor"].iter().all(|k|a[*k]==z[*k])&&a["representation"]!=z["representation"]
+}
+fn coordinates(v:&Value)->Option<Vec<f64>>{
+    if let Ok(x)=real(v){return Some(vec![x]);}
+    let a=v.as_array().filter(|v|v.len()>=2&&v.len()<=16)?;
+    a.iter().map(|x|real(x).ok()).collect()
+}
+fn collect_pairs(pairs:&mut Pairs,native:&Value,variables:&[Value],catalog:&BTreeMap<String,&Value>,
+    occupied:&BTreeMap<&str,&Value>,work:&str,episode:&str,construction:bool,total:&mut u64,b:&mut Budget<'_>)->Result<()>{
+    let limit=b.limits.memory_bytes/4;
+    for (path,parameter) in catalog{
+        b.branch()?;
+        // Never learn over an existing explicitly authored correspondence.
+        if parameter.get("semanticAlignment").is_some(){continue;}
+        let Some(primary)=native.pointer(path).and_then(|v|real(v).ok())else{continue;};
+        let primary_scope=scope(native,path,b)?;
+        if !exact_scope(&primary_scope)||primary_scope["role"]!=parameter["role"]{continue;}
+        for row in variables{
+            b.branch()?;
+            if row["declaredMeasurement"]!=false||row["scopeMetadataConsistent"]!=true||row["unavailableInterventions"]!=0{continue;}
+            let alternate=operative::field(row,"path")?;
+            if !valid_pointer(alternate)||occupied.keys().any(|p|overlap(p,alternate)){continue;}
+            let Some(values)=native.pointer(alternate).and_then(coordinates)else{continue;};
+            let alternate_scope=scope(native,alternate,b)?;
+            if !same_anchor(&primary_scope,&alternate_scope){continue;}
+            let key=(path.clone(),alternate.to_owned(),operative::digest("native-observed-correspondence-scope/v1",&json!([primary_scope,alternate_scope,values.len()]))?);
+            if !pairs.contains_key(&key){
+                *total=total.checked_add(crate::native_program::value_bytes(&primary_scope,limit,0)?+
+                    crate::native_program::value_bytes(&alternate_scope,limit,0)?+path.len()as u64+alternate.len()as u64+512)
+                    .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: discovered correspondence frontier")?;
+            }
+            *total=total.checked_add((values.len()as u64)*8+work.len()as u64+episode.len()as u64+128)
+                .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: paired native observations")?;
+            let entry=pairs.entry(key).or_insert_with(||PairEvidence{primary_scope:primary_scope.clone(),alternate_scope:alternate_scope,samples:Vec::new()});
+            entry.samples.push(PairSample{primary,alternate:values,work:work.to_owned(),episode:episode.to_owned(),construction});
+        }
+    }Ok(())
+}
+fn near(a:f64,z:f64)->bool{
+    a.is_finite()&&z.is_finite()&&(a-z).abs()<=64.0*f64::EPSILON*a.abs().max(z.abs()).max(1.0)
+}
+fn interpolate(knots:&[(f64,f64)],v:f64,inverse:bool)->Option<f64>{
+    if knots.len()<2||!v.is_finite(){return None;}
+    for window in knots.windows(2){
+        let ((mut a,mut x),(mut z,mut y))=(window[0],window[1]);
+        if inverse{std::mem::swap(&mut a,&mut x);std::mem::swap(&mut z,&mut y);}
+        if v<a.min(z)||v>a.max(z){continue;}
+        let answer=x+(y-x)*((v-a)/(z-a));
+        return answer.is_finite().then_some(answer);
+    }None
+}
+fn monotone(knots:&[(f64,f64)])->bool{
+    if knots.len()<3{return false;}
+    let increasing=knots[1].1>knots[0].1;
+    knots.windows(2).all(|p|p[0].0.is_finite()&&p[0].1.is_finite()&&p[1].0.is_finite()&&p[1].1.is_finite()&&
+        p[0].0<p[1].0&&if increasing{p[0].1<p[1].1}else{p[0].1>p[1].1})
+}
+fn discover_correspondences(pairs:Pairs,catalog:&BTreeMap<String,&Value>,independent:&BTreeMap<String,String>,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    let mut accepted=Vec::new();
+    for ((path,alternate,_),row) in pairs{
+        b.branch()?;
+        let parameter=catalog.get(&path).ok_or("E_INTEGRITY: discovered correspondence primary")?;
+        let fit=row.samples.iter().filter(|s|s.construction).collect::<Vec<_>>();
+        let holdout=row.samples.iter().filter(|s|!s.construction).collect::<Vec<_>>();
+        let fit_groups=fit.iter().map(|s|independent.get(&s.work).cloned().ok_or("E_INTEGRITY: construction lineage")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+        let held_groups=holdout.iter().map(|s|independent.get(&s.work).cloned().ok_or("E_INTEGRITY: development lineage")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+        if fit_groups.len()<2||held_groups.len()<2||!fit_groups.is_disjoint(&held_groups){continue;}
+        let Some(width)=fit.first().map(|s|s.alternate.len())else{continue;};
+        if row.samples.iter().any(|s|s.alternate.len()!=width){continue;}
+        let mut laws=Vec::new();
+        for axis in 0..width{
+            b.charge((row.samples.len()as u64).saturating_mul(16),0)?;
+            let mut observed=fit.iter().map(|s|(s.primary,s.alternate[axis])).collect::<Vec<_>>();
+            observed.sort_by(|a,z|a.0.total_cmp(&z.0).then(a.1.total_cmp(&z.1)));
+            let mut knots:Vec<(f64,f64)>=Vec::new();let mut conflict=false;
+            for sample in observed{
+                if let Some(prior)=knots.last(){if prior.0==sample.0{
+                    if !near(prior.1,sample.1){conflict=true;break;}continue;
+                }}
+                knots.push(sample);
+            }
+            if conflict||!monotone(&knots)||knots[0].0>real(&parameter["minimum"])?||knots.last().unwrap().0<real(&parameter["maximum"])?{continue;}
+            // Held-out groups must actually exercise interpolation, not just
+            // duplicate construction endpoints. Do not extrapolate or infer
+            // semantic identity from a coincidentally matching value.
+            let mut interior=false;let mut valid=true;
+            for sample in &holdout{
+                b.charge(knots.len()as u64,0)?;
+                if !knots.iter().any(|k|k.0==sample.primary){interior=true;}
+                if !interpolate(&knots,sample.primary,false).is_some_and(|v|near(v,sample.alternate[axis]))||
+                    !interpolate(&knots,sample.alternate[axis],true).is_some_and(|v|near(v,sample.primary)){valid=false;break;}
+            }
+            if valid&&interior{laws.push((axis,knots));}
+        }
+        // Competing vector coordinates are ambiguous, not an arbitrary tie.
+        if laws.len()!=1{continue;}
+        let (axis,knots)=laws.pop().unwrap();
+        let evidence=row.samples.iter().map(|s|s.episode.clone()).collect::<BTreeSet<_>>();
+        accepted.push(json!({"path":path,"alternatePath":alternate,"parameterDigest":parameter_digest(parameter)?,
+            "primaryScope":row.primary_scope,"alternateScope":row.alternate_scope,"width":width,"axis":axis,
+            "knots":knots,"constructionGroups":fit_groups,"developmentGroups":held_groups,"episodes":evidence,
+            "observedCorrespondenceOnly":true,"independentAcceptance":false}));
+    }
+    // A native field must not be co-mutated by two competing learned laws.
+    let mut counts=BTreeMap::new();for row in &accepted{
+        *counts.entry(operative::field(row,"alternatePath")?.to_owned()).or_insert(0usize)+=1;
+    }
+    accepted.retain(|row|row["alternatePath"].as_str().is_some_and(|path|counts.get(path)==Some(&1)));
+    Ok(accepted)
+}
+fn learned_knots(row:&Value)->Result<Vec<(f64,f64)>>{
+    let knots=row["knots"].as_array().filter(|a|a.len()>=3).ok_or("E_TYPE: discovered monotone law")?.iter()
+        .map(|pair|{if pair.as_array().is_none_or(|a|a.len()!=2){return Err("E_TYPE: learned knot".into());}Ok((real(&pair[0])?,real(&pair[1])?))})
+        .collect::<Result<Vec<_>>>()?;
+    if !monotone(&knots){return Err("E_EVIDENCE: noninvertible discovered correspondence".into());}Ok(knots)
+}
+fn active_correspondences<'a>(native:&Value,parameter:&Value,learned:&'a Value,b:&mut Budget<'_>)->Result<Vec<&'a Value>>{
+    if learned["schema"]!=SCHEMA||learned["state"]!="candidate-search-allocation"||parameter.get("semanticAlignment").is_some(){return Ok(Vec::new());}
+    let mut rows=Vec::new();let primary=operative::field(parameter,"path")?;
+    let digest=parameter_digest(parameter)?;
+    for row in learned["correspondences"].as_array().into_iter().flatten(){
+        b.branch()?;
+        if row["path"]!=primary||row["parameterDigest"]!=digest||row["observedCorrespondenceOnly"]!=true||
+            !same_anchor(&row["primaryScope"],&row["alternateScope"])||row["primaryScope"]["role"]!=parameter["role"]{continue;}
+        let alternate=operative::field(row,"alternatePath")?;
+        if !valid_pointer(alternate)||overlap(primary,alternate){return Err("E_SCOPE: learned correspondence overlaps primary".into());}
+        if native.pointer(alternate).is_none()||scope(native,alternate,b)?!=row["alternateScope"]{continue;}
+        if native.pointer(primary).is_some()&&scope(native,primary,b)?!=row["primaryScope"]{continue;}
+        let fit=strings(&row["constructionGroups"])?;let held=strings(&row["developmentGroups"])?;
+        if fit.len()<2||held.len()<2||!fit.is_disjoint(&held){return Err("E_EVIDENCE: discovered law lacks independent development observations".into());}
+        if rows.iter().any(|prior:&&Value|prior["alternatePath"]==alternate){return Err("E_AMBIGUOUS: competing learned coordinate laws".into());}
+        rows.push(row);
+    }Ok(rows)
+}
+
+// Called only with the Methodology's actual retained owned profile in the
+// production closure. The independent learning release path is unchanged.
+pub(super) fn mutate_with_learning(native:&Value,parameter:&Value,random:&Value,learned:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if parameter.get("semanticAlignment").is_some(){return mutate_aligned(native,parameter,random,b);}
+    let path=operative::field(parameter,"path")?;
+    let active=active_correspondences(native,parameter,learned,b)?;
+    let refuse=|state:&str|json!({"native":native,"trace":{"kind":"owned-native-parameter-mutation","parameter":parameter["role"],"path":path,"applied":false,"state":state}});
+    let mut old=native.pointer(path).and_then(|v|real(v).ok());
+    if native.pointer(path).is_some()&&old.is_none(){return Ok(refuse("native-numeric-parameter-unavailable"));}
+    for row in &active{
+        let alternate=operative::field(row,"alternatePath")?;
+        let Some(values)=native.pointer(alternate).and_then(coordinates)else{return Ok(refuse("learned-correspondence-unavailable"));};
+        let axis=usize::try_from(row["axis"].as_u64().ok_or("E_TYPE: discovered axis")?)?;
+        if row["width"].as_u64()!=Some(values.len()as u64)||axis>=values.len(){return Ok(refuse("learned-correspondence-shape-conflict"));}
+        let knots=learned_knots(row)?;b.charge(knots.len()as u64,0)?;
+        let Some(x)=interpolate(&knots,values[axis],true)else{return Ok(refuse("learned-correspondence-outside-observed-domain"));};
+        if old.is_some_and(|v|!near(v,x)){return Ok(refuse("learned-correspondence-conflict"));}
+        if old.is_none(){old=Some(x);}
+    }
+    let Some(old)=old else{return Ok(refuse("native-numeric-parameter-unavailable"));};
+    let draw=real(random)?;if !(0.0..=1.0).contains(&draw){return Err("E_RANGE: bounded mutation draw".into());}
+    let lower=real(&parameter["minimum"])?;let upper=real(&parameter["maximum"])?;
+    if lower>=upper{return Err("E_RANGE: authored mutation interval".into());}
+    let new=match parameter["mode"].as_str(){Some("resample")=>lower+(upper-lower)*draw,
+        Some("offset")=>(old+real(&parameter["maximumStep"])?*(2.0*draw-1.0)).clamp(lower,upper),
+        _=>return Err("E_TYPE: authored native parameter mutation law".into())};
+    if !new.is_finite()||new<lower||new>upper{return Err("E_NUMERIC: learned coordinate escaped authored interval".into());}
+    let extent=crate::native_program::value_bytes(native,b.limits.memory_bytes,0)?;
+    if extent>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: atomic learned native parameter patch".into());}
+    let mut output=native.clone();let mut changes=Vec::new();
+    if let Some(primary)=output.pointer_mut(path){*primary=json!(new);}
+    for row in active{
+        b.branch()?;let alternate=operative::field(row,"alternatePath")?;
+        let knots=learned_knots(row)?;b.charge(knots.len()as u64,0)?;
+        let Some(value)=interpolate(&knots,new,false)else{return Ok(refuse("learned-correspondence-outside-observed-domain"));};
+        if !interpolate(&knots,value,true).is_some_and(|x|near(x,new)){return Ok(refuse("learned-correspondence-inverse-conflict"));}
+        let target=output.pointer_mut(alternate).ok_or("E_INTEGRITY: discovered representation disappeared")?;
+        let before=target.clone();
+        if let Some(values)=target.as_array_mut(){values[usize::try_from(row["axis"].as_u64().unwrap())?]=json!(value);}else{*target=json!(value);}
+        changes.push(json!({"path":alternate,"before":before,"after":target,"lawDigest":operative::digest("native-learned-correspondence/v1",row)?,"episodes":row["episodes"]}));
+    }
+    Ok(json!({"native":output,"trace":{"kind":"owned-native-parameter-mutation","parameter":parameter["role"],"path":path,
+        "before":old,"after":new,"interval":[lower,upper],"law":parameter["mode"],"applied":true,
+        "learnedCorrespondences":changes,"independentAcceptance":false}}))
+}
+
 fn strings(value:&Value)->Result<BTreeSet<String>>{
     value.as_array().ok_or("E_EVIDENCE: exact operational provenance groups")?.iter()
         .map(|v|v.as_str().filter(|v|!v.is_empty()).map(str::to_owned)
@@ -285,6 +480,7 @@ pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value
     let records=evidence.as_array().filter(|rows|rows.len()>=2&&rows.len()<=64)
         .ok_or("E_PENDING: at least two actual operational experiment episodes")?;
     let mut scopes=BTreeMap::<(String,String),Response>::new();
+    let mut pairs=Pairs::new();
     let mut episodes=BTreeSet::new();
     // Retain every admitted observation. Later stages and provenance aliases
     // are joined into connected work components rather than being dropped:
@@ -323,7 +519,9 @@ pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value
             b.branch()?;
             let Some(discovery)=frontier(candidate)else{continue;};
             let lattice=operative::field(discovery,"latticeDigest")?;
-            for row in discovery["variables"].as_array().ok_or("E_EVIDENCE: complete discovered native variable rows")?{
+            let variables=discovery["variables"].as_array().ok_or("E_EVIDENCE: complete discovered native variable rows")?;
+            collect_pairs(&mut pairs,&candidate["native"],variables,&catalog,&by_path,&work,root,stats["partition"]=="construction",&mut total,b)?;
+            for row in variables{
                 b.branch()?;
                 let path=operative::field(row,"path")?;
                 let Some(parameter)=by_path.get(path)else{continue;};
@@ -385,6 +583,7 @@ pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value
         let id=operative::digest("intervention-independent-work-component/v1",&json!(works))?;
         for work in works{independent.insert(work.clone(),id.clone());}
     }
+    let correspondences=discover_correspondences(pairs,&catalog,&independent,b)?;
     let mut observed_components=BTreeSet::new();
     let mut candidates=Vec::new();
     let mut rejected=Vec::new();
@@ -421,19 +620,19 @@ pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value
         }
     }
     let withdrawal=previous["schema"]==SCHEMA&&previous["state"]=="candidate-search-allocation"&&
-        previous["parameters"].as_array().is_some_and(|rows|!rows.is_empty())&&candidates.is_empty();
-    if candidates.is_empty()&&!withdrawal{
+        (previous["parameters"].as_array().is_some_and(|rows|!rows.is_empty())||previous["correspondences"].as_array().is_some_and(|rows|!rows.is_empty()))&&candidates.is_empty()&&correspondences.is_empty();
+    if candidates.is_empty()&&correspondences.is_empty()&&!withdrawal{
         return Ok(json!({"schema":SCHEMA,"state":"insufficient-independent-work-evidence",
-            "parameters":[],"rejected":rejected,"episodes":episodes,"independentWorkCount":observed_components.len(),
+            "parameters":[],"correspondences":[],"rejected":rejected,"episodes":episodes,"independentWorkCount":observed_components.len(),
             "canonicalMutation":false,"independentAcceptance":false}));
     }
     let mut result=json!({"schema":SCHEMA,"state":"candidate-search-allocation",
-        "parameters":candidates,"rejected":rejected,"episodes":episodes,"independentWorkCount":observed_components.len(),
+        "parameters":candidates,"correspondences":correspondences,"rejected":rejected,"episodes":episodes,"independentWorkCount":observed_components.len(),
         "previousDigest":operative::digest("native-search-learning-prior/v1",previous)?,
         "canonicalMutation":false,"independentAcceptance":false,
         "meaning":"operational search-allocation hypothesis; not artistic score or causal authority"});
     // A repeat observation is not a new competence revision.
-    if previous["parameters"]==result["parameters"]&&previous["rejected"]==result["rejected"]{
+    if previous["parameters"]==result["parameters"]&&previous["rejected"]==result["rejected"]&&previous["correspondences"]==result["correspondences"]{
         result["state"]=json!("unchanged");
     }
     crate::native_program::value_bytes(&result,limit,0)?;
@@ -460,6 +659,9 @@ pub(super) fn eligible(native:&Value,parameters:&Value,learned:&Value,b:&mut Bud
         let Some(actual)=actual else{continue;};
         if row["scope"]!=actual||row["scopeDigest"]!=operative::digest("native-search-scope/v1",&actual)?{continue;}
         selected.insert(path.to_owned());
+    }
+    for(path,parameter)in &catalog{
+        if !active_correspondences(native,parameter,learned,b)?.is_empty(){selected.insert(path.clone());}
     }
     let mut result=Vec::new();
     for(index,row)in parameters.as_array().ok_or("E_TYPE: authored parameters")?.iter().enumerate(){
