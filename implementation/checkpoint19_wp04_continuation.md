@@ -2843,3 +2843,9 @@ state reproduce the last retained replay row. An authored source fixture
 checks altered phase bytes and reopening after an actual source-force
 change. This is source-integrity admission, not deferred runtime fault
 qualification.
+
+The resumed hybrid check also rebinds each retained flight-window entry
+to the signed or independently derived initial phase (or its prior
+replayed phase), and the exit to the actual certified path or its
+explicit terminal post-impact receipt. Matching cursor bits alone cannot
+hide a changed retained derivative.

@@ -343,6 +343,24 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
                         ||last["integration"]["sourceClock"]["end"]!=actual["end"]{
                         return Err("E_BINDING: exact restored hybrid replay frame does not cover its actual signed clock".into());
                     }
+                    let from=&first["continuousVerification"]["path"];
+                    let to=&last["continuousVerification"]["path"];
+                    for (axis,(initial_q,initial_v)) in initial[..n].iter().zip(&initial[n..]).enumerate(){
+                        b.charge(64,c)?;
+                        let (entry_q,entry_v)=if index==0{(*initial_q,*initial_v)}else{
+                            let old=&previous[index-1]["state"];
+                            (real(&old["coordinates"][axis])?,real(&old["velocity"][axis])?)
+                        };
+                        let outgoing=if let Some(impact)=super::optional(&last["integration"],"terminalContactImpact"){
+                            &impact["actualPostImpactVelocity"][axis]
+                        }else{&to["endVelocity"][axis]};
+                        if real(&from["startCoordinates"][axis])?.to_bits()!=entry_q.to_bits()||
+                            real(&from["startVelocity"][axis])?.to_bits()!=entry_v.to_bits()||
+                            real(&to["endCoordinates"][axis])?.to_bits()!=real(&frame["state"]["coordinates"][axis])?.to_bits()||
+                            real(outgoing)?.to_bits()!=real(&frame["state"]["velocity"][axis])?.to_bits(){
+                            return Err("E_BINDING: staged native hybrid replay loses its exact incoming or outgoing phase incidence".into());
+                        }
+                    }
                 }
                 frames.push(copy(frame,b,c)?);
             }
