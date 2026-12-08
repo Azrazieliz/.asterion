@@ -528,6 +528,10 @@ pub(crate) fn operator_tile_proposal(op:&str,args:&[&Tensor],attrs:&Value,argume
 /// original f64 reduction. File attributes never enable these controls.
 #[derive(Clone,Copy)]
 pub(crate) struct ReductionControls(pub [f64;4]);
+/// A split reduction cannot inherit a full-tensor INT8 calibration.
+pub(crate) fn split_operator_proposal(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upstream:Option<&[f64]>,expected:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f32>>>{
+    checked_tile(op,args,attrs,argument,upstream,expected,true,None,None,b,c)
+}
 pub(crate) fn reduction_tile_proposal(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upstream:Option<&[f64]>,expected:&[f64],controls:ReductionControls,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f32>>>{
     if !matches!(op,"rms_norm"|"group_norm"|"softmax"|"attention"){return Err("E_INVARIANT: streamed global reduction tile".into());}
     checked_tile(op,args,attrs,argument,upstream,expected,false,None,Some(controls),b,c)

@@ -34,7 +34,7 @@ fn statistics(op:&str,start:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Value,p:
     if op=="group_norm"{for k in 0..width{if k%4096==0{b.charge(1,c)?;}mean+=p.get(0,base+k,b,c)?;}mean/=width as f64;}
     count_work(width,24,b,c)?;
     for k in 0..width{let x=p.get(0,base+k,b,c)?;variance+=(x-mean).powi(2);}variance/=width as f64;
-    let epsilon=number(attrs,"epsilon",if op=="group_norm"{1e-5}else{1e-6})?;let inverse=1.0/libm::sqrt(variance+epsilon);
+    let epsilon=number(attrs,"epsilon",if op=="group_norm"{1e-5}else{1e-6})?;let denominator=libm::sqrt(variance+epsilon);let inverse=1.0/denominator;
     let mut dot=0.0;let mut weighted=0.0;
     if let Some(g)=gi{
         for k in 0..width{let index=base+k;let x=p.get(0,index,b,c)?;let grad=p.get(g,index,b,c)?;
@@ -42,7 +42,7 @@ fn statistics(op:&str,start:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Value,p:
             if op=="group_norm"{dot+=grad*scale;weighted+=grad*scale*(x-mean)*inverse;}else{dot+=grad*scale*x;}
         }dot/=width as f64;weighted/=width as f64;
     }
-    let control=if op=="group_norm"{[mean,inverse,dot,weighted]}else{[inverse,dot,0.0,0.0]};
+    let control=if op=="group_norm"{[mean,inverse,if gi.is_some(){dot}else{denominator},weighted]}else{[inverse,dot,denominator,0.0]};
     Ok((control,row,width-start%width,spatial))
 }
 fn stat_key(op:&str,start:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Value)->Result<(usize,usize,usize)>{
@@ -64,10 +64,10 @@ fn stat_tile(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[usize],attr
             "rms_norm"=>{let width=*s[0].last().ok_or("E_MODEL: RMS width")?;let scale=p.get(1,i%width,b,c)?;w.push(scale as f32);
                 // Forward reference divides rather than multiplying by its
                 // rounded reciprocal; the publication uses the global oracle.
-                expected.push(value*control[0]*scale);dx.push(upstream*scale*control[0]-value*control[1]*control[0].powi(3));dw.push(upstream*value*control[0]);},
+                expected.push(value/control[2]*scale);dx.push(upstream*scale*control[0]-value*control[1]*control[0].powi(3));dw.push(upstream*value*control[0]);},
             "group_norm"=>{let channel=i/spatial%s[0][1];let scale=p.get(1,channel,b,c)?;let z=p.get(2,channel,b,c)?;
                 w.push(scale as f32);bias.push(z as f32);let normalized=(value-control[0])*control[1];
-                expected.push(normalized*scale+z);dx.push(control[1]*(upstream*scale-control[2]-normalized*control[3]));dw.push(upstream*normalized);db.push(upstream);},
+                expected.push(if gi.is_none(){(value-control[0])/control[2]*scale+z}else{normalized*scale+z});dx.push(control[1]*(upstream*scale-control[2]-normalized*control[3]));dw.push(upstream*normalized);db.push(upstream);},
             _=>return Err("E_INVARIANT: global reduction tile".into())
         }
     }
@@ -76,10 +76,9 @@ fn stat_tile(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[usize],attr
     if op=="group_norm"{local["groups"]=json!(1);args.push(Tensor::new(vec![n],bias)?);}
     let refs=args.iter().collect::<Vec<_>>();
     if gi.is_none(){
-        let mut stats=Stats::default();
-        // Reuse the exact original per-lane forward algebra for publication;
-        // independently verified GPU finalization may differ only by policy.
-        for (i,v) in expected.iter_mut().enumerate(){*v=forward_scalar(op,start+i,s,shape,attrs,p,&mut stats,b,c)?as f64;}
+        // The global reference has already been calculated in original reduction
+        // order. Compare at the exact f32 publication boundary.
+        for v in &mut expected{*v=(*v as f32)as f64;}
         let actual=device::reduction_tile_proposal(op,&refs,&local,None,None,&expected,ReductionControls(control),b,c)?;
         let result=actual.unwrap_or_else(||expected.iter().map(|v|*v as f32).collect());Ok(Some((n,result)))
     }else{
@@ -160,15 +159,15 @@ fn convolution_tile(op:&str,start:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Va
         let take=(total.max(1)-base).min(cap);
         b.with_live_scope(|b|{
             b.reserve((take as u64).checked_mul(96).ok_or("E_LIMIT: convolution split buffers")?)?;
-            let mut x=Vec::with_capacity(take);let mut w=Vec::with_capacity(take);
+            let mut x=Vec::with_capacity(take);let mut w=Vec::with_capacity(take);let mut valid=Vec::with_capacity(take);
             for term in base..base+take{b.charge(1,c)?;
-                if total==0{x.push(0.0);w.push(p.get(1,channel*ks,b,c)?as f32);continue;}
+                if total==0{valid.push(false);x.push(0.0);w.push(p.get(1,channel*ks,b,c)?as f32);continue;}
                 let ch=term/inner;let k=term%inner;
                 if !transposed{
-                    let src=conv_source(&coord,&coordinates(k,kernel),&stride,&pad,input);
+                    let src=conv_source(&coord,&coordinates(k,kernel),&stride,&pad,input);valid.push(src.is_some());
                     x.push(if let Some(src)=src{p.get(0,(batch*ic+ch)*ins+offset(&src,&is),b,c)?as f32}else{0.0});
                     w.push(p.get(1,(channel*ic+ch)*ks+k,b,c)?as f32);
-                }else{let mut src=coordinates(k,&sizes);for axis in 0..src.len(){src[axis]+=lower[axis];}
+                }else{valid.push(true);let mut src=coordinates(k,&sizes);for axis in 0..src.len(){src[axis]+=lower[axis];}
                     let kc=src.iter().enumerate().map(|(a,v)|coord[a]+pad[a]-v*stride[a]).collect::<Vec<_>>();
                     x.push(p.get(0,(batch*ic+ch)*ins+offset(&src,&is),b,c)?as f32);w.push(p.get(1,(ch*oc+channel)*ks+offset(&kc,&kstr),b,c)?as f32);}
             }
@@ -177,13 +176,13 @@ fn convolution_tile(op:&str,start:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Va
             let mut args=vec![&a,&weight];if let Some(bias)=&bt{args.push(bias);}
             if gi.is_none(){
                 let mut exact=bt.as_ref().map_or(0.0,|t|t.values[0]as f64);let mut partial=exact as f32;
-                for i in 0..take{if transposed{let z=a.values[i]*weight.values[i];partial+=z;scatter+=z;}else{let z=a.values[i]as f64*weight.values[i]as f64;exact+=z;sum+=z;}}
+                for i in 0..take{if transposed{let z=a.values[i]*weight.values[i];partial+=z;if valid[i]{scatter+=z;}}else{let z=a.values[i]as f64*weight.values[i]as f64;exact+=z;if valid[i]{sum+=z;}}}
                 let expected=[if transposed{partial as f64}else{exact}];
-                let _actual=device::operator_tile_proposal(op,&args,&local,None,None,&expected,None,b,c)?;
+                let _actual=device::split_operator_proposal(op,&args,&local,None,None,&expected,b,c)?;
             }else{
                 for arg in 0..args.len(){if mapping[arg].is_none()||arg==2&&base!=0{continue;}let expected=match arg{0=>weight.values.iter().map(|v|upstream*(*v as f64)).collect::<Vec<_>>(),
                     1=>a.values.iter().map(|v|upstream*(*v as f64)).collect(),2=>vec![upstream],_=>unreachable!()};
-                    let _actual=device::operator_tile_proposal(op,&args,&local,Some(arg),Some(&[upstream]),&expected,None,b,c)?;
+                    let _actual=device::split_operator_proposal(op,&args,&local,Some(arg),Some(&[upstream]),&expected,b,c)?;
                 }
             }Ok(())
         })?;
@@ -193,17 +192,15 @@ fn convolution_tile(op:&str,start:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Va
     // transposed convolution's mandated f32 scatter rounding.
     let result=if transposed{scatter}else{sum as f32};if !result.is_finite(){return Err("E_NUMERIC: split convolution result".into());}Ok(Some((1,vec![result])))
 }
-pub(super) fn forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Value,p:&mut Pages<'_>,stats:&mut Stats,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Vec<f32>)>>{
+pub(super) fn forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],shape:&[usize],attrs:&Value,p:&mut Pages<'_>,cache:&mut ReductionCache,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Vec<f32>)>>{
     if !b.acceleration.has_device_route(op,"forward"){return Ok(None);}
     b.with_live_scope(|b|{
-        let mut cache=ReductionCache::default();
-        // Share the forward reduction cache across output windows when
-        // falling back to exact reference values.
+        // Share global statistics across successive output windows.
         match op{
-            "rms_norm"|"group_norm"|"softmax"=>stat_tile(op,start,count,s,shape,attrs,p,None,&[],&mut cache,b,c),
-            "attention"=>attention_tile(start,count,s,attrs,p,None,&[],&mut cache,b,c),
+            "rms_norm"|"group_norm"|"softmax"=>stat_tile(op,start,count,s,shape,attrs,p,None,&[],cache,b,c),
+            "attention"=>attention_tile(start,count,s,attrs,p,None,&[],cache,b,c),
             "conv"|"conv_transpose"=>convolution_tile(op,start,s,shape,attrs,p,None,&[],b,c),
-            _=>{let _=stats;Ok(None)}
+            _=>Ok(None)
         }
     })
 }

@@ -278,7 +278,7 @@ pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
         let mut record=records[0].clone();record["shape"]=json!(expected);return Ok(record);
     }
     let refs=records.iter().collect::<Vec<_>>();let mut pages=Pages::new(store,&refs,b,c)?;
-    b.reserve(32<<10)?;let mut stats=Stats::default();
+    b.reserve(32<<10)?;let mut stats=Stats::default();let mut split_cache=split_tiles::ReductionCache::default();
     let mut reference_work=0u64;let mut reference_ns=0u64;
     let result=store.write_f32_blocks(expected,&mut |start,n,b,c|{
         let mut values=Vec::new();values.try_reserve_exact(n)?;
@@ -296,7 +296,7 @@ pub(crate) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
                 if let Some((take,mut tile))=operator_tiles::forward(op,index,n-values.len(),&s,expected,attrs,&mut pages,b,c)?{
                     if take==0||tile.len()!=take{return Err("E_INVARIANT: bounded operator tile progress".into());}values.append(&mut tile);continue;
                 }
-                if let Some((take,mut tile))=split_tiles::forward(op,index,n-values.len(),&s,expected,attrs,&mut pages,&mut stats,b,c)?{
+                if let Some((take,mut tile))=split_tiles::forward(op,index,n-values.len(),&s,expected,attrs,&mut pages,&mut split_cache,b,c)?{
                     if take==0||tile.len()!=take{return Err("E_INVARIANT: split operator tile progress".into());}values.append(&mut tile);continue;
                 }
             }
