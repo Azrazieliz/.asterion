@@ -96,16 +96,102 @@ impl<'a> Scope<'a>{
         "projection":"perspective","minimumScreenMarginPixels":self.margin,"geometryOnly":true,
         "movingCameraEyeBound":self.dolly.is_some()})}
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum AlphaSupport{Solid,Hidden,Unresolved}
+#[derive(Clone,Copy)]
+enum BoundAlpha{Solid,Threshold{factor:f64,texture:[f64;2],cutoff:f64}}
+fn exact_texture_alpha(texture:&Value,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
+    if texture.get("resource").is_some()||texture.get("bytes").is_some(){return Ok([0.,1.]);}
+    let mut extrema=[255u8,0u8];
+    let mut record=|a:u8|{extrema[0]=extrema[0].min(a);extrema[1]=extrema[1].max(a);};
+    if let Some(shape)=texture["shape"].as_array().filter(|v|v.len()==3){
+        let channels=size(&shape[2])?;
+        let pixels=size(&shape[0])?.checked_mul(size(&shape[1])?).filter(|v|*v>0).ok_or("E_LIMIT: actual texture alpha extent")?;
+        let extent=pixels.checked_mul(channels).ok_or("E_LIMIT: actual texture alpha channel incidence")?;
+        let values=texture["values"].as_array().filter(|v|v.len()==extent).ok_or("E_SHAPE: complete actual native texture color samples")?;
+        if matches!(channels,1|3){return Ok([1.,1.]);}
+        if channels!=4{return Err("E_SHAPE: actual native texture RGB or RGBA".into());}
+        for pixel in values.chunks_exact(4){
+            b.charge(8,c)?;
+            let a=real(&pixel[3])?;
+            if !(0. ..=255.).contains(&a)||a.fract()!=0.{return Err("E_RANGE: exact native HWC alpha octet".into());}
+            record(a as u8);
+        }
+    }else if let Some(rows)=texture.get("rgba").unwrap_or(texture).as_array().filter(|v|!v.is_empty()){
+        let width=rows[0].as_array().map(Vec::len).filter(|v|*v>0).ok_or("E_SHAPE: actual native alpha rows")?;
+        let byte_values=texture["dtype"]=="u8";
+        let maximum=if byte_values{255.}else{1.};
+        for row in rows{
+            for pixel in row.as_array().filter(|v|v.len()==width).ok_or("E_SHAPE: complete native RGBA alpha row")?{
+                b.charge(12,c)?;
+                let a=real(pixel.as_array().filter(|v|v.len()==4).ok_or("E_SHAPE: actual inline RGBA texture sample")?.get(3)
+                    .ok_or("E_SHAPE: actual alpha value")?)?;
+                if !(0. ..=maximum).contains(&a){return Err("E_RANGE: actual native texture alpha sample".into());}
+                record((a*if byte_values{1.}else{255.}).round()as u8);
+            }
+        }
+    }else{return Ok([0.,1.]);}
+    // The renderer uses convex sampling/mipmap averages of actual alpha.
+    Ok(extrema.map(|v|f64::from(f32::from(v)/255.)))
+}
+fn alpha_source(material:&Value,b:&mut Budget,c:&AtomicBool)->Result<BoundAlpha>{
+    let gltf=material.get("gltf").filter(|v|v.is_object());
+    let scoped=gltf.unwrap_or(material);
+    if scoped["alphaMode"]!="MASK"{return Ok(BoundAlpha::Solid);}
+    let base=if gltf.is_some(){material.get("base_color").or_else(||scoped["pbrMetallicRoughness"].get("baseColorFactor"))}
+        else{material.get("baseColor").or_else(||material.get("base_color"))};
+    let factor=base.map_or(Ok(1.),|v|->Result<f64>{
+        let row=v.as_array().filter(|v|v.len()==4).ok_or("E_SHAPE: authored MASK base color")?;
+        let value=real(&row[3])?;
+        if !(0. ..=1.).contains(&value){return Err("E_RANGE: actual MASK base alpha".into());}
+        Ok(f64::from(value as f32))
+    })?;
+    let cutoff=scoped.get("alphaCutoff").map(real).transpose()?.unwrap_or(0.5);
+    if !(0. ..=f64::from(f32::MAX)).contains(&cutoff){return Err("E_RANGE: actual MASK alpha cutoff".into());}
+    let inline=if gltf.is_some(){material.get("texture_rgba")}else{material.get("baseTexture").or_else(||material.get("texture_rgba"))};
+    let texture=if let Some(inline)=inline{exact_texture_alpha(inline,b,c)?}
+        else if gltf.is_some()&&!scoped["pbrMetallicRoughness"]["baseColorTexture"].is_null(){[0.,1.]}
+        else{[1.,1.]};
+    Ok(BoundAlpha::Threshold{factor,texture,cutoff:f64::from(cutoff as f32)})
+}
+fn face_alpha(owner:&Value,face:usize,alpha:BoundAlpha,b:&mut Budget,c:&AtomicBool)->Result<AlphaSupport>{
+    let BoundAlpha::Threshold{factor,texture,cutoff}=alpha else{return Ok(AlphaSupport::Solid)};
+    let mut vertex=[1.;2];
+    let colors=owner.get("colors").filter(|v|!v.is_null()).and_then(|v|if v.is_object(){v.get("0")}else{Some(v)});
+    if let Some(colors)=colors{
+        let values=colors.as_array().ok_or("E_SHAPE: actual native vertex alpha rows")?;
+        let tri=owner["faces"].as_array().and_then(|v|v.get(face)).and_then(Value::as_array).filter(|v|v.len()==3)
+            .ok_or("E_BINDING: actual rendered triangle indices for native vertex alpha")?;
+        vertex=[1.,0.];
+        for index in tri{
+            b.charge(16,c)?;
+            let row=values.get(size(index)?).and_then(Value::as_array).filter(|v|v.len()==4)
+                .ok_or("E_BINDING: actual rendered vertex alpha source")?;
+            let alpha=real(&row[3])?;
+            if !(0. ..=1.).contains(&alpha){return Err("E_RANGE: actual native vertex alpha".into());}
+            let alpha=f64::from(alpha as f32);
+            vertex[0]=vertex[0].min(alpha);vertex[1]=vertex[1].max(alpha);
+        }
+    }
+    let low=factor*vertex[0]*texture[0];let high=factor*vertex[1]*texture[1];
+    // Widen for binary32 interpolation, filter and mipmap rounding.
+    let round=0.005+32.*f64::from(f32::EPSILON);
+    Ok(if high+round<cutoff{AlphaSupport::Hidden}else if low-round>=cutoff{AlphaSupport::Solid}else{AlphaSupport::Unresolved})
+}
 /// Rebind each actual collision triangle to its rendered source
 /// material slot. Filter only a proved whole-face native MASK gate:
-/// arbitrary alpha texture cutouts remain geometric-only evidence.
-pub(super) struct MaskTimeline<'a>{tracks:Vec<Option<&'a [Value]>>,changes:Vec<bool>}
+/// heterogeneous/undecoded alpha support stays unresolved unless the
+/// complete admitted material envelope is on one side of the cutoff.
+pub(super) struct MaskTimeline<'a>{tracks:Vec<Option<&'a [Value]>>,changes:Vec<bool>,alpha:Vec<AlphaSupport>}
 impl<'a> MaskTimeline<'a>{
     pub(super) fn read(timeline:&'a Value,appearance:&'a Value,geometry:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let authored=&timeline["materialChannels"];
-        let Some(channels)=authored["channels"].as_array()else{return Ok(None);};
-        if !channels.iter().any(|row|row["property"]=="surface-visibility"){return Ok(None);}
-        let original=authored["times"].as_array().filter(|v|v.len()==times.len()).ok_or("E_CLOCK: signed material visibility shares the actual path clock")?;
+        let channels=authored["channels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let changing=channels.iter().any(|row|row["property"]=="surface-visibility");
+        let material_scope=appearance["materials"].as_array().is_some_and(|rows|rows.iter().any(|row|
+            row["alphaMode"]=="MASK"||row["gltf"]["alphaMode"]=="MASK"));
+        if !changing&&!material_scope{return Ok(None);}
+        let original=if changing{authored["times"].as_array().filter(|v|v.len()==times.len()).ok_or("E_CLOCK: signed material visibility shares the actual path clock")?.as_slice()}else{&[]};
         for (one,two) in original.iter().zip(times){
             b.charge(32,c)?;
             if super::cmp(super::ratio(one)?,super::ratio(two)?)!=std::cmp::Ordering::Equal{
@@ -114,6 +200,8 @@ impl<'a> MaskTimeline<'a>{
         }
         let materials=appearance["materials"].as_array().ok_or("E_BINDING: actual native material authority for typed visibility")?;
         let components=appearance["components"].as_array().ok_or("E_BINDING: actual native face/material authority for typed visibility")?;
+        b.reserve(bytes(materials.len(),128)?)?;
+        let alpha_sources=materials.iter().map(|m|alpha_source(m,b,c)).collect::<Result<Vec<_>>>()?;
         let mut curves=BTreeMap::new();let mut applicable=BTreeSet::new();
         b.reserve(bytes(times.len(),std::mem::size_of::<bool>())?)?;
         let mut changes=vec![false;times.len()];
@@ -147,6 +235,8 @@ impl<'a> MaskTimeline<'a>{
         let triangles=geometry["triangles"].as_array().ok_or("E_BINDING: actual collision face universe for visibility masks")?;
         b.reserve(bytes(triangles.len(),std::mem::size_of::<Option<&[Value]>>())?)?;
         let mut tracks=Vec::new();tracks.try_reserve_exact(triangles.len())?;
+        b.reserve(bytes(triangles.len(),std::mem::size_of::<AlphaSupport>())?)?;
+        let mut alpha=Vec::new();alpha.try_reserve_exact(triangles.len())?;
         for triangle in triangles{
             b.charge(24,c)?;
             let source=&triangle["source"];
@@ -159,6 +249,8 @@ impl<'a> MaskTimeline<'a>{
                 &owner["faceMaterials"].as_array().filter(|v|v.len()==count).ok_or("E_BINDING: complete actual face material assignment")?[face]
             };
             let target=optional_material(material)?;
+            let bound=if let Some(slot)=target{*alpha_sources.get(slot).ok_or("E_BINDING: actual alpha material slot")?}else{BoundAlpha::Solid};
+            alpha.push(face_alpha(owner,face,bound,b,c)?);
             let curve=target.and_then(|slot|curves.get(&(name,slot)).map(|&keys|(slot,keys)));
             if let Some((slot,_))=curve{
                 if applicable.insert((name,slot)){b.reserve(144)?;}
@@ -166,11 +258,15 @@ impl<'a> MaskTimeline<'a>{
             tracks.push(curve.map(|(_,keys)|keys));
         }
         if applicable.len()!=curves.len(){return Err("E_BINDING: a spatial mask curve has no actual admitted rendered face".into());}
-        Ok(Some(Self{tracks,changes}))
+        Ok(Some(Self{tracks,changes,alpha}))
     }
-    fn hidden(&self,face:usize,key:usize)->bool{
-        self.tracks.get(face).and_then(|v|*v).and_then(|keys|keys.get(key)).is_some_and(|v|v[0]==0.)
+    fn alpha(&self,face:usize,key:usize)->AlphaSupport{
+        if self.tracks.get(face).and_then(|v|*v).and_then(|keys|keys.get(key)).is_some_and(|v|v[0]==0.){
+            return AlphaSupport::Hidden;
+        }
+        self.alpha.get(face).copied().unwrap_or(AlphaSupport::Unresolved)
     }
+    fn hidden(&self,face:usize,key:usize)->bool{self.alpha(face,key)==AlphaSupport::Hidden}
 }
 fn optional_material(value:&Value)->Result<Option<usize>>{if value.is_null(){Ok(None)}else{Ok(Some(size(value)?))}}
 #[derive(Clone,Copy,PartialEq,Eq)]
@@ -248,12 +344,15 @@ fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:
         let y=Range::exact(scope.camera.height*0.5).sub(scale.mul(dot(offset,up)).div(depth));
         if !x.defined||!y.defined||x.low<=scope.margin||x.high>=scope.camera.width-scope.margin
             ||y.low<=scope.margin||y.high>=scope.camera.height-scope.margin{return Ok(ResultCell::Unknown);}
-        let mut complete=true;
+        let mut complete=!masks.is_some_and(|(m,key)|m.alpha(scope.target,key)!=AlphaSupport::Solid);
         for (i,triangle) in scope.triangles.iter().enumerate(){
-            if i==scope.target||masks.is_some_and(|(m,key)|m.hidden(i,key)){continue;}
+            let alpha=masks.map_or(AlphaSupport::Solid,|(m,key)|m.alpha(i,key));
+            if i==scope.target||alpha==AlphaSupport::Hidden{continue;}
             b.charge(192,c)?;
             match ray_against(eye,p,triangle.map(|v|world[v])){
-                ResultCell::Clear=>(),ResultCell::Unknown=>complete=false,ResultCell::Obstructed=>return Ok(ResultCell::Obstructed),
+                ResultCell::Clear=>(),ResultCell::Unknown=>complete=false,
+                ResultCell::Obstructed if alpha==AlphaSupport::Solid=>return Ok(ResultCell::Obstructed),
+                ResultCell::Obstructed=>complete=false,
             }
         }
         Ok(if complete{ResultCell::Clear}else{ResultCell::Unknown})
@@ -334,7 +433,8 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
                 "rightEndpointCameraStateChecked":camera_changed&&true_end_checked,"visitedSubcells":count}));
         }
         Ok(json!({"complete":complete,"independentTriangleUniverse":scope.triangles.len(),"intervals":intervals,
-            "signedViewScope":scope.identity(),"wholeFaceMaskTransitionsBound":masks.is_some(),
+            "signedViewScope":scope.identity(),"wholeFaceMaskTransitionsBound":masks.is_some_and(|m|m.tracks.iter().any(Option::is_some)),
+            "wholeTextureAlphaRangeBound":masks.is_some(),
             "fixedBasisDollyIntervalsBound":scope.dolly.as_ref().is_some_and(|track|!track.has_orientation()),
             "rotatingCameraBasisIntervalsBound":scope.dolly.as_ref().is_some_and(Dolly::has_orientation),
             "animatedPerspectiveIntervalsBound":scope.dolly.as_ref().is_some_and(Dolly::has_lens),
@@ -442,4 +542,21 @@ mod tests{
         let mut isolated=view;isolated["isolation"]=json!([0]);
         assert!(Scope::read(&rule,&request,&a,&a,&a,&first,&isolated,&extent,&mut b,&c).is_err());
     }
+    #[test]
+    fn exact_actual_texture_or_vertex_alpha_cannot_fake_opaque_obstruction(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<21);
+        let owner=json!({"faces":[[0,1,2]],"colors":[[1,1,1,1],[1,1,1,1],[1,1,1,1]]});
+        let material=|octets:[u8;2]|json!({"alphaMode":"MASK","alphaCutoff":0.5,
+            "baseTexture":{"shape":[1,2,4],"values":[255,255,255,octets[0],255,255,255,octets[1]]}});
+        let ranges=[[0,0],[255,255],[0,255]];
+        for (range,expected) in ranges.into_iter().zip([AlphaSupport::Hidden,AlphaSupport::Solid,AlphaSupport::Unresolved]){
+            let bound=alpha_source(&material(range),&mut b,&c).unwrap();
+            assert_eq!(face_alpha(&owner,0,bound,&mut b,&c).unwrap(),expected);
+        }
+        let mut transparent=owner.clone();
+        for i in 0..3{transparent["colors"][i][3]=json!(0.);}
+        let bound=alpha_source(&material([255;2]),&mut b,&c).unwrap();
+        assert_eq!(face_alpha(&transparent,0,bound,&mut b,&c).unwrap(),AlphaSupport::Hidden);
+    }
+
 }

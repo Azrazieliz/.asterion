@@ -2434,6 +2434,14 @@ continuation. No other branch is merged or changed.
   as a bounded time polynomial, rather than blending the endpoint shapes.
   Arbitrary learned deformations and non-admitted complex rigs remain open.
 
+- E04 visibility now independently binds actual material MASK alpha: the
+  original alpha factor, the full inline texture/mipmap support range,
+  the actual triangle's vertex alphas, and its exact step visibility
+  rebind. Provably transparent triangle blockers can be skipped; a
+  geometric hit on unresolved alpha can no longer establish a definite
+  rendered obstruction. Unavailable original textures and heterogeneous
+  texels across a cutoff still abstain rather than claiming pixel parity.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

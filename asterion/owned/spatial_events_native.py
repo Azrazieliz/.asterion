@@ -10,6 +10,8 @@ def event_functions(namespace, entry):
     part=var("nativeVisibilityPart")
     appearance=record(components=map_(get(animated,"/components",get(animated,"/parts",[])),"nativeVisibilityPart",
         record(id=get(part,"/id"),material=get(part,"/material",None),faceMaterials=get(part,"/faceMaterials",None),
+            faces=branch(compare("ne",get(part,"/colors",None),const(None)),get(part,"/triangles",get(part,"/faces",[])),const(None)),
+            colors=get(part,"/colors",None),
             faceCount=length(get(part,"/triangles",get(part,"/faces",[]))))),materials=get(animated,"/materials",[]))
     certificate = get(native_invocation(namespace, entry, record(
         requirements=requirements, timeline=get(animated, "/timeline"),
