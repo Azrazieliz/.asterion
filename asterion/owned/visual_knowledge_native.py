@@ -121,7 +121,7 @@ def visual_knowledge_functions():
           verification=G(V("solution"),"/verification"),authority=G(V("solution"),"/authority"),
           constructionEvidence=R(rejected=G(V("result"),"/rejected",C([])),unresolved=G(V("result"),"/unresolved",C([])),
               explored=G(V("result"),"/explored"),source=G(V("result"),"/source"),
-              selected=R(native=V("native"),verification=G(V("solution"),"/verification"),bindings=G(V("solution"),"/bindings",C({})),
+              selected=R(bindings=G(V("solution"),"/bindings",C({})),
                   nativeInputs=G(V("solution"),"/nativeInputs",C({})),support=G(V("solution"),"/support"))),
           invocation=receipt(V("reply"),source,"asterion.theme.construct/1")))
     functions["visual.knowledge.theme"]={"parameters":["source","selection","request","characters"],"body":theme}

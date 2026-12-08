@@ -257,7 +257,7 @@ fn numeric_components(side:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<
     let mut out=Vec::<f64>::new();
     for component in components{b.branch()?;
         let operation=operative::field(component,"operation")?;
-        let arity=match operation{"values"|"count"=>1,"difference"|"distance"|"ratio"=>2,"perspective-x"=>4,"segment-triangle"=>3,
+        let arity=match operation{"values"|"count"=>1,"difference"|"distance"|"ratio"=>2,"perspective-x"=>4,"perspective-normalized-x"|"segment-triangle"=>3,
             _=>return Err("E_TYPE: independent actual component operation".into())};
         let paths=list(&component["pointers"])?;if paths.len()!=arity{return Err("E_TYPE: exact independent component operands".into());}
         let mut operands=Vec::with_capacity(arity);
@@ -268,11 +268,11 @@ fn numeric_components(side:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<
             "count"=>list(operands[0])?.len()as f64,
             "difference"=>number(operands[0])?-number(operands[1])?,
             "ratio"=>{let denominator=number(operands[1])?;if denominator==0.{return Ok(None);}number(operands[0])?/denominator},
-            "distance"=>{let left=values(operands[0],maximum.min(4),b)?;let right=values(operands[1],maximum.min(4),b)?;
+            "distance"=>{let left=values(operands[0],4,b)?;let right=values(operands[1],4,b)?;
                 if left.is_empty()||left.len()!=right.len(){return Ok(None);}
                 left.iter().zip(right).map(|(a,b)|(a-b).powi(2)).sum::<f64>().sqrt()},
-            "perspective-x"=>{let depth=number(operands[2])?;if depth<=0.{return Ok(None);}
-                number(operands[0])?*number(operands[1])?/depth+number(operands[3])?},
+            "perspective-x"|"perspective-normalized-x"=>{let depth=number(operands[2])?;if depth<=0.{return Ok(None);}
+                number(operands[0])?*number(operands[1])?/depth+if arity==4{number(operands[3])?}else{0.}},
             "segment-triangle"=>{let Some(value)=segment_triangle(operands[0],operands[1],operands[2])?else{return Ok(None)};value},
             _=>unreachable!()};
         if !value.is_finite(){return Ok(None);}

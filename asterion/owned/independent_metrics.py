@@ -95,10 +95,10 @@ def validate(specification):
         if not isinstance(components, list) or not 0 < len(components) <= min(maximum, checks):
             fail("An independent component projection requires a nonempty bounded operand allocation")
         arity = {"values": 1, "count": 1, "difference": 2, "distance": 2, "ratio": 2,
-                 "perspective-x": 4, "segment-triangle": 3}
+                 "perspective-x": 4, "perspective-normalized-x": 3, "segment-triangle": 3}
         for component in components:
             if (not isinstance(component, dict) or set(component) != {"operation", "pointers"}
-                    or component["operation"] not in arity or not isinstance(component["pointers"], list)
+                    or not isinstance(component["operation"], str) or component["operation"] not in arity or not isinstance(component["pointers"], list)
                     or len(component["pointers"]) != arity[component["operation"]]):
                 fail("An independent actual component must select its precise mathematical operands")
             for selected in component["pointers"]:

@@ -229,6 +229,7 @@ def d24_ribbon_edit(action_object, *, instruction, seed, original, editable_runs
     truth = {"D24Edit": {"extent": extent, "editableRuns": independent,
                          "protectedPoints": {"protected": [400, 600]},
                          "regions": {"left-eye-mark": deepcopy(mark_region)}},
+             "D24Selection": {"maskRuns": deepcopy(runs), "protectedRuns": [], "featherPixels": 0},
              "worked": {"D24": numerical_references("D24")}}
     request = {"experiments": {"candidate": experiment}, "visualObservations": {"candidate": {
         "ribbon": {"original": "original", "edited": "produced", "reader": reader(extent, maximum_bytes),
@@ -236,10 +237,13 @@ def d24_ribbon_edit(action_object, *, instruction, seed, original, editable_runs
     return {"fixture": "D24", "request": request, "truth": truth}
 
 
-def d24_edit_instruments(*, export_policy, max_input_bytes, maximum_elements):
+def d24_edit_instruments(*, export_policy, max_input_bytes, maximum_elements, preserve_alpha=False):
     """Independent D24 still-only instruments; E04 clock/occlusion are separate."""
     actual = "/independentVisual/edits/ribbon"
     args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes, "maximum_elements": maximum_elements}
+    if type(preserve_alpha) is not bool:
+        fail("The independent alpha-preservation requirement must be Boolean")
+    alpha = [eq("/alphaEqual", True)] if preserve_alpha else []
     return [
         exact_measure("D24/exact_protected_pixels", actual, [
             eq("/verdict", "true"), eq("/changedProtectedPixels", 0), nonzero("/protectedPixels"),
@@ -251,7 +255,12 @@ def d24_edit_instruments(*, export_policy, max_input_bytes, maximum_elements):
             eq("/editedMediaType", "image/png"), nonzero("/editablePixels"), nonzero("/changedEditablePixels"),
             eq("/changedProtectedPixels", 0),
             eq("/originalRegions/left-eye-mark/paletteCriterionMet", True),
-            eq("/editedRegions/left-eye-mark/paletteCriterionMet", True)], **args),
+            eq("/editedRegions/left-eye-mark/paletteCriterionMet", True), *alpha], **args),
+        exact_measure("D24/actual_masks", result_path("construction", "/records/0/payload/editSelection"), [
+            {"actual": "/maskRuns", "truth": "/maskRuns", "relation": "equal"},
+            {"actual": "/protectedRuns", "truth": "/protectedRuns", "relation": "equal"},
+            {"actual": "/featherPixels", "truth": "/featherPixels", "relation": "equal"}],
+            truth="/D24Selection", **args),
         exact_measure("D24/native_flat_edit", result_path("output", "/records/0/payload"),
                       [eq("/native2D", True), eq("/width", 1600), eq("/height", 2400)], **args),
         exact_measure("D24/immutable_receiver", "/native_state", [eq("/receiverUnchanged", True)], **args),
@@ -279,7 +288,7 @@ def theme_construct_step(identity, version, context, seed, search):
         "maximumFrontierStates": positive(search["maximumFrontierStates"])})
 
 
-def d02_style_trial(*, subject, protected_features, seed, producer, extent, regions, maximum_bytes):
+def d02_style_trial(*, subject, protected_features, seed, producer, extent, regions, maximum_bytes, independent_geometry=None):
     """Invoke the owned K04 rule passes, then rasterize the actual result in E01.
 
     The authored unfamiliar subject and separately sealed protected anchors
@@ -303,11 +312,12 @@ def d02_style_trial(*, subject, protected_features, seed, producer, extent, regi
             "visualImageObservations": {"candidate": {"flat": {
                 "artifact": "produced", "reader": reader(extent, maximum_bytes), "truthKey": "D02Image"}}}},
             "truth": {"D02Image": {"extent": list(extent), "regions": deepcopy(regions)},
-                      "worked": {"D02": numerical_references("D02")}}}
+                      "worked": {"D02": numerical_references("D02")},
+                      "D02Geometry": deepcopy(independent_geometry or {})}}
 
 
 def d03_theme_trial(*, version, contexts, sides, controlled_paths, changed_paths, seed, search,
-                    producer, extent, regions, maximum_bytes):
+                    producer, extent, regions, maximum_bytes, independent_roles=None):
     """Bind the concrete frontal/occluded/blocked/repair branches and study."""
     required = ("frontal", "occluded", "blocked-light", "repaired")
     if set(contexts) != set(required) or len(sides) != 2 or not controlled_paths or not changed_paths:
@@ -323,7 +333,8 @@ def d03_theme_trial(*, version, contexts, sides, controlled_paths, changed_paths
         artifacts=[("version-a", "/artifacts/0"), ("version-b", "/artifacts/1")]))
     if set(regions) != {"version-a", "version-b"}:
         fail("D03 needs separately registered evidence for both actual renders")
-    truth = {"worked": {"D03": numerical_references("D03")}}
+    truth = {"worked": {"D03": numerical_references("D03")},
+             "D03Roles": deepcopy(independent_roles or {}), "D03Visibility": [1, 0], "D03LightOcclusion": [1, 0], "D03Contact": [0, 0]}
     policies = {}
     for version_id, rows in regions.items():
         key = "D03-" + version_id
@@ -333,7 +344,7 @@ def d03_theme_trial(*, version, contexts, sides, controlled_paths, changed_paths
             "visualImageObservations": {"candidate": policies}}, "truth": truth}
 
 
-def d06_artwork_trial(action_object, *, knowledge, instruction, seed, extent, regions, limits, maximum_bytes):
+def d06_artwork_trial(action_object, *, knowledge, instruction, seed, extent, regions, limits, maximum_bytes, independent_pins=None):
     """Exercise all three exact native Knowledge contracts in ordinary E01."""
     required = {"characterSources", "characterSelections", "themeSource", "themeSelection",
                 "styleKnowledgeSource", "styleSelection"}
@@ -359,7 +370,8 @@ def d06_artwork_trial(action_object, *, knowledge, instruction, seed, extent, re
                             "artifact": "produced", "reader": reader(extent, maximum_bytes),
                             "truthKey": "D06Image"}}}},
             "truth": {"D06Image": {"extent": list(extent), "regions": deepcopy(regions)},
-                      "worked": {"D06": numerical_references("D06")}}}
+                      "worked": {"D06": numerical_references("D06")},
+                      "D06Pins": deepcopy(independent_pins or {}), "D06Contact": [0], "D06Occlusion": [1, 0]}}
 
 
 def numerical_instruments(identity, *, selectors, tolerances, export_policy,
@@ -558,3 +570,145 @@ def freeze_visual_task(trial, *, identity, profile, gate, evidence, independent_
     return {"frozenTask": task, "executionTask": {
         **{key: task[key] for key in ("identity", "profile", "evidence", "independent_group", "stratum")},
         "request": deepcopy(trial["request"]), "truth": deepcopy(trial["truth"])}}
+
+
+# Independently frozen selectors address the actual file's variable semantic
+# identities, not fixed illustrative schemas or generated expected records.
+# The same descriptors are compiled into the independent owner's signed file.
+def actual_selector(path, *, steps=None):
+    if not isinstance(path, str) or not path.startswith("/native_state/steps/"):
+        fail("A visual semantic witness must address an actual native execution result")
+    parts = path.split("/")
+    if len(parts) < 6 or parts[4] != "result" or steps is not None and parts[3] not in steps:
+        fail("A visual witness cannot substitute request, expected state, or an unrelated operation")
+    if any(part in {"request", "expected", "success", "accepted", "hardValid"} for part in parts[5:]):
+        fail("A producer-supplied success flag cannot stand for independent visual observation")
+    return path
+
+
+def truth_check(actual, expected, relation="equal"):
+    if not isinstance(expected, str) or not expected.startswith("/"):
+        fail("Independent expected observation must be separately sealed")
+    return {"actual": actual, "truth": expected, "relation": relation}
+
+
+def numeric_witness(metric, *, components, truth, tolerance, export_policy,
+                    max_input_bytes, maximum_elements, maximum_checks):
+    descriptor = {"operation": "evaluation.measure/" + metric,
+        "export_policy": deepcopy(export_policy), "max_input_bytes": positive(max_input_bytes),
+        "specification": {"schema": "asterion.independent-measurement/1", "metric": metric,
+            "measure": "numeric", "kind": "exact", "actual": "", "actualComponents": deepcopy(components),
+            "truth": truth, "maximumLoss": tolerance, "scale": 1, "aggregation": "maximum",
+            "maximumElements": positive(maximum_elements), "maximumChecks": positive(maximum_checks),
+            "observationScope": "Independently recomputed actual geometry/physical operands; no unobserved claims"}}
+    compile_instrument(descriptor)
+    return descriptor
+
+
+def d02_instruments(*, anchors, temple, curves, bands, extent, regions,
+                    selectors, tolerances, export_policy, max_input_bytes, maximum_elements, maximum_checks):
+    """D02 actual cage motion, preserved anchors, curve gating and material law.
+
+    The selectors identify records of the actual owned Style operation. The
+    independent truth holds fixed anchors, the permitted temple interval, the
+    independently admitted curve identities and expected separate material
+    bands. Its raster is measured only from E01's independently decoded PNG.
+    """
+    args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes,
+            "maximum_elements": maximum_elements}
+    if set(anchors) != {"chin", "left-eye", "right-eye"} or set(bands) != {"rough", "eye"}:
+        fail("D02 requires each protected anchor and both material-specific responses")
+    style = lambda path: actual_selector(path, steps={"style-passes"})
+    checks = [truth_check(style(anchors[key]), "/D02Geometry/anchors/" + key) for key in sorted(anchors)]
+    image_checks = [eq("/extent", list(extent)), eq("/extentMatches", True), eq("/mediaType", "image/png")]
+    if not regions:
+        fail("D02 requires independent registered raster observations")
+    for region in regions:
+        escaped = name(region).replace("~", "~0").replace("/", "~1")
+        image_checks.append(eq("/regions/" + escaped + "/paletteCriterionMet", True))
+    return [
+        exact_measure("D02/cage_edit", "", [
+            truth_check(style(temple), "/D02Geometry/templeInterval/0", "greater-or-equal"),
+            truth_check(style(temple), "/D02Geometry/templeInterval/1", "less-or-equal")], **args),
+        exact_measure("D02/protected_anchors", "", checks, **args),
+        exact_measure("D02/curve_gating", "", [
+            truth_check(style(curves), "/D02Geometry/curveIdentities", "exact-set")], **args),
+        exact_measure("D02/material_bands", "", [
+            truth_check(style(bands["rough"]), "/D02Geometry/roughBand"),
+            truth_check(style(bands["eye"]), "/D02Geometry/eyeBand")], **args),
+        exact_measure("D02/actual_raster", "/independentVisual/images/flat", image_checks, **args),
+        exact_measure("D02/immutable_receiver", "/native_state", [eq("/receiverUnchanged", True)], **args),
+        *numerical_instruments("D02", selectors=selectors, tolerances=tolerances,
+            maximum_checks=maximum_checks, **args)]
+
+
+def d03_instruments(*, role_paths, contact_components, visibility_components, light_components,
+                    extent, regions, selectors, tolerances, export_policy, max_input_bytes,
+                    maximum_elements, maximum_checks):
+    """D03 independent exact branch operands and actual rendered versions."""
+    args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes,
+            "maximum_elements": maximum_elements}
+    n_args = {**args, "maximum_checks": maximum_checks}
+    if not role_paths or len(contact_components) != 2 or len(visibility_components) != 2 or len(light_components) != 2:
+        fail("D03 needs actual role, corrected-contact, occluder and lighting operands")
+    if any(c.get("operation") != "distance" for c in contact_components) or any(
+            c.get("operation") != "segment-triangle" for c in visibility_components + light_components):
+        fail("D03 uses independent geometric distances and ray/triangle intersections")
+    for c in contact_components + visibility_components + light_components:
+        for path in c["pointers"]:
+            actual_selector(path, steps={"frontal", "occluded", "blocked-light", "repaired"})
+    role_checks = [truth_check(actual_selector(path, steps={"frontal", "repaired"}),
+                               "/D03Roles/" + key.replace("~", "~0").replace("/", "~1"))
+                   for key, path in sorted(role_paths.items())]
+    render_checks = []
+    if set(regions) != {"version-a", "version-b"}:
+        fail("D03 independently observes both complete version renders")
+    for identity, keys in regions.items():
+        root = "/images/" + identity
+        render_checks.extend([eq(root + "/extent", list(extent)), eq(root + "/mediaType", "image/png")])
+        if not keys:
+            fail("Each D03 rendered version needs registered independent regions")
+        render_checks.extend(eq(root + "/regions/" + name(key).replace("~", "~0").replace("/", "~1") +
+                                "/paletteCriterionMet", True) for key in keys)
+    return [
+        exact_measure("D03/role_binding", "", role_checks, **args),
+        numeric_witness("D03/contact_ik", components=contact_components, truth="/D03Contact", tolerance=.003, **n_args),
+        numeric_witness("D03/visibility_ray", components=visibility_components, truth="/D03Visibility", tolerance=0, **n_args),
+        numeric_witness("D03/lighting_occluder_branch", components=light_components, truth="/D03LightOcclusion", tolerance=0, **n_args),
+        exact_measure("D03/complete_versions", "/native_state", [eq("/receiverUnchanged", True)], **args),
+        exact_measure("D03/actual_render", "/independentVisual", render_checks, **args),
+        *numerical_instruments("D03", selectors=selectors, tolerances=tolerances,
+            maximum_checks=maximum_checks, **args)]
+
+
+def d06_instruments(*, contact_components, occlusion_components, extent, selectors,
+                    tolerances, export_policy, max_input_bytes, maximum_elements, maximum_checks):
+    """D06 native cooperation identity, geometry repair and conventional mark."""
+    args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes,
+            "maximum_elements": maximum_elements}
+    n_args = {**args, "maximum_checks": maximum_checks}
+    if len(contact_components) != 1 or contact_components[0].get("operation") != "distance" or len(occlusion_components) != 2 or any(
+            c.get("operation") != "segment-triangle" for c in occlusion_components):
+        fail("D06 requires independent contact distance and before/after occluder intersections")
+    for c in contact_components + occlusion_components:
+        for path in c["pointers"]:
+            actual_selector(path, steps={"construction", "output"})
+    root = result_path("construction", "/records/0/payload/knowledgeCooperation")
+    checks = []
+    for path, role, contract in (("/characters/0/invocation", "character", "asterion.character.correspondence/1"),
+            ("/theme/invocation", "theme", "asterion.theme.construct/1"),
+            ("/style/invocation", "style", "asterion.style.apply/1")):
+        checks.extend([eq(path + "/contract", contract),
+            truth_check(path + "/source/namespace", "/D06Pins/" + role + "/namespace"),
+            truth_check(path + "/source/revision", "/D06Pins/" + role + "/revision")])
+    checks.extend([eq("/receiverTrainingRequired", False), eq("/canonicalMutation", False)])
+    return [
+        exact_measure("D06/three_native_knowledge_calls", root, checks, **args),
+        numeric_witness("D06/contact_repair", components=contact_components, truth="/D06Contact", tolerance=.003, **n_args),
+        numeric_witness("D06/occlusion_repair", components=occlusion_components, truth="/D06Occlusion", tolerance=0, **n_args),
+        exact_measure("D06/mark_raster", "/independentVisual/images/flat", [
+            eq("/regions/left-eye-mark/paletteCriterionMet", True), eq("/regions/hair-shadow/paletteCriterionMet", True)], **args),
+        exact_measure("D06/independent_png", "/independentVisual/images/flat", [
+            eq("/extent", list(extent)), eq("/extentMatches", True), eq("/mediaType", "image/png")], **args),
+        *numerical_instruments("D06", selectors=selectors, tolerances=tolerances,
+            maximum_checks=maximum_checks, **args)]

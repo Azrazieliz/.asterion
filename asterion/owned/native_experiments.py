@@ -699,7 +699,7 @@ class NativeExperimentSession:
             if state.get("status") != "queued":
                 fail("unavailable_observation", "Actual task is not an admitted queued continuation", task=task)
             if recovery is not None and state["stage"] >= maximum:
-                fail("resource_exhausted", "Actual task exceeded the original frozen stage bound")
+                fail("trial_allocation_exhausted", "Actual task exceeded the original frozen stage bound")
             if time.monotonic() >= deadline:
                 fail("resource_exhausted", "Actual derivative completion exceeded its frozen wall grant")
             request = {"method": "derivativeTask", "operation": "run", "task": task,
@@ -723,7 +723,7 @@ class NativeExperimentSession:
                     or recovery is not None and (state.get("stage") != prior_stage + 1 or state.get("spec") != prior_spec)):
                 fail("invalid_receipt", "Actual stage returned a different durable task state")
         if state.get("status") != "completed":
-            fail("resource_exhausted", "Actual derivative did not finish inside its frozen attempt grant", task=task)
+            fail("trial_allocation_exhausted", "Actual derivative did not finish inside its frozen attempt grant", task=task)
         result, receipt = self._invoke(role, {"method": "derivativeTask", "operation": "result", "task": task,
             "hostBinding": bindings["result"], "budget": step["resultBudget"]}, deadline, owner)
         checkpoint = result.get("taskCheckpoint")
