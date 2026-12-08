@@ -87,10 +87,20 @@ impl NativeSession{
             if dependencies.as_array().is_none_or(|rows|rows.iter().any(|key|key.as_str().is_none_or(|key|!drivers.contains_key(key)))){
                 return Err("E_REFERENT: Motion driver dependency does not resolve in its pinned profile".into());
             }
+            let intensity=if offer.pointer("/contract/inputs/intensities").is_some()&&driver.get("intensityVariation").is_some(){
+                let policy=&driver["intensityVariation"];
+                let interval=policy["interval"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual Motion intensity interval")?;
+                let lower=interval[0].as_f64().filter(|v|v.is_finite()&&*v>=0.0&&*v<=1.0).ok_or("E_RANGE: actual Motion intensity lower limit")?;
+                let upper=interval[1].as_f64().filter(|v|v.is_finite()&&*v>=1.0).ok_or("E_RANGE: actual Motion intensity upper limit")?;
+                if policy["mode"]!="harmonic-amplitude"||driver["basis"]!="harmonic"||
+                    !matches!(driver["effect"].as_str(),Some("displacement"|"soft-trajectory"|"opacity"|"flow"|"pigment"))||
+                    !driver["stateLaw"].is_null(){return Err("E_TYPE: actual source cannot vary this Motion law by harmonic intensity".into());}
+                if lower<upper{json!({"minimum":lower,"maximum":upper,"default":1.0,"mode":"harmonic-amplitude"})}else{Value::Null}
+            }else{Value::Null};
             let choice=json!({"id":id,"label":driver["title"].as_str().or_else(||driver["name"].as_str()).unwrap_or(id),
                 "representation":driver["representation"],"target":driver["target"],"effect":driver["effect"],
                 "period":driver["period"],"periodInterval":driver["periodInterval"],"dependencies":dependencies,
-                "periodOptions":motion_period_options(driver,b)?});
+                "periodOptions":motion_period_options(driver,b)?,"intensityControl":intensity});
             b.output(&choice)?;result.push(choice);
         }
         Ok(json!(result))
@@ -120,7 +130,7 @@ impl NativeSession{
                 if declaration["profileObject"]==true{offer["object"]=primary["readableProfileObject"].clone();}
                 for(name,requirement)in related.into_iter().flatten(){
                     b.charge(1,0)?;
-                    if name.is_empty()||offer.get(name).is_some()||name=="drivers"||name=="driverChoices"||name=="periods"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
+                    if name.is_empty()||offer.get(name).is_some()||name=="drivers"||name=="driverChoices"||name=="periods"||name=="intensities"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
                     let contract:operative::contracts::Contract=serde_json::from_value(requirement["requiredContract"].clone())?;
                     let wanted=contract.fingerprint()?;
                     let matches=available.iter().filter(|candidate|candidate["namespace"]==primary["namespace"]&&candidate["revision"]==primary["revision"]&&
@@ -159,7 +169,7 @@ impl NativeSession{
             for selection in selected{
                 let fields=selection.as_object().ok_or("E_TYPE: native cooperation handle")?;
                 let related=slot["requiredRelatedContracts"].as_object();
-                if fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"operation"|"lease"|"lease_epoch"|"generation"|"selector"|"binding"|"drivers"|"periods")&&!(key=="object"&&slot["profileObject"]==true)&&!related.is_some_and(|requirements|requirements.contains_key(key))){
+                if fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"operation"|"lease"|"lease_epoch"|"generation"|"selector"|"binding"|"drivers"|"periods"|"intensities")&&!(key=="object"&&slot["profileObject"]==true)&&!related.is_some_and(|requirements|requirements.contains_key(key))){
                     return Err("E_PERMISSION: a cooperation choice cannot add producer inputs or host authority".into());
                 }
                 let key=(operative::field(selection,"namespace")?,operative::field(selection,"revision")?,operative::field(selection,"operation")?);
@@ -208,6 +218,24 @@ impl NativeSession{
                         if period_order(period,lower).is_lt()||period_order(period,upper).is_gt(){
                             return Err("E_RANGE: period outside the selected source's exact authored interval".into());
                         }
+                    }
+                }
+                if let Some(intensities)=selection.get("intensities"){
+                    if !motion_driver_role(operative::field(&slot,"semanticRole")?)||found.pointer("/contract/inputs/intensities").is_none(){
+                        return Err("E_TYPE: intensity selection requires an admitted intensity-aware Motion contract".into());
+                    }
+                    let actual=found["driverChoices"].as_array().ok_or("E_INCOMPLETE: actual Motion intensity authority")?;
+                    for(id,value)in intensities.as_object().ok_or("E_TYPE: selected Motion intensity map")?{
+                        b.charge(1,0)?;
+                        if selection["drivers"].as_array().is_some_and(|rows|!rows.iter().any(|row|row==id)){
+                            return Err("E_REFERENT: intensity selected for an omitted Motion driver".into());
+                        }
+                        let driver=actual.iter().find(|row|row["id"]==*id).ok_or("E_REFERENT: selected Motion intensity driver")?;
+                        let control=&driver["intensityControl"];
+                        let factor=value.as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: finite Motion intensity factor")?;
+                        let lower=control["minimum"].as_f64().ok_or("E_PERMISSION: this Motion driver has no authored intensity variation")?;
+                        let upper=control["maximum"].as_f64().ok_or("E_PERMISSION: this Motion driver has no authored intensity variation")?;
+                        if factor<lower||factor>upper{return Err("E_RANGE: intensity outside actual source-owned envelope".into());}
                     }
                 }
                 b.charge(crate::native_program::value_bytes(selection,b.limits.memory_bytes,0)?.div_ceil(32)+1,0)?;
