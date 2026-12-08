@@ -79,6 +79,34 @@ impl NativeSession{
         if host.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"taskRuntime"|"dependencies")))||host["taskRuntime"]["creator"]["executionAuthorized"]!=true{
             return Err("E_PERMISSION: clean successor receives only its separately granted native sources and Creator runtime".into());
         }
+        // A successor trial may use protected originals, but must never
+        // reproduce the predecessor construction's actual evidence groups.
+        let parent_sources=state["sourceEvidence"].as_array().ok_or("E_EVIDENCE: parent construction source inventory")?;
+        let mut parent_groups=BTreeSet::new();let mut parent_roots=BTreeSet::new();
+        for row in parent_sources{
+            b.branch()?;
+            if let Some(root)=row["root"].as_str(){parent_roots.insert(root.to_owned());}
+            for group in row["groups"].as_array().ok_or("E_EVIDENCE: parent original work grouping")?{
+                parent_groups.insert(group.as_str().ok_or("E_EVIDENCE: exact parent group")?.to_owned());
+            }
+        }
+        let protected=configuration["protectedGroups"].as_array().ok_or("E_EVIDENCE: parent protected groups")?;
+        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+        let names=request["evidence"].as_array().ok_or("E_EVIDENCE: frozen successor evidence frontier")?;
+        let mut trial_groups=BTreeSet::new();let mut trial_sources=Vec::new();
+        for id in names{
+            b.branch()?;
+            let source=super::source::actual_source(&host["taskRuntime"]["creator"],id.as_str().ok_or("E_EVIDENCE: exact successor source")?,now)?;
+            let root=source["sha256"].as_str().or_else(||source["digest"].as_str()).or_else(||source["root"].as_str());
+            if root.is_some_and(|root|parent_roots.contains(root)){return Err("E_EVALUATION: successor trial reuses predecessor construction evidence".into());}
+            for group in source["groups"].as_array().ok_or("E_EVIDENCE: trial source groups")?{
+                let name=group.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact trial group")?;
+                if parent_groups.contains(name)||!protected.contains(group){return Err("E_EVALUATION: successor source is not a separately protected held-out original work".into());}
+                trial_groups.insert(name.to_owned());
+            }
+            trial_sources.push(json!({"source":source["resource"],"root":root,"groups":source["groups"]}));
+        }
+        if request["mode"]=="reconstruction"&&trial_sources.is_empty(){return Err("E_EVIDENCE: held-out reconstruction needs actual separate original evidence".into());}
         let mut options=host.clone();options["edit"]=json!(true);options["signingKeyFile"]=target(configuration,&state["request"])?["signingKeyFile"].clone();
         let(mut child,_memory)=self.creator_child(Path::new(operative::field(&candidate,"candidateFile")?),operative::field(&candidate,"revision")?,configuration,b,Some(&options))?;
         if child.source.namespace()!=candidate["namespace"]||child.source.reader.manifest().chunk_digest()?.to_string()!=candidate["manifestChunk"]{
@@ -134,6 +162,7 @@ impl NativeSession{
         state["successor"]=json!({"complete":true,"creator":{"namespace":candidate["namespace"],"revision":candidate["revision"],"manifestChunk":candidate["manifestChunk"]},
             "produced":{"namespace":child_target["namespace"],"revision":revision,"profile":request["derivative"],"manifestChunk":actual.manifest().chunk_digest()?.to_string(),"sha256":hash,"bytes":size},
             "independentReview":result["verification"],"actualOwnedProviderCatalog":catalog,"actualRegisteredSources":observed_sources,
+            "heldOutOriginalSources":trial_sources,"heldOutWorkGroups":trial_groups,"parentConstructionGroups":parent_groups,
             "predecessorAbsent":true,"seedExecutableAbsent":true,"actualNewDerivativeConstruction":true});
         state["successorSummary"]["complete"]=json!(true);state["phase"]=json!("review");Ok(())
     }
