@@ -11,7 +11,8 @@ from .visual_tiling_native import _request
 def spatial_render_policy(value, extent):
     """Admit an owned explicit scheduling/output budget, not a new quality rule."""
     names = ("maximumFrames", "maximumEncodedFrameBytes")
-    if not isinstance(value, dict) or set(value) != set(names) or any(type(value[k]) is not int or value[k] <= 0 for k in names):
+    if (not isinstance(value, dict) or not set(names) <= set(value) <= set(names) | {"maximumConventionalSceneKeys"}
+            or any(type(value[k]) is not int or value[k] <= 0 for k in value)):
         raise OwnedFault("invalid_resource_profile", "Long spatial rendering needs explicit frame and encoded-picture limits")
     if not extent[0] <= value["maximumFrames"] <= (2**32-1):
         raise OwnedFault("invalid_resource_profile", "The spatial render grant cannot omit the existing native frame count")
@@ -283,6 +284,28 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             sha256=G(V("png"),"/sha256"),duration=G(state,"/delay"),
             sampledMaterialObservation=G(V("rendered"),"/metadata/sampledMaterialObservation",C(None)))))))),
     ],R(state=V("updated"),artifact=V("artifact"))))
+    scene_key_limit=policy.get("maximumConventionalSceneKeys")
+    scene_key_admitted=C(True) if scene_key_limit is None else Q("le",V("knots"),C(scene_key_limit))
+    define("archive-scene",["state","captured","taskContext"],L([
+        ("knots",Len(G(state,"/animated/timeline/times"))),
+        ("encoded",T(scene_key_admitted,
+            invoke("spatial_glb",R(media=Merge(G(state,"/animated"),
+                R(explicitNativeViewLighting=G(state,"/view/lighting",C(None)))))),
+            R(state=C("unavailable"),status=R(reason=C("native-key-count-exceeds-the-owned-long-output-grant")),artifact=C(None)))),
+        ("available",Q("eq",G(V("encoded"),"/state"),C("available"))),
+        ("identityScope",R(operation=C(operation),revision=G(V("captured"),"/revision"),input=V("captured"))),
+        ("id",Call("identity",C(namespace),G(V("captured"),"/seed"),
+            R(scope=V("identityScope"),role=C("alternate-export"),format=C("glb")))),
+        ("construction",Call("identity",C(namespace),G(V("captured"),"/seed"),
+            R(scope=V("identityScope"),role=C("construction")))),
+        ("name",Concat(C(namespace),C("@"),G(context,"/entry/revision"),C("/"),V("id"))),
+        ("pin",T(V("available"),R(id=V("id"),name=V("name"),sha256=G(V("encoded"),"/artifact/sha256")),C(None))),
+        ("artifact",T(V("available"),R(id=V("id"),taskArtifactName=V("name"),
+            construction=V("construction"),nativeRole=C("retained-native-spatial-glb"),
+            bytes=G(V("encoded"),"/artifact/bytes"),mime=G(V("encoded"),"/artifact/mime"),
+            sha256=G(V("encoded"),"/artifact/sha256"),filename=C("Asterion-output.glb")),C(None))),
+    ],R(state=Merge(state,R(conventionalScene=R(state=G(V("encoded"),"/state"),
+        status=G(V("encoded"),"/status"),pin=V("pin")))),artifact=V("artifact"))))
     handles=G(context,"/artifacts/artifacts")
     prior_artifacts=G(context,"/nativeState/artifacts",C([]))
     frame=V("frame")
@@ -296,11 +319,30 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         spatialEvents=G(state,"/spatialEvents",C(None)),
         correctionSearch=G(state,"/correctionSearch",C([])),
         conventionalEncoding=G(V("encoded"),"/metadata"),playback=V("loop"),
+        alternateExportStatus=R(glb=G(state,"/conventionalScene")),
         terminalMaterialObservation=G(V("terminal"),"/metadata/sampledMaterialObservation",C(None)),
         spatialRevision=R(schema=C("asterion.spatial-animation-native-state/1"),producer=C(operation),restScene=G(state,"/scene"),
             motionPins=Map(G(state,"/observations"),G(V("item"),"/pin")),correction=G(state,"/verifiedEdit")),
         empiricalAcceptance=C("pending"))
     final=native_result("E04",namespace,plan,payload=payload,construction=construction,encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation")
+    primary_objects=G(V("final"),"/objects")
+    alternate=R(format=C("glb"),resource=G(state,"/conventionalScene/pin/id"),filename=C("Asterion-output.glb"))
+    objects=T(V("hasAlternate"),Map(primary_objects,L([
+        ("payload",G(V("item"),"/payload")),
+    ],T(Q("eq",G(V("item"),"/id"),At(G(V("final"),"/outputs"),C(0))),
+        Merge(V("item"),R(payload=Merge(V("payload"),R(exports=Concat(G(V("payload"),"/exports"),List(alternate)))))),
+        V("item"))),"item"),primary_objects)
+    pin=V("alternatePin")
+    source_artifact=V("item")
+    matched_handles=Filter(handles,Both(
+        Q("eq",G(source_artifact,"/name"),G(pin,"/name")),
+        Q("eq",G(source_artifact,"/sha256"),G(pin,"/sha256"))))
+    matched_artifacts=Filter(prior_artifacts,Both(
+        Q("eq",G(source_artifact,"/id"),G(pin,"/id")),
+        Q("eq",G(source_artifact,"/sha256"),G(pin,"/sha256"))))
+    checked_alternate=T(V("hasAlternate"),
+        Both(Q("eq",Len(matched_handles),C(1)),Q("eq",Len(matched_artifacts),C(1))),
+        Q("eq",pin,C(None)))
     define("finish",["state","captured","taskContext"],L([
         ("initial",call("render",state,C({"numerator":0,"denominator":1}))),
         ("initialPng",invoke("spatial_frame_png",R(media=R(width=C(width),height=C(height),frames=List(G(V("initial"),"/rgba")))))),
@@ -321,8 +363,11 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             frames=Map(G(state,"/frames"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1))))),
         ("encoded",T(mov,invoke("spatial_frames_mov",V("frameManifest")),
             T(ugoira,invoke("spatial_frames_ugoira",V("frameManifest")),invoke("spatial_frames_apng",V("frameManifest"))))),
+        ("hasAlternate",Q("eq",G(state,"/conventionalScene/state"),C("available"))),
+        ("alternatePin",G(state,"/conventionalScene/pin")),
+        ("alternateVerified",Require(checked_alternate,C(True),"exact-retained-independent-spatial-glb-artifact")),
         ("final",_request(final,V("captured"))),
-    ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
+    ],Merge(V("final"),R(objects=objects,artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
     staged=Q("eq",G(state,"/schema"),solve_schema)
     periodic=Q("eq",G(state,"/schema"),cycle_schema)
     generated=Q("eq",G(state,"/schema"),proposal_schema)
@@ -353,9 +398,12 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                                         Q("eq",Len(G(prior,"/spatial/eventProofs")),Len(G(prior,"/spatial/eventRequirements")))),
                                     T(Q("gt",Len(G(prior,"/spatial/frames")),C(0)),G(prior,"/spatial/eventsReady"),C(True))))))))),G(prior,"/spatial"),
             "authenticated-exact-spatial-trajectory-and-frame-coverage"))),
-        ("complete",Both(Q("ne",prior,C(None)),T(Q("eq",G(state,"/schema"),render_schema),
+        ("rasterReady",Both(Q("ne",prior,C(None)),T(Q("eq",G(state,"/schema"),render_schema),
             Both(G(state,"/eventsReady"),Q("eq",Len(G(state,"/frames")),G(state,"/frameCount"))),C(False)))),
+        ("archivePending",Both(V("rasterReady"),Q("eq",G(state,"/conventionalScene",C(None)),C(None)))),
+        ("complete",Both(V("rasterReady"),Q("ne",G(state,"/conventionalScene",C(None)),C(None)))),
         ("step",T(first,R(state=state,artifact=C(None)),T(V("complete"),R(state=state,artifact=C(None)),
+            T(V("archivePending"),call("archive-scene",state,V("captured"),context),
             T(staged,R(state=T(staged_done,call("render-state",V("captured"),call("prepared-after-solve",state,V("captured"))),
                 call("advance-solve",state)),artifact=C(None)),
                 T(periodic,R(state=T(Q("eq",G(state,"/solved"),C(None)),call("advance-cycle",state),
@@ -367,7 +415,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                                     R(complete=C(False),state=C("candidate-missing-exact-enrolled-event-clock")),C(None))),
                             call("advance-proposal",state)),artifact=C(None)),
                         T(G(state,"/eventsReady"),call("step",state,V("scope"),V("captured"),context),
-                            R(state=call("advance-event-verification",state),artifact=C(None))))))))),
+                            R(state=call("advance-event-verification",state),artifact=C(None)))))))))),
         ("failure",G(next_state,"/failed",C(None))),
         ("next_solver",Q("eq",G(next_state,"/schema"),solve_schema)),
         ("next_periodic",Q("eq",G(next_state,"/schema"),cycle_schema)),
@@ -389,7 +437,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                 totalFrames=G(V("captured"),"/frameCount")))),
     ],R(protocol=C("asterion.continuation/1"),
         status=T(Q("ne",V("failure"),C(None)),C("failed"),T(V("complete"),C("completed"),C("yielded"))),
-        phase=T(V("complete"),C("encoded-complete-spatial-animation"),T(V("next_solver"),C("retained-native-solver-step"),
+        phase=T(V("complete"),C("encoded-complete-spatial-animation"),T(V("archivePending"),C("retained-native-spatial-alternate"),
+            T(V("next_solver"),C("retained-native-solver-step"),
             T(V("next_periodic"),T(Q("eq",G(next_state,"/solved"),C(None)),
                     T(Q("eq",G(next_state,"/frontier/replay",C(None)),C(None)),C("retained-periodic-shooting-iterate"),
                         C("retained-periodic-verified-interval")),C("retained-periodic-verified-trajectory")),
@@ -398,7 +447,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                     T(Q("eq",G(V("step"),"/artifact"),C(None)),
                         T(Q("gt",Len(G(next_state,"/eventProofs",C([]))),Len(G(state,"/eventProofs",C([])))),
                             C("retained-independently-checked-spatial-event"),C("retained-native-trajectory")),
-                        C("retained-one-spatial-frame")))))),
+                        C("retained-one-spatial-frame"))))))),
         nativeState=V("result"),continuation=T(Both(Q("eq",V("failure"),C(None)),Q("eq",V("complete"),C(False))),
             R(schema=C("asterion.spatial-render-continuation/1"),scope=V("scope"),spatial=next_state),C(None)),
         retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))

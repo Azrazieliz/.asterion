@@ -39,9 +39,9 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"], prefix="wp04-spatial-") as scratch:
         host = {**case["hostOptions"], "journal": str(Path(scratch) / "journal")}
         library.task({**host, "operation": "submit", "spec": spec})
-        mechanics, raster, historical = [], [], []
+        mechanics, raster, historical, scene_archives = [], [], [], []
         paused = False
-        for _ in range(expected_steps + expected_frames + 5):
+        for _ in range(expected_steps + expected_frames + 7):
             # Do not keep an invocation, cache or solver object alive between steps.
             with library.open(executable, **case["openOptions"]) as session:
                 result = session.request({**host, "method": "nativeTask", "operation": "run", "task": task})
@@ -77,10 +77,31 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
             elif checkpoint["phase"] == "retained-one-spatial-frame":
                 assert state["completedMechanicalSteps"] == expected_steps
                 raster.append(state["completedFrames"])
+            elif checkpoint["phase"] == "retained-native-spatial-alternate":
+                assert state["completedFrames"] == expected_frames
+                record = checkpoint["continuation"]["spatial"]["conventionalScene"]
+                assert record["state"] in {"available", "unavailable"}
+                scene_archives.append((stage_number, record))
+                if record["state"] == "available":
+                    pin = record["pin"]
+                    details = library.task({**host, "operation": "artifactInfo", "task": task,
+                                           "artifact": pin["name"], "stage": stage_number})
+                    assert details["bytes"] > 20
+                else:
+                    assert record["pin"] is None
         else:
             raise AssertionError("Native continuation did not reach its declared terminal stage")
         assert paused and mechanics == list(range(expected_steps + 1))
         assert raster == list(range(1, expected_frames + 1))
+        assert len(scene_archives) == 1
+        _, scene_archive = scene_archives[0]
+        if case.get("expectIndependentSceneAlternate"):
+            assert scene_archive["state"] == "available"
+        output = next(row["payload"] for row in state["objects"] if row["id"] in state["outputs"])
+        if scene_archive["state"] == "available":
+            assert next(item["resource"] for item in output["exports"] if item["format"] == "glb") == scene_archive["pin"]["id"]
+        else:
+            assert not any(item["format"] == "glb" for item in output["exports"])
         for number, old in historical:
             reopened = library.task({**host, "operation": "checkpoint", "task": task, "stage": number})
             assert reopened["checkpoint"] == old

@@ -2086,6 +2086,22 @@ continuation. No other branch is merged or changed.
   remain viewer-dependent, and shadows, global illumination and pixel
   equivalence are not claimed.
 
+- Resumed long E04 spatial production now journals its separately measured
+  conventional scene alternate as an authenticated stage after completion
+  of all recorded frames. Final result assembly verifies that exact
+  retained artifact name, digest and ID before linking it, without
+  re-encoding or loading the alternate bytes into the video assembly.
+  Unsupported alternates record the actual reason while the verified
+  raster still completes. An explicit optional conventional-key admission
+  may be supplied independently of the raster frame count.
+- Nonidentical but suitably compatible K01 hidden patches now retain the
+  actual choice only after a unique measurement-bounded vertex bijection,
+  complete oriented topology match, distinct physical original identity
+  and reciprocal first-hit checks against both exact original fit depth
+  charts. Unresolved pairs remain separate. The mixed soft/external K06
+  force observer now also bounds the authored contributions over the
+  retained Hermite curve; it does not claim between-step dynamic balance.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
