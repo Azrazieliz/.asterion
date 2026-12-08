@@ -2597,3 +2597,19 @@ impulses in a repeating visible timeline. Source fixtures cover a genuinely
 elastic gravity-driven orbit, staged/nonstaged replay, lack of policy
 authorization, and an unclosed seed. The general nonsmooth shooting solve
 and seam impacts remain open. No builds, tests or product execution.
+
+### Exact nonlinear polynomial contact clock
+
+The existing signed native impact solver accepts an opt-in degree-four
+polynomial gap along its actual admitted free flight
+(`continuous.allowPolynomialContactDiscovery`). It composes the owned
+expression with the actual phase and ballistic coefficients in exact
+dyadic arithmetic. A bounded exact Bernstein partition isolates the
+earliest strictly descending representable event, including an exact
+right endpoint; positive endpoint gaps do not hide an intervening
+violation. This is a proposal only: the actual finite material pair,
+approaching/outgoing geometry and momentum still have to pass the existing
+independent checks. It does not round nonrepresentable clocks or assume
+general nonpolynomial laws. Authored source fixtures exercise internal
+and terminal events, a clear interval, an irrational root and a work
+limit. No compilation or execution.

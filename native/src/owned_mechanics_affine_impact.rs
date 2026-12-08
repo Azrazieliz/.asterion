@@ -29,32 +29,34 @@ fn exact_root(value:BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
     Ok(root)
 }
 type Quadratic=[BigInt;3];
-fn constant_polynomial(p:&Quadratic)->bool{p[1].sign()==Sign::NoSign&&p[2].sign()==Sign::NoSign}
-fn along(expr:&Value,state:&Value,half_acceleration:&[f64],limits:[usize;2],depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Quadratic>{
+type Polynomial=[BigInt;5];
+fn degree<const N:usize>(p:&[BigInt;N])->usize{p.iter().rposition(|v|v.sign()!=Sign::NoSign).unwrap_or(0)}
+fn constant_polynomial(p:&Polynomial)->bool{degree(p)==0}
+fn along(expr:&Value,state:&Value,half_acceleration:&[f64],limits:[usize;2],degree_limit:usize,depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
     // Exact dyadic coefficient arithmetic on the real owned gap expression.
     // Nonlinear configuration laws are not replaced by guessed derivatives.
     *visited=visited.checked_add(1).ok_or("E_LIMIT: automatic impact expression nodes")?;
     if depth>limits[0]||*visited>limits[1]{return Err("E_LIMIT: exact contact gap polynomial grant".into());}
-    b.charge(320,c)?;b.reserve(6144)?;
+    b.charge(320,c)?;b.reserve(if degree_limit>2{12288}else{8192})?;
     let zero=||BigInt::from(0);
     let one=BigInt::from(1)<<1074usize;
     let value=|input:&Value|->Result<BigInt>{Ok(dyadic_scaled(real(input)?))};
     if expr.is_number()||expr["op"]=="constant"{
-        return Ok([value(if expr.is_number(){expr}else{&expr["value"]})?,zero(),zero()]);
+        return Ok([value(if expr.is_number(){expr}else{&expr["value"]})?,zero(),zero(),zero(),zero()]);
     }
     if expr["op"]=="coordinate"{
         let i=size(&expr["index"])?;
         if i>=half_acceleration.len(){return Err("E_BINDING: sourced impact equation coordinate extent".into());}
-        return Ok([value(&state["coordinates"][i])?,value(&state["velocity"][i])?,dyadic_scaled(half_acceleration[i])]);
+        return Ok([value(&state["coordinates"][i])?,value(&state["velocity"][i])?,dyadic_scaled(half_acceleration[i]),zero(),zero()]);
     }
     let op=expr["op"].as_str().ok_or("E_TYPE: actual affine contact equation")?;
     let args=expr["args"].as_array().filter(|v|!v.is_empty()&&v.len()<=limits[1]).ok_or("E_SHAPE: exact contact operands")?;
-    let mut recurse=|arg:&Value,b:&mut Budget|along(arg,state,half_acceleration,limits,depth+1,visited,b,c);
+    let mut recurse=|arg:&Value,b:&mut Budget|along(arg,state,half_acceleration,limits,degree_limit,depth+1,visited,b,c);
     let mut a=recurse(&args[0],b)?;
     match op{
         "neg" if args.len()==1=>a=a.map(|v|-v),
         "sqrt" if args.len()==1&&constant_polynomial(&a)=>{
-            let [constant,_,_]=a;a=[exact_root(constant,b,c)?,zero(),zero()];
+            let [constant,_,_,_,_]=a;a=[exact_root(constant,b,c)?,zero(),zero(),zero(),zero()];
         },
         "sub" if args.len()==2=>{
             for (lead,v) in a.iter_mut().zip(recurse(&args[1],b)?){*lead-=v;}
@@ -72,7 +74,17 @@ fn along(expr:&Value,state:&Value,half_acceleration:&[f64],limits:[usize;2],dept
                 else if constant_polynomial(&a){
                     let scalar=a[0].clone();a=z;
                     for lead in &mut a{*lead=exact_div(&*lead*&scalar,&one)?;}
-                }else{return Err("E_SCOPE: nonlinear material gap beyond the admitted ballistic law".into());}
+                }else{
+                    let (da,dz)=(degree(&a),degree(&z));
+                    if degree_limit<=2||da+dz>degree_limit{return Err("E_SCOPE: nonlinear material gap beyond the admitted polynomial degree".into());}
+                    let mut product:Polynomial=std::array::from_fn(|_|zero());
+                    for i in 0..=da{for j in 0..=dz{
+                        b.charge(512,c)?;
+                        product[i+j]+=&a[i]*&z[j];
+                    }}
+                    for v in &mut product{*v=exact_div(std::mem::take(v),&one)?;}
+                    a=product;
+                }
                 if a.iter().any(|v|v.bits()>2304){return Err("E_LIMIT: exact contact polynomial coefficient extent".into());}
             }
         },
@@ -142,6 +154,76 @@ fn quadratic_clock(start:&Value,end:&Value,coeff:Quadratic,b:&mut Budget,c:&Atom
     // The minus derivative branch has p'(t)=-sqrt(discriminant)
     // regardless of whether the path curves upward or downward.
     exact_clock_from_offset(start,end,-rate-root,acceleration<<1usize,b,c)
+}
+fn binomial(n:usize,k:usize)->u32{
+    if k>n{return 0;}
+    (0..k).fold(1u32,|v,i|v*(n-i)as u32/(i+1)as u32)
+}
+/// Propose only an exact strictly descending polynomial root. Certification
+/// of contact and the subsequent momentum change remain separate. Bernstein
+/// signs prove no earlier inward zero; a scale-free dyadic time partition
+/// cannot skip a narrow earlier negative pocket or assume a touching zero.
+fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let n=degree(&p);
+    if n<=2{
+        let [p0,p1,p2,_,_]=p;
+        return quadratic_clock(start,end,[p0,p1,p2],b,c);
+    }
+    if maximum_cells==0||maximum_depth==0||maximum_depth>52{return Err("E_LIMIT: bounded exact polynomial contact isolation authority".into());}
+    let start=cycle::rational(start)?;let end=cycle::rational(end)?;
+    let width_num=BigInt::from(end.numerator)*BigInt::from(start.denominator)-BigInt::from(start.numerator)*BigInt::from(end.denominator);
+    let width_den=BigInt::from(start.denominator)*BigInt::from(end.denominator);
+    if width_num.sign()!=Sign::Plus{return Err("E_CLOCK: actual positive polynomial contact window".into());}
+    // Common positive factor n! * denominator^n converts every
+    // Bernstein control on [0,1] to an integer of identical scale.
+    let mut power:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+    for j in 0..=n{
+        b.charge(1024,c)?;
+        power[j]=&p[j]*width_num.pow(j as u32)*width_den.pow((n-j)as u32);
+    }
+    let factorial=(1..=n as u32).product::<u32>();
+    let mut controls:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+    for i in 0..=n{for j in 0..=i{
+        b.charge(512,c)?;
+        controls[i]+=&power[j]*BigInt::from(binomial(i,j)*(factorial/binomial(n,j)));
+    }}
+    if controls[0].sign()==Sign::Minus{return Err("E_EVIDENCE: polynomial impact search starts penetrated".into());}
+    if controls[0].sign()==Sign::NoSign&&controls[1].sign()==Sign::Minus{
+        return Err("E_EVIDENCE: approaching initial polynomial contact needs its own signed boundary".into());
+    }
+    b.reserve(bytes(maximum_depth+4,8192)?)?;
+    let mut pending=Vec::new();pending.try_reserve_exact(maximum_depth+2)?;
+    pending.push((0u64,0usize,controls));
+    let mut visited=0;
+    while let Some((slot,depth,controls))=pending.pop(){
+        b.charge(512,c)?;visited+=1;
+        if visited>maximum_cells{return Err("E_UNIDENTIFIED: exact polynomial impact isolation exhausted its cell grant".into());}
+        let root=if controls[0].sign()==Sign::NoSign&&controls[1].sign()==Sign::Minus{Some(slot)}
+            else if controls[n].sign()==Sign::NoSign&&controls[n-1].sign()==Sign::Plus
+                &&controls[..n].iter().all(|v|v.sign()!=Sign::Minus){Some(slot+1)}
+            else{None};
+        if let Some(key)=root{
+            return exact_clock_from_offset(start,end,&width_num*BigInt::from(key),&width_den<<depth,b,c);
+        }
+        if controls[0].sign()==Sign::Minus{return Err("E_UNIDENTIFIED: exact earlier polynomial contact was not isolated".into());}
+        if controls[..=n].iter().all(|v|v.sign()!=Sign::Minus){continue;}
+        if depth==maximum_depth{return Err("E_UNIDENTIFIED: earliest polynomial impact has no verified exact key in the admitted partition".into());}
+        // de Casteljau midpoint subdivision; shift each level by its
+        // missing powers of two, preserving both positive scales.
+        let mut work=controls;
+        let mut left:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+        let mut right:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+        left[0]=&work[0]<<n;right[n]=&work[n]<<n;
+        for i in 1..=n{
+            for j in 0..=n-i{
+                b.charge(384,c)?;
+                let midpoint=&work[j]+&work[j+1];work[j]=midpoint;
+            }
+            left[i]=&work[0]<<(n-i);right[n-i]=&work[n-i]<<(n-i);
+        }
+        pending.push((slot*2+1,depth+1,right));pending.push((slot*2,depth+1,left));
+    }
+    Ok(None)
 }
 fn exact_interior_clock(start:&Value,end:&Value,gap:BigInt,rate:BigInt,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if gap.sign()==Sign::Minus{return Err("E_EVIDENCE: automatic contact search begins penetrated".into());}
@@ -259,6 +341,9 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
         half_acceleration.push(half);
     }
     let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
+    let polynomial_policy=if program["continuous"]["allowPolynomialContactDiscovery"]==true{
+        Some((size(&program["continuous"]["maximumIntervals"])?,size(&program["continuous"]["maximumDepth"])?))
+    }else{None};
     let admitted_events=size(&program["continuous"]["maximumIntervals"])?;
     if admitted_events==0{return Err("E_LIMIT: admitted exact impact discovery event extent".into());}
     let mut state=copy(state,b,c)?;
@@ -306,8 +391,12 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 let boundary=b.with_live_scope(|b|->Result<_>{
                     b.reserve(bytes(48,1024)?)?;
                     let mut visited=0;
-                    let polynomial=along(equation,&preview,&half_acceleration,limits,0,&mut visited,b,c)?;
-                    quadratic_clock(&cursor,&clock["end"],polynomial,b,c)
+                    let polynomial=along(equation,&preview,&half_acceleration,limits,if polynomial_policy.is_some(){4}else{2},0,&mut visited,b,c)?;
+                    if let Some((cells,depth))=polynomial_policy{polynomial_clock(&cursor,&clock["end"],polynomial,cells,depth,b,c)}
+                    else{
+                        let [p0,p1,p2,_,_]=polynomial;
+                        quadratic_clock(&cursor,&clock["end"],[p0,p1,p2],b,c)
+                    }
                 })?;
                 if let Some(boundary)=boundary{b.reserve(512)?;candidates.push((boundary,request));}
             }
@@ -419,6 +508,29 @@ mod source_fixtures{
         let ceiling_after=exact_interior_clock(&floor,&limit,dyadic_scaled(1.5),dyadic_scaled(-1.5),&mut b,&c).unwrap().unwrap();
         assert_eq!(ceiling_after,json!({"numerator":3,"denominator":2}));
         assert!(exact_interior_clock(&floor,&limit,dyadic_scaled(0.),dyadic_scaled(1.5),&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn exact_polynomial_contact_detects_the_first_inward_root_even_if_both_outer_gaps_are_positive(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<29);
+        let start=json!({"numerator":1,"denominator":3});
+        let end=json!({"numerator":4,"denominator":3});
+        let hit=json!({"numerator":7,"denominator":12});
+        let term=json!({"op":"mul","args":[
+            {"op":"sub","args":[0.25,{"op":"coordinate","index":0}]},
+            {"op":"sub","args":[0.75,{"op":"coordinate","index":0}]},
+            {"op":"add","args":[1.,{"op":"coordinate","index":0}]}]});
+        let state=json!({"coordinates":[0.],"velocity":[1.]});
+        let mut visited=0;let p=along(&term,&state,&[0.],[16,128],4,0,&mut visited,&mut b,&c).unwrap();
+        assert_eq!(polynomial_clock(&start,&end,p,128,28,&mut b,&c).unwrap(),Some(hit));
+        let only_terminal=[1.,-1.,0.,1.,-1.].map(dyadic_scaled); // (1-u)*(1+u^3)
+        assert_eq!(polynomial_clock(&start,&end,only_terminal,128,28,&mut b,&c).unwrap(),Some(end.clone()));
+        let positive=[1.,0.,0.,1.,0.].map(dyadic_scaled);
+        assert_eq!(polynomial_clock(&start,&end,positive,128,28,&mut b,&c).unwrap(),None);
+        let irrational=[0.125,0.125,-1.,-1.,0.].map(dyadic_scaled);
+        assert!(polynomial_clock(&start,&end,irrational,128,20,&mut b,&c).is_err());
+        let limited=[0.1875,-0.8125,0.,1.,0.].map(dyadic_scaled);
+        assert!(polynomial_clock(&start,&end,limited,1,28,&mut b,&c).is_err());
     }
 
     #[test]
