@@ -2469,8 +2469,11 @@ continuation. No other branch is merged or changed.
   covers an owned uniform-width reflecting/periodic shallow channel
   with actual mapped uneven bed levels. Shared mass and tracer fluxes
   retain independently balanced hydrostatic pressure on raised/low beds.
-  It does not claim dry-bed evolution, arbitrary fluid-solid dynamics, or
-  general three-dimensional liquids. An optional owned material map now
+  A separate dry-cell grant admits zero-depth states and conservative
+  wetting on this same grid, with independently required native per-cell
+  MASK samples at the exact render clock. It does not claim unsampled
+  dry-front pixel timing, arbitrary fluid-solid dynamics, or general
+  three-dimensional liquids. An optional owned material map now
   shows the same transported tracer in actual native linear RGB channels
   and conventional material exports, using the exact verified scene clock. Staged render consumes the checked
   bounded solver output; the channel solve itself is currently atomic.

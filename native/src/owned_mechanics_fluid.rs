@@ -14,6 +14,10 @@ fn primitive([h,q,d]:State,g:f64,floor:f64)->Result<(State,f64)>{
     if !h.is_finite()||h<floor||!q.is_finite()||!d.is_finite()||d<0.||d>h{
         return Err("E_EVIDENCE: fluid state left its admitted positive-depth and dye bounds".into());
     }
+    if h==0.{
+        if q==0.&&d==0.{return Ok(([0.;3],0.));}
+        return Err("E_EVIDENCE: dry liquid cell cannot retain unowned momentum or tracer".into());
+    }
     let velocity=q/h;
     let flux=[q,velocity*q+0.5*g*h*h,velocity*d];
     let speed=velocity.abs()+libm::sqrt(g*h);
@@ -32,6 +36,7 @@ fn bed_interface(a:State,z:State,beds:[f64;2],g:f64,floor:f64)->Result<[State;2]
     if beds[0]==beds[1]{let flux=interface(a,z,g,floor)?;return Ok([flux;2]);}
     let crown=beds[0].max(beds[1]);
     let recover=|q:State,bed:f64|->Result<State>{
+        if q[0]==0.{primitive(q,g,floor)?;return Ok(q);}
         let h=(q[0]+(bed-crown)).max(0.);
         let scale=h/q[0];
         let values=[h,q[1]*scale,q[2]*scale];
@@ -72,7 +77,9 @@ fn integrate(initial:&[State],bed:&[f64],clock:&[Value],max_steps:usize,config:&
     let cells=water.len();
     if bed.len()!=cells||bed.iter().any(|v|!v.is_finite()){return Err("E_BINDING: exact actual liquid cell bed heights".into());}
     let mut stepped=0usize;
-    let depth_floor=real(&config["minimumDepthMetres"])?;
+    let declared_floor=real(&config["minimumDepthMetres"])?;
+    let dry=config["allowDryCells"]==true;
+    let depth_floor=if dry{0.}else{declared_floor};
     let dx=real(&config["cellLengthMetres"])?;
     let area=dx*real(&config["channelWidthMetres"])?;
     let gravity=real(&config["gravityMetresPerSecondSquared"])?;
@@ -80,7 +87,7 @@ fn integrate(initial:&[State],bed:&[f64],clock:&[Value],max_steps:usize,config:&
     let volume=real(&config["maximumVolumeResidualCubicMetres"])?;
     let tracer=real(&config["maximumTracerResidualCubicMetres"])?;
     let cfl=real(&config["courantLimit"])?;
-    if !(0.<cfl&&cfl<=0.45)||max_steps==0||area<=0.||!area.is_finite()||dx<=0.||gravity<=0.||depth_floor<=0.||
+    if !(0.<cfl&&cfl<=0.45)||max_steps==0||area<=0.||!area.is_finite()||dx<=0.||gravity<=0.||declared_floor<=0.||
         drag<0.||volume<=0.||tracer<=0.{return Err("E_SCOPE: admitted finite-volume channel numerics".into());}
     let periodic=config["boundary"]=="periodic";
     if !periodic&&config["boundary"]!="reflecting"{return Err("E_SCOPE: admitted liquid boundary is a periodic channel or a sealed reflecting channel".into());}
@@ -149,7 +156,7 @@ fn dye_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:&[Va
         let clear=palette(&target["clearLinearRGB"])?;let dye=palette(&target["fullLinearRGB"])?;
         let color=|state:&Value|->Result<Value>{
             let [h,_,density]=read(state.as_array().and_then(|v|v.get(cell)).ok_or("E_BINDING: actual native liquid tracer cell")?)?;
-            let fraction=density/h;
+            let fraction=if h==0.&&density==0.{0.}else{density/h};
             if !(0. ..=1.).contains(&fraction){return Err("E_EVIDENCE: actual advected dye fraction".into());}
             Ok(json!(std::array::from_fn::<_,3,_>(|k|clear[k]*(1.-fraction)+dye[k]*fraction)))
         };
@@ -157,6 +164,35 @@ fn dye_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:&[Va
         let mut colors=vec![color(initial)?];
         for frame in frames{b.charge(32,c)?;colors.push(color(&frame["state"])?);}
         rows.push(json!({"component":component,"material":material,"property":"base-color-linear-rgb","interpolation":"linear","values":colors}));
+    }
+    Ok(json!({"schema":"asterion.native-material-timeline/1","times":clock,"channels":rows}))
+}
+fn wetness_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let Some(targets)=config.get("wetnessMaterialTargets")else{
+        return if config["allowDryCells"]==true{Err("E_SCOPE: opted-in dry liquid needs native per-cell surface MASK targets".into())}
+            else{Ok(Value::Null)};
+    };
+    let targets=targets.as_array().filter(|rows|!rows.is_empty()&&rows.len()<=4096)
+        .ok_or("E_LIMIT: actual cell-local wetness controls")?;
+    let component=config["component"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: visible liquid wetness component")?;
+    let cells=array(initial)?.len();
+    let mut used=std::collections::BTreeSet::new();let mut covered=std::collections::BTreeSet::new();let mut rows=Vec::new();
+    for target in targets{
+        b.charge(48,c)?;
+        let cell=size(&target["cell"])?;let material=size(&target["material"])?;
+        if cell>=cells||!used.insert(material){return Err("E_BINDING: each actual wetness material slot has one liquid cell".into());}
+        covered.insert(cell);
+        b.reserve(bytes(clock.len(),192)?.checked_add(2048).ok_or("E_LIMIT: separately retained wetness mask clock")?)?;
+        let mask=|values:&Value|->Result<Value>{
+            let [h,_,_]=read(array(values)?.get(cell).ok_or("E_BINDING: actual wetness cell state")?)?;
+            Ok(json!([if h>0.{1.}else{0.}]))
+        };
+        let mut values=vec![mask(initial)?];
+        for frame in frames{b.charge(12,c)?;values.push(mask(&frame["state"])?);}
+        rows.push(json!({"component":component,"material":material,"property":"surface-visibility","interpolation":"step","values":values}));
+    }
+    if config["allowDryCells"]==true&&covered.len()!=cells{
+        return Err("E_BINDING: every actual opted-in dry/wet liquid cell needs an independently bound surface mask".into());
     }
     Ok(json!({"schema":"asterion.native-material-timeline/1","times":clock,"channels":rows}))
 }
@@ -249,11 +285,18 @@ pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     let initial_state=json!(initial);
     let initial_targets=values(&initial_state,b)?;
     for frame in &mut frames{frame["targets"]=values(&frame["state"],b)?;}
-    let dye=dye_material_channels(config,&initial_state,&frames,clock,b,c)?;
-    Ok(json!({"state":"native-conserved-channel-dynamics","initialState":initial_state,"dyeMaterialChannels":dye,
+    let mut materials=dye_material_channels(config,&initial_state,&frames,clock,b,c)?;
+    let mut wetness=wetness_material_channels(config,&initial_state,&frames,clock,b,c)?;
+    if materials.is_null(){materials=wetness;}
+    else if !wetness.is_null(){
+        let Value::Array(mut channels)=wetness["channels"].take()else{return Err("E_BINDING: actual wetness curves".into())};
+        materials["channels"].as_array_mut().ok_or("E_BINDING: actual dye curves")?.append(&mut channels);
+    }
+    Ok(json!({"state":"native-conserved-channel-dynamics","initialState":initial_state,"dyeMaterialChannels":materials,
         "initialTargets":initial_targets,"frames":frames,"exactSourceClock":clock,
         "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":error,
-        "closureRequired":periodic,"actualCellBedLevelsMetres":bed,"wellBalancedBedPressureSource":true,"warmCycles":cycles,"verifiedSubsteps":total_steps,"wetOnly":true,"geometryMutated":false}))
+        "closureRequired":periodic,"actualCellBedLevelsMetres":bed,"wellBalancedBedPressureSource":true,"warmCycles":cycles,"verifiedSubsteps":total_steps,"wetOnly":config["allowDryCells"]!=true,
+        "wetnessObservation":"step-values-at-declared-render-clock; no unsampled dry-front pixel claim","geometryMutated":false}))
 }
 
 pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -391,6 +434,22 @@ mod future_liquid_source_fixtures{
         let before=[[1.,0.,0.5],[0.75,0.,0.375],[0.875,0.,0.4375]];
         let (_,after,_,_)=integrate(&before,&[0.,0.25,0.125],&[a,z],32,&config,&mut b,&c).unwrap();
         assert_eq!(after,before);
+    }
+
+    #[test]
+    fn opted_in_dry_cell_can_receive_actual_conserved_liquid_and_tracer(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<24);
+        let clock=[json!({"numerator":0,"denominator":1}),json!({"numerator":1,"denominator":16})];
+        let config=json!({"boundary":"reflecting","allowDryCells":true,"minimumDepthMetres":0.001,
+            "cellLengthMetres":1.,"channelWidthMetres":1.,"gravityMetresPerSecondSquared":8.,"linearDragPerSecond":0.,
+            "maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,"courantLimit":0.4,
+            "accelerationMetresPerSecondSquared":[0.],"component":"water",
+            "wetnessMaterialTargets":[{"cell":0,"material":0},{"cell":1,"material":1},{"cell":2,"material":2}]});
+        let before=[[0.25,0.,0.125],[0.,0.,0.],[0.,0.,0.]];
+        let (frames,after,_,_)=integrate(&before,&[0.;3],&clock,32,&config,&mut b,&c).unwrap();
+        assert!(after[1][0]>0.&&after[1][2]>0.);
+        let sampled=wetness_material_channels(&config,&json!(before),&frames,&clock,&mut b,&c).unwrap();
+        assert_eq!(sampled["channels"][1]["values"],json!([[0.],[1.]]));
     }
 
 }
