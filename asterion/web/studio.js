@@ -336,6 +336,38 @@ async function rasterCorrection(card,item,capability,box,expanded){
     el("p","The original result remains unchanged. Native protection applies to decoded samples outside the selected region, not an asserted structural identity guarantee.","caption"),controls);
   dialog.append(panel);document.body.append(dialog);dialog.showModal();
 }
+async function retainedSurfaceCorrection(card, offer, box, expanded) {
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),note=el("p","Select actual native components or named face regions. The fitter protects shared boundaries and UV seams.","caption"),
+    regionBox=el("div"),sourceBox=el("div"),producer=el("select"),instruction=el("textarea");
+  let busy=false;const task={inputs:{}},selected=new Map();
+  for(const [i,row] of offer.choices.entries()){const o=el("option",row.title||row.action);o.value=i;producer.append(o);}
+  producer.setAttribute("aria-label","Enrolled surface fitter");instruction.setAttribute("aria-label","Precise requested surface correction");instruction.placeholder="Describe how the selected surface should change, using the reference views.";
+  for(const region of offer.regions){
+    const row=el("details"),whole=el("input"),wholeLabel=el("label","Whole component"),labels=el("div");whole.type="checkbox";wholeLabel.prepend(whole);
+    row.append(el("summary",region.label+" · "+region.triangleCount+" triangles"),wholeLabel,labels);regionBox.append(row);
+    const chosen=new Set(),boxes=[];
+    const sync=()=>{if(whole.checked)selected.set(region.component,null);else if(chosen.size)selected.set(region.component,[...chosen]);else selected.delete(region.component);};
+    whole.onchange=()=>{for(const node of boxes)node.disabled=whole.checked;sync();};
+    for(const entry of region.faceLabels||[]){const node=el("input"),label=el("label",entry.label+" · "+entry.triangleCount+" faces");node.type="checkbox";node.onchange=()=>{if(node.checked)chosen.add(entry.label);else chosen.delete(entry.label);sync();};boxes.push(node);label.prepend(node);labels.append(label);}
+  }
+  const sources=()=>{task.inputs={};sourceBox.replaceChildren(inputSlot(offer.choices[Number(producer.value)].sourceSlot,card,task));};
+  producer.onchange=sources;sources();
+  const close=()=>{dialog.close();dialog.remove();};
+  const apply=button("Fit selected surface",async node=>{
+    if(busy)return;if(!selected.size||!task.inputs.source?.length||!instruction.value.trim()){
+      note.textContent="Select an actual surface region, import independent original reference views, and describe the correction.";return;}
+    if(sourceBox.querySelector('[aria-busy="true"]')){note.textContent="Complete the selected original imports first.";return;}
+    busy=true;node.disabled=true;const choice=offer.choices[Number(producer.value)];
+    try{const result=await rpc("nativeRetainedSurfaceCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,
+      regions:[...selected].map(([component,faceLabels])=>({component,faceLabels})),sources:task.inputs.source,instruction:instruction.value.trim()});
+      if(!result.correction||result.correction.source!==card.id)throw new Error("No actual scoped native surface correction returned.");
+      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected 3D candidate"));box.append(comparison);await operationOutputs(result,comparison,card,expanded);
+    }catch(problem){busy=false;node.disabled=false;note.textContent=problem.message;}
+  },"primary");
+  panel.append(el("h2","Protected native surface correction"),note,regionBox,producer,sourceBox,instruction,el("p","This operation requires actual independent reference views. The enrolled fitter may reject insufficient camera or surface evidence. It does not replace the rig, topology, or unselected native atoms.","caption"),apply,button("Close",()=>{if(!busy)close();}));
+  dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();
+}
+
 async function mesh(card, expanded) {
   const box = el("div"), viewport = el("div", null, "mesh-viewport"), canvas = el("canvas"), controls = el("div", null, "view-controls");
   canvas.setAttribute("aria-label", `${card.title}, rotate, zoom and select native features`); canvas.tabIndex = 0; viewport.append(canvas);
@@ -379,6 +411,12 @@ async function mesh(card, expanded) {
     const play = button("Play", node => { playing = !playing; node.textContent = playing ? "Pause" : "Play"; cancelAnimationFrame(playback); if (playing) { lastTick = performance.now(); playback = requestAnimationFrame(tick); } });
     looping.onchange = () => { loopAnimation = looping.checked; schedule(); }; clipPicker.onchange = setClip; seek.oninput = () => { time = Number(seek.value); clock.textContent = timeLabel(time); state.selection = { ...card.handle, animation: animationIndex, time }; selectionCaption(); schedule(); };
     timeline.append(clipPicker, play, seek, clock, label); box.append(timeline); setClip(); }
+  const pin=nativePin(card);
+  if(state.file.profile==="E03"&&card.native.role==="executable.results"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision){
+    try{const offer=await rpc("nativeRetainedSurfaceCorrection",{...pin,operation:"prepare",object:card.id});
+      if(offer.available)box.append(button("Correct selected native surface",()=>retainedSurfaceCorrection(card,offer,box,expanded)));
+    }catch(problem){box.append(el("p","Surface correction unavailable: "+problem.message,"caption"));}
+  }
   const observer = new ResizeObserver(schedule); observer.observe(viewport);
   retain(() => { disposed = true; ticket++; request?.abort(); cancelAnimationFrame(playback); observer.disconnect(); }, expanded, card.viewScope); requestAnimationFrame(schedule); return box;
 }

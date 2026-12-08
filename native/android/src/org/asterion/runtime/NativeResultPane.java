@@ -11,6 +11,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
+import android.view.MotionEvent;
 import android.widget.*;
 import org.json.*;
 import java.io.*;
@@ -28,6 +29,7 @@ final class NativeResultPane {
     private final ExecutorService worker;
     private final Failure failure;
     private final PackageView.OutputPicker picker;
+    private final PackageView.InputPicker inputPicker;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ArrayList<JSONObject> objects=new ArrayList<>(), artifacts=new ArrayList<>();
     private final Set<String> objectKeys=new HashSet<>(), artifactKeys=new HashSet<>();
@@ -44,9 +46,9 @@ final class NativeResultPane {
     private CheckBox linked;
     private boolean compareVisible=false;
 
-    NativeResultPane(Context context,NativePackage file,ExecutorService worker,Failure failure,PackageView.OutputPicker picker,Runnable dismissed,java.util.function.Consumer<JSONObject> openText,
+    NativeResultPane(Context context,NativePackage file,ExecutorService worker,Failure failure,PackageView.OutputPicker picker,PackageView.InputPicker inputPicker,Runnable dismissed,java.util.function.Consumer<JSONObject> openText,
                      java.util.function.BiConsumer<JSONObject,JSONObject> startVariation,java.util.function.Consumer<JSONObject> openCorrection,java.util.function.Consumer<JSONObject> openAudioForm,java.util.function.Consumer<JSONObject> openPromotion){
-        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.dismissed=dismissed;this.openText=openText;this.startVariation=startVariation;this.openCorrection=openCorrection;this.openAudioForm=openAudioForm;this.openPromotion=openPromotion;
+        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.inputPicker=inputPicker;this.dismissed=dismissed;this.openText=openText;this.startVariation=startVariation;this.openCorrection=openCorrection;this.openAudioForm=openAudioForm;this.openPromotion=openPromotion;
     }
     private static JSONObject pin(JSONObject h,String method)throws Exception{
         JSONObject q=new JSONObject().put("method",method).put("namespace",h.getString("namespace"))
@@ -259,7 +261,8 @@ final class NativeResultPane {
         final Button correct=action("Correct selected image region",()->correctRegion());
         final Button structure=action("Correct native feature",()->correctStructure());
         final Button animationEdit=action("Correct selected frames and region",()->correctAnimation());
-        JSONObject correction,structural,animationCorrection;
+        final Button surfaceEdit=action("Correct selected native surface",()->correctSurface());
+        JSONObject correction,structural,animationCorrection,surfaceCorrection;
         JSONObject audioHandle,phraseRange;
         long mixDuration,waveStart=-1,waveEnd;
         final TextView audioSource=new TextView(context),waveLabel=new TextView(context);
@@ -288,7 +291,7 @@ final class NativeResultPane {
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
             root.addView(view,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
             root.addView(detail);root.addView(selectedTarget);read.setVisibility(View.GONE);root.addView(read);
-            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);
+            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);surfaceEdit.setVisibility(View.GONE);root.addView(surfaceEdit);
             orbit.setOrientation(1);
             LinearLayout rotation=new LinearLayout(context), tilt=new LinearLayout(context), magnify=new LinearLayout(context);
             rotation.addView(action("Rotate left",()->{yaw-=.35;draw();}));rotation.addView(action("Rotate right",()->{yaw+=.35;draw();}));
@@ -408,7 +411,7 @@ final class NativeResultPane {
             if(!open||i<0||i>=objects.size())return;
             pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
-            correction=null;structural=null;animationCorrection=null;animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
+            correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
             audioHandle=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
             worker.execute(()->{try{
@@ -429,11 +432,17 @@ final class NativeResultPane {
                     try{animationOffer=new JSONObject(file.request(pin(handle,"nativeRetainedAnimationCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}
                     catch(Exception unavailable){if(correctionError==null)correctionError=unavailable.getMessage();}
                 }
-                final JSONObject available=prepared,structuralAvailable=structuralOffer,animationAvailable=animationOffer;final String unavailableCorrection=correctionError;
+                JSONObject surfaceOffer=null;
+                if(info.optBoolean("mesh")&&!handle.optBoolean("outputView")&&!handle.optBoolean("hostView")){
+                    try{surfaceOffer=new JSONObject(file.request(pin(handle,"nativeRetainedSurfaceCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}
+                    catch(Exception unavailable){if(correctionError==null)correctionError=unavailable.getMessage();}
+                }
+                final JSONObject available=prepared,structuralAvailable=structuralOffer,animationAvailable=animationOffer,surfaceAvailable=surfaceOffer;final String unavailableCorrection=correctionError;
                 ui.post(()->{if(!open||g!=generation)return;
                     correction=available;correct.setVisibility(available!=null&&available.optBoolean("available")?View.VISIBLE:View.GONE);
                     structural=structuralAvailable;structure.setVisibility(structural!=null&&structural.optBoolean("available")?View.VISIBLE:View.GONE);
                     animationCorrection=animationAvailable;animationEdit.setVisibility(animationAvailable!=null&&animationAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
+                    surfaceCorrection=surfaceAvailable;surfaceEdit.setVisibility(surfaceAvailable!=null&&surfaceAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
                     presentation=info;mesh=info.optBoolean("mesh");playable=info.optBoolean("playable");audible="audio".equals(info.optString("medium"));
                     duration=info.optLong("durationMs",0);animation=info.optInt("animation",-1);clipStart=info.optDouble("startSeconds",0);
                     detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native")+(unavailableCorrection==null?"":"\nCorrection unavailable: "+unavailableCorrection));
@@ -623,6 +632,58 @@ final class NativeResultPane {
                     draw();
                 });
             }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
+        }
+        void correctSurface(){
+            if(!open||surfaceCorrection==null||!surfaceCorrection.optBoolean("available")||currentHandle==null)return;
+            pause();final JSONObject offer=surfaceCorrection,handle=currentHandle,original=currentOutput;
+            final JSONArray regions=offer.optJSONArray("regions"),choices=offer.optJSONArray("choices");
+            if(regions==null||regions.length()==0||choices==null||choices.length()==0)return;
+            LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
+            TextView guidance=new TextView(context);guidance.setText("Select actual native components or face labels. The enrolled surface fitter protects shared boundaries, UV seams, rig and unselected native atoms.");panel.addView(guidance);
+            final ArrayList<CheckBox> whole=new ArrayList<>();final ArrayList<ArrayList<CheckBox>> faces=new ArrayList<>();
+            for(int i=0;i<regions.length();i++){
+                JSONObject region=regions.optJSONObject(i);if(region==null)return;
+                CheckBox all=new CheckBox(context);all.setText("Whole component: "+region.optString("label")+" · "+region.optLong("triangleCount")+" triangles");panel.addView(all);whole.add(all);
+                ArrayList<CheckBox> labels=new ArrayList<>();faces.add(labels);JSONArray rows=region.optJSONArray("faceLabels");
+                if(rows!=null)for(int j=0;j<rows.length();j++){JSONObject row=rows.optJSONObject(j);CheckBox part=new CheckBox(context);part.setText("    "+row.optString("label")+" · "+row.optLong("triangleCount")+" faces");panel.addView(part);labels.add(part);}
+                all.setOnCheckedChangeListener((b,checked)->{for(CheckBox part:labels)part.setEnabled(!checked);});
+            }
+            Spinner producer=new Spinner(context);ArrayList<String> names=new ArrayList<>();for(int i=0;i<choices.length();i++)names.add(choices.optJSONObject(i).optString("title","Surface fitter"));
+            producer.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,names));panel.addView(producer);
+            Button pick=action("Choose independent reference views",()->{});panel.addView(pick);TextView imported=new TextView(context);panel.addView(imported);
+            EditText instruction=new EditText(context);instruction.setHint("Describe the precise surface correction using the chosen reference views");instruction.setMinLines(2);panel.addView(instruction);
+            ScrollView scroll=new ScrollView(context);scroll.addView(panel);AlertDialog edit=new AlertDialog.Builder(context).setTitle("Protected native surface correction").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Fit selected surface",null).create();
+            final JSONArray[] sources={new JSONArray()};final int[] generation={0};final boolean[] importing={false};
+            producer.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                public void onNothingSelected(android.widget.AdapterView<?> p){}
+                public void onItemSelected(android.widget.AdapterView<?> p,View v,int position,long id){generation[0]++;sources[0]=new JSONArray();imported.setText("No reference views selected.");}
+            });
+            pick.setOnClickListener(v->{if(inputPicker==null){failure.report(new IOException("The opening host has not connected the granted original picker."));return;}
+                JSONObject choice=choices.optJSONObject(producer.getSelectedItemPosition()),slot=choice==null?null:choice.optJSONObject("sourceSlot");if(slot==null)return;
+                JSONArray allowed=slot.optJSONArray("acceptedMimeTypes");if(allowed==null)allowed=slot.optJSONArray("mimeTypes");
+                String[] types=new String[allowed==null?0:allowed.length()];for(int i=0;i<types.length;i++)types[i]=allowed.optString(i);
+                final int g=++generation[0];inputPicker.choose(types,slot.optBoolean("multiple"),uris->{if(!open||!edit.isShowing()||g!=generation[0])return;importing[0]=true;pick.setEnabled(false);producer.setEnabled(false);imported.setText("Capturing selected originals…");
+                    worker.execute(()->{try{JSONArray actual=new JSONArray();long maximum=slot.getLong("maxBytes");
+                        if(uris.isEmpty()||slot.has("maximumItems")&&uris.size()>slot.getInt("maximumItems"))throw new IOException("Choose the admitted number of original reference views.");
+                        for(Uri uri:uris){String mime=context.getContentResolver().getType(uri);boolean admitted=types.length==0;for(String type:types)if(type.equals(mime)||(type.endsWith("/*")&&mime!=null&&mime.startsWith(type.substring(0,type.length()-1))))admitted=true;
+                            if(!admitted)throw new IOException("Original does not match the actual reference slot.");actual.put(new JSONObject(file.importGrantedUri(context,uri,maximum)));}
+                        ui.post(()->{if(open&&edit.isShowing()&&g==generation[0]){sources[0]=actual;importing[0]=false;pick.setEnabled(true);producer.setEnabled(true);imported.setText(actual.length()+" retained original reference view(s).");}});
+                    }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()&&g==generation[0]){importing[0]=false;pick.setEnabled(true);producer.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
+                });
+            });
+            edit.setOnDismissListener(d->generation[0]++);
+            edit.setOnShowListener(d->edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
+                JSONArray selected=new JSONArray();for(int i=0;i<regions.length();i++){JSONArray labels=new JSONArray(),actual=regions.getJSONObject(i).getJSONArray("faceLabels");
+                    for(int j=0;j<faces.get(i).size();j++)if(faces.get(i).get(j).isChecked())labels.put(actual.getJSONObject(j).getString("label"));
+                    if(whole.get(i).isChecked()||labels.length()>0)selected.put(new JSONObject().put("component",regions.getJSONObject(i).getString("component")).put("faceLabels",whole.get(i).isChecked()?JSONObject.NULL:labels));}
+                String requested=instruction.getText().toString().trim();if(importing[0]||selected.length()==0||sources[0].length()==0||requested.isEmpty()){imported.setText("Choose actual regions, independent original views, and the precise requested change.");return;}
+                JSONObject choice=choices.getJSONObject(producer.getSelectedItemPosition());
+                JSONObject q=pin(handle,"nativeRetainedSurfaceCorrection").put("operation","invoke").put("object",handle.getString("object")).put("productionObject",choice.getString("object")).put("action",choice.getString("action")).put("regions",selected).put("sources",sources[0]).put("instruction",requested);
+                edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);pick.setEnabled(false);producer.setEnabled(false);edit.setCancelable(false);
+                worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));if(result.optJSONObject("correction")==null||!handle.getString("object").equals(result.getJSONObject("correction").optString("source")))throw new IOException("No actual scoped native surface correction returned.");
+                    JSONObject comparison=new JSONObject().put("previousResult",original).put("currentResult",result);ui.post(()->{edit.dismiss();if(open){close();openCorrection.accept(comparison);}});
+                }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.setCancelable(true);edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);pick.setEnabled(true);producer.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
+            }catch(Exception e){failure.report(e);}}));edit.show();
         }
         void correctAnimation(){
             if(!open||animationCorrection==null||!animationCorrection.optBoolean("available")||currentHandle==null)return;
