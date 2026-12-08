@@ -1,0 +1,183 @@
+//! Homogeneous rational vertices and exact metric planes for bounded
+//! constructive geometry. Intermediate non-dyadic crossings retain
+//! integer coordinates until an explicitly qualified presentation.
+use super::{exponent,Arithmetic,Budget,Point,Triangle,Result,EXACT_SCRATCH};
+use num_bigint::{BigInt,Sign};
+use std::{cmp::Ordering,sync::atomic::AtomicBool};
+#[derive(Clone,PartialEq,Eq,PartialOrd,Ord)]
+pub(crate) struct RationalVertex{numerators:[BigInt;3],denominator:BigInt}
+#[derive(Clone,PartialEq,Eq,PartialOrd,Ord)]
+pub(crate) struct RationalPlane{normal:[BigInt;3],offset:BigInt}
+fn abs(value:&BigInt)->BigInt{if value.sign()==Sign::Minus{-value}else{value.clone()}}
+fn order(value:&BigInt)->Ordering{match value.sign(){
+    Sign::Minus=>Ordering::Less,Sign::Plus=>Ordering::Greater,Sign::NoSign=>Ordering::Equal,
+}}
+fn gcd(first:&BigInt,second:&BigInt,a:&mut Arithmetic<'_>)->Result<BigInt>{
+    let mut x=abs(first);let mut z=abs(second);
+    while z.sign()!=Sign::NoSign{
+        a.work(x.bits().div_ceil(32).max(1).checked_mul(z.bits().div_ceil(32).max(1))
+            .and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: exact rational vertex reduction work")?)?;
+        let rem=x%&z;x=z;z=rem;
+    }
+    Ok(x)
+}
+fn reduced(mut values:[BigInt;3],mut scalar:BigInt,a:&mut Arithmetic<'_>)->Result<([BigInt;3],BigInt)>{
+    let mut common=abs(&scalar);
+    for value in &values{
+        common=gcd(&common,value,a)?;
+        if common==BigInt::from(1u8){break;}
+    }
+    if common==BigInt::from(1u8){return Ok((values,scalar));}
+    if common.sign()==Sign::NoSign{return Err("E_NUMERIC: zero homogeneous actual geometry authority".into());}
+    for v in values.iter_mut().chain([&mut scalar]){
+        a.work(v.bits().div_ceil(32).max(1).checked_mul(common.bits().div_ceil(32).max(1))
+            .and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: rational geometry normalization")?)?;
+        *v/= &common;
+    }
+    Ok((values,scalar))
+}
+fn work<T>(b:&mut Budget,c:&AtomicBool,f:impl FnOnce(&mut Arithmetic<'_>)->Result<T>)->Result<T>{
+    b.reserve(EXACT_SCRATCH)?;
+    let result=f(&mut Arithmetic{budget:b,cancel:c});
+    b.release(EXACT_SCRATCH);result
+}
+impl RationalVertex{
+    fn with(values:[BigInt;3],denominator:BigInt,a:&mut Arithmetic<'_>)->Result<Self>{
+        if denominator.sign()!=Sign::Plus{return Err("E_NUMERIC: positive exact spatial vertex denominator".into());}
+        let (numerators,denominator)=reduced(values,denominator,a)?;
+        Ok(Self{numerators,denominator})
+    }
+    pub(crate) fn from_binary64(point:Point,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if point.into_iter().any(|v|!v.is_finite()){return Err("E_TYPE: finite original rational geometry point".into());}
+        work(b,c,|a|{
+            let e=exponent(point.into_iter().chain([1.]));
+            Self::with(a.vector(point,e)?,a.shift(&BigInt::from(1u8),e.unsigned_abs()as usize)?,a)
+        })
+    }
+    pub(crate) fn resident_bytes(&self)->Result<u64>{
+        self.numerators.iter().chain([&self.denominator]).try_fold(192u64,|size,n|
+            size.checked_add(n.bits().div_ceil(8).checked_mul(4).ok_or("E_LIMIT: retained rational geometry words")?)
+                .ok_or_else(||"E_LIMIT: actual rational geometry value".into()))
+    }
+    pub(crate) fn presentation(&self,b:&mut Budget,c:&AtomicBool)->Result<(Point,[[f64;2];3])>{
+        work(b,c,|a|{
+            let mut point=[0.;3];let mut bounds=[[0.;2];3];
+            for i in 0..3{
+                let value=a.display(&self.numerators[i],&self.denominator)?;
+                point[i]=value.value;bounds[i]=value.bounds();
+            }
+            Ok((point,bounds))
+        })
+    }
+    pub(crate) fn cut(a:&Self,z:&Self,plane:&RationalPlane,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        work(b,c,|math|{
+            let left=plane.signed(a,math)?;let right=plane.signed(z,math)?;
+            if left.sign()==Sign::NoSign||right.sign()==Sign::NoSign||left.sign()==right.sign(){
+                return Err("E_INVARIANT: an actual rational split must cross its exact plane".into());
+            }
+            let left=abs(&left);let right=abs(&right);
+            let one=math.mul(&a.denominator,&right)?;let two=math.mul(&z.denominator,&left)?;
+            let denominator=math.add(&one,&two)?;
+            let mut result=std::array::from_fn(|_|BigInt::from(0u8));
+            for i in 0..3{
+                let one=math.mul(&a.numerators[i],&right)?;let two=math.mul(&z.numerators[i],&left)?;
+                result[i]=math.add(&one,&two)?;
+            }
+            let point=Self::with(result,denominator,math)?;
+            if plane.signed(&point,math)?.sign()!=Sign::NoSign{return Err("E_INVARIANT: exact rational crossing left the source plane".into());}
+            Ok(point)
+        })
+    }
+    pub(crate) fn orientation(a:&Self,z:&Self,q:&Self,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
+        if axis>=3{return Err("E_TYPE: true rational planar projection axis".into());}
+        work(b,c,|m|{
+            let (i,j)=((axis+1)%3,(axis+2)%3);
+            let diff=|p:&Self,k:usize,m:&mut Arithmetic<'_>|->Result<BigInt>{
+                let x=m.mul(&p.numerators[k],&a.denominator)?;
+                let y=m.mul(&a.numerators[k],&p.denominator)?;
+                m.sub(&x,&y)
+            };
+            let (x,y)=(diff(z,i,m)?,diff(z,j,m)?);
+            let (u,v)=(diff(q,i,m)?,diff(q,j,m)?);
+            let one=m.mul(&x,&v)?;let two=m.mul(&y,&u)?;
+            Ok(order(&m.sub(&one,&two)?))
+        })
+    }
+}
+impl RationalPlane{
+    fn normalized(mut normal:[BigInt;3],mut offset:BigInt,a:&mut Arithmetic<'_>)->Result<Self>{
+        let sign=normal.iter().find(|v|v.sign()!=Sign::NoSign).ok_or("E_GEOMETRY: exact source face plane has a zero normal")?.sign();
+        if sign==Sign::Minus{normal=normal.map(|v|-v);offset=-offset;}
+        let (normal,offset)=reduced(normal,offset,a)?;
+        Ok(Self{normal,offset})
+    }
+    pub(crate) fn from_triangle(points:Triangle,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if points.iter().flatten().any(|v|!v.is_finite()){
+            return Err("E_TYPE: actual original triangles require finite exact vertex coordinates".into());
+        }
+        work(b,c,|m|{
+            let e=exponent(points.into_iter().flatten().chain([1.]));
+            let a=m.vector(points[0],e)?;let z=m.vector(points[1],e)?;let q=m.vector(points[2],e)?;
+            let s=m.vector_sub(&z,&a)?;let t=m.vector_sub(&q,&a)?;
+            let mut normal=m.cross(&s,&t)?;
+            let offset=m.dot(&normal,&a)?;
+            if e<0{for v in &mut normal{*v=m.shift(v,e.unsigned_abs()as usize)?;}}
+            Self::normalized(normal,offset,m)
+        })
+    }
+    pub(crate) fn axis(axis:usize,level:f64,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if axis>=3||!level.is_finite(){return Err("E_TYPE: actual finite enclosing plane index and level".into());}
+        work(b,c,|m|{
+            let e=exponent([level,1.].into_iter());
+            let mut normal=std::array::from_fn(|_|BigInt::from(0u8));
+            normal[axis]=m.scaled(1.,e)?;
+            Self::normalized(normal,m.scaled(level,e)?,m)
+        })
+    }
+    fn signed(&self,p:&RationalVertex,a:&mut Arithmetic<'_>)->Result<BigInt>{
+        let one=a.dot(&self.normal,&p.numerators)?;
+        let two=a.mul(&self.offset,&p.denominator)?;
+        a.sub(&one,&two)
+    }
+    pub(crate) fn side(&self,p:&RationalVertex,b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
+        work(b,c,|a|self.signed(p,a).map(|v|order(&v)))
+    }
+    pub(crate) fn dominant(&self)->(usize,bool){
+        let axis=(0..3).max_by(|a,z|self.normal[*a].magnitude().cmp(self.normal[*z].magnitude())).unwrap_or(0);
+        (axis,self.normal[axis].sign()==Sign::Plus)
+    }
+    pub(crate) fn presentation_normal(&self,b:&mut Budget,c:&AtomicBool)->Result<Point>{
+        work(b,c,|a|{
+            let axis=self.dominant().0;let scale=abs(&self.normal[axis]);let mut response=[0.;3];
+            for (i,dst) in response.iter_mut().enumerate(){*dst=a.display(&self.normal[i],&scale)?.value;}
+            Ok(response)
+        })
+    }
+}
+
+#[cfg(test)]
+mod fixtures{
+    use super::*;
+    #[test]
+    fn actual_planar_crossing_preserves_nondyadic_metric_coordinates_until_presentation()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let plane=RationalPlane::from_triangle([[1.,0.,0.],[0.25,2.25,0.],[1.,0.,2.]],&mut b,&c)?;
+        let a=RationalVertex::from_binary64([0.,0.,1.],&mut b,&c)?;
+        let z=RationalVertex::from_binary64([0.,4.,1.],&mut b,&c)?;
+        let actual=RationalVertex::cut(&a,&z,&plane,&mut b,&c)?;
+        assert_eq!(plane.side(&actual,&mut b,&c)?,Ordering::Equal);
+        let (p,bounds)=actual.presentation(&mut b,&c)?;
+        assert_eq!(p,[0.,3.,1.]);assert_eq!(bounds[1],[3.,3.]);
+        let thirds=RationalPlane::from_triangle([[0.,1.,0.],[1.,-2.,0.],[0.,1.,2.]],&mut b,&c)?;
+        let a=RationalVertex::from_binary64([0.,0.,1.],&mut b,&c)?;
+        let z=RationalVertex::from_binary64([2.,0.,1.],&mut b,&c)?;
+        let actual=RationalVertex::cut(&a,&z,&thirds,&mut b,&c)?;
+        let backwards=RationalVertex::cut(&z,&a,&thirds,&mut b,&c)?;
+        assert!(actual==backwards);
+        assert_eq!(thirds.side(&actual,&mut b,&c)?,Ordering::Equal);
+        let (p,bounds)=actual.presentation(&mut b,&c)?;
+        assert_eq!(p[0],1./3.);
+        assert!(bounds[0][0]<bounds[0][1]&&bounds[0][0]<=1./3.&&bounds[0][1]>=1./3.);
+        Ok(())
+    }
+}
