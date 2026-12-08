@@ -63,24 +63,28 @@ public final class NexusCanonicalActions {
         JSONObject mutation=approvedMutation(action);
         NexusCorpusClient.require(admission.getString("submission").equals(mutation.getString("ownerContext")),
             "E_AUTHORITY: external mutation is not bound to the reviewed roster");
-        // Verify signing capability before any network effect. A pending
-        // synthetic envelope is used solely for native digest construction,
-        // never as a provider receipt, nor retained by the journal.
-        JSONObject digestRequest=new JSONObject().put("method","nativeResearch").put("operation","canonicalReceiptDigest")
+        // Prove possession of the actual trusted, non-revoked opening
+        // host key before the transaction. No synthetic receipt is produced.
+        JSONObject challengeRequest=new JSONObject().put("method","nativeResearch").put("operation","canonicalHostPreflight")
             .put("run",result.getString("run")).put("expectedSequence",result.getLong("sequence"));
-        JSONObject probe=new JSONObject().put("state","pending").put("idempotencyKey",mutation.getString("idempotencyKey"))
-            .put("mutationDigest",NexusCorpusClient.sha256(mutation));
-        JSONObject preflight=new JSONObject(file.requestDirect(digestRequest.put("receipt",probe).toString()));
+        JSONObject preflight=new JSONObject(file.requestDirect(challengeRequest.toString()));
         NexusCorpusClient.require(researchIssuer.equals(preflight.getString("issuer"))&&nativeNamespace.equals(preflight.getJSONObject("body").getString("nativeNamespace")),
             "E_AUTHORITY: research receipt signer differs from the actual opening host");
         Signature signer=Signature.getInstance("Ed25519");signer.initSign(researchSigningKey);
+        signer.update(preflight.getString("digest").getBytes(StandardCharsets.US_ASCII));
+        challengeRequest.put("proof",new JSONObject().put("publicKey",researchPublicKey).put("signature",hex(signer.sign())));
+        JSONObject verified=new JSONObject(file.requestDirect(challengeRequest.toString()));
+        NexusCorpusClient.require(verified.getBoolean("verifiedHostKey")&&preflight.getString("digest").equals(verified.getString("digest")),
+            "E_AUTHORITY: native research host did not authorize this exact pending effect");
+        JSONObject digestRequest=new JSONObject().put("method","nativeResearch").put("operation","canonicalReceiptDigest")
+            .put("run",result.getString("run")).put("expectedSequence",result.getLong("sequence"));
         // Durable outbox performs the authenticated provider call or resumes
         // the exact previously submitted mutation; no local allocator exists.
         JSONObject receipt=store.mutate(client,mutation);
         JSONObject signed=new JSONObject(file.requestDirect(digestRequest.put("receipt",receipt).toString()));
         NexusCorpusClient.require(researchIssuer.equals(signed.getString("issuer"))&&nativeNamespace.equals(signed.getJSONObject("body").getString("nativeNamespace")),
             "E_AUTHORITY: actual receipt signer binding changed");
-        signer.update(signed.getString("digest").getBytes(StandardCharsets.US_ASCII));
+        signer.initSign(researchSigningKey);signer.update(signed.getString("digest").getBytes(StandardCharsets.US_ASCII));
         JSONObject handoff=new JSONObject().put("body",signed.getJSONObject("body"))
             .put("proof",new JSONObject().put("publicKey",researchPublicKey).put("signature",hex(signer.sign())));
         JSONObject accept=new JSONObject().put("method","nativeResearch").put("operation","canonicalHandoff")
