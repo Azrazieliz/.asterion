@@ -1588,6 +1588,15 @@ continuation. No other branch is merged or changed.
   and leaves absent or contradicted measurements unresolved. No anatomy,
   rig or boundary closure is fabricated. Future fixtures were not executed.
 
+- E04 now optionally composes two signed local exponential charts
+  on the actual native joint, without sending a large rotation through
+  one ambiguous principal log. Both factors drive the same mechanical
+  surface and renderer in authored order. Independent checking rebinds
+  the quaternion product to both actual local coordinate sets and
+  bounds angular rates with transport between factors. Arbitrary atlas
+  switching and exact conventional quaternion interchange remain open.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

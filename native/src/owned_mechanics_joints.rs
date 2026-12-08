@@ -149,13 +149,34 @@ fn observed_rotation_rate(raw:&Value,state:&State<'_>,acceleration:&dyn Fn(usize
     }
     Ok(Some((q,dq)))
 }
+fn ordered_chart_rate(joint:&Value,first:&State<'_>,second:Option<&State<'_>>,limit:f64,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
+    let factors=joint["rotationChain"]["factors"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: actual ordered angular factors")?;
+    let mut total=Range::exact(0.);let mut prior_speed=Range::exact(0.);
+    for factor in factors{
+        let log=&factor["log"];
+        let Some(rate)=source_derivatives::<3>(log,first,b,c)?else{return Ok(Verdict::Unresolved);};
+        let rate2=norm_sq(rate);
+        let speed=super::interval::sqrt_range(rate2,b,c)?;
+        if let Some(second)=second{
+            let Some(derivative)=source_derivatives::<3>(log,second,b,c)?else{return Ok(Verdict::Unresolved);};
+            // For a product of local exponentials previous rotations
+            // transport later angular rates. Differentiating a transported
+            // vector contributes omega_previous × R_previous * omega_i.
+            let untransported=super::interval::sqrt_range(norm_sq(derivative),b,c)?.add(rate2.mul(Range::exact(0.5)));
+            total=total.add(untransported).add(prior_speed.mul(speed));
+            prior_speed=prior_speed.add(speed);
+        }else{total=total.add(speed);}
+    }
+    Ok(if total.defined&&total.high<=limit{Verdict::Proved}else{Verdict::Unresolved})
+}
 fn velocity_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
     let mut verdict=Verdict::Proved;
     if !envelope["maximumAngularSpeedRadiansPerSecond"].is_null(){
         let limit=real(&envelope["maximumAngularSpeedRadiansPerSecond"])?;
         if limit<=0.{return Err("E_TYPE: positive authored angular joint rate".into());}
-        let mut result=if !joint["rotationLog"].is_null(){
+        let mut result=if !joint["rotationChain"].is_null(){ordered_chart_rate(joint,state,None,limit,b,c)?}
+        else if !joint["rotationLog"].is_null(){
             if let Some(rate)=source_derivatives::<3>(&joint["rotationLog"],state,b,c)?{
                 // The exponential rotation-vector Jacobian never expands
                 // angular speed relative to the chart velocity. Equality
@@ -202,7 +223,8 @@ fn acceleration_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'
     if !envelope["maximumAngularAccelerationRadiansPerSecondSquared"].is_null(){
         let limit=real(&envelope["maximumAngularAccelerationRadiansPerSecondSquared"])?;
         if limit<=0.{return Err("E_TYPE: positive authored joint angular acceleration".into());}
-        let bounded=if !joint["rotationLog"].is_null(){
+        let bounded=if !joint["rotationChain"].is_null(){ordered_chart_rate(joint,state,Some(&second),limit,b,c)?}
+        else if !joint["rotationLog"].is_null(){
             let acceleration=source_derivatives::<3>(&joint["rotationLog"],&second,b,c)?;
             if single_axis_log(&joint["rotationLog"]){
                 if let Some(rate)=acceleration{
@@ -299,7 +321,75 @@ fn prepare_rotation_lift(joint:&Value,bindings:&Value,id:&str,b:&mut Budget,c:&A
     Ok(Some(RotationLift{coordinate,maximum,reference_norm}))
 }
 
-fn evaluate_joint(joint:&Value,lift:Option<RotationLift>,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,
+fn exact_quaternion_product(reference:&[Value;4],increment:&[Value;4])->[Value;4]{
+    let [a,z,k,w]=reference;let [x,y,t,h]=increment;
+    let mul=|a:&Value,z:&Value|json!({"op":"mul","args":[a,z]});
+    let neg=|x:Value|json!({"op":"neg","args":[x]});
+    let sum=|args:[Value;4]|json!({"op":"add","args":args});
+    [sum([mul(w,x),mul(a,h),mul(z,t),neg(mul(k,y))]),
+        sum([mul(w,y),mul(z,h),mul(k,x),neg(mul(a,t))]),
+        sum([mul(w,t),mul(k,h),mul(a,y),neg(mul(z,x))]),
+        sum([mul(w,h),neg(mul(a,x)),neg(mul(z,y)),neg(mul(k,t))])]
+}
+fn exact_log_increment(log:&[Value])->[Value;4]{
+    let half:[Value;3]=std::array::from_fn(|i|json!({"op":"mul","args":[{"op":"constant","value":0.5},log[i]]}));
+    let square=half.each_ref().map(|value|json!({"op":"mul","args":[value,value]}));
+    let norm2=json!({"op":"add","args":square});
+    std::array::from_fn(|i|if i<3{json!({"op":"mul","args":[half[i],{"op":"sinc-sqrt","args":[norm2]}]})}
+        else{json!({"op":"cos-sqrt","args":[norm2]})})
+}
+fn prepare_rotation_chain(joint:&Value,bindings:&Value,id:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
+    let Some(chain)=joint.get("rotationChain").filter(|v|!v.is_null())else{return Ok(None);};
+    if !joint["hingeLimits"].is_null()||!joint["rotationLift"].is_null()||!joint["rotationLog"].is_null(){
+        return Err("E_BINDING: ordered native local rotation factors need exclusive joint authority".into());
+    }
+    let factors=chain["factors"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual ordered native rotation factors")?;
+    let reference=&chain["referenceQuaternion"];
+    let base=array::<4>(reference)?;
+    let norm=norm_sq(base.map(Range::exact));
+    if !norm.defined||norm.low<=1e-24{return Err("E_BINDING: finite nonzero original quaternion for the rotation factors".into());}
+    let baseline=b.live_bytes;
+    let result=(||->Result<()>{
+        let extent=crate::native_program::value_bytes(&joint["rawRotation"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(extent.checked_add(1024).ok_or("E_LIMIT: exact ordered rotation expression verification")?,c)?;
+        b.reserve(extent.checked_mul(4).and_then(|v|v.checked_add(64<<10)).ok_or("E_LIMIT: exact ordered rotation reference trees")?)?;
+        let mut actual=[0usize;2];
+        let mut reference_tree:[Value;4]=std::array::from_fn(|i|json!({"op":"constant","value":reference[i]}));
+        for (i,factor) in factors.iter().enumerate(){
+            let scope=&factor["scope"];
+            let radius=real(&scope["maximumRadiusRadians"])?;
+            if scope["schema"]!="asterion.native-local-rotation-factor/1"||size(&scope["factor"])?!=i||
+                radius<=0.||radius>std::f64::consts::PI{
+                return Err("E_BINDING: actual admitted ordered local log chart radius".into());
+            }
+            let log=factor["log"].as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual three-dimensional local chart")?;
+            for (axis,term) in log.iter().enumerate(){
+                b.charge(48,c)?;
+                if term["op"]=="coordinate"{
+                    let index=size(&term["index"])?;
+                    let row=bindings.as_array().and_then(|rows|rows.get(index)).ok_or("E_BINDING: actual rotation factor coordinate row")?;
+                    if row["kind"]!="joint"||row["id"].as_str()!=Some(id)||row["path"]!="rotation-log-factor"||
+                        row["frame"]!="local"||row["unit"]!="rad"||size(&row["factor"])?!=i||size(&row["axis"])?!=axis||
+                        row["maximumRadiusRadians"]!=scope["maximumRadiusRadians"]{
+                        return Err("E_BINDING: actual quaternion factor differs from its owned coordinate and chart".into());
+                    }
+                    actual[i]+=1;
+                }else if term["op"]!="constant"||real(&term["value"])?!=0.{
+                    return Err("E_BINDING: only original bound coordinates or a real zero may enter a local rotation factor".into());
+                }
+            }
+            reference_tree=exact_quaternion_product(&reference_tree,&exact_log_increment(log));
+        }
+        if actual.iter().all(|v|*v==0)||joint["rawRotation"]!=json!(reference_tree){
+            return Err("E_BINDING: physical joint rotation is not the actual ordered native exponential product".into());
+        }
+        Ok(())
+    })();
+    b.live_bytes=baseline;result?;
+    Ok(Some(norm))
+}
+
+fn evaluate_joint(joint:&Value,lift:Option<RotationLift>,chain_norm:Option<Range>,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
     let quaternion=expression::<4>(&joint["rawRotation"],state,program,b,c)?;
     let scale=expression::<3>(&joint["scale"],state,program,b,c)?;
@@ -308,11 +398,19 @@ fn evaluate_joint(joint:&Value,lift:Option<RotationLift>,state:&State<'_>,accele
     // quaternion norm equals the actual reference norm everywhere. A
     // full-turn interval need not box all trigonometric components away
     // from zero simultaneously to establish this identity.
-    let norm=lift.map(|v|v.reference_norm).unwrap_or_else(||norm_sq(quaternion));
+    let norm=lift.map(|v|v.reference_norm).or(chain_norm).unwrap_or_else(||norm_sq(quaternion));
     let mut result=inside(norm,1e-24,f64::INFINITY);
     for value in scale{result=result.add(inside(value,f64::MIN_POSITIVE,f64::INFINITY));}
     if let Some(lift)=lift{
         result=result.add(inside((state.coordinate)(lift.coordinate)?,-lift.maximum,lift.maximum));
+    }else if chain_norm.is_some(){
+        for factor in joint["rotationChain"]["factors"].as_array().ok_or("E_TYPE: actual local chart domains")?{
+            let radius=real(&factor["scope"]["maximumRadiusRadians"])?;
+            let log=expression::<3>(&factor["log"],state,program,b,c)?;
+            let margin=Range::exact(radius).square().sub(norm_sq(log));
+            result=result.add(if !margin.defined{Verdict::Unresolved}else if margin.low>0.{Verdict::Proved}
+                else if margin.high<=0.{Verdict::Violating}else{Verdict::Unresolved});
+        }
     }else if !joint["rotationLog"].is_null(){
         let radius=real(&joint["rotationLogMaximumRadians"])?;
         if radius<=0.||radius>std::f64::consts::PI{
@@ -396,6 +494,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,start:f64,b:&mu
         let id=joint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual joint identity")?;
         if !identities.insert(id){return Err("E_BINDING: duplicate derived joint envelope".into());}
         let lift=prepare_rotation_lift(joint,&inputs["collisionGeometry"]["sourceBindings"],id,b,c)?;
+        let chain_norm=prepare_rotation_chain(joint,&inputs["collisionGeometry"]["sourceBindings"],id,b,c)?;
         let scratch=bytes(depth+2,32)?;b.reserve(scratch)?;
         let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push((0f64,1f64,0usize));
         let mut intervals=Vec::new();let mut used=0usize;let mut result=Verdict::Proved;let mut cursor=0.;
@@ -406,7 +505,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,start:f64,b:&mu
                 let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
                 let state=State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(path.dt))))};
                 let acceleration=|i|path.acceleration(i,u);
-                evaluate_joint(joint,lift,&state,&acceleration,program,b,c)?
+                evaluate_joint(joint,lift,chain_norm,&state,&acceleration,program,b,c)?
             };
             if bound==Verdict::Unresolved&&used<maximum&&level<depth&&z-a>width{
                 let middle=a+(z-a)*0.5;
@@ -419,7 +518,8 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,start:f64,b:&mu
         if cursor!=1.{return Err("E_INVARIANT: joint interval enumeration did not reach the endpoint".into());}
         total=total.add(result);drop(pending);b.release(scratch);
         reports.push(json!({"joint":id,"state":result.text(),"intervals":intervals,
-            "rotationAuthority":if lift.is_some(){"exact-bound-fixed-axis-lift-across-principal-chart"}else{"native-retained-joint-chart"}}));
+             "rotationAuthority":if lift.is_some(){"exact-bound-fixed-axis-lift-across-principal-chart"}
+                else if chain_norm.is_some(){"exact-ordered-composed-local-charts-with-transported-rates"}else{"native-retained-joint-chart"}}));
     }
     Ok(Some(json!({"state":total.text(),"joints":reports,"scope":"all supplied native joint envelopes on the full retained coordinate path",
         "coverageComplete":true,"independentAuthorityBinding":"native scene playback joint enumeration",
@@ -429,6 +529,33 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,start:f64,b:&mu
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn quaternion_factor_check_binds_both_actual_local_axes_and_bounds_transported_rates(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let program=json!({"maximumExpressionNodes":2048,"maximumExpressionDepth":64,
+            "continuous":{"maximumIntervals":128,"maximumDepth":8,"minimumParameterWidth":0.001}});
+        let constant=|v:f64|json!({"op":"constant","value":v});
+        let coord=|i|json!({"op":"coordinate","index":i});
+        let x=[coord(0),constant(0.),constant(0.)];let y=[constant(0.),coord(1),constant(0.)];
+        let reference=[constant(0.),constant(0.),constant(0.),constant(1.)];
+        let raw=exact_quaternion_product(&exact_quaternion_product(&reference,&exact_log_increment(&x)),&exact_log_increment(&y));
+        let mut inputs=json!({"collisionGeometry":{"sourceBindings":[
+            {"id":"wrist","kind":"joint","path":"rotation-log-factor","factor":0,"axis":0,"frame":"local","unit":"rad","maximumRadiusRadians":2.5},
+            {"id":"wrist","kind":"joint","path":"rotation-log-factor","factor":1,"axis":1,"frame":"local","unit":"rad","maximumRadiusRadians":2.5}],
+            "jointEnvelopes":[{"id":"wrist","rawRotation":raw,
+                "rotationChain":{"referenceQuaternion":[0.,0.,0.,1.],"factors":[
+                    {"scope":{"schema":"asterion.native-local-rotation-factor/1","factor":0,"maximumRadiusRadians":2.5},"log":x},
+                    {"scope":{"schema":"asterion.native-local-rotation-factor/1","factor":1,"maximumRadiusRadians":2.5},"log":y}]},
+                "scale":[1.,1.,1.],"translation":[0.,0.,0.],
+                "authoredEnvelope":{"schema":"asterion.native-joint-envelope/1",
+                    "maximumAngularSpeedRadiansPerSecond":2.1,"maximumAngularAccelerationRadiansPerSecondSquared":2.1}}]}});
+        let path=Path{previous:&[1.,1.],previous_velocity:&[1.,1.],current:&[2.,2.],current_velocity:&[1.,1.],dt:1.,cubic:true};
+        let verified=verify(&program,&inputs,&path,0.,&mut b,&c).unwrap().unwrap();
+        assert_eq!(verified["state"],"proved");
+        assert_eq!(verified["joints"][0]["rotationAuthority"],"exact-ordered-composed-local-charts-with-transported-rates");
+        inputs["collisionGeometry"]["sourceBindings"][0]["axis"]=json!(2);
+        assert!(verify(&program,&inputs,&path,0.,&mut b,&c).is_err());
+    }
     #[test]
     fn actual_unwrapped_rotation_uses_the_bound_joint_coordinate_across_pi(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);

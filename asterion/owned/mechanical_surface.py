@@ -38,7 +38,10 @@ def surface_functions():
         branch(compare("eq",get(binding,"/path"),const("rotation-axis-lift")),
             record(kind=get(binding,"/kind"),id=get(binding,"/id"),path=get(binding,"/path"),axis=get(binding,"/axis"),
                 frame=get(binding,"/frame"),unit=get(binding,"/unit"),maximumAbsRadians=get(binding,"/maximumAbsRadians")),
-            record(kind=get(binding,"/kind"),id=get(binding,"/id"),path=get(binding,"/path"),axis=get(binding,"/axis"),frame=get(binding,"/frame"),unit=get(binding,"/unit"))))
+            branch(compare("eq",get(binding,"/path"),const("rotation-log-factor")),
+                record(kind=get(binding,"/kind"),id=get(binding,"/id"),path=get(binding,"/path"),axis=get(binding,"/axis"),
+                    frame=get(binding,"/frame"),unit=get(binding,"/unit"),factor=get(binding,"/factor"),maximumRadiusRadians=get(binding,"/maximumRadiusRadians")),
+                record(kind=get(binding,"/kind"),id=get(binding,"/id"),path=get(binding,"/path"),axis=get(binding,"/axis"),frame=get(binding,"/frame"),unit=get(binding,"/unit")))))
     functions["surface.binding-normalized"] = function(["binding"],normalized)
     functions["surface.binding-key"] = function(["binding"],keyed(normalized))
     functions["surface.binding-index"] = function(["bindings"],{"op":"object","entries":map_(range_(length(var("bindings"))),"index",
@@ -86,6 +89,21 @@ def surface_functions():
             ("coordinate",call("surface.coordinate",var("index"),lifted_binding,const(0.))),
         ],branch(compare("eq",get(var("coordinate"),"/op"),const("coordinate")),
             record(scope=var("lift"),coordinate=var("coordinate"),referenceQuaternion=call("surface.rotation",joint)),const(None))))))
+    grants=get(joint,"/rotationLogFactors",None)
+    factor=var("factor")
+    factor_index=get(factor,"/factor")
+    chart_log=map_(range_(const(3)),"axis",call("surface.coordinate",var("index"),record(
+        kind=const("joint"),id=get(joint,"/id"),path=const("rotation-log-factor"),factor=factor_index,axis=var("axis"),
+        frame=const("local"),unit=const("rad"),maximumRadiusRadians=get(factor,"/maximumRadiusRadians")),const(0.)))
+    functions["surface.rotation-chain"]=function(["joint","index"],bind([("grants",grants)],branch(
+        compare("eq",var("grants"),const(None)),const(None),bind([
+            ("factors",map_(var("grants"),"factor",record(scope=factor,log=chart_log))),
+            ("bound",fold(var("factors"),"factor",const(0),integer("add",var("acc"),length(coordinate_terms(get(factor,"/log")))))),
+        ],branch(compare("gt",var("bound"),const(0)),
+            require(and_(compare("eq",length(var("factors")),const(2)),compare("eq",get(at(var("factors"),const(0)),"/scope/factor"),const(0)),
+                compare("eq",get(at(var("factors"),const(1)),"/scope/factor"),const(1)),compare("eq",get(joint,"/limits",None),const(None))),
+                record(factors=var("factors"),referenceQuaternion=call("surface.rotation",joint)),"actual-bounded-ordered-native-local-rotation-factors"),
+            const(None))))))
     zero_rotation=const([0.,0.,0.,1.])
     functions["surface.rotation-log"]=function(["joint","index"],bind([
         ("log",log),("lifted",call("surface.rotation-lift",joint,var("index"))),
@@ -103,6 +121,21 @@ def surface_functions():
         plus(mul(a3,x1),mul(a1,x3),mul(a2,x0),neg(mul(a0,x2))),
         plus(mul(a3,x2),mul(a2,x3),mul(a0,x1),neg(mul(a1,x0))),
         plus(mul(a3,x3),neg(mul(a0,x0)),neg(mul(a1,x1)),neg(mul(a2,x2))))
+    functions["surface.rotation-product"]=function(["reference","increment"],product)
+    functions["surface.local-log-increment"]=function(["log"],bind([
+        ("half",map_(var("log"),"coordinate",mul(scalar(const(0.5)),var("coordinate")))),
+        ("norm2",record(op=const("add"),args=map_(var("half"),"coordinate",mul(var("coordinate"),var("coordinate"))))),
+    ],concat(map_(var("half"),"coordinate",mul(var("coordinate"),term("sinc-sqrt",var("norm2")))),
+            array(term("cos-sqrt",var("norm2"))))))
+    from_chain=bind([
+        ("exclusive",require(and_(compare("eq",var("log"),const(None)),compare("eq",var("lifted"),const(None)),
+            compare("eq",length(coordinate_terms(var("raw"))),const(0))),const(True),"one-ordered-native-rotation-authority-per-joint")),
+        ("base",map_(get(var("chain"),"/referenceQuaternion"),"coordinate",scalar(var("coordinate")))),
+        ("factors",get(var("chain"),"/factors")),
+        ("intermediate",call("surface.rotation-product",var("base"),
+            call("surface.local-log-increment",get(at(var("factors"),const(0)),"/log")))),
+    ],call("surface.rotation-product",var("intermediate"),
+        call("surface.local-log-increment",get(at(var("factors"),const(1)),"/log"))))
     from_log=bind([
         ("distinct",require(compare("eq",length(coordinate_terms(var("raw"))),const(0)),const(True),
             "one-local-joint-rotation-representation-per-retained-track")),
@@ -125,12 +158,15 @@ def surface_functions():
     functions["surface.raw-joint-rotation"]=function(["joint","index"],bind([
         ("log",call("surface.rotation-log",joint,var("index"))),("raw",raw),
         ("lifted",call("surface.rotation-lift",joint,var("index"))),
-    ],branch(compare("ne",var("lifted"),const(None)),from_lift,
-        branch(compare("ne",var("log"),const(None)),from_log,var("raw")))))
+        ("chain",call("surface.rotation-chain",joint,var("index"))),
+    ],branch(compare("ne",var("chain"),const(None)),from_chain,
+        branch(compare("ne",var("lifted"),const(None)),from_lift,
+            branch(compare("ne",var("log"),const(None)),from_log,var("raw"))))))
     functions["surface.joint-envelope"] = function(["joint","index"],record(
         id=get(joint,"/id"),rawRotation=call("surface.raw-joint-rotation",joint,var("index")),
         rotationLog=call("surface.rotation-log",joint,var("index")),
         rotationLift=call("surface.rotation-lift",joint,var("index")),
+        rotationChain=call("surface.rotation-chain",joint,var("index")),
         rotationLogMaximumRadians=get(joint,"/rotationChartLimitRadians",math.pi),
         scale=array(*(joint_value("scale",axis,"unit") for axis in range(3))),
         translation=array(*(joint_value("translation",axis,"m") for axis in range(3))),
