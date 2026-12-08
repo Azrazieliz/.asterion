@@ -1,8 +1,8 @@
 # SM8850 native acceleration — WP09 handoff
 
-**Status: substantial connected source implementation; not complete or product-qualified.**
+**Status: connected source continuation authored; integrated build and independent product qualification pending.**
 
-Dedicated branch: `implementation/sm8850-native-acceleration`. Exact base: `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`. Read-only qualification: `0c2310ccbde3dd32f1fc482eed51f6fed6c74b68`. Source checkpoint before this handoff: `3bcb66d5152ff19cbd3d1c1fc80afb61889fbc62`. Controlling Checkpoint 19 SHA-256 verified: `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
+Dedicated branch: `implementation/sm8850-native-acceleration`. Exact base: `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`. Read-only qualification: `0c2310ccbde3dd32f1fc482eed51f6fed6c74b68`. Source checkpoint before this handoff: `14312a37042c31ac39499fb04c1b9643c23be794`. Controlling Checkpoint 19 SHA-256 verified: `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 
 This branch implements real native paths, not standalone benchmark wrappers. The source-only restriction was observed: no product build, compilation, tests, inference, training, acquisition, benchmark, migration, installation, deployment or device operation. All standalone evidence is arithmetic evidence only.
 
@@ -40,21 +40,21 @@ Independent acceptance: Run htp-linear and htp-batched with independent nontrivi
 
 ### SM8850-04 — Heterogeneous execution
 
-Separate bounded GPU/HTP gates and retained process caches; shape-specific actual timing observations and eligible route ranking; independent ready matrix-adjoint pair dispatch, shared budget admission, join before gradient promotion; explicit transfer and submission/completion accounting; thermal gate and cancellation.
+Separate bounded GPU/HTP gates and retained process caches; shape-specific actual timing observations and eligible route ranking; independent ready matrix-adjoint pair dispatch, shared budget admission, join before gradient promotion; explicit transfer and submission/completion accounting; thermal gate and cancellation. Stable dependency-ready forward graph frontier, real CPU/GPU/HTP worker waves integrated into inference and acquisition, disjoint destination reverse waves integrated into acquisition, cost-ranked engine assignment, admitted scratch, explicit joins, independently compared outputs and adjoints, and per-engine completion/overlap receipts.
 
-Source: `native/src/native_acceleration.rs`, `native/acceleration/driver.cpp`, `native/acceleration/qnn.cpp`, `native/acceleration/asterion_accel.h`.
+Source: `native/src/native_acceleration.rs`, `native/acceleration/driver.cpp`, `native/acceleration/qnn.cpp`, `native/acceleration/asterion_accel.h`, `native/src/native_acceleration_wave.rs`, `native/src/native_acceleration_reverse_wave.rs`, `native/src/owned_inference.rs`, `native/src/owned_training_streamed.rs`.
 
-Limits: Parallel dispatch is limited to ready matrix-adjoint pairs, not a general graph-wide GPU/NPU/CPU dependency scheduler. Costs are invocation-local and need device qualification. Shared zero-copy GPU/HTP memory is unverified and not used; explicit RAW transfers remain. Overlap receipts are submission-window observations, not hardware occupancy or dependency-connected training throughput.
+Limits: Wave scheduling is conservative: at most one job per physical engine, dependency-ready forward nodes, and contiguous reverse nodes with disjoint adjoint destinations. Other nodes preserve serial mathematical order. Costs are invocation-local and need device qualification. Shared zero-copy GPU/HTP memory is unverified and not used; explicit RAW transfers remain. Overlap receipts are submission-window observations, not hardware occupancy or dependency-connected training throughput.
 
-Independent acceptance: Run heterogeneous fixture and require both accepted backends, joined results and actual overlap observation; test competing invocations, cancellation and thermal pressure; qualify broader dependency-connected scheduling when implemented.
+Independent acceptance: Run heterogeneous, dependency-wave and reverse-wave fixtures and independently require the applicable engine receipts, numerical comparisons and actual joined completions. Measure actual observed overlap rather than presuming simultaneous hardware utilization. Exercise competing invocations, cancellation and thermal pressure.
 
 ### SM8850-05 — Bounded acquisition and exact streamed learning
 
-Per-node parameter/activation residency, immutable content-addressed f32 activation checkpoints, bounded select layout recomputation with original-byte hash verification, streamed deterministic initialization, f64 reverse adjoints and exact alias accumulation, global clipping after complete adjoints, bounded 65536-element optimizer blocks and authenticated immutable span cursors. Fused FP32 GPU AdamW proposals are independently compared; authoritative f64 moments and correctly rounded f32 master weights remain exact native updates. Scratch isolation, signed history retention (explicit 2..16 generations) and host-authorized exact signed rollback with streamed verification and atomic CURRENT publication.
+Per-node parameter/activation residency, immutable content-addressed f32 activation checkpoints, bounded select layout recomputation with original-byte hash verification, streamed deterministic initialization, f64 reverse adjoints and exact alias accumulation, global clipping after complete adjoints, bounded 65536-element optimizer blocks and authenticated immutable span cursors. Fused FP32 GPU AdamW proposals are independently compared; authoritative f64 moments and correctly rounded f32 master weights remain exact native updates. Scratch isolation, signed history retention (explicit 2..16 generations) and host-authorized exact signed rollback with streamed verification and atomic CURRENT publication. Authenticated bounded operand pages and output span builders; inherited weights imported through chunk visitors; lazy frozen-parameter paging; oversized primitive selection for streamed forward and reverse; exact paged convolution, attention, normalization, elementwise, layout, embedding and other owned operators; ordered FP64 matrix reduction tiling including split reduction axes and actual device tile proposals; private bounded writable adjoint pages with disk metering; paged objectives and gradient merges.
 
-Source: `native/src/owned_training.rs`, `native/src/owned_training_streamed.rs`, `native/src/native_acquisition_storage.rs`, `native/src/native_learning_cycle.rs`, `native/src/native_acceleration.rs`, `native/acceleration/shaders/tensor.comp`.
+Source: `native/src/owned_training.rs`, `native/src/owned_training_streamed.rs`, `native/src/native_acquisition_storage.rs`, `native/src/native_learning_cycle.rs`, `native/src/native_acceleration.rs`, `native/acceleration/shaders/tensor.comp`, `native/src/owned_training_paged.rs`, `native/src/owned_training_paged_objective.rs`, `native/src/native_kernels.rs`, `native/src/owned_inference.rs`.
 
-Limits: Node-granular execution requires a single active primitive and its required tensors/adjoints to fit the grant; general sub-primitive tensor/parameter tiling has not been implemented. Frozen inherited weights are loaded tensor-wise. No full 7.05-billion-parameter graph residency, throughput, memory fit or acquired competence has been demonstrated. SDK/driver opaque private allocations are outside explicit buffer accounting. Full graph-wide scheduling, full acquisition interruption/resume and rollback qualification remain open. Exact f64 authority can require substantial CPU work; accelerated FP32 proposal does not establish a net optimizer speedup. All nine Executables need not be simultaneously resident; production-wide selective stage partitioning remains to be verified.
+Limits: No full 7.05-billion-parameter graph residency, throughput, memory fit or acquired competence has been demonstrated. SDK/driver opaque private allocations are outside explicit buffer accounting. Exact f64 authority can require substantial CPU work; accelerated FP32 proposal does not establish a net optimizer speedup. All nine Executables need not be simultaneously resident; production-wide selective stage partitioning remains to be verified. Paged numerical acquisition is connected. The general inference API still materializes its resident tensors; no claim that arbitrarily large inference graphs fit. Device-backed paging is implemented for matrix tiles. For oversized nonmatrix or aliased scatter shapes, exact native paging is available where policy permits; an unsupported mandatory accelerator route fails rather than weakening declared fidelity. Split matrix reductions retain authoritative ordered FP64 arithmetic; real device proposals are independently compared, not assumed to produce a speedup. Metadata, scratch storage, retained generations, and vendor-private allocations remain subject to actual device and corpus budgets.
 
 Independent acceptance: Run authored streamed storage/recovery/reference fixtures; independently compare uninterrupted versus interrupted/resumed acquisition, exact optimizer moments/weights/steps and multi-stage accumulation, enforce low-memory ceilings including process RSS and vendor allocations, verify signed rollback and stale-scratch recovery, exercise production-sized representative Executables separately.
 
@@ -70,13 +70,13 @@ Independent acceptance: Resolve final integrated Cargo dependency lock, transiti
 
 ### SM8850-07 — Independent future product qualification
 
-Opt-in phone-qualification-fixtures feature invokes actual integrated runtime paths, including gpu-aligned, gpu-tails-bias, gpu-batched, htp-linear, htp-batched, heterogeneous, optimizer, fallback, pre-cancel, low-memory; authored storage and exact-boundary fixtures.
+Opt-in phone-qualification-fixtures feature invokes actual integrated runtime paths, including gpu-aligned, gpu-tails-bias, gpu-batched, htp-linear, htp-batched, heterogeneous, optimizer, fallback, pre-cancel, low-memory; authored storage and exact-boundary fixtures. Added dependency-wave and reverse-wave, Vulkan submitted-work revocation, injected Vulkan loss and recovery, HTP submitted-worker revocation and thermal-signal recovery in explicitly distinct opt-in builds. Authored resident-versus-paged forward, reverse, repeated-destination and objective tests, oversized embedding test, and actual interrupted/resumed streamed acquisition checkpoint/optimizer/evidence comparison.
 
-Source: `native/src/native_acceleration_phone_fixtures.rs`, `native/src/native_acceleration_android.rs`, `native/qa/android/PhoneNativeAccelerationFixture.java`, `native/Cargo.toml`, `native/src/native_acquisition_storage.rs`, `native/src/owned_training_streamed.rs`.
+Source: `native/src/native_acceleration_phone_fixtures.rs`, `native/src/native_acceleration_android.rs`, `native/qa/android/PhoneNativeAccelerationFixture.java`, `native/Cargo.toml`, `native/src/native_acquisition_storage.rs`, `native/src/owned_training_streamed.rs`, `native/src/owned_training.rs`, `native/acceleration/driver.cpp`, `native/acceleration/qnn.cpp`.
 
-Limits: No fixture executed; no pass/fail results exist. Independent signing, true in-flight cancellation/device-loss fault injection, thermal throttling/recovery and end-to-end interrupted/resumed production acquisition/rollback qualification are incomplete.
+Limits: No fixture executed; no pass/fail results exist. Injected faults and host thermal signals are not evidence of physical device loss or actual sustained thermal throttling. Independent signed host orchestration, real target-device product measurements, signed rollback acceptance and production-scale acquisition qualification remain pending.
 
-Independent acceptance: Finish independent signed fixture orchestration and fault injection; retain input, output, numerical reference, runtime, dispatch, memory, thermal, cache and exact checkpoint receipts. Never promote standalone measurements to integrated product acceptance.
+Independent acceptance: Execute the authored fixtures in the subsequently authorized independent phone build. Preserve independently signed source/build/input/output/reference/dispatch/memory/thermal/cache and checkpoint receipts. Verify host authority, exact signed rollback and production-scale interruption/recovery; do not promote standalone arithmetic measurements.
 
 ## WP09 source reconciliation
 
@@ -108,16 +108,23 @@ The phone profile is source-authored, not built. Use the qualified Bionic ARM64 
 
 The existing root Cargo.lock is not closed. Missing root declarations: `zstd` (0.13), `unicode-normalization` (0.1), `unicode-segmentation` (1.12), `fs2` (0.4), `cpu-time` (1), `zip` (2.4), `serde` (1), `num-bigint` (0.4), `symphonia` (=0.5.5), `flacenc` (=0.5.1). Final integrated dependency resolution must preserve manifest features and exact pins, official registry checksums, transitive closure, target ABI, and licenses/SPDX inventory. Do not fabricate checksums or claim --locked success before verification.
 
-## Remaining source and independent acceptance obligations
+## Source continuation and acceptance boundary
 
-- General sub-primitive tiling/streaming of oversized active tensors and adjoints.
-- General dependency-aware multi-node heterogeneous scheduling including CPU, beyond independent adjoint pairs.
-- Complete independent fault-injection/thermal/recovery and end-to-end acquisition fixtures.
-- Final merged source static reconciliation, dependency closure and product-level device qualification.
+The prior implementation groups have received connected source implementations:
 
-In particular the streamed path avoids all-active residency, but it does not prove that the entire 7.05-billion-parameter architecture fits this phone. A single oversized operator still needs a bounded tiling implementation. The actual optimizer publication remains exact f64/f32; do not count FP32 GPU proposals as proof of accelerated exact f64 optimizer state. Do not claim general NPU autodifferentiation, NPU optimization, INT8 training, zero-copy transfers or aggregate model throughput.
+- Oversized acquisition primitive, objective and adjoint paging; inherited parameter chunk streaming; actual forward and reverse matrix tile dispatch.
+- Dependency-ready CPU/GPU/HTP forward scheduling and conservative disjoint reverse graph waves.
+- Authored opt-in actual-submission fault injection, graph-wave, thermal recovery, paged numerical reference, oversized parameter and streamed continuation fixtures.
 
-Run the opt-in Android fixture only in a subsequently authorized independent diagnostic host. Required cases: gpu-aligned, gpu-tails-bias, gpu-batched, htp-linear, htp-batched, heterogeneous, optimizer, fallback, pre-cancel, low-memory; supplement with actual in-flight cancellation, device-loss, thermal/fault recovery, signed interruption/resume and production-sized memory trials. Compare actual results against independent numerical reference and signed checkpoint history. Standalone arithmetic measurements do not establish the result of any integrated fixture.
+The resident inference API remains distinct from storage-backed acquisition. No whole-model memory fit, physical accelerator occupancy or sustained training rate is claimed. Explicit mandatory routes that cannot execute an oversized nonmatrix or aliased scatter topology must reject rather than silently weaken the declared route policy. Optional paths use the exact owned native paged reference.
+
+Remaining integration and independent acceptance:
+
+- Final merged source reconciliation, dependency closure and independent target-device qualification.
+- Verify actual integration of native paging and wave paths with all final owner-branch executable graphs, including required-device unsupported shape handling.
+- Independent signed fixture orchestration and production-size acceptance require the separately authorized host and signing identity.
+
+Future diagnostic cases: gpu-aligned, gpu-tails-bias, gpu-batched, htp-linear, htp-batched, heterogeneous, optimizer, fallback, pre-cancel, low-memory, dependency-wave, reverse-wave, vulkan-inflight-revoke, vulkan-loss-recovery, htp-inflight-revoke, thermal-recovery. The Rust fixtures additionally compare paged algebra/objectives against resident reference, exercise an embedding parameter larger than the numeric memory grant, and compare actual streamed continuation with uninterrupted acquisition. Fault injection is not a physical failure claim. Execute only after explicit authorization and preserve independent receipts.
 
 Machine-readable counterpart: `implementation/sm8850_native_acceleration_reconciliation.json`.
 

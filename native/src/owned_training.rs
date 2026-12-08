@@ -622,3 +622,17 @@ pub(crate) fn paged_reference_fixture(store:&dyn CheckpointStorage,b:&mut Budget
         assert!(store.load_f64(&r,&p.shape,b,c)?.iter().zip(&grad).all(|(a,z)|(a-z).abs()<1e-12),"objective adjoint {kind}");Ok(())
     })?;}Ok(())
 }
+
+#[cfg(test)]
+pub(crate) fn oversized_parameter_fixture(store:&dyn CheckpointStorage,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let rows=2_097_153usize;let shape=[rows,4];
+    assert!(bytes(extent(&shape)?,4)?>b.max_bytes);
+    let weights=b.with_live_scope(|b|store.generate_f32(&shape,1,&mut |i|Ok((i%13)as f32/16.0),b,c))?;
+    let ids=Tensor::new(vec![2],vec![0.0,(rows-1)as f32])?;
+    let indices=b.with_live_scope(|b|store.save_f32(&ids,b,c))?;
+    let attrs=json!({});
+    let output=b.with_live_scope(|b|paged::run_forward(store,"embedding",&[indices,weights],&[2,4],&attrs,b,c))?;
+    let observed=store.load_f32(&output,b,c)?;
+    let expected=(0..4).chain((rows-1)*4..rows*4).map(|i|(i%13)as f32/16.0).collect::<Vec<_>>();
+    assert_eq!(observed.values,expected);assert!(b.peak_bytes<=b.max_bytes);Ok(())
+}

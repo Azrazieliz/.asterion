@@ -754,4 +754,13 @@ mod tests{
         }
     }
 
+    #[test]
+    fn oversized_embedding_is_read_without_resident_parameter_allocation(){
+        let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&c);
+        let store=Storage::open(root.path(),128<<20,None,&mut host).unwrap();
+        store.admit_metadata(4<<20).unwrap();store.grant(Arc::new(operative::ReadMeter::new(512<<20)),128<<20).unwrap();
+        let mut b=NumericBudget::new(16<<20,2_000_000_000);
+        crate::owned_training::oversized_parameter_fixture(&store,&mut b,&c).unwrap();
+    }
+
 }

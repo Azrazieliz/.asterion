@@ -1,10 +1,10 @@
 {
   "schema": "asterion.sm8850-native-acceleration-reconciliation/1",
-  "status": "substantial-connected-source-implementation-partial-unqualified",
+  "status": "connected-source-continuation-authored-product-qualification-pending",
   "branch": "implementation/sm8850-native-acceleration",
   "base": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
   "qualificationCheckpoint": "0c2310ccbde3dd32f1fc482eed51f6fed6c74b68",
-  "sourceCheckpointBeforeHandoff": "3bcb66d5152ff19cbd3d1c1fc80afb61889fbc62",
+  "sourceCheckpointBeforeHandoff": "14312a37042c31ac39499fb04c1b9643c23be794",
   "controllingSpecification": {
     "name": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
     "sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
@@ -130,48 +130,56 @@
     {
       "id": "SM8850-04",
       "scope": "Heterogeneous execution",
-      "sourceStatus": "connected-partial-source-unqualified",
+      "sourceStatus": "connected-source-unqualified",
       "entryPoints": [
         "native/src/native_acceleration.rs",
         "native/acceleration/driver.cpp",
         "native/acceleration/qnn.cpp",
-        "native/acceleration/asterion_accel.h"
+        "native/acceleration/asterion_accel.h",
+        "native/src/native_acceleration_wave.rs",
+        "native/src/native_acceleration_reverse_wave.rs",
+        "native/src/owned_inference.rs",
+        "native/src/owned_training_streamed.rs"
       ],
       "evidence": [
         "qualification/sm8850/evidence/measurements.json"
       ],
-      "implementation": "Separate bounded GPU/HTP gates and retained process caches; shape-specific actual timing observations and eligible route ranking; independent ready matrix-adjoint pair dispatch, shared budget admission, join before gradient promotion; explicit transfer and submission/completion accounting; thermal gate and cancellation.",
+      "implementation": "Separate bounded GPU/HTP gates and retained process caches; shape-specific actual timing observations and eligible route ranking; independent ready matrix-adjoint pair dispatch, shared budget admission, join before gradient promotion; explicit transfer and submission/completion accounting; thermal gate and cancellation. Stable dependency-ready forward graph frontier, real CPU/GPU/HTP worker waves integrated into inference and acquisition, disjoint destination reverse waves integrated into acquisition, cost-ranked engine assignment, admitted scratch, explicit joins, independently compared outputs and adjoints, and per-engine completion/overlap receipts.",
       "limitations": [
-        "Parallel dispatch is limited to ready matrix-adjoint pairs, not a general graph-wide GPU/NPU/CPU dependency scheduler.",
+        "Wave scheduling is conservative: at most one job per physical engine, dependency-ready forward nodes, and contiguous reverse nodes with disjoint adjoint destinations. Other nodes preserve serial mathematical order.",
         "Costs are invocation-local and need device qualification.",
         "Shared zero-copy GPU/HTP memory is unverified and not used; explicit RAW transfers remain.",
         "Overlap receipts are submission-window observations, not hardware occupancy or dependency-connected training throughput."
       ],
       "qualification": [
-        "Run heterogeneous fixture and require both accepted backends, joined results and actual overlap observation; test competing invocations, cancellation and thermal pressure; qualify broader dependency-connected scheduling when implemented."
+        "Run heterogeneous, dependency-wave and reverse-wave fixtures and independently require the applicable engine receipts, numerical comparisons and actual joined completions. Measure actual observed overlap rather than presuming simultaneous hardware utilization. Exercise competing invocations, cancellation and thermal pressure."
       ]
     },
     {
       "id": "SM8850-05",
       "scope": "Bounded acquisition and exact streamed learning",
-      "sourceStatus": "connected-partial-source-unqualified",
+      "sourceStatus": "connected-source-unqualified",
       "entryPoints": [
         "native/src/owned_training.rs",
         "native/src/owned_training_streamed.rs",
         "native/src/native_acquisition_storage.rs",
         "native/src/native_learning_cycle.rs",
         "native/src/native_acceleration.rs",
-        "native/acceleration/shaders/tensor.comp"
+        "native/acceleration/shaders/tensor.comp",
+        "native/src/owned_training_paged.rs",
+        "native/src/owned_training_paged_objective.rs",
+        "native/src/native_kernels.rs",
+        "native/src/owned_inference.rs"
       ],
-      "implementation": "Per-node parameter/activation residency, immutable content-addressed f32 activation checkpoints, bounded select layout recomputation with original-byte hash verification, streamed deterministic initialization, f64 reverse adjoints and exact alias accumulation, global clipping after complete adjoints, bounded 65536-element optimizer blocks and authenticated immutable span cursors. Fused FP32 GPU AdamW proposals are independently compared; authoritative f64 moments and correctly rounded f32 master weights remain exact native updates. Scratch isolation, signed history retention (explicit 2..16 generations) and host-authorized exact signed rollback with streamed verification and atomic CURRENT publication.",
+      "implementation": "Per-node parameter/activation residency, immutable content-addressed f32 activation checkpoints, bounded select layout recomputation with original-byte hash verification, streamed deterministic initialization, f64 reverse adjoints and exact alias accumulation, global clipping after complete adjoints, bounded 65536-element optimizer blocks and authenticated immutable span cursors. Fused FP32 GPU AdamW proposals are independently compared; authoritative f64 moments and correctly rounded f32 master weights remain exact native updates. Scratch isolation, signed history retention (explicit 2..16 generations) and host-authorized exact signed rollback with streamed verification and atomic CURRENT publication. Authenticated bounded operand pages and output span builders; inherited weights imported through chunk visitors; lazy frozen-parameter paging; oversized primitive selection for streamed forward and reverse; exact paged convolution, attention, normalization, elementwise, layout, embedding and other owned operators; ordered FP64 matrix reduction tiling including split reduction axes and actual device tile proposals; private bounded writable adjoint pages with disk metering; paged objectives and gradient merges.",
       "limitations": [
-        "Node-granular execution requires a single active primitive and its required tensors/adjoints to fit the grant; general sub-primitive tensor/parameter tiling has not been implemented.",
-        "Frozen inherited weights are loaded tensor-wise.",
         "No full 7.05-billion-parameter graph residency, throughput, memory fit or acquired competence has been demonstrated.",
         "SDK/driver opaque private allocations are outside explicit buffer accounting.",
-        "Full graph-wide scheduling, full acquisition interruption/resume and rollback qualification remain open.",
         "Exact f64 authority can require substantial CPU work; accelerated FP32 proposal does not establish a net optimizer speedup.",
-        "All nine Executables need not be simultaneously resident; production-wide selective stage partitioning remains to be verified."
+        "All nine Executables need not be simultaneously resident; production-wide selective stage partitioning remains to be verified.",
+        "Paged numerical acquisition is connected. The general inference API still materializes its resident tensors; no claim that arbitrarily large inference graphs fit. Device-backed paging is implemented for matrix tiles. For oversized nonmatrix or aliased scatter shapes, exact native paging is available where policy permits; an unsupported mandatory accelerator route fails rather than weakening declared fidelity.",
+        "Split matrix reductions retain authoritative ordered FP64 arithmetic; real device proposals are independently compared, not assumed to produce a speedup.",
+        "Metadata, scratch storage, retained generations, and vendor-private allocations remain subject to actual device and corpus budgets."
       ],
       "qualification": [
         "Run authored streamed storage/recovery/reference fixtures; independently compare uninterrupted versus interrupted/resumed acquisition, exact optimizer moments/weights/steps and multi-stage accumulation, enforce low-memory ceilings including process RSS and vendor allocations, verify signed rollback and stale-scratch recovery, exercise production-sized representative Executables separately."
@@ -206,22 +214,26 @@
     {
       "id": "SM8850-07",
       "scope": "Independent future product qualification",
-      "sourceStatus": "fixtures-authored-partial-not-executed",
+      "sourceStatus": "fixtures-authored-not-executed",
       "entryPoints": [
         "native/src/native_acceleration_phone_fixtures.rs",
         "native/src/native_acceleration_android.rs",
         "native/qa/android/PhoneNativeAccelerationFixture.java",
         "native/Cargo.toml",
         "native/src/native_acquisition_storage.rs",
-        "native/src/owned_training_streamed.rs"
+        "native/src/owned_training_streamed.rs",
+        "native/src/owned_training.rs",
+        "native/acceleration/driver.cpp",
+        "native/acceleration/qnn.cpp"
       ],
-      "implementation": "Opt-in phone-qualification-fixtures feature invokes actual integrated runtime paths, including gpu-aligned, gpu-tails-bias, gpu-batched, htp-linear, htp-batched, heterogeneous, optimizer, fallback, pre-cancel, low-memory; authored storage and exact-boundary fixtures.",
+      "implementation": "Opt-in phone-qualification-fixtures feature invokes actual integrated runtime paths, including gpu-aligned, gpu-tails-bias, gpu-batched, htp-linear, htp-batched, heterogeneous, optimizer, fallback, pre-cancel, low-memory; authored storage and exact-boundary fixtures. Added dependency-wave and reverse-wave, Vulkan submitted-work revocation, injected Vulkan loss and recovery, HTP submitted-worker revocation and thermal-signal recovery in explicitly distinct opt-in builds. Authored resident-versus-paged forward, reverse, repeated-destination and objective tests, oversized embedding test, and actual interrupted/resumed streamed acquisition checkpoint/optimizer/evidence comparison.",
       "limitations": [
         "No fixture executed; no pass/fail results exist.",
-        "Independent signing, true in-flight cancellation/device-loss fault injection, thermal throttling/recovery and end-to-end interrupted/resumed production acquisition/rollback qualification are incomplete."
+        "Injected faults and host thermal signals are not evidence of physical device loss or actual sustained thermal throttling.",
+        "Independent signed host orchestration, real target-device product measurements, signed rollback acceptance and production-scale acquisition qualification remain pending."
       ],
       "qualification": [
-        "Finish independent signed fixture orchestration and fault injection; retain input, output, numerical reference, runtime, dispatch, memory, thermal, cache and exact checkpoint receipts. Never promote standalone measurements to integrated product acceptance."
+        "Execute the authored fixtures in the subsequently authorized independent phone build. Preserve independently signed source/build/input/output/reference/dispatch/memory/thermal/cache and checkpoint receipts. Verify host authority, exact signed rollback and production-scale interruption/recovery; do not promote standalone arithmetic measurements."
       ]
     }
   ],
@@ -336,10 +348,14 @@
       ]
     },
     "unresolvedSourceObligations": [
-      "General sub-primitive tiling/streaming of oversized active tensors and adjoints.",
-      "General dependency-aware multi-node heterogeneous scheduling including CPU, beyond independent adjoint pairs.",
-      "Complete independent fault-injection/thermal/recovery and end-to-end acquisition fixtures.",
-      "Final merged source static reconciliation, dependency closure and product-level device qualification."
+      "Final merged source reconciliation, dependency closure and independent target-device qualification.",
+      "Verify actual integration of native paging and wave paths with all final owner-branch executable graphs, including required-device unsupported shape handling.",
+      "Independent signed fixture orchestration and production-size acceptance require the separately authorized host and signing identity."
+    ],
+    "implementedContinuationObligations": [
+      "Oversized acquisition primitive, objective and adjoint paging; inherited parameter chunk streaming; actual forward and reverse matrix tile dispatch.",
+      "Dependency-ready CPU/GPU/HTP forward scheduling and conservative disjoint reverse graph waves.",
+      "Authored opt-in actual-submission fault injection, graph-wave, thermal recovery, paged numerical reference, oversized parameter and streamed continuation fixtures."
     ]
   },
   "execution": {
@@ -357,5 +373,19 @@
     "integratedQualificationEstablished": false,
     "wp09Started": false
   },
-  "note": "The handoff does not mark the entire requested work complete. All newly integrated mechanisms require independent product verification. Final handoff commit contains this file; sourceCheckpointBeforeHandoff is deliberately non-self-referential."
+  "note": "Source continuation addresses the previously identified implementation groups. No integrated build or tests were authorized or executed. Source presence does not establish product qualification or whole-model memory fit. Final handoff commit contains this file; sourceCheckpointBeforeHandoff is deliberately non-self-referential.",
+  "continuationFrom": "00435e4d67e9b9016a73f8acabc0396342395acf",
+  "continuationCommits": [
+    "d29c3b59a5a6e486dd18d0f40febb3b377bfb117",
+    "fee764ace4f0a1d906277ac747555656efaf02d5",
+    "3035c0f8f359ae1830cf74132af0ae053e8bb0cd",
+    "f68cb8d81e363393e106906a8ff39995859e8627",
+    "65471d547b6ab2f509db22da2ce74b1b5a6df91b",
+    "fb7103a11cafc785deef9e2755ca9989480859c8",
+    "0a3948d8fcd9dd4bd114d3dc6b9c31cdd914b507",
+    "f0a1446506c4ad0992708b470593c1198e3cd83a",
+    "f8c02a67dfc044453fa11b64839b473c19bfce76",
+    "194a39c6540747ad5857bd8476b3e53696b2ff96",
+    "14312a37042c31ac39499fb04c1b9643c23be794"
+  ]
 }
