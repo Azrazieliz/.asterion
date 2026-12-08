@@ -283,6 +283,21 @@ struct Problem<'a,'p>{
     path:&'a Path<'p>,time:f64,metric:Inverse,laws:Vec<ForceLaw<'a>>,active:Vec<usize>,directions:Vec<Axis>,dual:Option<Factor>,
     damping:f64,external:Option<&'a[Value]>,laws_external:Option<&'a[Value]>,tolerance:f64,
 }
+/// On a signed one-dimensional slip direction, a zero endpoint need
+/// not force division by speed. A kinetic cone-boundary reaction is also
+/// an admissible static-cone reaction at a zero of a nonreversing slip.
+fn nonreversing_direction(velocity:[Range;2])->Option<([Range;2],bool)>{
+    for i in 0..2{
+        if !zero(velocity[1-i]){continue;}
+        let v=velocity[i];
+        if !v.defined{continue;}
+        let (sign,touches_zero)=if v.low>=0.&&v.high>0.{(1.,v.low==0.)}
+            else if v.high<=0.&&v.low<0.{(-1.,v.high==0.)}else{continue;};
+        let mut unit=[exact(0.);2];unit[i]=exact(sign);
+        return Some((unit,touches_zero));
+    }
+    None
+}
 fn verify_coulomb(tangent:&Tangent,normal:Range,reaction:[Range;2],u:Range,tolerance:f64,
     b:&mut Budget,c:&AtomicBool)->Result<(Status,&'static str)>{
     b.charge(96,c)?;
@@ -298,11 +313,14 @@ fn verify_coulomb(tangent:&Tangent,normal:Range,reaction:[Range;2],u:Range,toler
             (Status::Bound,"stick")
         }else{(Status::Unknown,"unresolved")});
     }
-    let speed=sqrt_range(x.square().add(y.square()),b,c)?;
-    if !speed.defined||speed.low<=0.{return Ok((Status::Unknown,"unresolved-stick-slip-mode"));}
-    let signed=[reaction[0].add(radius.mul(x.div(speed))),reaction[1].add(radius.mul(y.div(speed)))];
+    let (unit,touches_zero)=if let Some(value)=nonreversing_direction([x,y]){value}else{
+        let speed=sqrt_range(x.square().add(y.square()),b,c)?;
+        if !speed.defined||speed.low<=0.{return Ok((Status::Unknown,"unresolved-stick-slip-mode"));}
+        ([x.div(speed),y.div(speed)],false)
+    };
+    let signed=[reaction[0].add(radius.mul(unit[0])),reaction[1].add(radius.mul(unit[1]))];
     if signed.into_iter().all(|v|residual(v,tolerance)==Status::Bound){
-        Ok((Status::Bound,"slide-opposes-actual-slip"))
+        Ok((Status::Bound,if touches_zero{"slide-or-boundary-stick-without-reversal"}else{"slide-opposes-actual-slip"}))
     }else{Ok((Status::Unknown,"unresolved"))}
 }
 enum MovingReaction{Known([Range;2],&'static str),Stick([Vec<Range>;2])}
@@ -346,16 +364,20 @@ fn verify_moving_coulomb(model:&MovingTangent<'_>,state:&State<'_>,normal_load:R
         }}
         return Ok(Some(MovingReaction::Stick(columns)));
     }
-    let norm=sqrt_range(velocities[0].square().add(velocities[1].square()),b,c)?;
-    if !norm.defined||norm.low<=0.{return Ok(None);}
-    let traction=velocities.map(|s|cap.mul(s.div(norm)).neg());
+    let (unit,touches_zero)=if let Some(value)=nonreversing_direction(velocities){value}else{
+        let norm=sqrt_range(velocities[0].square().add(velocities[1].square()),b,c)?;
+        if !norm.defined||norm.low<=0.{return Ok(None);}
+        (velocities.map(|s|s.div(norm)),false)
+    };
+    let traction=unit.map(|s|cap.mul(s).neg());
     for (i,support) in model.support.iter().enumerate(){for &slot in support{
         b.charge(12,c)?;
         let gradient=evaluate_with_coordinate_partial(model.frame.displacement[i],state,slot,program,b,c)?.1;
         if !gradient.defined{return Ok(None);}
         remaining[slot]=remaining[slot].sub(traction[i].mul(gradient));
     }}
-    Ok(Some(MovingReaction::Known(traction,if model.frame.configuration_dependent{"slide-in-signed-holonomic-material-chart"}
+    Ok(Some(MovingReaction::Known(traction,if touches_zero{"moving-slide-or-boundary-stick-without-reversal"}
+        else if model.frame.configuration_dependent{"slide-in-signed-holonomic-material-chart"}
         else{"slide-in-prescribed-moving-material-frame"})))
 }
 enum Column<'a>{Fixed(&'a [f64]),Moving(&'a[Range])}
@@ -871,6 +893,18 @@ mod tests{
         assert_eq!(forces["frictionFrames"].as_array().unwrap().len(),1);
         assert_eq!(forces["intervals"][0]["frictionState"],json!(["slide-opposes-actual-slip"]));
         assert_eq!(forces["geometryAuthority"],false);
+
+        // The same finite traction is a legal static-cone boundary
+        // reaction at zero speed and a kinetic reaction immediately
+        // after a genuine retained nonreversing Hermite departure.
+        inputs["trajectory"]["interpolation"]=json!("cubic-hermite");
+        inputs["forces"][2]=json!(9.);
+        let from=[0.;3];let to=[0.,0.,2.];
+        let departing=super::super::super::continuous::verify(&program,&inputs,&start,&from,&end,&to,&mut b,&c).unwrap();
+        let proved=&departing["continuousManifoldForceBalance"];
+        assert_eq!(proved["state"],"proved");
+        assert_eq!(proved["intervals"][0]["frictionState"],json!(["slide-or-boundary-stick-without-reversal"]));
+        assert!(nonreversing_direction([Range::interval(-0.2,0.2),exact(0.)]).is_none());
     }
 
     #[test]

@@ -2150,6 +2150,13 @@ continuation. No other branch is merged or changed.
   assuming rigid scene motion, constant angle, or a load law.
   General feature-changing tangencies continue to require other proofs.
 
+- Nonreversing single-axis slip now has a distinct continuous force
+  proof through zero-speed endpoints. It never divides by vanishing
+  speed. The same signed kinetic cone-boundary reaction is admitted as
+  a static-cone candidate at exact zero and must satisfy actual coupled
+  balance throughout the cell. Genuine reversals and ambiguous
+  two-axis slip near zero remain unresolved.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
