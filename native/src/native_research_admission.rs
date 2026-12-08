@@ -71,13 +71,20 @@ fn reviewed_portrait(row:&Value,choice:&Value,identity:&Value,now:u64)->Result<V
     };
     let selected=if let Some(hash)=explicit{
         Some(portraits.iter().find(|p|p["source"]["sha256"]==hash).ok_or("E_SCOPE: selected portrait is not in the reviewed proposal")?)
-    }else{
-        portraits.iter().find(|p|compatible(p))
-    };
-    if let Some(p)=selected.filter(|p|compatible(p)){
+    }else{None};
+    // Native recognition and owner visual inspection are separate.
+    // Never auto-select a compatible original which the owner did not
+    // explicitly review. The attestation is an owner decision, not a
+    // claim that the runtime can observe a person's visual attention.
+    let inspection=&choice["portraitInspection"];
+    let inspected=selected.is_some_and(|p|
+        inspection["state"]=="owner-attested-original-preview"&&inspection["sha256"]==p["source"]["sha256"]&&
+        inspection["receipt"]==p["receipt"]&&inspection["resource"]==p["source"]["resource"]);
+    if !inspection.is_null()&&!inspected{return Err("E_STALE: owner portrait inspection must bind the exact selected original and retained receipt".into());}
+    if let Some(p)=selected.filter(|p|inspected&&compatible(p)){
         return Ok(json!({"state":"native-identity-verified","sha256":pin(&p["source"],"sha256")?,
             "witnessDigest":operative::digest("research-reviewed-portrait-witness",&p["nativeIdentityWitness"])?,
-            "receipt":p["receipt"],"independentlyAdmitted":false}));
+            "receipt":p["receipt"],"ownerInspection":inspection,"independentlyAdmitted":false}));
     }
     // Owner inclusion is distinct from visual verification. Acknowledging a
     // missing or unresolved portrait never upgrades the portrait's evidence.
@@ -86,7 +93,7 @@ fn reviewed_portrait(row:&Value,choice:&Value,identity:&Value,now:u64)->Result<V
     }
     Ok(json!({"state":if selected.is_some()||!portraits.is_empty(){"unverified"}else{"unavailable"},
         "sha256":selected.map(|p|p["source"]["sha256"].clone()),"ownerAcknowledged":true,
-        "witnessDigest":null,"independentlyAdmitted":false}))
+        "witnessDigest":null,"ownerInspection":if inspected{inspection.clone()}else{Value::Null},"independentlyAdmitted":false}))
 }
 fn external_receipt_body(s:&Value,receipt:&Value)->Result<Value>{
     let pending=&s["admission"]["pending"];
