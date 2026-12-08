@@ -156,12 +156,14 @@ impl NativeSession{
         match operation{
             "start"|"inspect"=>{},
             "externalAssociationPreflight"|"externalAssociationReceiptDigest"|"externalAssociationHandoff"=>return self.collection_external_handoff(&configuration,&mut journal,&run,q,b),
+            "externalAssociationRebaseRequirements"|"externalAssociationRebase"=>return self.collection_external_rebase(&configuration,&mut journal,&run,q,b),
             "enumerate"=>{self.collection_enumerate(&configuration,&authority,&mut journal,&run,b,&cancel)?;run=journal.collection_run(id,b)?;},
             "advance"=>{if run["status"]!="active"{return Err("E_STATE: paused/cancelled native collection cannot advance".into());}
                 return self.collection_advance(&configuration,&authority,&mut journal,&run,q,b,&cancel);},
             "list"=>{let page=journal.collection_items(id,q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(16))?,b)?;
                 let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"entries":page["entries"].as_array().into_iter().flatten().map(|entry|json!({"identity":entry["identity"],"ordinal":entry["ordinal"],"status":entry["status"],
                     "phase":entry["result"]["body"]["phase"],"task":entry["task"],"taskStatus":entry["taskStatus"],"uncertainty":entry["result"]["body"]["uncertainty"],"reason":entry["result"]["body"]["reason"],
+                    "associationRebaseRequired":entry["result"]["body"]["associationRebaseRequired"]==true,
                     "inspection":entry["audit"]["body"]})).collect::<Vec<_>>(),"after":page["after"],"complete":page["complete"]});
                 b.output(&result)?;result["budget"]=b.receipt();return Ok(result);},
             "pause"|"resume"|"cancel"=>{run=journal.collection_control(id,match operation{"pause"=>"paused","resume"=>"active",_=>"cancelled"},b)?;},
