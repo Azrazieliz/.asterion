@@ -592,8 +592,10 @@ class ExecutableNativeConstructor:
                                     from .animation_phase_subframe_native import OUTPUTS as LEARNED_SUBFRAME_OUTPUTS, subframe_enrollment
                                     subframe=subframe_enrollment(assets["animation_phase_learned_subframes"],actual,phase,window_policy)
                                     subframe_operation="seek/planar-phase-learned-subframe/"+label
+                                    high_rate_operation="produce/planar-phase-learned-high-rate-task/"+label
                                     subframe={**subframe,"operation":subframe_operation,"taskOperation":phase_task,
-                                        "rasterReplayOperation":phase_replay,"maximumFrames":phase_long["maximumFrames"]}
+                                        "rasterReplayOperation":phase_replay,"maximumFrames":phase_long["maximumFrames"],
+                                        "highRateOperation":high_rate_operation}
                                     fractional="prepare/planar-fractional-phase-input/"+label
                                     plans.append({**base,"operation":fractional,"kind":"native-planar-fractional-phase-input",
                                         "subframe_denominator":subframe["policy"]["maximumSubframeDenominator"],
@@ -606,18 +608,37 @@ class ExecutableNativeConstructor:
                                         ("phase_subframe_observer","animation-phase-subframe-observe",["left","right","replayLeft","replayRight","sample","fraction"],
                                             ["state","passed","leftDecodedPixelsExact","rightDecodedEndpoint","rightDecodedEndpointWithinPolicy",
                                              "interiorDifferenceFromLinearReference","interiorWithinPolicy","interiorDifferenceFromLeft",
-                                             "interiorDifferenceFromRight","scope","sampleSha256","fraction","learnedContinuousTrajectoryProved","conventionalRepeatAuthorized"])):
+                                             "interiorDifferenceFromRight","scope","sampleSha256","fraction","learnedContinuousTrajectoryProved","conventionalRepeatAuthorized"]),
+                                        ("phase_subframe_boundaries","animation-phase-subframe-anchors",["left","right","replayLeft","replayRight"],
+                                            ["schema","passed","state","leftDecodedPixelsExact","rightDecodedEndpointWithinPolicy","rightDecodedEndpoint",
+                                             "originalLeftSha256","originalRightSha256","learnedLeftSha256","learnedRightSha256","continuousTrajectoryProved"]),
+                                        ("phase_subframe_interior","animation-phase-subframe-interior",["left","right","sample","fraction"],
+                                            ["schema","passed","state","sampleSha256","originalLeftSha256","originalRightSha256",
+                                              "interiorDifferenceFromLinearReference","fraction","scope","learnedEndpointCorrespondenceTestedHere","continuousTrajectoryProved"]),
+                                        ("phase_subframe_spool","animation-phase-high-rate-spool",["raster"],["bytes","sha256","mime"])):
                                         op=prefix+layout
                                         subframe_entries[key]=op
                                         codecs.append({"operation":op,"program":{"schema":"asterion.planar-learned-subframe-kernel/1",
                                             "layout":layout,"latentShape":profile["latent_shape"],"mediaShape":[1,spec.input_channels,*extent],
                                             "codecFactor":factor,"maximumEncodedFrameBytes":subframe["maximumEncodedFrameBytes"],**subframe["policy"]},
                                             "kernel":"media.encode","max_input_bytes":maximum_input,"contract":contract(op,inputs_,outputs_)})
-                                    plans.append({**base,"operation":subframe_operation,"kind":"native-planar-learned-subframe",
+                                    subframe_plan={**base,"operation":subframe_operation,"kind":"native-planar-learned-subframe",
                                         "entries":{key:native_entries[key] for key in ("context","flow_source","codec","construction_labels","construction_fields")}
                                             |{"phase_input":phase_input,"phase_fractional_input":fractional}|subframe_entries,
                                         "phase_lift":lift,"codec_factor":factor,"phase_input_channels":spec.input_channels,"subframe_capability":subframe,
-                                        "contract":contract(subframe_operation,["source","leftFrame","fraction"],LEARNED_SUBFRAME_OUTPUTS,nullable=["raster"])})
+                                        "contract":contract(subframe_operation,["source","leftFrame","fraction"],LEARNED_SUBFRAME_OUTPUTS,nullable=["raster"])}
+                                    plans.append(subframe_plan)
+                                    from .animation_phase_high_rate_native import OUTPUTS as HIGH_RATE_OUTPUTS
+                                    plans.append({**subframe_plan,"operation":high_rate_operation,"kind":"native-planar-learned-high-rate-task",
+                                        "entries":{**subframe_plan["entries"],**{key:native_entries[key] for key in
+                                            ("export_animation_windows","export_animation_windows_mov","export_animation_windows_ugoira")}},
+                                        "continuation_protocol":"asterion.continuation/1","request_defaults":{},
+                                        "high_rate_maximum_frames":window_policy["maximumFrames"],
+                                        "request_contract":contract(high_rate_operation+"/request",["revision","source","subdivisions","outputFormat"],
+                                            ["artifacts","objects","outputs","construction","state"]),
+                                        "contract":contract(high_rate_operation,
+                                            ["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                            HIGH_RATE_OUTPUTS,nullable=["nativeState","continuation"])})
                                     phase_long={**phase_long,"subframe":subframe}
                                 plans.append({**long_plan,"operation":phase_task,"request_defaults":phase_defaults,
                                     "entries":{**native_entries,"phase_window":phase_long["window"],
@@ -1749,6 +1770,8 @@ class ExecutableNativeConstructor:
             if "animation_phase_learned_subframes" in assets and not learned_subframes:
                 raise OwnedFault("unacquired_planar_subframe", "Subframe inspection needs an admitted actually owned standalone phase-conditioned production profile")
             assembly.data["planarLearnedSubframeOperations"]=learned_subframes
+            assembly.data["planarLearnedHighRateOperations"]=[
+                plan["operation"] for plan in plans if plan.get("kind")=="native-planar-learned-high-rate-task"]
         if item.derivative=="E05":
             assembly.data["roomDecayAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-room-decay-acquisition"]
             assembly.data["artistStudyOperations"]=audio_study_operations

@@ -82,6 +82,30 @@ pub(crate) fn render_frame(p:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     b.reserve(scaled(png.len(),64)?.checked_add(8192).ok_or("E_LIMIT: learned subframe exact PNG projection")?)?;
     Ok(json!({"raster":{"bytes":{"nativeBytes":png},"mime":"image/png","sha256":sha256},"localFrame":id}))
 }
+pub(crate) fn spool(p:&Value,input:&Value,binding:&crate::operative::tasks::TaskReadBinding,namespace:&str,revision:&str,
+    budget:&mut crate::operative::Budget<'_>)->Result<Value>{
+    let raster=&input["raster"];
+    let cap=extent(&p["maximumEncodedFrameBytes"])?;
+    let octets=raster["bytes"]["nativeBytes"].as_array().filter(|v|v.len()>=8&&v.len()<=cap)
+        .ok_or("E_LIMIT: bounded retained learned-rate PNG octets")?;
+    let expected=raster["sha256"].as_str().filter(|v|v.len()==64).ok_or("E_TYPE: actual learned-rate PNG sha256")?;
+    if !octets.iter().take(8).zip(b"\x89PNG\r\n\x1a\n").all(|(byte,sig)|byte.as_u64()==Some(u64::from(*sig))){
+        return Err("E_TYPE: task spool needs actual independently observed PNG bytes".into());
+    }
+    let mut buffer=[0u8;4096];
+    if budget.limits.memory_bytes<8192{return Err("E_RESOURCE_EXHAUSTED: bounded learned-rate PNG spool buffer".into());}
+    let mut writer=binding.output_writer(namespace,revision,budget)?;
+    for chunk in octets.chunks(buffer.len()){
+        budget.charge(scaled(chunk.len(),4)?,0)?;
+        for (byte,target) in chunk.iter().zip(&mut buffer){
+            *target=u8::try_from(byte.as_u64().ok_or("E_TYPE: retained learned-rate octet")?)?;
+        }
+        writer.write(&buffer[..chunk.len()],budget)?;
+    }
+    let result=writer.finish(budget)?;
+    if result["sha256"].as_str()!=Some(expected){return Err("E_INTEGRITY: retained learned-rate PNG does not match the observed bytes".into());}
+    Ok(json!({"bytes":result,"sha256":expected,"mime":"image/png"}))
+}
 fn reopen(value:&Value,w:usize,h:usize,cap:usize,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
     let before=b.live_bytes;
     let result=(||->Result<RgbaImage>{
@@ -124,6 +148,64 @@ impl Error{
     }
     fn value(&self,total:f64)->Value{json!({"rms":(self.sum/total).sqrt(),"maximum":self.maximum})}
     fn within(&self,total:f64,rms:f64,max:f64)->bool{(self.sum/total).sqrt()<=rms&&self.maximum<=max}
+}
+pub(crate) fn observe_boundary(p:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let before=b.live_bytes;
+    let result=(||->Result<Value>{
+        let (_,_,h,w)=dims(p)?;let cap=extent(&p["maximumEncodedFrameBytes"])?;
+        let rms=finite(&p["maximumRightEndpointRms"])?;let maximum=finite(&p["maximumRightEndpointAbsolute"])?;
+        if !(0.0..=1.0).contains(&maximum)||rms<0.||rms>maximum{return Err("E_RANGE: native learned-subframe anchor thresholds".into());}
+        let a=reopen(&input["left"],w,h,cap,b,c)?;let z=reopen(&input["right"],w,h,cap,b,c)?;
+        let ra=reopen(&input["replayLeft"],w,h,cap,b,c)?;let rz=reopen(&input["replayRight"],w,h,cap,b,c)?;
+        let area=count(w,h)?;let mut error=Error::default();
+        let left_exact=a.as_raw()==ra.as_raw();
+        for i in 0..area{
+            if i%4096==0{b.charge(scaled((area-i).min(4096),64)?,c)?;}
+            error.observe(premultiplied(z.as_raw(),i*4),premultiplied(rz.as_raw(),i*4));
+        }
+        let size=count(area,4)? as f64;
+        let right_agrees=error.within(size,rms,maximum);
+        b.reserve(8192)?;
+        Ok(json!({"schema":"asterion.planar-learned-subframe-anchors/1","passed":left_exact&&right_agrees,
+            "state":if !left_exact{"unresolved-original-left-reproduction"}else if !right_agrees{"unresolved-learned-right-anchor"}else{"bounded-learned-endpoints"},
+            "leftDecodedPixelsExact":left_exact,"rightDecodedEndpointWithinPolicy":right_agrees,"rightDecodedEndpoint":error.value(size),
+            "originalLeftSha256":input["left"]["sha256"],"originalRightSha256":input["right"]["sha256"],
+            "learnedLeftSha256":input["replayLeft"]["sha256"],"learnedRightSha256":input["replayRight"]["sha256"],
+            "continuousTrajectoryProved":false}))
+    })();
+    b.live_bytes=before;
+    if result.is_ok(){b.reserve(8192)?;}result
+}
+pub(crate) fn observe_interior(p:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let before=b.live_bytes;
+    let result=(||->Result<Value>{
+        let (_,_,h,w)=dims(p)?;let cap=extent(&p["maximumEncodedFrameBytes"])?;
+        let fraction=&input["fraction"];
+        let n=extent(&fraction["numerator"])?;let d=extent(&fraction["denominator"])?;
+        if n==0||n>=d||d>extent(&p["maximumSubframeDenominator"])?{return Err("E_CLOCK: proper retained learned-interior fraction".into());}
+        let u=n as f64/d as f64;
+        let rms=finite(&p["maximumInteriorDeviationRms"])?;let maximum=finite(&p["maximumInteriorDeviationAbsolute"])?;
+        if !(0.0..=1.0).contains(&maximum)||rms<0.||rms>maximum{return Err("E_RANGE: native learned-subframe interior thresholds".into());}
+        let a=reopen(&input["left"],w,h,cap,b,c)?;let z=reopen(&input["right"],w,h,cap,b,c)?;
+        let sample=reopen(&input["sample"],w,h,cap,b,c)?;
+        let area=count(w,h)?;let mut error=Error::default();
+        for i in 0..area{
+            if i%4096==0{b.charge(scaled((area-i).min(4096),128)?,c)?;}
+            let first=premultiplied(a.as_raw(),i*4);let last=premultiplied(z.as_raw(),i*4);
+            error.observe(premultiplied(sample.as_raw(),i*4),std::array::from_fn(|k|(1.-u)*first[k]+u*last[k]));
+        }
+        let size=count(area,4)? as f64;
+        let within=error.within(size,rms,maximum);
+        b.reserve(8192)?;
+        Ok(json!({"schema":"asterion.planar-learned-subframe-interior-observation/1","passed":within,
+            "state":if within{"bounded-observed-learned-sample"}else{"unresolved-learned-interior-envelope"},
+            "sampleSha256":input["sample"]["sha256"],"originalLeftSha256":input["left"]["sha256"],
+            "originalRightSha256":input["right"]["sha256"],"interiorDifferenceFromLinearReference":error.value(size),
+            "fraction":fraction,"scope":"actual-reopened-learned-interior-png-versus-retained-visible-anchors",
+            "learnedEndpointCorrespondenceTestedHere":false,"continuousTrajectoryProved":false}))
+    })();
+    b.live_bytes=before;
+    if result.is_ok(){b.reserve(8192)?;}result
 }
 pub(crate) fn observe(p:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let before=b.live_bytes;
@@ -235,6 +317,23 @@ mod tests{
         let mut forged=left.clone();forged["sha256"]=json!("0".repeat(64));
         assert!(observe(&p,&json!({"left":forged,"right":right,"replayLeft":left,"replayRight":right,
             "sample":purple,"fraction":time(1,2)}),&mut b,&c).is_err());
+        Ok(())
+    }
+    #[test]
+    fn a_reused_anchor_receipt_is_distinct_from_each_runtime_interior_observation()->Result<()>{
+        let p=configuration();let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let left=raster([255,0,0,255],&mut b,&c)?;
+        let right=raster([0,255,0,255],&mut b,&c)?;
+        let two=raster([0,0,128,255],&mut b,&c)?;
+        let a=observe_boundary(&p,&json!({"left":left,"right":right,"replayLeft":left,"replayRight":right}),&mut b,&c)?;
+        assert_eq!(a["leftDecodedPixelsExact"],true);
+        assert_eq!(a["passed"],true);
+        let r=observe_interior(&p,&json!({"left":left,"right":right,"sample":two,"fraction":time(2,3)}),&mut b,&c)?;
+        assert_eq!(r["learnedEndpointCorrespondenceTestedHere"],false);
+        assert_eq!(r["originalRightSha256"],a["originalRightSha256"]);
+        assert_eq!(r["sampleSha256"],two["sha256"]);
+        assert_eq!(r["fraction"],time(2,3));
+        assert_eq!(r["continuousTrajectoryProved"],false);
         Ok(())
     }
 }

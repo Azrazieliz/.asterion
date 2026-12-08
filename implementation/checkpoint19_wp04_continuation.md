@@ -1459,6 +1459,14 @@ continuation. No other branch is merged or changed.
   charts. Unqualified neighbors/seams and unsupported appearance stay
   unresolved. Future source fixtures were not executed.
 
+- E04 now optionally materializes a denser learned planar sequence as a
+  recoverable task. It retains the authorized original PNGs byte-identical
+  at every fixed anchor, independently checks each interval's regenerated
+  endpoint pair once, and independently reopens each fractional learned
+  frame before bounded streaming export with its exact duration. It does
+  not assert continuous neural semantics, repeat equivalence or recovery
+  inside an individual render. Future host fixture source was not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -80,7 +80,7 @@ def fractional_sample_functions(namespace,plan,entries):
     return functions
 
 
-def subframe_program(namespace,plan,operations):
+def subframe_functions(namespace,plan,operations):
     capability=plan["subframe_capability"]
     policy=capability["policy"]
     frames,height,width=plan["extent"]
@@ -89,7 +89,6 @@ def subframe_program(namespace,plan,operations):
     functions={**compiled["functions"],**phase_replay_resource_functions(capability)}
     wire=V("sampleWire")
     functions["subframe.sample"]={"parameters":["sampleWire"],"body":_request(compiled["body"],wire)}
-    observer=operations[plan["entries"]["phase_subframe_observer"]]
     handle,reply,pointer=map(V,("handle","reply","pointer"))
     functions["subframe.read"]={"parameters":["handle","pointer"],"body":L([
         ("reply",{"op":"native.query","request":scoped_request(handle,operation=C("get"),kind=C("objects"),
@@ -105,16 +104,9 @@ def subframe_program(namespace,plan,operations):
     total=G(spec,"/frameCount")
     delay=G(spec,"/delay")
     authority=G(spec,"/authority")
-    step=lambda sample_offset:Call("subframe.sample",R(periodFrames=total,originFrame=origin,localFrame=local,offset=sample_offset,
-        seed=G(recipe,"/seed"),instruction=G(recipe,"/instruction"),nativeConstruction=G(recipe,"/nativeConstruction",C(None))))
-    frame_ref=lambda index:Call("phaseRaster.read-key",handle,At(G(replay,"/frames"),index),index)
-    sample=V("sample")
-    zero=V("replayLeft")
-    one=V("replayRight")
-    offset_n=G(offset,"/numerator")
-    offset_d=G(offset,"/denominator")
-    body=L([
-        ("handle",I("/source")),
+    def define(name,parameters,body):
+        functions["subframe."+name]={"parameters":parameters,"body":body}
+    define("freeze",["handle"],L([
         ("pin",Require(Both(Q("ne",G(handle,"/revision"),C("self")),Q("gt",Len(G(handle,"/namespace")),C(0)),
             Q("gt",Len(G(handle,"/revision")),C(0)),Q("gt",Len(G(handle,"/object")),C(0))),
             R(namespace=G(handle,"/namespace"),revision=G(handle,"/revision"),object=G(handle,"/object")),
@@ -122,7 +114,7 @@ def subframe_program(namespace,plan,operations):
         ("descriptor",read("/payload/phaseLearnedSubframe")),
         ("replay",read("/payload/phaseRasterReplay")),
         ("windows",read("/payload/nativeWindows")),
-        ("authorized",Require(Both(Q("eq",G(spec,"/schema"),C(SCHEMA)),Q("eq",G(spec,"/operation"),C(plan["operation"])),
+        ("authorized",Require(Both(Q("eq",G(spec,"/schema"),C(SCHEMA)),Q("eq",G(spec,"/operation"),C(capability["operation"])),
             Q("eq",G(spec,"/phaseTask"),C(capability["taskOperation"])),
             Q("eq",G(spec,"/enrollmentRevision"),C(capability["revision"])),
             Q("eq",G(spec,"/rasterReplayOperation"),G(replay,"/operation")),
@@ -135,12 +127,14 @@ def subframe_program(namespace,plan,operations):
             Q("eq",G(spec,"/windowIndexDigest"),{"op":"digest","domain":"owned-E04-learned-subframe-frozen-window-origin-index/v1","value":V("windows")}),
             Q("eq",G(spec,"/productionRepeatAuthorized"),C(False)),G(spec,"/exactOriginalsRequired")),C(True),
             "signed-standalone-unprotected-learned-phase-source-with-actual-retained-window-index")),
-        ("leftIndex",Require(Both(Q("ge",I("/leftFrame"),C(0)),Q("lt",I("/leftFrame"),total)),I("/leftFrame"),"actual-left-frame-on-retained-clock")),
+    ],R(descriptor=spec,pin=V("pin"),frames=G(replay,"/frames"),windows=V("windows"))))
+    source=V("source")
+    define("locate",["source","requestedLeft"],L([
+        ("descriptor",G(source,"/descriptor")),
+        ("windows",G(source,"/windows")),
+        ("leftIndex",Require(Both(Q("ge",V("requestedLeft"),C(0)),Q("lt",V("requestedLeft"),total)),
+            V("requestedLeft"),"actual-left-frame-on-retained-clock")),
         ("rightIndex",Z("rem",Z("add",left,C(1)),total)),
-        ("fractionAccepted",Require(Both(Q("gt",I("/fraction/numerator"),C(0)),
-            Q("gt",I("/fraction/denominator"),I("/fraction/numerator")),
-            Q("le",I("/fraction/denominator"),C(policy["maximumSubframeDenominator"]))),C(True),"proper-rational-interior-fraction")),
-        ("offset",{"op":"rational","value":I("/fraction")}),
         ("owning",Filter(V("windows"),Both(Q("le",G(V("item"),"/firstFrame"),left),
             Q("lt",left,Z("add",G(V("item"),"/firstFrame"),G(V("item"),"/frameCount")))))),
         ("window",At(Require(Q("eq",Len(V("owning")),C(1)),V("owning"),
@@ -150,22 +144,93 @@ def subframe_program(namespace,plan,operations):
             Q("eq",G(window,"/latentClock/shape"),C(plan["latent_shape"])),Q("eq",Z("rem",origin,C(stride)),C(0)),
             Q("ge",Z("sub",left,origin),C(0)),Q("lt",Z("sub",left,origin),C(frames))),
             Z("sub",left,origin),"exact-signed-emitting-latent-origin-and-local-frame-incidence")),
+    ],R(leftFrame=left,rightFrame=right,origin=origin,localFrame=local,
+        left=At(G(source,"/frames"),left),right=At(G(source,"/frames"),right),
+        nativeWindowDigest=G(window,"/sampleDigest"))))
+    cell=V("cell")
+    sample=V("sample")
+    zero=V("replayLeft")
+    one=V("replayRight")
+    start=C({"numerator":0,"denominator":1})
+    end=C({"numerator":1,"denominator":1})
+    define("fraction",["raw"],Require(Both(Q("gt",G(V("raw"),"/numerator"),C(0)),
+        Q("gt",G(V("raw"),"/denominator"),G(V("raw"),"/numerator")),
+        Q("le",G(V("raw"),"/denominator"),C(policy["maximumSubframeDenominator"]))),
+        {"op":"rational","value":V("raw")},"proper-rational-interior-fraction"))
+    define("bind-sample",["descriptor","cell","offset"],L([
         ("recipe",G(spec,"/recipe")),
-        ("left",frame_ref(left)),("right",frame_ref(right)),
-        ("replayLeft",step(C({"numerator":0,"denominator":1}))),
-        ("replayRight",step(C({"numerator":1,"denominator":1}))),
-        ("sample",step(offset)),
-        ("bound",Require(Both(*[Both(Q("eq",G(output,"/schema"),C("asterion.planar-learned-subframe-sample/1")),
-            Q("eq",G(output,"/authority"),authority),Q("eq",G(output,"/localFrame"),local),
-            Q("eq",G(output,"/conventionalRepeatAuthorized"),C(False))) for output in (zero,one,sample)],
-            Q("eq",G(zero,"/offset"),C({"numerator":0,"denominator":1})),Q("eq",G(one,"/offset"),C({"numerator":1,"denominator":1})),
-            Q("eq",G(sample,"/offset"),offset),Q("ne",G(sample,"/phaseFeatureDigest"),G(zero,"/phaseFeatureDigest")),
+        ("sample",Call("subframe.sample",R(periodFrames=total,originFrame=G(cell,"/origin"),
+            localFrame=G(cell,"/localFrame"),offset=offset,seed=G(recipe,"/seed"),
+            instruction=G(recipe,"/instruction"),nativeConstruction=G(recipe,"/nativeConstruction",C(None))))),
+    ],Require(Both(Q("eq",G(sample,"/schema"),C("asterion.planar-learned-subframe-sample/1")),
+        Q("eq",G(sample,"/authority"),authority),Q("eq",G(sample,"/localFrame"),G(cell,"/localFrame")),
+        Q("eq",G(sample,"/offset"),offset),Q("eq",G(sample,"/conventionalRepeatAuthorized"),C(False))),
+        sample,"current-sealed-learned-field-at-actual-phase-and-identical-frozen-recipe")))
+    define("anchor-png",["handle","cell","which"],T(Q("eq",V("which"),C("left")),
+        Call("phaseRaster.read-key",handle,G(cell,"/left"),G(cell,"/leftFrame")),
+        Call("phaseRaster.read-key",handle,G(cell,"/right"),G(cell,"/rightFrame"))))
+    def read_key(side):
+        return Call("subframe.anchor-png",handle,cell,C(side))
+    def sampled(when):
+        return Call("subframe.bind-sample",spec,cell,when)
+    if "phase_subframe_boundaries" in plan["entries"]:
+        anchors=operations[plan["entries"]["phase_subframe_boundaries"]]
+        interior=operations[plan["entries"]["phase_subframe_interior"]]
+        receipts=V("boundary")
+        define("verify-anchors",["handle","descriptor","cell"],L([
+            ("left",read_key("left")),("right",read_key("right")),
+            ("replayLeft",sampled(start)),("replayRight",sampled(end)),
+            ("measured",G(native_invocation(namespace,anchors,R(left=V("left"),right=V("right"),
+                replayLeft=G(zero,"/raster"),replayRight=G(one,"/raster"))),"/result")),
+        ],R(originalAnchor=V("left"),boundary=R(cell=cell,observation=V("measured"),phaseAuthority=authority,
+            leftFeature=G(zero,"/phaseFeatureDigest"),rightFeature=G(one,"/phaseFeatureDigest")))))
+        define("verify-interior",["handle","descriptor","cell","offset","boundary"],L([
+            ("bound",Require(Both(Q("eq",G(receipts,"/cell"),cell),Q("eq",G(receipts,"/phaseAuthority"),authority),
+                Q("eq",G(receipts,"/observation/schema"),C("asterion.planar-learned-subframe-anchors/1")),
+                G(receipts,"/observation/passed"),
+                Q("eq",G(receipts,"/observation/originalLeftSha256"),G(cell,"/left/sha256")),
+                Q("eq",G(receipts,"/observation/originalRightSha256"),G(cell,"/right/sha256"))),C(True),
+                "actual-retained-learned-anchor-observation-for-this-exact-window-and-immutable-frame-pair")),
+            ("left",read_key("left")),("right",read_key("right")),
+            ("sample",sampled(offset)),
+            ("distinct",Require(Both(Q("ne",G(sample,"/phaseFeatureDigest"),G(receipts,"/leftFeature")),
+                Q("ne",G(sample,"/phaseFeatureDigest"),G(receipts,"/rightFeature"))),C(True),
+                "actual-interior-harmonics-distinct-from-both-retained-verified-endpoints")),
+            ("measured",G(native_invocation(namespace,interior,R(left=V("left"),right=V("right"),
+                sample=G(sample,"/raster"),fraction=offset)),"/result")),
+        ],R(raster=T(G(V("measured"),"/passed"),G(sample,"/raster"),C(None)),observation=V("measured"),
+            phaseFeatureDigest=G(sample,"/phaseFeatureDigest"))))
+    return functions
+
+
+def subframe_program(namespace,plan,operations):
+    functions=subframe_functions(namespace,plan,operations)
+    observer=operations[plan["entries"]["phase_subframe_observer"]]
+    handle,source,spec,cell,offset,sample,zero,one=map(V,("handle","source","descriptor","cell","offset","sample","replayLeft","replayRight"))
+    left=G(cell,"/leftFrame")
+    right=G(cell,"/rightFrame")
+    authority=G(spec,"/authority")
+    start=C({"numerator":0,"denominator":1})
+    end=C({"numerator":1,"denominator":1})
+    body=L([
+        ("handle",I("/source")),
+        ("source",Call("subframe.freeze",handle)),
+        ("descriptor",G(source,"/descriptor")),
+        ("cell",Call("subframe.locate",source,I("/leftFrame"))),
+        ("offset",Call("subframe.fraction",I("/fraction"))),
+        ("left",Call("subframe.anchor-png",handle,cell,C("left"))),
+        ("right",Call("subframe.anchor-png",handle,cell,C("right"))),
+        ("replayLeft",Call("subframe.bind-sample",spec,cell,start)),
+        ("replayRight",Call("subframe.bind-sample",spec,cell,end)),
+        ("sample",Call("subframe.bind-sample",spec,cell,offset)),
+        ("bound",Require(Both(Q("ne",G(sample,"/phaseFeatureDigest"),G(zero,"/phaseFeatureDigest")),
             Q("ne",G(sample,"/phaseFeatureDigest"),G(one,"/phaseFeatureDigest"))),C(True),
             "same-current-sealed-learned-field-at-actual-distinct-phase-and-identical-frozen-recipe")),
         ("measured",G(native_invocation(namespace,observer,R(left=V("left"),right=V("right"),
             replayLeft=G(zero,"/raster"),replayRight=G(one,"/raster"),sample=G(sample,"/raster"),fraction=offset)),"/result")),
-        ("time",{"op":"rational","value":delay,"scale":R(numerator=Z("add",Z("mul",left,offset_d),offset_n),denominator=offset_d)}),
-    ],R(schema=C("asterion.planar-learned-subframe-result/1"),state=G(V("measured"),"/state"),sourcePin=V("pin"),phaseAuthority=authority,
+        ("time",{"op":"rational","value":G(spec,"/delay"),"scale":R(
+            numerator=Z("add",Z("mul",left,G(offset,"/denominator")),G(offset,"/numerator")),denominator=G(offset,"/denominator"))}),
+    ],R(schema=C("asterion.planar-learned-subframe-result/1"),state=G(V("measured"),"/state"),sourcePin=G(source,"/pin"),phaseAuthority=authority,
         leftFrame=left,rightFrame=right,exactTime=V("time"),
         raster=T(G(V("measured"),"/passed"),G(sample,"/raster"),C(None)),observation=V("measured"),
         learnedContinuousTrajectoryProved=C(False),conventionalRepeatAuthorized=C(False)))

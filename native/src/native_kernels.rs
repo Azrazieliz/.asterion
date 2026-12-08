@@ -151,6 +151,13 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     if q["kernel"]=="media.encode"&&program["layout"]=="animation-phase-replay"{
         return crate::owned_animation_phase_replay::execute(program,&q["inputs"],&mut numeric,cancelled);
     }
+    if q["kernel"]=="media.encode"&&program["schema"]=="asterion.planar-learned-subframe-kernel/1"
+        &&program["layout"]=="animation-phase-high-rate-spool"{
+        let task=task.ok_or("E_PERMISSION: denser phase PNG retention requires the authenticated materialization task")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_animation_subframe::spool(program,&q["inputs"],task,source.namespace(),source.revision(),budget);
+        budget.limits.memory_bytes=memory;return result;
+    }
     if q["kernel"]=="media.encode"&&program["layout"]=="animation-frames"{
         let task=task.ok_or("E_PERMISSION: streaming animation requires the captured authenticated task frames")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
@@ -342,6 +349,10 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 Some("animation-phase-subframe-frame")=>crate::owned_animation_subframe::render_frame(
                     program,&q["inputs"],&mut numeric,cancelled),
                 Some("animation-phase-subframe-observe")=>crate::owned_animation_subframe::observe(
+                    program,&q["inputs"],&mut numeric,cancelled),
+                Some("animation-phase-subframe-anchors")=>crate::owned_animation_subframe::observe_boundary(
+                    program,&q["inputs"],&mut numeric,cancelled),
+                Some("animation-phase-subframe-interior")=>crate::owned_animation_subframe::observe_interior(
                     program,&q["inputs"],&mut numeric,cancelled),
                 _=>Err("E_UNSUPPORTED: native learned subframe numerical instrument".into()),
             };

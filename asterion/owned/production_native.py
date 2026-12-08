@@ -622,6 +622,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-planar-learned-subframe":
         from .animation_phase_subframe_native import subframe_program
         return subframe_program(namespace,plan,operations)
+    if plan.get("kind") == "native-planar-learned-high-rate-task":
+        from .animation_phase_high_rate_native import high_rate_program
+        return high_rate_program(namespace,plan,operations)
     if plan.get("kind") == "native-original-music-observation":
         from .music_acquisition_native import observation_program
         return observation_program(namespace, plan, operations)

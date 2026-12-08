@@ -76,7 +76,8 @@ def window_program(namespace, plan, entries, functions):
         subframe_construction["phaseLearnedSubframe"]=signed_subframe_source(state,defer,producer_operation=plan["operation"],
             capability=subframe,width=width,height=height,codec_factor=factor)
         replay_action["nativeLearnedSubframe"]=R(operation=C(subframe["operation"]),sourcePointer=C("/payload/phaseLearnedSubframe"),
-            exactFractionalSample=C(True),learnedContinuousTrajectoryProved=C(False),conventionalRepeatAuthorized=C(False))
+            exactFractionalSample=C(True),highRateTaskOperation=C(subframe["highRateOperation"]),
+            learnedContinuousTrajectoryProved=C(False),conventionalRepeatAuthorized=C(False))
     mov=Q("eq",G(defer,"/outputFormat"),C("mov"))
     ugoira=Q("eq",G(defer,"/outputFormat"),C("ugoira"))
     single_pass=Q("ne",G(defer,"/outputFormat"),C("apng"))
