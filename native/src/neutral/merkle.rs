@@ -21,8 +21,9 @@ impl Node {
             optional(self.left), optional(self.right), Value::Unsigned(u64::from(self.height)), Value::Unsigned(self.count),
             Value::Bytes(self.min.clone()), Value::Bytes(self.max.clone())]), Limits { bytes: 16 << 10, items: 32, depth: 4 })
     }
-    fn parse(bytes: &[u8]) -> Result<Self> {
-        let value = cbor::decode(bytes, Limits { bytes: 16 << 10, items: 32, depth: 4 })?;
+    fn parse(bytes:&[u8])->Result<Self>{Self::parse_bounded(bytes,256<<10)}
+    fn parse_bounded(bytes:&[u8],workspace:u64)->Result<Self>{
+        let value=cbor::decode_bounded(bytes,Limits{bytes:16<<10,items:32,depth:4},usize::try_from(workspace/2)?)?;
         let a = value.array()?;
         if a.len() != 9 || a[0].unsigned()? != 1 { return Err("E_MERKLE: node schema".into()); }
         let node = Self { key: a[1].bytes()?.to_vec(), value: Digest::from_value(&a[2])?, left: read_optional(&a[3])?, right: read_optional(&a[4])?,
@@ -342,8 +343,13 @@ impl MerkleMap {
     }
 }
 
-pub(crate) fn dependencies(bytes: &[u8]) -> Result<Vec<(Digest, Option<ChunkRef>)>> {
-    let node = Node::parse(bytes)?;
+pub(crate) fn dependencies(bytes:&[u8],workspace:u64)->Result<Vec<(Digest,Option<ChunkRef>)>>{
+    let node=Node::parse_bounded(bytes,workspace)?;
+    let retained=(node.key.capacity()+node.min.capacity()+node.max.capacity())as u64;
+    let edges=3*std::mem::size_of::<(Digest,Option<ChunkRef>)>()as u64;
+    if retained.checked_add(edges).and_then(|n|n.checked_add(4096)).is_none_or(|peak|peak>workspace){
+        return Err("E_LIMIT: retained Merkle child projection".into());
+    }
     let mut dependencies = vec![(node.value, None)];
     dependencies.extend(node.left.into_iter().chain(node.right).map(|d| (d, None)));
     Ok(dependencies)

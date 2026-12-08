@@ -39,8 +39,9 @@ impl Edge {
     fn from_value(value: &Value) -> Result<Self> {
         let a = value.array()?;
         if a.len() != 3 { return Err("E_CLOSURE: dependency edge".into()); }
-        let edge = Self { target: ChunkRef::from_value(&a[0])?, class: DependencyClass::from_code(a[1].unsigned()?)?, scope: a[2].string()?.into() };
-        edge.value()?; Ok(edge)
+        let scope=a[2].string()?;
+        if scope.is_empty()||scope.len()>4096{return Err("E_CLOSURE: edge scope".into());}
+        Ok(Self{target:ChunkRef::from_value(&a[0])?,class:DependencyClass::from_code(a[1].unsigned()?)?,scope:scope.into()})
     }
 }
 
@@ -67,11 +68,33 @@ impl Closure {
     }
     pub fn from_bytes_bounded(bytes:&[u8],memory:u64)->Result<Self>{
         if bytes.len()as u64>memory/4{return Err("E_LIMIT: closure descriptor working set".into());}
-        let value = cbor::decode_bounded(bytes, CborLimits::default(),usize::try_from(memory/8)?)?; value.exact_fields(&[0, 1, 2])?;
-        if value.field(0)?.string()? != "asterion.closure/1" { return Err("E_CLOSURE: schema".into()); }
-        let closure = Self { operation: value.field(1)?.string()?.into(), roots: value.field(2)?.array()?.iter().map(Edge::from_value).collect::<Result<_>>()? };
-        if closure.bytes()? != bytes { return Err("E_CLOSURE: noncanonical dependency order".into()); }
-        Ok(closure)
+        let value=cbor::decode_bounded(bytes,CborLimits::default(),usize::try_from(memory/2)?)?;
+        value.exact_fields(&[0,1,2])?;
+        if value.field(0)?.string()?!="asterion.closure/1"{return Err("E_CLOSURE: schema".into());}
+        let operation=value.field(1)?.string()?;
+        if operation.is_empty()||operation.len()>4096{return Err("E_CLOSURE: operation role".into());}
+        let encoded=value.field(2)?.array()?;
+        let decoded=cbor::value_bytes(&value,memory)?;
+        let projection=encoded.iter().try_fold((operation.len()as u64).checked_add(4096).ok_or("E_LIMIT: closure descriptor")?,|total,edge|->Result<u64>{
+            let fields=edge.array()?;
+            if fields.len()!=3{return Err("E_CLOSURE: dependency edge".into());}
+            total.checked_add(std::mem::size_of::<Edge>()as u64).and_then(|n|n.checked_add(fields[2].string().ok()?.len()as u64))
+                .ok_or_else(||"E_LIMIT: closure edge projection".into())
+        })?;
+        if projection.checked_add(decoded).is_none_or(|peak|peak>memory){return Err("E_LIMIT: decoded closure and edge projection memory".into());}
+        let mut roots=Vec::new();roots.try_reserve_exact(encoded.len())?;
+        if roots.capacity()>encoded.len(){return Err("E_LIMIT: closure edge vector capacity".into());}
+        for entry in encoded{
+            let edge=Edge::from_value(entry)?;
+            if roots.last().is_some_and(|prior:&Edge|{
+                (prior.target.digest,prior.class.code(),&prior.scope)>=(edge.target.digest,edge.class.code(),&edge.scope)
+            }){return Err("E_CLOSURE: noncanonical dependency order".into());}
+            roots.push(edge);
+        }
+        // The decoder already insists on canonical CBOR. Order is the only
+        // typed normalization that differs; verify it without re-encoding a
+        // third complete closure beside the input and decoded state.
+        Ok(Self{operation:operation.into(),roots})
     }
 }
 
@@ -87,43 +110,76 @@ impl Limits {
     }
 }
 
-fn references(value: &Value, out: &mut Vec<ChunkRef>, remaining: &mut usize) -> Result<()> {
-    *remaining = remaining.checked_sub(1).ok_or("E_LIMIT: native dependency terms")?;
-    match value {
-        Value::Tag(CHUNK_REF_TAG, _) => out.push(ChunkRef::from_value(value)?),
-        Value::Tag(_, inner) => references(inner, out, remaining)?,
-        Value::Array(values) => for value in values { references(value, out, remaining)?; },
-        Value::Map(fields) => for (key, value) in fields { references(key, out, remaining)?; references(value, out, remaining)?; },
-        _ => {},
+type Dependency=(Digest,Option<ChunkRef>);
+const DEPENDENCY_BYTES:u64=std::mem::size_of::<Dependency>()as u64;
+struct FrontierEdges{values:Vec<Dependency>,workspace:u64}
+impl FrontierEdges{
+    fn new(workspace:u64)->Self{Self{values:Vec::new(),workspace}}
+    fn push(&mut self,entry:Dependency)->Result<()>{
+        if self.values.len()==self.values.capacity(){
+            let old=self.values.capacity();
+            let maximum=usize::try_from(self.workspace/DEPENDENCY_BYTES)?;
+            let target=old.saturating_mul(2).max(1).min(maximum.saturating_sub(old));
+            if target<=old{return Err("E_LIMIT: discovered closure edge workspace".into());}
+            self.values.try_reserve_exact(target-old)?;
+            if self.values.capacity()>target{return Err("E_LIMIT: retained closure edge allocation".into());}
+        }
+        self.values.push(entry);Ok(())
+    }
+}
+fn references(value:&Value,out:&mut FrontierEdges,remaining:&mut usize)->Result<()>{
+    *remaining=remaining.checked_sub(1).ok_or("E_LIMIT: native dependency terms")?;
+    match value{
+        Value::Tag(CHUNK_REF_TAG,_)=>{let reference=ChunkRef::from_value(value)?;out.push((reference.digest,Some(reference)))?;},
+        Value::Tag(_,inner)=>references(inner,out,remaining)?,
+        Value::Array(values)=>for value in values{references(value,out,remaining)?;},
+        Value::Map(fields)=>for(key,value)in fields{references(key,out,remaining)?;references(value,out,remaining)?;},
+        _=>{},
     }
     Ok(())
 }
 
-pub(crate) fn dependencies(chunk: &Chunk, policy: Limits) -> Result<Vec<(Digest, Option<ChunkRef>)>> {
+pub(crate) fn dependencies(chunk:&Chunk,policy:Limits)->Result<Vec<Dependency>>{
     dependencies_metered(chunk,policy,&|_|Ok(()))
 }
-fn dependencies_metered(chunk:&Chunk,policy:Limits,charge:&dyn Fn(u64)->Result<()>)->Result<Vec<(Digest,Option<ChunkRef>)>>{
-    if chunk.kind == ChunkKind::NATIVE { return Ok(Vec::new()); }
+fn dependencies_metered(chunk:&Chunk,policy:Limits,charge:&dyn Fn(u64)->Result<()>)->Result<Vec<Dependency>>{
+    if chunk.kind==ChunkKind::NATIVE{return Ok(Vec::new());}
     charge((chunk.bytes.len()as u64).checked_mul(32).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: closure dependency work")?)?;
-    if chunk.kind == ChunkKind::MANIFEST {
-        let manifest = SignedManifest::from_bytes_metered(&chunk.bytes,policy.memory_bytes,charge)?;
-        let mut roots = manifest.manifest.required_roots(policy.include_replay);
-        if policy.include_optional { roots.extend(manifest.manifest.dependencies.iter().map(|d| d.manifest_chunk)); }
-        return Ok(roots.into_iter().map(|digest| (digest, None)).collect());
+    if chunk.kind==ChunkKind::MANIFEST{
+        let signed=SignedManifest::from_bytes_metered(&chunk.bytes,policy.memory_bytes,charge)?;
+        let held=signed.workspace_bytes(policy.memory_bytes,charge)?;
+        let m=&signed.manifest;
+        let upper=[3,m.semantic_roots.len(),m.owned_roots.len(),m.evidence_roots.len(),m.validation_receipts.len(),
+            m.exports.len().checked_mul(2).ok_or("E_LIMIT: closure export roots")?,m.dependencies.len()].into_iter()
+            .try_fold(0u64,|sum,n|sum.checked_add(n as u64).ok_or("E_LIMIT: closure manifest root count"))?;
+        let frontier_bytes=upper.checked_mul(256+DEPENDENCY_BYTES).ok_or("E_LIMIT: manifest root projection extent")?;
+        if held.checked_add(frontier_bytes).is_none_or(|peak|peak>policy.memory_bytes){
+            return Err("E_LIMIT: live manifest and root projection".into());
+        }
+        charge(upper.checked_mul(256).ok_or("E_LIMIT: manifest dependency work")?)?;
+        let mut roots=m.required_roots(policy.include_replay);
+        if policy.include_optional{roots.extend(m.dependencies.iter().map(|d|d.manifest_chunk));}
+        drop(signed);
+        return Ok(roots.into_iter().map(|digest|(digest,None)).collect());
     }
-    if chunk.kind == ChunkKind::MERKLE { return super::merkle::dependencies(&chunk.bytes); }
-    if chunk.kind == ChunkKind::CLOSURE {
-        return Ok(Closure::from_bytes_bounded(&chunk.bytes,policy.memory_bytes)?.roots.into_iter().filter(|edge| policy.includes(edge.class))
-            .map(|edge| (edge.target.digest, Some(edge.target))).collect());
+    if chunk.kind==ChunkKind::MERKLE{return super::merkle::dependencies(&chunk.bytes,policy.memory_bytes);}
+    if chunk.kind==ChunkKind::CLOSURE{
+        let closure=Closure::from_bytes_bounded(&chunk.bytes,policy.memory_bytes)?;
+        let held=closure.roots.iter().try_fold((closure.roots.capacity()as u64).checked_mul(std::mem::size_of::<Edge>()as u64)
+            .and_then(|n|n.checked_add(closure.operation.capacity()as u64)).ok_or("E_LIMIT: retained closure edges")?,|sum,edge|
+            sum.checked_add(edge.scope.capacity()as u64).ok_or("E_LIMIT: retained closure scopes"))?;
+        let mut edges=FrontierEdges::new(policy.memory_bytes.checked_sub(held).ok_or("E_LIMIT: live closure descriptor")?);
+        for edge in closure.roots.into_iter().filter(|edge|policy.includes(edge.class)){edges.push((edge.target.digest,Some(edge.target)))?;}
+        return Ok(edges.values);
     }
-    if [ChunkKind::OBJECT, ChunkKind::ASSERTION, ChunkKind::RELATION, ChunkKind::MECHANISM, ChunkKind::AUTHORITY].contains(&chunk.kind) {
-        let value = cbor::decode_bounded(&chunk.bytes, CborLimits::default(),usize::try_from(policy.memory_bytes/2)?)?;
-        let mut refs = Vec::new(); references(&value, &mut refs, &mut 1_000_000)?;
-        return Ok(refs.into_iter().map(|r| (r.digest, Some(r))).collect());
+    if [ChunkKind::OBJECT,ChunkKind::ASSERTION,ChunkKind::RELATION,ChunkKind::MECHANISM,ChunkKind::AUTHORITY].contains(&chunk.kind){
+        let value=cbor::decode_bounded(&chunk.bytes,CborLimits::default(),usize::try_from(policy.memory_bytes/2)?)?;
+        let held=cbor::value_bytes(&value,policy.memory_bytes)?;
+        let mut edges=FrontierEdges::new(policy.memory_bytes.checked_sub(held).ok_or("E_LIMIT: retained dependency tree")?);
+        references(&value,&mut edges,&mut 1_000_000)?;
+        return Ok(edges.values);
     }
-    // Unknown payloads are safe to copy explicitly, but the runtime cannot
-    // certify their independent executable closure without an enrolled codec.
-    Err(format!("E_UNSUPPORTED: closure semantics for chunk kind {}", chunk.kind.0).into())
+    Err(format!("E_UNSUPPORTED: closure semantics for chunk kind {}",chunk.kind.0).into())
 }
 
 #[derive(Clone, Debug)]
@@ -169,7 +225,18 @@ pub fn plan_metered(store:&impl ChunkRead,roots:&BTreeSet<Digest>,limits:Limits,
         if pending.len().checked_add(children.len()).is_none_or(|n| n > limits.chunks.saturating_mul(8)) {
             return Err("E_LIMIT: closure frontier".into());
         }
-        if ((pending.len()+children.len())as u64).checked_mul(pending_item).and_then(|n|n.checked_mul(2)).and_then(|n|n.checked_add((children.capacity()as u64).checked_mul(std::mem::size_of::<(Digest,Option<ChunkRef>)>()as u64)?)).and_then(|n|n.checked_add(((result.chunks.len()+roots.len()+1)as u64).checked_mul(256)?)).and_then(|n|n.checked_add(chunk.bytes.capacity()as u64+4096)).is_none_or(|n|n>limits.memory_bytes){return Err("E_LIMIT: closure dependency frontier memory".into());}
+        let needed=pending.len().checked_add(children.len()).ok_or("E_LIMIT: closure pending edge count")?;
+        let old=pending.capacity();
+        let pending_peak=if needed>old{old.checked_add(needed).ok_or("E_LIMIT: simultaneous closure frontier growth")?}else{old};
+        let peak=(pending_peak as u64).checked_mul(pending_item)
+            .and_then(|n|n.checked_add((children.capacity()as u64).checked_mul(DEPENDENCY_BYTES)?))
+            .and_then(|n|n.checked_add(((result.chunks.len()+roots.len()+1)as u64).checked_mul(256)?))
+            .and_then(|n|n.checked_add(chunk.bytes.capacity()as u64+4096));
+        if peak.is_none_or(|n|n>limits.memory_bytes){return Err("E_LIMIT: closure dependency frontier memory".into());}
+        if needed>old{
+            pending.try_reserve_exact(children.len())?;
+            if pending.capacity()>needed{return Err("E_LIMIT: closure frontier allocation capacity".into());}
+        }
         result.chunks.insert(digest, reference);
         for (child, reference) in children.into_iter().rev() { pending.push((child, reference, depth + 1)); }
     }
@@ -206,7 +273,53 @@ impl Retention {
     }
     pub fn reclaimable(&self, store: &impl ChunkRead, inventory: &BTreeSet<Digest>, expected_epoch: u64, limits: Limits, cancel: &AtomicBool) -> Result<BTreeSet<Digest>> {
         if self.epoch != expected_epoch { return Err("E_CONFLICT: retention roots changed".into()); }
-        let live = plan(store, &self.roots(), Limits { include_replay: true, include_optional: true, ..limits }, cancel)?;
-        Ok(inventory.iter().filter(|d| !live.chunks.contains_key(d)).copied().collect())
+        let external=(inventory.len()as u64).checked_mul(256).ok_or("E_LIMIT: retained reclamation inventory")?;
+        let workspace=limits.memory_bytes.checked_sub(external).ok_or("E_LIMIT: reclamation inventory and closure workspace")?;
+        let mut roots=BTreeSet::new();
+        let sources=self.published.iter().chain(self.protected.iter()).chain(self.readers.values().flatten())
+            .chain(self.tasks.values().flatten()).chain(self.staged.values().flatten()).chain(self.promises.values().flatten());
+        for root in sources{
+            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: retention roots".into());}
+            if roots.contains(root){continue;}
+            if (roots.len()as u64+1).checked_mul(256).is_none_or(|n|n>workspace){return Err("E_LIMIT: retained root set".into());}
+            roots.insert(*root);
+        }
+        let live=plan(store,&roots,Limits{include_replay:true,include_optional:true,memory_bytes:workspace,..limits},cancel)?;
+        // The candidate output can coexist with both root sets and the live
+        // verified closure. Admit it before growing another B-tree.
+        let retained=[roots.len(),live.roots.len(),live.chunks.len()].into_iter()
+            .try_fold(0u64,|sum,n|sum.checked_add((n as u64).checked_mul(256)?)).ok_or("E_LIMIT: retained reclamation plan")?;
+        let free=workspace.checked_sub(retained).ok_or("E_LIMIT: reclamation plan workspace")?;
+        let mut reclaimed=BTreeSet::new();
+        for digest in inventory{
+            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: retention result".into());}
+            if live.chunks.contains_key(digest){continue;}
+            if (reclaimed.len()as u64+1).checked_mul(256).is_none_or(|n|n>free){return Err("E_LIMIT: retained reclamation candidates".into());}
+            reclaimed.insert(*digest);
+        }
+        Ok(reclaimed)
+    }
+}
+
+
+#[cfg(test)]
+mod future_closure_admission{
+    use super::*;
+    #[test]fn a_discovered_edge_cannot_allocate_overlapping_frontier_growth(){
+        let mut edges=FrontierEdges::new(DEPENDENCY_BYTES*2);
+        let digest=Digest([1;32]);
+        assert!(edges.push((digest,None)).is_ok());
+        assert!(edges.push((digest,None)).is_err());
+        assert_eq!(edges.values.len(),1);
+    }
+    #[test]fn canonical_cbor_does_not_authorize_an_unsorted_typed_closure()->Result<()>{
+        let edge=|byte|Edge{target:ChunkRef{digest:Digest([byte;32]),kind:ChunkKind::NATIVE,raw_bytes:1},
+            class:DependencyClass::Operative,scope:"actual".into()};
+        let raw=cbor::encode(&Value::map([(0,Value::text("asterion.closure/1")),(1,Value::text("operation")),
+            (2,Value::Array(vec![edge(2).value()?,edge(1).value()?]))]),CborLimits::default())?;
+        assert!(Closure::from_bytes_bounded(&raw,1<<20).is_err());
+        let exact=Closure{operation:"operation".into(),roots:vec![edge(1),edge(2)]};
+        assert_eq!(Closure::from_bytes_bounded(&exact.bytes()?,1<<20)?,exact);
+        Ok(())
     }
 }

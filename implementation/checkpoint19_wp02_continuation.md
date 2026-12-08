@@ -241,3 +241,7 @@ Failed opens and stateful C calls now admit a bounded UTF-8 diagnostic before al
 ### Live Android presentation buffers and URI transfer
 
 The shared Android viewer now reserves the Java frame array and later retained Bitmap separately, before either is allocated. A queued frame cannot drop its credit when the JNI call returns; replaced/rendered Bitmaps are not recycled while a drawing reference can still use them. Audio independently retains loop/partial PCM and the admitted AudioTrack client buffer, and admits the actual PCM transfer/projection scratch before decoding. Already-held data remains reserved when the next frame/window is refused. URI spools hold their shared transfer workspace across the actual copy. Android compositor/private mixer memory is outside these observed client allocations. No view, audio or URI operation was executed.
+
+### Closure expansion, DFS growth and retention results
+
+Canonical closure descriptors now verify order directly in the decoded fields instead of producing another full canonical encoding next to the retained descriptor. Typed edge projection, signed-manifest dependency roots, Merkle projections and discovered references each admit their own live overlap. DFS growth reserves the old and new frontier together before reallocating. Reclamation counts the live inventory, root sets, verified closure and output candidates before growing them. Fixtures for denied edge growth and noncanonical typed order were authored only.
