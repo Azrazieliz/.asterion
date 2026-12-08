@@ -313,7 +313,7 @@ impl Journal{
     }
     pub(crate) fn collection_recovery_frontier(&self,id:&str,after:Option<u64>,limit:u32,b:&mut Budget<'_>)->Result<Value>{
         if limit==0||limit>self.policy.queue_scan{return Err("E_RESOURCE: bounded collection recovery frontier".into());}b.charge(limit as u64+1,0)?;
-        let mut q=self.db.prepare("SELECT e.identity,e.ordinal FROM collection_entries e JOIN tasks t ON t.id=e.task WHERE e.run=?1 AND e.status='active' AND e.ordinal>?2 AND t.status IN ('running','paused','pause_requested','cancel_requested','invalidate_requested','completed','failed','cancelled','invalidated') ORDER BY e.ordinal LIMIT ?3")?;
+        let mut q=self.db.prepare("SELECT e.identity,e.ordinal FROM collection_entries e JOIN tasks t ON t.id=e.task WHERE e.run=?1 AND (e.status='active' OR (e.status='conflict' AND t.status='paused' AND e.workspace>0)) AND e.ordinal>?2 AND t.status IN ('running','paused','pause_requested','cancel_requested','invalidate_requested','completed','failed','cancelled','invalidated') ORDER BY e.ordinal LIMIT ?3")?;
         let rows=q.query_map(params![id,after.map(i64::try_from).transpose()?.unwrap_or(-1),limit+1],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
         let complete=rows.len()<=limit as usize;let mut entries=Vec::new();let mut cursor=after;let mut memory=0u64;
         for(identity,ordinal)in rows.into_iter().take(limit as usize){let value=entry(&self.db,id,&identity,&self.policy,b)?;memory=memory.checked_add(crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?).filter(|bytes|*bytes<=b.limits.memory_bytes/4).ok_or("E_RESOURCE: recovery frontier memory")?;entries.push(value);cursor=Some(ordinal);}
