@@ -14,7 +14,7 @@ struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics}
+pub struct State {rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,paged_adjoint_tiles:u64,paged_forward_tiles:u64,paged_qnn_tiles:u64,costs:BTreeMap<CostKey,Cost>,overlap:Overlap,paged:BTreeMap<String,u64>,waves:wave::Metrics}
 // Costs are learned only from actual dispatches of the matching topology.
 // A heuristic is used only to order an as-yet unmeasured, admitted route.
 #[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
@@ -133,7 +133,7 @@ impl State {
         "uploadNanoseconds":v.upload_ns,"executeNanoseconds":v.execute_ns,"downloadNanoseconds":v.download_ns,"referenceNanoseconds":v.reference_ns,
         "observedDriverBuffersPeakBytes":v.peak_bytes,"vendorInternalMemoryIncluded":false,"processRssPeakBytes":v.process_rss_peak,"minimumObservedAvailableMemoryBytes":v.minimum_available,"transferBytes":v.transfer_bytes,"cacheHits":v.cache_hits,
         "actualDevice":v.actual_device,"maximumObservedThermalStatus":v.maximum_thermal,"qualifiedCallsWithoutRepeatedOracle":v.qualified_calls,"lastIndependentQualification":v.last_qualification,"rejectedComparisons":v.rejected,"maximumAbsoluteError":v.maximum_absolute,"maximumRelativeError":v.maximum_relative,"diagnostic":v.diagnostic,"actualKernelVariants":v.kernels})).collect::<Vec<_>>();
-        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":"accepted-explicit-FP16-matrix-adjoints-only","qnnOptimizer":false,"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,"pagedPrimitiveCalls":self.paged,
+        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":"accepted-explicit-FP16-matrix-adjoints-only","qnnOptimizer":false,"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,"pagedPrimitiveCalls":self.paged,"pagedMatrixTiles":{"acceptedForward":self.paged_forward_tiles,"acceptedAdjoint":self.paged_adjoint_tiles,"acceptedQnnProposals":self.paged_qnn_tiles,"publication":"ordered-f64-reductions; only exactly matching proposal values may replace reference results"},
             "heterogeneousScheduler":{"pairAttempts":self.overlap.attempts,"completedPairs":self.overlap.completed_pairs,
             "observedSubmissionWindowOverlaps":self.overlap.observed_windows,"submissionWindowOverlapNanoseconds":self.overlap.window_ns,
             "pairedHostWallNanoseconds":self.overlap.wall_ns,"shapeCostEntries":self.costs.len(),
@@ -502,6 +502,54 @@ fn verify_adjoint(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],gradient:&Tensor,
     observe_probe(op,"backward",&attributes,&qualification_args,candidate,crate::native_acceleration_qualification::Reference::F64(expected),receipt,rule,&[(args.len(),g)],b,c)?;
     b.acceleration.observe_cost(op,1,argument,args,route,receipt,comparison.2);
     b.acceleration.record(op,"backward",receipt,reference_ns,Some(comparison));Ok(comparison.2)
+}
+
+/// Actual phase-aware device tile, with no qualification shortcut: a
+/// partial reduction is not the final owned result and never authorizes
+/// a change to the original f64 accumulation order. Caller supplies an
+/// independently calculated oracle for these exact immutable tile operands.
+pub(crate) fn matrix_tile_proposal(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upstream:Option<&[f64]>,expected:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f32>>>{
+    if !matches!(op,"linear"|"batch_matmul"){return Err("E_INVARIANT: tiled device matrix operation".into());}
+    let phase=if argument.is_some(){"backward"}else{"forward"};
+    let Some(rule)=b.acceleration.rules.get(&format!("{op}/{phase}")).cloned()else{return Ok(None);};
+    let shape=owned_inference::primitive_shape(op,args,attrs)?;
+    let target_shape=if let Some(i)=argument{args.get(i).ok_or("E_INVARIANT: tile adjoint operand")?.shape.clone()}else{shape.clone()};
+    let count=extent(&target_shape)?;
+    if count!=expected.len()||expected.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: tile independent reference extent".into());}
+    if upstream.is_some_and(|g|g.iter().any(|v|!(*v as f32).is_finite())){if rule.required{return Err("E_NUMERIC: mandatory tile upstream outside device precision".into());}return Ok(None);}
+    b.with_live_scope(|b|{
+        let grad_count=upstream.map_or(0,|g|g.len());
+        b.reserve((count as u64).checked_mul(12).and_then(|n|n.checked_add((grad_count as u64).checked_mul(8)?)).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: device tile verification scratch")?)?;
+        let gradient=upstream.map(|g|Tensor::new(shape.clone(),g.iter().map(|v|finite_cast(*v)).collect::<Result<Vec<_>>>()?)).transpose()?;
+        let stage=u32::from(argument.is_some());let arg=argument.unwrap_or(0);
+        let logical=work(op,args,attrs,count,stage,arg)?;
+        let allowed=rule.routes.iter().filter(|r|if argument.is_some(){r.backend==1||r.backend==2&&r.precision==2&&arg<2}else{r.precision!=3}).cloned().collect::<Vec<_>>();
+        let routes=b.acceleration.ranked(op,stage,arg,args,&allowed,logical);
+        let provenance=json!({"operator":attrs,"adjointInput":argument,"partition":"bounded-matrix-reduction-tile","upstreamStorage":"f64-to-f32-nearest-even"});
+        for route in routes{
+            cancellation(c)?;let mut candidate=Tensor{shape:target_shape.clone(),values:vec![0.0;count]};
+            let mut r=request(op,args,&candidate,attrs,&route,stage,u32::try_from(arg)?,&rule,b,c)?;
+            if let Some(g)=&gradient{r.inputs[4]=raw_tensor(g)?;r.params[31]=u32::try_from(g.values.len())?;}
+            r.destination=candidate.values.as_mut_ptr();r.maximum_work=logical;r.maximum_work=matrix_work_ceiling(&r,b)?;
+            let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
+            if receipt.status!=0{b.acceleration.observe_cost(op,stage,arg,args,&route,&receipt,false);b.acceleration.record(op,phase,&receipt,0,None);continue;}
+            b.charge(count as u64,c)?;
+            let comparison=compare64(&candidate.values,expected,&rule);
+            b.acceleration.observe_cost(op,stage,arg,args,&route,&receipt,comparison.2);
+            b.acceleration.record(op,phase,&receipt,0,Some(comparison));
+            let mut qualified_args=args.to_vec();let mut original=Vec::new();
+            if let (Some(g),Some(raw))=(&gradient,upstream){qualified_args.push(g);original.push((args.len(),raw));}
+            observe_probe(op,phase,&provenance,&qualified_args,&candidate,crate::native_acceleration_qualification::Reference::F64(expected),&receipt,&rule,&original,b,c)?;
+            cancellation(c)?;
+            if comparison.2{
+                if stage==0{b.acceleration.paged_forward_tiles=b.acceleration.paged_forward_tiles.saturating_add(1);}
+                else{b.acceleration.paged_adjoint_tiles=b.acceleration.paged_adjoint_tiles.saturating_add(1);}
+                if route.backend==2{b.acceleration.paged_qnn_tiles=b.acceleration.paged_qnn_tiles.saturating_add(1);}
+                return Ok(Some(candidate.values));
+            }
+        }
+        if rule.required{return Err("E_NUMERIC: required matrix tile did not meet the declared reference fidelity".into());}Ok(None)
+    })
 }
 
 /// Native matrix adjoints may be independently dispatched on distinct actual

@@ -75,8 +75,9 @@ impl ParameterSource for NativeParameters<'_>{
         let dimensions=shape(&descriptor["shape"])?;
         let bytes=owned_inference::extent(&dimensions)?.checked_mul(4).ok_or("E_LIMIT: parameter bytes")?;
         if dimensions.len()>16||dimensions.contains(&0)||descriptor["bytes"].as_u64()!=Some(bytes as u64){return Err("E_INTEGRITY: parameter descriptor extent".into());}
-        budget.with_live_scope(|budget|{
-            budget.reserve(128<<10)?;let mut block=Vec::with_capacity(16384);
+        budget.reserve(128<<10)?;
+        let result=(||{
+            let mut block=Vec::with_capacity(16384);
             let mut hash=Sha256::new();let mut carry=[0u8;4];let mut carry_len=0usize;let mut total=0usize;
             for reference in descriptor["chunks"].as_array().ok_or("E_INCOMPLETE: actual native parameter chunks")?{
                 budget.charge(1,cancelled)?;
@@ -103,8 +104,9 @@ impl ParameterSource for NativeParameters<'_>{
                 budget.peak_bytes=budget.peak_bytes.max(peak);
                 if chunk.kind!=ChunkKind::NATIVE||chunk.bytes.len()as u64!=actual.raw_bytes{return Err("E_INTEGRITY: parameter native reference".into());}
                 total=total.checked_add(chunk.bytes.len()).filter(|n|*n<=bytes).ok_or("E_INTEGRITY: parameter overrun")?;
-                budget.with_live_scope(|budget|{
-                    budget.reserve(scratch)?;budget.charge(chunk.bytes.len()as u64,cancelled)?;hash.update(&chunk.bytes);
+                budget.reserve(scratch)?;
+                let result=(||->Result<()>{
+                    budget.charge(chunk.bytes.len()as u64,cancelled)?;hash.update(&chunk.bytes);
                     for octet in &chunk.bytes{
                         carry[carry_len]=*octet;carry_len+=1;
                         if carry_len==4{
@@ -113,11 +115,11 @@ impl ParameterSource for NativeParameters<'_>{
                             if block.len()==16384{budget.charge(1,cancelled)?;consume(&block,budget,cancelled)?;block.clear();}
                         }
                     }Ok(())
-                })?;
+                })();budget.release(scratch);result?;
             }
             if carry_len!=0||total!=bytes||format!("{:x}",hash.finalize())!=operative::field(descriptor,"sha256")?{return Err("E_INTEGRITY: parameter extent/hash".into());}
             if !block.is_empty(){consume(&block,budget,cancelled)?;}Ok(())
-        })
+        })();budget.release(128<<10);result
     }
 }
 pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Budget<'_>,acquisition_authorized:bool,

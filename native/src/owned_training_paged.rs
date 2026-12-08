@@ -225,6 +225,50 @@ fn matrix_tile(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,
     })?;
     Ok(Some((take,output)))
 }
+/// Keep each output lane's full reduction in its original order, even
+/// when neither the input nor its reduction dimension can reside in RAM.
+/// Device subproducts are actual proposals, never rounded partial sums.
+fn split_matrix_forward(op:&str,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Vec<f32>)>>{
+    if !b.acceleration.has_device_route(op,"forward"){return Ok(None);}
+    let batch_mat=op=="batch_matmul";let(k,n,m)=if batch_mat{(s[0][2],s[1][2],s[0][1])}else{(s[1][1],s[1][0],extent(&s[0])?/s[1][1])};
+    let batch=start/(m*n);let row=start/n%m;let col=start%n;
+    let cols=(n-col).min(count).min(128);
+    let remaining=b.max_bytes.saturating_sub(b.live_bytes);
+    let inner=((remaining.saturating_sub(2<<20)/32)/(cols as u64+1)).min(1024).min(k as u64)as usize;
+    if inner==0{return Ok(None);}
+    b.with_live_scope(|b|{
+        b.reserve((cols as u64).checked_mul(32).ok_or("E_LIMIT: ordered forward lanes")?)?;
+        let mut sums=Vec::with_capacity(cols);for cc in 0..cols{sums.push(if s.len()==3{p.get(2,col+cc,b,c)?}else{0.0});}
+        for base in (0..k).step_by(inner){
+            let take=(k-base).min(inner);
+            b.with_live_scope(|b|{
+                b.reserve(((take as u64)*(cols as u64+1)*16).checked_add((cols as u64)*48+4096).ok_or("E_LIMIT: split forward tile buffers")?)?;
+                let x=(0..take).map(|kk|Ok(p.get(0,(batch*m+row)*k+base+kk,b,c)?as f32)).collect::<Result<Vec<_>>>()?;
+                let mut weights=Vec::with_capacity(take*cols);
+                if batch_mat{for kk in 0..take{for cc in 0..cols{weights.push(p.get(1,(batch*k+base+kk)*n+col+cc,b,c)?as f32);}}}
+                else{for cc in 0..cols{for kk in 0..take{weights.push(p.get(1,(col+cc)*k+base+kk,b,c)?as f32);}}}
+                let x=Tensor::new(if batch_mat{vec![1,1,take]}else{vec![1,take]},x)?;
+                let w=Tensor::new(if batch_mat{vec![1,take,cols]}else{vec![cols,take]},weights)?;
+                let bias=if s.len()==3{Some(Tensor::new(vec![cols],(0..cols).map(|cc|if base==0{Ok(p.get(2,col+cc,b,c)?as f32)}else{Ok(0.0)}).collect::<Result<Vec<_>>>()?)?)}else{None};
+                let mut args=vec![&x,&w];if let Some(bias)=&bias{args.push(bias);}
+                count_work(take.checked_mul(cols).ok_or("E_LIMIT: ordered split reduction")?,3,b,c)?;
+                let clock=std::time::Instant::now();let mut expected=vec![0.0;cols];
+                for cc in 0..cols{expected[cc]=bias.as_ref().map_or(0.0,|t|t.values[cc]as f64);for kk in 0..take{
+                    let product=x.values[kk]as f64*w.values[if batch_mat{kk*cols+cc}else{cc*take+kk}]as f64;
+                    expected[cc]+=product;sums[cc]+=product;
+                }}
+                b.acceleration.record_reference(op,"forward",clock.elapsed().as_nanos().min(u64::MAX as u128)as u64,(take as u64)*(cols as u64)*3);
+                // The device sees the original phase and operator and real
+                // sliced operands. INT8 calibration cannot be inherited by
+                // a partial reduction with different output bounds.
+                let _proposal=crate::native_acceleration::matrix_tile_proposal(op,&args,attrs,None,None,&expected,b,c)?;
+                Ok(())
+            })?;
+        }
+        let output=sums.into_iter().map(|v|v as f32).collect::<Vec<_>>();if output.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: ordered split forward result".into());}Ok(Some((cols,output)))
+    })
+}
+
 pub(super) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],expected:&[usize],attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let s=shape_list(records)?;let shapes=s.iter().map(Vec::as_slice).collect::<Vec<_>>();
     if forward::primitive_shape_only(op,&shapes,attrs)?!=expected{return Err("E_MODEL: paged forward topology".into());}
@@ -242,6 +286,9 @@ pub(super) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
                 if let Some((take,mut tile))=matrix_tile(op,index,n-values.len(),&s,&mut pages,attrs,b,c)?{
                     if take==0||take!=tile.len(){return Err("E_INVARIANT: bounded matrix tile progress".into());}values.append(&mut tile);continue;
                 }
+                if let Some((take,mut tile))=split_matrix_forward(op,index,n-values.len(),&s,&mut pages,attrs,b,c)?{
+                    if take==0||take!=tile.len(){return Err("E_INVARIANT: split matrix tile progress".into());}values.append(&mut tile);continue;
+                }
             }
             if b.acceleration.requires_device(op,"forward"){return Err("E_RESOURCE_EXHAUSTED: required device route cannot fit a complete reduction tile".into());}
             let before=b.work;let clock=std::time::Instant::now();
@@ -253,13 +300,91 @@ pub(super) fn run_forward(store:&dyn CheckpointStorage,op:&str,records:&[Value],
     if reference_work>0{b.acceleration.record_reference(op,"forward",reference_ns,reference_work);}
     Ok(result)
 }
+/// One bounded contiguous destination run. Partition only the reduction
+/// axis; retain all f64 contributions in canonical order. Real device
+/// adjoints are compared on each subproblem with its actual upstream values.
+fn matrix_adjoint_run(op:&str,arg:usize,start:usize,count:usize,s:&[Vec<usize>],p:&mut Pages<'_>,gi:usize,pi:Option<usize>,attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<(usize,Vec<f64>)>{
+    let batched=op=="batch_matmul";
+    let(m,k,n)=if batched{(s[0][1],s[0][2],s[1][2])}else{(extent(&s[0])?/s[1][1],s[1][1],s[1][0])};
+    let(batch,row,col,inner,lanes,reduction)=match(arg,batched){
+        (0,_)=>{let batch=start/(m*k);let row=start/k%m;let inner=start%k;(batch,row,0,inner,(k-inner).min(count).min(128),n)},
+        (1,false)=>{let col=start/k;let inner=start%k;(0,0,col,inner,(k-inner).min(count).min(128),m)},
+        (1,true)=>{let batch=start/(k*n);let inner=start/n%k;let col=start%n;(batch,0,col,inner,(n-col).min(count).min(128),m)},
+        (2,false)=>(0,0,start,0,(n-start).min(count).min(128),m),
+        _=>return Err("E_INVARIANT: tiled adjoint argument".into())
+    };
+    if lanes==0{return Err("E_INVARIANT: tiled adjoint progress".into());}
+    let remaining=b.max_bytes.saturating_sub(b.live_bytes);
+    let tile=((remaining.saturating_sub(3<<20)/64)/(lanes as u64+1)).min(1024).min(reduction as u64)as usize;
+    let accelerated=b.acceleration.has_device_route(op,"backward")&&tile>0;
+    if !accelerated&&b.acceleration.requires_device(op,"backward"){return Err("E_RESOURCE_EXHAUSTED: mandatory matrix adjoint tile memory".into());}
+    let tile=if accelerated{tile}else{reduction.min(1024).max(1)};
+    b.with_live_scope(|b|{
+        b.reserve((lanes as u64).checked_mul(32).ok_or("E_LIMIT: matrix adjoint lanes")?)?;
+        let mut sums=Vec::with_capacity(lanes);for lane in 0..lanes{sums.push(if let Some(i)=pi{p.get(i,start+lane,b,c)?}else{0.0});}
+        for base in (0..reduction).step_by(tile){
+            let take=(reduction-base).min(tile);
+            b.with_live_scope(|b|{
+                let (rows,width,cols)=match(arg,batched){(0,_)=>(1,lanes,take),(1,false)=>(take,lanes,1),(1,true)=>(take,1,lanes),(2,false)=>(take,1,lanes),_=>unreachable!()};
+                // For the CPU-only path no operand arrays are necessary.
+                // For actual device tiles the full native subproblem is
+                // constructed from the relevant input/weight/upstream spans.
+                let mut av=Vec::<f32>::new();let mut wv=Vec::<f32>::new();let mut gv=Vec::<f64>::new();let mut bv=Vec::<f32>::new();
+                if accelerated{
+                    let elements=(rows as u64).checked_mul(width as u64).and_then(|v|v.checked_add(width as u64*cols as u64)).and_then(|v|v.checked_add(rows as u64*cols as u64)).ok_or("E_LIMIT: adjoint tile buffers")?;
+                    b.reserve(elements.checked_mul(16).and_then(|v|v.checked_add((cols as u64)*8+4096)).ok_or("E_LIMIT: adjoint tile workspace")?)?;
+                    for rr in 0..rows{for kk in 0..width{
+                        let source_row=if arg==0{row}else{base+rr};
+                        av.push(p.get(0,(batch*m+source_row)*k+inner+kk,b,c)?as f32);
+                    }}
+                    if batched{for kk in 0..width{for cc in 0..cols{
+                        let source_col=if arg==0{base+cc}else{col+cc};wv.push(p.get(1,(batch*k+inner+kk)*n+source_col,b,c)?as f32);
+                    }}}
+                    else{for cc in 0..cols{for kk in 0..width{
+                        let source_col=if arg==0{base+cc}else{col+cc};wv.push(p.get(1,source_col*k+inner+kk,b,c)?as f32);
+                    }}}
+                    for rr in 0..rows{for cc in 0..cols{
+                        let source_row=if arg==0{row}else{base+rr};let source_col=if arg==0{base+cc}else{col+cc};
+                        gv.push(p.get(gi,(batch*m+source_row)*n+source_col,b,c)?);
+                    }}
+                    if s.len()==3{for cc in 0..cols{bv.push(p.get(2,if arg==0{base+cc}else{col+cc},b,c)?as f32);}}
+                }
+                let clock=std::time::Instant::now();let mut expected=vec![0.0;lanes];count_work(take.checked_mul(lanes).ok_or("E_LIMIT: matrix adjoint terms")?,3,b,c)?;
+                for lane in 0..lanes{for t in 0..take{
+                    let product=if accelerated{match(arg,batched){
+                        (0,false)=>gv[t]*wv[t*width+lane]as f64,(0,true)=>gv[t]*wv[lane*cols+t]as f64,
+                        (1,false)=>gv[t]*av[t*width+lane]as f64,(1,true)=>gv[t*cols+lane]*av[t]as f64,
+                        (2,false)=>gv[t*cols+lane],_=>unreachable!()
+                    }}else{match(arg,batched){
+                        (0,false)=>p.get(gi,row*n+base+t,b,c)?*p.get(1,(base+t)*k+inner+lane,b,c)?,
+                        (0,true)=>p.get(gi,(batch*m+row)*n+base+t,b,c)?*p.get(1,(batch*k+inner+lane)*n+base+t,b,c)?,
+                        (1,false)=>p.get(gi,(base+t)*n+col,b,c)?*p.get(0,(base+t)*k+inner+lane,b,c)?,
+                        (1,true)=>p.get(gi,(batch*m+base+t)*n+col+lane,b,c)?*p.get(0,(batch*m+base+t)*k+inner,b,c)?,
+                        (2,false)=>p.get(gi,(base+t)*n+col+lane,b,c)?,_=>unreachable!()
+                    }};
+                    expected[lane]+=product;sums[lane]+=product;
+                }}
+                b.acceleration.record_reference(op,"backward",clock.elapsed().as_nanos().min(u64::MAX as u128)as u64,(take as u64)*(lanes as u64)*3);
+                if accelerated{
+                    let x=Tensor::new(if batched{vec![1,rows,width]}else{vec![rows,width]},av)?;
+                    let w=Tensor::new(if batched{vec![1,width,cols]}else{vec![cols,width]},wv)?;
+                    let bias=if s.len()==3{Some(Tensor::new(vec![cols],bv)?)}else{None};
+                    let mut args=vec![&x,&w];if let Some(bias)=&bias{args.push(bias);}
+                    let _proposal=crate::native_acceleration::matrix_tile_proposal(op,&args,attrs,Some(arg),Some(&gv),&expected,b,c)?;
+                }Ok(())
+            })?;
+        }
+        if sums.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: ordered tiled matrix adjoint".into());}Ok((lanes,sums))
+    })
+}
+
 /// Generate each independent matrix adjoint block in its original reduction
 /// order. Starting with the preexisting adjoint matters: adding a separately
 /// rounded sum afterward would change f64 accumulation.
-fn matrix_reverse(store:&dyn CheckpointStorage,op:&str,records:&[Value],output:&[usize],g:&Value,groups:&[(Vec<usize>,Option<&Value>)],mapping:&[Option<usize>],b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Value>>>{
+fn matrix_reverse(store:&dyn CheckpointStorage,op:&str,records:&[Value],output:&[usize],g:&Value,attrs:&Value,groups:&[(Vec<usize>,Option<&Value>)],mapping:&[Option<usize>],b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Value>>>{
     if !matches!(op,"linear"|"batch_matmul"){return Ok(None);}
     let mut seen=BTreeSet::new();if mapping.iter().flatten().any(|i|!seen.insert(*i)){return Ok(None);}
-    let s=shape_list(records)?;let batch_mat=op=="batch_matmul";let(m,k,n)=if batch_mat{(s[0][1],s[0][2],s[1][2])}else{(extent(&s[0])?/s[1][1],s[1][1],s[1][0])};
+    let s=shape_list(records)?;
     if integers(&g["shape"])?!=output{return Err("E_MODEL: matrix upstream shape".into());}
     let mut result=Vec::new();for(group,(shape,prior))in groups.iter().enumerate(){
         let arg=mapping.iter().position(|v|*v==Some(group)).ok_or("E_INVARIANT: matrix adjoint group")?;
@@ -268,21 +393,9 @@ fn matrix_reverse(store:&dyn CheckpointStorage,op:&str,records:&[Value],output:&
             let pi=prior.map(|v|{let i=refs.len();refs.push(v);i});let mut p=Pages::new(store,&refs,b,c)?;
             store.write_f64_blocks(shape,&mut |start,count,b,c|{
                 let mut values=Vec::new();values.try_reserve_exact(count)?;
-                for index in start..start+count{
-                    let mut sum=if let Some(i)=pi{p.get(i,index,b,c)?}else{0.0};
-                    match(arg,batch_mat){
-                        (0,false)=>{let(row,inner)=(index/k,index%k);count_work(n,3,b,c)?;
-                            for col in 0..n{sum+=p.get(gi,row*n+col,b,c)?*p.get(1,col*k+inner,b,c)?;}},
-                        (1,false)=>{let(col,inner)=(index/k,index%k);count_work(m,3,b,c)?;
-                            for row in 0..m{sum+=p.get(gi,row*n+col,b,c)?*p.get(0,row*k+inner,b,c)?;}},
-                        (2,false)=>{count_work(m,2,b,c)?;for row in 0..m{sum+=p.get(gi,row*n+index,b,c)?;}},
-                        (0,true)=>{let(batch,row,inner)=(index/(m*k),index/k%m,index%k);count_work(n,3,b,c)?;
-                            for col in 0..n{sum+=p.get(gi,(batch*m+row)*n+col,b,c)?*p.get(1,(batch*k+inner)*n+col,b,c)?;}},
-                        (1,true)=>{let(batch,inner,col)=(index/(k*n),index/n%k,index%n);count_work(m,3,b,c)?;
-                            for row in 0..m{sum+=p.get(gi,(batch*m+row)*n+col,b,c)?*p.get(0,(batch*m+row)*k+inner,b,c)?;}},
-                        _=>return Err("E_INVARIANT: matrix adjoint argument".into())
-                    }
-                    if !sum.is_finite(){return Err("E_NUMERIC: matrix adjoint accumulation".into());}values.push(sum);
+                while values.len()<count{
+                    let(take,mut tile)=matrix_adjoint_run(op,arg,start+values.len(),count-values.len(),&s,&mut p,gi,pi,attrs,b,c)?;
+                    if take==0||take!=tile.len(){return Err("E_INVARIANT: bounded adjoint run".into());}values.append(&mut tile);
                 }Ok(values)
             },b,c)
         })?;
@@ -292,13 +405,11 @@ fn matrix_reverse(store:&dyn CheckpointStorage,op:&str,records:&[Value],output:&
 pub(super) fn run_backward(store:&dyn CheckpointStorage,op:&str,records:&[Value],shape:&[usize],gradient:&Value,attrs:&Value,groups:&[(Vec<usize>,Option<&Value>)],mapping:&[Option<usize>],b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     let s=shape_list(records)?;let shapes=s.iter().map(Vec::as_slice).collect::<Vec<_>>();
     if forward::primitive_shape_only(op,&shapes,attrs)?!=shape||integers(&gradient["shape"])?!=shape||gradient["dtype"]!="f64le"||mapping.len()!=s.len(){return Err("E_MODEL: paged reverse topology".into());}
-    // An owner-selected mandatory device route cannot be silently replaced
-    // by a different precision. The ordinary optional route remains exact.
-    if b.acceleration.requires_device(op,"backward"){return Err("E_RESOURCE_EXHAUSTED: mandatory resident device adjoint does not fit the active grant".into());}
+    if let Some(result)=matrix_reverse(store,op,records,shape,gradient,attrs,groups,mapping,b,c)?{return Ok(result);}
+    // Aliased scatter and non-matrix reductions preserve their original
+    // contribution order. Never silently bypass a mandatory route.
+    if b.acceleration.requires_device(op,"backward"){return Err("E_RESOURCE_EXHAUSTED: required device route unavailable for paged scatter topology".into());}
     let started=std::time::Instant::now();let before=b.work;
-    if let Some(result)=matrix_reverse(store,op,records,shape,gradient,groups,mapping,b,c)?{
-        b.acceleration.record_reference(op,"backward",started.elapsed().as_nanos().min(u64::MAX as u128)as u64,b.work.saturating_sub(before));return Ok(result);
-    }
     let mut workspace=store.adjoint_workspace(groups,b,c)?;
     let mut refs=records.iter().collect::<Vec<_>>();let gi=refs.len();refs.push(gradient);let mut p=Pages::new(store,&refs,b,c)?;
     let n=extent(shape)?;count_work(n,8,b,c)?;
