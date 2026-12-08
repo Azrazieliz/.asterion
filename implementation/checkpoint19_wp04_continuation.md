@@ -893,6 +893,14 @@ continuation. No other branch is merged or changed.
   inferred semantic label to observed canon. See
   `native/src/owned_character_plate_tracing.rs`; fixture source not run.
 
+- E04's independent conventional reopen now checks actual active rest
+  joint transforms and parent relations, exact skin palette and every
+  inverse-bind coefficient, plus visible context mesh coordinates/normals
+  and all encoded joint/weight slots. A valid driven channel no longer
+  masks corruption of untouched rig or surrounding geometry. This still
+  does not certify rendered material response. Deferred source fixtures
+  vary actual source rest joint data, inverse bind and context geometry.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

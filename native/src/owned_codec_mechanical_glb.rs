@@ -340,6 +340,16 @@ mod tests{
         assert!(lower(&rotation,&mut b,&c).is_err());
 
         assert!(verify_binary(&mesh,&encoded,&mut b,&c).is_ok());
+        let mut misplaced=mesh.clone();
+        misplaced["joints"][0]["translation"][1]=json!(5.);
+        assert!(verify_binary(&misplaced,&encoded,&mut b,&c).is_err());
+        let mut rebound=mesh.clone();
+        rebound["inverse_bind_matrices"][0][0][0]=json!(2.);
+        assert!(verify_binary(&rebound,&encoded,&mut b,&c).is_err());
+        let mut static_context=mesh.clone();
+        static_context["components"][0]["vertices"][0][2]=json!(0.125);
+        assert!(verify_binary(&static_context,&encoded,&mut b,&c).is_err());
+
         // Same endpoint keys, different interior curve.
         let mut wrong=mesh.clone();
         wrong["timeline"]["coordinatePath"]["states"][0]["velocity"][0]=json!(0.);
@@ -471,6 +481,122 @@ fn world_partition<'a>(mesh:gltf::Mesh<'a>,part:&Value,binary:&[u8],b:&mut Budge
     b.live_bytes=baseline;result
 }
 
+fn native_f32<const N:usize>(source:&Value)->Result<[f32;N]>{
+    let values=row(source)?;
+    if values.len()!=N{return Err("E_EXPORT: exact conventional numerical attribute extent".into());}
+    let mut result=[0.;N];
+    for (i,value) in values.iter().enumerate(){
+        let x=number(value)? as f32;
+        if !x.is_finite(){return Err("E_EXPORT: native numerical attribute exceeds the conventional domain".into());}
+        result[i]=x;
+    }
+    Ok(result)
+}
+fn verify_bound_skin(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let joints=row(&source["joints"])?;
+    let first_joint=row(&source["components"])?.len();
+    let mut skins=document.skins();
+    if joints.is_empty(){
+        if skins.next().is_some(){return Err("E_EXPORT: unbound native scene gained a skin".into());}
+        return Ok(());
+    }
+    let skin=skins.next().ok_or("E_EXPORT: actual authored skin catalog is absent")?;
+    if skins.next().is_some(){return Err("E_EXPORT: extra conventional skin authority".into());}
+    let mut nodes=skin.joints();
+    let reader=skin.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+    let mut inverses=reader.read_inverse_bind_matrices().ok_or("E_EXPORT: retained inverse-bind matrix accessor missing")?;
+    let expected=row(&source["inverse_bind_matrices"])?;
+    if expected.len()!=joints.len(){return Err("E_EXPORT: exact native inverse-bind extent".into());}
+    for (i,matrix) in expected.iter().enumerate(){
+        b.charge(32,c)?;
+        let decoded=nodes.next().ok_or("E_EXPORT: retained joint missing from actual skin palette")?;
+        if decoded.index()!=first_joint.checked_add(i).ok_or("E_LIMIT: decoded skin node index")?{
+            return Err("E_EXPORT: decoded joint palette order changed".into());
+        }
+        let m=row(matrix)?;
+        if m.len()!=4{return Err("E_EXPORT: retained native inverse bind needs four rows".into());}
+        let mut columns=[[0.;4];4];
+        for (r,values) in m.iter().enumerate(){
+            let values=native_f32::<4>(values)?;
+            for k in 0..4{columns[k][r]=values[k];}
+        }
+        if inverses.next()!=Some(columns){return Err("E_EXPORT: actual decoded inverse-bind data changed".into());}
+    }
+    if nodes.next().is_some()||inverses.next().is_some(){return Err("E_EXPORT: extra decoded joint influence domain".into());}
+    Ok(())
+}
+fn verify_static_mesh_part(primitive:&gltf::mesh::Primitive<'_>,part:&Value,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+    let mut decoded=reader.read_positions().ok_or("E_EXPORT: actual unanimated mesh position accessor absent")?;
+    for value in row(&part["vertices"])?{
+        b.charge(6,c)?;
+        if decoded.next()!=Some(native_f32::<3>(value)?){return Err("E_EXPORT: visible context mesh coordinates changed in the alternate".into());}
+    }
+    if decoded.next().is_some(){return Err("E_EXPORT: extra visible context mesh vertices".into());}
+    if let Some(expected)=part["normals"].as_array().filter(|v|!v.is_empty()){
+        let mut normals=reader.read_normals().ok_or("E_EXPORT: authored static mesh normal accessor absent")?;
+        for normal in expected{
+            b.charge(6,c)?;
+            if normals.next()!=Some(native_f32::<3>(normal)?){return Err("E_EXPORT: authored visible context normals changed".into());}
+        }
+        if normals.next().is_some(){return Err("E_EXPORT: extra static mesh normals".into());}
+    }
+    Ok(())
+}
+
+fn verify_context_skin(primitive:&gltf::mesh::Primitive<'_>,part:&Value,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let n=row(&part["vertices"])?.len();
+    let ids=part["joint_indices"].as_array().filter(|v|!v.is_empty());
+    let weights=part["weights"].as_array().filter(|v|!v.is_empty());
+    let rows=match (ids,weights){
+        (None,None)=>None,
+        (Some(ids),Some(weights))if ids.len()==n&&weights.len()==n=>Some((ids,weights)),
+        _=>return Err("E_EXPORT: exact context skin influence incidence".into()),
+    };
+    let mut expected_sets=0usize;
+    if let Some((ids,weights))=rows{
+        for (i,w) in ids.iter().zip(weights){
+            b.charge(4,c)?;
+            if row(i)?.is_empty()||row(i)?.len()!=row(w)?.len(){return Err("E_EXPORT: actual context skin influence pairing".into());}
+            expected_sets=expected_sets.max(row(i)?.len().div_ceil(4));
+        }
+    }
+    let mut actual_joints=0usize;let mut actual_weights=0usize;
+    for (semantic,_) in primitive.attributes(){
+        match semantic{
+            gltf::Semantic::Joints(i) if usize::try_from(i)?<expected_sets=>actual_joints+=1,
+            gltf::Semantic::Weights(i) if usize::try_from(i)?<expected_sets=>actual_weights+=1,
+            gltf::Semantic::Joints(_)|gltf::Semantic::Weights(_)=>return Err("E_EXPORT: unexpected context skin attribute set".into()),
+            _=>{},
+        }
+    }
+    if actual_joints!=expected_sets||actual_weights!=expected_sets{return Err("E_EXPORT: missing context skin attribute set".into());}
+    if let Some((ids,weights))=rows{
+        let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+        for set in 0..expected_sets{
+            let mut actual_ids=reader.read_joints(u32::try_from(set)?).ok_or("E_EXPORT: complete context skin joint accessor")?.into_u16();
+            let mut actual_weights=reader.read_weights(u32::try_from(set)?).ok_or("E_EXPORT: complete context skin weight accessor")?.into_f32();
+            for (joints,weights) in ids.iter().zip(weights){
+                b.charge(16,c)?;
+                let joints=row(joints)?;let weights=row(weights)?;
+                let mut expected_ids=[0u16;4];let mut expected_weights=[0f32;4];
+                for column in 0..4{
+                    let i=set*4+column;
+                    if let Some(joint)=joints.get(i){
+                        expected_ids[column]=u16::try_from(index(joint)?)?;
+                        expected_weights[column]=number(&weights[i])? as f32;
+                    }
+                }
+                if actual_ids.next()!=Some(expected_ids)||actual_weights.next()!=Some(expected_weights){
+                    return Err("E_EXPORT: actual context mesh skin influences changed".into());
+                }
+            }
+            if actual_ids.next().is_some()||actual_weights.next().is_some(){return Err("E_EXPORT: excess context mesh influence rows".into());}
+        }
+    }
+    Ok(())
+}
+
 fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeSet<usize>>{
     use std::collections::{BTreeMap,BTreeSet};
     let components=row(&source["components"])?;let joints=row(&source["joints"])?;
@@ -480,13 +606,13 @@ fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Bu
         return Err("E_EXPORT: active alternate changes component or joint node universe".into());
     }
     b.reserve(u64::try_from(byte_extent(&[size,512])?)?)?;
-    let mut parts=BTreeMap::new();let mut rig=BTreeSet::new();
+    let mut parts=BTreeMap::new();let mut rig=BTreeMap::new();
     for component in components{
         b.charge(1,c)?;let id=component["id"].as_str().ok_or("E_EXPORT: stable native component name")?;
         if parts.insert(id,component).is_some(){return Err("E_EXPORT: ambiguous native component name".into());}
     }
-    for joint in joints{
-        b.charge(1,c)?;if !rig.insert(joint["id"].as_str().ok_or("E_EXPORT: stable native joint name")?){
+    for (i,joint) in joints.iter().enumerate(){
+        b.charge(1,c)?;if rig.insert(joint["id"].as_str().ok_or("E_EXPORT: stable native joint name")?,(i,joint)).is_some(){
             return Err("E_EXPORT: ambiguous native joint name".into());
         }
     }
@@ -519,9 +645,28 @@ fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Bu
             // Driven components already go through this observer with their
             // actual channel. Ordinary visible context geometry also gets its
             // complete independently decoded material/index incidence.
-            if !driven.contains(id){world_partition(mesh,part,binary,b,c)?;}
-        }else if !rig.remove(id)||node.skin().is_some(){
-            return Err("E_EXPORT: unexpected active or skin-bearing joint node".into());
+            if !driven.contains(id){
+                let (primitive,_)=world_partition(mesh,part,binary,b,c)?;
+                verify_static_mesh_part(&primitive,part,binary,b,c)?;
+                verify_context_skin(&primitive,part,binary,b,c)?;
+            }
+        }else{
+            let (i,joint)=rig.remove(id).ok_or("E_EXPORT: unexpected active joint node")?;
+            let first=components.len();
+            if node.index()!=first.checked_add(i).ok_or("E_LIMIT: decoded joint position")?||node.skin().is_some(){
+                return Err("E_EXPORT: unexpected skin-bearing or relocated joint node".into());
+            }
+            let expected_parent=if joint["parent"].is_null(){None}else{
+                Some(first.checked_add(index(&joint["parent"])?).ok_or("E_LIMIT: decoded native parent index")?)
+            };
+            if parent!=expected_parent{return Err("E_EXPORT: actual animated joint parent hierarchy changed".into());}
+            let (translation,rotation,scale)=node.transform().decomposed();
+            let default_rotation=json!([0.,0.,0.,1.]);let default_scale=json!([1.,1.,1.]);
+            let authored_rotation=if joint["rotation"].is_null(){&default_rotation}else{&joint["rotation"]};
+            let authored_scale=if joint["scale"].is_null(){&default_scale}else{&joint["scale"]};
+            if translation!=native_f32::<3>(&joint["translation"])?||rotation!=native_f32::<4>(authored_rotation)?||scale!=native_f32::<3>(authored_scale)?{
+                return Err("E_EXPORT: actual decoded rest joint transforms changed".into());
+            }
         }
         for child in node.children(){
             b.charge(1,c)?;
@@ -532,6 +677,7 @@ fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Bu
     if seen.len()!=count||!parts.is_empty()||!rig.is_empty(){
         return Err("E_EXPORT: active animated scene omitted a native component or joint".into());
     }
+    verify_bound_skin(source,document,binary,b,c)?;
     Ok(seen)
 }
 
