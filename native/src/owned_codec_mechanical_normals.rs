@@ -86,7 +86,7 @@ fn tangent(area:&[V],encoded:&[V],b:&mut Budget,c:&AtomicBool)->Result<Option<f6
     enclose(positive,perpendicular,d+e,5,b,c)
 }
 pub(super) fn observe(part:&serde_json::Value,indices:&[[usize;3]],start:&serde_json::Value,end:&serde_json::Value,
-    first:&[V],last:&[V],source_duration:f64,cubic:bool,b:&mut Budget,c:&AtomicBool)->Result<(Option<f64>,usize)>{
+    first:&[V],last:&[V],encoded_rates:Option<(&[V],&[V],Range)>,source_duration:f64,cubic:bool,b:&mut Budget,c:&AtomicBool)->Result<(Option<f64>,usize)>{
     let n=indices.len();let bytes=u64::try_from(n)?.checked_mul(2048).and_then(|v|v.checked_add(4096))
         .ok_or("E_LIMIT: decoded continuous normal bounds")?;
     b.reserve(bytes)?;
@@ -109,7 +109,13 @@ pub(super) fn observe(part:&serde_json::Value,indices:&[[usize;3]],start:&serde_
         }
         let mut upper=0f64;let mut unknown=0usize;
         for i in 0..n{
-            let shading=if cubic{[first[i],first[i],last[i],last[i]]}else{[first[i],last[i],[ZERO;3],[ZERO;3]]};
+            let shading=if cubic{
+                let (left,right,scale)=encoded_rates.ok_or("E_EXPORT: actual decoded normal derivative controls are absent")?;
+                if left.len()!=n||right.len()!=n{return Err("E_EXPORT: actual decoded normal derivative incidence".into());}
+                let scale=scale.div(Range::exact(3.));
+                [first[i],std::array::from_fn(|k|first[i][k].add(left[i][k].mul(scale))),
+                    std::array::from_fn(|k|last[i][k].sub(right[i][k].mul(scale))),last[i]]
+            }else{[first[i],last[i],[ZERO;3],[ZERO;3]]};
             match tangent(&area[i][..=area_degree],&shading[..=degree],b,c)?{
                 Some(bound)=>upper=upper.max(bound),
                 None=>unknown+=1,

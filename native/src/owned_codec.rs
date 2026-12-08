@@ -380,6 +380,42 @@ fn mesh_normals(vertices:&[f32],faces:&Value)->Result<Vec<f32>>{
         for value in normal{*value/=norm;}}
     Ok(normals.into_iter().map(|value|value as f32).collect())
 }
+fn mesh_normal_rates(positions:&[f32],velocities:&[f32],faces:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<f32>>{
+    if positions.len()!=velocities.len()||positions.len()%3!=0{return Err("E_TYPE: exact world normal-rate vector domain".into());}
+    let count=positions.len()/3;
+    let scratch=u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: actual world normal rates")?;
+    b.reserve(scratch)?;
+    let result=(||->Result<Vec<f32>>{
+        let mut area=vec![[0.;3];count];let mut derivative=vec![[0.;3];count];
+        let cross=|a:[f64;3],z:[f64;3]|std::array::from_fn::<_,3,_>(|k|a[(k+1)%3]*z[(k+2)%3]-a[(k+2)%3]*z[(k+1)%3]);
+        let edge=|values:&[f32],a:usize,z:usize|std::array::from_fn::<_,3,_>(|k|f64::from(values[z*3+k])-f64::from(values[a*3+k]));
+        for row in faces.as_array().ok_or("E_TYPE: actual world normal-rate triangle set")?{
+            b.charge(96,c)?;
+            let indices=row.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: exact world normal-rate triangle")?;
+            let at=|i:usize|->Result<usize>{Ok(usize::try_from(indices[i].as_u64().ok_or("E_TYPE: actual world rate face index")?)?)};
+            let ids=[at(0)?,at(1)?,at(2)?];
+            if ids.iter().any(|i|*i>=count){return Err("E_RANGE: world normal-rate position incidence".into());}
+            let [a,z,q]=ids;let x=edge(positions,a,z);let y=edge(positions,a,q);
+            let d0=cross(edge(velocities,a,z),y);let d1=cross(x,edge(velocities,a,q));
+            let n=cross(x,y);
+            for i in ids{for k in 0..3{area[i][k]+=n[k];derivative[i][k]+=d0[k]+d1[k];}}
+        }
+        let mut rates=Vec::with_capacity(positions.len());
+        for (sum,d) in area.iter().zip(&derivative){
+            b.charge(32,c)?;
+            let norm=sum[0].hypot(sum[1]).hypot(sum[2]);
+            if !norm.is_finite()||norm<=0.{return Err("E_NUMERIC: unresolved native world normal rate".into());}
+            let unit=sum.map(|v|v/norm);let radial=(0..3).map(|k|unit[k]*d[k]).sum::<f64>();
+            for k in 0..3{
+                let rate=(d[k]-unit[k]*radial)/norm;
+                if !rate.is_finite()||rate.abs()>f64::from(f32::MAX){return Err("E_NUMERIC: unrepresentable world normal rate".into());}
+                rates.push(rate as f32);
+            }
+        }
+        Ok(rates)
+    })();
+    b.release(scratch);result
+}
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     b.charge(1,c)?;
     let original=mesh;
@@ -551,17 +587,18 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
             if let Some(derivatives)=part.pointer("/finalWorldDeformation/velocities").and_then(Value::as_array){
                 if derivatives.len()!=frames.len(){return Err("E_TYPE: final world derivative clock extent".into());}
                 let bytes=vertices.len().checked_mul(4).ok_or("E_LIMIT: decoded surface derivative extent")?;
-                b.reserve(u64::try_from(bytes.checked_mul(3).ok_or("E_LIMIT: derivative codec scratch")?)?)?;
-                let zero_normals=vec![0u8;bytes];
-                for derivative in derivatives{
+                b.reserve(u64::try_from(bytes.checked_mul(6).ok_or("E_LIMIT: derivative codec scratch")?)?)?;
+                for (frame,derivative) in frames.iter().zip(derivatives){
                     b.charge(u64::try_from(bytes)?,c)?;
-                    let vectors=native_array(derivative,3)?;
-                    if vectors.len()!=vertices.len(){return Err("E_TYPE: complete final world vertex derivative".into());}
+                    let vectors=native_array(derivative,3)?;let positions=native_array(frame,3)?;
+                    if vectors.len()!=vertices.len()||positions.len()!=vertices.len(){return Err("E_TYPE: complete final world vertex derivative".into());}
+                    let rates=mesh_normal_rates(&positions,&vectors,&part["faces"],b,c)?;
                     let raw=vectors.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();
+                    let normals=rates.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();
                     targets.push(json!({"POSITION":append(&raw,5126,"VEC3",count,None,None)?,
-                        "NORMAL":append(&zero_normals,5126,"VEC3",count,None,None)?}));
+                        "NORMAL":append(&normals,5126,"VEC3",count,None,None)?}));
                 }
-                b.release(u64::try_from(bytes*3)?);
+                b.release(u64::try_from(bytes*6)?);
             }
             primitive["targets"]=json!(targets);
         }

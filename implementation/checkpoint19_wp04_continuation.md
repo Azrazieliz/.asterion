@@ -968,6 +968,14 @@ continuation. No other branch is merged or changed.
   tangent policy rather than retained rest tangents. Static appearance
   binding is not time-continuous lighting equivalence. Fixture not run.
 
+- E04's cubic final-world conventional shading now exports actual
+  geometric normal derivatives rather than zero tangents. The independent
+  reopener checks the actual derivative basis against retained geometry
+  and velocity, then includes the independently decoded rates and exact
+  projected clock in full-segment directed angular bounds. Unresolved
+  segments stay explicit. Arbitrary skin normals and animated lighting
+  remain separate. Fixture source not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
