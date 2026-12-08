@@ -312,13 +312,59 @@ mod finite_feature_tests{
 
 #[derive(Clone,Copy)]
 pub(super) struct HarmonicAnchor{
-    pub anchors:[usize;2],pub reference:Plain,pub relation:Ordering,pub metric_threshold:Option<Ordering>,
+    pub anchors:[usize;2],pub weights:[[f64;3];2],pub reference:Plain,pub relation:Ordering,
+    pub metric_threshold:Option<Ordering>,pub exact_outward_plane_vertices:[[bool;3];2],
 }
 fn exact_dot(a:Plain,z:Plain,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{exact_affine_enclosure(&a,&z,0.,b,c)}
+type Basis=[[f64;3];6];
+/// Exact polynomial coefficient of the rotating offset projected onto
+/// the actual difference between a material vertex and its source
+/// anchor plane reference. Do not round edge-vector differences.
+fn zero_products(terms:[(Plain,&Basis);2],root:usize,vertex:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let mut scales=[0.;12];let mut values=[0.;12];
+    for (i,(direction,positions)) in terms.into_iter().enumerate(){
+        for j in 0..3{
+            scales[6*i+j]=direction[j];scales[6*i+3+j]=-direction[j];
+            values[6*i+j]=positions[vertex][j];values[6*i+3+j]=positions[root][j];
+        }
+    }
+    Ok(exact_affine_enclosure(&scales,&values,0.,b,c)?==[0.,0.])
+}
+fn harmonic_plane(fixed:Plain,u:Plain,v:Plain,bases:&Basis,basis:&[(&Value,Basis,u64)],
+    phase:&Value,root:usize,vertex:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if root==vertex{return Ok(true);}
+    let zero=[[0.;3];6];let mut cosine=&zero;let mut sine=&zero;
+    let phase_extent=crate::native_program::value_bytes(phase,b.max_bytes,0)?;
+    for (expr,coefficients,extent) in basis{
+        b.charge((*extent).checked_add(phase_extent).ok_or("E_LIMIT: actual source harmonic support phase comparison")?,c)?;
+        let matching=expr["args"].as_array().is_some_and(|args|args.len()==1&&&args[0]==phase);
+        match (matching,expr["op"].as_str()){
+            (true,Some("cos"))=>cosine=coefficients,
+            (true,Some("sin"))=>sine=coefficients,
+            _=>{
+                for direction in [fixed,u,v]{
+                    if !zero_products([(direction,coefficients),([0.;3],&zero)],root,vertex,b,c)?{return Ok(false);}
+                }
+            }
+        }
+    }
+    // Eliminate sin^2 as 1-cos^2. The remaining five coefficients
+    // are tested exactly; interval coincidence alone is not evidence that
+    // an interior anchor stays on its actual moving support plane.
+    for terms in [
+        [(fixed,bases),(v,sine)],[(u,bases),(fixed,cosine)],[(v,bases),(fixed,sine)],
+        [(u,cosine),(v.map(|x|-x),sine)],[(u,sine),(v,cosine)],
+    ]{
+        if !zero_products(terms,root,vertex,b,c)?{return Ok(false);}
+    }
+    Ok(true)
+}
 pub(super) fn harmonic(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources:&[Value],maximum_depth:usize,
     observation:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Option<HarmonicAnchor>>{
-    let one_hot=|row:[f64;3]|row.iter().position(|v|*v==1.).filter(|i|row.iter().enumerate().all(|(j,v)|i==&j||*v==0.));
-    let (Some(first),Some(second))=(one_hot(weights[0]),one_hot(weights[1]))else{return Ok(None);};
+    if weights.iter().flatten().any(|v|!v.is_finite()||*v<0.){return Ok(None);}
+    for w in weights{if exact_affine_enclosure(&[1.;3],&w,-1.,b,c)?!=[0.,0.]{return Ok(None);}}
+    let (Some(first),Some(second))=(weights[0].iter().position(|v|*v>0.),weights[1].iter().position(|v|*v>0.))
+        else{return Ok(None);};
     let baseline=b.live_bytes;
     let result=(||->Result<Option<HarmonicAnchor>>{
         let mut bases=[[0.;3];6];let mut basis=Vec::new();
@@ -331,7 +377,7 @@ pub(super) fn harmonic(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources:&[Val
         }
         let Some(fixed)=anchor_difference(bases,weights,b,c)?else{return Ok(None);};
         let(mut radial,mut tangential)=(None,None);
-        for (expr,coefficients,extent) in basis{
+        for &(expr,coefficients,extent) in &basis{
             b.charge(extent,c)?;
             let Some(vector)=anchor_difference(coefficients,weights,b,c)?else{return Ok(None);};
             if vector==[0.;3]{continue;}
@@ -353,6 +399,12 @@ pub(super) fn harmonic(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources:&[Val
         let [low,high]=exact_affine_enclosure(&[u[0],u[1],u[2],-v[0],-v[1],-v[2]],
             &[u[0],u[1],u[2],v[0],v[1],v[2]],0.,b,c)?;
         if low!=0.||high!=0.{return Ok(None);}
+        let anchors=[first,second];
+        let mut plane=[[false;3];2];
+        for i in 0..2{for j in 0..3{
+            plane[i][j]=harmonic_plane(fixed,u,v,&bases,&basis,cos,3*i+anchors[i],3*i+j,b,c)?;
+            if weights[i][j]>0.&&!plane[i][j]{return Ok(None);}
+        }}
         let mut reference=[0.;3];
         for i in 0..3{
             let Some(sum)=super::exact_sum(fixed[i],u[i])else{return Ok(None);};
@@ -361,17 +413,19 @@ pub(super) fn harmonic(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources:&[Val
         if reference==[0.;3]{return Ok(None);}
         let relation=exact_radius_distance_order(reference,[a.radius,z.radius],b,c)?;
         let metric_threshold=observation.map(|threshold|exact_radius_distance_order(reference,[threshold,0.],b,c)).transpose()?;
-        Ok(Some(HarmonicAnchor{anchors:[first,second],reference,relation,metric_threshold}))
+        Ok(Some(HarmonicAnchor{anchors,weights,reference,relation,metric_threshold,exact_outward_plane_vertices:plane}))
     })();
     b.live_bytes=baseline;result
 }
 pub(super) fn harmonic_support(proof:HarmonicAnchor,a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<Option<Point>>{
-    b.charge(192,c)?;
+    b.charge(264,c)?;
     if !all_defined(&a)||!all_defined(&z){return Ok(None);}
+    let anchor=|triangle:[Point;3],weights:[f64;3]|triangle.into_iter().zip(weights)
+        .fold([Range::exact(0.);3],|p,(q,w)|if w==0.{p}else{add(p,scale(q,Range::exact(w)))});
+    let direction=subtract(anchor(z,proof.weights[1]),anchor(a,proof.weights[0]));
     let [i,j]=proof.anchors;
-    let direction=subtract(z[j],a[i]);
-    if !supports(direction,a[i],a.into_iter().enumerate().filter(|(k,_)|*k!=i).map(|(_,x)|x),true)
-        ||!supports(direction,z[j],z.into_iter().enumerate().filter(|(k,_)|*k!=j).map(|(_,x)|x),false){
+    if !supports(direction,a[i],a.into_iter().enumerate().filter(|(k,_)|!proof.exact_outward_plane_vertices[0][*k]).map(|(_,x)|x),true)
+        ||!supports(direction,z[j],z.into_iter().enumerate().filter(|(k,_)|!proof.exact_outward_plane_vertices[1][*k]).map(|(_,x)|x),false){
         return Ok(None);
     }
     Ok(Some(direction))

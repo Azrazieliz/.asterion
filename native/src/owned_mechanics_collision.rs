@@ -1079,7 +1079,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                         "cause":"exact-moving-signed-support-plane-distance","metricThresholdMetres":gap}));
                 }else if let Some(relation)=harmonic_envelope.and_then(|(proof,_)|proof.metric_threshold){
                     near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
-                        "cause":"exact-rotating-signed-corner-distance","metricThresholdMetres":gap}));
+                        "cause":"exact-rotating-signed-material-anchor-distance","metricThresholdMetres":gap}));
                 }else if let Some(proof)=moving_feature_envelope.filter(|proof|proof.metric_threshold.is_some()){
                     near=Some(json!({"state":if proof.metric_threshold==Some(Ordering::Greater){"far"}else{"within-distance"},
                         "cause":"directed-time-varying-finite-feature-support-distance","metricThresholdMetres":gap,
@@ -1200,7 +1200,9 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 "admittedConstraint":if admitted_thick{admitted_constraint}else{None},
                 "scope":"exact constant offset; independently directed outward support despite relative tangential deformation; no load claim"})),
             "exactRotatingAnchorEnvelope":harmonic_envelope.map(|(p,v)|json!({
-                "signedCornerIncidence":p.anchors,"zeroPhaseReferenceOffsetMetres":p.reference,
+                "signedCornerIncidence":if p.weights.iter().all(|r|r.contains(&1.)){Some(p.anchors)}else{None},
+                "signedMaterialBarycentric":p.weights,"exactOutwardPlaneVertices":p.exact_outward_plane_vertices,
+                "zeroPhaseReferenceOffsetMetres":p.reference,
                 "actualDirectionEnclosure":v.map(|d|[d.low,d.high]),
                 "gapVersusExactThicknessSum":match p.relation{Ordering::Less=>"less",Ordering::Equal=>"equal",Ordering::Greater=>"greater"},
                 "admittedConstraint":if admitted_thick{admitted_constraint}else{None},
@@ -1698,6 +1700,40 @@ mod translated_contact_tests{
         sources[3]["position"][1]["args"][0]=json!(0.125);
         let changed=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert!(changed["intervals"].as_array().unwrap().iter().all(|row|row["exactRotatingAnchorEnvelope"].is_null()));
+    }
+
+    #[test]
+    fn exact_harmonic_edge_interiors_keep_independent_finite_support_as_the_normal_rotates(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let point=|[x,y,z]:[f64;3]|json!({"position":[x,y,z]});
+        let phase=json!({"op":"coordinate","index":0});
+        let term=|op:&str,k:f64|json!({"op":"mul","args":[k,{"op":op,"args":[phase]}]});
+        let endpoint=|sign:f64|json!({"position":[
+            {"op":"add","args":[term("cos",0.25),term("sin",-0.5*sign)]},
+            {"op":"add","args":[term("sin",0.25),term("cos",0.5*sign)]},0.]});
+        let mut sources=[point([0.,0.,-0.5]),point([0.,0.,0.5]),point([-1.,-1.,0.]),
+            endpoint(-1.),endpoint(1.),point([1.,0.2,0.4])];
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.125,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.125,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.125],current:&[0.125],current_velocity:&[0.125],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":32,"maximumDepth":6,"minimumParameterWidth":0.001});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let weights=[[0.5,0.5,0.];2];
+        let law=BoundaryLaw{id:"signed-rotating-skew-spanning-interiors",vertex_anchors:None,anchor_rows:Some(weights)};
+        let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert_eq!(proof["state"],"proved");
+        for row in proof["intervals"].as_array().unwrap(){
+            let witness=&row["exactRotatingAnchorEnvelope"];
+            assert_eq!(witness["signedCornerIncidence"],Value::Null);
+            assert_eq!(witness["signedMaterialBarycentric"],json!(weights));
+            assert_eq!(witness["exactOutwardPlaneVertices"],json!([[true,true,false],[true,true,false]]));
+            assert_eq!(witness["admittedConstraint"],law.id);
+        }
+        let unbound=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
+        assert!(unbound["intervals"].as_array().unwrap().iter().all(|row|row["exactRotatingAnchorEnvelope"].is_null()));
+        sources[4]["position"][1]["args"][1]["args"][0]=json!(0.75);
+        let perturbed=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert!(perturbed["intervals"].as_array().unwrap().iter().all(|row|row["exactRotatingAnchorEnvelope"].is_null()));
     }
 
     #[test]

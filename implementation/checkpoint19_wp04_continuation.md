@@ -2001,6 +2001,15 @@ continuation. No other branch is merged or changed.
   step. Continuous coupled balance between those steps is not claimed.
   These future fixtures were not executed.
 
+- The tilted/moving thickness proof now accepts true signed barycentric
+  vertex, edge and face anchors along a shared rotating harmonic gap,
+  rather than requiring two one-hot corners. It tests outward coplanarity
+  through exact source polynomial coefficients, including the sine/cosine
+  identity, and separately checks every remaining actual vertex throughout
+  each cell. The independent proof never equates mere proximity with
+  admitted contact or load transfer. General nonharmonic tangencies and
+  feature changes remain open.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
