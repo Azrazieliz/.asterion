@@ -294,7 +294,8 @@
   "requiredPartnerWork": [
     "Adopt supported same-APK source-only host binding and bounded native intelligence job lifecycle in Nexus; do not delegate canonical writes",
     "Supply original exact owner archive and authoritative subsequent corrections, with owner-approved complete population, semantics, historical ID exceptions and allocation evidence",
-    "Qualify actual source reads, streaming, provider death/revocation, restart, exact migration, native K07 recognition/effects and owner-reviewed replacement on Samsung SM-S948B; optional external exchange separately"
+    "Qualify actual source reads, streaming, provider death/revocation, restart, exact migration, native K07 recognition/effects and owner-reviewed replacement on Samsung SM-S948B; optional external exchange separately",
+    "For actual WP07 research and population, supply exact E09 opening, live research/construct source grants, independent score-free reviewer and calibration sinks, retained committed snapshots and idempotent external transaction receipts where that separately authorized external profile is used. Embedded migration and inherited read remain distinct."
   ],
   "sourceConsumers": [
     "NexusCorpusClient.java",
@@ -645,7 +646,7 @@
     "retainedEvidence": "Original ZIP remains untouched; exact JSON raw chunks, member and projection roots, independently enumerated row bindings, exact semantics/counters and signed historical views remain retained. No inferred missing fields. A migration is not qualified merely by staging."
   },
   "wp09Integration": {
-    "sourceAnchor": "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
+    "sourceAnchor": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
     "partnerDependencyRecord": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
     "finalSourceComplete": false,
     "requiredTrustedHostAcceleration": {
@@ -658,6 +659,33 @@
         "libadsprpc.so required=false"
       ],
       "phoneNativeBuild": "native/android/build.sh phone profile; use licensed local QAIRT archive and exact signer; no execution authorized"
+    },
+    "wp07SourceReconciliation": {
+      "state": "specialist-source-handoff-semantically-integrated-unqualified",
+      "wp07Head": "7085f1ae7c5828db4a55266caba1f8ff0d44afef",
+      "mergeCommit": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
+      "mergeBase": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
+      "paths": 61,
+      "nonoverlapping": 47,
+      "exactNonoverlapping": 45,
+      "additionalReconciledNewPaths": 2,
+      "overlapPaths": 14,
+      "missingPaths": 0,
+      "record": "implementation/checkpoint19_wp09_wp07_reconciliation.json",
+      "moduleRegistrationsChecked": 91,
+      "moduleFilesChecked": 12,
+      "missingModuleFiles": 0,
+      "duplicateModuleDeclarations": 0,
+      "manifestUnchanged": true,
+      "lockUnchanged": true,
+      "sourceCompleteGlobal": false,
+      "runtimeVerified": false
+    },
+    "specializedResearchOpening": {
+      "authority": "Explicit owner-provided external research or separate score-free reviewer grant; ordinary embedded full read-only Library route unchanged, not injected into those specialized sessions.",
+      "research": "NexusResearch.WorkspaceGrant with exact native E09 file, signed provider and actual research/optional separate construction rights; original transport authenticated to exact bytes, scope and receipt.",
+      "reviewer": "PortraitReferenceWorkspace.WorkspaceGrant with distinct signer and score-free original/mask authority; separate calibration grant and separate prediction and review sinks.",
+      "externalCanonicalRecovery": "Retain terminal receipt and exact committed canonical revision/entry/effect. If provider cannot grant exact retained snapshot, block reconciliation without replay or overwrite. This external single-authority exchange is not an embedded Nexus canonical writer."
     }
   }
 }

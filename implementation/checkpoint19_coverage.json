@@ -8829,7 +8829,7 @@
     "Operational journals include preassigned derivative operations, exact seed/input replay, bounded result views and authenticated nested graph continuation. Phone-native parameter acquisition and metadata-only Nexus corpus indexing/source-window handoff are connected. Graph/continuous-fragment abstraction, broader mechanism induction and all cycle/rollback interactions remain.",
     "Native E08 evidence inspection and ordinary/task Android forms now have connected source. Reconcile all exact hit predicates, scripts/fonts, derivative content selection, UI lifetimes and complete native/web behavior.",
     "K01: Articulated perspective fitting, held-out occlusion reasoning, native independent primitive extraction with skin/shape/intrinsic/correspondence remapping, and proved historical vocal-closure reuse now have connected source. Mixed occluded pixels or primitives still require actual decomposition evidence; general intrinsic predicates over removed topology require independent reconstruction. Competence and acceptance remain unacquired.",
-    "K02: Actual leaf-specific construction dispatch, selected niche archive, all-subset exploration and port-preserving crossover are connected. Broad joint concept abstraction/induction, higher-order artistic interaction and full independent population acceptance remain source/evidence work; do not replace them with taxonomy selection.",
+    "K02: WP07-local joint concept intervention discovery, focused learned variables and aligned mutation, niche archive and full construction dispatch are integrated. Final cross-package artistic interaction, specialist mechanism enrollment and global source/independent acceptance audit remain; do not substitute taxonomy selection.",
     "K03: Preserve established connected per-version laws, construction, propagation and native interaction. Complete applicable independent native fixture recipes and acceptance integration; acquired quality/device evidence remains future.",
     "K04: Source-owned comparative/control/boundary studies, actual drawable pass encoding, protected-feature witnesses, native pass selection and independently checked landmark registration are connected by C19-FINAL-17. Artistic adequacy and independent acquired style acceptance remain unverified.",
     "K05: Native source-grounded score/instrument/acoustic fitting and matched listening now include exact phrase/harmony/lyric/acoustic views and sample-based counterpart loops. General acoustic source mechanisms and independent expressive/identity acceptance remain.",
@@ -8843,7 +8843,7 @@
     "E06: Actual speech/singing/Character voice production, native linguistic and vocal reconstruction, overlapping gesture target fitting and coarticulation trajectories are connected. Complete broad source linguistic/expression control, native views and independent output verification.",
     "E07: Native grammar/morphology induction and long-source structural revision are connected through actual selected document actions, Unicode protected ranges, dependency invalidation and parse-back. Broad semantic/narrative construction, synchronized editorial comparison and independent long-form acceptance remain.",
     "E08: Source-bound calibration and actual canonical/Character comparisons now resume with one active candidate page, exact ranking reductions, retained full evidence pages and depth-first partition artifacts. Native/web readers expose verified page content and source masks. Actual full-scale throughput and independent recognition acceptance remain future.",
-    "E09: Native original-evidence fitting, provider construction, isolated succession, durable population sweep and bounded Nexus source-window acquisition are connected. Automatic Creator experience now captures actual safe phase observations through a separate memory publication path. Resource-interrupted capture recovery, child accounting/lease renewal, broader graph/continuous-fragment abstraction and complete autonomous mechanism evolution remain.",
+    "E09: WP07-local finite mechanism induction, seed-free independent successor suites, original-evidence construction, bounded source transport, separately authorized owner research/portrait review, exact canonical association and source-rights renewal are integrated. Final specialist cross-package enrollment, exact owner/partner/reviewer evidence, generalized source coverage and independent full-product acceptance remain. No acquired competence or runtime acceptance established.",
     "Preserve and finish all 102 requirement rows, 93 architecture-decision rows (85 ARC/INT/NCA and eight alternatives), and 117 Annex A clauses, including both separately keyed R01-R06 sets. No row is declared complete solely from file existence or commit count.",
     "Native experiment sequences admit exact host task/construction/evolution/conformance operations with independently captured paths, trust and grants. Concrete independent measurements and an Android view/device observation probe are now source-connected; finish all actual fixture recipes, protected evidence, device recovery and quality/owner instruments.",
     "All D01-D29 worked numerical references have actual independent native instruments and every behavioral obligation is enforced. Complete frozen end-to-end scenario recipes and remaining domain/process/offline/device interactions. Protected artifact-bound owner review is implemented; actual ratings remain future observations.",
@@ -20589,10 +20589,10 @@
     "active_connected_source_defects": "implementation/checkpoint19_remaining_source_defects.json"
   },
   "last_remote_preservation": {
-    "commit": "5240301233444eac7bc6b0dbfdd0585c3a81afb2",
+    "commit": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
     "phase": "strictly-code-only",
     "date": "2026-12-08",
-    "note": "Actual source anchor before this reconciliation record; no Cargo or product execution."
+    "note": "Actual WP07 history-preserving source merge before updated global records; no Cargo or product execution."
   },
   "acceptance_gates": [
     {
@@ -21330,22 +21330,24 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "5240301233444eac7bc6b0dbfdd0585c3a81afb2",
+    "reviewedSourceAnchor": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
       "wp03": "369daf0224bceacf3691ca0736147f456a804e54",
       "wp08": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
       "sm8850": "335bc41b99907da518b38d95b6189cdd13837def",
-      "qualification": "0c2310ccbde3dd32f1fc482eed51f6fed6c74b68"
+      "qualification": "0c2310ccbde3dd32f1fc482eed51f6fed6c74b68",
+      "wp07": "7085f1ae7c5828db4a55266caba1f8ff0d44afef"
     },
     "pendingSpecialistHandoffs": {
       "wp04": {
         "branch": "implementation/wp04-geometry-motion",
-        "observedHead": "83f2e77f8699074d0c145784e38c8c398bda0493",
+        "observedHead": "ad17d47b4da87cdafee349aae39cf4e744cd73fa",
         "mergeBase": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
-        "pathsChanged": 186,
-        "uniquePaths": 173,
+        "pathsChanged": 218,
+        "uniquePaths": 203,
+        "identicalPaths": 0,
         "overlapPaths": [
           "asterion/knowledge_motion.py",
           "asterion/knowledge_providers.py",
@@ -21355,6 +21357,8 @@
           "asterion/owned/motion_native.py",
           "asterion/owned/motion_verification_native.py",
           "asterion/owned/production_native.py",
+          "implementation/checkpoint19_coverage.json",
+          "implementation/checkpoint19_remaining_source_defects.json",
           "native/Cargo.toml",
           "native/src/native_kernels.rs",
           "native/src/native_program.rs",
@@ -21362,32 +21366,8 @@
           "native/src/owned_video.rs"
         ],
         "handoff": false,
-        "source": "implementation/checkpoint19_wp04_continuation.md"
-      },
-      "wp07": {
-        "branch": "implementation/wp08-06-intelligence",
-        "observedHead": "a823bccd4654740877773c66e7d1ee7ca084f0af",
-        "mergeBase": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
-        "pathsChanged": 60,
-        "uniquePaths": 46,
-        "overlapPaths": [
-          "asterion/knowledge_providers.py",
-          "asterion/owned/executable_providers.py",
-          "implementation/checkpoint19_wp08_continuation.md",
-          "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java",
-          "native/android/src/org/asterion/runtime/NativePackage.java",
-          "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
-          "native/android/src/org/asterion/runtime/PackageView.java",
-          "native/src/native_collection.rs",
-          "native/src/native_collection_runner.rs",
-          "native/src/native_construct.rs",
-          "native/src/native_learning_cycle.rs",
-          "native/src/native_program.rs",
-          "native/src/native_session.rs",
-          "native/android/src/org/asterion/runtime/NativeResearchPane.java"
-        ],
-        "handoff": false,
-        "source": "implementation/checkpoint19_wp07_reconciliation.json"
+        "source": "implementation/checkpoint19_wp04_continuation.md",
+        "observedSourceTail": "cross-viewer,\ncontinuous pixel, shadow, ambient or contextual tonemapping equivalence.\nA future source fixture checks an actual reopened interior render and\nrejects changed original pigment. No product, builds or tests run.\n\nThe render parity policy also accepts a bounded automatic schedule from\nthe actual clip duration and original mechanical keys, mixing exact\nnative key clocks with between-key probes. Non-binary32 source clocks\n(such as common frame times) may be compared only under a signed explicit\npresentation-clock displacement bound. The observer encloses the rounding\nerror with directed arithmetic, records both actual clocks and rejects\ndistinct samples that collapse to the same portable time.\n\n### Actual posed directional hard shadows\n\nAn E04 view can now enroll `lighting.directionalShadow` to trace\nhard-light visibility on the actual decoded posed triangle domain in\n`scene_directional_shadow.rs`. The native renderer filters each light's\nphysical surface contribution with the result. The exact ray route\nexcludes the actual receiving face and reopens transformed base-texture\nand vertex alpha for MASK blockers at the declared level-zero footprint.\nComplementary transmission, soft shadows and indirect lighting are not\nclaimed. The ray/grant, retained BVH, closest tests, preparation,\ncancellation and observed renderer work stay bounded. The optional GLB\nstill preserves its actual portable direct-light state, but explicitly\ndoes not claim equivalent native hard shadows; a required portable\nraster gate abstains for this view. Source fixtures check a real posed\nblocker, an alpha opening and the ray budget. No builds or tests run.\n\nThe native light observer now admits finite angular emitters by tracing\na bounded deterministic set of solid-angle directions. Their visible\nfraction modulates each authored light's central direct BRDF response.\nAn independently enabled scalar surface-alpha law traverses real blended\noccluders in exact ray order and preserves every MASK decision; it does\nnot claim spectral absorption, refraction or volume transport. Exact\nray scratch and the native transparent-fragment raster have disjoint\nadmitted pools. Authored future source checks a real partial penumbra,\ntwo independently intersected translucent sheets, and absent authority.\n"
       }
     },
     "dependencyReconciliation": {
@@ -21404,6 +21384,27 @@
       "cargoValidated": false,
       "finalSpecialistManifestReconciliationPending": true,
       "remaining": "Actual Cargo resolver verification, complete final-manifest/feature closure, inherited-checksum/SDK/license/ABI validation and phone-local locked build in the authorized phase."
+    },
+    "wp07Reconciliation": {
+      "state": "specialist-source-handoff-semantically-integrated-unqualified",
+      "wp07Head": "7085f1ae7c5828db4a55266caba1f8ff0d44afef",
+      "mergeCommit": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
+      "mergeBase": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
+      "paths": 61,
+      "nonoverlapping": 47,
+      "exactNonoverlapping": 45,
+      "additionalReconciledNewPaths": 2,
+      "overlapPaths": 14,
+      "missingPaths": 0,
+      "record": "implementation/checkpoint19_wp09_wp07_reconciliation.json",
+      "moduleRegistrationsChecked": 91,
+      "moduleFilesChecked": 12,
+      "missingModuleFiles": 0,
+      "duplicateModuleDeclarations": 0,
+      "manifestUnchanged": true,
+      "lockUnchanged": true,
+      "sourceCompleteGlobal": false,
+      "runtimeVerified": false
     }
   }
 }

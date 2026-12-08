@@ -1,11 +1,11 @@
 {
   "schema": "asterion.wp09.nexus-partner-dependencies/1",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
-  "sourceAnchor": "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
+  "sourceAnchor": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
   "partnerRepository": "Azrazieliz/AsterionNexus",
   "partnerBranch": "work/nexus-production-correction-20261206",
   "partnerObservedCommit": "3e5e9a9f74646f722219d9058c336740d51f9540",
-  "status": "source-contract-reviewed-partner-adoption-and-qualification-open",
+  "status": "wp07-consumer-source-integrated-partner-adoption-and-qualification-open",
   "required": [
     {
       "id": "NXP-01",
@@ -60,8 +60,8 @@
     {
       "id": "NXP-04",
       "owner": "Nexus",
-      "state": "open-cross-package",
-      "requirement": "Wire native research/roster, selection admission and E09 bounded automatic population after WP07 handoff; accept only signed authorized result effects. Nexus performs authorized Library file operations; preserve originals and idempotence; no fake local substitute.",
+      "state": "wp07-native-consumer-source-integrated-partner-adoption-and-evidence-open",
+      "requirement": "Adopt actual final WP07 E09 research, roster, separate original-source and score-free calibration/reviewer grants, owner-authorized canonical admission and bounded population continuation. Embedded inherited Library access remains read-only and cannot delegate canonical operations; optional external single-authority exchange requires exact authenticated committed revision and matching canonical entry/effect, never retry a committed transaction as a new effect or substitute latest. Preserve original bytes, exact grants, idempotent terminal receipts and independent producer/reviewer scopes.",
       "source": [
         "app/src/main/java/com/asterion/nexus/NexusNativeAcquisition.kt",
         "app/src/main/java/com/asterion/nexus/NexusNativeTaskOptions.kt"
@@ -69,9 +69,19 @@
       "asterion": [
         "native/src/native_collection.rs",
         "native/src/native_creator.rs",
-        "native/android/src/org/asterion/runtime/NexusAcquisition.java"
+        "native/android/src/org/asterion/runtime/NexusAcquisition.java",
+        "native/src/native_research.rs",
+        "native/src/native_research_admission.rs",
+        "native/src/native_research_capture.rs",
+        "native/src/native_collection_external.rs",
+        "native/src/native_creator_specialists.rs",
+        "native/android/src/org/asterion/runtime/NexusResearch.java",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java",
+        "native/android/src/org/asterion/runtime/PortraitReferenceWorkspace.java",
+        "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+        "native/android/src/org/asterion/runtime/NexusCorpusStore.java"
       ],
-      "evidence": "Exact request/results, stable census, separately authorized file effects, cancellation and restart replay with unchanged source pins."
+      "evidence": "Exact owner-granted E09 producer and separate reviewer opening, complete original SHA-256 and live rights, actual independent prediction and score-free review sinks, stable census, durable idempotency and terminal receipt, exact committed snapshot recovery, separately authorized file effects, cancellation and restart replay with unchanged source pins. If exact committed snapshot is absent, retain pending/rebase block and never resend the committed action."
     },
     {
       "id": "NXP-05",

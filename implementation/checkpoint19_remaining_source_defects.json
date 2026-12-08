@@ -16,7 +16,7 @@
   "product_executed": false,
   "tests_executed": false,
   "acquisition_executed": false,
-  "status": "Completed source handoffs integrated; individual bounded repairs preserved, remaining source gaps explicitly open; no empirical acceptance.",
+  "status": "All currently completed specialist handoffs, including WP07, integrated; WP04 final handoff and global source obligations remain open. No empirical acceptance.",
   "defects": [
     {
       "id": "ASRC-007",
@@ -55,7 +55,7 @@
     {
       "id": "ASRC-012",
       "scope": "K01/K02/E06/E07/E09",
-      "defect": "Open across the remaining shared K01, K02 and E09 acquisition, perceptual, semantic and mechanism-induction scope. Assigned WP05 and WP06 source is addressed, including Artist/Sound/Voice, direct multilingual Writing acquisition and realization, exact story chronology, goals and distinct perspectives, attributed factual induction, guarded textual revision and independent Writing instruments. No empirical acceptance or unassigned scope is closed by this source reconciliation.",
+      "defect": "WP05/WP06 assigned source addressed; WP07 finite assigned K02/E09 source handoff integrated, including measured intervention learning, graph/sequence induction, seed-free successor suites, original K01 evidence-based construction, bounded factual research, independently attested portrait review/calibration and canonical association recovery. Global source closure remains open: WP04 K01 geometry/material/anatomy/Motion contracts, exact producer/reviewer and cross-package enrollment, full multimodal acquisition/calibration/authority and interoperability must be reconciled against the controlling specification.",
       "paths": [
         "asterion/knowledge_music_evidence.py",
         "asterion/knowledge_music_form.py",
@@ -100,12 +100,22 @@
         "native/src/operative/text.rs",
         "native/src/native_action_forms.rs",
         "native/src/native_action_tasks.rs",
-        "native/src/native_independent_writing.rs"
+        "native/src/native_independent_writing.rs",
+        "native/src/native_intervention_learning.rs",
+        "native/src/native_mechanism_induction.rs",
+        "native/src/native_creator_successor.rs",
+        "native/src/native_creator_specialists.rs",
+        "native/src/native_research.rs",
+        "native/src/native_research_admission.rs",
+        "native/src/native_collection_external.rs",
+        "native/src/native_portrait_reference.rs",
+        "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+        "native/android/src/org/asterion/runtime/PortraitReferenceWorkspace.java"
       ],
       "state": "open",
       "source_complete": false,
       "runtime_verified": false,
-      "wp09": "WP04 K01 and WP07 K02/E09 handoffs outstanding; completed visual, interface, audio and writing contribution source retained; final multimodal acquisition/calibration/authority and interoperability require review."
+      "wp09": "WP07 source handoff integrated at 6522c7ef406216d13d76e6efa53c6733eeded1c1; WP04 K01 still pending. Source-only reconciliation does not establish operational competence, independent reviewer admission, source rights, canonical effects, full normative compliance or runtime qualification."
     },
     {
       "id": "ASRC-013",
@@ -129,9 +139,10 @@
       "contract": "asterion.nexus-corpus/1",
       "definition": "native/android/nexus-corpus-contract-v1.json",
       "owner": "separate Nexus specialist",
-      "state": "required-partner-implementation-and-interoperability-evidence",
+      "state": "wp07-native-consumer-source-integrated-partner-implementation-and-interoperability-evidence-open",
       "asterion_consumer_source": "connected-unexecuted",
-      "partner_reconciliation": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json"
+      "partner_reconciliation": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
+      "wp07Integration": "implementation/checkpoint19_wp09_wp07_reconciliation.json"
     },
     {
       "contract": "official Qualcomm QAIRT QNN/HTP and Android NDK/Vulkan SDK linkage",
@@ -533,22 +544,24 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "5240301233444eac7bc6b0dbfdd0585c3a81afb2",
+    "reviewedSourceAnchor": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
       "wp03": "369daf0224bceacf3691ca0736147f456a804e54",
       "wp08": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
       "sm8850": "335bc41b99907da518b38d95b6189cdd13837def",
-      "qualification": "0c2310ccbde3dd32f1fc482eed51f6fed6c74b68"
+      "qualification": "0c2310ccbde3dd32f1fc482eed51f6fed6c74b68",
+      "wp07": "7085f1ae7c5828db4a55266caba1f8ff0d44afef"
     },
     "pendingSpecialistHandoffs": {
       "wp04": {
         "branch": "implementation/wp04-geometry-motion",
-        "observedHead": "83f2e77f8699074d0c145784e38c8c398bda0493",
+        "observedHead": "ad17d47b4da87cdafee349aae39cf4e744cd73fa",
         "mergeBase": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
-        "pathsChanged": 186,
-        "uniquePaths": 173,
+        "pathsChanged": 218,
+        "uniquePaths": 203,
+        "identicalPaths": 0,
         "overlapPaths": [
           "asterion/knowledge_motion.py",
           "asterion/knowledge_providers.py",
@@ -558,6 +571,8 @@
           "asterion/owned/motion_native.py",
           "asterion/owned/motion_verification_native.py",
           "asterion/owned/production_native.py",
+          "implementation/checkpoint19_coverage.json",
+          "implementation/checkpoint19_remaining_source_defects.json",
           "native/Cargo.toml",
           "native/src/native_kernels.rs",
           "native/src/native_program.rs",
@@ -565,32 +580,8 @@
           "native/src/owned_video.rs"
         ],
         "handoff": false,
-        "source": "implementation/checkpoint19_wp04_continuation.md"
-      },
-      "wp07": {
-        "branch": "implementation/wp08-06-intelligence",
-        "observedHead": "a823bccd4654740877773c66e7d1ee7ca084f0af",
-        "mergeBase": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
-        "pathsChanged": 60,
-        "uniquePaths": 46,
-        "overlapPaths": [
-          "asterion/knowledge_providers.py",
-          "asterion/owned/executable_providers.py",
-          "implementation/checkpoint19_wp08_continuation.md",
-          "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java",
-          "native/android/src/org/asterion/runtime/NativePackage.java",
-          "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
-          "native/android/src/org/asterion/runtime/PackageView.java",
-          "native/src/native_collection.rs",
-          "native/src/native_collection_runner.rs",
-          "native/src/native_construct.rs",
-          "native/src/native_learning_cycle.rs",
-          "native/src/native_program.rs",
-          "native/src/native_session.rs",
-          "native/android/src/org/asterion/runtime/NativeResearchPane.java"
-        ],
-        "handoff": false,
-        "source": "implementation/checkpoint19_wp07_reconciliation.json"
+        "source": "implementation/checkpoint19_wp04_continuation.md",
+        "observedSourceTail": "cross-viewer,\ncontinuous pixel, shadow, ambient or contextual tonemapping equivalence.\nA future source fixture checks an actual reopened interior render and\nrejects changed original pigment. No product, builds or tests run.\n\nThe render parity policy also accepts a bounded automatic schedule from\nthe actual clip duration and original mechanical keys, mixing exact\nnative key clocks with between-key probes. Non-binary32 source clocks\n(such as common frame times) may be compared only under a signed explicit\npresentation-clock displacement bound. The observer encloses the rounding\nerror with directed arithmetic, records both actual clocks and rejects\ndistinct samples that collapse to the same portable time.\n\n### Actual posed directional hard shadows\n\nAn E04 view can now enroll `lighting.directionalShadow` to trace\nhard-light visibility on the actual decoded posed triangle domain in\n`scene_directional_shadow.rs`. The native renderer filters each light's\nphysical surface contribution with the result. The exact ray route\nexcludes the actual receiving face and reopens transformed base-texture\nand vertex alpha for MASK blockers at the declared level-zero footprint.\nComplementary transmission, soft shadows and indirect lighting are not\nclaimed. The ray/grant, retained BVH, closest tests, preparation,\ncancellation and observed renderer work stay bounded. The optional GLB\nstill preserves its actual portable direct-light state, but explicitly\ndoes not claim equivalent native hard shadows; a required portable\nraster gate abstains for this view. Source fixtures check a real posed\nblocker, an alpha opening and the ray budget. No builds or tests run.\n\nThe native light observer now admits finite angular emitters by tracing\na bounded deterministic set of solid-angle directions. Their visible\nfraction modulates each authored light's central direct BRDF response.\nAn independently enabled scalar surface-alpha law traverses real blended\noccluders in exact ray order and preserves every MASK decision; it does\nnot claim spectral absorption, refraction or volume transport. Exact\nray scratch and the native transparent-fragment raster have disjoint\nadmitted pools. Authored future source checks a real partial penumbra,\ntwo independently intersected translucent sheets, and absent authority.\n"
       }
     },
     "dependencyReconciliation": {
@@ -607,6 +598,27 @@
       "cargoValidated": false,
       "finalSpecialistManifestReconciliationPending": true,
       "remaining": "Actual Cargo resolver verification, complete final-manifest/feature closure, inherited-checksum/SDK/license/ABI validation and phone-local locked build in the authorized phase."
+    },
+    "wp07Reconciliation": {
+      "state": "specialist-source-handoff-semantically-integrated-unqualified",
+      "wp07Head": "7085f1ae7c5828db4a55266caba1f8ff0d44afef",
+      "mergeCommit": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
+      "mergeBase": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
+      "paths": 61,
+      "nonoverlapping": 47,
+      "exactNonoverlapping": 45,
+      "additionalReconciledNewPaths": 2,
+      "overlapPaths": 14,
+      "missingPaths": 0,
+      "record": "implementation/checkpoint19_wp09_wp07_reconciliation.json",
+      "moduleRegistrationsChecked": 91,
+      "moduleFilesChecked": 12,
+      "missingModuleFiles": 0,
+      "duplicateModuleDeclarations": 0,
+      "manifestUnchanged": true,
+      "lockUnchanged": true,
+      "sourceCompleteGlobal": false,
+      "runtimeVerified": false
     }
   }
 }
