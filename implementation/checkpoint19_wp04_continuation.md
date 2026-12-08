@@ -583,6 +583,13 @@ continuation. No other branch is merged or changed.
   support per changed vertex without mistaking prior-regularized geometry
   for independent measurements.
 
+- K01 `character.surface.triangulate-landmarks` now reconstructs actual
+  metric landmark positions from matching signed camera observations. It
+  checks genuine local rank and independent capture lineage, refuses
+  unobserved or contradicted points, and never uses held-out views to move
+  the candidate. A resulting observation can be independently enrolled as
+  a patch witness; no canonical point is changed automatically.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

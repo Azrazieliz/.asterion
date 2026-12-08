@@ -4,6 +4,11 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 
+#[path="owned_character_triangulation.rs"]mod triangulation;
+pub(crate) fn triangulate(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    triangulation::triangulate(request,policy,b,c)
+}
+
 type Point=[f64;3];
 type Grid=[usize;3];
 type Matrix=[[f64;4];3];

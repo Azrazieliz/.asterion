@@ -2883,7 +2883,7 @@ def _validate_program(program, allowed_references):
         allowed = {"input", "const", "var", "let", "if", "array", "record", "object", "entries", "get", "at", "map", "filter", "fold",
                    "call", "native.query", "native.invoke", "arithmetic", "integer", "compare", "and", "or", "not", "assert", "match", "rewrite",
                    "patch", "length", "keys", "normalize", "digest", "chunk.digest", "concat", "sort", "unique", "merge", "range", "identity", "random", "rational",
-                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "signal.fit-acoustics", "signal.fit-room-decay", "signal.gesture-trajectory", "signal.fit-gesture-targets", "geometry.ray-query", "geometry.fit-affine", "geometry.fit-camera", "geometry.estimate-camera", "geometry.fit-surface", "geometry.prepare-surface", "geometry.verify-export", "geometry.fit-skin", "geometry.verify-skin", "geometry.isolate-element", "media.splice-animation", "media.observe-plate-contours", "media.verify-plate-coverage", "geometry.verify-spatial-edit", "geometry.complete-character-surface", "geometry.infer-character-hull", "geometry.compare-character-hulls", "geometry.scope-surface-edit", "geometry.bind-render-trajectory", "geometry.reconstruct-solid", "geometry.depth-features", "group", "iterate", "attempt",
+                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "signal.fit-acoustics", "signal.fit-room-decay", "signal.gesture-trajectory", "signal.fit-gesture-targets", "geometry.ray-query", "geometry.fit-affine", "geometry.fit-camera", "geometry.estimate-camera", "geometry.fit-surface", "geometry.prepare-surface", "geometry.verify-export", "geometry.fit-skin", "geometry.verify-skin", "geometry.isolate-element", "media.splice-animation", "media.observe-plate-contours", "media.verify-plate-coverage", "geometry.verify-spatial-edit", "geometry.complete-character-surface", "geometry.infer-character-hull", "geometry.compare-character-hulls", "geometry.triangulate-character-landmarks", "geometry.scope-surface-edit", "geometry.bind-render-trajectory", "geometry.reconstruct-solid", "geometry.depth-features", "group", "iterate", "attempt",
                    "bytes.sha256", "bytes.length", "bytes.concat", "text.length", "text.chars", "text.slice", "text.byte-length", "text.realize-grammar", "text.acquire-grammar", "text.acquire-morphology", "text.apply-morphology"}
         stack = [program["body"], *[function["body"] for function in program.get("functions", {}).values()]]
         while stack:
@@ -3692,6 +3692,8 @@ class KnowledgeProvider:
         install_surface_completion(assembly, character, vocal_evidence)
         from .knowledge_character_hull import install_silhouette_hull
         install_silhouette_hull(assembly, character, vocal_evidence)
+        from .knowledge_character_triangulation import install_metric_triangulation
+        install_metric_triangulation(assembly, character, vocal_evidence)
         profile_id = assembly.identity("asterion.profile")
         assembly.program("character.correspondence", compile_correspondence(character, profile_id),
                          ordinary_contract("character", "correspondence", ["feature", "representation"],
