@@ -56,7 +56,12 @@ fn exact_handle(value:&Value)->Value{
 fn same_resource(a:&Value,b:&Value)->bool{
     a.is_object()&&b.is_object()&&["namespace","revision","object"].iter().all(|key|a[*key]==b[*key]&&!a[*key].is_null())
 }
-fn text_windows(session:&NativeSession,handle:&Value,bytes:u64,window:u64,limit:u64,b:&mut Budget<'_>)->Result<Value>{
+fn live_source(expiry:u64)->Result<()>{
+    if std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()>=expiry{
+        return Err("E_REVOKED: current original research grant expired".into());
+    }Ok(())
+}
+fn text_windows(session:&NativeSession,handle:&Value,bytes:u64,window:u64,limit:u64,expiry:u64,b:&mut Budget<'_>)->Result<Value>{
     let snapshot=PackageSnapshot::new(session.source_at(operative::field(handle,"namespace")?,operative::field(handle,"revision")?)?);
     let id=operative::field(handle,"object")?;
     let record=snapshot.record("objects",id,b)?.ok_or("E_INTEGRITY: captured text resource")?;
@@ -66,7 +71,7 @@ fn text_windows(session:&NativeSession,handle:&Value,bytes:u64,window:u64,limit:
     if block<4096{return Err("E_RESOURCE_EXHAUSTED: native UTF-8 research window".into());}
     let mut offset=0u64;let mut total=0u64;let mut carry=Vec::<u8>::new();
     while offset<bytes{
-        b.check()?;let end=offset.saturating_add(block).min(bytes);
+        b.check()?;live_source(expiry)?;let end=offset.saturating_add(block).min(bytes);
         let chunk=read_resource(&snapshot,resource,offset,end,b)?;
         carry.extend_from_slice(&chunk);
         let valid=match std::str::from_utf8(&carry){
@@ -80,6 +85,7 @@ fn text_windows(session:&NativeSession,handle:&Value,bytes:u64,window:u64,limit:
         b.charge((valid as u64).div_ceil(16)+1,0)?;
         carry=carry[valid..].to_vec();offset=end;
     }
+    live_source(expiry)?;
     if !carry.is_empty()||total==0{return Err("E_EVIDENCE: complete nonempty UTF-8 research original required".into());}
     let mut windows=Vec::new();let mut start=0u64;
     while start<total{b.branch()?;let end=start.saturating_add(window).min(total);windows.push(json!({"startScalar":start,"endScalar":end}));start=end;}
@@ -214,7 +220,12 @@ impl NativeSession{
             "provenance":pin,"metadataObject":actual["metadataObject"],"metadataDigest":actual["metadataDigest"]});
         if plan["action"]["media"]=="text"{
             if old["windows"].is_array(){source["windows"]=old["windows"].clone();}
-            else{source["windows"]=text_windows(self,&handle,bytes,positive(g,"maximumTextWindowScalars",65536)?,positive(c,"maximumWindows",4096)?,b)?;}
+            else{
+                let maximum=positive(c,"maximumWindows",4096)?;
+                let remaining=maximum.saturating_sub(array(s,"windows",maximum)?.len()as u64);
+                source["windows"]=text_windows(self,&handle,bytes,positive(g,"maximumTextWindowScalars",65536)?,remaining,
+                    actual["sourceGrantExpires"].as_u64().ok_or("E_INTEGRITY: captured original grant extent")?,b)?;
+            }
             source["proofHandles"]=json!([]);
         }
         // Keep original receipt and any prior observation intact as historical
@@ -244,6 +255,8 @@ impl NativeSession{
             row["source"]=source.clone();
         }else{return Err("E_INTEGRITY: retained research originals".into());}
         let changed_handle=previous!=&source["resource"];
+        s["recoveryRequiresReplan"]=json!(true);
+        if s["phase"]=="review"{s["phase"]=json!("investigating");}
         if changed_handle{
             if let Some(windows)=s["windows"].as_array_mut(){for row in windows{b.branch()?;if same_resource(&row["source"],previous){row["source"]=source["resource"].clone();}}}
             let mut historical=Vec::new();
@@ -258,8 +271,7 @@ impl NativeSession{
             if !historical.is_empty(){if s["priorPortraitWitnesses"].is_null(){s["priorPortraitWitnesses"]=json!([]);}
                 for witness in historical{append(s,"priorPortraitWitnesses",witness)?;}}
             if plan["action"]["media"]=="text"{s["needsReconciliation"]=json!(true);}
-            s["recoveryRequiresReplan"]=json!(true);
-            if s["phase"]=="review"{s["phase"]=json!("investigating");}
+
         }else if let Some(portraits)=s["portraits"].as_object_mut(){for rows in portraits.values_mut(){
             if let Some(rows)=rows.as_array_mut(){for row in rows{if row["receipt"]==*receipt{row["source"]=source.clone();}}}
         }}
