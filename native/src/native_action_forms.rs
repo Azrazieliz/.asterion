@@ -226,19 +226,80 @@ impl NativeSession{
         let handle=Value::Object(handle);
         if inputs.get("documentSource").is_some_and(|value|!value.is_null()&&*value!=handle){return Err("E_CONFLICT: explicit document source differs from actual selected document".into());}
         let mut selected_units=Vec::new();
+        // A selected literal range is a protected correction, not permission
+        // to reconstruct the whole document. Bind the exact scalar interval
+        // to the existing native document and its original structural plan.
+        let mut selected_span=None;
         if let Some(range)=selection.get("textRange"){
             let range:operative::text::Selection=serde_json::from_value(range.clone())?;operative::text::verify(&record,&range,b)?;
             let full=format!("{root}/text");let passages=body["passages"].as_array().ok_or("E_TYPE: actual document passages")?;
             for(index,passage)in passages.iter().enumerate(){b.charge(1,0)?;
                 let a=passage["start"].as_u64().ok_or("E_TYPE: retained passage start")?;let z=passage["end"].as_u64().ok_or("E_TYPE: retained passage end")?;
+                if a>z{return Err("E_INTEGRITY: retained passage has inverted scalar bounds".into());}
                 if range.path==full&&range.start<z&&range.end>a||range.path==format!("{root}/passages/{index}/text"){
                     selected_units.push(json!(operative::field(passage,"id")?));
+                    if range.path!=full{
+                        let start=a.checked_add(range.start).ok_or("E_LIMIT: selected scalar start")?;
+                        let end=a.checked_add(range.end).ok_or("E_LIMIT: selected scalar end")?;
+                        if end>z||start>=end{return Err("E_SCOPE: selected passage range exceeds its global document interval".into());}
+                        selected_span=Some((start,end));
+                    }
                 }
             }
             if selected_units.is_empty(){return Err("E_SCOPE: selected text has no actual retained document unit".into());}
+            if range.path==full{selected_span=Some((range.start,range.end));}
+            if selected_span.is_none(){return Err("E_SCOPE: selected text has no global document correspondence".into());}
         }
         if inputs.get("documentRevisionUnits").is_some_and(|value|value.as_array().is_none_or(|rows|!rows.is_empty())&&*value!=json!(selected_units)){
             return Err("E_CONFLICT: explicit revision units differ from selected actual text".into());}
+        if let Some((start,end))=selected_span{
+            if !["protectedSpans","documentPlan","documentRevisionUnits","documentSourcePointer"].iter().all(|role|contract.inputs.contains_key(*role)){
+                return Err("E_CAPABILITY: actual document producer lacks its protected structural revision contract".into());
+            }
+            if body["coordinateSystem"]!="unicode-scalar"{return Err("E_TYPE: actual document scalar coordinates".into());}
+            let text=body["text"].as_str().ok_or("E_TYPE: retained document text")?;
+            let mut extent=0u64;
+            for _ in text.chars(){extent=extent.checked_add(1).ok_or("E_LIMIT: retained document scalar extent")?;if extent%4096==0{b.charge(4096,0)?;}}
+            b.charge(extent%4096+1,0)?;
+            if start>=end||end>extent{return Err("E_SCOPE: selected document correction exceeds its literal source".into());}
+            let mut guards=match inputs.get("protectedSpans"){
+                None|Some(Value::Null)=>Vec::new(),
+                Some(Value::Array(rows))=>rows.clone(),
+                _=>return Err("E_TYPE: protected document source spans".into()),
+            };
+            // Preserve any earlier source protection and add the complement of
+            // the owner's exact selected interval using existing typed guards.
+            if let Some(rows)=body["protected"].as_array(){
+                for row in rows{b.charge(1,0)?;if !guards.contains(row){guards.push(row.clone());}}
+            }
+            for(a,z)in [(0,start),(end,extent)]{
+                if a<z&&!guards.iter().any(|guard|guard["start"].as_u64()==Some(a)&&guard["end"].as_u64()==Some(z)){
+                    guards.push(json!({"start":a,"end":z}));
+                }
+            }
+            let mut plan=body["documentPlan"].clone();
+            let units=plan["units"].as_array_mut().ok_or("E_INCOMPLETE: actual source document outline")?;
+            let instruction=inputs.get("instruction").and_then(Value::as_str).unwrap_or("").trim();
+            // The producer already accepts the actual document plan. Retain
+            // every identity, order, dependency and evidence obligation. Only
+            // selected unit instructions may change; dependency rechecks and
+            // native literal guard validation still run in the producer.
+            for unit in units{
+                b.charge(1,0)?;
+                if selected_units.iter().any(|id|*id==unit["id"])&&!instruction.is_empty(){
+                    unit["instruction"]=json!(instruction);
+                }
+            }
+            if inputs.get("documentPlan").is_some_and(|given|!given.is_null()&&*given!=plan){
+                return Err("E_PERMISSION: localized document correction cannot replace the retained structural plan".into());
+            }
+            let guard_value=json!(guards);
+            let derived=crate::native_program::value_bytes(&plan,b.limits.memory_bytes,0)?.checked_add(
+                crate::native_program::value_bytes(&guard_value,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: protected document request")?;
+            b.charge(derived.div_ceil(32)+1,0)?;
+            inputs.insert("documentPlan".into(),plan);
+            inputs.insert("protectedSpans".into(),guard_value);
+        }
         inputs.insert("documentSource".into(),handle);inputs.insert("documentSourcePointer".into(),json!(root));
         inputs.insert("documentRevisionUnits".into(),json!(selected_units));
         // The entire retained document is read through its unchanged scope.
