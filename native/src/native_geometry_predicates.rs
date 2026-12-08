@@ -25,6 +25,32 @@ pub fn orientation_3d(points:[Point;4],b:&mut Budget,c:&AtomicBool)->Result<Orde
     if points.iter().flatten().any(|v|!v.is_finite()){return Err("E_TYPE: finite exact spatial coordinates".into());}
     b.reserve(EXACT_SCRATCH)?;let result=orient3(points,&mut Arithmetic{budget:b,cancel:c}).map(|v|sign_order(v.sign()));b.release(EXACT_SCRATCH);result
 }
+/// The oriented base plane and each affine time coefficient are finite dyadic
+/// data. All points stay coplanar modulo one common normal translation.
+pub(crate) fn affine_common_plane(base:[Point;6],slope:[Point;6],b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
+    if base.iter().chain(&slope).flatten().any(|v|!v.is_finite()){return Ok(None);}
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<Option<usize>>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let exponent=exponent(base.into_iter().chain(slope).flatten());
+        let origin=a.vector(base[0],exponent)?;
+        let second=a.vector(base[1],exponent)?;let third=a.vector(base[2],exponent)?;
+        let ab=a.vector_sub(&second,&origin)?;let ac=a.vector_sub(&third,&origin)?;
+        let normal=a.cross(&ab,&ac)?;
+        let Some(axis)=normal.iter().position(|v|v.sign()!=Sign::NoSign)else{return Ok(None);};
+        let reference=a.vector(slope[0],exponent)?;
+        for (p,s) in base.into_iter().zip(slope){
+            let point=a.vector(p,exponent)?;let direction=a.vector(s,exponent)?;
+            let offset=a.vector_sub(&point,&origin)?;let slope_delta=a.vector_sub(&direction,&reference)?;
+            if a.dot(&normal,&offset)?.sign()!=Sign::NoSign||a.dot(&normal,&slope_delta)?.sign()!=Sign::NoSign{
+                return Ok(None);
+            }
+        }
+        Ok(Some(axis))
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 /// A conservative Euclidean-distance bound uses the enclosing L1 norm. The
 /// exact finite coordinate difference is enclosed before each positive sum.
 pub fn distance_upper_add(mut total:f64,a:Point,z:Point)->Result<f64>{

@@ -107,6 +107,37 @@ fn translated_local<const N:usize>(ids:[usize;N],sources:&[Value],b:&mut Budget,
     }
     Ok(translated.then_some(local))
 }
+fn scalar_motion_term(v:&Value)->Result<(f64,f64,Option<&Value>)>{
+    let (constant,term)=translation_term(v)?;
+    let Some(t)=term else{return Ok((constant,0.,None));};
+    if t["op"]=="mul"{
+        if let Some(args)=t["args"].as_array().filter(|v|v.len()==2){
+            match(literal(&args[0])?,literal(&args[1])?){
+                (Some(a),None)=>return Ok((constant,a,(a!=0.).then_some(&args[1]))),
+                (None,Some(z))=>return Ok((constant,z,(z!=0.).then_some(&args[0]))),
+                _=>{}
+            }
+        }
+    }
+    Ok((constant,1.,Some(t)))
+}
+fn independently_common_plane(ids:[usize;6],sources:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
+    let mut basis:Option<&Value>=None;let mut baseline=[[0.;3];6];let mut coefficient=[[0.;3];6];
+    for (row,id) in ids.into_iter().enumerate(){for axis in 0..3{
+        let coordinate=&sources[id]["position"][axis];
+        let (constant,scale,term)=scalar_motion_term(coordinate)?;
+        let work=crate::native_program::value_bytes(coordinate,b.max_bytes,0)?;
+        let existing=match basis{Some(value)=>crate::native_program::value_bytes(value,b.max_bytes,0)?,None=>0};
+        b.charge(work.checked_add(existing).ok_or("E_LIMIT: exact coplanar motion basis work")?,c)?;
+        if let Some(term)=term{
+            match basis{Some(value)if value!=term=>return Ok(None),None=>basis=Some(term),_=>{}}
+        }
+        baseline[row][axis]=constant;coefficient[row][axis]=scale;
+    }}
+    if basis.is_none(){return Ok(None);}
+    crate::native_geometry::affine_common_plane(baseline,coefficient,b,c)
+}
+
 fn all_defined(points:&[Point])->bool{points.iter().flatten().all(|coordinate|coordinate.defined)}
 fn midpoint(points:[Point;3])->Option<[[f64;3];3]>{
     if points.iter().flatten().any(|v|!v.defined){return None;}Some(std::array::from_fn(|vertex|std::array::from_fn(|axis|points[vertex][axis].low*0.5+points[vertex][axis].high*0.5)))
@@ -198,13 +229,13 @@ fn transverse_crossing(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Res
 // near coplanar at a sampled midpoint. A contact patch is not evidence
 // of solid penetration, authorized load-bearing contact, or permission to
 // bypass a mechanical constraint.
-fn coplanar_contact(a:[Point;3],z:[Point;3],common:[bool;3],b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,&'static str,usize,usize)>>{
+fn coplanar_contact(a:[Point;3],z:[Point;3],common:[bool;3],projected_axis:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,&'static str,usize,usize)>>{
     b.charge(96,c)?;
-    let plane=(0..3).find(|axis|{
+    let plane=projected_axis.or_else(||(0..3).find(|axis|{
         let k=*axis;
         let level=a[0][k].low;
         a.iter().chain(&z).all(|p|p[k].defined&&(common[k]||p[k].low==level&&p[k].high==level))
-    });
+    }));
     let Some(axis)=plane else{return Ok(None)};
     let project=|p:Point|[p[(axis+1)%3],p[(axis+2)%3]];
     let a=a.map(project);let z=z.map(project);
@@ -373,8 +404,8 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
     b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: collision interval/output admission")?)?;
     let [a0,a1,a2]=triangles[first].vertices;let[z0,z1,z2]=triangles[second].vertices;
     let local=translated_local([a0,a1,a2,z0,z1,z2],sources,b,c)?;
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (a,z)=match local{Some([a0,a1,a2,z0,z1,z2])if all_defined(&a)&&all_defined(&z)=>{
                 common_translation=true;([a0,a1,a2],[z0,z1,z2])
@@ -397,7 +428,14 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                         Some(value)=>value,
                         None=>{let value=shared_plane_expression(&triangles[first],&triangles[second],sources,b,c)?;common_plane=Some(value);value}
                     };
-                    planar_contact=coplanar_contact(a,z,common,b,c)?;
+                    let oblique=if all_defined(&a)&&all_defined(&z){
+                        match affine_plane{Some(value)=>value,None=>{
+                            let value=independently_common_plane([a0,a1,a2,z0,z1,z2],sources,b,c)?;
+                            affine_plane=Some(value);value
+                        }}
+                    }else{None};
+                    exact_affine_plane=oblique.is_some();
+                    planar_contact=coplanar_contact(a,z,common,oblique,b,c)?;
                     if planar_contact.is_none(){
                         fixed_contact=singleton_contact(a,triangles[first].vertices,z,triangles[second].vertices,b,c)?;
                     }
@@ -425,7 +463,8 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
             "faceBarycentric":bounds[1..].iter().map(|value|[value.low,value.high]).collect::<Vec<_>>(),
             "barycentricCornerOrder":[1,2,0]}));
         let contact_patch=planar_contact.map(|(axis,kind,a,z)|json!({"planeAxis":axis,"predicate":kind,
-            "localWitness":[a,z],"authorization":"unresolved","penetrationInferred":false}));
+            "localWitness":[a,z],"exactCommonAffinePlane":exact_affine_plane,
+            "authorization":"unresolved","penetrationInferred":false}));
         records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,
             "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}
                 else if contact_patch.is_some(){"proved-coplanar-area-contact"}else if fixed_contact.is_some(){
@@ -561,11 +600,11 @@ mod planar_contact_tests{
         let flat=Range::exact(0.);
         let first=[plane(0.,0.,flat),plane(3.,0.,flat),plane(0.,3.,flat)];
         let interior=[plane(0.5,0.5,flat),plane(2.,0.5,flat),plane(0.5,2.,flat)];
-        assert_eq!(coplanar_contact(first,interior,[false;3],&mut budget,&cancel).unwrap().unwrap().1,"centroid-in-open-face");
+        assert_eq!(coplanar_contact(first,interior,[false;3],None,&mut budget,&cancel).unwrap().unwrap().1,"centroid-in-open-face");
         let moving=interior.map(|[x,y,_]|[x,y,Range::interval(-1e-12,1e-12)]);
-        assert!(coplanar_contact(first,moving,[false;3],&mut budget,&cancel).unwrap().is_none());
+        assert!(coplanar_contact(first,moving,[false;3],None,&mut budget,&cancel).unwrap().is_none());
         let adjacent=[plane(0.,0.,flat),plane(3.,0.,flat),plane(0.,-3.,flat)];
-        assert!(coplanar_contact(first,adjacent,[false;3],&mut budget,&cancel).unwrap().is_none());
+        assert!(coplanar_contact(first,adjacent,[false;3],None,&mut budget,&cancel).unwrap().is_none());
     }
 }
 
@@ -589,4 +628,27 @@ mod translated_contact_tests{
         sources[3]["position"][0]["args"][1]["index"]=json!(1);
         assert!(translated_local([0,1,2,3,4,5],&sources,&mut b,&c).unwrap().is_none());
     }
+
+    #[test]
+    fn exact_oblique_slide_requires_the_same_normal_plane_for_the_full_motion(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let point=|[x,y,z]:[f64;3],moving:bool|{
+            let motion=|v|if moving{json!({"op":"add","args":[v,{"op":"coordinate","index":0}]})}else{json!(v)};
+            json!({"position":[motion(x),json!(y),motion(z)]})
+        };
+        let mut sources=[point([0.,0.,0.],false),point([2.,0.,2.],false),point([0.,2.,2.],false),
+            point([0.25,0.25,0.5],true),point([0.75,0.25,1.],true),point([0.25,0.75,1.],true)];
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.0625],current_velocity:&[0.],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let pair_result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,&mut b,&c).unwrap();
+        assert_eq!(pair_result["intervals"][0]["classification"],"proved-coplanar-area-contact");
+        assert_eq!(pair_result["intervals"][0]["coplanarContactWitness"]["exactCommonAffinePlane"],true);
+        assert_eq!(pair_result["intervals"][0]["coplanarContactWitness"]["authorization"],"unresolved");
+        sources[3]["position"][2]=json!(0.5);
+        assert!(independently_common_plane([0,1,2,3,4,5],&sources,&mut b,&c).unwrap().is_none());
+    }
+
 }

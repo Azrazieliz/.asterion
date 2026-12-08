@@ -533,6 +533,13 @@ continuation. No other branch is merged or changed.
   contact, canonical promotion or hidden occupancy. Exact component labels
   still come from authoritative evidence independently of pigment discovery.
 
+- E04 observes positive-area sliding contact in an independently proved
+  fixed oblique plane, including a common normal translation and differing
+  tangential rates. It derives exact dyadic plane equality from actual
+  affine vertex expressions, then uses directed footprint predicates over
+  the full interval. This does not certify load transfer or non-affine
+  grazing contact.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
