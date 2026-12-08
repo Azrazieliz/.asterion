@@ -3,7 +3,7 @@
 //! https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification
 //! VP8L uses bounded entropy history and transform maps; VP8 uses rolling
 //! macroblock rows, bounded arithmetic partitions and synchronized alpha.
-use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,exif_orientation}};
+use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_orientation}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -503,6 +503,10 @@ fn picture_rows(source:&mut impl ImageByteSource,layout:&Layout,b:&mut Budget,c:
 }
 pub(crate) fn decode_webp_conditioning_source(source:&mut impl ImageByteSource,maximum:usize,
     window:Option<[u32;4]>,output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
+    decode_webp_projection(source,maximum,window,output,None,b,c)
+}
+pub(crate) fn decode_webp_projection(source:&mut impl ImageByteSource,maximum:usize,
+    window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     let before=b.live_bytes;b.reserve(SCRATCH)?;
     let result=(||->Result<_>{
         let layout=layout(source,maximum,b,c)?;
@@ -512,7 +516,7 @@ pub(crate) fn decode_webp_conditioning_source(source:&mut impl ImageByteSource,m
         let out=output.map(|v|v as usize);let pixels=amount(out[0],out[1])?;
         if pixels==0||pixels>maximum{return Err("E_BUDGET: VP8L destination extent".into());}
         b.reserve(u64::try_from(ScanlineProjection::allocation(out)?)?)?;
-        let mut projection=ScanlineProjection::new([layout.width,layout.height],layout.orientation,selected.map(|v|v as usize),out,b,c)?;
+        let mut projection=ScanlineProjection::new([layout.width,layout.height],layout.orientation,selected.map(|v|v as usize),out,grid,b,c)?;
         picture_rows(source,&layout,b,c,|y,row,b,c|projection.row(y,0,1,layout.width,|x|Ok(row[x]),b,c))?;
         Ok((projection.finish(b,c)?,(u32::try_from(dw)?,u32::try_from(dh)?),selected,hash))
     })();
