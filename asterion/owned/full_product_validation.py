@@ -9,7 +9,7 @@ codec read or coverage declaration can produce release acceptance here.
 from __future__ import annotations
 
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import os
 import stat
@@ -17,7 +17,7 @@ import stat
 from .contracts import OwnedFault, digest
 from .conformance import CompleteProductPlan, NativeIndependentInstrument, strict_json, reserved
 from .conventional_observation import observe_outputs
-from .visual_observation import observe_visual_edits
+from .visual_observation import observe_visual_edits, observe_visual_images
 from .native_evaluation import observed_fingerprint, save_evaluation_record
 from .native_experiments import NativeExperimentSession, recovery_submission
 from .ownership import MemoryOwner
@@ -35,7 +35,7 @@ class ObservedProduct:
     outputs: dict
     receipts: list
     conventional: dict
-    independentVisual: dict
+    independentVisual: dict = field(default_factory=dict)
 
 
 def replay_content(result, decoded, visual=None):
@@ -197,7 +197,8 @@ class FullProductValidation:
                                 fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
                             decoded = lifetime.enter_context(observe_outputs(result, request.get("outputObservations", {}).get(side, {}), budget,
                                 authorities=self.output_authorities, scratch_root=self.scratch_root))
-                            visual = observe_visual_edits(result, request.get("visualObservations", {}).get(side, {}), task["truth"], budget)
+                            visual = {"edits": observe_visual_edits(result, request.get("visualObservations", {}).get(side, {}), task["truth"], budget),
+                                      "images": observe_visual_images(result, request.get("visualImageObservations", {}).get(side, {}), task["truth"], budget)}
                             retained.claim(visual)
                             fingerprint = observed_fingerprint(replay_content(result, decoded, visual), budget)
                             previous = row["actualOutputs"].get(side)
