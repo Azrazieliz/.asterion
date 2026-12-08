@@ -1959,9 +1959,13 @@ continuation. No other branch is merged or changed.
   between selected/unselected chambers. Independent conventional
   reopening checks exact triangle winding, actual original-cell parity,
   material authority and topology against both pinned solids. This
-  is not restricted to rectilinear input. Nonrepresentable world
-  intersections and unsupported textured or protected retessellation
-  remain explicit no-publication gates. Future fixtures were not executed.
+  is not restricted to rectilinear input. Exact rational vertices now
+  survive arbitrary supported face-plane intersections even when their
+  coordinates are not dyadic. An explicit metric tolerance can admit a
+  finite portable projection only after independent bounds, uniqueness,
+  orientation, parity, and manifold checks on the actual reopened data.
+  Unsupported textured or protected retessellation stays fail-closed.
+  Future fixtures were not executed.
 
 ## Open entry points
 
@@ -1975,11 +1979,11 @@ continuation. No other branch is merged or changed.
 - E03: `native/src/owned_surface_convex_trim.rs` and
   `native/src/owned_surface_cap_arrangement.rs` now cover signed convex
   intersection and disconnected/hole-preserving caps. Exact finite
-  planar Boolean construction now handles independently oriented
-  intersecting boundaries where the world intersection is representable.
-  Robust rounded/non-dyadic Boolean export, arbitrary protected or textured
-  boundary retessellation, general deforming caps, and broader
-  source-driven topology/acquisition remain.
+  planar Boolean construction handles independently oriented
+  intersecting boundaries using exact rational vertices and an
+  independently verified, explicitly bounded portable projection.
+  Arbitrary protected or textured boundary retessellation, general
+  deforming caps, and broader source-driven topology/acquisition remain.
 - K01 / ASRC-012: `native/src/owned_plate_observation.rs` and K01 native
   surface completion now isolate actual body/equipment, reconstruct some
   independently evidenced hidden content and bind some measured alternate

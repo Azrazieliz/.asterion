@@ -142,6 +142,11 @@ impl RationalPlane{
     pub(crate) fn side(&self,p:&RationalVertex,b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
         work(b,c,|a|self.signed(p,a).map(|v|order(&v)))
     }
+    pub(crate) fn resident_bytes(&self)->Result<u64>{
+        self.normal.iter().chain([&self.offset]).try_fold(192u64,|size,n|
+            size.checked_add(n.bits().div_ceil(8).checked_mul(4).ok_or("E_LIMIT: retained rational planes")?)
+                .ok_or_else(||"E_LIMIT: actual rational plane value".into()))
+    }
     pub(crate) fn dominant(&self)->(usize,bool){
         let axis=(0..3).max_by(|a,z|self.normal[*a].magnitude().cmp(self.normal[*z].magnitude())).unwrap_or(0);
         (axis,self.normal[axis].sign()==Sign::Plus)

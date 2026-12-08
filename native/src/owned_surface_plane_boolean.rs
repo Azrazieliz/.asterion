@@ -4,44 +4,71 @@
 //! independent reopened volume observations remain separate.
 use super::{count,domain,edit_receipt,find,id,nonempty,rows,vec,vertex,Budget,Bvh,Domain,Ordering,Point,Result,Triangle,Value};
 use super::rectilinear::{exact_digest,hierarchy,inside,role_labels,choices,scope_limit,sources,topology_checked,Op};
-use crate::native_geometry::{exact_affine_enclosure,exact_metric_edge_point,metric_plane_side,orientation_2d};
+use crate::native_geometry::{orientation_2d,RationalPlane,RationalVertex};
+use crate::owned_mechanics::interval::{Range,sqrt_range};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 pub(in crate::owned_surface_edit) const SCHEMA:&str="asterion.native-planar-solid-boolean/1";
-type Vertex=[u64;3];
-fn key(p:Point)->Vertex{p.map(|v|if v==0.{0}else{v.to_bits()})}
-fn point(v:Vertex)->Point{v.map(f64::from_bits)}
+type Vertex=usize;
+type WorldKey=[u64;3];
+fn metric_key(p:Point)->WorldKey{p.map(|v|if v==0.{0}else{v.to_bits()})}
 fn cross(a:Point,z:Point)->Point{std::array::from_fn(|i|a[(i+1)%3]*z[(i+2)%3]-a[(i+2)%3]*z[(i+1)%3])}
 fn sub(a:Point,z:Point)->Point{std::array::from_fn(|i|a[i]-z[i])}
-#[derive(Clone,Copy)]
-struct Plane{normal:Point,offset:f64}
-impl Plane{
-    fn contains(self,triangle:Triangle,b:&mut Budget,c:&AtomicBool)->Result<bool>{
-        for p in triangle{if self.side(p,b,c)?!=Ordering::Equal{return Ok(false);}}Ok(true)
+struct Arena{positions:Vec<RationalVertex>,keys:BTreeMap<RationalVertex,Vertex>,maximum:usize}
+impl Arena{
+    fn with_limit(maximum:usize)->Self{Self{positions:Vec::new(),keys:BTreeMap::new(),maximum}}
+    fn intern(&mut self,point:RationalVertex,b:&mut Budget,c:&AtomicBool)->Result<Vertex>{
+        let extent=point.resident_bytes()?;
+        b.charge(extent.checked_mul(8).ok_or("E_LIMIT: actual rational Boolean exact identity comparison")?,c)?;
+        if let Some(&v)=self.keys.get(&point){return Ok(v);}
+        if self.positions.len()>=self.maximum{return Err("E_BUDGET: actual retained rational Boolean vertex domain".into());}
+        b.reserve(extent.checked_mul(3).and_then(|v|v.checked_add(192)).ok_or("E_LIMIT: actual retained rational vertices")?)?;
+        let i=self.positions.len();self.positions.push(point.clone());self.keys.insert(point,i);Ok(i)
     }
-    fn axis(self)->usize{(0..3).max_by(|a,z|self.normal[*a].abs().total_cmp(&self.normal[*z].abs())).unwrap_or(0)}
-    fn side(self,p:Point,b:&mut Budget,c:&AtomicBool)->Result<Ordering>{Ok(metric_plane_side(self.normal,self.offset,p,0.,b,c)?.0)}
-    fn projected(self,p:Point,positive:bool)->[f64;2]{
-        let i=self.axis();
-        [p[(i+1)%3],p[(i+2)%3]*self.normal[i].signum()*if positive{1.}else{-1.}]
-    }
-    fn from_triangle([a,z,q]:Triangle,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        let mut normal=cross(sub(z,a),sub(q,a));
-        if normal.iter().any(|v|!v.is_finite())||normal==[0.;3]{
-            return Err("E_GEOMETRY: actual original solid face has no finite plane basis".into());
+    fn add(&mut self,p:Point,b:&mut Budget,c:&AtomicBool)->Result<Vertex>{self.intern(RationalVertex::from_binary64(p,b,c)?,b,c)}
+    fn position(&self,v:Vertex,b:&mut Budget,c:&AtomicBool)->Result<Point>{Ok(self.positions[v].presentation(b,c)?.0)}
+    fn metric(&self,v:Vertex,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<(Point,f64)>{
+        let (shown,bounds)=self.positions[v].presentation(b,c)?;
+        let rounded=shown.map(|v|f64::from(v as f32));
+        let mut squared=Range::exact(0.);
+        for (i,p) in rounded.into_iter().enumerate(){
+            if !p.is_finite(){return Err("E_RANGE: actual rational solid corner exceeds the portable world domain".into());}
+            let [a,z]=bounds[i];
+            if a==p&&z==p{continue;}
+            if tolerance==0.{return Err("E_UNIDENTIFIED: actual rational intersection needs separately authorized bounded portable projection".into());}
+            let difference=Range::interval(a,z).sub(Range::exact(p));
+            let max=difference.low.abs().max(difference.high.abs());
+            squared=squared.add(Range::exact(max).mul(Range::exact(max)));
         }
-        if normal.into_iter().find(|v|*v!=0.).is_some_and(|v|v<0.){normal=normal.map(|v|-v);}
-        let [lo,hi]=exact_affine_enclosure(&normal,&a,0.,b,c)?;
-        if lo!=hi{return Err("E_UNIDENTIFIED: source face plane offset must be exactly transportable".into());}
-        let result=Self{normal,offset:lo};
-        if !result.contains([a,z,q],b,c)?{return Err("E_UNIDENTIFIED: original metric face is not represented by its exact native authored plane".into());}
-        Ok(result)
+        let bound=sqrt_range(squared,b,c)?;
+        if !bound.defined||bound.high>tolerance{return Err("E_UNIDENTIFIED: actual rounded solid corner exceeds the signed metric projection tolerance".into());}
+        Ok((rounded,bound.high))
+    }
+}
+#[derive(Clone)]
+struct Plane{exact:RationalPlane,normal:Point,axis:usize,dominant_positive:bool}
+impl Plane{
+    fn with(exact:RationalPlane,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let extent=exact.resident_bytes()?;
+        b.reserve(extent.checked_add(192).ok_or("E_LIMIT: actual retained rational face plane")?)?;
+        let normal=exact.presentation_normal(b,c)?;let(axis,dominant_positive)=exact.dominant();
+        Ok(Self{exact,normal,axis,dominant_positive})
+    }
+    fn side(&self,p:&RationalVertex,b:&mut Budget,c:&AtomicBool)->Result<Ordering>{self.exact.side(p,b,c)}
+    fn projected(&self,p:Point,positive:bool)->[f64;2]{
+        let i=self.axis;
+        [p[(i+1)%3],p[(i+2)%3]*if positive==self.dominant_positive{1.}else{-1.}]
+    }
+    fn orient(&self,arena:&Arena,tri:[Vertex;3],positive:bool,b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
+        let [a,z,q]=tri.map(|v|&arena.positions[v]);
+        let result=RationalVertex::orientation(a,z,q,self.axis,b,c)?;
+        Ok(if positive==self.dominant_positive{result}else{result.reverse()})
     }
 }
 #[derive(Clone)]
 struct Polygon{plane:usize,positive:bool,vertices:Vec<Vertex>}
 struct Cell{faces:Vec<Polygon>}
-struct Arrangement{planes:Vec<Plane>,plane_masks:Vec<u8>,cells:Vec<Cell>,probes:Vec<Point>,active_planes:usize}
+struct Arrangement{planes:Vec<Plane>,plane_masks:Vec<u8>,cells:Vec<Cell>,probes:Vec<Point>,active_planes:usize,arena:Arena}
 fn sources_and_bounds(a:&Domain,z:&Domain,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Plane>,Vec<u8>,[Point;2])>{
     let mut planes:Vec<Plane>=Vec::new();let mut masks=Vec::new();
     b.reserve(u64::try_from(maximum)?.checked_mul(96).ok_or("E_LIMIT: admitted actual arbitrary source-plane count")?)?;
@@ -54,21 +81,27 @@ fn sources_and_bounds(a:&Domain,z:&Domain,maximum:usize,b:&mut Budget,c:&AtomicB
                 if f64::from(p[i]as f32)!=p[i]{return Err("E_UNIDENTIFIED: original planar world coordinates are not preserved by conventional GLB".into());}
                 min[i]=min[i].min(p[i]);max[i]=max[i].max(p[i]);
             }}
-            let mut found=None;
-            for (i,&plane) in planes.iter().enumerate(){
-                if Plane::contains(plane,face,b,c)?{found=Some(i);break;}
+            let source_plane=RationalPlane::from_triangle(face,b,c)?;
+            let extent=source_plane.resident_bytes()?;
+            b.reserve(extent)?;
+            let mut matching=None;
+            for (i,p) in planes.iter().enumerate(){
+                b.charge(extent.checked_add(p.exact.resident_bytes()?).ok_or("E_LIMIT: exact original face comparison")?,c)?;
+                if p.exact==source_plane{matching=Some(i);break;}
             }
-            if let Some(i)=found{masks[i]|=role;}
+            b.release(extent);
+            if let Some(i)=matching{masks[i]|=role;}
             else{
                 if planes.len()>=maximum{return Err("E_BUDGET: actual original planar Boolean face-plane grants exceeded".into());}
-                planes.push(Plane::from_triangle(face,b,c)?);masks.push(role);
+                planes.push(Plane::with(source_plane,b,c)?);masks.push(role);
             }
         }
     }
     if (0..3).any(|i|min[i]>=max[i]){return Err("E_GEOMETRY: actual bounded original scene has an empty volume".into());}
     Ok((planes,masks,[min,max]))
 }
-fn enclosing_box(planes:&mut Vec<Plane>,mask:&mut Vec<u8>,bounds:[Point;2])->Cell{
+fn enclosing_box(planes:&mut Vec<Plane>,mask:&mut Vec<u8>,bounds:[Point;2],arena:&mut Arena,
+    b:&mut Budget,c:&AtomicBool)->Result<Cell>{
     let [minimum,maximum]=bounds;
     let mut faces=Vec::new();
     for axis in 0..3{for positive in [false,true]{
@@ -78,50 +111,46 @@ fn enclosing_box(planes:&mut Vec<Plane>,mask:&mut Vec<u8>,bounds:[Point;2])->Cel
         let mut a=p;let mut z=p;let mut q=p;
         a[x]=maximum[x];z[x]=maximum[x];z[y]=maximum[y];q[y]=maximum[y];
         let vertices=if positive{[p,a,z,q]}else{[p,q,z,a]};
-        let normal=std::array::from_fn(|i|if i==axis{1.}else{0.});
-        let plane=planes.len();planes.push(Plane{normal,offset:p[axis]});mask.push(0);
-        faces.push(Polygon{plane,positive,vertices:vertices.map(key).to_vec()});
+        let plane=planes.len();planes.push(Plane::with(RationalPlane::axis(axis,p[axis],b,c)?,b,c)?);mask.push(0);
+        let mut ids=Vec::new();
+        for p in vertices{ids.push(arena.add(p,b,c)?);}
+        faces.push(Polygon{plane,positive,vertices:ids});
     }}
-    Cell{faces}
+    Ok(Cell{faces})
 }
-fn sides(cell:&Cell,plane:Plane,b:&mut Budget,c:&AtomicBool)->Result<(bool,bool)>{
+fn sides(cell:&Cell,plane:&Plane,arena:&Arena,b:&mut Budget,c:&AtomicBool)->Result<(bool,bool)>{
     let mut low=false;let mut high=false;
     'faces:for face in &cell.faces{for &v in &face.vertices{
         b.charge(12,c)?;
-        match plane.side(point(v),b,c)?{Ordering::Less=>low=true,Ordering::Greater=>high=true,_=>{}}
+        match plane.side(&arena.positions[v],b,c)?{Ordering::Less=>low=true,Ordering::Greater=>high=true,_=>{}}
         if low&&high{break 'faces;}
     }}
     Ok((low,high))
 }
-fn clip(face:&Polygon,plane:Plane,positive:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Polygon>>{
+fn clip(face:&Polygon,original:&Plane,plane:&Plane,positive:bool,arena:&mut Arena,b:&mut Budget,c:&AtomicBool)->Result<Option<Polygon>>{
     let retained=if positive{Ordering::Greater}else{Ordering::Less};
     let mut output=Vec::new();output.try_reserve_exact(face.vertices.len()+2)?;
     for (i,&a) in face.vertices.iter().enumerate(){
         b.charge(16,c)?;
         let z=face.vertices[(i+1)%face.vertices.len()];
-        let (p,q)=(point(a),point(z));
+        let (p,q)=(&arena.positions[a],&arena.positions[z]);
         let x=plane.side(p,b,c)?;let y=plane.side(q,b,c)?;
         if x==retained||x==Ordering::Equal{output.push(a);}
         if (x==Ordering::Less&&y==Ordering::Greater)||(x==Ordering::Greater&&y==Ordering::Less){
-            let hit=exact_metric_edge_point(plane.normal,plane.offset,[p,q],b,c)?
-                .ok_or("E_UNIDENTIFIED: an actual arrangement crossing is not exactly representable in the native coordinate domain")?;
-            output.push(key(hit));
+            let hit=RationalVertex::cut(p,q,&plane.exact,b,c)?;
+            output.push(arena.intern(hit,b,c)?);
         }
     }
     output.dedup();if output.first()==output.last(){output.pop();}
     if output.len()<3{return Ok(None);}
     let mut area=false;
-    'facet:for i in 1..output.len()-1{
-        let tri=[point(output[0]),point(output[i]),point(output[i+1])];
-        for axis in 0..3{
-            if orientation_2d(tri.map(|p|[p[(axis+1)%3],p[(axis+2)%3]]),b,c)?!=Ordering::Equal{
-                area=true;break 'facet;
-            }
-        }
+    for i in 1..output.len()-1{
+        let tri=[output[0],output[i],output[i+1]];
+        if original.orient(arena,tri,face.positive,b,c)?!=Ordering::Equal{area=true;break;}
     }
     Ok(area.then_some(Polygon{plane:face.plane,positive:face.positive,vertices:output}))
 }
-fn oriented_section(edges:&[(Vertex,Vertex)],plane:Plane,positive:bool,b:&mut Budget,c:&AtomicBool)->Result<Vec<Vertex>>{
+fn oriented_section(edges:&[(Vertex,Vertex)],plane:&Plane,positive:bool,arena:&Arena,b:&mut Budget,c:&AtomicBool)->Result<Vec<Vertex>>{
     let mut next=BTreeMap::<Vertex,Vertex>::new();let mut previous=BTreeSet::new();
     for &(a,z) in edges{
         b.charge(24,c)?;
@@ -142,48 +171,50 @@ fn oriented_section(edges:&[(Vertex,Vertex)],plane:Plane,positive:bool,b:&mut Bu
     if vertices.len()<3||vertices.len()!=edges.len(){return Err("E_TOPOLOGY: actual planar split lost a source contour".into());}
     let mut signs=BTreeSet::new();
     for i in 0..vertices.len(){
-        let trio=[i,(i+1)%vertices.len(),(i+2)%vertices.len()].map(|j|plane.projected(point(vertices[j]),positive));
-        signs.insert(orientation_2d(trio,b,c)?);
+        let trio=[i,(i+1)%vertices.len(),(i+2)%vertices.len()].map(|j|vertices[j]);
+        signs.insert(plane.orient(arena,trio,positive,b,c)?);
     }
     if signs.contains(&Ordering::Less)||!signs.contains(&Ordering::Greater){
         return Err("E_TOPOLOGY: actual split closure has reversed or degenerate winding".into());
     }
     Ok(vertices)
 }
-fn split(cell:&Cell,index:usize,plane:Plane,maximum_vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<(Cell,Cell)>{
-    let one=|positive:bool,b:&mut Budget,c:&AtomicBool|->Result<Cell>{
+fn split(cell:&Cell,index:usize,planes:&[Plane],maximum_vertices:usize,arena:&mut Arena,b:&mut Budget,c:&AtomicBool)->Result<(Cell,Cell)>{
+    let plane=&planes[index];
+    let one=|positive:bool,arena:&mut Arena,b:&mut Budget,c:&AtomicBool|->Result<Cell>{
         let mut faces=Vec::new();let mut edges=Vec::new();
         faces.try_reserve_exact(cell.faces.len()+1)?;
         for face in &cell.faces{
-            if let Some(next)=clip(face,plane,positive,b,c)?{
+            if let Some(next)=clip(face,&planes[face.plane],plane,positive,arena,b,c)?{
                 for i in 0..next.vertices.len(){
                     let a=next.vertices[i];let z=next.vertices[(i+1)%next.vertices.len()];
-                    if plane.side(point(a),b,c)?==Ordering::Equal&&plane.side(point(z),b,c)?==Ordering::Equal{
+                    if plane.side(&arena.positions[a],b,c)?==Ordering::Equal&&plane.side(&arena.positions[z],b,c)?==Ordering::Equal{
                         edges.push((a,z));
                     }
                 }
                 faces.push(next);
             }
         }
-        let section=oriented_section(&edges,plane,!positive,b,c)?;
+        let section=oriented_section(&edges,plane,!positive,arena,b,c)?;
         faces.push(Polygon{plane:index,positive:!positive,vertices:section});
         if faces.iter().any(|f|f.vertices.len()>maximum_vertices){return Err("E_BUDGET: actual general Boolean polygon vertex grant".into());}
         Ok(Cell{faces})
     };
-    Ok((one(false,b,c)?,one(true,b,c)?))
+    Ok((one(false,arena,b,c)?,one(true,arena,b,c)?))
 }
 
-fn chamber_point(cell:&Cell,planes:&[Plane],b:&mut Budget,c:&AtomicBool)->Result<Point>{
+fn chamber_point(cell:&Cell,planes:&[Plane],arena:&Arena,b:&mut Budget,c:&AtomicBool)->Result<Point>{
     let mut points=BTreeSet::new();
     for face in &cell.faces{for &v in &face.vertices{b.charge(4,c)?;points.insert(v);}}
     if points.len()<4{return Err("E_TOPOLOGY: actual planar arrangement retained a zero-volume chamber".into());}
     let mut p=[0.;3];let factor=1./points.len()as f64;
-    for v in points{for (k,value) in point(v).into_iter().enumerate(){p[k]+=value*factor;}}
+    for v in points{for (k,value) in arena.position(v,b,c)?.into_iter().enumerate(){p[k]+=value*factor;}}
+    let rational=RationalVertex::from_binary64(p,b,c)?;
     for face in &cell.faces{
         // The numeric centroid is only a probe proposal. Exact signs
         // independently prove it lies strictly inside every native plane.
         let expected=if face.positive{Ordering::Less}else{Ordering::Greater};
-        if planes[face.plane].side(p,b,c)?!=expected{
+        if planes[face.plane].side(&rational,b,c)?!=expected{
             return Err("E_UNIDENTIFIED: actual enclosed source cell has no independently verified interior probe".into());
         }
     }
@@ -200,14 +231,18 @@ fn arrange(target:&Domain,cutter:&Domain,scope:&Value,b:&mut Budget,c:&AtomicBoo
     b.reserve(u64::try_from(max_cells)?.checked_mul(u64::try_from(actual_planes)?)
         .and_then(|v|v.checked_mul(u64::try_from(max_vertices).ok()?)).and_then(|v|v.checked_mul(128))
         .ok_or("E_LIMIT: simultaneous current next and independent planar arrangement workspace")?)?;
-    let mut cells=vec![enclosing_box(&mut planes,&mut plane_masks,bounds)];
+    let maximum=if scope["maximumRationalVertices"].is_null(){
+        max_cells.checked_mul(actual_planes).and_then(|v|v.checked_mul(max_vertices)).ok_or("E_LIMIT: actual rational vertex admission")?
+    }else{scope_limit(scope,"maximumRationalVertices")?};
+    let mut arena=Arena::with_limit(maximum);
+    let mut cells=vec![enclosing_box(&mut planes,&mut plane_masks,bounds,&mut arena,b,c)?];
     for index in 0..active_planes{
-        let plane=planes[index];let mut next=Vec::new();next.try_reserve_exact(cells.len().min(max_cells))?;
+        let plane=&planes[index];let mut next=Vec::new();next.try_reserve_exact(cells.len().min(max_cells))?;
         for cell in cells{
-            let (low,high)=sides(&cell,plane,b,c)?;
+            let (low,high)=sides(&cell,plane,&arena,b,c)?;
             if low&&high{
                 if next.len().checked_add(2).is_none_or(|v|v>max_cells){return Err("E_BUDGET: actual original planar chamber additions exceed their authorization".into());}
-                let (a,z)=split(&cell,index,plane,max_vertices,b,c)?;
+                let (a,z)=split(&cell,index,&planes,max_vertices,&mut arena,b,c)?;
                 next.push(a);next.push(z);
             }else{
                 if (!low&&!high)||next.len()==max_cells{return Err("E_BUDGET: actual planar arrangement chamber admission".into());}
@@ -217,8 +252,8 @@ fn arrange(target:&Domain,cutter:&Domain,scope:&Value,b:&mut Budget,c:&AtomicBoo
         cells=next;
     }
     let mut probes=Vec::new();probes.try_reserve_exact(cells.len())?;
-    for cell in &cells{probes.push(chamber_point(cell,&planes,b,c)?);}
-    Ok(Arrangement{planes,plane_masks,cells,probes,active_planes})
+    for cell in &cells{probes.push(chamber_point(cell,&planes,&arena,b,c)?);}
+    Ok(Arrangement{planes,plane_masks,cells,probes,active_planes,arena})
 }
 #[derive(Clone,Copy)]
 struct FaceUse{cell:usize,face:usize}
@@ -253,17 +288,51 @@ fn supports_source_face(model:&Arrangement,face:&Polygon,role:u8,b:&mut Budget,c
     // permission to create new geometry unsupported by original planes.
     let mut observed=0;
     for i in 0..model.active_planes{
-        let plane=model.planes[i];
+        let plane=&model.planes[i];
         let mut same=true;
-        for &v in &face.vertices{if plane.side(point(v),b,c)?!=Ordering::Equal{same=false;break;}}
+        for &v in &face.vertices{if plane.side(&model.arena.positions[v],b,c)?!=Ordering::Equal{same=false;break;}}
         if same{observed|=model.plane_masks[i];}
     }
     Ok(observed&role==role)
 }
 #[derive(Clone)]
 struct BoundaryFace{polygon:Polygon,class:usize,triangles:Vec<[usize;3]>}
+fn convex_triangulation(model:&Arrangement,face:&Polygon,b:&mut Budget,c:&AtomicBool)->Result<Vec<[usize;3]>>{
+    let plane=&model.planes[face.plane];let n=face.vertices.len();
+    let mut ring=(0..n).collect::<Vec<_>>();let mut triangles=Vec::new();triangles.try_reserve_exact(n-2)?;
+    let orient=|row:[usize;3],b:&mut Budget,c:&AtomicBool|plane.orient(&model.arena,row.map(|i|face.vertices[i]),face.positive,b,c);
+    while ring.len()>3{
+        let mut ear=None;
+        for i in 0..ring.len(){
+            let tri=[ring[(i+ring.len()-1)%ring.len()],ring[i],ring[(i+1)%ring.len()]];
+            if orient(tri,b,c)?!=Ordering::Greater{continue;}
+            let mut occupied=false;
+            for x in ring.iter().copied().filter(|v|!tri.contains(v)){
+                let mut inside=true;
+                for k in 0..3{
+                    if orient([tri[k],tri[(k+1)%3],x],b,c)?==Ordering::Less{inside=false;break;}
+                }
+                if inside{occupied=true;break;}
+            }
+            if !occupied{ear=Some((i,tri));break;}
+        }
+        let (i,triangle)=ear.ok_or("E_TOPOLOGY: actual rational Boolean polygon cannot triangulate without losing its retained seam")?;
+        triangles.push(triangle);ring.remove(i);
+    }
+    let final_face=[ring[0],ring[1],ring[2]];
+    if orient(final_face,b,c)?!=Ordering::Greater{
+        return Err("E_TOPOLOGY: actual rational source-plane polygon is reversed or degenerate".into());
+    }
+    triangles.push(final_face);
+    Ok(triangles)
+}
+fn projection_policy(scope:&Value)->Result<f64>{
+    if scope["maximumPortableProjectionErrorMetres"].is_null(){return Ok(0.);}
+    super::real(&scope["maximumPortableProjectionErrorMetres"]).and_then(|v|{
+        if v<0.{Err("E_SCOPE: actual explicitly permitted metric rounding error must be nonnegative".into())}else{Ok(v)}
+    })
+}
 fn boundary(model:&Arrangement,bits:&[u8],op:Op,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<BoundaryFace>>{
-    use super::super::halfspace_trim::triangulate_owned_screen_plane;
     let mut output=Vec::new();output.try_reserve_exact(maximum)?;
     let bound=u64::try_from(maximum)?.checked_mul(128).ok_or("E_LIMIT: actual bounded output polygon extent")?;
     b.reserve(bound)?;
@@ -288,9 +357,7 @@ fn boundary(model:&Arrangement,bits:&[u8],op:Op,maximum:usize,b:&mut Budget,c:&A
             return Err("E_BINDING: an actual new solid boundary did not come from its original native face planes".into());
         }
         if output.len()>=maximum{return Err("E_BUDGET: actual planar Boolean boundary polygon admission".into());}
-        let plane=model.planes[p.plane];
-        let screen=p.vertices.iter().map(|&v|plane.projected(point(v),p.positive)).collect::<Vec<_>>();
-        let triangles=triangulate_owned_screen_plane(&screen,b,c)?;
+        let triangles=convex_triangulation(model,p,b,c)?;
         output.push(BoundaryFace{polygon:p.clone(),class:usize::from(role)-1,triangles});
     }
     if output.is_empty(){return Err("E_SCOPE: signed regularized Boolean would remove the actual selected solid".into());}
@@ -312,8 +379,11 @@ fn render_geometry(target:&Value,model:&Arrangement,skin:&[BoundaryFace],scope:&
         mut catalog,mut charts,mut address)=(Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new(),
         Vec::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new());
     let mut geometry=BTreeMap::<Vertex,u64>::new();
+    let mut portable=BTreeMap::<WorldKey,Vertex>::new();
+    let max_round=projection_policy(scope)?;
+    let mut round=0f64;
     for (i,shell) in skin.iter().enumerate(){
-        let poly=&shell.polygon;let plane=model.planes[poly.plane];
+        let poly=&shell.polygon;let plane=&model.planes[poly.plane];
         let normal=plane.normal;
         let length=normal[0].hypot(normal[1]).hypot(normal[2]);
         if !length.is_finite()||length<=0.{return Err("E_NUMERIC: actual outward solid face normal".into());}
@@ -322,10 +392,11 @@ fn render_geometry(target:&Value,model:&Arrangement,skin:&[BoundaryFace],scope:&
         let mut min=[f64::INFINITY;2];let mut max=[f64::NEG_INFINITY;2];
         for &v in &poly.vertices{
             b.charge(64,c)?;
-            let p=point(v);
-            if p.into_iter().any(|v|f64::from(v as f32)!=v){
-                return Err("E_UNIDENTIFIED: actual output intersection point has no exact portable GLB position".into());
+            let (p,bound)=model.arena.metric(v,max_round,b,c)?;
+            if portable.insert(metric_key(p),v).is_some_and(|earlier|earlier!=v){
+                return Err("E_UNIDENTIFIED: distinct exact rational boundary vertices alias at portable precision".into());
             }
+            round=round.max(bound);
             let q=plane.projected(p,poly.positive);
             for k in 0..2{min[k]=min[k].min(q[k]);max[k]=max[k].max(q[k]);}
             chart_points.push(q);
@@ -346,6 +417,9 @@ fn render_geometry(target:&Value,model:&Arrangement,skin:&[BoundaryFace],scope:&
         let first=tri.len();
         for row in &shell.triangles{
             b.charge(24,c)?;
+            if orientation_2d(row.map(|j|plane.projected(coordinates[start+j],poly.positive)),b,c)?!=Ordering::Greater{
+                return Err("E_UNIDENTIFIED: portable metric rounding reverses or collapses a real rational boundary face".into());
+            }
             if orientation_2d(row.map(|j|chart[j].map(|v|f64::from(v as f32))),b,c)?!=Ordering::Greater{
                 return Err("E_UV: independently representable output chart triangles must preserve their orientation".into());
             }
@@ -367,7 +441,7 @@ fn render_geometry(target:&Value,model:&Arrangement,skin:&[BoundaryFace],scope:&
         asset[field]=raw;
     }
     if asset.get("faces").is_some(){asset["faces"]=asset["triangles"].clone();}
-    Ok((asset,topology))
+    Ok((asset,topology,round))
 }
 
 fn edited_roles<'a>(scope:&Value,requirements:&'a Value,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<(usize,&'a Value)>{
@@ -426,12 +500,13 @@ pub(in crate::owned_surface_edit) fn apply(original:&Value,request:&Value,requir
         return Err("E_SCOPE: actual planar Boolean operation does not change the authorized solid".into());
     }
     let skin=boundary(&actual,&bits,operation,scope_limit(scope,"maximumBoundaryPolygons")?,b,c)?;
-    let (replacement,observed)=render_geometry(&parts[a],&actual,&skin,scope,materials,count(&request["maximumInsertedVertices"])?,b,c)?;
+    let (replacement,observed,projection_error)=render_geometry(&parts[a],&actual,&skin,scope,materials,count(&request["maximumInsertedVertices"])?,b,c)?;
     let vertices=rows(&replacement,"vertices")?.len();
     let labels=replacement["faceLabels"].clone();
     let witness=json!({"schema":SCHEMA,"scope":scope,"component":scope["component"],"cutter":scope["cutter"],
         "sourceDigests":[exact_digest(&parts[a],b,c)?,exact_digest(&parts[z],b,c)?],
-        "actualOriginalPlanes":actual.active_planes,"actualConvexChambers":actual.cells.len(),"actualBoundaryPolygons":skin.len(),"expectedTopology":observed});
+        "actualOriginalPlanes":actual.active_planes,"actualConvexChambers":actual.cells.len(),"actualBoundaryPolygons":skin.len(),
+        "maximumPortableProjectionErrorMetres":projection_error,"exactRationalGeometryRetainedByOriginalPlaneWitness":true,"expectedTopology":observed});
     let mut result=original.clone();
     let output=result["components"].as_array_mut().ok_or("E_BINDING: editable planar Boolean component universe")?;
     output[a]=replacement;output.remove(z);
@@ -447,7 +522,7 @@ pub(in crate::owned_surface_edit) fn apply(original:&Value,request:&Value,requir
         "solidBooleanWitness":witness,"authority":"pinned-prior-native-surface"}))
 }
 
-fn oriented(mut triangle:[Vertex;3])->[Vertex;3]{
+fn oriented(mut triangle:[WorldKey;3])->[WorldKey;3]{
     let start=(0..3).min_by_key(|i|triangle[*i]).unwrap_or(0);
     triangle.rotate_left(start);triangle
 }
@@ -475,15 +550,32 @@ pub(in crate::owned_surface_edit) fn verify(witness:&Value,part:&Value,positions
             return Err("E_BINDING: actual independently derived planar arrangement differs from the retained canonical witness".into());
         }
         let material=choices(scope,original,&parts[a],&parts[z],b,c)?;let roles=role_labels(scope)?;
-        let mut wanted=BTreeMap::new();
-        let mut n_faces=0usize;
+        let mut wanted=BTreeMap::new();let mut distinct=BTreeMap::new();
+        let mut n_faces=0usize;let mut error=0f64;
+        let tolerance=projection_policy(scope)?;
         for face in &skin{
+            let plane=&actual.planes[face.polygon.plane];
             for tri in &face.triangles{
-                b.charge(96,c)?;b.reserve(224)?;
-                let triangle=oriented(tri.map(|i|face.polygon.vertices[i]));
+                b.charge(96,c)?;b.reserve(384)?;
+                let mut expected=[[0.;3];3];
+                for k in 0..3{
+                    let v=face.polygon.vertices[tri[k]];
+                    let (p,bound)=actual.arena.metric(v,tolerance,b,c)?;
+                    if distinct.insert(metric_key(p),v).is_some_and(|earlier|earlier!=v){
+                        return Err("E_EXPORT: two exact rational boundary vertices alias in actual decoded output".into());
+                    }
+                    expected[k]=p;error=error.max(bound);
+                }
+                if orientation_2d(expected.map(|p|plane.projected(p,face.polygon.positive)),b,c)?!=Ordering::Greater{
+                    return Err("E_EXPORT: portable world projection changed the independently derived actual orientation".into());
+                }
+                let triangle=oriented(expected.map(metric_key));
                 if wanted.insert(triangle,face.class).is_some(){return Err("E_TOPOLOGY: independently derived planar Boolean triangles repeat".into());}
                 n_faces=n_faces.checked_add(1).ok_or("E_LIMIT: actual planar boundary triangle extent")?;
             }
+        }
+        if witness["maximumPortableProjectionErrorMetres"].as_f64()!=Some(error){
+            return Err("E_EXPORT: independently bounded portable solid projection differs from its retained metric envelope".into());
         }
         let got_labels=rows(part,"faceLabels")?;let got_materials=rows(part,"faceMaterials")?;
         if n_faces!=indices.len()/3||got_labels.len()!=n_faces||got_materials.len()!=n_faces{
@@ -494,8 +586,8 @@ pub(in crate::owned_surface_edit) fn verify(witness:&Value,part:&Value,positions
         for (i,row) in indices.chunks_exact(3).enumerate(){
             b.charge(128,c)?;
             let rendered=[vertex(&row[0],positions.len())?,vertex(&row[1],positions.len())?,vertex(&row[2],positions.len())?];
-            let triangle=oriented([key(vec::<3>(&positions[rendered[0]])?),key(vec::<3>(&positions[rendered[1]])?),
-                key(vec::<3>(&positions[rendered[2]])?)]);
+            let triangle=oriented([metric_key(vec::<3>(&positions[rendered[0]])?),metric_key(vec::<3>(&positions[rendered[1]])?),
+                metric_key(vec::<3>(&positions[rendered[2]])?)]);
             let role=wanted.remove(&triangle).ok_or("E_EXPORT: actual decoded triangle is not an oriented original-plane boundary")?;
             if got_labels[i]!=roles[role]||got_materials[i].as_u64()!=Some(material[role]){
                 return Err("E_EXPORT: original-plane Boolean boundary lost its exact role or assigned material".into());
@@ -517,7 +609,8 @@ pub(in crate::owned_surface_edit) fn verify(witness:&Value,part:&Value,positions
         }
         Ok(json!({"state":"independently-reopened-planar-solid-boolean","checkedOriginalPlaneCells":actual.cells.len(),
             "checkedDecodedBoundaryPolygons":skin.len(),"actualOccupiedCells":occupied,"checkedOrientedTriangles":n_faces,"testedSurfacePairs":tested,
-            "actualTopology":topology,"exactWorldCoordinatesAndOriginalCellParity":true,"sourceDigests":witness["sourceDigests"]}))
+            "actualTopology":topology,"exactWorldCoordinatesAndOriginalCellParity":error==0.,
+            "boundedRationalWorldProjectionAndOriginalCellParity":true,"maximumPortableProjectionErrorMetres":error,"sourceDigests":witness["sourceDigests"]}))
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
@@ -561,6 +654,32 @@ mod fixtures{
             "surfaceRequirements":{"components":[{"component":"stock","connectedComponents":1,"boundaryLoops":0,"genusSum":0},
             {"component":"cutter","connectedComponents":1,"boundaryLoops":0,"genusSum":0}]}})
     }
+    #[test]
+    fn actual_nondyadic_solid_intersection_needs_and_observes_an_explicit_portable_error_bound()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);let mut request=request();
+        let cutter=&mut request["source"]["components"][1];
+        for p in cutter["vertices"].as_array_mut().ok_or("fixture exact rational cutter vertices")?{
+            let [x,y,z]=vec::<3>(p)?;
+            *p=json!([(x-0.5)*0.5,y*2.,z*2.]);
+        }
+        request["scope"]["boolean"]["operation"]=json!("intersection");
+        assert!(super::super::super::apply(&request,&mut b,&c).is_err());
+        request["scope"]["boolean"]["maximumPortableProjectionErrorMetres"]=json!(0.00001);
+        let result=super::super::super::apply(&request,&mut b,&c)?;
+        let part=&result["asset"]["components"][0];
+        let mut witness=result["solidBooleanWitness"].clone();witness["original"]=request["source"].clone();
+        let coords=rows(part,"vertices")?;
+        let indices=rows(part,"triangles")?.iter().flat_map(|f|f.as_array().unwrap().iter().cloned()).collect::<Vec<_>>();
+        let observed=verify(&witness,part,coords,&indices,&mut b,&c)?;
+        let error=super::super::real(&observed["maximumPortableProjectionErrorMetres"])?;
+        assert!(error>0.&&error<0.00001);
+        assert_eq!(observed["boundedRationalWorldProjectionAndOriginalCellParity"],true);
+        assert_eq!(observed["exactWorldCoordinatesAndOriginalCellParity"],false);
+        witness["maximumPortableProjectionErrorMetres"]=json!(0.0);
+        assert!(verify(&witness,part,coords,&indices,&mut b,&c).is_err());
+        Ok(())
+    }
+
     #[test]
     fn exact_oblique_original_planes_define_actual_boolean_solid_in_native_and_portable_world()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);let mut request=request();

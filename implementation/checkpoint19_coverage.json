@@ -16898,7 +16898,7 @@
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.",
-        "conclusion": "E03 binds exact oblique trims, hole-preserving and disconnected planar caps, and convex polyhedral intersections to independent decoded boundary and solid checks. Strictly contained cavities and bounded arbitrary oriented planar unions/intersections/differences are connected under exact portable coordinate admission. Rounded intersection geometry, exact preserved textured/protected retessellation, general deforming closure and broader inverse reconstruction remain open.",
+        "conclusion": "E03 binds exact oblique trims, hole-preserving and disconnected planar caps, and convex polyhedral intersections to independent decoded boundary and solid checks. Strictly contained cavities and bounded arbitrary oriented planar unions/intersections/differences are connected through exact rational arrangements with independently observed, explicitly bounded portable coordinate admission. Preserved textured/protected retessellation, general deforming closure and broader inverse reconstruction remain open.",
         "source_complete": false,
         "runtime_verified": false
       }

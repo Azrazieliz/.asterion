@@ -236,9 +236,6 @@ fn orient(parent:[Point;3],child:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<
     }
     Ok(())
 }
-pub(super) fn triangulate_owned_screen_plane(points:&[[f64;2]],b:&mut Budget,c:&AtomicBool)->Result<Vec<[usize;3]>>{
-    plane_cap::triangulate(points,b,c)
-}
 fn ordered_paths(edges:&[[u64;2]],b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     let mut next=BTreeMap::new();let mut previous=BTreeSet::new();
     for &e in edges{
