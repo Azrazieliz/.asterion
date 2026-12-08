@@ -52,6 +52,10 @@ fi
 # available locally. Never edit Cargo.lock or install dependencies here.
 cargo_flags=(--locked)
 if [[ "$profile" == phone ]]; then cargo_flags+=(--offline); fi
+if [[ "${ASTERION_PHONE_QUALIFICATION_FIXTURES:-0}" == 1 ]]; then
+ [[ "$profile" == phone ]] || { echo "Phone qualification must be built on the phone" >&2; exit 2; }
+ cargo_flags+=(--features phone-qualification-fixtures)
+fi
 # Numerical qualifications bind the actual Rust toolchain and flags as well as
 # the owned source digest. These are captured only by this future build.
 rust_build_identity=$(rustc --version --verbose)

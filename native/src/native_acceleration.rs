@@ -680,10 +680,25 @@ pub fn assemble_qualification_candidate(plan:&Value,observations:&[Value],trust:
 }
 pub fn held_out_input_digest(tensors:&[&Tensor],original_f64:&[(usize,&[f64])])->Result<String>{crate::native_acceleration_qualification::probe_digest(tensors,original_f64)}
 
+#[cfg(all(target_os="android",feature="phone-qualification-fixtures"))]
+#[path="native_acceleration_phone_fixtures.rs"]
+mod phone_fixtures;
+#[cfg(all(target_os="android",feature="phone-qualification-fixtures"))]
+pub(crate) use phone_fixtures::run as run_phone_fixtures;
+
 #[cfg(test)]
 mod source_authored_tests {
     use super::*;
     fn rule()->Rule{Rule{routes:vec![],absolute:0.0,relative:0.0,required:false,timeout_ns:1,qualified:false,boundaries:json!([])}}
+    #[test]
+    fn exact_boundary_survives_permissive_element_tolerance(){
+        let mut policy=rule();policy.absolute=1.0;policy.relative=1.0;
+        policy.boundaries=json!([{"tensor":"output","threshold":0.0,"referenceMargin":0.01}]);
+        assert!(!compare(&[0.001],&[-0.001],&policy).2);
+        assert!(!compare(&[0.002],&[0.001],&policy).2);
+        assert!(compare(&[0.2],&[0.1],&policy).2);
+        assert!(compare(&[0.0],&[0.0],&policy).2);
+    }
     #[test]
     fn strict_adjoint_comparison_does_not_hide_f64_rounding(){
         assert!(!compare64(&[1.0f32/3.0],&[1.0f64/3.0],&rule()).2);

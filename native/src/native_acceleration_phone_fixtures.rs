@@ -1,0 +1,106 @@
+//! Future phone-host-only integrated numerical fixtures. Explicit opt-in
+//! build feature, no production JNI symbol. Results are unsigned observations,
+//! not authority, deployment permission, or standalone benchmark reuse.
+use super::*;
+fn route(name:&str)->Value{json!({"backend":name,"precision":if name=="qnn-htp"{"float16"}else{"float32"}})}
+fn policy(routes:&[&str],required:bool,tolerance:f64)->Value{
+    json!({"routes":routes.iter().map(|name|route(name)).collect::<Vec<_>>(),
+        "absoluteTolerance":tolerance,"relativeTolerance":tolerance,
+        "verification":"all-output-elements","required":required,"maximumDispatchNanoseconds":30_000_000_000u64})
+}
+fn graph_policy(op:&str,routes:&[&str],required:bool)->Value{
+    let mut ops=serde_json::Map::new();ops.insert(op.into(),json!({"forward":policy(routes,required,0.004),"backward":policy(routes,required,0.004)}));
+    json!({"accelerationPolicy":{"schema":"asterion.acceleration-policy/1","operations":ops}})
+}
+fn tensor(shape:Vec<usize>,salt:usize)->Result<Tensor>{
+    let n=extent(&shape)?;Tensor::new(shape,(0..n).map(|i|(((i*17+salt*7)%13)as i32-6)as f32/32.0).collect())
+}
+fn accepted(receipt:&Value,path:&str)->bool{
+    receipt["paths"].as_array().is_some_and(|rows|rows.iter().any(|r|r["path"].as_str().is_some_and(|p|p.starts_with(path)&&p.ends_with("/0"))&&r["submittedWork"].as_u64().unwrap_or(0)>0&&r["rejectedComparisons"]==0))
+}
+fn matrix(op:&str,shapes:&[Vec<usize>],routes:&[&str],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.acceleration=State::default();b.acceleration.configure(&graph_policy(op,routes,true))?;
+    let attrs=json!({});let mut original=None;let mut expected_receipts=Vec::new();
+    for salt in [1,2,1]{
+        b.with_live_scope(|b|{
+            let scalar_count=shapes.iter().try_fold(0u64,|sum,s|Ok::<u64,Box<dyn std::error::Error>>(sum.checked_add(extent(s)? as u64).ok_or("E_LIMIT: fixture tensor extent")?))?;
+            b.reserve(scalar_count.checked_mul(32).ok_or("E_LIMIT: fixture tensors and oracles")?)?;
+            let inputs=shapes.iter().enumerate().map(|(i,s)|tensor(s.clone(),salt+i)).collect::<Result<Vec<_>>>()?;
+            let args=inputs.iter().collect::<Vec<_>>();let shape=owned_inference::primitive_shape(op,&args,&attrs)?;
+            let n=extent(&shape)?;b.reserve((n as u64).checked_mul(24).ok_or("E_LIMIT: fixture output")?)?;
+            let reference=owned_inference::primitive_reference(op,&args,&attrs,b,c)?;
+            let out=forward(op,&args,&attrs,b,c)?.ok_or("E_FIXTURE: required actual forward absent")?;
+            let mut tolerance=Rule{routes:vec![],absolute:0.004,relative:0.004,required:true,timeout_ns:1,qualified:false,boundaries:json!([])};
+            if !compare(&out.values,&reference.values,&tolerance).2{return Err("E_FIXTURE: independent forward mismatch".into());}
+            let digest=held_out_input_digest(&[&out],&[])?;
+            if salt==1{
+                if let Some(first)=&original{if first!=&digest{return Err("E_FIXTURE: changed-input reversion was stale".into());}}
+                else{original=Some(digest);}
+            }else if original.as_ref()==Some(&digest){return Err("E_FIXTURE: changed inputs returned stale output".into());}
+            let upstream=(0..n).map(|i|((i%7)as i32-3)as f64/64.0).collect::<Vec<_>>();
+            let grads=backward(op,&args,&out,&upstream,&attrs,b,c)?.ok_or("E_FIXTURE: required actual adjoints absent")?;
+            let mut expected=args.iter().map(|x|vec![0.0f64;x.values.len()]).collect::<Vec<_>>();
+            crate::owned_backward::backward_reference(op,&args,&out,&upstream,&attrs,b,c,|argument,index,value|{expected[argument][index]+=value;Ok(())})?;
+            tolerance.boundaries=json!([]);
+            if grads.len()!=expected.len()||grads.iter().zip(&expected).any(|(actual,reference)|actual.len()!=reference.len()||
+                actual.iter().zip(reference).any(|(v,z)|!v.is_finite()||(*v-*z).abs()>tolerance.absolute+tolerance.relative*z.abs())){
+                return Err("E_FIXTURE: independent adjoint mismatch".into());
+            }
+            expected_receipts.push(json!({"inputVersion":salt,"outputDigest":held_out_input_digest(&[&out],&[])?,"forwardVerified":true,"adjointsVerified":true}));Ok(())
+        })?;
+    }
+    let receipt=b.acceleration.receipt();
+    let forward_observed=routes.iter().any(|r|accepted(&receipt,&format!("{op}/forward/{r}/")));
+    let backward_observed=routes.iter().any(|r|accepted(&receipt,&format!("{op}/backward/{r}/")));
+    let cache=receipt["paths"].as_array().is_some_and(|rows|rows.iter().any(|r|r["cacheHits"].as_u64().unwrap_or(0)>0));
+    if !forward_observed||!backward_observed||!cache{return Err("E_FIXTURE: required real dispatch or graph/pipeline cache reuse missing".into());}
+    Ok(json!({"actual":receipt,"changedInputs":expected_receipts,"peakBytes":b.peak_bytes,"work":b.work}))
+}
+fn optimizer(b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.acceleration=State::default();
+    b.acceleration.configure(&json!({"accelerationPolicy":{"schema":"asterion.acceleration-policy/1","operations":{"adamw":{"update":policy(&["vulkan"],true,0.002)}}}}))?;
+    b.reserve(64<<10)?;
+    let mut w=vec![0.25f32,0.4,-0.75,0.1];let mut m=vec![0.003f64,-0.0007,0.01,-0.008];let mut v=vec![0.01f64,0.002,0.003,0.004];
+    let g=[0.03125f64,-0.0625,0.015625,0.02];let coefficients=[0.003,0.01,0.9,0.999,1e-8,0.0,0.8,0.19,0.001999];
+    let [rate,decay,beta1,beta2,epsilon,_,scale,c1,c2]=coefficients;
+    let(mut ew,mut em,mut ev)=(w.clone(),m.clone(),v.clone());
+    for i in 0..w.len(){let grad=g[i]*scale;em[i]=beta1*em[i]+(1.0-beta1)*grad;ev[i]=beta2*ev[i]+(1.0-beta2)*grad*grad;ew[i]=(ew[i]as f64*(1.0-rate*decay)-rate*(em[i]/c1)/(libm::sqrt(ev[i]/c2)+epsilon))as f32;}
+    if !adamw(&mut w,&mut m,&mut v,&g,coefficients,b,c)?||w.iter().map(|x|x.to_bits()).ne(ew.iter().map(|x|x.to_bits()))||
+        m.iter().map(|x|x.to_bits()).ne(em.iter().map(|x|x.to_bits()))||v.iter().map(|x|x.to_bits()).ne(ev.iter().map(|x|x.to_bits())){
+        return Err("E_FIXTURE: exact optimizer publication changed native state".into());
+    }
+    let receipt=b.acceleration.receipt();if !accepted(&receipt,"adamw/update/vulkan/"){return Err("E_FIXTURE: actual fused device update absent".into());}
+    Ok(json!({"actual":receipt,"exactMasterAndMoments":true}))
+}
+fn controls(mode:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let x=tensor(vec![64,64],1)?;let w=tensor(vec![64,64],2)?;let args=[&x,&w];let attrs=json!({});
+    b.reserve(128<<10)?;b.acceleration.configure(&graph_policy("linear",&["vulkan"],true))?;
+    match mode{
+        "pre-cancel"=>{c.store(true,Ordering::Release);let result=forward("linear",&args,&attrs,b,c);c.store(false,Ordering::Release);
+            if !result.is_err_and(|e|e.to_string().contains("E_CANCELLED")){return Err("E_FIXTURE: revoked work published output".into());}
+            Ok(json!({"cancelledBeforePublication":true,"actual":b.acceleration.receipt()}))},
+        "low-memory"=>{let prior=b.max_bytes;b.max_bytes=b.live_bytes+64;
+            let result=forward("linear",&args,&attrs,b,c);b.max_bytes=prior;
+            if !result.is_err_and(|e|e.to_string().contains("E_BUDGET")||e.to_string().contains("E_RESOURCE")){return Err("E_FIXTURE: low memory was not rejected".into());}
+            let next=forward("linear",&args,&attrs,b,c)?.ok_or("E_FIXTURE: recovery forward absent")?;
+            Ok(json!({"recovered":true,"shape":next.shape,"actual":b.acceleration.receipt()}))},
+        _=>Err("E_FIXTURE: unknown control case".into())
+    }
+}
+pub(crate) fn run(mode:&str,maximum:u64,work:u64)->Result<Value>{
+    if maximum<32<<20||maximum>512<<20||work==0||work>20_000_000_000{return Err("E_RESOURCE: bounded integrated fixture grant".into());}
+    let mut b=Budget::new(maximum,work);let cancelled=AtomicBool::new(false);let c=&cancelled;
+    let result=match mode{
+        "gpu-aligned"=>matrix("linear",&[vec![64,64],vec![128,64]],&["vulkan"],&mut b,c),
+        "gpu-tails-bias"=>matrix("linear",&[vec![67,11],vec![71,11],vec![71]],&["vulkan"],&mut b,c),
+        "gpu-batched"=>matrix("batch_matmul",&[vec![2,67,11],vec![2,11,71]],&["vulkan"],&mut b,c),
+        "htp-linear"=>matrix("linear",&[vec![64,64],vec![128,64]],&["qnn-htp"],&mut b,c),
+        "htp-batched"=>matrix("batch_matmul",&[vec![2,64,64],vec![2,64,64]],&["qnn-htp"],&mut b,c),
+        "heterogeneous"=>matrix("linear",&[vec![256,128],vec![192,128]],&["qnn-htp","vulkan"],&mut b,c),
+        "optimizer"=>optimizer(&mut b,c),
+        "pre-cancel"|"low-memory"=>controls(mode,&mut b,c),
+        _=>return Err("E_FIXTURE: unknown integrated phone fixture".into())
+    };
+    let value=match result{Ok(v)=>json!({"assertionsPassed":true,"observation":v}),Err(e)=>json!({"assertionsPassed":false,"error":e.to_string(),"actual":b.acceleration.receipt()})};
+    Ok(json!({"schema":"asterion.sm8850-integrated-fixture-observation/1","case":mode,"result":value,"qualified":false,"independentAuthorityRequired":true}))
+}

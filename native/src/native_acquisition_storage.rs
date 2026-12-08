@@ -360,6 +360,38 @@ mod tests{
         assert!(recovered.load_f32(&checkpoint["parameters"]["owned-parameter"]["tensor"],&mut numeric,&cancelled).is_err());
     }
     #[test]
+    fn staged_adamw_retains_exact_slots_under_smaller_than_all_active_grant(){
+        let root=tempfile::tempdir().unwrap();let cancelled=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&cancelled);
+        let shape=[(1<<20)+17];let n=shape[0];
+        let storage=Storage::open(root.path(),192<<20,None,&mut host).unwrap();
+        storage.admit_metadata(8<<20).unwrap();storage.grant(Arc::new(operative::ReadMeter::new(192<<20)),128<<20).unwrap();
+        let mut numeric=NumericBudget::new(16<<20,4_000_000_000);
+        let weight=numeric.with_live_scope(|b|storage.generate_f32(&shape,1,&mut |_|Ok(0.25),b,&cancelled)).unwrap();
+        let zero=numeric.with_live_scope(|b|storage.zero_f64(&shape,b,&cancelled)).unwrap();
+        let gradient=numeric.with_live_scope(|b|storage.save(n,8,&shape,"f64le",1,b,&cancelled,|_,raw|{raw.extend_from_slice(&0.125f64.to_le_bytes());Ok(())})).unwrap();
+        let row=json!({"tensor":weight,"first":zero,"second":zero});
+        let controls=[0.001,0.01,0.9,0.999,1e-8,0.0,0.5,0.1,0.001];
+        let next=numeric.with_live_scope(|b|storage.update_adamw(&row,&gradient,controls,b,&cancelled)).unwrap();
+        let g=0.125f64*controls[6];let m=(1.0-controls[2])*g;let v=(1.0-controls[3])*g*g;
+        let w=(0.25f64*(1.0-controls[0]*controls[1])-controls[0]*(m/controls[7])/(libm::sqrt(v/controls[8])+controls[4]))as f32;
+        for (i,(record,width,dtype)) in next.iter().zip([(4,"f32le"),(8,"f64le"),(8,"f64le")]).map(|(r,(w,d))|(r,w,d)).enumerate(){
+            storage.read(record,width,&shape,dtype,&mut numeric,&cancelled,|word|{
+                if i==0{assert_eq!(f32::from_le_bytes(word.try_into()?).to_bits(),w.to_bits());}
+                else{assert_eq!(f64::from_le_bytes(word.try_into()?).to_bits(),if i==1{m.to_bits()}else{v.to_bits()});}Ok(())
+            }).unwrap();
+        }
+        assert!(numeric.peak_bytes<20*n as u64);
+        let checkpoint=json!({"parameters":{"owned":{"tensor":next[0],"first":next[1],"second":next[2]}}});
+        storage.observed_result(&checkpoint,&mut numeric,&cancelled).unwrap();drop(storage);
+        let recovered=Storage::open(root.path(),192<<20,Some(&checkpoint),&mut host).unwrap();
+        recovered.admit_metadata(8<<20).unwrap();recovered.grant(Arc::new(operative::ReadMeter::new(192<<20)),128<<20).unwrap();
+        for key in ["tensor","first","second"]{recovered.validate_record(&checkpoint["parameters"]["owned"][key],key=="second",&mut numeric,&cancelled).unwrap();}
+        cancelled.store(true,Ordering::Release);
+        assert!(recovered.update_adamw(&checkpoint["parameters"]["owned"],&gradient,controls,&mut numeric,&cancelled).is_err());
+        cancelled.store(false,Ordering::Release);
+        for key in ["tensor","first","second"]{recovered.validate_record(&checkpoint["parameters"]["owned"][key],key=="second",&mut numeric,&cancelled).unwrap();}
+    }
+    #[test]
     fn unbound_spans_and_fabricated_acquisition_results_do_not_gain_authority(){
         let root=tempfile::tempdir().unwrap();let cancelled=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&cancelled);
         let storage=Storage::open(root.path(),1<<20,None,&mut host).unwrap();storage.admit_metadata(1<<16).unwrap();storage.grant(Arc::new(operative::ReadMeter::new(1<<20)),1<<20).unwrap();
