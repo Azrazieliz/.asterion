@@ -381,8 +381,8 @@ class ExecutableNativeConstructor:
                                     nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix"] if operation_kind=="constrained-step" else [])})
                         native_entries["spatial_render"]=prefix+"spatial-render"
                         codecs.append({"operation":native_entries["spatial_render"],"program":{"schema":"asterion.render/1","layout":"native-scene","input":"scene",
-                            "viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
-                            "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent"],["width","height","rgba","metadata","work","alpha","colorSpace"])})
+                            "collisionGeometryInput":"collisionGeometry","viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
+                            "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent","collisionGeometry"],["width","height","rgba","metadata","work","alpha","colorSpace"])})
                         native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb")
                         for name in ("apng","gif","ugoira","mov"):
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,**({"gifPolicy":gif} if name=="gif" else {}))

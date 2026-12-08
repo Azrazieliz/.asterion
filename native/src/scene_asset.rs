@@ -1054,6 +1054,61 @@ pub fn rasterize_native_scene(native:&Value,settings:&Value,width:u32,height:u32
 }
 pub(crate) fn rasterize_native_scene_observed(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
     resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64)->Result<SceneRaster>{
+    rasterize_native_scene_bound(native,settings,width,height,budget,resolve,cancel,observed,None)
+}
+
+// Enumerate the decoded, posed primitives used by the renderer, not its
+// visible fragment IDs (which cannot witness occluded/offscreen surfaces).
+// The collision compiler and renderer can accept different geometry aliases;
+// equality of an upstream scene identifier cannot replace these comparisons.
+fn bind_rendered_topology(native:&Value,rendered:&Asset,proof:&Value,c:&AtomicBool)->Result<()>{
+    if proof["schema"]!="asterion.mechanical-collision-geometry/1"||proof["frame"]!="world"||proof["positionUnit"]!="m"{
+        return Err("E_BINDING: rendered collision geometry schema or frame".into());
+    }
+    let parts=native["parts"].as_array().or_else(||native["components"].as_array()).ok_or("E_BINDING: explicitly enumerated rendered components")?;
+    let vertices=proof["vertices"].as_array().ok_or("E_BINDING: collision vertex universe")?;
+    let faces=proof["triangles"].as_array().ok_or("E_BINDING: collision triangle universe")?;
+    if parts.len()!=rendered.instances.len()||parts.is_empty(){return Err("E_BINDING: incomplete rendered component universe".into());}
+    let mut ids=BTreeSet::new();
+    let(mut vertex_base,mut face_base)=(0usize,0usize);
+    for instance in &rendered.instances{
+        check(c)?;
+        let part=parts.get(instance.mesh).ok_or("E_BINDING: rendered component index")?;
+        let id=part["id"].as_str().filter(|id|!id.is_empty()).ok_or("E_BINDING: rendered component identity")?;
+        // Renderer instance order is checked, so equal anonymous geometry in
+        // two components cannot make an omitted component appear covered.
+        if !ids.insert(id){return Err("E_BINDING: duplicate rendered component identity".into());}
+        for (index,_) in instance.geometry.positions.iter().enumerate(){
+            if index%1024==0{check(c)?;}
+            let key=vertex_base.checked_add(index).ok_or("E_LIMIT: rendered vertex index")?;
+            let row=vertices.get(key).ok_or("E_BINDING: missing rendered vertex from collision universe")?;
+            if row["source"]["component"]!=id||row["source"]["vertex"].as_u64()!=Some(index as u64){
+                return Err("E_BINDING: collision vertex does not identify the rendered component vertex".into());
+            }
+        }
+        for (index,triangle) in instance.geometry.triangles.iter().enumerate(){
+            if index%1024==0{check(c)?;}
+            let key=face_base.checked_add(index).ok_or("E_LIMIT: rendered triangle index")?;
+            let row=faces.get(key).ok_or("E_BINDING: missing rendered triangle from collision universe")?;
+            let indices=row["vertices"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: collision face arity")?;
+            if row["source"]["component"]!=id||row["source"]["triangle"].as_u64()!=Some(index as u64){
+                return Err("E_BINDING: collision triangle does not identify the rendered component face".into());
+            }
+            for (corner,local) in triangle.iter().enumerate(){
+                let global=vertex_base.checked_add(*local as usize).ok_or("E_LIMIT: rendered face corner")?;
+                if indices[corner].as_u64()!=Some(global as u64){
+                    return Err("E_BINDING: collision face differs from the actual oriented rendered face".into());
+                }
+            }
+        }
+        vertex_base=vertex_base.checked_add(instance.geometry.positions.len()).ok_or("E_LIMIT: rendered vertex universe")?;
+        face_base=face_base.checked_add(instance.geometry.triangles.len()).ok_or("E_LIMIT: rendered triangle universe")?;
+    }
+    if vertex_base!=vertices.len()||face_base!=faces.len(){return Err("E_BINDING: extra primitives outside the rendered universe".into());}
+    Ok(())
+}
+pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
+    resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,collision:Option<&Value>)->Result<SceneRaster>{
     check(cancel)?;
     if !settings["camera"].is_object()||!settings["lighting"].is_object()||!settings["background"].is_array(){return Err("E_TYPE: independent scene projection requires explicit camera, lighting and RGBA background".into());}
     let view=NativeView::from_value(settings)?;
@@ -1063,17 +1118,22 @@ pub(crate) fn rasterize_native_scene_observed(native:&Value,settings:&Value,widt
     let preparation=Cell::new(0);
     let asset=NativeAsset::from_mesh_resources_observed(native,json!({"source":"owned native scene state"}),&bounded,resolve,cancel,&preparation);
     *observed=preparation.get();let asset=asset?;
-    let fixed=fixed.checked_add(*observed).ok_or("E_LIMIT: scene preparation work")?;
+    let binding_work=if collision.is_some(){asset.asset.instances.iter().try_fold(0u64,|sum,instance|{
+        sum.checked_add(256)?.checked_add((instance.geometry.positions.len()as u64).checked_mul(96)?)?
+            .checked_add((instance.geometry.triangles.len()as u64).checked_mul(192)?)
+    }).ok_or("E_LIMIT: rendered topology binding work")?}else{0};
+    let fixed=fixed.checked_add(*observed).and_then(|n|n.checked_add(binding_work)).ok_or("E_LIMIT: scene preparation work")?;
     bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decode and raster work")?;
     check(cancel)?;*observed=fixed;
     let mut projection=0;
     let frame=asset.render_observed(width,height,&view,&bounded,cancel,per_fragment,&mut projection);
     let work=fixed.checked_add(projection).ok_or("E_LIMIT: scene total work")?;
     *observed=work;let frame=frame?;
+    if let Some(geometry)=collision{bind_rendered_topology(native,&frame.evaluated,geometry,cancel)?;}
     let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
         "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
     let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height,"view":view.value(),"faces":faces,
-        "semanticBindings":frame.evaluated.bindings,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
+        "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible;positions-not-certified"),"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
         "faceIdUncovered":u32::MAX,"renderer":"direct GGX and explicit ambient; no shadows or global illumination","work":work,
         "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});
     check(cancel)?;let Rendered{rgba,depth,ids,..}=frame.rendered;
@@ -1325,5 +1385,28 @@ mod tests{
         let tiny=Camera::new([[-1e-10,-1e-10,0.],[1e-10,1e-10,0.]],200,200,0.).unwrap();
         let a=tiny.project([-1e-10,0.,0.],[0.,0.,1.]).unwrap();let b=tiny.project([1e-10,0.,0.],[0.,0.,1.]).unwrap();
         assert!(b.xy[0]-a.xy[0]>80.,"auto fit must not impose world-unit minimum size");
+    }
+}
+
+#[cfg(test)]
+mod wp04_topology_source_tests {
+    use super::*;
+    #[test]
+    fn actual_rendered_faces_do_not_accept_omission_or_an_alternate_alias() {
+        let c=AtomicBool::new(false);
+        let mesh=json!({"components":[{
+            "id":"surface","vertices":[[0,0,0],[1,0,0],[0,1,0],[0,0,1]],
+            "triangles":[[0,1,2]],"faces":[[0,2,3]]
+        }]});
+        let asset=NativeAsset::from_mesh(&mesh,json!({}),&RenderBudget::default(),&c).unwrap();
+        let mut proof=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
+            "vertices":(0..4).map(|i|json!({"source":{"component":"surface","vertex":i}})).collect::<Vec<_>>(),
+            "triangles":[{"source":{"component":"surface","triangle":0},"vertices":[0,1,2]}]
+        });
+        assert!(bind_rendered_topology(&mesh,&asset.asset,&proof,&c).is_err());
+        proof["triangles"][0]["vertices"]=json!([0,2,3]);
+        assert!(bind_rendered_topology(&mesh,&asset.asset,&proof,&c).is_ok());
+        proof["triangles"]=json!([]);
+        assert!(bind_rendered_topology(&mesh,&asset.asset,&proof,&c).is_err());
     }
 }

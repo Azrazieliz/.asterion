@@ -241,7 +241,7 @@ def spatial_motion_program(namespace,plan,operations):
     scene=get(call("choose",decoded_scene,get(inputs,"/seed"),get(inputs,"/deterministic")),"/value")
     frame_count,height,width=plan["extent"]
     times=map_(range_(const(frame_count)),"frame",{"op":"rational","value":get(var("motion"),"/duration"),"scale":record(numerator=var("frame"),denominator=const(frame_count))})
-    rendered=map_(var("times"),"time",get(native_invocation(namespace,entries["spatial_render"],record(scene=var("animated"),extent=const([width,height]),
+    rendered=map_(var("times"),"time",get(native_invocation(namespace,entries["spatial_render"],record(scene=var("animated"),extent=const([width,height]),collisionGeometry=get(var("solved"),"/collisionGeometry"),
         view=merge(var("view"),record(time={"op":"rational","value":var("time"),"float":True},loopAnimation=get(var("motion"),"/periodic"))))),"/result"))
     values=[
         ("encoded",get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction"))),"/result")),
@@ -281,7 +281,7 @@ def spatial_motion_program(namespace,plan,operations):
         ("animated",call("motion.timeline",var("scene"),var("motion"),var("solved"),get(inputs,"/motionSources",[]))),
         ("view",branch(compare("eq",get(inputs,"/view",None),const(None)),get(var("motion"),"/view"),get(inputs,"/view"))),
         ("times",times),("rendered",rendered),
-        ("inspection_end",get(native_invocation(namespace,entries["spatial_render"],record(scene=var("animated"),extent=const([width,height]),
+        ("inspection_end",get(native_invocation(namespace,entries["spatial_render"],record(scene=var("animated"),extent=const([width,height]),collisionGeometry=get(var("solved"),"/collisionGeometry"),
             view=merge(var("view"),record(time={"op":"rational","value":get(var("motion"),"/duration"),"float":True},loopAnimation=const(False))))),"/result")),
         ("motion_verification",call("motion.verify.spatial",var("scene"),var("motion"),var("solved"),var("observations"),
             record(start=get(at(var("rendered"),const(0)),"/rgba"),end=get(var("inspection_end"),"/rgba")),

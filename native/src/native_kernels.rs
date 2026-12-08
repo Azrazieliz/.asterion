@@ -248,7 +248,11 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             crate::native_session::read_resource(source,info,0,bytes,&mut reads)
         };
         let mut scene_work=0;
-        let raster=crate::scene_asset::rasterize_native_scene_observed(scene,view,extent[0],extent[1],&render,&resolve,cancelled,&mut scene_work);
+        let collision=program.get("collisionGeometryInput").map(|_|->Result<&Value>{
+            let role=operative::field(program,"collisionGeometryInput")?;
+            q["inputs"].get(role).filter(|v|v.is_object()).ok_or_else(||"E_BINDING: required rendered collision geometry is absent".into())
+        }).transpose()?;
+        let raster=crate::scene_asset::rasterize_native_scene_bound(scene,view,extent[0],extent[1],&render,&resolve,cancelled,&mut scene_work,collision);
         let read_receipt=reads.borrow();budget.record_observed(read_receipt.work,read_receipt.read_bytes,read_receipt.read_meter().is_some())?;drop(read_receipt);
         budget.record_observed(scene_work,0,true)?;
         let raster=raster?;budget.charge(projection_work,0)?;

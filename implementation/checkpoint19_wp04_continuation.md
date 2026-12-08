@@ -14,11 +14,17 @@ continuation. No other branch is merged or changed.
   explicitly tested or pruned by a certified swept box. See
   `native/src/owned_mechanics_collision.rs` and its authored regression source.
 
+- E04's native animation render and separate terminal-frame inspection now
+  require the collision geometry and compare every decoded, posed renderer
+  primitive (including entirely occluded ones) and original oriented index
+  against its collision counterpart. Binding is fail-closed for omission,
+  extra or substituted topology. This is indexed topology only, not a proof
+  of matching coordinates, surfaces between samples, contact, or GLB export.
+
 ## Open entry points
 
-- ASRC-008 remains open: bind the collision input and all proof cells to an
-  independently enumerated renderer/export surface universe and continuous
-  receiver trajectory; derive required contact and joint observations rather
+- ASRC-008 remains open: extend independent rendered topology binding to
+  evaluated positions, the continuous receiver trajectory and export surfaces; derive required contact and joint observations rather
   than trusting a producer's declared predicate. Start at
   `native/src/scene_asset.rs`, `native/src/scene_dynamic.rs`,
   `native/src/owned_surface_export.rs` and `asterion/owned/motion_native.py`.
