@@ -598,7 +598,17 @@ fn request_encoded_locked(host:&Host,state:&mut State,bytes:&[u8],transfer_copie
     let requested_memory=requested.as_ref().map(|grant|grant.memory_bytes.checked_sub(input)
         .ok_or("E_RESOURCE_EXHAUSTED: requested FFI memory grant")).transpose()?;
     let _envelope=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(input)?),HostSession::Legacy(_)=>None};
+    let collection_step=q["method"]=="nativeCollection"&&q["operation"]=="advance";
+    if collection_step&&(output<1024||parse_limits(&state)?.memory_bytes.min(requested_memory.unwrap_or(u64::MAX))<32<<10){
+        return Err("E_RESOURCE_EXHAUSTED: stage checkpoint receipt policy".into());
+    }
     let result=request_locked(host,state,&q,input_work.checked_add(reply_work).ok_or("E_LIMIT: host wire work")?,true)?;
+    let durable=collection_step&&result["checkpointDurable"]==true&&result["checkpoint"].as_str().is_some_and(|digest|
+        digest.len()==64&&digest.bytes().all(|byte|byte.is_ascii_hexdigit()));
+    // A canceled response must not erase the identity of an already
+    // retained collection checkpoint. No additional operation is promoted.
+    let reporting=AtomicBool::new(false);
+    let response_cancel=if durable{&reporting}else{host.cancel.as_ref()};
     let available=match &state.session{
         HostSession::Native(_)=>parse_limits(state)?.memory_bytes,
         HostSession::Legacy(_)=>limits.memory_bytes.checked_sub(input).ok_or("E_RESOURCE_EXHAUSTED: host retained input")?,
@@ -606,14 +616,14 @@ fn request_encoded_locked(host:&Host,state:&mut State,bytes:&[u8],transfer_copie
     let tree=crate::native_program::value_bytes(&result,available,0)?;
     let available=available.checked_sub(tree).and_then(|size|size.checked_sub(4096)).ok_or("E_RESOURCE_EXHAUSTED: host response tree and serialization scratch")?;
     let maximum=(available/transfer_copies).min(output);
-    let extent=count_json(&result,maximum,&host.cancel)?;
+    let extent=count_json(&result,maximum,response_cancel)?;
     // The extra JNI input amount remains charged until the Java copy returns.
     // It is already charged by the envelope during serialization; split the
     // accounting at the lock boundary rather than reserving it twice.
     let transfer=(extent as u64).checked_mul(transfer_copies).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: FFI reply copy extent")?;
     let _tree=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(tree)?),HostSession::Legacy(_)=>None};
     let mut held=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(transfer)?),HostSession::Legacy(_)=>None};
-    let bytes=encode_json(&result,extent,&host.cancel)?;
+    let bytes=encode_json(&result,extent,response_cancel)?;
     drop(result);drop(q);drop(_tree);
     if transfer_copies==1{if let Some(token)=&mut held{token.shrink(extent as u64+256)?;}}
     let mut input_held=_envelope;

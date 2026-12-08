@@ -269,3 +269,7 @@ The compatibility host no longer invokes a whole VACUUM INTO behind a nominal co
 ### Android framework metadata workspace and compilation boundary
 
 The Asterion-owned disposable metadata store reserves its platform pager/cursor workspace before opening and holds it through actual close. It constrains the statement cache and disables mapped pages, and admits indexed source JSON payloads before moving them into a Java cursor and allocating the projection. Android JNI modules are explicitly Android-only; portable native builds do not resolve target-gated JNI ledger functions. The implementation is in Asterion only, not the Nexus repository. No SQLite or Android operation was run.
+
+### Collection child budgets and durable checkpoint reporting
+
+A collection item now uses the live bounded child read meter before I/O, accounts simultaneous captured/source/worker state, and settles observed work and bytes even after revocation. Failed attempts retain their observed prefix in the journal and use only already available cleanup grants. Once a checkpoint actually commits, a failed index refresh or rich report returns its exact durable checkpoint and task IDs rather than implying the stage did not run. The ordinary C/JNI wire admits that reporting path before dispatch. No collection task ran.

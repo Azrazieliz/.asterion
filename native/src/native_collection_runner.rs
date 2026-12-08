@@ -27,16 +27,23 @@ impl Admission for CollectionAdmission{
     fn validate(&self,spec:&TaskSpec,prior:Option<&Checkpoint>,b:&mut Budget<'_>)->Result<()>{
         if spec.continuation_protocol.as_deref()!=Some(tasks::HOST_COLLECTION_PROTOCOL)||spec.entry.namespace!=self.owner||spec.entry.revision!=self.revision||
             spec.context["collection"]["run"]!=self.run||spec.context["collection"]["scope"]!=self.scope||spec.context["collection"]["job"]!=spec.id||
-            spec.context["collection"]["requestDigest"]!=operative::digest("native-creator-work-request",&spec.request)?{
+            spec.context["collection"]["requestDigest"].as_str().is_none(){
             return Err("E_PERMISSION: collection task is outside this exact host/source continuation authority".into());
         }
-        let mut body=serde_json::to_value(spec)?;body["context"]["hostAuthority"]=Value::Null;
-        let admitted=verify(&spec.context["hostAuthority"],&self.owner,"native-collection-task",&self.trust,b)?;
-        if admitted!=body{return Err("E_INTEGRITY: the host collection task differs from its authenticated work item".into());}
-        let native=self.native(spec)?;let mut inference=spec.clone();inference.continuation_protocol=None;
-        // The constructor still owns and authenticates its actual executable
-        // closure. Only this host coordinator owns the inter-phase journal.
-        native.validate(&inference,prior,b)
+        let extent=spec.resident_bytes()?.checked_mul(4).and_then(|n|n.checked_add(65536))
+            .ok_or("E_LIMIT: collection admission source projections")?;
+        let scratch=b.limits.memory_bytes.checked_sub(extent).ok_or("E_RESOURCE_EXHAUSTED: collection admission and retained task")?;
+        b.charge(extent.div_ceil(32)+1,0)?;
+        b.with_memory_cap(scratch,|b|{
+            if spec.context["collection"]["requestDigest"]!=operative::digest("native-creator-work-request",&spec.request)?{
+                return Err("E_INTEGRITY: captured collection construction request digest".into());
+            }
+            let mut body=serde_json::to_value(spec)?;body["context"]["hostAuthority"]=Value::Null;
+            let admitted=verify(&spec.context["hostAuthority"],&self.owner,"native-collection-task",&self.trust,b)?;
+            if admitted!=body{return Err("E_INTEGRITY: the host collection task differs from its authenticated work item".into());}
+            let native=self.native(spec)?;let mut inference=spec.clone();inference.continuation_protocol=None;
+            native.validate(&inference,prior,b)
+        })
     }
     fn rebase(&self,_previous:&TaskSpec,_checkpoint:&Checkpoint,_next:&TaskSpec,_b:&mut Budget<'_>)->Result<()>{
         Err("E_REBASE_REQUIRED: changed collection facts/policy require a fresh immutable run and independent re-admission".into())
@@ -109,43 +116,81 @@ impl NativeSession{
             journal.abandon(&lease,&json!({"error":"The next native collection stage needs its complete execution and persistence resource slices."}),b)?;
             return Err("E_RESOURCE_EXHAUSTED: complete collection stage and durable persistence grant required".into());
         }
-        let memory=lease.call.host_resident_bytes()?;let _captured=self.reserve_external(memory)?;
+        // A stage checkpoint can become durable before its index is refreshed.
+        // Leave this much memory/output available for its exact compact receipt.
+        const REPORT_MEMORY:u64=16<<10;
+        if b.limits.output_bytes.saturating_sub(b.output_bytes)<1024||b.limits.memory_bytes<REPORT_MEMORY{
+            return Err("E_RESOURCE_EXHAUSTED: exact collection checkpoint receipt".into());
+        }
+        let memory=lease.call.host_resident_bytes()?;
+        let mut limits=resources.limits();
+        limits.memory_bytes=limits.memory_bytes.min(b.limits.memory_bytes).checked_sub(memory)
+            .and_then(|bytes|bytes.checked_sub(REPORT_MEMORY)).filter(|n|*n>=16<<20)
+            .ok_or("E_RESOURCE_EXHAUSTED: actual task state and collection worker memory")?;
+        b.charge(128,0)?;
+        let _captured=self.reserve_external(memory)?;
+        limits.memory_bytes=limits.memory_bytes.min(self.available_memory()?);
+        limits.depth=limits.depth.min(b.limits.depth);
+        limits.branches=limits.branches.min(b.limits.branches.saturating_sub(b.branches));
+        let shared=b.read_meter().is_some();
+        let reads=b.nested_read_meter(limits.read_bytes);
         let stage_cancel=Arc::new(AtomicBool::new(cancel.load(std::sync::atomic::Ordering::Acquire)));
-        let clock=tasks::StageClock::start()?;let mut watchdog=tasks::Watchdog::start(PathBuf::from(operative::field(configuration,"journal")?),&lease.call,cancel.clone(),stage_cancel.clone())?;
-        let mut limits=resources.limits();limits.memory_bytes=limits.memory_bytes.min(self.available_memory()?).min(b.limits.memory_bytes).checked_sub(memory)
-            .filter(|bytes|*bytes>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: actual task state and collection worker memory")?;
-        let mut local=Budget::new(limits,&stage_cancel);
+        let clock=tasks::StageClock::start()?;
+        let mut watchdog=tasks::Watchdog::start(PathBuf::from(operative::field(configuration,"journal")?),&lease.call,cancel.clone(),stage_cancel.clone())?;
+        let mut local=Budget::with_reads(limits,&stage_cancel,reads.clone());
         let executed=(||->Result<StageOutcome>{
             journal.validate_claim(&lease.call,&mut local)?;
             let state=self.collection_stage(configuration,journal,&lease.call,&mut local,&stage_cancel)?;
             journal.validate_claim(&lease.call,&mut local)?;
             let phase=operative::field(&state,"phase")?.to_owned();let status=outcome_status(&state);
+            let state_extent=crate::native_program::value_bytes(&state,local.limits.memory_bytes,0)?;
+            local.charge(state_extent.div_ceil(16)+1,0)?;
             let body=json!({"task":lease.call.spec.id,"spec":lease.call.spec_digest,"stage":lease.call.stage,"fence":lease.call.fence,"idempotenceKey":lease.call.idempotence_key,
                 "phase":phase,"stateDigest":operative::digest("native-collection-stage-state",&state)?,"actualResources":local.receipt(),
                 "hostOrchestration":true,"fileOwnedConstructor":lease.call.spec.entry,"domainCompetenceSuppliedByHost":false});
             let receipt=sign(self.signing.as_ref().ok_or("E_AUTHORITY: actual collection stage owner")?,"native-collection-stage",&body,&mut local)?;
             Ok(StageOutcome{status,phase:phase.clone(),native_state:state,continuation:json!({"protocol":tasks::HOST_COLLECTION_PROTOCOL,"job":lease.call.spec.id,"phase":phase}),
-                streams:lease.call.advanced_streams("collection")?,outputs:vec![],retained_artifacts:BTreeSet::new(),receipt,pure:false,work:local.work,read_bytes:local.read_bytes})
+                streams:lease.call.advanced_streams("collection")?,outputs:vec![],retained_artifacts:BTreeSet::new(),receipt,pure:false,work:local.work,read_bytes:reads.used()})
         })();
         let timing=clock.elapsed();watchdog.stop();
-        if executed.is_err(){local.work=local.limits.work;local.read_bytes=local.limits.read_bytes;local.output_bytes=local.limits.output_bytes;local.branches=local.limits.branches;}
-        settle(&local,b)?;
+        local.read_bytes=reads.used();
+        settle(&local,b,shared)?;
+        let observation=tasks::AttemptObservation{work:Some(local.work),read_bytes:Some(local.read_bytes),output_bytes:Some(local.output_bytes),
+            timing:timing.as_ref().ok().cloned(),complete_execution:executed.is_ok()};
         let completed=match executed{
-            Ok(outcome)if !stage_cancel.load(std::sync::atomic::Ordering::Acquire)=>journal.complete(&lease,outcome,timing?,&admission,b),
+            Ok(outcome)if !stage_cancel.load(std::sync::atomic::Ordering::Acquire)=>match timing{
+                Ok(timing)=>journal.complete(&lease,outcome,timing,&admission,b),Err(error)=>Err(error),
+            },
             Ok(_)=>Err(watchdog.reason().unwrap_or_else(||"E_CANCELLED: bounded collection stage".into()).into()),
             Err(error)=>Err(error),
         };
         let state=match completed{
             Ok(state)=>state,
             Err(error)=>{
-                let stopped=journal.abandon(&lease,&json!({"error":error.to_string(),"actualNativePublication":"reconciled from exact Creator/CAS state on recovery","uncheckpointedClaimsAccepted":false}),b)?;
-                let mut result=json!({"protocol":"asterion.native-collection/1","run":run_id,"task":stopped.id,"identity":task_body(&lease.call.spec)["identity"],"status":stopped.status,
-                    "phase":"interrupted","reason":error.to_string(),"advanced":false,"populationComplete":false});b.output(&result)?;result["budget"]=b.receipt();return Ok(result);
+                let mut limits=b.limits.clone();
+                limits.work=limits.work.saturating_sub(b.work);limits.read_bytes=limits.read_bytes.saturating_sub(b.read_bytes);
+                limits.output_bytes=limits.output_bytes.saturating_sub(b.output_bytes);limits.branches=limits.branches.saturating_sub(b.branches);
+                let still_cleanup=AtomicBool::new(false);
+                let mut cleanup=Budget::with_reads(limits,&still_cleanup,b.nested_read_meter(b.limits.read_bytes.saturating_sub(b.read_bytes)));
+                let stopped=journal.abandon_observed(&lease,&json!({"error":error.to_string(),"actualNativePublication":"reconciled from exact Creator/CAS state on recovery","uncheckpointedClaimsAccepted":false}),&observation,&mut cleanup);
+                settle(&cleanup,b,shared)?;
+                let stopped=stopped.map_err(|cause|format!("E_PENDING: collection interruption requires exact task recovery ({error}; {cause})"))?;
+                let result=json!({"protocol":"asterion.native-collection/1","run":run_id,"task":stopped.id,"identity":task_body(&lease.call.spec)["identity"],"status":stopped.status,
+                    "phase":"interrupted","reason":error.to_string(),"advanced":false,"populationComplete":false,"budget":b.receipt()});
+                return Ok(result);
             }
         };
-        self.collection_finish_entry(configuration,journal,&state.id,b)?;
-        let mut result=json!({"protocol":"asterion.native-collection/1","run":run_id,"task":state.id,"identity":task_body(&lease.call.spec)["identity"],"status":state.status,"stage":state.stage,
-            "phase":journal.historical_checkpoint(&state.id,None,b)?.1.phase,"advanced":true,"populationComplete":false});b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+        let deferred=||json!({"protocol":"asterion.native-collection/1","run":run_id,"task":state.id,"identity":task_body(&lease.call.spec)["identity"],
+            "status":state.status,"stage":state.stage,"checkpoint":state.checkpoint,"checkpointDurable":true,
+            "phase":"checkpoint-retained","reportDeferred":true,"advanced":true,"populationComplete":false});
+        let rich=(||->Result<Value>{
+            self.collection_finish_entry(configuration,journal,&state.id,b)?;
+            let mut result=json!({"protocol":"asterion.native-collection/1","run":run_id,"task":state.id,"identity":task_body(&lease.call.spec)["identity"],
+                "status":state.status,"stage":state.stage,"checkpoint":state.checkpoint,"checkpointDurable":true,
+                "phase":journal.historical_checkpoint(&state.id,None,b)?.1.phase,"advanced":true,"populationComplete":false});
+            b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+        })();
+        match rich{Ok(value)=>Ok(value),Err(_)=>Ok(deferred())}
     }
 
     fn collection_creator_state(&self,spec:&TaskSpec,b:&mut Budget<'_>)->Result<Value>{
@@ -161,6 +206,9 @@ impl NativeSession{
             self.collection_cleanup(&context["construction"],job,b)?;let mut state=state;state["phase"]=json!("complete");return Ok(state);
         }
         let(mut worker,_memory)=self.collection_worker(configuration,&call.spec,b)?;
+        let free=b.limits.memory_bytes.checked_sub(worker.resident_bytes()?)
+            .ok_or("E_RESOURCE_EXHAUSTED: collection worker and caller workspace")?;
+        b.with_memory_cap(free,|b|{
         if call.prior.phase=="association"{
             let actual=worker.creator(&json!({"operation":"inspect","job":job}),b,cancel.clone())?;
             if actual["published"]!=true||actual["phase"]!="complete"{return Err("E_INCOMPLETE: actual collection file is not independently admitted and published".into());}
@@ -176,7 +224,9 @@ impl NativeSession{
         }else{worker.creator(&request,b,cancel.clone())?};
         let phase=if result["phase"]=="complete"{"association"}else if result["phase"]=="rejected"{"rejected"}else if result["phase"]=="cancelled"{"conflict"}else{operative::field(&result,"phase")?};
         Ok(json!({"phase":phase,"creator":result,"originalSourceAccess":"actual bounded native source capabilities"}))
+        })
     }
+
     fn collection_associate(&self,configuration:&Value,journal:&mut Journal,call:&StageCall,worker:&mut NativeSession,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let context=task_body(&call.spec);let construction=&context["construction"];creator::admitted(state,&construction["evaluator"])?;
         let published=&state["publication"];if published["published"]!=true||published["revision"]!=state["candidate"]["revision"]{return Err("E_INCOMPLETE: canonical association requires the actual independently published candidate".into());}

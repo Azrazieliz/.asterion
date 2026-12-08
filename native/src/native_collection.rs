@@ -34,10 +34,13 @@ fn construction_facts(row:&Value)->Result<Value>{
 }
 fn trust_value(trust:&TrustedKeys)->Value{json!({"trustedKeys":trust.keys.iter().map(|(owner,keys)|(owner.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
     "revokedKeys":trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>(),"minimumEpochs":trust.minimum_epoch.iter().map(|(owner,epoch)|(owner.to_string(),*epoch)).collect::<BTreeMap<_,_>>()})}
-fn settle(local:&Budget<'_>,outer:&mut Budget<'_>)->Result<()>{
-    outer.charge(local.work,local.read_bytes)?;
-    outer.output_bytes=outer.output_bytes.checked_add(local.output_bytes).filter(|used|*used<=outer.limits.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: accumulated collection retained output")?;
-    outer.branches=outer.branches.checked_add(local.branches).filter(|used|*used<=outer.limits.branches).ok_or("E_RESOURCE_EXHAUSTED: accumulated collection branches")?;Ok(())
+fn settle(local:&Budget<'_>,outer:&mut Budget<'_>,shared_reads:bool)->Result<()>{
+    let output=outer.output_bytes.checked_add(local.output_bytes).filter(|used|*used<=outer.limits.output_bytes)
+        .ok_or("E_RESOURCE_EXHAUSTED: accumulated collection retained output")?;
+    let branches=outer.branches.checked_add(local.branches).filter(|used|*used<=outer.limits.branches)
+        .ok_or("E_RESOURCE_EXHAUSTED: accumulated collection branches")?;
+    outer.record_observed(local.work,local.read_bytes,shared_reads)?;
+    outer.output_bytes=output;outer.branches=branches;Ok(())
 }
 
 impl NativeSession{
