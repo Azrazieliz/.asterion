@@ -716,6 +716,13 @@ continuation. No other branch is merged or changed.
   `native/src/owned_surface_topology_edit.rs`. General nonplanar remeshing
   and independent posed equivalence remain open. Source fixture not run.
 
+- K01 landmark reconstruction can now refine the actual fit-only perspective
+  residual with bounded analytic damped iterations and independently observe
+  held-out views. Its undamped local precision is checked separately from
+  numerical damping; unsupported requested metric resolution withholds the
+  point. Conditional fixed-camera sensitivity is not global truth or empirical
+  calibration. See `native/src/owned_character_triangulation.rs`; fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

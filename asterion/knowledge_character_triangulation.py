@@ -57,5 +57,23 @@ def install_metric_triangulation(assembly,character,authorized):
         if value<=0 or key=="minimumRelativePivot" and value>=1:
             fail("invalid_character_triangulation","Metric correspondence needs actual rank, depth and verification tolerances")
         policy[key]=value
+    if source.get("reprojection") is not None:
+        declared=source["reprojection"]
+        if not isinstance(declared,dict) or declared.get("schema")!="asterion.character-geometric-reprojection-policy/1":
+            fail("invalid_character_triangulation","A nonlinear metric fit requires its owned calibrated reprojection profile")
+        geometry={}
+        for key in ("maximumIterations","maximumBacktracks"):
+            value=declared.get(key)
+            if type(value) is not int or value<=0:
+                fail("invalid_character_triangulation","The nonlinear solve needs explicit iteration and line-search bounds")
+            geometry[key]=value
+        for key in ("huberRadiusSigma","relativeDamping","minimumStepMetres","maximumStepMetres","maximumConditionalStdMetres"):
+            value=finite(declared.get(key))
+            if value<=0 or key=="relativeDamping" and value>=1:
+                fail("invalid_character_triangulation","Metric step control, Huber scale and uncertainty must be calibrated")
+            geometry[key]=value
+        if geometry["maximumStepMetres"]<=geometry["minimumStepMetres"]:
+            fail("invalid_character_triangulation","A metric trust step must extend beyond the declared numerical resolution")
+        policy["reprojection"]=geometry
     assembly.program("character.surface.triangulate-landmarks",triangulation_program(policy,pins),
         ordinary_contract("character","surface-triangulate-landmarks",["request"],["state","landmarks","diagnostics","canonicalMutation"]))
