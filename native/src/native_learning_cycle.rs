@@ -53,6 +53,94 @@ impl Work{
         verify_statement(trust,owner,"learning-cycle-state",&envelope["body"],&envelope["proof"])?;
         Ok(Some(envelope["body"].clone()))
     }
+    /// An explicitly granted host retention policy may retire old numerical
+    /// checkpoint payloads, not signed state envelopes or accepted revisions.
+    /// No implicit history deletion: absent policy preserves all generations.
+    /// Called only under the existing exclusive Work lock after CURRENT was
+    /// independently verified. Prove the complete live set before deleting
+    /// any canonical span. Always preserve CURRENT and at least one previous
+    /// numerical generation, including equal-sequence signed snapshots.
+    fn reclaim_acquisition_history(&self,current:&Value,configuration:&Value,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<()> {
+        let Some(policy)=configuration.get("acquisitionRollbackGenerations")else{return Ok(())};
+        let generations=usize::try_from(policy.as_u64().filter(|n|(2..=16).contains(n)).ok_or("E_RESOURCE: explicit numerical rollback generation count 2..16")?)?;
+        if !current["acquisitionCheckpoint"].is_object(){return Ok(());}
+        let owner=operative::field(current,"owner")?;let sequence=current["sequence"].as_u64().ok_or("E_INTEGRITY: signed learning sequence")?;
+        let mut protected=BTreeSet::<String>::new();
+        let mut history=BTreeMap::<u64,BTreeSet<String>>::new();let mut scanned=0u64;let mut index_bytes=0u64;
+        let index_limit=b.limits.memory_bytes/8;
+        fn collect(root:&Path,value:&Value,out:&mut BTreeSet<String>,index:&mut u64,limit:u64,b:&mut Budget<'_>,depth:usize)->Result<()>{
+            b.branch()?;if depth>128{return Err("E_LIMIT: historical acquisition reference depth".into());}
+            if let Some(fields)=value.as_object(){
+                if fields.contains_key("sha256")&&fields.contains_key("nativeDigest")&&fields.contains_key("bytes"){
+                    acquisition_storage::span_path(root,value)?;
+                    let sha=operative::field(value,"sha256")?;
+                    if !out.contains(sha){
+                        *index=index.checked_add(256).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: bounded history reference index")?;
+                        out.insert(sha.to_owned());
+                    }
+                    return Ok(());
+                }
+                for v in fields.values(){collect(root,v,out,index,limit,b,depth+1)?;}
+            }else if let Some(rows)=value.as_array(){for v in rows{collect(root,v,out,index,limit,b,depth+1)?;}}
+            Ok(())
+        }
+        // Keep CURRENT regardless of any duplicate or interrupted publication.
+        collect(&self.root,current,&mut protected,&mut index_bytes,index_limit,b,0)?;
+        for entry in std::fs::read_dir(&self.root)?{
+            b.branch()?;scanned+=1;if scanned>100_000{return Err("E_RESOURCE_EXHAUSTED: historical learning-work entries".into());}
+            let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected learning work entry".into());}
+            let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: learning history file name")?;
+            let Some(pin)=name.strip_prefix("state-").and_then(|n|n.strip_suffix(".json"))else{continue};
+            Digest::from_str(pin)?;let envelope=operative::transactions::read_json_bounded(&entry.path(),self.maximum,b)?;
+            let extent=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
+            if extent>b.limits.memory_bytes.saturating_sub(index_bytes)/4{return Err("E_RESOURCE_EXHAUSTED: historical state verification workspace".into());}
+            b.charge(extent.checked_mul(4).and_then(|n|n.checked_add(6_400_000)).ok_or("E_LIMIT: authenticated history work")?,0)?;
+            let body=&envelope["body"];
+            if operative::digest("learning-cycle-envelope",&envelope)?!=pin||body["owner"]!=owner||body["id"]!=current["id"]||
+                body["requestDigest"]!=current["requestDigest"]||body["planDigest"]!=current["planDigest"]{
+                return Err("E_INTEGRITY: history changed; no numerical spans may be retired".into());
+            }
+            verify_statement(trust,owner,"learning-cycle-state",body,&envelope["proof"])?;
+            let old_sequence=body["sequence"].as_u64().ok_or("E_INTEGRITY: historical sequence")?;
+            // Any other candidate, materialization, evidence or authority
+            // reference is preserved even in an older signed envelope.
+            for (field,v) in body.as_object().ok_or("E_INTEGRITY: historical body")?{
+                if field!="acquisitionCheckpoint"{collect(&self.root,v,&mut protected,&mut index_bytes,index_limit,b,0)?;}
+            }
+            let cp=&body["acquisitionCheckpoint"];
+            if !cp.is_object(){continue;}
+            if old_sequence>sequence{
+                // A signed envelope may have survived an interrupted CURRENT
+                // update. Preserve it; it cannot replace a committed generation.
+                collect(&self.root,cp,&mut protected,&mut index_bytes,index_limit,b,0)?;continue;
+            }
+            let oldest=history.keys().next().copied();
+            if history.len()>=generations&&oldest.is_some_and(|n|old_sequence<n){continue;}
+            collect(&self.root,cp,history.entry(old_sequence).or_default(),&mut index_bytes,index_limit,b,0)?;
+            if history.len()>generations{
+                let key=*history.keys().next().ok_or("E_INVARIANT: rollback generation index")?;
+                let retired=history.remove(&key).ok_or("E_INVARIANT: rollback generation")?;
+                index_bytes=index_bytes.checked_sub((retired.len()as u64)*256).ok_or("E_INVARIANT: rollback reference accounting")?;
+            }
+        }
+        for references in history.values(){
+            for sha in references{b.branch()?;if !protected.contains(sha){
+                index_bytes=index_bytes.checked_add(256).filter(|n|*n<=index_limit).ok_or("E_RESOURCE_EXHAUSTED: merged rollback index")?;
+                protected.insert(sha.clone());
+            }}
+        }
+        // Every live reference from every protected generation is identified.
+        // Old signed metadata remains readable; only retired numeric payloads
+        // are removed. A failure during deletion still leaves protected roots.
+        for entry in std::fs::read_dir(&self.root)?{
+            b.branch()?;let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected learning work entry".into());}
+            let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: learning history file name")?;
+            let Some(sha)=name.strip_prefix("acquisition-span-")else{continue};
+            if Digest::from_str(sha)?.to_string()!=sha{return Err("E_INTEGRITY: historical span name".into());}
+            if !protected.contains(sha){std::fs::remove_file(entry.path())?;}
+        }
+        File::open(&self.root)?.sync_all()?;Ok(())
+    }
     pub(super) fn save(&self,state:&mut Value,key:&ed25519_dalek::SigningKey,_configuration:&Value,b:&mut Budget<'_>)->Result<()> {
         b.check()?;
         let held=crate::native_program::value_bytes(state,b.limits.memory_bytes,0)?;
@@ -281,13 +369,15 @@ impl NativeSession{
                 if configuration["acquisitionAuthorized"]!=true{state["pending"]=json!("Future acquisition requires its separately granted execution authority.");return Ok(())}
                 let public=json!({"proposal":state["proposal"],"owner":state["owner"],"baseline":state["baseline"],"episodes":state["episodes"]});
                 let inputs=bind(&acquisition["inputs"],&public,b,0)?;
+                work.reclaim_acquisition_history(state,configuration,&self.trust,b)?;
                 let checkpoint=state.get("acquisitionCheckpoint").filter(|value|!value.is_null());
                 let storage=Arc::new(acquisition_storage::Storage::open(&work.root,work.storage,checkpoint,b)?);
                 let outcome=self.invoke_owned_acquisition(&json!({"operation":operation,"revision":state["baseline"],"inputs":inputs,"seed":acquisition["seed"]}),
                     &state["episodes"],checkpoint,storage,b,cancel)?;
                 if outcome["result"]["complete"]==false{
                     state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();
-                    state["acquisitionProgress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"last":outcome["result"]["last"],"receipt":outcome["receipt"]});
+                    state["acquisitionProgress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"last":outcome["result"]["last"],"receipt":outcome["receipt"],
+                        "numericalRollbackGenerations":configuration["acquisitionRollbackGenerations"],"retiredPayloadPolicy":if configuration.get("acquisitionRollbackGenerations").is_some(){"explicit-host-retention; signed envelopes preserved"}else{"preserve-all-generations"}});
                     state["pending"]=json!("Actual owned parameter acquisition has a durable bounded continuation.");return Ok(());
                 }
                 if outcome["result"]["sourceRevision"]!=state["baseline"]||outcome["result"]["canonicalWrite"]!=false||
