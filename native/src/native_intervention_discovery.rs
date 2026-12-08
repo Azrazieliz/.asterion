@@ -111,6 +111,8 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
             b.charge(path.len()as u64+1,0)?;observe.insert(path);
         }
     }
+    let aligned=policy.get("observeParameters").map(super::intervention_learning::observation_catalog).transpose()?.unwrap_or_default();
+    if aligned.keys().any(|path|!observe.contains(path)){return Err("E_SCOPE: authored semantic observations must be selected by the actual observed path frontier".into());}
     let seed=&rows[count-1]["seed"];
     if seed.is_null(){return Err("E_EVIDENCE: intervention seed is absent".into());}
     for(mask,row)in rows.iter().enumerate(){
@@ -126,9 +128,9 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
         b.charge(super::value_bytes(row,cap,0)?.div_ceil(8)+1,0)?;
         row_digests.push(operative::digest("native-intervention-discovery/row-v1",row)?);
     }
-    let lattice_digest=operative::digest("native-intervention-discovery/lattice-v1",&json!({
-        "concepts":concepts,"seed":seed,"rowDigests":row_digests,"declared":declared,"observePaths":observe
-    }))?;
+    let mut lattice_binding=json!({"concepts":concepts,"seed":seed,"rowDigests":row_digests,"declared":declared,"observePaths":observe});
+    if !aligned.is_empty(){lattice_binding["observeParameters"]=policy["observeParameters"].clone();}
+    let lattice_digest=operative::digest("native-intervention-discovery/lattice-v1",&lattice_binding)?;
     if after.is_some()&&policy["latticeDigest"]!=lattice_digest{
         return Err("E_INTEGRITY: variable discovery continuation changed its actual observation lattice".into());
     }
@@ -143,7 +145,8 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
         let mut numeric=Vec::with_capacity(count);
         let mut first:Option<(&Value,&Value)>=None;
         let mut same_scope=true;let mut changed=false;let mut support=0usize;let mut unavailable=0usize;
-        let mut direct_change=Vec::new();
+        let mut direct_change=Vec::new();let parameter=aligned.get(path.as_str()).copied();
+        let mut alignment_digest=None;let mut first_projected=None;
         // Non-scalar structures are compared exactly as whole values, never
         // by guessed alignment of different arrays or inferred identities.
         let mut digests=Vec::with_capacity(count);
@@ -151,14 +154,30 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
             if !observed(row){presence.push(None);numeric.push(None);digests.push(None);unavailable+=1;continue;}
             let root=&row["native"];
             if let Some(value)=value_at(root,path){
-                presence.push(Some(1.0));numeric.push(number(value));support+=1;
+                presence.push(Some(1.0));support+=1;
+                // When a correspondence is authored, compare the actual
+                // projected coordinate rather than incidental orthogonal
+                // changes to the containing vector. Conflicted or missing
+                // simultaneous variants remain unknown, not zero response.
+                let projected=if let Some(parameter)=parameter{
+                    let observation=super::intervention_learning::aligned_observation(root,path,parameter,b)?;
+                    if let Some((coordinate,digest))=observation{
+                        if alignment_digest.as_ref().is_some_and(|p|p!=&digest){return Err("E_INTEGRITY: observed semantic projection changed".into());}
+                        alignment_digest=Some(digest);
+                        if let Some(prior)=first_projected{changed|=prior!=coordinate;}else{first_projected=Some(coordinate);}
+                        Some(coordinate)
+                    }else{None}
+                }else{number(value)};
+                numeric.push(projected);
                 b.charge(super::value_bytes(value,cap,0)?.div_ceil(8)+1,0)?;
-                let digest=operative::digest("native-intervention-discovery/value-v1",value)?;
+                let digest=if parameter.is_some(){
+                    projected.map(|v|operative::digest("native-intervention-discovery/projected-v1",&json!(v))).transpose()?
+                }else{Some(operative::digest("native-intervention-discovery/value-v1",value)?)};
                 if let Some((base,base_root))=first{
-                    changed|=value!=base;
+                    if parameter.is_none(){changed|=value!=base;}
                     same_scope&=scope_equal(base_root,root,path);
                 }else{first=Some((value,root));}
-                digests.push(Some(digest));
+                digests.push(digest);
             }else{
                 presence.push(Some(0.0));numeric.push(None);digests.push(Some("absent".to_owned()));
             }
@@ -203,13 +222,14 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
         }else{Value::Null};
         mobius(&mut presence,slots,b)?;
         let is_declared=declared.iter().any(|v|v.as_str()==Some(path.as_str()));
-        let witness=json!({"path":path,"declaredMeasurement":is_declared,"presentObservations":support,
+        let mut witness=json!({"path":path,"declaredMeasurement":is_declared,"presentObservations":support,
             "unavailableInterventions":unavailable,"scopeMetadataConsistent":same_scope,
             "numericObservations":numeric_support,"numericResponse":numeric_effect,
             "presenceResponse":term_json(strongest(&presence,2,u32::MAX)),"directChangeSlots":direct_change,
             "contextualResponses":contextual,
             "structuralVariation":present_variation||numeric_support!=support,
             "provenance":"same-seed-native-interventions","independentAcceptance":false});
+        if parameter.is_some(){witness["alignmentDigest"]=json!(alignment_digest);witness["authoredProjection"]=json!(true);}
         bytes=bytes.checked_add(super::value_bytes(&witness,cap,0)?).and_then(|n|n.checked_add(path.len()as u64+256)).ok_or("E_RESOURCE_EXHAUSTED: variable result extent")?;
         if bytes>cap/4{return Err("E_RESOURCE_EXHAUSTED: retained variable discovery page".into());}
         if !is_declared&&(changed||present_variation){candidates.push(path.clone());}
