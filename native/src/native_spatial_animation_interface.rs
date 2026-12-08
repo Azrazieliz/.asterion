@@ -1,0 +1,234 @@
+//! Contextual E04 spatial interval correction. The actual enrolled spatial
+//! solver and its owned verifier remain the sole construction authorities.
+//! No pixel-mask approximation is substituted for mechanical cut states.
+use super::*;
+use operative::tasks::TaskSpec;
+
+struct Scope<'a>{
+    native:&'a Value,
+    construction:&'a str,
+    resource:&'a str,
+    retained:&'a Value,
+    operation:&'a str,
+    steps:&'a Vec<Value>,
+    frames:usize,
+    durable:bool,
+    format:&'a str,
+}
+fn interval(q:&Value,count:usize)->Result<(usize,usize)>{
+    let first=usize::try_from(q["firstStep"].as_u64().ok_or("E_TYPE: exact first mechanical interval")?)?;
+    let end=usize::try_from(q["lastStepExclusive"].as_u64().ok_or("E_TYPE: exact exclusive mechanical interval")?)?;
+    if first>=end||end>count{return Err("E_RANGE: native mechanical interval scope".into());}
+    Ok((first,end))
+}
+fn same(left:&Value,right:&Value,b:&mut Budget<'_>)->Result<bool>{
+    let work=crate::native_program::value_bytes(left,b.limits.memory_bytes,0)?
+        .checked_add(crate::native_program::value_bytes(right,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: retained spatial comparison")?;
+    b.charge(work.div_ceil(16)+1,0)?;Ok(left==right)
+}
+fn correction_witness(prior:&Value,current:&Value,edit:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let native=&current["spatialRevision"];let previous=&prior["spatialRevision"];
+    let receipt=&native["correction"];let verified=&receipt["verified"];
+    let steps=prior["mechanicalResult"]["definitions"].as_array().ok_or("E_INTEGRITY: actual original mechanical intervals")?;
+    let(first,end)=interval(edit,steps.len())?;
+    if native["schema"]!="asterion.spatial-animation-native-state/1"||native["producer"]!=previous["producer"]||
+        receipt["source"]!=edit["source"]||verified["complete"]!=true||
+        verified["firstStep"]!=first as u64||verified["lastStepExclusive"]!=end as u64||
+        verified["preservedUneditedIntervals"]!=(steps.len()-(end-first))as u64||
+        verified["cutPositionVelocityAndConstraintState"]!="exact"||verified["clock"]!="exact"||
+        current["mechanicalResult"]["converged"]!=true{
+        return Err("E_INTEGRITY: corrected spatial result lacks its actual owned exact-interval verification".into());
+    }
+    // Reconcile the independent owned verifier's result to the actual
+    // retained source and camera. Do not duplicate its mechanical algorithm.
+    for(left,right)in [(&native["restScene"],&previous["restScene"]),(&native["motionPins"],&previous["motionPins"]),
+        (&current["view"],&prior["view"]),(&current["mechanicalPlan"]["duration"],&prior["mechanicalPlan"]["duration"])]{
+        if !same(left,right,b)?{return Err("E_SCOPE: corrected spatial result changed the protected scene, sources, camera or clock".into());}
+    }
+    if current["playback"]["requested"]!=prior["playback"]["requested"]||
+        current["motionVerification"]["complete"]!=true||current["motionVerification"]["coherent"]!=true{
+        return Err("E_SCOPE: actual corrected spatial result did not preserve playback authority or verify its Motion sources".into());
+    }
+    Ok(receipt.clone())
+}
+impl NativeSession{
+    fn spatial_animation_scope<'a>(&'a self,id:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Option<Scope<'a>>>{
+        let Some(row)=self.generated.get(id)else{return Ok(None);};let native=&row["payload"];
+        if row["type"]!="media:animation"||native["role"]!="executable.results"||native["native3D"]!=true||native["complete"]!=true{return Ok(None);}
+        let construction=operative::field(native,"construction")?;let resource=operative::field(native,"resource")?;
+        let body=self.generated.get(construction).ok_or("E_INCOMPLETE: actual retained spatial construction")?;
+        let retained=&body["payload"];let spatial=&retained["spatialRevision"];
+        if body["type"]!="owned:E04-construction"||spatial["schema"]!="asterion.spatial-animation-native-state/1"||retained["mechanicalResult"]["converged"]!=true{
+            return Ok(None);
+        }
+        let operation=operative::field(spatial,"producer")?;
+        let durable=operation.starts_with("produce/spatial-render-task/");
+        if !durable&&!operation.starts_with("produce/spatial/"){return Ok(None);}
+        let frames=usize::try_from(native["frameCount"].as_u64().filter(|v|*v>0).ok_or("E_INTEGRITY: actual spatial frame count")?)?;
+        let steps=retained["mechanicalResult"]["definitions"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: actual mechanical interval definitions")?;
+        if retained["mechanicalResult"]["frames"].as_array().is_none_or(|v|v.len()!=steps.len())||
+            !spatial["restScene"].is_object()||!spatial["motionPins"].is_array()||!retained["view"].is_object()||
+            native["duration"]!=retained["mechanicalPlan"]["duration"]{
+            return Err("E_INTEGRITY: incomplete retained spatial trajectory and clock".into());
+        }
+        let duration:operative::contracts::Rational=serde_json::from_value(native["duration"].clone())?;duration.validate()?;
+        if duration.numerator<=0{return Err("E_RANGE: actual positive spatial duration".into());}
+        let info=self.resource_info_bounded(resource,b)?;
+        if !self.artifacts.contains_key(resource)||info["construction"]!=construction||info["mime"]!=native["mime"]{
+            return Err("E_INTEGRITY: spatial artifact construction pin".into());
+        }
+        for(identity,record)in [(id,native),(construction,retained),(resource,&info)]{
+            self.retained_output_right(identity,record,"local")?;self.check_output_retention(&record["consumption"],"local",cancel)?;
+        }
+        let exports=native["exports"].as_array().ok_or("E_INTEGRITY: actual spatial export")?;
+        let mut selected=exports.iter().filter(|row|row["resource"]==resource);
+        let format=operative::field(selected.next().ok_or("E_INTEGRITY: exact spatial artifact export")?,"format")?;
+        if selected.next().is_some()||!matches!(format,"apng"|"gif"|"ugoira"|"mov")||durable&&format!="apng"{
+            return Err("E_INTEGRITY: unsupported or ambiguous retained spatial export".into());
+        }
+        Ok(Some(Scope{native,construction,resource,retained,operation,steps,frames,durable,format}))
+    }
+    pub(super) fn retained_spatial_animation_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.output_only||self.foreign_request(q)||q["hostView"]==true||q["outputView"]==true||!self.compute||
+            self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(4))||
+            q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){
+            return Ok(json!({"available":false,"reason":"exact local Animation producer authority is required"}));
+        }
+        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"namespace"|"revision"|"expected"|
+            "object"|"sourceTask"|"productionObject"|"action"|"firstStep"|"lastStepExclusive"|"instruction"|"after"|"limit"|"budget"))){
+            return Err("E_PERMISSION: spatial correction accepts actual retained selectors only".into());
+        }
+        let id=operative::field(q,"object")?;
+        let Some(scope)=self.spatial_animation_scope(id,b,&cancel)?else{return Ok(json!({"available":false,"reason":"no-retained-spatial-trajectory"}));};
+        let count=scope.steps.len();
+        if q["operation"]=="intervals"{
+            let after=usize::try_from(q["after"].as_u64().unwrap_or(0))?;
+            let limit=usize::try_from(q["limit"].as_u64().unwrap_or(32))?;
+            if after>count||!(1..=128).contains(&limit){return Err("E_RANGE: bounded mechanical interval page".into());}
+            let end=after.saturating_add(limit).min(count);let mut rows=Vec::new();
+            for index in after..end{
+                b.charge(1,0)?;let clock=&scope.steps[index]["clock"];
+                if !clock.is_object(){return Err("E_INTEGRITY: actual mechanical interval clock".into());}
+                let row=json!({"index":index,"clock":clock});
+                b.output(&row)?;rows.push(row);
+            }
+            let result=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id,
+                "intervalCount":count,"rows":rows,"next":if end<count{Some(end)}else{None}});
+            b.output(&result)?;return Ok(result);
+        }
+        let previous=if scope.durable{
+            if self.task_runtime.as_ref().is_none_or(|host|host["taskGrant"]!=true||host["executionAuthorized"]!=true){
+                return Ok(json!({"available":false,"reason":"recoverable spatial producer requires its durable execution grant"}));
+            }
+            if q["sourceTask"].is_null(){return Ok(json!({"available":false,"reason":"reopen the actual completed spatial task to recover its original source roles"}));}
+            self.retained_spatial_task_inputs(&q["sourceTask"],id,scope.construction,scope.operation,b)?
+        }else{
+            let sources=&scope.retained["sourcePins"];
+            if !sources.is_array(){return Ok(json!({"available":false,"reason":"actual original Motion input selections are absent"}));}
+            json!({"motionSources":sources,"nativeConstruction":scope.retained["nativeConstruction"],
+                "sourcePose":null,"playback":scope.retained["playback"]["requested"],"outputFormat":scope.format,"frameCount":scope.frames})
+        };
+        let sources=previous["motionSources"].as_array().ok_or("E_INTEGRITY: actual original Motion selections")?;
+        let pins=scope.retained["spatialRevision"]["motionPins"].as_array().ok_or("E_INTEGRITY: actual Motion pins")?;
+        if sources.len()!=pins.len()||sources.iter().zip(pins).any(|(source,pin)|source["namespace"]!=pin["namespace"]||source["revision"]!=pin["revision"]){
+            return Err("E_SCOPE: retained request differs from the original Motion source revisions".into());
+        }
+        for source in sources{
+            let namespace=operative::field(source,"namespace")?;let revision=operative::field(source,"revision")?;
+            self.source_at(namespace,revision)?;
+        }
+        if previous["outputFormat"]!=scope.format||previous["frameCount"]!=scope.frames as u64||
+            previous["playback"]!=scope.retained["playback"]["requested"]||!matches!(previous["playback"].as_str(),Some("auto"|"once"|"repeat")){
+            return Err("E_INTEGRITY: retained request disagrees with actual export or playback clock".into());
+        }
+        let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Animation profile")?;
+        let root=self.source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: Animation profile record")?;
+        let mut choices=Vec::new();
+        let required=["nativeSpatialCorrection","nativeInputs","nativeScene","nativeDynamics","motionSources","view","instruction","outputFormat","playback","nativeConstruction"];
+        for object in root["payload"]["content"]["executable.production"].as_array().into_iter().flatten(){
+            b.branch()?;let object=object.as_str().ok_or("E_TYPE: actual Animation action object")?;
+            let declaration=self.source.record("objects",object,b)?.ok_or("E_REFERENT: actual Animation interface")?;
+            for(action,signed)in declaration["payload"]["actions"].as_object().into_iter().flatten(){
+                if signed["operation"]!=scope.operation||scope.durable!=signed["taskOperation"].is_string(){continue;}
+                let binding=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":object,"action":action});
+                let(_,_,signed,mechanism,operation)=if scope.durable{self.action_task_binding(&binding,b)?}else{self.ordinary_action_binding(&binding,b,&cancel)?};
+                let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"][if scope.durable{"requestContract"}else{"contract"}].clone())?;
+                if operation!=scope.operation||!contract.effects.is_empty()||
+                    !required.iter().all(|role|contract.inputs.contains_key(*role))||
+                    scope.durable&&!contract.inputs.contains_key("frameCount")||
+                    signed["inputs"].as_object().is_some_and(|fields|required.iter().chain(["frameCount","seed","sourcePose"].iter()).any(|role|fields.contains_key(*role))){continue;}
+                choices.push(json!({"object":object,"action":action,"title":declaration["payload"]["title"],"execution":if scope.durable{"task"}else{"single"}}));
+            }
+        }
+        if q["operation"]=="prepare"{
+            let result=json!({"available":!choices.is_empty(),"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id,
+                "scope":"exact-native-mechanical-interval","intervalCount":count,"frameCount":scope.frames,"duration":scope.native["duration"],
+                "motionSourceCount":pins.len(),"outputFormat":scope.format,"choices":choices,"durable":scope.durable,
+                "protected":["rest-scene","camera","Motion-source-revisions","unselected-mechanical-intervals","exact-cut-states"]});
+            b.output(&result)?;return Ok(result);
+        }
+        if q["operation"]!="invoke"{return Err("E_OPERATION: retained spatial animation correction".into());}
+        let choice=choices.iter().find(|row|row["object"]==q["productionObject"]&&row["action"]==q["action"]).ok_or("E_PERMISSION: exact compatible retained spatial action")?;
+        let(first,end)=interval(q,count)?;let instruction=operative::field(q,"instruction")?.trim();
+        if instruction.is_empty(){return Err("E_TYPE: describe the actual temporal correction".into());}
+        let source=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":scope.construction});
+        let edit=json!({"schema":"asterion.spatial-animation-correction/1","source":source,"firstStep":first,"lastStepExclusive":end});
+        let provenance=json!({"source":id,"construction":scope.construction,"resource":scope.resource,"firstStep":first,"lastStepExclusive":end,
+            "schema":"asterion.retained-spatial-animation-correction/1","edit":edit,"verification":"requires-owned-exact-cut-and-interval-verifier","canonicalPublication":false});
+        let mut inputs=json!({"instruction":instruction,"nativeInputs":{},"nativeScene":null,"nativeDynamics":null,
+            "nativeSpatialCorrection":edit,"motionSources":previous["motionSources"],"view":null,
+            "nativeConstruction":previous["nativeConstruction"],"outputFormat":scope.format,"playback":previous["playback"]});
+        if scope.durable{inputs["frameCount"]=json!(scope.frames);inputs["sourcePose"]=previous["sourcePose"].clone();}
+        let request=json!({"operation":if scope.durable{"start"}else{"invoke"},"namespace":self.source.namespace(),"revision":self.source.revision(),
+            "object":choice["object"],"action":choice["action"],"inputs":inputs,
+            "selection":{"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id,"retainedSpatialCorrection":provenance}});
+        let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?;
+        let _request=self.reserve_external(extent.checked_mul(2).ok_or("E_LIMIT: scoped spatial request")?)?;
+        let durable=scope.durable;let construction=scope.construction.to_owned();
+        let mut result=if durable{self.action_task(&request,b,cancel)?}else{self.action_form(&request,b,cancel)?};
+        if !durable{
+            let original=self.generated.get(&construction).ok_or("E_INTEGRITY: original spatial construction missing")?;
+            let current_id=operative::field(&result,"construction")?;
+            let current=self.generated.get(current_id).ok_or("E_INTEGRITY: corrected spatial construction missing")?;
+            result["spatialCorrectionEvidence"]=correction_witness(&original["payload"],&current["payload"],&edit,b)?;
+        }
+        result["correction"]=provenance;b.output(&result)?;Ok(result)
+    }
+}
+/// Before a completed correction is restored into the native view, reconcile
+/// the actual solver's exact interval witness to its captured original state.
+pub(super) fn verify_spatial_task_result(spec:&TaskSpec,result:&Value,b:&mut Budget<'_>)->Result<()>{
+    let scope=&spec.context["selection"]["retainedSpatialCorrection"];
+    if scope["schema"]!="asterion.retained-spatial-animation-correction/1"{return Ok(());}
+    let edit=&scope["edit"];
+    if spec.request["nativeSpatialCorrection"]!=*edit||edit["source"]["namespace"]!=spec.entry.namespace||
+        edit["source"]["revision"]!=spec.entry.revision||edit["source"]["object"]!=scope["construction"]{
+        return Err("E_INTEGRITY: captured spatial correction request differs from actual selection".into());
+    }
+    let capture=&spec.context["transientInputs"];
+    if capture["namespace"]!=spec.entry.namespace||capture["revision"]!=spec.entry.revision{
+        return Err("E_INTEGRITY: captured spatial source revision".into());
+    }
+    let original=capture["records"].get(operative::field(scope,"construction")?).ok_or("E_INTEGRITY: original spatial state not captured")?;
+    let prior=&original["payload"];let current_id=operative::field(result,"construction")?;
+    let rows=result["objects"].as_array().ok_or("E_INCOMPLETE: corrected spatial objects")?;
+    let current=rows.iter().find(|row|row["id"]==current_id&&row["type"]=="owned:E04-construction").ok_or("E_INTEGRITY: actual corrected spatial state")?;
+    let output=result["outputs"].as_array().filter(|rows|rows.len()==1).ok_or("E_INCOMPLETE: actual corrected spatial animation")?;
+    let output=output[0].as_str().or_else(||output[0]["object"].as_str()).ok_or("E_INTEGRITY: corrected animation output handle")?;
+    let native=rows.iter().find(|row|row["id"]==output&&row["type"]=="media:animation").ok_or("E_INTEGRITY: actual corrected animation object")?;
+    let original_output=capture["records"].get(operative::field(scope,"source")?).ok_or("E_INTEGRITY: selected original animation not captured")?;
+    for field in ["frameCount","width","height","duration","mime"]{
+        if native["payload"][field]!=original_output["payload"][field]{return Err("E_SCOPE: corrected spatial animation changed the retained presentation clock or extent".into());}
+    }
+    correction_witness(prior,&current["payload"],edit,b)?;Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn interval_selects_actual_mechanical_steps(){
+        assert_eq!(interval(&json!({"firstStep":1,"lastStepExclusive":3}),4).unwrap(),(1,3));
+        assert!(interval(&json!({"firstStep":3,"lastStepExclusive":5}),4).is_err());
+        assert!(interval(&json!({"firstStep":1,"lastStepExclusive":1}),4).is_err());
+    }
+}

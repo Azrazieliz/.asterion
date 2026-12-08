@@ -257,6 +257,55 @@ impl NativeSession{
             .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: actual action declaration retention")?;
         b.charge(extent.div_ceil(32)+1,0)?;Ok((source,object,action,mechanism,operation))
     }
+    /// Recover only the original signed input roles from the exact completed
+    /// task. A displayed result handle does not itself authorize a new source.
+    /// No conventional frame or raster is decoded or copied here.
+    pub(super) fn retained_spatial_task_inputs(&self,witness:&Value,output:&str,construction:&str,operation:&str,b:&mut Budget<'_>)->Result<Value>{
+        let fields=witness.as_object().ok_or("E_TYPE: completed spatial task witness")?;
+        if fields.keys().any(|key|!matches!(key.as_str(),"task"|"checkpoint"|"stage"|"recoveredActualBytes"|"newExecution")){
+            return Err("E_TYPE: exact completed spatial task witness".into());
+        }
+        let task=operative::field(witness,"task")?;
+        let stage=witness["stage"].as_u64().ok_or("E_TYPE: retained spatial checkpoint stage")?;
+        let host=self.action_task_host(b)?;
+        let policy=host.get("schedulerPolicy").map(|v|serde_json::from_value::<Policy>(v.clone())).transpose()?.unwrap_or_default();
+        let journal=Journal::open(operative::field(&host,"journal")?,policy,false,b)?;
+        let spec=journal.specification(task,b)?;
+        self.action_task_scope(&spec)?;
+        if spec.entry.operation!=operation||spec.entry.namespace!=self.source.namespace()||spec.entry.revision!=self.source.revision(){
+            return Err("E_PERMISSION: spatial correction requires its actual producing task".into());
+        }
+        let (pin,checkpoint)=journal.historical_checkpoint(task,Some(stage),b)?;
+        if witness["checkpoint"]!=pin||checkpoint.execution_status!="completed"||
+            checkpoint.native_state["construction"]!=construction{
+            return Err("E_STALE: selected spatial output is not the actual completed checkpoint".into());
+        }
+        let receipt=journal.receipt(task,Some(stage),None,b)?;
+        let actual=&receipt["receipt"]["actual"];
+        if actual["namespace"]!=spec.entry.namespace||actual["revision"]!=spec.entry.revision||
+            actual["mechanism"]!=spec.entry.mechanism||actual["taskBinding"]["task"]!=task||
+            actual["taskBinding"]["stage"]!=stage||receipt["receipt"]["spec"]!=checkpoint.task_spec{
+            return Err("E_INTEGRITY: spatial task has another authenticated execution origin".into());
+        }
+        let outputs=checkpoint.native_state["outputs"].as_array().ok_or("E_INTEGRITY: actual task outputs")?;
+        if !outputs.iter().any(|row|row.as_str()==Some(output)||row["object"]==output){
+            return Err("E_SCOPE: selected animation is not an output of the retained task".into());
+        }
+        let rows=checkpoint.native_state["objects"].as_array().ok_or("E_INTEGRITY: actual task construction records")?;
+        let saved=rows.iter().find(|row|row["id"]==construction&&row["type"]=="owned:E04-construction").ok_or("E_INTEGRITY: actual spatial construction")?;
+        let visible=self.generated.get(construction).ok_or("E_UNAVAILABLE: reopen the original spatial result")?;
+        for key in ["spatialRevision","mechanicalPlan","mechanicalResult","view","playback"]{
+            let original=&saved["payload"][key];let displayed=&visible["payload"][key];
+            let work=crate::native_program::value_bytes(original,b.limits.memory_bytes,0)?;
+            b.charge(work.div_ceil(16)+1,0)?;
+            if original!=displayed{return Err("E_INTEGRITY: selected retained spatial construction differs from its actual checkpoint".into());}
+        }
+        let request=&spec.request;
+        let result=json!({"motionSources":request["motionSources"],"nativeConstruction":request["nativeConstruction"],
+            "sourcePose":request["sourcePose"],"playback":request["playback"],"outputFormat":request["outputFormat"],
+            "frameCount":request["frameCount"]});
+        b.output(&result)?;Ok(result)
+    }
     fn action_task_owner_scope(&self,spec:&TaskSpec)->Result<()>{
         if spec.context["schema"]!="asterion.action-task-context/1"||spec.context["caller"]!=self.caller||
             spec.context["receiver"]["namespace"]!=self.source.namespace()||spec.context["receiver"]["revision"]!=self.source.revision(){
@@ -804,6 +853,7 @@ impl NativeSession{
         }
         verify_retained_document_correction(spec,&checkpoint.native_state,b)?;
         super::structural_correction::verify_drawing_result(spec,&checkpoint.native_state,b)?;
+        super::spatial_animation_interface::verify_spatial_task_result(spec,&checkpoint.native_state,b)?;
         let mut artifacts=BTreeMap::new();
         for id in &checkpoint.artifacts{let actual=journal.artifact_info(&spec.id,Some(checkpoint.stage),id,b)?;
             if artifacts.insert(actual.name.clone(),(id.clone(),actual)).is_some(){return Err("E_IDENTITY: duplicate retained task artifact name".into());}}
