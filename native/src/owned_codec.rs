@@ -641,6 +641,12 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
             let transform=image_color::ColorTransform::new(&raw)?;
             Some((raw,transform))
         };
+        let png_color=if metadata["pngColor"].is_null(){None}else{
+            if profile.is_some()||intent.is_some(){return Err("E_CONFLICT: explicit original PNG color authority".into());}
+            let color=image_color::PngColor::from_descriptor(&metadata["pngColor"])?;
+            if metadata["pngColorSha256"]!=color.digest(){return Err("E_INTEGRITY: original PNG color digest".into());}
+            b.charge(4096,c)?;Some((color,image_color::ColorTransform::new_png(color)?))
+        };
         let row=byte_extent(&[w,4,depth/8])?;
         let uncompressed=byte_extent(&[row.checked_add(1).ok_or("E_LIMIT: fixed correction scanline")?,h])?;
         // Reserve conventional compression, row, encoded bytes, and the
@@ -663,7 +669,7 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
                     selected+=1;
                     let mut rgba=[1.;4];
                     for k in 0..ps[1]{let v=number(&values[k*n+p])?;if !(-1.0..=1.0).contains(&v){return Err("E_RANGE: signed-unit candidate paint".into());}rgba[k]=(v+1.)*0.5;}
-                    if let Some((_,transform))=&profile{
+                    if let Some(transform)=profile.as_ref().map(|(_,t)|t).or_else(||png_color.as_ref().map(|(_,t)|t)){
                         b.charge(1024,c)?;
                         let rgb=transform.source([image_color::linear_srgb(rgba[0]),image_color::linear_srgb(rgba[1]),image_color::linear_srgb(rgba[2])])?;
                         rgba[..3].copy_from_slice(&rgb);
@@ -692,14 +698,15 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
         if let Some((raw,_))=&profile{
             b.charge((raw.len()as u64).checked_mul(32).ok_or("E_LIMIT: ICC output work")?,c)?;
             png_chunk(&mut bytes,b"iCCP",&image_color::png_chunk_data(raw)?)?;
-        }else if let Some(intent)=intent{png_chunk(&mut bytes,b"sRGB",&[intent])?;}
+        }else if let Some((color,_))=&png_color{let(gamma,chrm)=color.chunks();png_chunk(&mut bytes,b"gAMA",&gamma)?;png_chunk(&mut bytes,b"cHRM",&chrm)?;}
+        else if let Some(intent)=intent{png_chunk(&mut bytes,b"sRGB",&[intent])?;}
         for block in compressed.chunks(65536){b.charge((block.len()as u64)*9+32,c)?;png_chunk(&mut bytes,b"IDAT",block)?;}
         png_chunk(&mut bytes,b"IEND",&[])?;
         if bytes.len()>output_cap{return Err("E_RESOURCE_EXHAUSTED: actual fixed correction output extent".into());}
         let hash=format!("{:x}",Sha256::digest(&bytes));
         Ok(json!({"bytes":{"nativeBytes":bytes},"mime":"image/png","sha256":hash,"format":"png",
             "metadata":{"sourceSha256":digest,"extent":[w,h],"bitDepth":depth,"sourceBitDepth":source_depth,
-                "srgbIntent":intent,"iccProfileSha256":metadata["iccProfileSha256"],"protectedSourceCodesWrittenDirectly":true,
+                "srgbIntent":intent,"iccProfileSha256":metadata["iccProfileSha256"],"pngColorSha256":metadata["pngColorSha256"],"protectedSourceCodesWrittenDirectly":true,
                 "protectedOrUnaffectedPixels":preserved,"selectedPixels":selected,"independentOriginalComparison":"pending"}}))
     })();
     // The returned portable output remains admitted by the enclosing kernel.
