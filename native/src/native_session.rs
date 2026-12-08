@@ -569,7 +569,21 @@ impl NativeSession {
             let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?;
             let _retained=self.reserve_external(extent.checked_mul(8).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: context grant selection")?)?;
             b.check()?;
-            return self.attach_clip(&request,cancel);
+            // A historical matched study may select a signed earlier revision
+            // of this same producer. Reopen only the exact authorized revision
+            // from the existing container, without replacing the receiver.
+            let historical=namespace==self.source.namespace()&&revision!=self.source.revision()&&self.source_at(&namespace,&revision).is_err();
+            if historical{
+                let reader=memory::open_reader(&self.path,Some(&revision),false,&self.trust,self.resident_bytes()?,b)?;
+                if reader.authority()!=AuthorityState::Authorized||reader.manifest().manifest.namespace.to_string()!=namespace||
+                    reader.revision().to_string()!=revision||reader.manifest().chunk_digest()?.to_string()!=request["manifestChunk"]{
+                    return Err("E_STALE: exact trusted historical source revision".into());
+                }
+                self.pinned_sources.insert((namespace.clone(),revision.clone()),Arc::new(reader));
+            }
+            let result=self.attach_clip(&request,cancel);
+            if historical&&result.is_err(){self.pinned_sources.remove(&(namespace,revision));}
+            return result;
         }
         if op!="list"{return Err("E_OPERATION: contextual Knowledge selection".into());}
         let limit=q["limit"].as_u64().unwrap_or(16);
@@ -637,6 +651,12 @@ impl NativeSession {
                         }
                     }
                 }
+            }else if namespace==self.source.namespace()&&revision!=self.source.revision(){
+                if let Some(grant)=grants.get(&(namespace.clone(),revision.clone())){
+                    row["title"]=grant["policy"]["title"].clone();row["purpose"]=grant["policy"]["purpose"].clone();
+                    row["state"]=json!("enrolled-historical-revision-select-to-verify");
+                    row["available"]=json!(true);
+                }
             }
             b.output(&row)?;entries.push(row);
         }
@@ -676,7 +696,7 @@ impl NativeSession {
                 let Some(record)=pinned.record("mechanisms",&export.object.to_string(),&mut budget)?else{continue;};
                 let mut contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
                 if contract.owner_revision=="self"{contract.owner_revision=revision.clone();}
-                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"|"asterion:voice/performance"|"asterion:taxonomy/revision"|"asterion:taxonomy/observations"|"asterion:taxonomy/candidates"|"asterion:character/observed"))
+                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"|"asterion:voice/performance"|"asterion:taxonomy/revision"|"asterion:taxonomy/observations"|"asterion:taxonomy/candidates"|"asterion:character/observed"|"asterion:character/feature"|"asterion:theme/version"))
                     .map(|(name,role)|(name.clone(),role.semantic_id.clone())).collect::<Vec<_>>();
                 if roles.is_empty(){continue;}
                 let binding=router.bind_foreign(&namespace,&revision,operation,&lease,&mut budget);
