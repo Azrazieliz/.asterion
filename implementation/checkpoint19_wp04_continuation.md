@@ -1890,6 +1890,23 @@ continuation. No other branch is merged or changed.
   crossing from an independently strict analytic rate over the same
   retained path. Future source fixtures were not executed.
 
+- Native standalone GLB playback now consumes the actual embedded
+  KHR_animation_pointer material samplers rather than ignoring their
+  required extension. Typed core geometry/animation and exact float
+  accessors remain separate but share the same clip and native
+  viewport. Direct tests were authored for mixed cubic RGBA,
+  material-only playback, intact original bytes, visible raster
+  changes and rejection of unsupported targets. No product or tests
+  were executed.
+
+- Native short and resumed long planar production can now retime
+  enrolled full-period signed spring-damper target trajectories
+  while retaining the real receiver feedback, stiffness and
+  damping. Independent readback recomputes the signed target and
+  resulting force from the same solved state. Mixed law, fades and
+  timed hard-contact adaptation remain open. Future source
+  fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

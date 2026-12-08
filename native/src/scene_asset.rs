@@ -8,6 +8,7 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::
 #[path="scene_dynamic.rs"]mod dynamic;
 #[path="scene_native.rs"]mod native;
 #[path="scene_material_timeline.rs"]mod material_timeline;
+#[path="scene_gltf_material_pointer.rs"]mod portable_material;
 
 type V3=[f32;3];type M4=[[f32;4];4];
 fn add(a:V3,b:V3)->V3{[a[0]+b[0],a[1]+b[1],a[2]+b[2]]}
@@ -311,15 +312,24 @@ impl Asset{
         let binding_bytes=crate::native_program::value_bytes(&value["semanticBindings"],budget.decoded_bytes as u64,0)?;
         // Generic measured object slots conservatively cover the typed glTF
         // fields and the simultaneously materialized viewer descriptions.
+        let pointer_candidate=portable_material::might_have_pointers(&raw[20..json_end]);
+        let pointer_scratch=if pointer_candidate{
+            json_owned.checked_mul(5).and_then(|v|v.checked_add((json_length as u64).checked_mul(4)?))
+                .ok_or("E_LIMIT: actual GLB pointer and core parser coexistence")?
+        }else{0};
         let retained=json_owned.checked_mul(3).and_then(|n|n.checked_add((raw.len()-json_end)as u64))
             .and_then(|n|n.checked_add((json_length as u64).checked_mul(2)?)).and_then(|n|n.checked_add(binding_bytes.checked_mul(2)?))
-            .and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: GLB document retention")?;
-        let inspection_work=inspection.work.checked_mul(4).ok_or("E_LIMIT: GLB syntax, typed parsing and validation work")?;
+            .and_then(|n|n.checked_add(65536)).and_then(|n|n.checked_add(pointer_scratch)).ok_or("E_LIMIT: GLB document retention")?;
+        let inspection_work=inspection.work.checked_mul(if pointer_candidate{8}else{4}).ok_or("E_LIMIT: GLB syntax, typed parsing and validation work")?;
         let mut admitted=budget.clone();admitted.decoded_bytes=usize::try_from((budget.decoded_bytes as u64).checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: GLB document, binary and description memory")?)?;
         admitted.fragment_work=admitted.fragment_work.checked_sub(inspection_work).ok_or("E_RESOURCE_EXHAUSTED: GLB document inspection work")?;
         let budget=&admitted;
         check(c)?;observed.set(observed.get().checked_add(inspection_work-inspection.work).ok_or("E_LIMIT: GLB admitted typed parser work")?);
-        let gltf=gltf::Gltf::from_slice(&raw)?;let doc=&gltf.document;let blob=gltf.blob.as_deref().unwrap_or(&[]);
+        let pointer=if pointer_candidate{portable_material::prepare(&raw[20..json_end],c)?}else{None};
+        let gltf=if let Some(pointer)=&pointer{gltf::Gltf::from_slice(&pointer.core_json)?}else{gltf::Gltf::from_slice(raw)?};
+        let doc=&gltf.document;
+        let split=if pointer.is_some(){Some(gltf::binary::Glb::from_slice(raw)?)}else{None};
+        let blob=split.as_ref().and_then(|asset|asset.bin.as_deref()).or(gltf.blob.as_deref()).unwrap_or(&[]);
         if doc.nodes().count()>budget.nodes{return Err("E_LIMIT: scene nodes".into());}
         let mut unsupported=vec![];
         if doc.buffers().any(|b|matches!(b.source(),gltf::buffer::Source::Uri(_))){
@@ -327,7 +337,8 @@ impl Asset{
         }else{validate_buffers(doc,blob)?;}
         for extension in doc.extensions_used(){if !matches!(extension,"KHR_materials_unlit"|"KHR_texture_transform"|"KHR_materials_emissive_strength"){unsupported.push(json!({"kind":"extension","name":extension}));}}
         if !native_dynamic&&doc.skins().len()>0{unsupported.push(json!({"kind":"skinning","count":doc.skins().len()}));}
-        if !native_dynamic&&doc.animations().len()>0{unsupported.push(json!({"kind":"animation","count":doc.animations().len()}));}
+        let clip_count=pointer.as_ref().map_or_else(||doc.animations().len(),|v|v.clips.len());
+        if !native_dynamic&&clip_count>0{unsupported.push(json!({"kind":"animation","count":clip_count}));}
         for mesh in doc.meshes(){for p in mesh.primitives(){
             if !native_dynamic&&p.morph_targets().len()>0{unsupported.push(json!({"kind":"morph-targets","mesh":mesh.index(),"primitive":p.index()}));}
             if !matches!(p.mode(),gltf::mesh::Mode::Triangles|gltf::mesh::Mode::TriangleStrip|gltf::mesh::Mode::TriangleFan){
@@ -438,7 +449,14 @@ impl Asset{
             let before=observed.get();
             let mut retained=RetainedScene(0);retained.asset(&asset)?;
             let limit=budget.decoded_bytes.checked_sub(usize::try_from(retained.0)?).ok_or("E_LIMIT: GLB scene and retained rig memory")?;
-            let rig=Arc::new(dynamic::Rig::load(doc,blob,&rig_budget,limit,c,observed)?);
+            let mut rig=dynamic::Rig::load(doc,blob,&rig_budget,limit,c,observed)?;
+            if let Some(pointer)=&pointer{
+                let work_limit=before.checked_add(rig_budget.fragment_work).ok_or("E_LIMIT: actual GLB pointer rig work grant")?;
+                rig=rig.attach_portable_material(pointer,doc,blob,&asset.materials,&asset.instances,limit,observed,work_limit,c)?;
+                asset.description["nativeMaterialPointerPlayback"]=json!({"supported":true,"extension":"KHR_animation_pointer",
+                    "sourceAuthority":"original embedded animation buffers; never rewritten"});
+            }
+            let rig=Arc::new(rig);
             asset.description["preparationWork"]=json!(own_preparation.checked_add(observed.get().checked_sub(before).ok_or("E_INVARIANT: GLB rig observation")?).ok_or("E_LIMIT: GLB preparation work")?);
             asset.description["animation"]=rig.describe();asset.description["renderer"]=json!("native-gltf/2");asset.rig=Some(rig);
         }

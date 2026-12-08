@@ -1,0 +1,295 @@
+//! Bounded native playback of the KHR_animation_pointer material subset
+//! emitted by the owned mechanical exporter. The unmodified input is
+//! still the asset authority. The ordinary typed glTF parser receives
+//! core channels only; the real pointer accessors never become extras
+//! or ignored decorative metadata.
+use super::*;
+const EXT:&str="KHR_animation_pointer";
+#[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
+enum Property{Base,Metallic,Roughness,Emission,BaseUvOffset}
+impl Property{
+    fn parse(name:&str)->Result<Self>{match name{
+        "pbrMetallicRoughness/baseColorFactor"=>Ok(Self::Base),
+        "pbrMetallicRoughness/metallicFactor"=>Ok(Self::Metallic),
+        "pbrMetallicRoughness/roughnessFactor"=>Ok(Self::Roughness),
+        "emissiveFactor"=>Ok(Self::Emission),
+        "pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset"=>Ok(Self::BaseUvOffset),
+        _=>Err("E_UNSUPPORTED: native GLB material pointer target".into()),
+    }}
+    fn width(self)->usize{match self{Self::Base=>4,Self::Emission=>3,Self::BaseUvOffset=>2,_=>1}}
+    fn range(self)->[f64;2]{if self==Self::BaseUvOffset{[-f64::from(f32::MAX),f64::from(f32::MAX)]}else{[0.,1.]}}
+}
+#[derive(Clone,Copy)]
+enum Mode{Step,Linear,Cubic}
+struct Pointer{slot:usize,property:Property,input:usize,output:usize,mode:Mode}
+pub(super) struct Clip{
+    pub name:String,pub core:Option<usize>,pub clock:Option<Value>,channels:Vec<Pointer>,
+}
+pub(super) struct Imported{pub core_json:Vec<u8>,pub clips:Vec<Clip>}
+fn idx(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual GLB pointer accessor index")?)?)}
+fn list(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: actual GLB pointer array".into())}
+pub(super) fn might_have_pointers(json:&[u8])->bool{
+    json.windows(EXT.len()).any(|window|window==EXT.as_bytes())||json.windows(2).any(|p|p==b"\\u")
+}
+pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
+    if !might_have_pointers(raw_json){return Ok(None);}
+    check(c)?;
+    let mut document:Value=serde_json::from_slice(raw_json)?;
+    let declarations=|name:&str|document[name].as_array().is_some_and(|v|v.iter().any(|v|v==EXT));
+    if !declarations("extensionsUsed"){
+        if declarations("extensionsRequired"){return Err("E_TYPE: required material pointer extension was not declared used".into());}
+        return Ok(None);
+    }
+    let raw_clips=document["animations"].as_array_mut().filter(|v|!v.is_empty()&&v.len()<=1024)
+        .ok_or("E_LIMIT: actual GLB material pointer clips")?;
+    let mut clips=Vec::new();let mut core=Vec::new();
+    clips.try_reserve_exact(raw_clips.len())?;core.try_reserve_exact(raw_clips.len())?;
+    let mut used=false;
+    for mut scene in std::mem::take(raw_clips){
+        check(c)?;
+        let name=scene["name"].as_str().unwrap_or("Animation").to_string();
+        let clock=scene.pointer("/extras/nativeClock").map(|time|json!({"times":time,"duration":scene["extras"]["duration"],"encoding":"rational","units":"s","authority":"declared source reference; binary32 sampler times control playback"}));
+        let raw_channels=scene["channels"].as_array_mut().filter(|v|!v.is_empty()&&v.len()<=65536)
+            .ok_or("E_LIMIT: complete actual GLB material pointer channels")?;
+        let original_channels=std::mem::take(raw_channels);
+        let mut standard=Vec::new();let mut channels=Vec::new();let mut bindings=BTreeSet::new();
+        standard.try_reserve_exact(original_channels.len())?;channels.try_reserve_exact(original_channels.len())?;
+        let samplers=list(&scene["samplers"])?;
+        for channel in original_channels{
+            check(c)?;
+            let target=&channel["target"];
+            if target["path"]!="pointer"{
+                if !target["extensions"][EXT].is_null(){return Err("E_TYPE: pointer animation on a mismatched GLB target kind".into());}
+                standard.push(channel);continue;
+            }
+            if target.get("node").is_some()||target["extensions"].as_object().is_none_or(|m|m.len()!=1)
+                ||target["extensions"][EXT].as_object().is_none_or(|m|m.len()!=1){
+                return Err("E_TYPE: actual GLB material pointer cannot also animate a node or another extension".into());
+            }
+            let pointer=target["extensions"][EXT]["pointer"].as_str().ok_or("E_TYPE: actual GLB material JSON pointer")?;
+            let (slot,field)=pointer.strip_prefix("/materials/").and_then(|v|v.split_once('/')).ok_or("E_UNSUPPORTED: native GLB pointer is not a material target")?;
+            let material=slot.parse::<usize>()?;
+            if material.to_string()!=slot{return Err("E_TYPE: canonical GLB material pointer index".into());}
+            let property=Property::parse(field)?;
+            if !bindings.insert((material,property)){return Err("E_CONFLICT: more than one pointer controls the same actual material property".into());}
+            let sample=samplers.get(idx(&channel["sampler"])?).ok_or("E_BINDING: actual pointer sampler is absent")?;
+            let mode=match sample["interpolation"].as_str().unwrap_or("LINEAR"){
+                "STEP"=>Mode::Step,"LINEAR"=>Mode::Linear,"CUBICSPLINE"=>Mode::Cubic,
+                _=>return Err("E_UNSUPPORTED: actual material pointer interpolation".into()),
+            };
+            channels.push(Pointer{slot:material,property,input:idx(&sample["input"])?,output:idx(&sample["output"])?,mode});
+            used=true;
+        }
+        let typed=if standard.is_empty(){None}else{
+            let i=core.len();scene["channels"]=Value::Array(standard);core.push(scene);Some(i)
+        };
+        clips.push(Clip{name,core:typed,clock,channels});
+    }
+    if !used{return Err("E_TYPE: declared material pointer extension has no actual pointer channel".into());}
+    document["animations"]=Value::Array(core);
+    for key in ["extensionsUsed","extensionsRequired"]{
+        if let Some(registered)=document[key].as_array_mut(){registered.retain(|v|v!=EXT);}
+    }
+    Ok(Some(Imported{core_json:serde_json::to_vec(&document)?,clips}))
+}
+
+#[derive(Clone)]
+struct Track{slot:usize,property:Property,mode:Mode,times:Vec<f64>,values:Vec<f32>,gain:f64}
+#[derive(Clone)]
+pub(super) struct Tracks{tracks:Vec<Track>}
+fn array<'a>(doc:&gltf::Document,index:usize,width:usize,bin:&'a[u8])->Result<(usize,&'a[u8])>{
+    let accessor=doc.accessors().nth(index).ok_or("E_BINDING: actual material pointer accessor is absent")?;
+    let dimensions=match width{1=>gltf::accessor::Dimensions::Scalar,2=>gltf::accessor::Dimensions::Vec2,
+        3=>gltf::accessor::Dimensions::Vec3,4=>gltf::accessor::Dimensions::Vec4,_=>return Err("E_SHAPE: actual GLB pointer sample rank".into())};
+    let size=width.checked_mul(4).ok_or("E_LIMIT: actual material pointer element size")?;
+    if accessor.dimensions()!=dimensions||accessor.data_type()!=gltf::accessor::DataType::F32
+        ||accessor.normalized()||accessor.sparse().is_some()||accessor.count()==0{
+        return Err("E_TYPE: exact GLB material pointer needs a nonempty native float accessor".into());
+    }
+    let view=accessor.view().ok_or("E_BINDING: actual material pointer buffer view is absent")?;
+    if view.buffer().index()!=0||view.stride().is_some_and(|v|v!=size){return Err("E_UNSUPPORTED: actual material pointer requires contiguous embedded float samples".into());}
+    let length=accessor.count().checked_mul(size).ok_or("E_LIMIT: actual material pointer sample extent")?;
+    if accessor.offset()%4!=0||accessor.offset().checked_add(length).is_none_or(|n|n>view.length()){
+        return Err("E_RANGE: actual material pointer accessor extends outside its declared storage".into());
+    }
+    let start=view.offset().checked_add(accessor.offset()).ok_or("E_LIMIT: exact GLB pointer buffer offset")?;
+    if start%4!=0{return Err("E_TYPE: aligned actual GLB pointer float storage".into());}
+    let end=start.checked_add(length).ok_or("E_LIMIT: actual material pointer storage extent")?;
+    Ok((accessor.count(),bin.get(start..end).ok_or("E_INTEGRITY: actual GLB pointer samples are truncated")?))
+}
+fn float_values(values:&[u8])->impl Iterator<Item=f32>+'_{
+    values.chunks_exact(4).map(|p|f32::from_le_bytes([p[0],p[1],p[2],p[3]]))
+}
+fn admit(work:&Cell<u64>,limit:u64,c:&AtomicBool,steps:u64)->Result<()>{
+    check(c)?;
+    work.set(work.get().checked_add(steps).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual native GLB pointer work")?);
+    Ok(())
+}
+impl Tracks{
+    pub(super) fn load(clip:&Clip,doc:&gltf::Document,blob:&[u8],materials:&[Material],instances:&[Instance],remaining:usize,
+        work:&Cell<u64>,work_limit:u64,c:&AtomicBool)->Result<(Option<Self>,f64,f64,usize)>{
+        if clip.channels.is_empty(){return Ok((None,f64::INFINITY,0.,0));}
+        let mut retained=clip.channels.len().checked_mul(192).ok_or("E_LIMIT: native portable material tracks")?;
+        if retained>remaining{return Err("E_RESOURCE_EXHAUSTED: actual GLB material pointer track metadata".into());}
+        let mut tracks=Vec::new();tracks.try_reserve_exact(clip.channels.len())?;
+        let mut first=f64::INFINITY;let mut last=0f64;
+        for pointer in &clip.channels{
+            admit(work,work_limit,c,128)?;
+            let material=materials.get(pointer.slot).ok_or("E_BINDING: material pointer's renderer slot is absent")?;
+            let original=doc.materials().nth(pointer.slot).ok_or("E_BINDING: actual authored GLB material index")?;
+            admit(work,work_limit,c,u64::try_from(instances.len())?.checked_mul(8).ok_or("E_LIMIT: actual pointer instance lookup work")?)?;
+            if !instances.iter().any(|entry|entry.material==pointer.slot){
+                return Err("E_BINDING: GLB pointer targets material outside the selected actual scene".into());
+            }
+            if pointer.property==Property::BaseUvOffset&&(material.base_texture.is_none()
+                ||original.pbr_metallic_roughness().base_color_texture().is_none_or(|v|v.texture_transform().is_none())){
+                return Err("E_BINDING: material pointer has no actual portable UV transform".into());
+            }
+            if material.unlit&&matches!(pointer.property,Property::Metallic|Property::Roughness|Property::Emission){
+                return Err("E_BINDING: actual pointer requires its lit material property".into());
+            }
+            let strength=if pointer.property==Property::Emission{f64::from(original.emissive_strength().unwrap_or(1.))}else{1.};
+            if !strength.is_finite()||strength<0.{return Err("E_RANGE: actual animated emissive factor intensity".into());}
+            let (count,timing)=array(doc,pointer.input,1,blob)?;
+            let width=pointer.property.width();let multiplicity=if matches!(pointer.mode,Mode::Cubic){3}else{1};
+            let (value_count,raw)=array(doc,pointer.output,width,blob)?;
+            if count.checked_mul(multiplicity)!=Some(value_count){return Err("E_SHAPE: actual material pointer samples disagree with their clock or tangents".into());}
+            let extent=count.checked_mul(8).and_then(|v|v.checked_add(raw.len())).ok_or("E_LIMIT: actual material pointer sample storage")?;
+            retained=retained.checked_add(extent).filter(|n|*n<=remaining).ok_or("E_RESOURCE_EXHAUSTED: actual GLB material clocks and samples")?;
+            let mut times=Vec::new();times.try_reserve_exact(count)?;
+            for v in float_values(timing){
+                admit(work,work_limit,c,12)?;
+                if !v.is_finite()||v<0.||times.last().is_some_and(|last|*last>=f64::from(v)){
+                    return Err("E_CLOCK: increasing nonnegative native material pointer times".into());
+                }
+                times.push(f64::from(v));
+            }
+            let mut values=Vec::new();values.try_reserve_exact(raw.len()/4)?;
+            for v in float_values(raw){
+                admit(work,work_limit,c,8)?;
+                if !v.is_finite(){return Err("E_RANGE: finite actual material pointer key or tangent".into());}
+                values.push(v);
+            }
+            let [lo,hi]=pointer.property.range();
+            let at=|i:usize,slot:usize,k:usize|f64::from(values[(i*multiplicity+slot)*width+k]);
+            for i in 0..count{for k in 0..width{
+                admit(work,work_limit,c,48)?;
+                let slot=if multiplicity==3{1}else{0};
+                let value=at(i,slot,k);
+                if value<lo||value>hi{return Err("E_RANGE: actual native material pointer key exceeds its property domain".into());}
+                if multiplicity==3&&i+1<count{
+                    let dt=times[i+1]-times[i];
+                    let controls=[value+dt*at(i,2,k)/3.,at(i+1,1,k)-dt*at(i+1,0,k)/3.];
+                    if controls.iter().any(|v|!v.is_finite()||*v<lo||*v>hi){
+                        return Err("E_SCOPE: actual material cubic cannot bound itself within its portable property domain".into());
+                    }
+                }
+            }}
+            first=first.min(times[0]);last=last.max(times[count-1]);
+            tracks.push(Track{slot:pointer.slot,property:pointer.property,mode:pointer.mode,times,values,gain:strength});
+        }
+        Ok((Some(Self{tracks}),first,last,retained))
+    }
+    pub(super) fn len(&self)->usize{self.tracks.len()}
+    pub(super) fn resident(&self,memory:&mut RetainedScene)->Result<()>{
+        memory.vec(&self.tracks)?;
+        for t in &self.tracks{memory.vec(&t.times)?;memory.vec(&t.values)?;}
+        Ok(())
+    }
+    pub(super) fn apply(&self,time:f64,materials:&mut[Material],admit:&dyn Fn(u64)->Result<()>)->Result<()>{
+        for track in &self.tracks{
+            admit(192+u64::from(usize::BITS-track.times.len().leading_zeros())*24)?;
+            let material=materials.get_mut(track.slot).ok_or("E_BINDING: posed conventional animated material")?;
+            let i=track.times.partition_point(|t|*t<=time).saturating_sub(1);
+            let j=(i+1).min(track.times.len()-1);let width=track.property.width();
+            let cubic=matches!(track.mode,Mode::Cubic);let slots=if cubic{3}else{1};
+            let dt=track.times[j]-track.times[i];
+            let u=if dt>0.{((time-track.times[i])/dt).clamp(0.,1.)}else{0.};
+            let sample=|i:usize,slot:usize,k:usize|f64::from(track.values[(i*slots+slot)*width+k]);
+            let mut v=[0.;4];let [lo,hi]=track.property.range();
+            for (k,result) in v[..width].iter_mut().enumerate(){
+                let a=sample(i,if cubic{1}else{0},k);let z=sample(j,if cubic{1}else{0},k);
+                let value=if u==0.||matches!(track.mode,Mode::Step){a}
+                    else if u==1.{z}
+                    else if cubic{
+                        let p=1.-u;
+                        a*p*p*p+3.*(a+dt*sample(i,2,k)/3.)*p*p*u
+                            +3.*(z-dt*sample(j,0,k)/3.)*p*u*u+z*u*u*u
+                    }else{a*(1.-u)+z*u};
+                let f=value.clamp(lo,hi)*track.gain;
+                if !f.is_finite()||f.abs()>f64::from(f32::MAX){return Err("E_RANGE: actual posed material pointer sample".into());}
+                *result=f as f32;
+            }
+            match track.property{
+                Property::Base=>material.base=v,
+                Property::Metallic=>material.metallic=v[0],
+                Property::Roughness=>material.roughness=v[0],
+                Property::Emission=>material.emissive=[v[0],v[1],v[2]],
+                Property::BaseUvOffset=>{
+                    let transform=&mut material.base_texture.as_mut().ok_or("E_BINDING: actual posed pointer texture transform")?.transform;
+                    transform[0][2]=v[0];transform[1][2]=v[1];
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod fixtures{
+    use super::*;
+    fn asset(path:&str)->Vec<u8>{
+        let vertices=[-1f32,-1.,0.,1.,-1.,0.,0.,1.,0.];
+        let time=[0f32,1.];
+        // Red->blue smoothstep and an independent linear alpha in the
+        // actual standard cubic sampler.
+        let rgba=[
+            [0f32,0.,0.,0.],[1.,0.,0.,1.],[0.,0.,0.,-0.5],
+            [0.,0.,0.,-0.5],[0.,0.,1.,0.5],[0.,0.,0.,0.],
+        ];
+        let bytes=vertices.into_iter().chain(time).chain(rgba.into_iter().flatten()).flat_map(f32::to_le_bytes).collect::<Vec<_>>();
+        let mut json=serde_json::to_vec(&json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+            "materials":[{"alphaMode":"BLEND","extensions":{"KHR_materials_unlit":{}},"pbrMetallicRoughness":{"baseColorFactor":[1.,0.,0.,1.]}}],
+            "extensionsUsed":[EXT,"KHR_materials_unlit"],"extensionsRequired":[EXT],
+            "buffers":[{"byteLength":bytes.len()}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},
+                {"buffer":0,"byteOffset":36,"byteLength":8},{"buffer":0,"byteOffset":44,"byteLength":96}],
+            "accessors":[{"bufferView":0,"count":3,"componentType":5126,"type":"VEC3","min":[-1.,-1.,0.],"max":[1.,1.,0.]},
+                {"bufferView":1,"count":2,"componentType":5126,"type":"SCALAR","min":[0.],"max":[1.]},
+                {"bufferView":2,"count":6,"componentType":5126,"type":"VEC4"}],
+            "animations":[{"name":"Cubic material only","samplers":[{"input":1,"output":2,"interpolation":"CUBICSPLINE"}],
+                "channels":[{"sampler":0,"target":{"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":path}}}}]}]})).unwrap();
+        while json.len()%4!=0{json.push(b' ');}
+        let mut output=b"glTF".to_vec();
+        for n in [2,(28+json.len()+bytes.len())as u32,json.len()as u32,0x4e4f534a]{output.extend_from_slice(&n.to_le_bytes());}
+        output.extend(json);
+        for n in [bytes.len()as u32,0x004e4942]{output.extend_from_slice(&n.to_le_bytes());}
+        output.extend(bytes);
+        output
+    }
+    #[test]
+    fn actual_embedded_pointer_sampler_drives_the_native_material_and_viewport()->Result<()>{
+        let c=AtomicBool::new(false);let budget=RenderBudget::default();
+        let data=asset("/materials/0/pbrMetallicRoughness/baseColorFactor");
+        let source=NativeAsset::load(&data,&json!({}),json!({}),&budget,&c)?;
+        assert_eq!(source.describe()["animation"]["clips"][0]["conventionalMaterialPointer"],true);
+        assert_eq!(source.describe()["animation"]["clips"][0]["materialChannels"],1);
+        assert_eq!(source.describe()["nativeMaterialPointerPlayback"]["supported"],true);
+        let mut view=NativeView::default();view.animation=Some(0);view.loop_animation=false;
+        let unset=dynamic::evaluate(&source.asset,&view,&budget,&c,&Cell::new(0))?;
+        assert_eq!(unset.materials[0].base,[1.,0.,0.,1.]);
+        let before=source.render(64,64,&view,&budget,&c)?;
+        view.time=0.5;
+        let posed=dynamic::evaluate(&source.asset,&view,&budget,&c,&Cell::new(0))?;
+        assert_eq!(posed.materials[0].base,[0.5,0.,0.5,0.75]);
+        let middle=source.render(64,64,&view,&budget,&c)?;
+        assert_ne!(before.rgba(),middle.rgba());
+        assert_eq!(source.asset.materials[0].base,[1.,0.,0.,1.]);
+        view.time=1.;
+        let final_frame=dynamic::evaluate(&source.asset,&view,&budget,&c,&Cell::new(0))?;
+        assert_eq!(final_frame.materials[0].base,[0.,0.,1.,0.5]);
+        let invalid=asset("/materials/0/pbrMetallicRoughness/baseColorFactor/3");
+        assert!(NativeAsset::load(&invalid,&json!({}),json!({}),&budget,&c).is_err());
+        Ok(())
+    }
+}

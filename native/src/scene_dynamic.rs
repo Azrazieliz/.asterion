@@ -119,7 +119,7 @@ struct Channel{node:usize,property:Property,interpolation:Interpolation,times:Ve
 struct SurfaceTrack{node:usize,primitive:usize,times:Vec<f64>,positions:Vec<Vec<V3>>,interpolation:Interpolation}
 #[derive(Clone)]
 struct Animation{name:String,channels:Vec<Channel>,surfaces:Vec<SurfaceTrack>,coordinate:Option<coordinate::Track>,
-    material:Option<material_timeline::Track>,start:f64,end:f64,clock:Option<Value>}
+    material:Option<material_timeline::Track>,portable_material:Option<portable_material::Tracks>,start:f64,end:f64,clock:Option<Value>}
 pub(super) struct Rig{nodes:Vec<Node>,order:Vec<usize>,skins:Vec<Skin>,animations:Vec<Animation>,bytes:usize}
 
 fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:&[Material],native_joints:&[Value],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Animation>{
@@ -223,16 +223,17 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
         .checked_add(crate::native_program::value_bytes(&value["duration"],limit.saturating_sub(*bytes)as u64,0)?).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: retained exact clock metadata")?;
     reserve(bytes,usize::try_from(clock_bytes)?,limit)?;admit(clock_bytes.div_ceil(16))?;
     let name=value["name"].as_str().unwrap_or("Native animation");reserve(bytes,name.len(),limit)?;
-    Ok(Animation{name:name.into(),channels,surfaces,coordinate,material,start:0.,end,clock:Some(json!({"times":value["times"],"duration":value["duration"],"units":"s","encoding":"rational"}))})
+    Ok(Animation{name:name.into(),channels,surfaces,coordinate,material,portable_material:None,start:0.,end,clock:Some(json!({"times":value["times"],"duration":value["duration"],"units":"s","encoding":"rational"}))})
 }
 impl Rig{
     pub(super) fn samples_material(&self,view:&NativeView)->bool{
-        view.animation.and_then(|i|self.animations.get(i)).is_some_and(|clip|clip.material.is_some())
+        view.animation.and_then(|i|self.animations.get(i)).is_some_and(|clip|clip.material.is_some()||clip.portable_material.is_some())
     }
     pub(super) fn resident_bytes(&self)->Result<u64>{let mut retained=RetainedScene(std::mem::size_of::<Self>()as u64);
         retained.vec(&self.nodes)?;for node in &self.nodes{retained.vec(&node.weights)?;}retained.vec(&self.order)?;
         retained.vec(&self.skins)?;for skin in &self.skins{retained.vec(&skin.joints)?;retained.vec(&skin.inverse)?;}
         retained.vec(&self.animations)?;for animation in &self.animations{retained.text(&animation.name)?;retained.vec(&animation.channels)?;
+            if let Some(track)=&animation.portable_material{track.resident(&mut retained)?;}
             for channel in &animation.channels{retained.vec(&channel.times)?;retained.vec(&channel.values)?;}
             retained.vec(&animation.surfaces)?;for surface in &animation.surfaces{retained.vec(&surface.times)?;retained.vec(&surface.positions)?;
                 for frame in &surface.positions{retained.vec(frame)?;}}
@@ -433,12 +434,46 @@ impl Rig{
                 if values.iter().any(|v|!v.is_finite()){return Err("E_INTEGRITY: animation sample value".into());}
                 start=start.min(times[0]);end=end.max(times[count-1]);channels.push(Channel{node,property,interpolation,times,values,components});
             }
-            animations.push(Animation{name:name.into(),channels,surfaces:Vec::new(),coordinate:None,material:None,start,end,clock:None});
+            animations.push(Animation{name:name.into(),channels,surfaces:Vec::new(),coordinate:None,material:None,portable_material:None,start,end,clock:None});
         }
         check(c)?;Ok(Self{nodes,order,skins,animations,bytes})
     }
+    pub(super) fn attach_portable_material(mut self,import:&portable_material::Imported,doc:&gltf::Document,blob:&[u8],
+        materials:&[Material],instances:&[Instance],limit:usize,work:&Cell<u64>,work_limit:u64,c:&AtomicBool)->Result<Self>{
+        let mut metadata=0usize;
+        for clip in &import.clips{
+            check(c)?;
+            let clock=clip.clock.as_ref().map(|value|crate::native_program::value_bytes(value,limit as u64,0)).transpose()?.unwrap_or(0);
+            metadata=metadata.checked_add(std::mem::size_of::<Animation>()).and_then(|v|v.checked_add(clip.name.len()))
+                .and_then(|v|v.checked_add(usize::try_from(clock.checked_mul(2)?).ok()?)).and_then(|v|v.checked_add(1024))
+                .ok_or("E_LIMIT: actual GLB pointer animation metadata and retained clock")?;
+        }
+        self.bytes=self.bytes.checked_add(metadata).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: simultaneous GLB rig and pointer animation metadata")?;
+        let mut current=std::mem::take(&mut self.animations).into_iter().enumerate();
+        let mut clips=Vec::new();clips.try_reserve_exact(import.clips.len())?;
+        for clip in &import.clips{
+            check(c)?;
+            let previous=if let Some(index)=clip.core{
+                let (actual,core)=current.next().ok_or("E_INTEGRITY: original native core animation missing after pointer admission")?;
+                if actual!=index{return Err("E_INTEGRITY: original native core animation order changed".into());}
+                Some(core)
+            }else{None};
+            let (pointer,start,end,used)=portable_material::Tracks::load(clip,doc,blob,materials,instances,
+                limit-self.bytes,work,work_limit,c)?;
+            self.bytes=self.bytes.checked_add(used).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual GLB pointer charts")?;
+            let mut merged=previous.unwrap_or_else(||Animation{name:clip.name.clone(),channels:Vec::new(),surfaces:Vec::new(),
+                coordinate:None,material:None,portable_material:None,start:f64::INFINITY,end:0.,clock:None});
+            if pointer.is_some(){merged.start=merged.start.min(start);merged.end=merged.end.max(end);}
+            if !merged.start.is_finite()||merged.end<merged.start{return Err("E_CLOCK: actual combined glTF animation clock".into());}
+            merged.portable_material=pointer;merged.clock=clip.clock.clone();
+            clips.push(merged);
+        }
+        if current.next().is_some(){return Err("E_INTEGRITY: an unbound core glTF animation was not admitted".into());}
+        self.animations=clips;Ok(self)
+    }
     pub fn describe(&self)->Value{json!({"nodes":self.nodes.len(),"skins":self.skins.len(),"decodedBytes":self.bytes,
-        "clips":self.animations.iter().enumerate().map(|(i,a)|json!({"index":i,"name":a.name,"start":a.start,"end":a.end,"channels":a.channels.len(),"surfaceTracks":a.surfaces.len(),"materialChannels":a.material.as_ref().map_or(0,material_timeline::Track::len),"mechanicalCoordinatePath":a.coordinate.is_some(),"clock":a.clock})).collect::<Vec<_>>(),
+        "clips":self.animations.iter().enumerate().map(|(i,a)|json!({"index":i,"name":a.name,"start":a.start,"end":a.end,"channels":a.channels.len(),"surfaceTracks":a.surfaces.len(),"materialChannels":a.material.as_ref().map_or(0,material_timeline::Track::len)+a.portable_material.as_ref().map_or(0,portable_material::Tracks::len),
+            "conventionalMaterialPointer":a.portable_material.is_some(),"mechanicalCoordinatePath":a.coordinate.is_some(),"clock":a.clock})).collect::<Vec<_>>(),
         "interpolation":["STEP","LINEAR","CUBICSPLINE"],"rotation":"quaternion spherical interpolation; normalized cubic output",
         "deformation":"authored morph deltas followed by normalized linear blend skinning","canonicalState":"original bind buffers and transforms retained"})}
     fn pose(&self,view:&NativeView,c:&AtomicBool)->Result<(Vec<Node>,Vec<M4>)>{
@@ -530,7 +565,7 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
     let sample_bytes=animation.and_then(|clip|clip.coordinate.as_ref()).map(|track|track.scratch_bytes()).transpose()?.unwrap_or(0) as u64;
     let sample_work=sample_bytes.checked_mul(32).ok_or("E_LIMIT: posed coordinate sample work")?;
     let mut coordinate_scratch=0usize;for animation in &rig.animations{if let Some(track)=&animation.coordinate{coordinate_scratch=coordinate_scratch.max(track.scratch_bytes()?);}}
-    let material_scratch=if animation.is_some_and(|clip|clip.material.is_some()){
+    let material_scratch=if animation.is_some_and(|clip|clip.material.is_some()||clip.portable_material.is_some()){
         asset.materials.len().checked_mul(std::mem::size_of::<Material>()).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: simultaneous source and posed materials")?
     }else{0};
     let scratch=rig.nodes.len().checked_mul(256).and_then(|n|n.checked_add(rig.nodes.iter().map(|n|n.weights.len()*4).sum::<usize>())).and_then(|n|n.checked_add(coordinate_scratch))
@@ -544,6 +579,10 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
         .and_then(|n|n.checked_add(metadata.div_ceil(16))).ok_or("E_LIMIT: posed scene initialization work")?)?;
     let(nodes,world)=rig.pose(view,c)?;let mut result=asset.clone();result.rig=None;
     if let Some((clip,track))=animation.and_then(|clip|clip.material.as_ref().map(|track|(clip,track))){
+        admit(u64::try_from(material_scratch)?.div_ceil(8))?;
+        track.apply(animation_time(clip,view),&mut result.materials,&admit)?;
+    }
+    if let Some((clip,track))=animation.and_then(|clip|clip.portable_material.as_ref().map(|track|(clip,track))){
         admit(u64::try_from(material_scratch)?.div_ceil(8))?;
         track.apply(animation_time(clip,view),&mut result.materials,&admit)?;
     }
