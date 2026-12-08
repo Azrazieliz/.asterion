@@ -479,28 +479,8 @@ impl NativeSession{
             self.creator_attach_specialists(state,b,cancel)?;
             let Some(induction_checkpoints)=self.creator_discover(&profile,operation,state,b,cancel)?else{return Ok(());};
             self.creator_calibration_enrollment(configuration,&request,state["sourceEvidence"].as_array_mut().ok_or("E_EVIDENCE: actual reconstruction sources")?,b,cancel)?;
-            let observed=state["sourceEvidence"].clone();let mut media=state["mediaAssets"].clone();
-            let mut original_assets=BTreeSet::new();
-            for id in request["evidence"].as_array().into_iter().flatten(){
-                let source=actual_source(configuration,id.as_str().ok_or("E_TYPE: actual evidence key")?,self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))?;
-                if source["kind"]!="retained-methodology-candidate"{continue;}
-                let (current,buffers)=self.creator_methodology_evidence(configuration,&request,source,b,cancel)?;
-                if observed.as_array().is_none_or(|rows|!rows.iter().any(|row|row["root"]==current["root"]&&row["native"]==current["native"])){
-                    return Err("E_STALE: selected original native construction changed after the evidence phase".into());
-                }
-                let held=buffers.values().try_fold(0u64,|sum,buffer|->Result<u64>{
-                    sum.checked_add(buffer.resident_bytes()?).ok_or_else(||"E_LIMIT: retained original buffer descriptors".into())
-                })?;
-                let _buffers=self.reserve_external(held)?;
-                let assets=self.retained_methodology_media(work,&current,&buffers,source,operative::field(state,"requestDigest")?,
-                    configuration["maximumEvidenceBytes"].as_u64().ok_or("E_RESOURCE: actual original representation extent")?,b,cancel)?;
-                for(name,asset)in assets.as_object().ok_or("E_TYPE: retained original media catalog")?{
-                    if media.as_object_mut().ok_or("E_TYPE: actual original evidence media catalog")?.insert(name.clone(),asset.clone()).is_some(){
-                        return Err("E_CONFLICT: original retained artifact identity collides with another source".into());
-                    }
-                    original_assets.insert(name.clone());
-                }
-            }
+            let observed=state["sourceEvidence"].clone();
+            let (media,original_assets)=self.creator_original_media(work,configuration,state,b,cancel)?;
             let mut inputs=json!({"evidence":observed,"objective":request["objective"],"seed":request["seed"],"revision":self.source.revision(),"deterministic":true,"mediaAssets":media,
                 "acquiredAssets":{},"acquiredGraphs":{},"fittedKnowledge":state["fitting"].get("fittedKnowledge").cloned().unwrap_or(json!({})),
                 "reconstruction":state.get("fitting").filter(|value|value.is_object()).cloned().unwrap_or(json!({})),
@@ -547,9 +527,50 @@ impl NativeSession{
         state["native"]=native;Ok(())
     }
 
-    pub(in crate::native_session) fn creator_fit(&self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+    /// Reopen the exact selected original bytes through the existing private
+    /// signed native input store. Never retain a transient session handle in
+    /// the work checkpoint: a restarted specialist receives renewed handles
+    /// for the same immutable artifacts.
+    fn creator_original_media(&mut self,work:&Work,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,BTreeSet<String>)>{
+        let request=&state["request"];let observed=&state["sourceEvidence"];
+        let mut media=state["mediaAssets"].clone();
+        let mut original_assets=BTreeSet::new();
+        for id in request["evidence"].as_array().into_iter().flatten(){
+            let source=actual_source(configuration,id.as_str().ok_or("E_TYPE: actual evidence key")?,self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))?;
+            if source["kind"]!="retained-methodology-candidate"{continue;}
+            let (current,buffers)=self.creator_methodology_evidence(configuration,request,source,b,cancel)?;
+            if observed.as_array().is_none_or(|rows|!rows.iter().any(|row|row["root"]==current["root"]&&row["native"]==current["native"])){
+                return Err("E_STALE: selected original native construction changed after the evidence phase".into());
+            }
+            let held=buffers.values().try_fold(0u64,|sum,buffer|->Result<u64>{
+                sum.checked_add(buffer.resident_bytes()?).ok_or_else(||"E_LIMIT: retained original buffer descriptors".into())
+            })?;
+            let _buffers=self.reserve_external(held)?;
+            let assets=self.retained_methodology_media(work,&current,&buffers,source,operative::field(state,"requestDigest")?,
+                configuration["maximumEvidenceBytes"].as_u64().ok_or("E_RESOURCE: actual original representation extent")?,b,cancel)?;
+            for(name,asset)in assets.as_object().ok_or("E_TYPE: retained original media catalog")?{
+                if media.as_object_mut().ok_or("E_TYPE: actual original evidence media catalog")?.insert(name.clone(),asset.clone()).is_some(){
+                    return Err("E_CONFLICT: original retained artifact identity collides with another source".into());
+                }
+                original_assets.insert(name.clone());
+            }
+        }
+
+        Ok((media,original_assets))
+    }
+
+    pub(in crate::native_session) fn creator_fit(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if !self.creator_select_original_plan(configuration,state,b,cancel)?{return Ok(());}
-        if !self.creator_original_specialists(work,configuration,state,b,cancel)?{return Ok(());}
+        // Materialize the selected original before any specialist activation.
+        // Assembly reuses the same immutable package and reconstructs its
+        // live capabilities rather than relying on a previous session.
+        let specialist_media=if configuration["originalSpecialists"].as_array().is_some_and(|routes|
+            routes.iter().any(|route|route["bindings"].as_object().is_some_and(|bindings|
+                bindings.values().any(|binding|binding["source"]=="original-resource")))){
+            let (media,_)=self.creator_original_media(work,configuration,state,b,cancel)?;
+            self.creator_specialist_media(configuration,state,&media,b)?
+        }else{json!({})};
+        if !self.creator_original_specialists(work,configuration,state,&specialist_media,b,cancel)?{return Ok(());}
         let request=state["request"].clone();let derivative=operative::field(&request,"derivative")?;let profile=self.creator_profile(b)?;
         let enrolled=profile["payload"]["data"]["nativeReconstructionOperations"][derivative].as_array();
         let requested=request["reconstructionOperation"].as_str();
@@ -584,7 +605,7 @@ impl NativeSession{
         }
         if result["state"]=="missing-independent-native-evidence"{
             state["fitting"]=result.clone();state["fittingReceipt"]=output["receipt"].clone();
-            if request["mode"]=="original"{
+            if request["mode"]=="original"&&!portrait_fit{
                 // Original design may exercise owned general competence. A
                 // missing empirical fit stays explicit in its actual profile
                 // and independent review; it cannot masquerade as extraction.
