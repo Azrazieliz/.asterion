@@ -97,12 +97,64 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::S
 struct Contact<'a>{id:&'a str,restitution:f64,equation:&'a Value,constraint:&'a Value,binding:&'a Value,gradient:expression::SparseGradient,
     direction:Vec<(usize,f64)>,inverse_mass:f64,rate:f64}
 
+fn solve_frictional_manifold<'a>(contacts:&[Contact<'a>],metric:&Metric,original:expression::State<'_>,tolerance:f64,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<Option<super::impact_friction::Tangent<'a>>>,Vec<f64>)>{
+    let maximum=size(&program["frictionSolve"]["maximumIterations"])?;
+    let n=original.velocity.len();
+    if maximum==0||contacts.len()<2||contacts.len()>8{return Err("E_SCOPE: actual bounded simultaneous Coulomb contact grant".into());}
+    b.reserve(bytes(n,64)?.checked_add(bytes(contacts.len(),1024)?)
+        .and_then(|v|v.checked_add(bytes(n.checked_mul(contacts.len())?,8).ok()?))
+        .ok_or("E_LIMIT: actual moving tangent manifold worksets")?)?;
+    let mut increments=vec![vec![0.;n];contacts.len()];
+    let mut impulses=vec![0.;contacts.len()];
+    let mut tangents=(0..contacts.len()).map(|_|None).collect::<Vec<_>>();
+    let mut after=original.velocity.to_vec();
+    for _ in 0..maximum{
+        let mut change=0f64;
+        for (i,contact) in contacts.iter().enumerate(){
+            b.charge(72,c)?;
+            let mut base=original.velocity.to_vec();
+            for (j,values) in increments.iter().enumerate(){
+                if i==j{continue;}
+                for (speed,delta) in base.iter_mut().zip(values){b.charge(4,c)?;*speed+=*delta;}
+            }
+            let mut rate=contact.gradient.time;
+            for &(j,g) in &contact.gradient.coordinates{b.charge(8,c)?;rate+=g*base[j];}
+            let demand=-contact.restitution*contact.rate.min(0.)-rate;
+            if !demand.is_finite(){return Err("E_NUMERIC: actual local Coulomb restitution demand".into());}
+            let mut local=base.clone();
+            let (load,tangent)=if demand<=0.{(0.,None)}else{
+                let phase=expression::State{coordinates:original.coordinates,velocity:&base,time:original.time};
+                let (normal,tangent)=b.with_live_scope(|b|super::impact_friction::apply(contact.constraint,&contact.gradient,&contact.direction,
+                    [demand,contact.inverse_mass],phase,&mut local,metric,program,b,c))?;
+                (normal,Some(tangent))
+            };
+            impulses[i]=load;tangents[i]=tangent;
+            for j in 0..n{
+                b.charge(8,c)?;
+                let actual=local[j]-base[j];
+                if !actual.is_finite(){return Err("E_NUMERIC: actual simultaneous Coulomb velocity jump".into());}
+                change=change.max((actual-increments[i][j]).abs());
+                increments[i][j]=actual;
+            }
+        }
+        if change<=tolerance*0.125{
+            after.copy_from_slice(original.velocity);
+            for values in &increments{for (slot,delta) in after.iter_mut().zip(values){b.charge(4,c)?;*slot+=*delta;}}
+            return Ok((impulses,tangents,after));
+        }
+    }
+    Err("E_UNIDENTIFIED: simultaneous Coulomb active set did not resolve under the actual bounded coupled work grant".into())
+}
+
 pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<f64>,Value)>>{
     let Some(law)=optional(inputs,"initialContactImpact")else{return Ok(None);};
     let result=b.with_live_scope(|b|->Result<_>{
-        let coulomb=law["schema"]=="asterion.native-initial-coulomb-contact-impact/1";
-        let single=coulomb||law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
-        let simultaneous=law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
+        let coulomb_single=law["schema"]=="asterion.native-initial-coulomb-contact-impact/1";
+        let coulomb_manifold=law["schema"]=="asterion.native-initial-coulomb-impact-manifold/1";
+        let coulomb=coulomb_single||coulomb_manifold;
+        let single=coulomb_single||law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
+        let simultaneous=coulomb_manifold||law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
         let momentum_tolerance=real(&law["maximumMomentumResidualNewtonSeconds"])?;
         let speed_tolerance=real(&law["maximumNormalSpeedResidualMetresPerSecond"])?;
         let source_clock=super::cycle::rational(&inputs["clock"]["start"])?;
@@ -169,11 +221,15 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             }
         }
         let mut after=velocity.to_vec();
-        let (impulses,tangential)=if coulomb{
+        let (impulses,tangential)=if coulomb_manifold{
+            let (loads,tangents,actual)=solve_frictional_manifold(&verified,&metric,original,speed_tolerance,program,b,c)?;
+            after=actual;
+            (loads,tangents)
+        }else if coulomb_single{
             let normal=&verified[0];
             let (load,tangent)=super::impact_friction::apply(normal.constraint,&normal.gradient,&normal.direction,
                 [target[0],normal.inverse_mass],original,&mut after,&metric,program,b,c)?;
-            (vec![load],Some(tangent))
+            (vec![load],vec![Some(tangent)])
         }else{
             let impulses=complementarity::solve(&matrix,&target,speed_tolerance,b,c)?;
             if !impulses.iter().any(|v|*v>0.){
@@ -182,8 +238,11 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             for (contact,&lambda) in verified.iter().zip(&impulses){
                 for &(i,v) in &contact.direction{b.charge(16,c)?;after[i]+=lambda*v;}
             }
-            (impulses,None)
+            (impulses,Vec::new())
         };
+        if !impulses.iter().any(|v|*v>0.){
+            return Err("E_EVIDENCE: actual contact set has no independently admissible compressive impulse".into());
+        }
         if after.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual velocity after impact is not finite".into());}
         let position_at=|i|position.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual independent impact coordinates".into());
         let before_at=|i|velocity.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual pre-impact speed".into());
@@ -207,10 +266,17 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
                 "normalSpeedResidual":[velocity_residual.low,velocity_residual.high],
                 "actualTrianglePair":{"first":row.binding["first"],"second":row.binding["second"]}}));
         }
-        let tangent_receipt=if let Some(tangent)=&tangential{
-            let (work,receipt)=tangent.observe(&before_phase,&after_phase,[speed_tolerance,momentum_tolerance],program,b,c)?;
-            dissipated=dissipated.add(work);receipt
-        }else{Value::Null};
+        let mut tangent_receipts=Vec::new();
+        for (index,tangent) in tangential.iter().enumerate(){
+            if let Some(tangent)=tangent{
+                let (work,mut receipt)=tangent.observe(&before_phase,&after_phase,[speed_tolerance,momentum_tolerance],program,b,c)?;
+                dissipated=dissipated.add(work);
+                receipt["signedConstraint"]=json!(verified[index].id);
+                tangent_receipts.push(receipt);
+            }
+        }
+        let tangent_receipt=if coulomb_single{tangent_receipts.into_iter().next().unwrap_or(Value::Null)}
+            else if coulomb_manifold{json!(tangent_receipts)}else{Value::Null};
         let work_slack=speed_tolerance*impulses.iter().sum::<f64>();
         if !closing_proved||!work_slack.is_finite()||!dissipated.defined||dissipated.high>work_slack{
             return Err("E_EVIDENCE: material-relative impact work or approaching material motion was not independently admissible".into());
@@ -227,7 +293,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
                 let (_,partial)=interval::evaluate_with_coordinate_partial(row.equation,&before_phase,i,program,b,c)?;
                 expected=expected.add(exact(lambda).mul(partial));
             }
-            if let Some(tangent)=&tangential{for axis in 0..2{
+            for tangent in tangential.iter().flatten(){for axis in 0..2{
                 let (_,partial)=interval::evaluate_with_coordinate_partial(tangent.equations[axis],&before_phase,i,program,b,c)?;
                 expected=expected.add(exact(tangent.impulse[axis]).mul(partial));
             }}
@@ -384,6 +450,41 @@ mod fixtures{
         assert!(apply(&coupled,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).is_err());
         inputs["constraints"][0]["friction"]["basisVectors"][0][0]["value"]=json!(0.5);
         assert!(apply(&inputs,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn coupled_coulomb_candidates_share_actual_normal_impulses_before_independent_checks(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<28);
+        let (mut inputs,mut program)=restitution_fixture(true);
+        program["frictionSolve"]["maximumIterations"]=json!(64);
+        let mut inverse=[[0.;6];6];
+        for i in 0..6{inverse[i][i]=0.5;}
+        inverse[0][3]=0.05;inverse[3][0]=0.05;
+        inputs["inverseMass"]=json!({"matrix":inverse});
+        let first=inputs["constraints"][0].clone();
+        let mut second=first.clone();
+        fn shift(value:&mut Value){
+            if value["op"]=="coordinate"{
+                value["index"]=json!(value["index"].as_u64().unwrap()+3);
+            }else if let Some(obj)=value.as_object_mut(){for v in obj.values_mut(){shift(v);}}
+            else if let Some(seq)=value.as_array_mut(){for v in seq{shift(v);}}
+        }
+        shift(&mut second);
+        let q=[1.,0.,0.,1.,0.,0.];let v=[-2.,1.,0.,-1.5,1.25,0.];
+        let state=expression::State{coordinates:&q,velocity:&v,time:Some(0.)};
+        let metric=Metric::parse(&inputs,state,&program,&mut b,&c).unwrap();
+        let mut contacts=Vec::new();
+        for (constraint,id,rate) in [(&first,"surface-a",v[0]),(&second,"surface-z",v[3])]{
+            let equation=&constraint["expression"];
+            let (_,gradient)=expression::sparse(equation,state,&program,&mut b,&c).unwrap();
+            let (inverse_mass,direction)=metric.direction(&gradient.coordinates,&mut b,&c).unwrap();
+            contacts.push(Contact{id,restitution:0.5,equation,constraint,binding:&constraint["friction"]["geometryBinding"],
+                gradient,direction,inverse_mass,rate});
+        }
+        let (actual,tangent,result)=solve_frictional_manifold(&contacts,&metric,state,1e-8,&program,&mut b,&c).unwrap();
+        assert!((result[0]-1.).abs()<1e-8&&(result[3]-0.75).abs()<1e-8);
+        assert!(actual[0]<6.&&actual[1]<4.5);
+        assert!(tangent.into_iter().all(|v|v.is_some()));
     }
 
 }

@@ -117,6 +117,8 @@ def mechanical_schema(limits):
         object_schema({"schema":{"const":"asterion.native-initial-coulomb-contact-impact/1"},**impact_contact,**impact_admission}),
         object_schema({"schema":{"const":"asterion.native-initial-frictionless-impact-manifold/1"},
                        "contacts":arr(object_schema(impact_contact),8,2),**impact_admission}),
+        object_schema({"schema":{"const":"asterion.native-initial-coulomb-impact-manifold/1"},
+                       "contacts":arr(object_schema(impact_contact),8,2),**impact_admission}),
     ]}
     step["properties"]["boundaryContactImpact"]=schema["properties"]["initialContactImpact"]
     step["properties"]["discoverContactImpact"]=schema["properties"]["initialContactImpact"]

@@ -171,11 +171,13 @@ fn selected_law(law:&Value,active:&[&Value],single:bool,b:&mut Budget,c:&AtomicB
     if single{return copy(law,b,c);}
     b.reserve(bytes(active.len(),2048)?)?;
     if active.len()==1{
-        return Ok(json!({"schema":"asterion.native-initial-frictionless-contact-impact/1","constraint":active[0]["constraint"],
+        let schema=if law["schema"]=="asterion.native-initial-coulomb-impact-manifold/1"{"asterion.native-initial-coulomb-contact-impact/1"}
+            else{"asterion.native-initial-frictionless-contact-impact/1"};
+        return Ok(json!({"schema":schema,"constraint":active[0]["constraint"],
             "restitution":active[0]["restitution"],"maximumMomentumResidualNewtonSeconds":law["maximumMomentumResidualNewtonSeconds"],
             "maximumNormalSpeedResidualMetresPerSecond":law["maximumNormalSpeedResidualMetresPerSecond"]}));
     }
-    Ok(json!({"schema":"asterion.native-initial-frictionless-impact-manifold/1","contacts":active,
+    Ok(json!({"schema":law["schema"],"contacts":active,
         "maximumMomentumResidualNewtonSeconds":law["maximumMomentumResidualNewtonSeconds"],
         "maximumNormalSpeedResidualMetresPerSecond":law["maximumNormalSpeedResidualMetresPerSecond"]}))
 }
@@ -183,9 +185,11 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     let Some(law)=optional(inputs,"discoverContactImpact")else{
         let mut output=integration::step(program,inputs,b,c)?;output["segmentFrames"]=Value::Null;return Ok(output);
     };
-    let coulomb=law["schema"]=="asterion.native-initial-coulomb-contact-impact/1";
-    let single=coulomb||law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
-    let multi=law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
+    let coulomb_single=law["schema"]=="asterion.native-initial-coulomb-contact-impact/1";
+    let coulomb_manifold=law["schema"]=="asterion.native-initial-coulomb-impact-manifold/1";
+    let coulomb=coulomb_single||coulomb_manifold;
+    let single=coulomb_single||law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
+    let multi=coulomb_manifold||law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
     if !(single||multi)||optional(inputs,"initialContactImpact").is_some()||optional(inputs,"contactImpactBoundary").is_some()||
         ["forceExpressions","potentialExpression","massMatrix","frontier"].iter().any(|key|optional(inputs,key).is_some())||
         inputs["controlReceipts"].as_array().is_some_and(|v|!v.is_empty())||real(&inputs["damping"])?!=0.||

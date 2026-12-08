@@ -2372,8 +2372,11 @@ continuation. No other branch is merged or changed.
   solve encloses a strictly increasing restitution residual under a
   conservative spectral sensitivity condition, then independently
   verifies actual material speeds, cone, stationarity, total momentum and
-  dissipated work. Strong coupling without that proof and simultaneous
-  frictional jumps remain unadmitted.
+  dissipated work. Signed simultaneous Coulomb contacts now also have a
+  bounded coupled active-set sweep: local pressures and tangent impulses
+  see all other actual incoming contact responses, then independent
+  restitution, slip, cone, work and whole-system momentum gate the result.
+  Nonconverging or unadmitted strong local coupling remains unresolved.
 
 - E03 fit now corrects a missed feasible interior skin solution instead of
   dropping the region when an aggregate least-squares optimum fails an
