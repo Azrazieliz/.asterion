@@ -118,8 +118,9 @@ fn bindings(native:&Value,parameter:&Value,b:&mut Budget<'_>)->Result<Option<Val
         if canonical.is_none(){canonical=Some(mapped);}
         values.push(json!({"path":path,"old":value,"scope":actual,"scale":scale,"offset":offset,"canonical":mapped}));
     }
+    let digest=operative::digest("native-semantic-correspondence/v1",aligned)?;
     Ok(canonical.map(|old|json!({"old":old,"values":values,"scope":aligned["canonicalScope"],
-        "alignmentDigest":operative::digest("native-semantic-correspondence/v1",aligned).ok(),
+        "alignmentDigest":digest,
         "evidence":aligned["evidence"],"tolerance":tolerance})))
 }
 fn observed_scope(native:&Value,path:&str,parameter:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
@@ -189,7 +190,8 @@ fn parameter_catalog<'a>(parameters:&'a Value,b:&mut Budget<'_>)->Result<BTreeMa
             return Err("E_TYPE: unique bounded typed native search parameter".into());
         }
         for variant in paths_for(row)?{
-            if occupied.iter().any(|p|overlap(p,variant)){return Err("E_SCOPE: overlapping authored parameter representation paths".into());}
+            b.charge(occupied.len()as u64+1,0)?;
+            if occupied.len()>=4096||occupied.iter().any(|p|overlap(p,variant)){return Err("E_SCOPE: overlapping authored parameter representation paths".into());}
             occupied.push(variant);
         }
     }Ok(catalog)
