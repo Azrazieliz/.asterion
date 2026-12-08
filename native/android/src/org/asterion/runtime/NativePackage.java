@@ -12,6 +12,7 @@ public final class NativePackage implements Closeable {
     private volatile NexusCanonicalActions canonicalActions;
     private volatile NexusAcquisition nexusAcquisition;
     private volatile NexusResearch nexusResearch;
+    private volatile PortraitReferenceWorkspace portraitReference;
     private volatile NexusCorpusClient nexusLibrary;
     private volatile NexusLibraryPort nexusPort;
     public NativePackage(File file) throws IOException { this(file, "{}"); }
@@ -79,14 +80,14 @@ public final class NativePackage implements Closeable {
      * Subsequent unambiguous canonical conversation executes the real remote
      * transaction through that provider; no second local taxonomy is edited. */
     public synchronized void bindCanonicalAuthority(NexusCanonicalActions actions){
-        if(actions!=null&&nexusLibrary!=null)throw new IllegalStateException("Embedded canonical authority is native K07");
+        if(actions!=null&&(nexusLibrary!=null||portraitReference!=null))throw new IllegalStateException("Canonical authority cannot be delegated through this session");
         canonicalActions=actions;
     }
     /** All admitted embedded packages share the host's read-only Library.
      * Binding is a trusted host action, independent of learning grants. The
      * embedding host owns the lifetime of the shared client. */
     public synchronized void bindNexusLibrary(NexusCorpusClient library)throws IOException {
-        NexusCorpusClient.require(handle.get()!=0&&library!=null&&library.isEmbedded()&&canonicalActions==null,"E_AUTHORITY: embedded read-only Library session required");
+        NexusCorpusClient.require(handle.get()!=0&&library!=null&&library.isEmbedded()&&canonicalActions==null&&portraitReference==null,"E_AUTHORITY: embedded read-only Library session required");
         library.capabilities();
         if(nexusLibrary==library)return;
         NexusCorpusClient.require(nexusLibrary==null,"E_CONFLICT: embedded Library session cannot be retargeted");
@@ -101,6 +102,13 @@ public final class NativePackage implements Closeable {
         nexusLibrary=library;
     }
     boolean hasResearchWorkspace(){return handle.get()!=0&&nexusResearch!=null;}
+    boolean hasPortraitReferenceWorkspace(){return handle.get()!=0&&portraitReference!=null;}
+    PortraitReferenceWorkspace portraitReferenceWorkspace(){return portraitReference;}
+    synchronized void bindPortraitReference(PortraitReferenceWorkspace review)throws IOException{
+        NexusCorpusClient.require(handle.get()!=0&&review!=null&&portraitReference==null&&nexusResearch==null&&nexusLibrary==null&&canonicalActions==null&&nexusAcquisition==null,
+            "E_PERMISSION: distinct independently authorized reviewer session required");
+        portraitReference=review;
+    }
     boolean hasEmbeddedLibrary(){return nexusLibrary!=null;}
     public NexusCorpusClient nexusLibrary()throws IOException {
         NexusCorpusClient library=nexusLibrary;
@@ -109,10 +117,10 @@ public final class NativePackage implements Closeable {
     /** Supply the explicit partner and source-window grants once. Subsequent
      * native acquisition continuations enumerate metadata, renew exact grants
      * and bind the actual next originals automatically on this phone. */
-    public void bindNexusAcquisition(NexusAcquisition acquisition){nexusAcquisition=acquisition;}
+    public void bindNexusAcquisition(NexusAcquisition acquisition){if(acquisition!=null&&portraitReference!=null)throw new IllegalStateException("Independent reviewer cannot be an acquisition producer");nexusAcquisition=acquisition;}
     /** Bind only the explicit host grant supplied by NexusResearch.open. */
     synchronized void bindNexusResearch(NexusResearch research)throws IOException{
-        NexusCorpusClient.require(handle.get()!=0&&research!=null&&nexusResearch==null&&nexusLibrary==null,
+        NexusCorpusClient.require(handle.get()!=0&&research!=null&&nexusResearch==null&&nexusLibrary==null&&portraitReference==null,
             "E_AUTHORITY: one exact external research opening binding required");
         nexusResearch=research;
     }
