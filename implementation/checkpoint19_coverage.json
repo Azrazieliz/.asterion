@@ -21373,7 +21373,13 @@
       "actual_rotating_barycentric_thickness_contacts": "0865f8f4796d64ca83e5e40a60d7da94d8ace96d",
       "mixed_signed_external_and_soft_loads": "57d47bf72026eaa5522188f1638969b001c1caf0",
       "conventional_local_rotation_chart_equivalence": "218c9617f73cd537e19b9c5da7b7114e903be623",
-      "verified_exact_multi_view_hidden_patch_correspondence": "eabf557dbc5591b77278c1624a95b2a436035924"
+      "verified_exact_multi_view_hidden_patch_correspondence": "eabf557dbc5591b77278c1624a95b2a436035924",
+      "verified_reciprocal_near_hidden_patch_correspondence": "a8dbe68cd668342c5f59d8b8e5f2e824ff5cd1a6",
+      "native_body_diffuse_from_registered_bare_originals": "f37f1a0403de2ca52a03856229da93279e6c0f23",
+      "independent_decoded_articulated_cap_poses": "ec2dc191aaab592ade8c04be6b910dae50020f24",
+      "verified_directional_lighting_export": "f3ca40fe908a7d297383491a22b3ba5300c3196b",
+      "staged_conventional_alternate": "b1b38060123f92166d02bf9d1d55c16a250906bd",
+      "closed_form_contact_handoffs_on_absolute_source_clocks": "6b4718a122e8b8518adae05b193201b2f38e64ec"
     },
     "source_witnesses": [
       "native/src/owned_character_bare_counterpart.rs",

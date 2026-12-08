@@ -17,18 +17,18 @@ impl Property{
     }}
     fn admitted(self,material:&Material)->bool{match self{
         Self::Opacity=>material.blend&&material.mask.is_none(),
-        Self::Visibility=>!material.blend&&material.mask.is_some_and(|cut|cut>0.&&cut<=1.),
+        Self::Visibility=>!material.blend&&material.mask.is_some_and(|cut|cut.is_finite()&&cut>=0.),
         Self::Emissive|Self::Metallic|Self::Roughness=>!material.unlit,
         Self::Color=>true,Self::BaseUvOffset=>material.base_texture.is_some(),
     }}
     fn value(self,material:&Material,k:usize)->Option<f32>{Some(match self{
-        Self::Color=>material.base[k],Self::Emissive=>material.emissive[k],Self::Opacity|Self::Visibility=>material.base[3],
+        Self::Color=>material.base[k],Self::Emissive=>material.emissive[k],Self::Opacity=>material.base[3],Self::Visibility=>material.mask?,
         Self::Metallic=>material.metallic,Self::Roughness=>material.roughness,
         Self::BaseUvOffset=>material.base_texture.as_ref()?.transform[k][2],
     })}
     fn write(self,material:&mut Material,k:usize,value:f32)->Result<()>{match self{
         Self::Color=>material.base[k]=value,Self::Emissive=>material.emissive[k]=value,Self::Opacity=>material.base[3]=value,
-        Self::Visibility=>material.base[3]*=value,
+        Self::Visibility=>if value==0.{material.mask=Some(2.);},
         Self::Metallic=>material.metallic=value,Self::Roughness=>material.roughness=value,
         Self::BaseUvOffset=>material.base_texture.as_mut().ok_or("E_BINDING: sampled base texture absent")?.transform[k][2]=value,
     }Ok(())}
@@ -259,15 +259,17 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
             let material=posed.materials.get(used).filter(|x|property.admitted(x)).ok_or("E_BINDING: actual shaded material slot")?;
             for k in 0..property.width(){
                 let factor=property.value(material,k).ok_or("E_BINDING: no actual sampled renderer factor")?;actual[k]=factor;
-                let visible_alpha=if property==Property::Visibility{
-                    base.materials.get(used).ok_or("E_BINDING: original scoped MASK factor")?.base[3]
-                }else{1.};
+                let actual_target=if property==Property::Visibility{
+                    let original=base.materials.get(used).and_then(|material|material.mask)
+                        .ok_or("E_BINDING: original scoped MASK cutoff")?;
+                    if a[k]==0.{2.}else{f64::from(original)}
+                }else{expected[k]};
                 // Independent Bernstein and sampled smoothstep have different
                 // arithmetic order. Signed UV offsets can cancel near zero.
                 let tolerance=expected[k].abs()*f64::from(f32::EPSILON)*2.+f64::from(f32::from_bits(1))
                     +a[k].abs().max(z[k].abs())*f64::EPSILON*8.;
-                if !factor.is_finite()||(f64::from(factor)-expected[k]*f64::from(visible_alpha)).abs()>tolerance
-                    ||((u==0.||property==Property::Visibility)&&factor.to_bits()!=((a[k] as f32)*visible_alpha).to_bits()){
+                if !factor.is_finite()||(f64::from(factor)-actual_target).abs()>tolerance
+                    ||((u==0.||property==Property::Visibility)&&factor.to_bits()!=(actual_target as f32).to_bits()){
                     return Err("E_BINDING: actual renderer material factor differs from independent authored curve".into());
                 }
             }
@@ -284,11 +286,7 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
     for (i,(old,new)) in base.materials.iter().zip(&posed.materials).enumerate(){
         for property in Property::ALL{
             b.charge(32,c)?;
-            let aliases_alpha=match property{
-                Property::Opacity=>slots.contains_key(&(i,Property::Visibility)),
-                Property::Visibility=>slots.contains_key(&(i,Property::Opacity)),_=>false,
-            };
-            if !aliases_alpha&&!slots.contains_key(&(i,property))&&(0..property.width()).any(|k|property.value(old,k).map(f32::to_bits)!=property.value(new,k).map(f32::to_bits)){
+            if !slots.contains_key(&(i,property))&&(0..property.width()).any(|k|property.value(old,k).map(f32::to_bits)!=property.value(new,k).map(f32::to_bits)){
                 return Err("E_BINDING: unaffected renderer material factor drifted".into());
             }
         }
@@ -300,7 +298,8 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
             ||!sampler_preserved(old.occlusion_texture.as_ref().map(|(t,_)|t),new.occlusion_texture.as_ref().map(|(t,_)|t),false)
             ||old.normal_texture.as_ref().map(|(_,n)|n.to_bits())!=new.normal_texture.as_ref().map(|(_,n)|n.to_bits())
             ||old.occlusion_texture.as_ref().map(|(_,n)|n.to_bits())!=new.occlusion_texture.as_ref().map(|(_,n)|n.to_bits())
-            ||old.mask.map(f32::to_bits)!=new.mask.map(f32::to_bits)||old.blend!=new.blend||old.unlit!=new.unlit||old.double_sided!=new.double_sided{
+            ||(!slots.contains_key(&(i,Property::Visibility))&&old.mask.map(f32::to_bits)!=new.mask.map(f32::to_bits))
+            ||old.blend!=new.blend||old.unlit!=new.unlit||old.double_sided!=new.double_sided{
             return Err("E_BINDING: native material animation changed an unaffected sampler or shader setting".into());
         }
     }

@@ -6,18 +6,19 @@
 use super::*;
 const EXT:&str="KHR_animation_pointer";
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
-enum Property{Base,Metallic,Roughness,Emission,BaseUvOffset}
+enum Property{Base,Metallic,Roughness,Emission,AlphaCutoff,BaseUvOffset}
 impl Property{
     fn parse(name:&str)->Result<Self>{match name{
         "pbrMetallicRoughness/baseColorFactor"=>Ok(Self::Base),
         "pbrMetallicRoughness/metallicFactor"=>Ok(Self::Metallic),
         "pbrMetallicRoughness/roughnessFactor"=>Ok(Self::Roughness),
         "emissiveFactor"=>Ok(Self::Emission),
+        "alphaCutoff"=>Ok(Self::AlphaCutoff),
         "pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset"=>Ok(Self::BaseUvOffset),
         _=>Err("E_UNSUPPORTED: native GLB material pointer target".into()),
     }}
     fn width(self)->usize{match self{Self::Base=>4,Self::Emission=>3,Self::BaseUvOffset=>2,_=>1}}
-    fn range(self)->[f64;2]{if self==Self::BaseUvOffset{[-f64::from(f32::MAX),f64::from(f32::MAX)]}else{[0.,1.]}}
+    fn range(self)->[f64;2]{if self==Self::BaseUvOffset{[-f64::from(f32::MAX),f64::from(f32::MAX)]}else if self==Self::AlphaCutoff{[0.,f64::from(f32::MAX)]}else{[0.,1.]}}
 }
 #[derive(Clone,Copy)]
 enum Mode{Step,Linear,Cubic}
@@ -145,6 +146,9 @@ impl Tracks{
                 ||original.pbr_metallic_roughness().base_color_texture().is_none_or(|v|v.texture_transform().is_none())){
                 return Err("E_BINDING: material pointer has no actual portable UV transform".into());
             }
+            if pointer.property==Property::AlphaCutoff&&material.mask.is_none(){
+                return Err("E_BINDING: portable alpha cutoff animation requires the active MASK material path".into());
+            }
             if material.unlit&&matches!(pointer.property,Property::Metallic|Property::Roughness|Property::Emission){
                 return Err("E_BINDING: actual pointer requires its lit material property".into());
             }
@@ -225,6 +229,7 @@ impl Tracks{
                 Property::Metallic=>material.metallic=v[0],
                 Property::Roughness=>material.roughness=v[0],
                 Property::Emission=>material.emissive=[v[0],v[1],v[2]],
+                Property::AlphaCutoff=>material.mask=Some(v[0]),
                 Property::BaseUvOffset=>{
                     let transform=&mut material.base_texture.as_mut().ok_or("E_BINDING: actual posed pointer texture transform")?.transform;
                     transform[0][2]=v[0];transform[1][2]=v[1];

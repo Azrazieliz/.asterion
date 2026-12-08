@@ -14,11 +14,15 @@ enum Factor{Metallic,Roughness,Color,Opacity,Visibility,Emissive,UvOffset}
 impl Factor{
     fn suffix(self)->&'static str{match self{
         Self::Metallic=>"/pbrMetallicRoughness/metallicFactor",Self::Roughness=>"/pbrMetallicRoughness/roughnessFactor",
-        Self::Color|Self::Opacity|Self::Visibility=>"/pbrMetallicRoughness/baseColorFactor",
+        Self::Color|Self::Opacity=>"/pbrMetallicRoughness/baseColorFactor",
+        // The glTF Object Model targets baseColorFactor as a whole
+        // float4, not individual vector components. The independent
+        // alphaCutoff scalar is mutable and has no schema maximum.
+        Self::Visibility=>"/alphaCutoff",
         Self::Emissive=>"/emissiveFactor",
         Self::UvOffset=>"/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
     }}
-    fn width(self)->usize{match self{Self::Color|Self::Opacity|Self::Visibility=>4,Self::Emissive=>3,Self::UvOffset=>2,_=>1}}
+    fn width(self)->usize{match self{Self::Color|Self::Opacity=>4,Self::Emissive=>3,Self::UvOffset=>2,_=>1}}
     fn ty(self)->&'static str{match self.width(){4=>"VEC4",3=>"VEC3",2=>"VEC2",_=>"SCALAR"}}
 }
 fn output_shape(row:&Value)->Result<(usize,Factor,&str)>{
@@ -51,19 +55,20 @@ fn material_factor(factor:Factor,material:&Value)->Result<(f64,[f64;4])>{
     if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Emissive)&&unlit{
         return Err(unsupported("the material curve needs an actual lit renderer path"));
     }
-    if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Color|Factor::Opacity|Factor::Visibility)
+    if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Color|Factor::Opacity)
         &&!material["pbrMetallicRoughness"].is_object(){
         return Err(unsupported("the material curve needs an actual conventional PBR factor object"));
     }
     if factor==Factor::Opacity&&material["alphaMode"]!="BLEND"{
         return Err(unsupported("native varying opacity needs actual conventional alpha blending"));
     }
-    if factor==Factor::Visibility{
+    let cutoff=if factor==Factor::Visibility{
         let cut=material.get("alphaCutoff").map(number).transpose()?.unwrap_or(0.5);
-        if material["alphaMode"]!="MASK"||cut<=0.||cut>1.{
-            return Err(unsupported("exact native surface visibility needs the original positive conventional alpha mask"));
+        if material["alphaMode"]!="MASK"||cut<0.||cut>f64::from(f32::MAX){
+            return Err(unsupported("exact native surface visibility needs the actual conventional alpha mask"));
         }
-    }
+        Some(cut)
+    }else{None};
     if factor==Factor::UvOffset&&(!material.pointer("/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform")
         .is_some_and(Value::is_object)){
         return Err(unsupported("native UV offset needs an existing portable base-texture transform"));
@@ -75,7 +80,8 @@ fn material_factor(factor:Factor,material:&Value)->Result<(f64,[f64;4])>{
         return Err(unsupported("the actual emissive-strength response is not a finite positive scale"));
     }
     let mut base=[1.;4];
-    if matches!(factor,Factor::Color|Factor::Opacity|Factor::Visibility){
+    if let Some(cutoff)=cutoff{base[0]=cutoff;}
+    if matches!(factor,Factor::Color|Factor::Opacity){
         if let Some(value)=material.pointer("/pbrMetallicRoughness/baseColorFactor"){
             let rgba=rows(value)?;
             if rgba.len()!=4{return Err("E_SHAPE: actual conventional base color factor".into());}
@@ -98,9 +104,6 @@ fn targets<'a>(track:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Target<'
         if let Some(&known)=keys.get(&key){
             let existing:&mut Target<'a>=result.get_mut(known).ok_or("E_INVARIANT: actual material group index")?;
             let (_,earlier,_)=output_shape(existing.first)?;
-            if matches!(factor,Factor::Visibility)||matches!(earlier,Factor::Visibility){
-                return Err(unsupported("independent STEP visibility and another native RGBA law share one portable accessor"));
-            }
             if existing.combined.is_some()||factor==earlier||!matches!(factor,Factor::Color|Factor::Opacity){
                 return Err("E_CONFLICT: more than one native law on the actual material property".into());
             }
@@ -171,16 +174,18 @@ fn extension_list(base:&Value,track:&Value,field:&str)->Result<Value>{
 }
 fn key_values(factor:Factor,row:&Value,strength:f64,base:[f64;4])->Result<[f64;4]>{
     let values=rows(row)?;
-    let (begin,width)=match factor{Factor::Color=>(0,3),Factor::Opacity|Factor::Visibility=>(3,1),_ =>(0,factor.width())};
+    let (begin,width)=match factor{Factor::Color=>(0,3),Factor::Opacity=>(3,1),_ =>(0,factor.width())};
     if values.len()!=width{return Err("E_SHAPE: actual typed material key".into());}
     let mut result=base;
     for (i,key) in values.iter().enumerate(){
         let value=number(key)?;
         let projected=if factor==Factor::Visibility{
             if value!=0.&&value!=1.{return Err("E_TYPE: designated visible state must be exactly zero or one".into());}
-            base[3]*value
+            if value==0.{2.}else{base[0]}
         }else{value/strength};
-        if factor==Factor::UvOffset{
+        if factor==Factor::Visibility{
+            if projected<0.||projected>f64::from(f32::MAX){return Err("E_RANGE: actual portable MASK cutoff".into());}
+        }else if factor==Factor::UvOffset{
             if projected.abs()>f64::from(f32::MAX){return Err("E_RANGE: actual portable UV offset".into());}
         }else if !(0.0..=1.0).contains(&projected){
             return Err(unsupported("the actual material factor does not fit the conventional normalized domain"));
@@ -555,7 +560,7 @@ pub(super) fn extend(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Resu
 mod fixtures{
     use super::*;
     #[test]
-    fn actual_step_mask_visibility_keeps_the_native_visible_alpha_without_interpolating_hidden_state()->Result<()>{
+    fn actual_step_mask_visibility_keeps_native_color_and_cutoff_authorities_separate()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
         let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
         let mut mesh=json!({"joints":[{"id":"wheel","translation":[0.,0.,0.],
@@ -567,21 +572,26 @@ mod fixtures{
             "inverse_bind_matrices":[[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]],
             "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,
                 "materialChannels":{"schema":"asterion.native-material-timeline/1","times":[a,z],"channels":[
-                    {"component":"surface","material":0,"property":"surface-visibility","interpolation":"step","values":[[0.],[1.]]}]},
+                    {"component":"surface","material":0,"property":"surface-visibility","interpolation":"step","values":[[0.],[1.]]},
+                    {"component":"surface","material":0,"property":"base-color-linear-rgb","interpolation":"smooth-c1","values":[[1.,0.5,0.25],[0.2,0.3,1.]]}]},
                 "coordinatePath":{
                     "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"linear",
                     "states":[{"coordinates":[0.],"velocity":[0.]},{"coordinates":[0.5],"velocity":[0.5]}],
                     "bindings":[{"kind":"joint","id":"wheel","path":"rotation-axis-lift","axis":2,"frame":"local","unit":"rad","maximumAbsRadians":7.}],
                     "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]}}});
         let (encoded,receipt)=super::super::glb(&mesh,&mut b,&c)?;
-        assert_eq!(receipt["materialFactorCurveObservation"]["actualChannels"],1);
+        assert_eq!(receipt["materialFactorCurveObservation"]["actualChannels"],2);
         let actual=parsed(&encoded)?;
         let mut doc:Value=serde_json::from_slice(&actual.json)?;
-        let i=rows(&doc["animations"][0]["samplers"])?.len()-1;
+        let channels=rows(&doc["animations"][0]["channels"])?;
+        let i=channels.iter().find(|row|row["target"]["extensions"][EXT]["pointer"]=="/materials/0/alphaCutoff")
+            .ok_or("fixture actual independent alpha cutoff target").and_then(|row|row["sampler"].as_u64().ok_or("fixture actual cutoff sampler"))?;
+        let i=usize::try_from(i)?;
+        assert!(channels.iter().any(|row|row["target"]["extensions"][EXT]["pointer"]=="/materials/0/pbrMetallicRoughness/baseColorFactor"));
         assert_eq!(doc["animations"][0]["samplers"][i]["interpolation"],"STEP");
         let binary=actual.bin.as_deref().ok_or("fixture actual standard visibility buffers")?;
-        let output=samples(&doc,binary,&doc["animations"][0]["samplers"][i]["output"],2,"VEC4",4,0,&mut b,&c)?;
-        assert_eq!([f32_at(output,3),f32_at(output,7)],[0.,0.75]);
+        let output=samples(&doc,binary,&doc["animations"][0]["samplers"][i]["output"],2,"SCALAR",1,0,&mut b,&c)?;
+        assert_eq!([f32_at(output,0),f32_at(output,1)],[2.,0.5]);
         let mut base=mesh.clone();base["timeline"]["materialChannels"]=Value::Null;
         let (base_bytes,_)=super::super::glb(&base,&mut b,&c)?;let base=parsed(&base_bytes)?;
         let base_doc:Value=serde_json::from_slice(&base.json)?;

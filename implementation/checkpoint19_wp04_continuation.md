@@ -2119,14 +2119,17 @@ continuation. No other branch is merged or changed.
   orientation. This covers the actual enrolled pose samples, not
   unobserved between-pose deformation.
 
-- Authored E04 surface visibility on an existing positive alpha mask is
-  now a real discrete material operation. Hidden state gates original
-  alpha to zero; reopening restores the actual original factor and
-  texture. The scoped conventional sampler uses standard STEP at the
-  exact native clock and independently checks the active material and
-  decoded alpha state. Native playback permits concurrent color changes;
-  where another RGBA law shares one portable accessor, the conventional
-  alternate defers rather than blending a hard visibility event.
+- Authored E04 surface visibility on an existing alpha mask is a real
+  discrete material operation. Hidden state sets the mask cutoff above
+  all normalized alpha, while showing the surface restores the exact
+  original cutoff, alpha factor, and texture. The scoped conventional
+  STEP sampler targets the standalone scalar `alphaCutoff`, so it
+  now coexists with separately animated RGB on the same material.
+  Raw reopened clocks, active material scope, and decoded values
+  are checked independently. The [glTF Object Model](https://github.com/KhronosGroup/glTF/blob/main/specification/2.0/ObjectModel.adoc)
+  defines the mutable scalar separately from the whole RGBA vector;
+  the [material schema](https://raw.githubusercontent.com/KhronosGroup/glTF/main/specification/2.0/schema/material.schema.json)
+  defines the MASK comparison and does not cap that scalar at one.
 
 - E04 moving-Coulomb proof can now also operate on a separately owner-
   declared configuration-dependent material-coordinate chart. It
