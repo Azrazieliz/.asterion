@@ -215,6 +215,16 @@ continuation. No other branch is merged or changed.
   generation. Existing ordinary exports remain intact; staged rendering
   currently chooses APNG only.
 
+- E04's Playback control now separates one play, automatic repeat only on
+  observed closure, and an explicit requirement for a verified loop. Spatial
+  results require both actual periodic mechanics and matching independent
+  start/end raster bytes; direct artwork requires matching measured pixels
+  without inferred endpoint content. The standalone image path no longer marks
+  arbitrary motion as an infinite loop absent terminal evidence. APNG/GIF use
+  the resulting actual play count, not the previous encoder default. This is
+  an exact endpoint criterion; wider measured temporal/appearance fidelity
+  and generative standalone loop construction remain open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

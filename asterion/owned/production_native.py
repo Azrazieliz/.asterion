@@ -306,6 +306,8 @@ def visual_program(profile, namespace, plan, operations):
         functions.update(verification_functions())
         from .animation_correction_native import animation_correction_functions
         functions.update(animation_correction_functions(namespace,plan))
+        from .animation_exports import playback_functions
+        functions.update(playback_functions())
     from .construction_native import range_,and_,or_
     from .identification_native import all_
     height,width=plan["extent"][-2:]
@@ -392,8 +394,16 @@ def visual_program(profile, namespace, plan, operations):
                     get(inputs,"/nativeProtection",None)))),
             ("media", get(var("time_correction"),"/media")),
         ])
+        same_frame = lambda side: map_(get(var("artwork_render"),"/inspection/"+side+"/pixels"),
+            "pixel", get(var("pixel"),"/values"))
+        boundary = branch(compare("eq",var("artwork_render"),const(None)),const(False),
+            and_(compare("eq",get(var("artwork_render"),"/inspection/start/inferredPixels"),const(0)),
+                 compare("eq",get(var("artwork_render"),"/inspection/end/inferredPixels"),const(0)),
+                 compare("eq",same_frame("start"),same_frame("end"))))
+        values.append(("loop",call("animation.loop",get(inputs,"/playback","auto"),boundary)))
         from .animation_exports import selected_export
-        encoded_output = selected_export(namespace, entries, inputs, var("media"), var("durations"))
+        encoded_output = selected_export(namespace, entries, inputs, var("media"), var("durations"),
+            periodic=get(var("loop"),"/repeat"))
     else:
         export_inputs = record(media=var("media"))
         encoded_output = get(native_invocation(namespace, entries["export"], export_inputs), "/result")
@@ -412,6 +422,7 @@ def visual_program(profile, namespace, plan, operations):
     if profile == "E04":
         metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0]),
             motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render"),motionVerification=var("motion_verification"),
+            playback=var("loop"),
             animationSourceState=branch(compare("eq",var("artwork_motion"),const(None)),
                 record(schema=const("asterion.native-animation-state/1"), operation=const(plan["operation"]),
                     media=var("media"), durations=var("durations"), motionBound=const(False),

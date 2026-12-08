@@ -79,7 +79,7 @@ def spatial_continuation(namespace, plan, entries, functions, prepare):
     payload=R(width=C(width),height=C(height),frameCount=G(state,"/frameCount"),duration=G(state,"/motion/duration"),native3D=C(True),complete=C(True))
     construction=R(scene=G(state,"/animated"),mechanicalPlan=G(state,"/motion"),mechanicalResult=G(state,"/solved"),
         view=G(state,"/view"),frameJournal=G(state,"/frames"),motionVerification=V("verified"),
-        conventionalEncoding=G(V("encoded"),"/metadata"),empiricalAcceptance=C("pending"))
+        conventionalEncoding=G(V("encoded"),"/metadata"),playback=V("loop"),empiricalAcceptance=C("pending"))
     final=native_result("E04",namespace,plan,payload=payload,construction=construction,encoded=V("encoded"),format_="apng",medium="media:animation")
     define("finish",["state","captured"],L([
         ("initial",call("render",state,C({"numerator":0,"denominator":1}))),
@@ -92,8 +92,10 @@ def spatial_continuation(namespace, plan, entries, functions, prepare):
             R(namespace=C(namespace),revision=G(V("captured"),"/revision"),operation=C(operation)))),
         ("allMotions",Require(Both(G(V("verified"),"/complete"),G(V("verified"),"/coherent")),C(True),
             "all-selected-Motion-obligations-over-the-actual-retained-spatial-path")),
+        ("loop",Call("animation.loop",G(V("captured"),"/playback",C("auto")),Both(G(state,"/motion/periodic"),
+            Q("eq",G(V("initial"),"/rgba"),G(V("terminal"),"/rgba"))))),
         ("encoded",invoke("spatial_frames_apng",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
-            frames=Map(G(state,"/frames"),bound,"frame"),plays=T(G(state,"/motion/periodic"),C(0),C(1)))))),
+            frames=Map(G(state,"/frames"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1)))))),
     ],_request(final,V("captured"))))
     stage=L([
         ("scope",scope),

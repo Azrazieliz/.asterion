@@ -1,7 +1,7 @@
 """Future native acceptance for exact E04 channel/clock/region compositing."""
 import unittest
 
-from asterion.knowledge_providers import I, Program, R
+from asterion.knowledge_providers import Call, I, Program, R
 from test_knowledge_portable import PortableKnowledgeTests
 
 
@@ -26,3 +26,14 @@ class NativeAnimationCorrection(unittest.TestCase):
         for index in (4, 13):
             expected[index] = proposal[index]
         self.assertEqual(outcome, {"media":{"shape":shape, "values":expected}, "editable":[True,True,False]})
+
+    def test_explicit_repeat_does_not_substitute_for_observed_closure(self):
+        from asterion.owned.animation_exports import playback_functions
+        program = Program(R(playback=Call("animation.loop",I("/choice"),I("/closed"))),playback_functions())
+        def play(choice, closed):
+            return self.invoke(program,{"choice":choice,"closed":closed},["playback"])["playback"]["repeat"]
+        self.assertFalse(play("auto",False))
+        self.assertTrue(play("auto",True))
+        self.assertFalse(play("once",True))
+        with self.assertRaisesRegex(Exception,"explicit-loop-requires-observed-native-closure"):
+            play("repeat",False)

@@ -228,6 +228,8 @@ def spatial_motion_program(namespace,plan,operations):
     functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),
         **imported_geometry_functions(namespace,plan,entries),
         **equation_functions(namespace,plan,entries),**realization_functions(namespace,plan,entries),**surface_functions(),**cooperation_functions(namespace,plan),**verification_functions()}
+    from .animation_exports import playback_functions
+    functions.update(playback_functions())
     # A pure structural predicate may reject a learned proposal without
     # hiding resource/cancellation faults. The subsequent numerical solve is
     # outside that pure attempt and retains its real finite unclosed state.
@@ -303,14 +305,17 @@ def spatial_motion_program(namespace,plan,operations):
             "every-selected-Motion-must-verify-all-actual-output-closure-obligations")),
         ("pixels",record(width=const(width),height=const(height),frames=map_(var("rendered"),"frame",get(var("frame"),"/rgba")))),
         ("durations",map_(range_(const(frame_count)),"frame",{"op":"rational","value":get(var("motion"),"/duration"),"scale":const({"numerator":1,"denominator":frame_count})})),
-        ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True,periodic=get(var("motion"),"/periodic"))),
+        ("loop",call("animation.loop",get(inputs,"/playback","auto"),and_(get(var("motion"),"/periodic"),
+            compare("eq",get(at(var("rendered"),const(0)),"/rgba"),get(var("inspection_end"),"/rgba"))))),
+        ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True,periodic=get(var("loop"),"/repeat"))),
         ("spatial_alternate",get(native_invocation(namespace,entries["spatial_glb"],record(media=var("animated"))),"/result")),
     ]
     construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),view=var("view"),
         samples=var("times"),durations=var("durations"),renderMetadata=map_(var("rendered"),"frame",get(var("frame"),"/metadata")),
         importedGeometry=var("imported_geometry"),sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),
         correction=var("search"),ownedOperations=const(entries),exportFormat=get(var("encoded"),"/format"),
-        conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),inspectionEndpoint=var("inspection_end"),
+        conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),
+        playback=var("loop"),inspectionEndpoint=var("inspection_end"),
         alternateExportStatus=record(glb=record(state=get(var("spatial_alternate"),"/state"),detail=get(var("spatial_alternate"),"/status"))),
         empiricalAcceptance=const("pending"))
     def spatial_result(alternates=()):

@@ -211,7 +211,7 @@ class ExecutableNativeConstructor:
                 defaults["sourcePose"]=profile["source_pose"]
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
-                defaults.update(nativeArtwork=None, motionSources=[], outputFormat="apng", nativeAnimationCorrection=None)
+                defaults.update(nativeArtwork=None, motionSources=[], outputFormat="apng", nativeAnimationCorrection=None, playback="auto")
             elif item.derivative=="E05":
                 defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto",referenceRole=None,referenceWindow=None,voiceLyrics=[])
             elif item.derivative=="E06":
@@ -272,7 +272,8 @@ class ExecutableNativeConstructor:
                         {"media":[1,spec.input_channels,*extent[-2:]]},output_extent=extent,outputs=["latent"])
                     native_entries["source_decode"]=codec(prefix+"source-image","image",kernel="media.decode",
                         conditioningChannels=spec.input_channels)
-                    native_entries["export"]=codec(prefix+"export","apng" if item.derivative=="E04" else "png",layout="NCTHW" if item.derivative=="E04" else "NCHW",sampleDomain="signed-unit",plays=0)
+                    native_entries["export"]=codec(prefix+"export","apng" if item.derivative=="E04" else "png",layout="NCTHW" if item.derivative=="E04" else "NCHW",sampleDomain="signed-unit",
+                        **({"playCountInput":"plays","plays":1} if item.derivative=="E04" else {}))
                     if item.derivative in ("E01","E02"):
                         from .visual_tiling_native import tiling_policy
                         factor=2**len(spec.codec_widths)
@@ -340,7 +341,9 @@ class ExecutableNativeConstructor:
                         from .motion_verification_native import related_verifier
                         gif=gif_policy(profile["gif"])
                         controls=[{"id":"duration","label":"Duration","type":"number","minimum":0.001,"units":"seconds","default":profile["duration"]},format_control()]
-                        native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",plays=0,gifPolicy=gif)
+                        from .animation_exports import playback_control
+                        controls.append(playback_control())
+                        native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",playCountInput="plays",plays=1,gifPolicy=gif)
                         native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit")
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
                         from .artwork_motion_native import artwork_schema
@@ -421,7 +424,7 @@ class ExecutableNativeConstructor:
                                 "title":"Recoverable spatial animation","description":"Resume at the next retained frame of a verified native trajectory.",
                                 "actions":{"produce":spatial_action},"actionLabels":{"produce":"Render recoverable spatial animation"},
                                 "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
-                                    "maximum":long_render["maximumFrames"],"default":extent[0]}],
+                                    "maximum":long_render["maximumFrames"],"default":extent[0]},playback_control()],
                                 "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         assembly.object("production/spatial/"+label,"owned:production-interface",{
                             "title":"Spatial animation","description":"Actual scene-specific construction, native motion equations and retained physical trajectory",

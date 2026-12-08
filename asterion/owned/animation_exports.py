@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from .contracts import OwnedFault
 from .production_native import native_invocation
-from .resolver_native import const, var, get, bind, compare, branch, require
+from .resolver_native import const, var, get, bind, compare, branch, require, function, record
 
 
 FORMATS = ("apng", "gif", "ugoira", "mov")
@@ -13,6 +13,22 @@ FORMATS = ("apng", "gif", "ugoira", "mov")
 def format_control():
     return {"id": "outputFormat", "label": "Output format", "type": "choice", "default": "apng",
         "options": [{"value": name, "label": {"apng": "APNG", "gif": "GIF", "ugoira": "Ugoira", "mov": "Video (MOV)"}[name]} for name in FORMATS]}
+
+
+def playback_control():
+    return {"id": "playback", "label": "Playback", "type": "choice", "default": "auto",
+        "options": [{"value": "auto", "label": "Repeat if verified"}, {"value": "once", "label": "Play once"},
+                    {"value": "repeat", "label": "Require a loop"}]}
+
+
+def playback_functions():
+    from .construction_native import or_, and_
+    requested, closed = var("requested"), var("closed")
+    validated = require(and_(compare("in",requested,const(["auto","once","repeat"])),
+        or_(compare("ne",requested,const("repeat")),closed)),requested,"explicit-loop-requires-observed-native-closure")
+    return {"animation.loop": function(["requested","closed"],bind([("choice",validated)],
+        record(repeat=and_(compare("ne",var("choice"),const("once")),closed),requested=var("choice"),
+            closureObserved=closed,observation=const("independent-playback-seam-samples; not artistic acceptance"))))}
 
 
 def gif_policy(policy):
@@ -55,10 +71,11 @@ def selected_export(namespace, entries, inputs, media, durations, *, spatial=Fal
         raise OwnedFault("incomplete_plan", "Animation lacks an actual conventional export operation")
     def invoke(name):
         values = {"media": media, "durations": durations}
-        if spatial and name in ("apng", "gif"):
-            if periodic is None:
-                raise OwnedFault("incomplete_plan", "Spatial loop-capable exports require the actual solved periodicity")
-            values["plays"] = branch(periodic, const(0), const(1))
+        if name in ("apng", "gif"):
+            if spatial and periodic is None:
+                raise OwnedFault("incomplete_plan", "Spatial loop-capable exports require the actual observed closure")
+            if periodic is not None:
+                values["plays"] = branch(periodic, const(0), const(1))
         return get(native_invocation(namespace, entries[keys[name]], record(**values)), "/result")
     selected = var("selected_animation_format")
     result = invoke("mov")
