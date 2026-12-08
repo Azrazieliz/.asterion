@@ -151,7 +151,9 @@ impl NativeSession{
         }
         let decision=operative::field(q,"decision")?;
         if !matches!(decision,"same"|"distinct"|"unresolved"){return Err("E_TYPE: explicit independent portrait adjudication".into());}
-        let inspection=json!({"presentationDigest":presentation_digest,"originalsInspected":true,"regionsInspected":true});
+        let native_inspected=q["previewInspection"]["nativeResolutionInspected"].as_bool().ok_or("E_PERMISSION: explicit native-resolution inspection attestation required")?;
+        if decision!="unresolved"&&!native_inspected{return Err("E_EVIDENCE: resolved reference requires independent native-resolution inspection".into());}
+        let inspection=json!({"presentationDigest":presentation_digest,"originalsInspected":true,"regionsInspected":true,"nativeResolutionInspected":native_inspected});
         if q["previewInspection"]!=inspection{return Err("E_PERMISSION: explicit independent inspection of exact originals and grounded masks required".into());}
         let rationale=operative::field(q,"rationale")?;
         if rationale.trim().is_empty()||rationale.len()>16384{return Err("E_EVIDENCE: explicit independent identity attribution and uncertainty rationale".into());}
