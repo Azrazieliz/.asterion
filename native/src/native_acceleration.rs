@@ -264,16 +264,25 @@ fn device(receipt:&Receipt)->Option<Value>{let digest=ctext(&receipt.driver_dige
         "driverVersion":receipt.driver_version,"runtimeAbi":receipt.abi,"codeDigest":digest,"backendBuild":build,"hardwareIdentity":hardware}))
 }
 fn nanos(start:Instant)->u64{u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)}
+// Error tolerance cannot authorize a different discrete outcome. Values in a
+// declared exact neighborhood must equal the reference, not merely be close.
+fn output_boundary(candidate:f64,reference:f64,rule:&Rule)->bool{
+    rule.boundaries.as_array().is_some_and(|guards|guards.iter().filter(|g|g["tensor"]=="output").all(|g|{
+        let Some(t)=g["threshold"].as_f64()else{return false};let Some(m)=g["referenceMargin"].as_f64()else{return false};
+        candidate.partial_cmp(&t)==reference.partial_cmp(&t)&&
+        ((candidate-t).abs().min((reference-t).abs())>m||candidate==reference)
+    }))
+}
 fn compare(candidate:&[f32],reference:&[f32],rule:&Rule)->(f64,f64,bool){let(mut absolute,mut relative,mut okay)=(0.0f64,0.0f64,true);
     if candidate.len()!=reference.len(){return (f64::MAX,f64::MAX,false);}
     for(a,z)in candidate.iter().zip(reference){let delta=(*a as f64-*z as f64).abs();let rel=delta/(z.abs()as f64).max(f64::MIN_POSITIVE);absolute=absolute.max(delta);relative=relative.max(rel.min(f64::MAX));
-        if !a.is_finite()||!z.is_finite()||delta>rule.absolute+rule.relative*(*z as f64).abs(){okay=false;}}
+        if !a.is_finite()||!z.is_finite()||delta>rule.absolute+rule.relative*(*z as f64).abs()||!output_boundary(*a as f64,*z as f64,rule){okay=false;}}
     (absolute,relative,okay)
 }
 fn compare64(candidate:&[f32],reference:&[f64],rule:&Rule)->(f64,f64,bool){let(mut absolute,mut relative,mut okay)=(0.0f64,0.0f64,true);
     if candidate.len()!=reference.len(){return (f64::MAX,f64::MAX,false);}
     for(a,z)in candidate.iter().zip(reference){let delta=(*a as f64-*z).abs();let rel=delta/z.abs().max(f64::MIN_POSITIVE);absolute=absolute.max(delta);relative=relative.max(rel.min(f64::MAX));
-        if !a.is_finite()||!z.is_finite()||delta>rule.absolute+rule.relative*z.abs(){okay=false;}}
+        if !a.is_finite()||!z.is_finite()||delta>rule.absolute+rule.relative*z.abs()||!output_boundary(*a as f64,*z,rule){okay=false;}}
     (absolute,relative,okay)
 }
 fn transfer_ceiling(r:&Request)->Result<u64>{
@@ -361,10 +370,10 @@ pub(crate) fn forward(op:&str,args:&[&Tensor],attrs:&Value,b:&mut Budget,c:&Atom
     let shape=owned_inference::primitive_shape(op,args,attrs)?;let count=extent(&shape)?;let bytes=u64::try_from(count)?.checked_mul(4).ok_or("E_LIMIT: accelerator output scratch")?;
     let baseline=b.live_bytes;
     let result=(||{b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: accelerator/reference coexistence")?)?;let mut reference:Option<Tensor>=None;
-        let work=work(op,args,attrs,count,0,0)?;
-        let routes=b.acceleration.ranked(op,0,0,args,&rule.routes,work);
+        let logical_work=work(op,args,attrs,count,0,0)?;
+        let routes=b.acceleration.ranked(op,0,0,args,&rule.routes,logical_work);
         for route in &routes{cancellation(c)?;let mut candidate=Tensor{shape:shape.clone(),values:vec![0.0;count]};
-            let mut r=request(op,args,&candidate,attrs,route,0,0,&rule,b,c)?;r.destination=candidate.values.as_mut_ptr();r.maximum_work=work(op,args,attrs,count,0,0)?;r.maximum_work=matrix_work_ceiling(&r,b)?;
+            let mut r=request(op,args,&candidate,attrs,route,0,0,&rule,b,c)?;r.destination=candidate.values.as_mut_ptr();r.maximum_work=logical_work;r.maximum_work=matrix_work_ceiling(&r,b)?;
             if r.maximum_bytes<bytes{continue;}
             let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
             if receipt.status!=0{b.acceleration.observe_cost(op,0,0,args,route,&receipt,false);b.acceleration.record(op,"forward",&receipt,0,None);continue;}
@@ -533,7 +542,8 @@ pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value
 }
 
 /// Proposes an AdamW step on Vulkan, then compares parameters and both moments
-/// against independently computed f64 updates before replacing private state.
+/// against independently computed f64 updates. Persist exact native moments and
+/// exactly rounded f32 master weights regardless of the FP32 proposal.
 pub(crate) fn adamw(values:&mut [f32],first:&mut[f64],second:&mut[f64],gradient:&[f64],coefficients:[f64;9],b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let Some(rule)=b.acceleration.rules.get("adamw/update").cloned()else{return Ok(false)};let n=values.len();if first.len()!=n||second.len()!=n||gradient.len()!=n{return Err("E_MODEL: actual optimizer slot extent".into());}
     if first.iter().chain(second.iter()).chain(gradient).chain(&coefficients).any(|v|!(*v as f32).is_finite()){if rule.required{return Err("E_NUMERIC: required device optimizer state exceeds selected finite precision".into());}return Ok(false);}
@@ -553,9 +563,10 @@ pub(crate) fn adamw(values:&mut [f32],first:&mut[f64],second:&mut[f64],gradient:
                 qualifications.push(b.acceleration.qualified("adamw","update",&attrs,&qualified_args,&target,&receipt,&rule,&[(1,gradient),(2,first),(3,second),(4,&coefficients)]));
                 proposed.push(target);receipts.push(receipt);
             }
-            if !supported{for prior in &receipts{b.acceleration.record("adamw","update",prior,0,None);}continue;}let qualified=qualifications.iter().all(Option::is_some);let mut good=true;
-            if qualified{for(receipt,proof)in receipts.iter().zip(qualifications){b.acceleration.record_qualified("adamw","update",receipt,proof.ok_or("E_INVARIANT: actual optimizer qualification")?);}}
-            else{
+            if !supported{for prior in &receipts{b.acceleration.record("adamw","update",prior,0,None);}continue;}let _qualified=qualifications.iter().all(Option::is_some);let mut good=true;
+            // Even a qualified FP32 kernel cannot replace exact f64 optimizer
+            // state. Always compute the full native update before publication.
+            {
                 let start=Instant::now();if reference.is_none(){let mut refs=[vec![0.0f64;n],vec![0.0;n],vec![0.0;n]];
                     for i in 0..n{if i%1024==0{b.charge(((n-i).min(1024)as u64)*32,c)?;}let g=gradient[i]*scale;let first=beta1*first[i]+(1.0-beta1)*g;let second=beta2*second[i]+(1.0-beta2)*g*g;
                         refs[0][i]=((values[i]as f64*(1.0-rate*decay)-rate*(first/c1)/(libm::sqrt(second/c2)+epsilon))as f32)as f64;refs[1][i]=first;refs[2][i]=second;}
@@ -566,7 +577,15 @@ pub(crate) fn adamw(values:&mut [f32],first:&mut[f64],second:&mut[f64],gradient:
                     observe_probe("adamw","update",&attrs,&qualified_args,target,crate::native_acceleration_qualification::Reference::F64(&reference.as_ref().ok_or("E_INVARIANT: optimizer qualification oracle")?[index]),receipt,&rule,&[(1,gradient),(2,first),(3,second),(4,&coefficients)],b,c)?;
                     b.acceleration.record("adamw","update",receipt,if index==0{oracle_ns}else{0},Some(comparison));good&=comparison.2;}
             }
-            cancellation(c)?;if good{values.copy_from_slice(&proposed[0].values);for i in 0..n{first[i]=proposed[1].values[i]as f64;second[i]=proposed[2].values[i]as f64;}return Ok(true);}
+            cancellation(c)?;if good{
+                let exact=reference.as_ref().ok_or("E_INVARIANT: exact optimizer publication")?;
+                if exact.iter().flatten().any(|v|!v.is_finite())||exact[2].iter().any(|v|*v<0.0){return Err("E_NUMERIC: exact optimizer state".into());}
+                // The device result is only promoted where it is bit-identical.
+                // All f64 slots, and any differing rounded weight, come from the
+                // native mathematical update. This is not a GPU f64 optimizer.
+                for i in 0..n{let expected=exact[0][i]as f32;values[i]=if proposed[0].values[i].to_bits()==expected.to_bits(){proposed[0].values[i]}else{expected};first[i]=exact[1][i];second[i]=exact[2][i];}
+                return Ok(true);
+            }
         }if rule.required{return Err("E_NUMERIC: Vulkan parameter update failed independent fidelity".into());}Ok(false)
     })();b.live_bytes=baseline;result
 }

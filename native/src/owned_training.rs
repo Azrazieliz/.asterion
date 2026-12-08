@@ -19,6 +19,7 @@ pub trait CheckpointStorage{
     fn load_f32(&self,record:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>;
     fn load_f64(&self,record:&Value,shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>;
     fn observed_result(&self,result:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>;
+    fn validate_record(&self,record:&Value,variance:bool,b:&mut Budget,c:&AtomicBool)->Result<()>;
     fn zero_f64(&self,shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>;
     fn accumulate_squares(&self,record:&Value,sum:&mut f64,b:&mut Budget,c:&AtomicBool)->Result<()>;
     fn update_adamw(&self,row:&Value,gradient:&Value,coefficients:[f64;9],b:&mut Budget,c:&AtomicBool)->Result<[Value;3]>;

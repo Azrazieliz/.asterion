@@ -55,7 +55,10 @@ impl<'a> Parameters<'a>{
                         if integers(&prior[key]["shape"])?!=shape||prior[key]["dtype"]!=dtype{return Err("E_INTEGRITY: streamed parameter/slot topology".into());}
                         if prior[key]["nativeSpans"].is_array()&&prior[key]["bytes"].as_u64()!=Some(bytes(n,width)?){return Err("E_INTEGRITY: streamed parameter/slot extent".into());}
                     }
-                    if ["tensor","first","second"].iter().all(|key|prior[*key]["nativeSpans"].is_array()){b.reserve(meta(prior,b)?)?;return Ok(prior.clone());}
+                    if ["tensor","first","second"].iter().all(|key|prior[*key]["nativeSpans"].is_array()){
+                        for key in ["tensor","first","second"]{store.validate_record(&prior[key],key=="second",b,c)?;}
+                        b.reserve(meta(prior,b)?)?;return Ok(prior.clone());
+                    }
                     // Read legacy inline checkpoint fields one at a time; no migration
                     // or canonical write. The returned private checkpoint uses spans.
                     let mut row=json!({"step":prior["step"],"acquisition":prior["acquisition"]});

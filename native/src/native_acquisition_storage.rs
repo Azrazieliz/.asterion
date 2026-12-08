@@ -45,7 +45,7 @@ impl Storage{
                 }}
             }
         }
-        let mut metadata=8192u64;for(key,value)in &references{metadata=metadata.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?+key.len()as u64+512).ok_or("E_LIMIT: actual acquisition span index")?;}
+        let mut metadata=8192u64;for(key,value)in &references{metadata=metadata.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?+key.len()as u64+768).ok_or("E_LIMIT: actual acquisition span index")?;}
         let pinned=references.keys().cloned().collect();
         Ok(Self{root:root.into(),maximum,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeSet::new()),grants:Mutex::new(None),result:Mutex::new(None)})
     }
@@ -95,11 +95,11 @@ impl Storage{
             let mut allowed=self.references.lock().map_err(|_|"E_INTERNAL: actual produced acquisition span")?;
             if allowed.get(&sha).is_some_and(|previous|previous!=&reference){return Err("E_INTEGRITY: native acquisition span hash collision".into());}
             if !allowed.contains_key(&sha){
-                let extra=crate::native_program::value_bytes(&reference,b.max_bytes,0)?.checked_add(sha.len()as u64+512).ok_or("E_LIMIT: actual native span index growth")?;
+                let extra=crate::native_program::value_bytes(&reference,b.max_bytes,0)?.checked_add(sha.len()as u64+768).ok_or("E_LIMIT: actual native span index growth")?;
                 self.metadata.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(extra).filter(|n|*n<=self.metadata_limit.load(Ordering::Acquire)))
                     .map_err(|_|"E_RESOURCE_EXHAUSTED: retained acquisition span metadata")?;
             }
-            allowed.insert(sha,reference.clone());
+            allowed.insert(sha.clone(),reference.clone());
         }
         if path.exists(){self.read_span(&reference,b,c,|_|Ok(()))?;return Ok(reference);}
         let bytes=raw.len()as u64;
@@ -182,7 +182,7 @@ impl<'a> Cursor<'a>{
             if self.offset==self.buffer.len(){
                 self.buffer.clear();self.offset=0;
                 let span=self.spans.get(self.index).ok_or("E_INTEGRITY: streamed optimizer truncation")?;
-                self.storage.read_span(span,b,c,|v|{self.buffer.extend_from_slice(v);Ok(())})?;
+                let buffer=&mut self.buffer;self.storage.read_span(span,b,c,|v|{buffer.extend_from_slice(v);Ok(())})?;
                 self.index+=1;
             }
             let n=(bytes-out.len()).min(self.buffer.len()-self.offset);let part=&self.buffer[self.offset..self.offset+n];
@@ -193,15 +193,25 @@ impl<'a> Cursor<'a>{
         if self.read!=self.expected||self.index!=self.spans.len()||self.offset!=self.buffer.len()||format!("{:x}",self.full.finalize())!=operative::field(self.record,"sha256")?{return Err("E_INTEGRITY: streamed optimizer full digest".into());}Ok(())
     }
 }
-struct Builder{spans:Vec<Value>,full:Sha256,bytes:u64}
+struct Builder{spans:Vec<Value>,full:Sha256,bytes:u64,pending:Vec<u8>}
 impl Builder{
-    fn new()->Self{Self{spans:Vec::new(),full:Sha256::new(),bytes:0}}
+    fn new()->Self{Self{spans:Vec::new(),full:Sha256::new(),bytes:0,pending:Vec::with_capacity(1<<20)}}
     fn push(&mut self,store:&Storage,raw:&[u8],b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
         if raw.is_empty()||raw.len()>1<<20{return Err("E_LIMIT: optimizer output span".into());}
-        b.reserve(2048)?;self.full.update(raw);self.bytes=self.bytes.checked_add(raw.len()as u64).ok_or("E_LIMIT: optimizer output extent")?;
-        self.spans.push(store.save_span(raw,b,c)?);Ok(())
+        self.full.update(raw);self.bytes=self.bytes.checked_add(raw.len()as u64).ok_or("E_LIMIT: optimizer output extent")?;
+        for part in raw.chunks(1<<20){
+            let mut offset=0;while offset<part.len(){let n=((1<<20)-self.pending.len()).min(part.len()-offset);
+                self.pending.extend_from_slice(&part[offset..offset+n]);offset+=n;
+                if self.pending.len()==1<<20{self.flush(store,b,c)?;}
+            }
+        }Ok(())
     }
-    fn finish(self,shape:&[usize],dtype:&str)->Value{json!({"dtype":dtype,"shape":shape,"bytes":self.bytes,"sha256":format!("{:x}",self.full.finalize()),"nativeSpans":self.spans})}
+    fn flush(&mut self,store:&Storage,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        if !self.pending.is_empty(){b.reserve(2048)?;self.spans.push(store.save_span(&self.pending,b,c)?);self.pending.clear();}Ok(())
+    }
+    fn finish(mut self,store:&Storage,shape:&[usize],dtype:&str,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        self.flush(store,b,c)?;Ok(json!({"dtype":dtype,"shape":shape,"bytes":self.bytes,"sha256":format!("{:x}",self.full.finalize()),"nativeSpans":self.spans}))
+    }
 }
 impl Drop for Storage{
     fn drop(&mut self){
@@ -227,6 +237,14 @@ impl CheckpointStorage for Storage{
         let mut values=Vec::new();values.try_reserve_exact(extent(shape)?)?;
         self.read(record,8,shape,"f64le",b,c,|word|{let value=f64::from_le_bytes(word.try_into()?);if !value.is_finite(){return Err("E_NUMERIC: retained native optimizer".into());}values.push(value);Ok(())})?;Ok(values)
     }
+    fn validate_record(&self,record:&Value,variance:bool,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        let shape=integers(&record["shape"])?;
+        match record["dtype"].as_str(){
+            Some("f32le") if !variance=>self.read(record,4,&shape,"f32le",b,c,|word|{let v=f32::from_le_bytes(word.try_into()?);if !v.is_finite(){return Err("E_NUMERIC: restored master parameter".into());}Ok(())}),
+            Some("f64le")=>self.read(record,8,&shape,"f64le",b,c,|word|{let v=f64::from_le_bytes(word.try_into()?);if !v.is_finite()||variance&&v<0.0{return Err("E_NUMERIC: restored exact optimizer slot".into());}Ok(())}),
+            _=>Err("E_INTEGRITY: restored numerical representation".into())
+        }
+    }
     fn zero_f64(&self,shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
         self.save(extent(shape)?,8,shape,"f64le",b,c,|_,raw|{raw.extend_from_slice(&0.0f64.to_le_bytes());Ok(())})
     }
@@ -242,7 +260,7 @@ impl CheckpointStorage for Storage{
         const BLOCK:usize=65536;
         // Fixed block geometry across interruptions. Four authenticated span
         // cursors, scalar vectors and output encoding coexist, never all slots.
-        b.reserve((4<<20)+(BLOCK as u64)*64+8192)?;
+        b.reserve((7<<20)+(BLOCK as u64)*64+8192)?;
         let mut w=Cursor::new(self,&row["tensor"],&shape,4,"f32le")?;
         let mut m=Cursor::new(self,&row["first"],&shape,8,"f64le")?;
         let mut v=Cursor::new(self,&row["second"],&shape,8,"f64le")?;
@@ -275,7 +293,7 @@ impl CheckpointStorage for Storage{
             let raw=second.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();out[2].push(self,&raw,b,c)?;
         }
         w.finish()?;m.finish()?;v.finish()?;g.finish()?;
-        let [w,m,v]=out;Ok([w.finish(&shape,"f32le"),m.finish(&shape,"f64le"),v.finish(&shape,"f64le")])
+        let [w,m,v]=out;Ok([w.finish(self,&shape,"f32le",b,c)?,m.finish(self,&shape,"f64le",b,c)?,v.finish(self,&shape,"f64le",b,c)?])
     }
     fn retain_live(&self,records:&[&Value],b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
         b.with_live_scope(|b|{
@@ -296,7 +314,7 @@ impl CheckpointStorage for Storage{
                     let path=span_path(&self.root,reference)?;
                     std::fs::remove_file(path)?;self.used.fetch_sub(size(reference)?,Ordering::AcqRel);created.remove(&key);
                 }
-                let extra=crate::native_program::value_bytes(reference,b.max_bytes,0)?.checked_add(key.len()as u64+512).ok_or("E_LIMIT: span index reclamation")?;
+                let extra=crate::native_program::value_bytes(reference,b.max_bytes,0)?.checked_add(key.len()as u64+768).ok_or("E_LIMIT: span index reclamation")?;
                 refs.remove(&key);self.metadata.fetch_sub(extra,Ordering::AcqRel);
             }Ok(())
         })
