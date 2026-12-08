@@ -110,6 +110,15 @@ impl Bvh{
     /// predicates. Only explicitly shared mesh vertices/edges may touch.
     /// The count bounds *tested* pairs, never an arbitrarily sampled subset.
     pub fn surface_intersections(&self,vertices:&[[usize;3]],maximum_pairs:usize,maximum_findings:usize,b:&mut Budget,c:&AtomicBool)->Result<(usize,Vec<[usize;2]>)>{
+        self.surface_intersections_scoped(vertices,None,maximum_pairs,maximum_findings,b,c)
+    }
+    /// Cross-domain pass over the very same triangle universe. Domain
+    /// ownership may filter same-component pairs, never authorize welding.
+    pub(crate) fn cross_surface_intersections(&self,vertices:&[[usize;3]],domains:&[usize],maximum_pairs:usize,maximum_findings:usize,b:&mut Budget,c:&AtomicBool)->Result<(usize,Vec<[usize;2]>)>{
+        if domains.len()!=vertices.len(){return Err("E_TYPE: complete triangle ownership for cross-component checking".into());}
+        self.surface_intersections_scoped(vertices,Some(domains),maximum_pairs,maximum_findings,b,c)
+    }
+    fn surface_intersections_scoped(&self,vertices:&[[usize;3]],domains:Option<&[usize]>,maximum_pairs:usize,maximum_findings:usize,b:&mut Budget,c:&AtomicBool)->Result<(usize,Vec<[usize;2]>)>{
         if vertices.len()!=self.triangles.len()||maximum_pairs==0||maximum_findings==0{return Err("E_TYPE: complete bounded surface incidence check".into());}
         let workspace=(self.nodes.len()as u64).checked_mul(64).and_then(|n|n.checked_add((maximum_findings as u64).checked_mul(32)?))
             .and_then(|n|n.checked_add(EXACT_SCRATCH+4096)).ok_or("E_LIMIT: exact surface pair workspace")?;b.reserve(workspace)?;
@@ -124,7 +133,8 @@ impl Bvh{
                 else if let Some(children)=z.children{for child in children{queue.push((left,child));}continue;}
                 for first in a.start..a.end{for second in z.start..z.end{
                     if left==right&&first>=second{continue;}b.charge(12,c)?;
-                    let i=self.order[first];let j=self.order[second];let p=&self.triangles[i];let q=&self.triangles[j];
+                    let i=self.order[first];let j=self.order[second];if domains.is_some_and(|ids|ids[i]==ids[j]){continue;}
+                    let p=&self.triangles[i];let q=&self.triangles[j];
                     if (0..3).any(|axis|p.bounds.upper[axis]<q.bounds.lower[axis]||q.bounds.upper[axis]<p.bounds.lower[axis]){continue;}
                     if tested==maximum_pairs{return Err("E_LIMIT: complete surface intersection proof exceeds its admitted pair bound".into());}tested+=1;
                     if intersects(p.points,vertices[i],q.points,vertices[j],&mut Arithmetic{budget:b,cancel:c})?{
@@ -133,5 +143,24 @@ impl Bvh{
                 }}
             }Ok((tested,findings))
         })();b.release(workspace);result
+    }
+}
+
+#[cfg(test)]
+mod wp04_cross_domain_source_tests{
+    use super::*;
+    #[test]
+    fn coincident_independent_components_are_not_welded_or_omitted(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<21);
+        let triangle=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]];
+        let tree=Bvh::build(2,1,|_|Ok(triangle),&mut b,&c).unwrap();
+        let indices=[[0,1,2],[3,4,5]];
+        let (tested,found)=tree.cross_surface_intersections(&indices,&[0,1],16,1,&mut b,&c).unwrap();
+        assert_eq!(tested,1);
+        assert_eq!(found.len(),1);
+        let (tested,found)=tree.cross_surface_intersections(&indices,&[0,0],16,1,&mut b,&c).unwrap();
+        assert_eq!(tested,0);
+        assert!(found.is_empty());
     }
 }

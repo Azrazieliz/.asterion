@@ -48,6 +48,12 @@ continuation. No other branch is merged or changed.
   Existing preparation works in world coordinates; explicit transformed
   components still require a faithful materialization route.
 
+- E03 now checks decoded self-intersections before edit probes, and applies
+  an exact triangle-intersection pass across the active component boundaries.
+  Matching coordinates across components are not treated as welded identities.
+  A first witness is reported separately from the no-hit exhaustive result;
+  neither supplies contact intent, solid containment or a posed-scene proof.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

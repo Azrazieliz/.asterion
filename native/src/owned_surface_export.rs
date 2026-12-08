@@ -115,6 +115,29 @@ fn active_scene_instances(decoded:&Value,components:&[Value],joint_count:usize,b
     b.release(scratch);result
 }
 
+type SceneTriangle=([[f64;3];3],[usize;3],usize,usize);
+
+fn cross_instance_observation(rows:&[SceneTriangle],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(rows.len()as u64,c)?;
+    let memory=bytes(rows.len(),std::mem::size_of::<[usize;3]>()+std::mem::size_of::<usize>())?;
+    b.reserve(memory)?;
+    let result=(||->Result<Value>{
+        let mut ids=Vec::new();ids.try_reserve_exact(rows.len())?;
+        let mut ownership=Vec::new();ownership.try_reserve_exact(rows.len())?;
+        for (_,indices,owner,_) in rows{b.charge(1,c)?;ids.push(*indices);ownership.push(*owner);}
+        let tree=crate::native_geometry::Bvh::build(rows.len(),8,|index|Ok(rows[index].0),b,c)?;
+        let result=tree.cross_surface_intersections(&ids,&ownership,p.pairs,1,b,c);
+        b.release(tree.resident_bytes());drop(tree);
+        let(tested,found)=result?;
+        let witness=found.first().map(|pair|pair.map(|index|[rows[index].2,rows[index].3]));
+        Ok(json!({"state":if witness.is_some(){"interaction-observed"}else{"no-boundary-intersection-observed"},
+            "testedPairs":tested,"boundaryEnumerationComplete":witness.is_none(),
+            "firstWitnessComponentAndFaceIndices":witness,
+            "scope":"decoded active world-root base triangles; no solid containment, pose, or intent claim"}))
+    })();
+    b.release(memory);result
+}
+
 pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;let p=Policy::read(policy)?;let coordinate_error=tolerance(policy,"maximumExportCoordinateError")?;
     let normal_error=tolerance(policy,"maximumExportNormalError")?;let uv_error=tolerance(policy,"maximumExportUVError")?;let weight_error=tolerance(policy,"maximumExportWeightError")?;
@@ -134,6 +157,7 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
         }
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
         let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;
+        let mut scene_triangles=Vec::<SceneTriangle>::new();let mut vertex_base=0usize;
         for(index,component)in components.iter().enumerate(){b.charge(1,c)?;
             let candidates=parts.iter().filter(|part|part["mesh"].as_u64()==Some(index as u64)&&part["primitive"]==0).collect::<Vec<_>>();
             if candidates.len()!=1||decoded["document"]["meshes"][index]["name"]!=component["id"]{return Err("E_EXPORT: stable component identity or primitive ownership changed".into());}
@@ -158,6 +182,20 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
             let mut wanted=(*matches[0]).clone();wanted["protectedVertices"]=json!([]);wanted["featureEdges"]=json!([]);wanted["faceLabels"]=component["faceLabels"].clone();wanted["uvMode"]=json!("preserve");
             let mut check=p.clone();check.vertices=p.output_vertices;check.solve_tolerance=check.solve_tolerance.max(weight_error*p.influences as f64);
             let mesh=admit(&source,&wanted,joints.len(),&check,b,c)?;let topology=topology(&mesh,&check,b,c)?;
+            let baseline=intersections(&mesh,&check,b,c)?;
+            if baseline["complete"]!=true{return Err("E_EXPORT: independently decoded component self-intersects before editing".into());}
+            if active_instances>1{
+                b.reserve(bytes(mesh.faces.len(),std::mem::size_of::<SceneTriangle>())?)?;
+                scene_triangles.try_reserve_exact(mesh.faces.len())?;
+                for(face_index,face)in mesh.faces.iter().enumerate(){
+                    b.charge(16,c)?;
+                    let[a,z,q]=face.vertices;
+                    let global=|vertex:usize|vertex_base.checked_add(vertex).ok_or("E_LIMIT: decoded independent global topology identity");
+                    scene_triangles.push((face.vertices.map(|id|mesh.vertices[id].position),
+                        [global(a)?,global(z)?,global(q)?],index,face_index));
+                }
+                vertex_base=vertex_base.checked_add(mesh.vertices.len()).ok_or("E_LIMIT: decoded scene topology extent")?;
+            }
             let coordinate_uv=array(&part["uv"])?;let uv_ids=array(&component["uvVertices"])?;
             if uv_ids.len()!=coordinate_uv.len(){return Err("E_EXPORT: actual UV seam identity extent".into());}
             let mut unique=BTreeMap::new();for(i,id)in uv_ids.iter().enumerate(){let id=count(id)?;
@@ -172,7 +210,7 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
                 if !findings.is_empty(){return Err("E_EXPORT: independently decoded UVs overlap".into());}}
             let edit=actual_edit(&mesh,&check,policy,b,c)?;
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                "uvPairChecks":tested,"localEdit":edit,"allSkinInfluencesCompared":true,"actualCoordinateAndUVConversionChecked":true}));
+                "uvPairChecks":tested,"baseSelfIntersection":baseline,"localEdit":edit,"allSkinInfluencesCompared":true,"actualCoordinateAndUVConversionChecked":true}));
         }
         // Skeleton hierarchy and bind matrices remain actual conventional
         // data; they are not satisfied by a native metadata copy alone.
@@ -191,7 +229,9 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
                 for field in ["translation","rotation","scale"]{equal_numbers(&node[field],&joint[field],coordinate_error,b,c)?;}
             }
         }
-        Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":active_instances,"explicitGeometryReopened":true,
+        let interaction=if active_instances>1{cross_instance_observation(&scene_triangles,&p,b,c)?}
+            else{json!({"state":"not-applicable","scope":"single decoded component"})};
+        Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":active_instances,"crossComponentBoundaryObservation":interaction,"explicitGeometryReopened":true,
             "nativeResultUnchanged":true,"independentEmpiricalAcceptance":"pending","scope":"actual independently decoded GLB structure and local edit; not a visual, rig-quality or canonical-truth acceptance claim"}))
     })();b.live_bytes=baseline;if let Ok(value)=&result{let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;}result
 }
