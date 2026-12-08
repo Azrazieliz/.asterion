@@ -12,32 +12,10 @@ from ..knowledge_providers import C,V,I,G,Q,R,L,T,At,List,Call,Map,Filter,Len,Me
 from .production_native import uuid_functions,scoped_request
 
 
-def visual_study_program(profile,namespace,plan,operations):
-    producer=operations[plan["production_operation"]]
-    contract_id=plan["production_contract"]
-    functions=uuid_functions()
-    base=I("/baselineInputs")
-    candidate=I("/candidateInputs")
-    historical=I("/baselineSource")
-    changes=I("/changedInputRoles")
+def retain_visual_study_function(profile,namespace):
+    """Retain authenticated producer artwork and construction in the study owner."""
     def stripped(value,roles):
         return Obj(Filter(Entries(value),{"op":"not","value":Q("in",At(V("item"),C(0)),roles)}))
-    revision_roles=C(["revision","namespace"])
-    stable_roles=Concat(revision_roles,changes)
-    both_inputs=R(baseline=base,candidate=candidate)
-    actual_changes=Map(changes,R(role=V("item"),before=At(base,V("item")),after=At(candidate,V("item"))))
-    same_controls=Q("eq",stripped(base,stable_roles),stripped(candidate,stable_roles))
-    matched=Both(same_controls,Q("eq",Len({"op":"unique","value":changes}),Len(changes)),
-        Q("eq",Len(Filter(changes,Q("in",V("item"),C(["revision","namespace","seed"])))),C(0)),
-        Q("eq",Len(Filter(changes,Q("ne",At(base,V("item")),At(candidate,V("item"))))),Len(changes)),
-        T(Q("eq",historical,C(None)),Q("gt",Len(changes),C(0)),Q("eq",Len(changes),C(0))))
-    invoke=lambda inputs:{"op":"native.invoke","request":R(namespace=C(namespace),revision=C("self"),
-        operation=C(producer),expectedContract=C(contract_id),inputs=inputs)}
-    current_candidate=invoke(Merge(candidate,R(namespace=C(namespace),revision=I("/revision"))))
-    current_base=invoke(Merge(base,R(namespace=C(namespace),revision=I("/revision"))))
-    prior_base={"op":"native.invoke","request":scoped_request(historical,
-        operation=G(historical,"/operation"),expectedContract=C(contract_id),
-        inputs=Merge(base,R(namespace=G(historical,"/namespace"),revision=G(historical,"/revision"))))}
     reply=V("reply")
     result=V("result")
     source_object=V("sourceObject")
@@ -79,7 +57,36 @@ def visual_study_program(profile,namespace,plan,operations):
             R(id=V("construction"),kind=C("Object"),type=C("owned:"+profile+"-study-construction"),
                 payload=R(actual=G(V("sourceConstruction"),"/payload"),originalProduction=V("provenance")))),
           provenance=V("provenance")))
-    functions["visual.study.retain"]={"parameters":["reply","source","side","scope"],"body":local_render}
+    return {"parameters":["reply","source","side","scope"],"body":local_render}
+
+
+def visual_study_program(profile,namespace,plan,operations):
+    producer=operations[plan["production_operation"]]
+    contract_id=plan["production_contract"]
+    functions=uuid_functions()
+    base=I("/baselineInputs")
+    candidate=I("/candidateInputs")
+    historical=I("/baselineSource")
+    changes=I("/changedInputRoles")
+    def stripped(value,roles):
+        return Obj(Filter(Entries(value),{"op":"not","value":Q("in",At(V("item"),C(0)),roles)}))
+    revision_roles=C(["revision","namespace"])
+    stable_roles=Concat(revision_roles,changes)
+    both_inputs=R(baseline=base,candidate=candidate)
+    actual_changes=Map(changes,R(role=V("item"),before=At(base,V("item")),after=At(candidate,V("item"))))
+    same_controls=Q("eq",stripped(base,stable_roles),stripped(candidate,stable_roles))
+    matched=Both(same_controls,Q("eq",Len({"op":"unique","value":changes}),Len(changes)),
+        Q("eq",Len(Filter(changes,Q("in",V("item"),C(["revision","namespace","seed"])))),C(0)),
+        Q("eq",Len(Filter(changes,Q("ne",At(base,V("item")),At(candidate,V("item"))))),Len(changes)),
+        T(Q("eq",historical,C(None)),Q("gt",Len(changes),C(0)),Q("eq",Len(changes),C(0))))
+    invoke=lambda inputs:{"op":"native.invoke","request":R(namespace=C(namespace),revision=C("self"),
+        operation=C(producer),expectedContract=C(contract_id),inputs=inputs)}
+    current_candidate=invoke(Merge(candidate,R(namespace=C(namespace),revision=I("/revision"))))
+    current_base=invoke(Merge(base,R(namespace=C(namespace),revision=I("/revision"))))
+    prior_base={"op":"native.invoke","request":scoped_request(historical,
+        operation=G(historical,"/operation"),expectedContract=C(contract_id),
+        inputs=Merge(base,R(namespace=G(historical,"/namespace"),revision=G(historical,"/revision"))))}
+    functions["visual.study.retain"]=retain_visual_study_function(profile,namespace)
     own_source=R(namespace=C(namespace),revision=I("/revision"),operation=C(producer))
     left=V("left")
     right=V("right")
