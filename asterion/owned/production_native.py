@@ -404,7 +404,7 @@ def visual_program(profile, namespace, plan, operations):
             ("locality",branch(var("selective"),call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None)),const(None))),
             ("source_latent", get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
         ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"),sourceMetadata=get(var("decoded"),"/native"),
-            **({"sourcePixels":get(var("decoded"),"/sourcePixels",None)} if profile in ("E01","E02") else {}))), const(None))),
+            **({"sourcePixels":branch(var("selective"),get(var("decoded"),"/sourcePixels"),const(None))} if profile in ("E01","E02") else {}))), const(None))),
         *([("artwork_motion", branch(compare("gt", length(get(inputs, "/motionSources", [])), const(0)),
                 prepare_artwork(namespace, plan, entries, inputs), const(None))),
            ("context", branch(compare("eq", var("artwork_motion"), const(None)), var("context"), get(var("artwork_motion"), "/context"))),
