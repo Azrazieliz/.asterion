@@ -33,6 +33,7 @@ from asterion.knowledge_motion_closure import closure_functions, compile_motion_
 from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate, compile_whole_form_search, fit_artist_native_structure, compile_arrangement
 from asterion.knowledge_music_form import fit_form_history
 from asterion.knowledge_music_orchestration import fit_performance_responses
+from asterion.knowledge_music_placement import fit_section_placements
 from asterion.knowledge_style import style_math, contour_functions
 from asterion.knowledge_style_acquisition import robust_regression, induce_rule_tree, acquire_style_rules
 
@@ -1177,6 +1178,67 @@ class PortableKnowledgeTests(unittest.TestCase):
             expected = (1 - frame / 16) * math.sin(math.tau * 8 * frame / 64)
             self.assertAlmostEqual(sample, expected, places=14)
         self.assertFalse(result["canonicalMutation"])
+
+    def test_artist_learns_different_source_instruments_for_sections_and_actually_renders_them(self):
+        artist = authored_musical_factors()
+        artist["identity"] = {"name": "Mathematical placement fixture"}
+        era = artist["eras"]["authored"]
+        arrangement = era["arrangement"]
+        basic = arrangement["instruments"]["authored-instrument"]
+        basic["articulationModels"] = {"authored-held": {"kind": "harmonic", "frequencyPolicy": "absolute-hz",
+            "phasePolicy": "fixed", "partials": [{"frequency": 8.0, "amplitude": 1.0, "phaseRadians": 0.0,
+                "decayPerSecond": 0.0, "risePerSecond": 0.0}], "channels": [{"gain": 1.0, "delaySeconds": 0.0}],
+            "tailSeconds": 0.0, "envelope": {"domain": "seconds", "after": "zero", "knots": [{"time": 0.0, "gain": 1.0}, {"time": 0.25, "gain": 0.0}]},
+            "velocityCurve": [{"time": 0.0, "gain": 0.0}, {"time": 1.0, "gain": 1.0}],
+            "evidence": ["authored-frequency-fixture"], "uncertainty": {"scope": "mathematical-regression-only"}}}
+        alternative = deepcopy(basic)
+        alternative["maximumPolyphony"] = 1
+        alternative["articulationModels"]["authored-held"]["partials"][0]["frequency"] = 16.0
+        arrangement["instruments"]["alternate-instrument"] = alternative
+        arrangement["slots"]["z-alternate"] = {**arrangement["slots"]["lead"], "instrument": "alternate-instrument", "channel": 0}
+        arrangement["roles"]["lead"]["slots"].append("z-alternate")
+        era["form"]["states"]["opening"] = {**era["form"]["states"]["return"], "next": ["return"]}
+        era["form"]["startStates"] = ["opening"]
+
+        def observed(work, partition):
+            return {"source": "signed-placement-" + work, "audio": "original-track-" + work,
+                "sourceWork": work, "session": "original-session-" + work, "partition": partition, "posteriorWeight": 1,
+                "sections": [{"function": "opening", "instrumentPlacements": [
+                    {"role":"lead", "slot":"lead", "instrument":"authored-instrument"}]},
+                    {"function": "return", "instrumentPlacements": [
+                    {"role":"lead", "slot":"z-alternate", "instrument":"alternate-instrument"}]}]}
+
+        fits = [observed("a", "fit"), observed("b", "fit")]
+        heldout = [observed("c", "selection")]
+        fenced = lambda where: fit_section_placements(era, fits, where, budget=Budget(1 << 20, 1_000_000, 1 << 20))
+        self.assertIsNone(fenced([]))
+        bad = deepcopy(heldout)
+        bad[0]["session"] = fits[0]["session"]
+        with self.assertRaisesRegex(Exception, "recording sessions"):
+            fenced(bad)
+        arrangement["sectionPlacementLearning"] = fenced(heldout)
+        score = self.invoke(compile_artist(artist), {"era":"authored","bars":2,"tonic":60,"ticksPerBeat":4,"seed":13},
+            ["era","sections","events","ticksPerBeat","metre","arrangement","signalChains","seed","sourceFingerprints","acceptance"])
+        lead = [event for event in score["events"] if event["role"] == "lead"]
+        self.assertEqual([event["instrumentPlacement"]["instrument"] for event in lead],
+                         ["authored-instrument", "alternate-instrument"])
+        self.assertTrue(all(len({voice["slot"] for voice in row["voices"]}) == 4 for row in score["arrangement"]["sectionPlacements"]))
+        actual = [{"id": event["identity"], "source": "lead", "nativeArtistEvent": event,
+            "start": {"numerator": index, "denominator": 4 if index else 1},
+            "duration": {"numerator": 1, "denominator": 4}} for index,event in enumerate(lead)]
+        performance = {"score":{"score":score}, "realization":{"events":actual}, "source":{"id":"lead"},
+            "sampleRate":64, "sampleCount":32, "seed":13}
+        rendered = self.invoke(compile_artist_articulate(artist,self.profile_id),{"performance":performance},
+            ["waveform"],data={"artist":artist})["waveform"]
+        self.assertEqual([event["instrument"] for event in rendered["construction"]], ["authored-instrument", "alternate-instrument"])
+        for sample, local, frequency in ((1,1,8),(17,1,16)):
+            expected = 0.5 * (1 - local / 16) * math.sin(math.tau * frequency * local / 64)
+            self.assertAlmostEqual(rendered["signal"]["values"][sample],expected)
+        tampered = deepcopy(performance)
+        tampered["realization"]["events"][1]["nativeArtistEvent"]["instrumentPlacement"]["instrument"] = "authored-instrument"
+        with self.assertRaisesRegex(Exception, "actual-assigned-section-instrument"):
+            self.invoke(compile_artist_articulate(artist,self.profile_id),{"performance":tampered},
+                ["waveform"],data={"artist":artist})
 
     def test_staged_candidate_executes_its_changed_program_before_activation(self):
         old_program = Program(R(complete=C(True), valid=C(True), candidate=I("/candidate")))

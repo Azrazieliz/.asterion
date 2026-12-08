@@ -422,6 +422,7 @@ def compile_arrangement(era, functions, prefix):
     arrangement = era["arrangement"]
     roles, slots = keyed(arrangement["roles"]), keyed(arrangement["slots"])
     from .knowledge_music_orchestration import compile_performance_functions
+    from .knowledge_music_placement import compile_placements, placement_costs
     has_responses = compile_performance_functions(prefix, roles, functions)
     instruments = keyed(arrangement["instruments"])
     role_ids, slot_ids = sorted(roles), sorted(slots)
@@ -437,7 +438,6 @@ def compile_arrangement(era, functions, prefix):
                 fail("invalid_arrangement", "Native slot exceeds its actual instrument range or articulation capability", instrument=instrument_id)
     if any(slot["instrument"] not in instruments for slot in slots.values()):
         fail("unacquired_arrangement", "An instrument slot references no actual instrument construction")
-    costs = []
     for role_id in role_ids:
         role = roles[role_id]
         if role["kind"] not in ("melody", "harmonic") or type(role["minimum"]) is not int or type(role["maximum"]) is not int or role["minimum"] > role["maximum"]:
@@ -454,20 +454,8 @@ def compile_arrangement(era, functions, prefix):
                 fail("invalid_arrangement", "Harmonic voice must declare its actual chord-tone role", role=role_id)
             if any(not 0 <= finite(row["value"]) <= 1 for row in role["velocities"]):
                 fail("invalid_music_dynamics", "Arranged voice velocity exceeds its declared unit interval", role=role_id)
-        row = []
-        for slot_id in slot_ids:
-            slot = slots[slot_id]
-            compatible = role_id in slot["roleCosts"] and slot_id in role["slots"] and slot["minimum"] <= role["minimum"] <= role["maximum"] <= slot["maximum"]
-            articulations = {item["value"] for item in role.get("articulations", [])}
-            compatible = compatible and articulations <= set(slot["articulations"])
-            if compatible:
-                cost = finite(slot["roleCosts"][role_id])
-                if cost < 0:
-                    fail("invalid_arrangement", "Instrument assignment cost must be nonnegative", slot=slot_id, role=role_id)
-                row.append(cost)
-            else:
-                row.append(None)
-        costs.append(row)
+    costs = placement_costs(roles, slots)
+    compile_placements(era, functions, prefix)
     source_order = arrangement["voiceOrder"]
     harmonic = [role for role in source_order if roles[role]["kind"] == "harmonic"]
     if len(set(source_order)) != len(source_order) or set(source_order) != set(role_ids):
@@ -690,6 +678,8 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
     harmony_grammars = keyed(construction["harmonyGrammars"])
     families = keyed(construction["motifFamilies"])
     roles = compile_arrangement(era, functions, prefix)
+    from .knowledge_music_placement import event_placement
+    section_placement = era["arrangement"].get("sectionPlacementLearning") is not None
     motif_transform_functions(era, functions, prefix)
     resolution = era["rhythmTicksPerBeat"]
     for grammar_id, grammar in phrase_grammars.items():
@@ -804,10 +794,18 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
             I("/ticksPerBeat"), I("/tonic"), V("seed"), V("capacity"))), "partialScore"), V("capacity")), "section", "scoreBeam")
     accepted = Fold(V("rawBeam"), C([]), Concat(V("acc"), L([("originality", Call(prefix + ".originality", G(V("composition"), "/events")))],
         T(G(V("originality"), "/clear"), List(Merge(V("composition"), R(originality=V("originality")))), C([])))), "composition")
-    score = L([("selected", At(V("compositions"), C(0)))], R(events=Call("music.event-order", G(V("selected"), "/events")), sections=G(V("selected"), "/sections"),
+    chosen_events = Call("music.event-order", G(V("selected"), "/events"))
+    placement_state = []
+    if section_placement:
+        placement_state = [("placementResolution", I("/ticksPerBeat")),
+            ("sectionPlacements", Call(prefix + ".form-instrument-assignments", G(V("selected"), "/sections")))]
+        chosen_events = Map(chosen_events, Merge(V("placementEvent"), R(
+            instrumentPlacement=event_placement(era, V("sectionPlacements")))), "placementEvent")
+    score = L([("selected", At(V("compositions"), C(0))), *placement_state], R(events=chosen_events, sections=G(V("selected"), "/sections"),
             arrangement=Merge(V("assignment"), R(motifs=G(V("selected"), "/motifs"), factorSum={"op": "numeric.sum", "values": G(V("selected"), "/factors")},
                 search=R(algorithm=C("owned-hierarchical-semi-Markov-factor-beam"), beamWidth=V("capacity"), globalOptimumClaimed=C(False)),
-                originality=G(V("selected"), "/originality"), signalChainsRealized=C(False)))))
+                originality=G(V("selected"), "/originality"), signalChainsRealized=C(False),
+                **({"sectionPlacements": V("sectionPlacements")} if section_placement else {})))))
     from_form = Filter(beam, Q("eq", G(V("item"), "/pendingMotif"), C(None))) if supplied_motif else beam
     result = L([("assignment", Call(prefix + ".assign")), ("rawBeam", from_form), ("compositions", accepted)],
         R(found=Q("gt", Len(V("compositions")), C(0)), score=T(Q("gt", Len(V("compositions")), C(0)), score, C(None)),
@@ -1117,6 +1115,12 @@ def fit_artist_native_structure(examples, era_id, era, *, budget, selection=()):
             # dimensions, but it does not delete the authored role and controls.
             role.pop("performanceResponses", None)
     result["arrangement"]["roles"] = roles
+    from .knowledge_music_placement import fit_section_placements
+    placement = fit_section_placements(result, [row for row in examples if row["era"] == era_id], heldout, budget=budget)
+    if placement is not None:
+        result["arrangement"]["sectionPlacementLearning"] = placement
+    elif heldout and any(section.get("instrumentPlacements") for row in heldout for section in row["sections"]):
+        result["arrangement"].pop("sectionPlacementLearning", None)
     construction["acquisitionLineage"] = lineage
     construction["acquisitionState"] = "fitted-native-aligned-factors"
     result["construction"] = construction
@@ -1222,6 +1226,7 @@ def compile_artist_articulate(artist, profile_id):
                 T(Both(Q("ge", V("time"), G(At(V("knots"), V("segment")), "/time")),
                     Q("lt", V("time"), G(At(V("knots"), Z("add", V("segment"), C(1))), "/time"))), knot_value, V("acc")), "segment")))
     functions["artist.source-curve"] = {"parameters": ["knots", "time", "after"], "body": curve}
+    from .knowledge_music_placement import compile_placements, event_placement
     entry = Require(C(False), C(None), "unknown-Artist-acoustic-era")
     for era_id, era in reversed(sorted(keyed(artist["eras"]).items())):
         source_instruments = deepcopy(era["arrangement"]["instruments"])
@@ -1271,12 +1276,32 @@ def compile_artist_articulate(artist, profile_id):
         voice = L([("voices", Filter(I("/performance/score/score/arrangement/voices"), Q("eq", G(V("item"), "/role"), source_id)))],
             Require(Q("eq", Len(V("voices")), C(1)), At(V("voices"), C(0)), "unambiguous-owned-instrument-role"))
         seconds = lambda value: {"op": "rational", "value": value, "float": True}
-        event_model = At(G(V("instrument"), "/articulationModels"), G(V("event"), "/nativeArtistEvent/articulation"))
+        placed = compile_placements(era, functions, "artist.source." + era_id)
+        placement_bindings = []
+        if placed:
+            scope = era["arrangement"]["sectionPlacementLearning"]
+            placement_bindings = [
+                ("placementResolution", I("/performance/score/score/ticksPerBeat")),
+                ("placementScope", Require(Both(Q("gt", V("placementResolution"), C(0)),
+                    Q("eq", G(At(G(V("artist"), "/eras"), C(era_id)), "/arrangement/sectionPlacementLearning"), C(scope))),
+                    C(True), "exact-current-Artist-section-placement-law-and-tick-unit")),
+                ("sectionPlacements", Call("artist.source." + era_id + ".form-instrument-assignments", I("/performance/score/score/sections"))),
+                ("bindingChecked", Require(Q("eq", V("sectionPlacements"), I("/performance/score/score/arrangement/sectionPlacements")),
+                    C(True), "actual-form-section-placements-must-match-the-owned-solver")),
+            ]
+            route = L([("placementEvent", G(V("event"), "/nativeArtistEvent")),
+                       ("route", event_placement(era, V("sectionPlacements")))],
+                      Require(Q("eq", V("route"), G(V("placementEvent"), "/instrumentPlacement")),
+                          G(V("route"), "/instrument"), "Artist-native-note-must-use-its-actual-assigned-section-instrument"))
+        else:
+            route = G(V("voice"), "/instrument")
+        event_model = At(G(At(C(instruments), V("eventInstrument")), "/articulationModels"), G(V("event"), "/nativeArtistEvent/articulation"))
         events = Map(Filter(I("/performance/realization/events"), Q("eq", G(V("item"), "/source"), source_id)), L([
-            ("model", event_model), ("start", seconds(G(V("event"), "/start"))), ("duration", seconds(G(V("event"), "/duration"))),
+            ("eventInstrument", route), ("model", event_model), ("start", seconds(G(V("event"), "/start"))), ("duration", seconds(G(V("event"), "/duration"))),
             ("frequency", A("mul", C(tuning["referenceFrequencyHz"]), A("pow", C(2.0), A("div", A("sub", G(V("event"), "/nativeArtistEvent/pitch"), C(tuning["referencePitch"])), C(tuning["semitonesPerOctave"]))))),
             ("gain", Call("artist.source-curve", G(V("model"), "/velocityCurve"), G(V("event"), "/nativeArtistEvent/velocity"), C("hold")))],
-            R(event=V("event"), model=V("model"), start=V("start"), duration=V("duration"), frequency=V("frequency"), gain=V("gain"))), "event")
+            R(event=V("event"), model=V("model"), start=V("start"), duration=V("duration"), frequency=V("frequency"), gain=V("gain"),
+                instrument=V("eventInstrument"))), "event")
         channel = At(G(V("note"), "/model/channels"), V("channelIndex"))
         partial_signal = L([("frequency", T(Q("eq", G(V("note"), "/model/frequencyPolicy"), C("note-ratio")),
             A("mul", G(V("partial"), "/frequency"), G(V("note"), "/frequency")), G(V("partial"), "/frequency"))),
@@ -1305,6 +1330,7 @@ def compile_artist_articulate(artist, profile_id):
         extent_ok = Q("eq", Len(Filter(V("notes"), note_domain, "note")), Len(V("notes")))
         body = L([("artist", owned_profile_domain(profile_id, "artist")), ("voice", voice), ("instrument", At(C(instruments), G(V("voice"), "/instrument"))),
             ("role", At(C(roles), source_id)), ("slot", At(C(slots), G(V("voice"), "/slot"))),
+            *placement_bindings,
             ("notes", events), ("startFrame", G(I("/performance"), "/window/startFrame", C(0))),
             ("frameCount", G(I("/performance"), "/window/frameCount", I("/performance/sampleCount")))],
             Require(Both(Q("eq", G(At(G(V("artist"), "/eras"), C(era_id)), "/arrangement/instruments"), C(source_instruments)),
@@ -1314,8 +1340,11 @@ def compile_artist_articulate(artist, profile_id):
                 L([("channels", G(V("instrument"), "/renderChannelCount"))], Require(extent_ok,
                     R(waveform=R(signal=R(shape=List(C(1), V("channels"), V("frameCount")), values=values, dtype=C("float64")), sampleRate=I("/performance/sampleRate"),
                         clock=R(sampleRate=I("/performance/sampleRate"), sampleCount=V("frameCount"), startFrame=V("startFrame"), totalSampleCount=I("/performance/sampleCount")),
-                        source=R(artist=G(V("artist"), "/identity"), era=C(era_id), role=source_id, instrument=G(V("voice"), "/instrument")),
-                        construction=Map(V("notes"), R(event=G(V("item"), "/event/id"), sourceModel=G(V("item"), "/model"))),
+                        source=R(artist=G(V("artist"), "/identity"), era=C(era_id), role=source_id,
+                            **({"instruments": {"op": "unique", "value": Map(V("notes"), G(V("item"), "/instrument"))}}
+                               if placed else {"instrument": G(V("voice"), "/instrument")})),
+                        construction=Map(V("notes"), R(event=G(V("item"), "/event/id"), sourceModel=G(V("item"), "/model"),
+                            **({"instrument": G(V("item"), "/instrument")} if placed else {}))),
                         uncertainty=Map(V("notes"), G(V("item"), "/model/uncertainty")),
                         activity=T(Q("eq", Len(V("notes")), C(0)), C("declared-inactive-role"), C("articulated-source")), canonicalMutation=C(False))),
                     "Artist-signal-window-would-truncate-source-tail-or-channel-layout")), "owned-Artist-acoustic-source-and-exact-clock"))
