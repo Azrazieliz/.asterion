@@ -105,3 +105,7 @@ Legacy Character projection applies the actual Fusion primary/fallback field pai
 ### Authoritative tag relationship corrections
 
 Tag migration now applies Fusion's documented ordered parent spellings inside one retained row and lets newer owner corrections replace older alternate fields. It preserves the producer's narrow species-only fallback when precisely one related species is recorded, separately from the related-species link itself. Existing native role definitions still govern operative links: witnessed parent, eye, mouth and species links are checked against the projection without renumbering IDs or flattening historical originals. Future source fixtures cover stale tag parent rejection and the SP fallback; no builds, migration or validation run.
+
+### One verified original archive descriptor
+
+The Android archive adapter now verifies the owner-pinned container digest and opens its ZIP index via the same retained read-only descriptor identity, not the mutable owner pathname. It verifies descriptor type, extent, inode and change times, and the producer withholds the final bytes of each raw member until exact member EOF and the original container stat both agree. Native size, raw digest and signed stage checks remain in force. No full archive copy or pathname reopen is required. Container-index allocation remains a separate bound to qualify if very large archives need it. A synthetic descriptor fixture was authored only; no archive, device, build or validation was run.

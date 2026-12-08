@@ -1,9 +1,14 @@
 package org.asterion.runtime;
 
+import android.os.Build;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import java.io.File;
-import java.io.FileInputStream;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -80,22 +85,56 @@ public final class FusionArchiveMigration {
         if(signal!=null)signal.throwIfCanceled();
     }
 
-    private static String hash(File archive,long maximumBytes,CancellationSignal signal)throws Exception{
-        long extent=archive.length(),read=0;
-        NexusCorpusClient.require(archive.isFile()&&extent>0&&extent<=maximumBytes,"E_RESOURCE: authorized archive byte extent");
-        MessageDigest sha=MessageDigest.getInstance("SHA-256");
-        try(InputStream input=new FileInputStream(archive)){
-            byte[] block=new byte[BUFFER];int n;
-            while((n=input.read(block))!=-1){
+    /** The checked bytes and the ZIP index must resolve to the same open
+     * file, even if the filename is replaced between hash and enumeration. */
+    static final class ArchivePin implements java.io.Closeable {
+        private final ParcelFileDescriptor fd;
+        private final StructStat source;
+        ArchivePin(File archive,long maximumBytes)throws Exception{
+            // Regular files ignore O_NONBLOCK. A retargeted FIFO cannot
+            // stall admission before we reject its descriptor type.
+            FileDescriptor candidate=Os.open(archive.getPath(),
+                OsConstants.O_RDONLY|OsConstants.O_CLOEXEC|OsConstants.O_NONBLOCK,0);
+            try{
+                source=Os.fstat(candidate);
+                NexusCorpusClient.require(OsConstants.S_ISREG(source.st_mode)&&source.st_size>0&&source.st_size<=maximumBytes,
+                    "E_RESOURCE: authorized archive must be a bounded regular file");
+                fd=ParcelFileDescriptor.dup(candidate);
+            }finally{Os.close(candidate);}
+        }
+        void requireStable()throws IOException{
+            try{
+                StructStat now=Os.fstat(fd.getFileDescriptor());
+                boolean same=now.st_dev==source.st_dev&&now.st_ino==source.st_ino&&now.st_size==source.st_size&&
+                    now.st_mode==source.st_mode&&now.st_mtime==source.st_mtime&&now.st_ctime==source.st_ctime;
+                if(same&&Build.VERSION.SDK_INT>=27){
+                    same=now.st_mtim.tv_nsec==source.st_mtim.tv_nsec&&now.st_ctim.tv_nsec==source.st_ctim.tv_nsec;
+                }
+                NexusCorpusClient.require(same,"E_STALE: original Fusion archive changed while retained");
+            }catch(ErrnoException error){throw new IOException("E_UNAVAILABLE: pinned Fusion archive descriptor",error);}
+        }
+        String digest(CancellationSignal signal)throws Exception{
+            requireStable();MessageDigest sha=MessageDigest.getInstance("SHA-256");
+            byte[] block=new byte[BUFFER];long read=0;
+            while(read<source.st_size){
                 check(signal);
-                NexusCorpusClient.require(n>0&&read<=extent-n,"E_STALE: Fusion archive extent changed during verification");
+                int n=Os.pread(fd.getFileDescriptor(),block,0,(int)Math.min(block.length,source.st_size-read),read);
+                NexusCorpusClient.require(n>0,"E_STALE: truncated pinned Fusion archive");
                 read+=n;sha.update(block,0,n);
             }
+            requireStable();
+            StringBuilder out=new StringBuilder(64);
+            for(byte b:sha.digest())out.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));
+            return out.toString();
         }
-        NexusCorpusClient.require(read==extent,"E_STALE: truncated Fusion archive");
-        StringBuilder out=new StringBuilder(64);
-        for(byte b:sha.digest())out.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));
-        return out.toString();
+        ZipFile index()throws IOException{
+            requireStable();
+            // The Linux descriptor locator stays private and the open pin
+            // outlives ZipFile and all member streams. No fallback reopens
+            // the owner path or copies the complete original.
+            return new ZipFile("/proc/self/fd/"+fd.getFd());
+        }
+        @Override public void close()throws IOException{fd.close();}
     }
 
     private static boolean admittedName(String name){
@@ -116,49 +155,51 @@ public final class FusionArchiveMigration {
                 exactMembers.length()<=100000&&maximumMembers>0&&maximumMembers<=16&&maximumArchiveBytes>0,
                 "E_RESOURCE: bounded Fusion archive activation");
             String expected=source.getString("archiveSha256");NexusCorpusClient.digest(expected);
-            long extent=authorizedArchive.length(),modified=authorizedArchive.lastModified();
-            NexusCorpusClient.require(expected.equals(hash(authorizedArchive,maximumArchiveBytes,signal)),
-                "E_INTEGRITY: original archive differs from the owner's pinned SHA-256");
-            ArrayList<String> order=new ArrayList<>();
-            for(Iterator<String> keys=exactMembers.keys();keys.hasNext();){
-                String name=keys.next();NexusCorpusClient.require(admittedName(name),"E_SCHEMA: relative original archive member");
-                if("original-zip".equals(exactMembers.getJSONObject(name).optString("container","original-zip")))order.add(name);
-            }
-            NexusCorpusClient.require(!order.isEmpty(),"E_INCOMPLETE: original ZIP member inventory");
-            Collections.sort(order);int index=after==null?0:Collections.binarySearch(order,after)+1;
-            NexusCorpusClient.require(after==null||index>0,"E_SCOPE: archive continuation is not in this exact index");
-            String head=expectedRevision;JSONArray receipts=new JSONArray();
-            try(ZipFile zip=new ZipFile(authorizedArchive)){
-                HashSet<String> seen=new HashSet<>();Enumeration<? extends ZipEntry> entries=zip.entries();
-                int scanned=0;
-                while(entries.hasMoreElements()){
-                    check(signal);
-                    NexusCorpusClient.require(++scanned<=100000,"E_RESOURCE: archive entry inventory");
-                    ZipEntry entry=entries.nextElement();if(entry.isDirectory())continue;
-                    String name=entry.getName();
-                    NexusCorpusClient.require(admittedName(name)&&seen.add(name),"E_INTEGRITY: ambiguous archive member name");
-                    // Non-JSON archive attachments are retained in the exact
-                    // original archive. They are not fabricated as taxonomy.
-                    if(name.toLowerCase(java.util.Locale.ROOT).endsWith(".json"))
-                        NexusCorpusClient.require(exactMembers.has(name)&&"original-zip".equals(exactMembers.getJSONObject(name).optString("container","original-zip")),
-                            "E_INCOMPLETE: original JSON member not in the owner-pinned ZIP inventory");
+            try(ArchivePin pin=new ArchivePin(authorizedArchive,maximumArchiveBytes)){
+                NexusCorpusClient.require(expected.equals(pin.digest(signal)),
+                    "E_INTEGRITY: original archive differs from the owner's pinned SHA-256");
+                ArrayList<String> order=new ArrayList<>();
+                for(Iterator<String> keys=exactMembers.keys();keys.hasNext();){
+                    String name=keys.next();NexusCorpusClient.require(admittedName(name),"E_SCHEMA: relative original archive member");
+                    if("original-zip".equals(exactMembers.getJSONObject(name).optString("container","original-zip")))order.add(name);
                 }
-                NexusCorpusClient.require(seen.containsAll(order)&&extent==authorizedArchive.length()&&modified==authorizedArchive.lastModified(),
-                    "E_STALE: pinned archive member inventory or file changed");
-                for(int n=0;index<order.size()&&n<maximumMembers;n++,index++){
-                    check(signal);
-                    String name=order.get(index);ZipEntry entry=zip.getEntry(name);long bytes=exactMembers.getJSONObject(name).getLong("bytes");
-                    // Native retain-member meters the exact expanded extent,
-                    // chunk storage, parsing and per-record working set.
-                    NexusCorpusClient.require(entry!=null&&bytes>0&&entry.getSize()==bytes,
-                        "E_INTEGRITY: original JSON member differs from the exact declared extent");
-                    JSONObject result=streamMember(runtime,zip,entry,source,head,bytes,signal);
-                    head=result.getString("revision");receipts.put(result);
-                    if("reopen-required".equals(result.optString("sessionState"))){index++;break;}
+                NexusCorpusClient.require(!order.isEmpty(),"E_INCOMPLETE: original ZIP member inventory");
+                Collections.sort(order);int index=after==null?0:Collections.binarySearch(order,after)+1;
+                NexusCorpusClient.require(after==null||index>0,"E_SCOPE: archive continuation is not in this exact index");
+                String head=expectedRevision;JSONArray receipts=new JSONArray();
+                try(ZipFile zip=pin.index()){
+                    HashSet<String> seen=new HashSet<>();Enumeration<? extends ZipEntry> entries=zip.entries();
+                    int scanned=0;
+                    while(entries.hasMoreElements()){
+                        check(signal);
+                        NexusCorpusClient.require(++scanned<=100000,"E_RESOURCE: archive entry inventory");
+                        ZipEntry entry=entries.nextElement();if(entry.isDirectory())continue;
+                        String name=entry.getName();
+                        NexusCorpusClient.require(admittedName(name)&&seen.add(name),"E_INTEGRITY: ambiguous archive member name");
+                        // Non-JSON archive attachments are retained in the exact
+                        // original archive. They are not fabricated as taxonomy.
+                        if(name.toLowerCase(java.util.Locale.ROOT).endsWith(".json"))
+                            NexusCorpusClient.require(exactMembers.has(name)&&"original-zip".equals(exactMembers.getJSONObject(name).optString("container","original-zip")),
+                                "E_INCOMPLETE: original JSON member not in the owner-pinned ZIP inventory");
+                    }
+                    NexusCorpusClient.require(seen.containsAll(order),"E_STALE: pinned archive member inventory changed");
+                    pin.requireStable();
+                    for(int n=0;index<order.size()&&n<maximumMembers;n++,index++){
+                        check(signal);
+                        String name=order.get(index);ZipEntry entry=zip.getEntry(name);long bytes=exactMembers.getJSONObject(name).getLong("bytes");
+                        // Native retain-member meters the exact expanded extent,
+                        // chunk storage, parsing and per-record working set.
+                        NexusCorpusClient.require(entry!=null&&bytes>0&&entry.getSize()==bytes,
+                            "E_INTEGRITY: original JSON member differs from the exact declared extent");
+                        pin.requireStable();
+                        JSONObject result=streamMember(runtime,pin,zip,entry,source,head,bytes,signal);
+                        head=result.getString("revision");receipts.put(result);
+                        if("reopen-required".equals(result.optString("sessionState"))){index++;break;}
+                    }
                 }
+                return new JSONObject().put("revision",head).put("receipts",receipts).put("complete",index==order.size())
+                    .put("after",index==0?JSONObject.NULL:order.get(index-1)).put("authorityActivated",false);
             }
-            return new JSONObject().put("revision",head).put("receipts",receipts).put("complete",index==order.size())
-                .put("after",index==0?JSONObject.NULL:order.get(index-1)).put("authorityActivated",false);
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: exact original archive stage remains resumable",e);}
     }
 
@@ -183,7 +224,7 @@ public final class FusionArchiveMigration {
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: exact correction evidence retention",e);}
     }
 
-    private static JSONObject streamMember(NativePackage runtime,ZipFile archive,ZipEntry entry,JSONObject source,String expected,
+    private static JSONObject streamMember(NativePackage runtime,ArchivePin pin,ZipFile archive,ZipEntry entry,JSONObject source,String expected,
             long extent,CancellationSignal signal)throws Exception{
         ParcelFileDescriptor[] ends=ParcelFileDescriptor.createReliablePipe();
         AtomicReference<Exception> producerFailure=new AtomicReference<>();
@@ -193,7 +234,17 @@ public final class FusionArchiveMigration {
                 byte[] block=new byte[BUFFER];long total=0;int size;
                 while((size=input.read(block))!=-1){
                     check(signal);NexusCorpusClient.require(size>0&&total<=extent-size,"E_INTEGRITY: source member changed its admitted extent");
-                    output.write(block,0,size);total+=size;
+                    total+=size;
+                    if(total==extent){
+                        // Do not hand off the final bytes (and thus allow
+                        // publication) until both source EOF and the
+                        // original verified archive identity are confirmed.
+                        NexusCorpusClient.require(input.read()==-1,"E_INTEGRITY: overlong original source member");
+                        check(signal);pin.requireStable();
+                        output.write(block,0,size);
+                        break;
+                    }
+                    output.write(block,0,size);
                 }
                 NexusCorpusClient.require(total==extent,"E_INTEGRITY: truncated source member");output.close();
             }catch(Exception failure){
