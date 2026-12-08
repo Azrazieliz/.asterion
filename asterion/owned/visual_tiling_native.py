@@ -45,13 +45,13 @@ def tiled_program(profile,namespace,plan,operations):
     height,width=plan["extent"];factor=plan["codec_factor"];overlap=p["overlapPixels"];sx,sy=width-overlap,height-overlap
     latent=plan["latent_shape"];channels,lh,lw=latent[1:];context=V("taskContext");captured=I("/request")
     # A compatible clipped or imported source is read through the existing
-    # immutable resource grant. PNG conditioning transfers only the bounded
+    # immutable resource grant. PNG/JPEG conditioning transfers only the bounded
     # tensor and original digest, not a JSON tree of the compressed original.
     source_handle=V("handle")
     def resource(operation,**fields):
         return {"op":"native.query","request":scoped_request(source_handle,operation=C(operation),id=G(source_handle,"/object"),**fields)}
-    def condition(window):
-        return resource("conditionImage",codec=C("png"),maximumSourceBytes=C(plan["maximum_source_bytes"]),
+    def condition(codec,window):
+        return resource("conditionImage",codec=C(codec),maximumSourceBytes=C(plan["maximum_source_bytes"]),
             maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]),
             conditioningChannels=C(plan["source_conditioning_channels"]),window=window)
     def exact_tile(origin):
@@ -104,7 +104,8 @@ def tiled_program(profile,namespace,plan,operations):
             ("handle",At(Require(Q("eq",Len(V("sources")),C(1)),V("sources"),"one-exact-native-reference-per-high-resolution-construction"),C(0))),
             ("info",G(resource("resourceInfo"),"/info")),
             ("sourceSize",Require(Q("le",G(V("info"),"/size"),C(plan["maximum_source_bytes"])),G(V("info"),"/size"),"exact-high-resolution-original-source-grant")),
-            ("decoded",T(Q("eq",G(V("info"),"/mime"),C("image/png")),condition(C(None)),legacy)),
+            ("decoded",T(Q("eq",G(V("info"),"/mime"),C("image/png")),condition("png",C(None)),
+                T(Q("eq",G(V("info"),"/mime"),C("image/jpeg")),condition("jpeg",C(None)),legacy))),
             ("sourceLatent",G(invoke("source_codec",R(media=G(V("decoded"),"/pixels"))),"/outputs/latent"))],
             R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),native=G(V("decoded"),"/native"),latent=V("sourceLatent"))))),
         ("editSourceAdmission",T(Q("eq",V("edit"),C(None)),C(True),
