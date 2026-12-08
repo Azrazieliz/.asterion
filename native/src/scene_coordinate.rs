@@ -13,7 +13,7 @@ fn real(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual coordinate identity index")?)?)}
 fn reserve(bytes:&mut usize,amount:usize,limit:usize)->Result<()>{*bytes=bytes.checked_add(amount).filter(|v|*v<=limit).ok_or("E_LIMIT: retained coordinate trajectory memory")?;Ok(())}
 impl Track{
-    pub fn load(value:&Value,times:&[f64],exact_times:&Value,parts:&[&Value],instances:&[Instance],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool)->Result<Self>{
+    pub fn load(value:&Value,times:&[f64],exact_times:&Value,parts:&[&Value],instances:&[Instance],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Self>{
         if value["schema"]!="asterion.mechanical-coordinate-trajectory/1"{return Err("E_TYPE: actual native coordinate trajectory schema".into());}
         let cubic=match value["interpolation"].as_str(){Some("linear")=>false,Some("cubic-hermite")=>true,_=>return Err("E_CAPABILITY: actual mechanical coordinate interpolation".into())};
         let states=value["states"].as_array().filter(|v|v.len()==times.len()&&v.len()>=2).ok_or("E_SHAPE: actual mechanical coordinate key extent")?;
@@ -21,38 +21,43 @@ impl Track{
         let cells=states.len().checked_mul(dimension).ok_or("E_LIMIT: retained coordinate cell extent")?;
         reserve(bytes,cells.checked_mul(16).and_then(|v|v.checked_add(states.len().checked_mul(128)?)).and_then(|v|v.checked_add(bindings.len().checked_mul(256)?)).ok_or("E_LIMIT: actual phase-space retention")?,limit)?;
         let mut coordinates=Vec::new();let mut velocities=Vec::new();coordinates.try_reserve_exact(states.len())?;velocities.try_reserve_exact(states.len())?;
-        for state in states{check(c)?;let mut columns=Vec::new();columns.try_reserve_exact(2)?;
+        for state in states{admit(16)?;let mut columns=Vec::new();columns.try_reserve_exact(2)?;
             for name in["coordinates","velocity"]{let source=state[name].as_array().filter(|v|v.len()==dimension).ok_or("E_SHAPE: actual coordinate/velocity state extent")?;
-                let mut row=Vec::new();row.try_reserve_exact(dimension)?;for(index,item)in source.iter().enumerate(){if index%4096==0{check(c)?;}row.push(real(item)?);}columns.push(row);}
+                let mut row=Vec::new();row.try_reserve_exact(dimension)?;
+                for block in source.chunks(4096){check(c)?;admit((block.len()as u64)*16)?;
+                    for item in block{row.push(real(item)?);}}columns.push(row);}
             velocities.push(columns.pop().ok_or("E_INVARIANT: retained velocity column")?);coordinates.push(columns.pop().ok_or("E_INVARIANT: retained coordinate column")?);
         }
         let segments=value["segments"].as_array().filter(|v|v.len()+1==states.len()).ok_or("E_SHAPE: one actual numerical mapping per source interval")?;
         reserve(bytes,segments.len().checked_mul(8).and_then(|v|v.checked_add(times.len().checked_mul(8)?)).ok_or("E_LIMIT: coordinate clock admission")?,limit)?;
         let exact=exact_times.as_array().filter(|v|v.len()==times.len()).ok_or("E_CLOCK: exact coordinate source clock")?;let mut dt=Vec::new();dt.try_reserve_exact(segments.len())?;
-        for(index,segment)in segments.iter().enumerate(){check(c)?;let step=real(&segment["dt"])?;
+        for(index,segment)in segments.iter().enumerate(){admit(128)?;let step=real(&segment["dt"])?;
             let(projected_start,projected_dt)=crate::owned_mechanics::clock_projection(&exact[index],&exact[index+1])?;
             if step<=0.||segment["sourceClock"]["units"]!="s"||segment["sourceClock"]["start"]!=exact[index]||segment["sourceClock"]["end"]!=exact[index+1]
                 ||real(&segment["startTime"])?!=times[index]||projected_start!=times[index]||step!=projected_dt{return Err("E_CLOCK: actual coordinate segment must bind the same exact retained source interval".into());}dt.push(step);
         }
         let mut joints=Vec::new();joints.try_reserve_exact(bindings.len())?;let mut surfaces=BTreeMap::<(usize,usize),Vec<[usize;3]>>::new();let mut used=BTreeSet::new();
-        for(coordinate,binding)in bindings.iter().enumerate(){check(c)?;let axis=index(&binding["axis"])?;
+        for(coordinate,binding)in bindings.iter().enumerate(){admit(64)?;let axis=index(&binding["axis"])?;
             match binding["kind"].as_str(){
                 Some("joint")=>{let id=binding["id"].as_str().ok_or("E_IDENTITY: mechanical joint binding")?;let node=joint_start+*names.get(id).ok_or("E_SCOPE: mechanical joint binding")?;if node>=nodes.len(){return Err("E_SCOPE: actual mechanical rig node".into());}
                     let property=match binding["path"].as_str(){Some("translation")=>Property::Translation,Some("rotation")=>Property::Rotation,Some("scale")=>Property::Scale,_=>return Err("E_CAPABILITY: actual mechanical joint coordinate kind".into())};
                     if axis>=if property==Property::Rotation{4}else{3}||binding["frame"]!="local"||binding["unit"]!=if property==Property::Translation{"m"}else{"unit"}{return Err("E_UNITS: actual mechanical local joint coordinate".into());}
                     if !used.insert((node,property as u8,axis)){return Err("E_CONFLICT: repeated actual mechanical joint coordinate".into());}joints.push(JointBinding{node,property,axis,coordinate});
                 },
-                Some("component")=>{let id=binding["id"].as_str().ok_or("E_IDENTITY: actual final surface binding")?;let mut matching=parts.iter().enumerate().filter(|(_,part)|part["id"]==id);
+                Some("component")=>{let id=binding["id"].as_str().ok_or("E_IDENTITY: actual final surface binding")?;
+                    admit((parts.len()as u64).checked_mul(16).ok_or("E_LIMIT: mechanical component lookup work")?)?;let mut matching=parts.iter().enumerate().filter(|(_,part)|part["id"]==id);
                     let(part,_) = matching.next().ok_or("E_SCOPE: actual final surface component")?;if matching.next().is_some(){return Err("E_CONFLICT: ambiguous actual final surface component".into());}
                     let instance=instances.get(part).ok_or("E_SCOPE: actual final surface instance")?;let vertex=index(&binding["vertex"])?;
                     if axis>=3||vertex>=instance.geometry.positions.len()||binding["frame"]!="world"||binding["unit"]!="m"{return Err("E_UNITS: actual final world-space mechanical surface coordinate".into());}
                     let key=(instance.node,instance.primitive);if !surfaces.contains_key(&key){reserve(bytes,instance.geometry.positions.len().checked_mul(std::mem::size_of::<[usize;3]>()).and_then(|v|v.checked_add(256)).ok_or("E_LIMIT: full mechanical surface binding")?,limit)?;
+                        admit((instance.geometry.positions.len()as u64).checked_mul(12).ok_or("E_LIMIT: mechanical surface indexing work")?)?;
                         surfaces.insert(key,vec![[usize::MAX;3];instance.geometry.positions.len()]);}
                     let row=&mut surfaces.get_mut(&key).ok_or("E_INVARIANT: admitted actual mechanical surface")?[vertex];if row[axis]!=usize::MAX{return Err("E_CONFLICT: repeated final mechanical surface coordinate".into());}row[axis]=coordinate;
                 },_=>return Err("E_CAPABILITY: retained mechanical coordinate target".into()),
             }
         }
         if surfaces.values().any(|rows|rows.iter().flatten().any(|value|*value==usize::MAX)){return Err("E_INCOMPLETE: final world surface requires its complete actual vertex/axis correspondence".into());}
+        admit(times.len()as u64)?;
         Ok(Self{coordinates,velocities,dt,times:times.to_vec(),cubic,joints,surfaces,dimension})
     }
     pub fn sample(&self,time:f64,c:&AtomicBool)->Result<Vec<f64>>{

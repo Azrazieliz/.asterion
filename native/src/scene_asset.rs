@@ -938,12 +938,14 @@ impl NativeAsset{
         for binding in &mut bindings{if binding["node"].is_null(){let component=binding["component"].as_str().ok_or("E_TYPE: native semantic component")?;let index=parts.iter().position(|p|p["id"]==component).ok_or("E_SCOPE: semantic component")?;binding["node"]=json!(instances[index].node);binding["primitive"]=json!(instances[index].primitive);}
             let node=usize::try_from(binding["node"].as_u64().ok_or("E_TYPE: explicit semantic node")?)?;
             if !instances.iter().any(|i|i.node==node&&(binding["primitive"].is_null()||binding["primitive"]==i.primitive))||binding["target"].as_str().is_none(){return Err("E_SCOPE: explicit semantic binding".into());}}
-        let rig=dynamic::Rig::native(value,&parts,&instances,budget,budget.decoded_bytes.saturating_sub(bytes+textures.bytes),c)?.map(Arc::new);
+        let mut rig_budget=budget.clone();rig_budget.fragment_work=rig_budget.fragment_work.checked_sub(textures.work)
+            .ok_or("E_RESOURCE_EXHAUSTED: native rig after texture work")?;
+        let rig=dynamic::Rig::native(value,&parts,&instances,&rig_budget,budget.decoded_bytes.saturating_sub(bytes+textures.bytes),c,work)?.map(Arc::new);
         let mut modes=vec!["surface","topology","cross-section"];if instances.iter().any(|i|!i.geometry.uvs.is_empty()){modes.push("uv");}
         let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],"source":source,
             "renderSupported":true,"renderer":"native-explicit-mesh/1","viewerModes":modes,"vertices":vertices,"triangles":triangles,
             "bounds":bounds,"decodedGeometryBytes":bytes,"decodedImageBytes":textures.bytes,"mediaDecodeWork":textures.work,
-            "preparationWork":preparation.checked_add(textures.work).ok_or("E_LIMIT: complete scene preparation work")?,"textures":textures.sources,"semanticBindings":bindings,
+            "preparationWork":work.get(),"textures":textures.sources,"semanticBindings":bindings,
             "nodes":instances.iter().map(|i|json!({"index":i.node,"name":i.node_name,"mesh":i.mesh,"transform":i.world})).collect::<Vec<_>>(),
             "components":instances.iter().map(|i|json!({"id":{"node":i.node,"primitive":i.primitive},"node":i.node,"primitive":i.primitive,"label":i.node_name,"uvSets":i.geometry.uvs.keys().collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "primitives":instances.iter().map(|i|json!({"node":i.node,"mesh":i.mesh,"primitive":i.primitive,"material":i.material,"vertices":i.geometry.positions.len(),"triangles":i.geometry.triangles.len(),"attributes":i.geometry.attributes})).collect::<Vec<_>>()});

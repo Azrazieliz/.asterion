@@ -175,3 +175,7 @@ Live-memory rejection does not charge a reserve that never occurred; admitted co
 ## ASRC-010/011: owned Android metadata rollback storage
 
 The Asterion-owned Android metadata database uses an exact file lease, checks existing recovery files before opening, sets a pager cap before schema initialization and writes, and admits compatible DELETE/no-spill rollback storage together with the main file and journal. Durable journal unlink uses synchronous EXTRA. Future storage/reopen/concurrent ownership fixtures remain unexecuted. Android VFS filesystem blocks/opaque temporary memory and foreign non-cooperating writers are outside this logical store grant.
+
+## ASRC-010: authored native timeline accounting
+
+The existing native scene stages now meter hierarchy and influences, rational clock keys/copies, channel vectors, cloth frames, exact coordinate blocks/intervals and binding work. Denial or cancellation of a later stage preserves the earlier prefix. A malformed-key future exact-work fixture was authored only.

@@ -121,7 +121,7 @@ struct SurfaceTrack{node:usize,primitive:usize,times:Vec<f64>,positions:Vec<Vec<
 struct Animation{name:String,channels:Vec<Channel>,surfaces:Vec<SurfaceTrack>,coordinate:Option<coordinate::Track>,start:f64,end:f64,clock:Option<Value>}
 pub(super) struct Rig{nodes:Vec<Node>,order:Vec<usize>,skins:Vec<Skin>,animations:Vec<Animation>,bytes:usize}
 
-fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool)->Result<Animation>{
+fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Animation>{
     fn reserve(bytes:&mut usize,n:usize,limit:usize)->Result<()>{
         *bytes=bytes.checked_add(n).filter(|n|*n<=limit).ok_or("E_LIMIT: retained timeline memory")?;Ok(())
     }
@@ -131,12 +131,12 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTr
         let seconds=numerator as f64/denominator as f64;
         if !seconds.is_finite()||seconds>1e12{return Err("E_CLOCK: timeline display range".into());}Ok(seconds)
     }
-    fn clock(value:&Value,bytes:&mut usize,limit:usize,c:&AtomicBool)->Result<Vec<f64>>{
+    fn clock(value:&Value,bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Vec<f64>>{
         let values=value.as_array().filter(|v|!v.is_empty()).ok_or("E_CLOCK: explicit retained timeline times")?;
         if values.len()>10_000_000{return Err("E_LIMIT: retained timeline keys".into());}
         reserve(bytes,values.len().checked_mul(8).ok_or("E_LIMIT: timeline clock bytes")?,limit)?;
-        let mut times=Vec::with_capacity(values.len());
-        for(index,value)in values.iter().enumerate(){if index%4096==0{check(c)?;}let time=seconds(value)?;
+        let mut times=Vec::new();times.try_reserve_exact(values.len())?;
+        for(index,value)in values.iter().enumerate(){if index%4096==0{check(c)?;}admit(16)?;let time=seconds(value)?;
             if times.last().is_some_and(|last|*last>=time){return Err("E_CLOCK: distinct increasing timeline times must remain distinguishable for display".into());}times.push(time);
         }Ok(times)
     }
@@ -145,7 +145,7 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTr
     if value["units"]["position"]!="m"||value["units"]["time"]!="s"||value["units"]["rotation"]!="unit-quaternion-xyzw"{
         return Err("E_UNITS: retained timeline must declare metres, seconds and unit xyzw rotations".into());
     }
-    let times=clock(&value["times"],bytes,limit,c)?;let end=seconds(&value["duration"])?;
+    let times=clock(&value["times"],bytes,limit,c,admit)?;admit(16)?;let end=seconds(&value["duration"])?;
     if times[0]!=0.||*times.last().ok_or("E_CLOCK: no retained timeline samples")?>end{return Err("E_CLOCK: retained timeline origin or duration".into());}
     let rows=value.get("channels").map(|v|v.as_array().map(Vec::as_slice).ok_or("E_TYPE: retained timeline channels")).transpose()?.unwrap_or(&[]);
     let cloth=value.get("cloth").map(|v|v.as_array().map(Vec::as_slice).ok_or("E_TYPE: retained timeline cloth tracks")).transpose()?.unwrap_or(&[]);
@@ -153,7 +153,7 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTr
     reserve(bytes,rows.len().checked_mul(192).and_then(|n|n.checked_add(cloth.len().checked_mul(160)?)).ok_or("E_LIMIT: timeline metadata")?,limit)?;
     let mut channels=Vec::with_capacity(rows.len());let mut used=BTreeSet::new();
     for row in rows{
-        check(c)?;if row["target"]["kind"]!="joint"{return Err("E_CAPABILITY: retained channel target kind".into());}
+        check(c)?;admit(128)?;if row["target"]["kind"]!="joint"{return Err("E_CAPABILITY: retained channel target kind".into());}
         let id=row["target"]["id"].as_str().ok_or("E_IDENTITY: retained channel joint")?;
         let node=joint_start+*names.get(id).ok_or("E_SCOPE: retained channel owns no such joint")?;
         if node>=nodes.len(){return Err("E_SCOPE: retained channel joint node".into());}
@@ -162,8 +162,8 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTr
         let interpolation=interpolation(&row["interpolation"])?;let components=if property==Property::Rotation{4}else{3};
         let channel_times=if let Some(own)=row.get("times"){
             if row["clock"]["timeUnit"]!="s"||row["clock"]["encoding"]!="rational"{return Err("E_CLOCK: overriding channel times requires an explicit rational second clock".into());}
-            clock(own,bytes,limit,c)?
-        }else{reserve(bytes,times.len().checked_mul(8).ok_or("E_LIMIT: timeline clock copy")?,limit)?;times.clone()};
+            clock(own,bytes,limit,c,admit)?
+        }else{reserve(bytes,times.len().checked_mul(8).ok_or("E_LIMIT: timeline clock copy")?,limit)?;admit(times.len()as u64)?;times.clone()};
         if channel_times.last().is_none_or(|t|*t>end){return Err("E_CLOCK: channel beyond timeline duration".into());}
         let samples=row["samples"].as_array().filter(|v|v.len()==channel_times.len()).ok_or("E_SHAPE: retained channel sample extent")?;
         let multiplicity=if interpolation==Interpolation::Cubic{3}else{1};
@@ -171,10 +171,12 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTr
         reserve(bytes,scalars.checked_mul(4).ok_or("E_LIMIT: retained channel bytes")?,limit)?;
         let mut values=Vec::with_capacity(scalars);
         for(index,sample)in samples.iter().enumerate(){if index%4096==0{check(c)?;}
-            let vectors:Vec<&Value>=if interpolation==Interpolation::Cubic{
-                sample.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: cubic in tangent, value, out tangent")?.iter().collect()
-            }else{vec![sample]};
-            for(slot,vector)in vectors.iter().enumerate(){let vector=vector.as_array().filter(|v|v.len()==components).ok_or("E_SHAPE: retained channel vector")?;
+            let vectors=if interpolation==Interpolation::Cubic{
+                sample.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: cubic in tangent, value, out tangent")?.as_slice()
+            }else{std::slice::from_ref(sample)};
+            for(slot,vector)in vectors.iter().enumerate(){
+                admit((components as u64)*32)?;
+                let vector=vector.as_array().filter(|v|v.len()==components).ok_or("E_SHAPE: retained channel vector")?;
                 let offset=values.len();for scalar in vector{values.push(scalar.as_f64().filter(|v|v.is_finite()&&v.abs()<=f32::MAX as f64).ok_or("E_TYPE: finite retained channel scalar")?as f32);}
                 if property==Property::Rotation&&(interpolation!=Interpolation::Cubic||slot==1){
                     let squared=values[offset..].iter().map(|v|(*v as f64)*(*v as f64)).sum::<f64>();
@@ -186,7 +188,7 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTr
     }
     let mut surfaces=Vec::with_capacity(cloth.len());let mut surface_ids=BTreeSet::new();
     for row in cloth{
-        check(c)?;if row["space"]!="world"||row["deformation"]!="final"{return Err("E_CAPABILITY: retained cloth requires final world-space samples".into());}
+        check(c)?;admit((parts.len()as u64).checked_mul(16).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: cloth binding work")?)?;if row["space"]!="world"||row["deformation"]!="final"{return Err("E_CAPABILITY: retained cloth requires final world-space samples".into());}
         let id=row["component"].as_str().ok_or("E_IDENTITY: retained cloth component")?;
         let mut matching=parts.iter().enumerate().filter(|(_,part)|part["id"]==id);
         let(index,_)=matching.next().ok_or("E_SCOPE: retained cloth component")?;
@@ -200,18 +202,23 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTr
         let count=instance.geometry.positions.len();
         let extent=frames.len().checked_mul(count.checked_mul(12).and_then(|n|n.checked_add(32)).ok_or("E_LIMIT: cloth frame bytes")?).and_then(|n|n.checked_add(times.len().checked_mul(8)?)).ok_or("E_LIMIT: retained cloth bytes")?;
         reserve(bytes,extent,limit)?;let mut positions=Vec::with_capacity(frames.len());
-        for frame in frames{if frame.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: retained cloth topology extent".into());}positions.push(native::floats::<3>(frame,c)?);}
+        for frame in frames{
+            if frame.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: retained cloth topology extent".into());}
+            admit((count as u64).checked_mul(96).ok_or("E_LIMIT: cloth frame work")?)?;
+            positions.push(native::floats::<3>(frame,c)?);
+        }
+        admit(times.len()as u64)?;
         surfaces.push(SurfaceTrack{node:instance.node,primitive:instance.primitive,times:times.clone(),positions,interpolation});
     }
-    let coordinate=value.get("coordinatePath").map(|source|coordinate::Track::load(source,&times,&value["times"],parts,instances,names,joint_start,nodes,bytes,limit,c)).transpose()?;
+    let coordinate=value.get("coordinatePath").map(|source|coordinate::Track::load(source,&times,&value["times"],parts,instances,names,joint_start,nodes,bytes,limit,c,admit)).transpose()?;
     if let Some(track)=&coordinate{
-        for(node,property)in track.joint_properties(){if used.contains(&(node,property as u8)){return Err("E_CONFLICT: actual coordinate path and keyframe channel both own the same joint property".into());}}
-        for(node,primitive)in &surface_ids{if track.surface(*node,*primitive).is_some(){return Err("E_CONFLICT: actual coordinate path and sampled cloth both own the same surface".into());}}
+        for(node,property)in track.joint_properties(){admit(32)?;if used.contains(&(node,property as u8)){return Err("E_CONFLICT: actual coordinate path and keyframe channel both own the same joint property".into());}}
+        for(node,primitive)in &surface_ids{admit(32)?;if track.surface(*node,*primitive).is_some(){return Err("E_CONFLICT: actual coordinate path and sampled cloth both own the same surface".into());}}
     }
     if channels.is_empty()&&surfaces.is_empty()&&coordinate.is_none(){return Err("E_INCOMPLETE: retained timeline has no owned channels, surfaces or coordinate path".into());}
     let clock_bytes=crate::native_program::value_bytes(&value["times"],limit.saturating_sub(*bytes)as u64,0)?
         .checked_add(crate::native_program::value_bytes(&value["duration"],limit.saturating_sub(*bytes)as u64,0)?).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: retained exact clock metadata")?;
-    reserve(bytes,usize::try_from(clock_bytes)?,limit)?;
+    reserve(bytes,usize::try_from(clock_bytes)?,limit)?;admit(clock_bytes.div_ceil(16))?;
     let name=value["name"].as_str().unwrap_or("Native animation");reserve(bytes,name.len(),limit)?;
     Ok(Animation{name:name.into(),channels,surfaces,coordinate,start:0.,end,clock:Some(json!({"times":value["times"],"duration":value["duration"],"units":"s","encoding":"rational"}))})
 }
@@ -226,19 +233,28 @@ impl Rig{
             if let Some(track)=&animation.coordinate{track.resident(&mut retained)?;}if let Some(clock)=&animation.clock{retained.value(clock)?;}}
         Ok(retained.0)
     }
-    pub fn native(value:&Value,parts:&[&Value],instances:&[Instance],budget:&RenderBudget,limit:usize,c:&AtomicBool)->Result<Option<Self>>{
+    pub fn native(value:&Value,parts:&[&Value],instances:&[Instance],budget:&RenderBudget,limit:usize,c:&AtomicBool,observed:&Cell<u64>)->Result<Option<Self>>{
         let joints=value["joints"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let deformed=instances.iter().any(|i|!i.geometry.deformation.influences.is_empty()||!i.geometry.deformation.morphs.is_empty());
         if value.get("animations").is_some_and(|v|!v.is_null()){return Err("E_CAPABILITY: retained native animations require their explicit typed timeline".into());}
         if joints.is_empty()&&!deformed&&value.get("timeline").is_none(){return Ok(None);}
+        let base=observed.get();let consumed=Cell::new(0u64);
+        let admit=|amount:u64|->Result<()>{
+            check(c)?;
+            let next=consumed.get().checked_add(amount).filter(|n|*n<=budget.fragment_work)
+                .ok_or("E_RESOURCE_EXHAUSTED: authored native rig and timeline work")?;
+            observed.set(base.checked_add(next).ok_or("E_LIMIT: observed native timeline work")?);
+            consumed.set(next);Ok(())
+        };
         let start=instances.iter().map(|i|i.node).max().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: native rig node extent")?;
         let count=start.checked_add(joints.len()).filter(|n|*n<=budget.nodes).ok_or("E_LIMIT: native rig nodes")?;
         let mut bytes=count.checked_mul(192).and_then(|n|n.checked_add(joints.len().checked_mul(72)?)).filter(|n|*n<=limit).ok_or("E_LIMIT: native rig allocation")?;
+        admit((count as u64).checked_mul(16).ok_or("E_LIMIT: authored rig node allocation work")?)?;
         let empty=Node{matrix:None,translation:[0.;3],rotation:[0.,0.,0.,1.],scale:[1.;3],weights:Vec::new(),skin:None,parent:None};
         let mut nodes=vec![empty;count];let mut names=BTreeMap::new();
-        for(index,joint)in joints.iter().enumerate(){if let Some(id)=joint["id"].as_str(){if names.insert(id,index).is_some(){return Err("E_IDENTITY: duplicate native joint".into());}}}
+        for(index,joint)in joints.iter().enumerate(){admit(48)?;if let Some(id)=joint["id"].as_str(){if names.insert(id,index).is_some(){return Err("E_IDENTITY: duplicate native joint".into());}}}
         for(index,joint)in joints.iter().enumerate(){
-            check(c)?;let translation=joint.get("translation").map(|v|serde_json::from_value::<V3>(v.clone())).transpose()?.unwrap_or([0.;3]);
+            admit(512)?;let translation=joint.get("translation").map(|v|serde_json::from_value::<V3>(v.clone())).transpose()?.unwrap_or([0.;3]);
             let scale=joint.get("scale").map(|v|serde_json::from_value::<V3>(v.clone())).transpose()?.unwrap_or([1.;3]);
             let rotation=if let Some(q)=joint.get("rotation"){quaternion(serde_json::from_value::<[f32;4]>(q.clone())?)?}
             else if let Some(angle)=joint["angle"].as_f64(){
@@ -253,6 +269,10 @@ impl Rig{
         }
         for(part,instance)in parts.iter().zip(instances){
             let targets=instance.geometry.deformation.morphs.len();
+            let influences=(instance.geometry.deformation.influences.len()as u64).checked_mul(instance.geometry.positions.len()as u64)
+                .and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: authored rig joint validation work")?;
+            admit((targets as u64).checked_mul(32).and_then(|n|n.checked_add(influences)).and_then(|n|n.checked_add(256))
+                .ok_or("E_LIMIT: authored rig component work")?)?;
             let weights=if let Some(v)=part.get("morphWeights").or_else(||part.get("morph_weights")){let values=v.as_array().filter(|v|v.len()==targets).ok_or("E_SHAPE: native morph weights")?;
                 values.iter().map(|v|v.as_f64().filter(|v|v.is_finite()&&v.abs()<=f32::MAX as f64).map(|v|v as f32).ok_or_else(||"E_TYPE: native morph weight".into())).collect::<Result<Vec<_>>>()?
             }else{vec![0.;targets]};
@@ -263,18 +283,19 @@ impl Rig{
             if nodes[instance.node].matrix.is_some(){let previous=&nodes[instance.node];if previous.matrix!=node.matrix||previous.weights!=node.weights||previous.skin!=node.skin{return Err("E_CONFLICT: component primitives disagree about their node state".into());}}
             nodes[instance.node]=node;
         }
+        admit((count as u64).checked_mul(256).ok_or("E_LIMIT: authored rig hierarchy work")?)?;
         let mut order=Vec::with_capacity(count);let mut pending=BTreeSet::new();let mut children=vec![Vec::new();count];
         for(index,node)in nodes.iter().enumerate(){if let Some(parent)=node.parent{children[parent].push(index);}else{pending.insert(index);}}
         while let Some(node)=pending.pop_first(){order.push(node);for child in &children[node]{pending.insert(*child);}}
         if order.len()!=count{return Err("E_INTEGRITY: cyclic native rig".into());}
         let skins=if joints.is_empty(){Vec::new()}else{
             let matrices=value["inverse_bind_matrices"].as_array().filter(|v|v.len()==joints.len()).ok_or("E_INCOMPLETE: actual native inverse bind matrices")?;
-            let mut inverse=Vec::with_capacity(joints.len());for matrix in matrices{
+            let mut inverse=Vec::with_capacity(joints.len());for matrix in matrices{admit(256)?;
                 let matrix=serde_json::from_value::<M4>(matrix.clone())?;if matrix.iter().flatten().any(|n|!n.is_finite()){return Err("E_TYPE: finite inverse bind matrix".into());}
                 inverse.push(if value["matrixConvention"]=="column-major"{matrix}else{std::array::from_fn(|column|std::array::from_fn(|row|matrix[row][column]))});
             }vec![Skin{joints:(start..start+joints.len()).collect(),inverse}]
         };
-        let animations=if let Some(timeline)=value.get("timeline"){vec![native_timeline(timeline,parts,instances,&names,start,&nodes,&mut bytes,limit,c)?]}else{Vec::new()};
+        let animations=if let Some(timeline)=value.get("timeline"){vec![native_timeline(timeline,parts,instances,&names,start,&nodes,&mut bytes,limit,c,&admit)?]}else{Vec::new()};
         Ok(Some(Self{nodes,order,skins,animations,bytes}))
     }
     pub fn load(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,limit:usize,c:&AtomicBool,observed:&Cell<u64>)->Result<Self>{
@@ -584,6 +605,22 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
 #[cfg(test)]
 mod glb_rig_accounting {
     use super::*;
+    #[test]
+    fn malformed_second_native_key_keeps_prior_clock_and_key_work()->Result<()>{
+        let authored=json!({"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},
+            "times":[{"numerator":0,"denominator":1},{"numerator":1,"denominator":1},{"numerator":2,"denominator":1}],
+            "duration":{"numerator":2,"denominator":1},
+            "channels":[{"target":{"kind":"joint","id":"root"},"path":"translation","samples":[[0,0,0],[1,null,0],[2,0,0]]}]});
+        let nodes=[Node{matrix:None,translation:[0.;3],rotation:[0.,0.,0.,1.],scale:[1.;3],weights:Vec::new(),skin:None,parent:None}];
+        let names=BTreeMap::from([("root",0)]);
+        let observed=Cell::new(0u64);let cancel=AtomicBool::new(false);let mut bytes=0;
+        let result=native_timeline(&authored,&[],&[],&names,0,&nodes,&mut bytes,1<<20,&cancel,&|units|{
+            observed.set(observed.get()+units);Ok(())
+        });
+        assert!(result.err().ok_or("malformed key produced an animation")?.to_string().contains("finite retained channel scalar"));
+        assert_eq!(observed.get(),3*16+16+128+3+2*3*32);
+        Ok(())
+    }
     #[test]
     fn denied_output_accessor_keeps_the_completed_time_accessor_and_never_promotes_a_rig()->Result<()>{
         let document=gltf::Gltf::from_slice(br#"{
