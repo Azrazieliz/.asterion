@@ -2801,7 +2801,7 @@ def fit_periodic_observations(observations, *, period, order, regularization, bu
         budget.release(design.nbytes + target.nbytes + weights.nbytes)
 
 
-def fit_artist_observations(examples, *, budget):
+def fit_artist_observations(examples, *, budget, era_policies=None):
     """Acquire native musical distributions from attributed scores and stems.
 
     Full source sections and transitions remain distinct; no style or era is
@@ -2809,6 +2809,7 @@ def fit_artist_observations(examples, *, budget):
     together with the owned learned perceptual and generative programs.
     """
     from collections import Counter, defaultdict
+    from .knowledge_music_form import fit_form_history
     eras = defaultdict(list)
     for example in examples:
         if not example.get("source") or not example.get("audio") or not example.get("events") or not example.get("sections"):
@@ -2849,12 +2850,15 @@ def fit_artist_observations(examples, *, budget):
             budget.charge(work=len(example["events"]) + len(sections))
         if not pitches or not intervals:
             fail("insufficient_music_evidence", "Artist melodic distributions are unconstrained", era=era)
+        policy = {} if era_policies is None else era_policies.get(era, {})
+        learned = fit_form_history(sources, maximum_order=policy.get("maximumLearnedHistory", 6), budget=budget)
         acquired[era] = {"form": {"states": {name: {"id": name, "durations": sorted(values),
             "durationWeights": {str(value): count for value, count in sorted(values.items())},
             "next": sorted(transitions[name]), "nextWeights": dict(transitions[name]),
             "functions": sorted(functions[name])} for name, values in durations.items()},
             "startStates": sorted(starts), "startWeights": dict(starts), "endStates": sorted(ends),
-            "requiredFunctions": [], "sampling": "acquired-counts-conditioned-on-feasibility"},
+            "requiredFunctions": [], "sampling": "acquired-counts-conditioned-on-feasibility",
+            **({"learnedHistory": learned} if learned else {})},
             "metre": metre, "rhythmTicksPerBeat": ticks_per_beat, "rhythms": [{"value": value, "weight": count} for value, count in sorted(rhythms.items())],
             "articulations": [{"value": value, "weight": count} for value, count in sorted(articulations.items())],
             "velocities": [{"value": value, "weight": count} for value, count in sorted(velocities.items())],
@@ -4192,7 +4196,8 @@ class KnowledgeProvider:
         artist.update(grounded_artist_observations(artist, evidence, context=context, budget=budget))
         artist["eras"] = keyed(artist["eras"])
         if artist.get("scoreObservations"):
-            fitted = fit_artist_observations([row for row in artist["scoreObservations"] if row["partition"] == "fit"], budget=budget)
+            fitted = fit_artist_observations([row for row in artist["scoreObservations"] if row["partition"] == "fit"], budget=budget,
+                era_policies={key: era["form"] for key, era in artist["eras"].items()})
             for era, grammar in fitted.items():
                 existing = artist["eras"].get(era)
                 if existing is None:
@@ -4203,7 +4208,8 @@ class KnowledgeProvider:
                     if state not in original_states:
                         fail("unacquired_phrase_scope", "An observed form function has no acquired phrase construction", era=era, function=state)
                     fitted_states[state] = {**original_states[state], **values}
-                fitted_form = {**existing["form"], **grammar["form"], "states": fitted_states,
+                base_form = {key: value for key, value in existing["form"].items() if key != "learnedHistory"}
+                fitted_form = {**base_form, **grammar["form"], "states": fitted_states,
                     "requiredFunctions": existing["form"]["requiredFunctions"]}
                 artist["eras"][era] = {**existing, **grammar, "form": fitted_form, "pitch": {**existing["pitch"], **grammar["pitch"]},
                     "arrangement": existing["arrangement"], "signalChains": existing["signalChains"]}

@@ -120,19 +120,31 @@ def compile_form(era_id, form, functions, *, retain_graph=False):
                     "fulfills": sorted(set(states[name]["functions"]) & set(required)),
                     "logWeight": math.log(transition) + math.log(duration_weight)})
         choices.append(row)
-    initial = {"key": "initial", "elapsed": 0, "previous": len(names), "fulfilled": [], "parents": [], "logMass": 0.0}
+    from .knowledge_music_form import context_transitions
+    learned = context_transitions(form, choices)
+    if learned:
+        initial_choices = At(C(learned["withoutContext"]), G(V("source"), "/previous"))
+        with_history = At(C(learned["withContext"]), Z("sub", G(V("source"), "/context"), C(1)))
+        available_choices = T(Q("eq", G(V("source"), "/context"), C(0)), initial_choices, with_history)
+        next_context = {"context": G(V("choice"), "/nextContext")}
+    else:
+        available_choices = At(C(choices), G(V("source"), "/previous"))
+        next_context = {}
+    initial = {"key": "initial", "elapsed": 0, "previous": len(names), "fulfilled": [], "parents": [], "logMass": 0.0,
+        **({"context": 0} if learned else {})}
     add_edge = L([("elapsed", Z("add", G(V("source"), "/elapsed"), G(V("choice"), "/bars"))),
         ("fulfilled", {"op": "sort", "value": {"op": "unique", "value": Concat(G(V("source"), "/fulfilled"), G(V("choice"), "/fulfills"))}}),
-        ("key", {"op": "digest", "domain": "artist-form-state/v1", "value": R(elapsed=V("elapsed"), previous=G(V("choice"), "/index"), fulfilled=V("fulfilled"))}),
+        ("key", {"op": "digest", "domain": "artist-form-state/v1", "value": R(elapsed=V("elapsed"), previous=G(V("choice"), "/index"),
+            fulfilled=V("fulfilled"), **next_context)}),
         ("edgeMass", A("add", G(V("source"), "/logMass"), G(V("choice"), "/logWeight"))),
         ("edge", R(fromKey=G(V("source"), "/key"), choice=V("choice"), logMass=V("edgeMass"))),
         ("existing", Filter(V("nodes"), Q("eq", G(V("item"), "/key"), V("key"))))],
         T(Q("eq", Len(V("existing")), C(0)), Concat(V("nodes"), List(R(key=V("key"), elapsed=V("elapsed"), previous=G(V("choice"), "/index"),
-            fulfilled=V("fulfilled"), parents=List(V("edge")), logMass=V("edgeMass")))),
+            fulfilled=V("fulfilled"), parents=List(V("edge")), logMass=V("edgeMass"), **next_context))),
             Map(V("nodes"), T(Q("eq", G(V("node"), "/key"), V("key")), Merge(V("node"), R(parents=Concat(G(V("node"), "/parents"), List(V("edge"))),
                 logMass=Call("music.log-add", G(V("node"), "/logMass"), V("edgeMass")))), V("node")), "node")))
     graph = Fold(Range(C(0), I("/bars")), List(C(initial)), Fold(Filter(V("graph"), Q("eq", G(V("item"), "/elapsed"), V("bar"))), V("graph"),
-        Fold(Filter(At(C(choices), G(V("source"), "/previous")), Q("le", Z("add", G(V("source"), "/elapsed"), G(V("item"), "/bars")), I("/bars"))),
+        Fold(Filter(available_choices, Q("le", Z("add", G(V("source"), "/elapsed"), G(V("item"), "/bars")), I("/bars"))),
             V("sourceGraph"), add_edge, "choice", "nodes"), "source", "sourceGraph"), "bar", "graph")
     endings = Filter(V("graph"), Both(Q("eq", G(V("node"), "/elapsed"), I("/bars")),
         Q("in", G(V("node"), "/previous"), C([indices[name] for name in form["endStates"]])), Q("eq", Len(G(V("node"), "/fulfilled")), C(len(required)))), "node")
@@ -144,7 +156,8 @@ def compile_form(era_id, form, functions, *, retain_graph=False):
         R(seed=I("/seed"), era=C(era_id), field=C("terminal"))), sections=C([])),
         T(Q("gt", G(V("path"), "/node/elapsed"), C(0)), step, V("path")), "reverseIndex", "path")
     result = R(sections=Map(G(V("sampled"), "/sections"), Merge(V("item"), R(ordinal=V("index")))),
-        requiredFunctions=C(required), sampling=C("sparse-log-mass-conditioned-on-native-obligations"), retainedStates=Len(V("graph")))
+        requiredFunctions=C(required), sampling=C("history-conditioned-sparse-log-mass" if learned else "sparse-log-mass-conditioned-on-native-obligations"),
+        retainedStates=Len(V("graph")))
     if retain_graph:
         result = Merge(result, R(nodes=V("graph"), endings=endings))
     return L([("graph", graph), ("sampled", sampled)], result)

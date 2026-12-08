@@ -31,6 +31,7 @@ from asterion.knowledge_methodology import compile_role_fitting
 from asterion.knowledge_motion_retarget import retarget_functions, receiver_state_functions, compile_motion_retarget
 from asterion.knowledge_motion_closure import closure_functions, compile_motion_cycle_verification, CATEGORIES as MOTION_CLOSURE_CATEGORIES
 from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate, compile_whole_form_search, fit_artist_native_structure
+from asterion.knowledge_music_form import fit_form_history
 from asterion.knowledge_style import style_math, contour_functions
 from asterion.knowledge_style_acquisition import robust_regression, induce_rule_tree, acquire_style_rules
 
@@ -1006,6 +1007,38 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertEqual(result["requiredFunctions"], sorted(obligations))
         self.assertEqual([section["startBar"] for section in result["sections"]], [0, 1])
         self.assertEqual(result["retainedStates"], 3)
+
+    def test_artist_fitted_form_history_conditions_distinct_returns_without_forcing_a_work(self):
+        examples = [
+            {"partition": "fit", "sourceWork": work, "posteriorWeight": 9,
+             "sections": [{"function": function, "bars": 1} for function in sequence]}
+            for work, sequence in (("aligned-work-left", ("A", "B", "C")), ("aligned-work-right", ("D", "B", "E")))
+        ]
+        fitted = fit_form_history(examples, maximum_order=2, budget=Budget(1 << 20, 1_000_000, 1 << 20))
+        form = {"states": {name: {"functions": ["resolution"] if not after else [], "durations": [1], "next": after}
+                           for name, after in (("A", ["B"]), ("D", ["B"]), ("B", ["C", "E"]), ("C", []), ("E", []))},
+            "startStates": ["A", "D"], "endStates": ["C", "E"], "requiredFunctions": ["resolution"],
+            "sampling": "uniform-feasible", "learnedHistory": fitted}
+        functions = musical_math()
+        program = Program(R(form=compile_form("learned", form, functions, retain_graph=True)), functions)
+        actual = self.invoke(program, {"bars": 3, "seed": 77}, ["form"])["form"]
+        nodes = {node["key"]: node for node in actual["nodes"]}
+        self.assertEqual(actual["sampling"], "history-conditioned-sparse-log-mass")
+        # An independent marginal over the graph's *actual retained edges*:
+        # A→B and D→B reach identical bar/B/obligation counts, but must not be
+        # merged because the Arrow scores after those contexts are different.
+        masses = {}
+        for endpoint in actual["endings"]:
+            for edge in endpoint["parents"]:
+                middle = nodes[edge["fromKey"]]
+                origin = nodes[middle["parents"][0]["fromKey"]]["parents"][0]["choice"]["state"]
+                masses[(origin, edge["choice"]["state"])] = math.exp(edge["choice"]["logWeight"])
+                self.assertEqual(edge["choice"]["historyOrderUsed"], 2)
+        self.assertEqual(len([node for node in nodes.values() if node["elapsed"] == 2]), 2)
+        for origin, preferred, alternate in (("A", "C", "E"), ("D", "E", "C")):
+            self.assertAlmostEqual(masses[(origin, preferred)], 0.95)
+            self.assertAlmostEqual(masses[(origin, alternate)], 0.05)
+        self.assertEqual(actual["requiredFunctions"], ["resolution"])
 
     def test_artist_source_veto_detects_transposed_tempo_scaled_salient_material(self):
         functions = musical_math()
