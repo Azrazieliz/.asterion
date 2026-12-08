@@ -297,6 +297,17 @@ def independent_still_presentation(header, budget):
             if color_space is not None and color_space != sub[40961]:
                 fail("corrupt_image", "Independent EXIF color declarations conflict")
             color_space = sub[40961]
+    # EXIF's uncalibrated marker is not a competing color profile. An
+    # actual complete PNG color declaration can supply the missing authority.
+    # Preserve unsupported explicit declarations rather than call them sRGB.
+    if color_space is not None and (type(color_space) is not int or color_space not in (1, 65535)):
+        fail("unavailable_observation", "Unsupported actual EXIF color authority")
+    gamma, chromaticity = header.info.get("gamma"), header.info.get("chromaticity")
+    if profile is None and (intent is not None or color_space == 1):
+        standard = (0.3127, 0.329, 0.64, 0.33, 0.3, 0.6, 0.15, 0.06)
+        if ((gamma is not None and gamma != 0.45455)
+                or (chromaticity is not None and tuple(chromaticity) != standard)):
+            fail("corrupt_image", "Conflicting actual standard RGB and PNG color declarations")
     if profile is not None:
         if intent is not None or color_space == 1:
             fail("corrupt_image", "Conflicting actual ICC and standard color authorities")
@@ -312,11 +323,13 @@ def independent_still_presentation(header, budget):
         # EXIF declares sRGB but no intent. The native conventional PNG
         # presentation convention explicitly uses perceptual intent zero.
         color = {"kind": "srgb", "intent": 0}
+    elif gamma is not None or chromaticity is not None:
+        if gamma is None or chromaticity is None:
+            fail("unavailable_observation", "Incomplete actual PNG color authority")
+        color = {"kind": "explicit-png-color", "gamma": gamma,
+                 "chromaticity": chromaticity}
     elif color_space is not None:
-        color = {"kind": "explicit-exif-color", "colorSpace": color_space}
-    elif "gamma" in header.info or "chromaticity" in header.info:
-        color = {"kind": "explicit-png-color", "gamma": header.info.get("gamma"),
-                 "chromaticity": header.info.get("chromaticity")}
+        fail("unavailable_observation", "Uncalibrated EXIF lacks a complete actual color authority")
     else:
         color = {"kind": "untagged"}
     return orientation, color
@@ -738,14 +751,19 @@ def protected_pixels(before, after, editable_mask, budget):
     if len(left) != len(editable_mask) * stride or len(right) != len(left):
         return {"verdict": "unknown", "reason": "complete_actual_decoded_sample_extent_unavailable"}
     changed = 0
+    protected = 0
     for start in range(0, len(editable_mask), 65536):
         budget.charge(work=min(65536, len(editable_mask) - start) * stride)
         for index in range(start, min(start + 65536, len(editable_mask))):
             if editable_mask[index] not in (0, 1):
                 fail("invalid_observation", "Independent protected mask must contain exact binary selections")
-            if not editable_mask[index] and left[index * stride:(index + 1) * stride] != right[index * stride:(index + 1) * stride]:
-                changed += 1
-    return {"verdict": "false" if changed else "true", "changedProtectedPixels": changed,
+            if not editable_mask[index]:
+                protected += 1
+                if left[index * stride:(index + 1) * stride] != right[index * stride:(index + 1) * stride]:
+                    changed += 1
+    if protected == 0:
+        return {"verdict": "unknown", "reason": "no_independently_protected_samples", "protectedPixels": 0}
+    return {"verdict": "false" if changed else "true", "protectedPixels": protected, "changedProtectedPixels": changed,
             "bitDepth": depth, "source": "actual independently decoded RGBA"}
 
 

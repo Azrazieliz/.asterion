@@ -123,7 +123,7 @@ class IndependentOutputBytes(unittest.TestCase):
         with decode_images(png((10, 20, 30, 255)), grant, maximum_frames=1, maximum_pixels=1) as before:
             with decode_images(png((10, 20, 31, 255)), grant, maximum_frames=1, maximum_pixels=1) as after:
                 self.assertEqual(protected_pixels(before[0], after[0], b"\0", grant)["verdict"], "false")
-                self.assertEqual(protected_pixels(before[0], after[0], b"\1", grant)["verdict"], "true")
+                self.assertEqual(protected_pixels(before[0], after[0], b"\1", grant)["verdict"], "unknown")
         self.assertEqual(grant.reservations, 0)
 
     def test_independent_png16_preserves_low_bits_and_transparent_rgb(self):
@@ -139,12 +139,32 @@ class IndependentOutputBytes(unittest.TestCase):
             self.assertEqual(before[0]["colorAuthority"], {"kind": "srgb", "intent": 0})
             with decode_png16(rgba16((32769, 65534, 42, 0)), grant, maximum_frames=1, maximum_pixels=1) as after:
                 self.assertEqual(protected_pixels(before[0], after[0], b"\0", grant)["verdict"], "false")
-                self.assertEqual(protected_pixels(before[0], after[0], b"\1", grant)["verdict"], "true")
+                self.assertEqual(protected_pixels(before[0], after[0], b"\1", grant)["verdict"], "unknown")
             with decode_png16(rgba16(original, intent=1), grant, maximum_frames=1, maximum_pixels=1) as after:
                 self.assertEqual(protected_pixels(before[0], after[0], b"\0", grant)["verdict"], "false")
         self.assertEqual(grant.reservations, 0)
         with self.assertRaises(OwnedFault):
             decode_png16(png((1, 2, 3, 0)), grant, maximum_frames=1, maximum_pixels=1)
+        self.assertEqual(grant.reservations, 0)
+
+    def test_independent_color_authority_conflict_and_uncalibrated_exif(self):
+        def still(extra):
+            return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+                    + extra + png_chunk(b"IDAT", zlib.compress(b"\0\x01\x02\x03\xff")) + png_chunk(b"IEND", b""))
+        # IFD0 links to ExifIFD containing ColorSpace 65535 (uncalibrated).
+        exif = (b"II" + struct.pack("<HIH", 42, 8, 1)
+                + struct.pack("<HHII", 34665, 4, 1, 26) + struct.pack("<I", 0)
+                + struct.pack("<H", 1) + struct.pack("<HHIHHI", 40961, 3, 1, 65535, 0, 0))
+        color = png_chunk(b"gAMA", struct.pack(">I", 50000)) + png_chunk(
+            b"cHRM", struct.pack(">8I", 31270, 32900, 68000, 32000, 26500, 69000, 15000, 6000))
+        grant = budget()
+        with decode_images(still(color + png_chunk(b"eXIf", exif)), grant, maximum_frames=1, maximum_pixels=1) as before:
+            with decode_images(still(color), grant, maximum_frames=1, maximum_pixels=1) as after:
+                self.assertEqual(protected_pixels(before[0], after[0], b"\0", grant)["verdict"], "true")
+        with self.assertRaises(OwnedFault):
+            decode_images(still(png_chunk(b"sRGB", b"\0") + color), grant, maximum_frames=1, maximum_pixels=1)
+        with self.assertRaises(OwnedFault):
+            decode_images(still(png_chunk(b"eXIf", exif)), grant, maximum_frames=1, maximum_pixels=1)
         self.assertEqual(grant.reservations, 0)
 
     def test_independent_expanded_domain_checks_mixed_precision_and_orientation(self):

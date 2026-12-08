@@ -274,7 +274,9 @@ mod tests{
         let frame=|pixel:Value|json!({"width":1,"height":1,"duration":[1,24],"rgba":{"nativeBytes":pixel}});
         let actual=json!([frame(json!([4,5,7,255]))]);let truth=json!({"frames":[frame(json!([4,5,6,255]))],"editableMasks":[[0]]});
         let result=observed(&policy("protected-rgba"),&request(actual,truth))?;
-        assert_eq!(result["verdict"],"false");assert_eq!(result["measurementDetail"]["changedProtectedPixels"],1);Ok(())
+        assert_eq!(result["verdict"],"false");assert_eq!(result["measurementDetail"]["changedProtectedPixels"],1);
+        let empty=request(json!([frame(json!([4,5,7,255]))]),json!({"frames":[frame(json!([4,5,6,255]))],"editableMasks":[[1]]}));
+        assert_eq!(observed(&policy("protected-rgba"),&empty)?["verdict"],"unknown");Ok(())
     }
     #[test]fn rgba16_exact_protection_includes_hidden_rgb_and_source_profile()->Result<()>{
         let mut spec=policy("protected-rgba");spec["sampleFormat"]=json!("rgba16");spec["requireColorAuthority"]=json!(true);
