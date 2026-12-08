@@ -107,13 +107,16 @@ fn induced_field<'a>(body:&'a Value,path:&str)->Result<&'a Value>{
 }
 fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let derivative=&state["request"]["derivative"];
+    use crate::native_program::mechanism_induction::{declaration,measurement_roots};
     let mut expected=BTreeMap::<String,BTreeSet<String>>::new();
+    let mut expected_references=BTreeMap::<String,BTreeSet<String>>::new();
     for source in state["sourceEvidence"].as_array().into_iter().flatten(){
         b.charge(1,0)?;
-        let package=&source["native"]["payload"]["mechanismEvidence"];
-        if source["epistemic"]!="retained-signed-native-source"||package["schema"]!="asterion.mechanism-observation/1"||&package["derivative"]!=derivative{continue;}
+        let Some(package)=declaration(source)?else{continue;};
+        if &package["derivative"]!=derivative{continue;}
         let identity=operative::field(package,"mechanism")?;
         expected.entry(identity.into()).or_default().insert(operative::field(source,"root")?.into());
+        expected_references.entry(identity.into()).or_default().extend(measurement_roots(package)?);
     }
     let declared=native["construction"]["inducedMechanisms"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if expected.is_empty()&&declared.is_empty(){return Ok(json!([]));}
@@ -135,9 +138,17 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
             witness["constructionReplays"].as_array().is_none_or(Vec::is_empty){
             return Err("E_INTEGRITY: induced law does not bind actual portable program, evidence and construction replay".into());
         }
+        let references=expected_references.get(identity).ok_or("E_INTEGRITY: actual measured source declaration")?;
+        if (!references.is_empty()||!witness["measurementSourceRoots"].is_null())&&witness["measurementSourceRoots"]!=json!(references){
+            return Err("E_INTEGRITY: induced mechanism omitted or changed an original measurement source".into());
+        }
+        if !references.is_empty()&&witness["measurementBindings"].as_array().is_none_or(Vec::is_empty){
+            return Err("E_EVIDENCE: extracted native measurements lack their actual source bindings".into());
+        }
         let retained=&state["mechanismSearch"]["entries"][identity]["checkpoint"];
         if !retained.is_null(){
             if retained["state"]!="ready"||retained["sourceRoots"]!=json!(roots)||
+                retained["measurementSourceRoots"]!=json!(references)||
                 witness["searchCheckpointDigest"]!=operative::digest("native-mechanism-search-checkpoint/1",retained)?||
                 witness["searchScope"]!=retained["scope"]{
                 return Err("E_INTEGRITY: assembled mechanism does not bind the actual signed search frontier".into());
@@ -160,7 +171,7 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
         let exercise=tasks.iter().find(|task|task["operation"].as_str().and_then(|op|exports.get(op)).is_some_and(|export|export["object"]==mechanism))
             .ok_or("E_PENDING: independently frozen task must exercise the actual induced native operation")?;
         requirements.push(json!({"mechanism":mechanism,"program":program,"observationIdentity":identity,
-            "operation":exercise["operation"],"task":exercise["id"],"sourceRoots":roots}));
+            "operation":exercise["operation"],"task":exercise["id"],"sourceRoots":roots,"measurementSourceRoots":references}));
     }
     Ok(json!(requirements))
 }
@@ -172,25 +183,32 @@ impl NativeSession{
     // neither the RPC caller nor the construction decoder supplies a resume
     // program. Completed prefixes are not fitted again after interruption.
     fn creator_discover(&self,profile:&Value,constructor:&str,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Option<Value>>{
+        use crate::native_program::mechanism_induction::{declaration,measurement_roots};
         let derivative=operative::field(&state["request"],"derivative")?.to_owned();
         let mut scopes=BTreeMap::<String,Value>::new();
+        let mut declared_roots=BTreeMap::<String,BTreeSet<String>>::new();
+        let mut referenced_roots=BTreeMap::<String,BTreeSet<String>>::new();
         for row in state["sourceEvidence"].as_array().ok_or("E_EVIDENCE: exact Creator discovery sources")?{
             b.charge(1,0)?;
-            let package=&row["native"]["payload"]["mechanismEvidence"];
-            if row["epistemic"]!="retained-signed-native-source"||package["schema"]!="asterion.mechanism-observation/1"||package["derivative"]!=derivative{continue;}
+            let Some(package)=declaration(row)?else{continue;};
+            if package["derivative"]!=derivative{continue;}
             let identity=operative::field(package,"mechanism")?;
             let scope=json!({"contract":package["contract"],"inputs":package["inputs"],"outputs":package["outputs"]});
             if scopes.get(identity).is_some_and(|prior|prior!=&scope){return Err("E_EVIDENCE: conflicting mechanism observation declarations".into());}
             scopes.insert(identity.to_owned(),scope);
+            declared_roots.entry(identity.to_owned()).or_default().insert(operative::field(row,"root")?.to_owned());
+            referenced_roots.entry(identity.to_owned()).or_default().extend(measurement_roots(package)?);
         }
-        if scopes.is_empty(){return Ok(Some(Value::Null));}
-        if state["plan"]["obligations"].as_array().is_none_or(|rows|!rows.iter().any(|r|r=="induced_mechanism_operativity")){
+        if !scopes.is_empty()&&state["plan"]["obligations"].as_array().is_none_or(|rows|!rows.iter().any(|r|r=="induced_mechanism_operativity")){
             return Err("E_PENDING: discovered operative Knowledge requires a frozen independent review obligation".into());
         }
         let Some(operation)=profile["payload"]["data"]["mechanismDiscoveryOperation"].as_str()else{
             // Historical E09 packages retain their existing atomic behavior.
             // They do not gain resumability merely from a newer runtime.
-            state["mechanismSearch"]=json!({"state":"legacy-atomic","sourceRevision":self.source.revision(),"entries":{}});
+            if referenced_roots.values().any(|roots|!roots.is_empty()){
+                return Err("E_INCOMPLETE: original measurement extraction requires an enrolled E09 discovery compiler".into());
+            }
+            if !scopes.is_empty(){state["mechanismSearch"]=json!({"state":"legacy-atomic","sourceRevision":self.source.revision(),"entries":{}});}
             return Ok(Some(Value::Null));
         };
         let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual E09 discovery export")?;
@@ -205,6 +223,7 @@ impl NativeSession{
         if constructor_record["payload"]["contract"]["inputs"].get("inductionCheckpoints").is_none(){
             return Err("E_INCOMPLETE: actual full-file compiler does not consume its owned durable discovery continuation".into());
         }
+        if scopes.is_empty(){return Ok(Some(json!({})));}
         if state["mechanismSearch"].is_null()||state["mechanismSearch"]["state"]=="legacy-atomic"{
             state["mechanismSearch"]=json!({"schema":"asterion.creator-mechanism-search/1","operation":operation,
                 "sourceRevision":self.source.revision(),"state":"searching","entries":{},"mechanismCount":scopes.len()});
@@ -217,11 +236,13 @@ impl NativeSession{
             b.branch()?;
             let previous=state["mechanismSearch"]["entries"][identity]["checkpoint"].clone();
             if previous["state"]=="ready"{continue;}
-            let evidence=state["sourceEvidence"].as_array().ok_or("E_EVIDENCE: mechanism discovery originals")?.iter().filter(|row|{
-                let p=&row["native"]["payload"]["mechanismEvidence"];
-                row["epistemic"]=="retained-signed-native-source"&&p["schema"]=="asterion.mechanism-observation/1"&&p["derivative"]==derivative&&p["mechanism"]==identity.as_str()
-            }).cloned().collect::<Vec<_>>();
-            let roots=evidence.iter().map(|row|operative::field(row,"root").map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;
+            let roots=declared_roots.get(identity).ok_or("E_INTEGRITY: actual mechanism declaration roots")?;
+            let references=referenced_roots.get(identity).ok_or("E_INTEGRITY: actual mechanism measurement roots")?;
+            let selected=roots.union(references).cloned().collect::<BTreeSet<_>>();
+            let evidence=state["sourceEvidence"].as_array().ok_or("E_EVIDENCE: mechanism discovery originals")?.iter()
+                .filter(|row|row["root"].as_str().is_some_and(|root|selected.contains(root))).cloned().collect::<Vec<_>>();
+            let actual=evidence.iter().map(|row|operative::field(row,"root").map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;
+            if actual!=selected||actual.len()!=evidence.len(){return Err("E_EVIDENCE: original measured source roots are missing or duplicated".into());}
             let input=json!({"evidence":evidence,"mechanism":identity,"derivative":derivative,"contract":scope["contract"],
                 "search":{"operation":"advance","checkpoint":previous}});
             let reserve=crate::native_program::value_bytes(&input,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual discovery input retention")?;
@@ -234,6 +255,7 @@ impl NativeSession{
             if discovery["schema"]!="asterion.mechanism-discovery-result/1"||discovery["canonicalWrite"]!=false||
                 discovery["independentlyAccepted"]!=false||checkpoint["schema"]!="asterion.mechanism-search/1"||
                 checkpoint["mechanism"]!=identity.as_str()||checkpoint["derivative"]!=derivative||checkpoint["sourceRoots"]!=json!(roots)||
+                checkpoint["measurementSourceRoots"]!=json!(references)||
                 checkpoint["fieldCount"]!=count||checkpoint["independentlyAccepted"]!=false||checkpoint["canonicalWrite"]!=false||
                 !result["receipt"].is_object(){
                 return Err("E_INTEGRITY: actual E09 discovery result changed its observed scope".into());
@@ -243,7 +265,7 @@ impl NativeSession{
             let new=checkpoint["completed"].as_array().ok_or("E_INTEGRITY: actual discovery frontier")?;
             let failed=discovery["state"]=="unidentified";
             if (!previous.is_null()&&previous["scope"]!=checkpoint["scope"])||new.get(..old.len())!=Some(old)||
-                new.len()!=old.len()+usize::from(!failed)||new.len()>count||checkpoint["nextField"]!=new.len()||
+                new.len()!=old.len()+if failed{0}else{1}||new.len()>count||checkpoint["nextField"]!=new.len()||
                 checkpoint["state"]!=if new.len()==count{"ready"}else{"searching"}||
                 (!failed&&discovery["state"]!=checkpoint["state"]){
                 return Err("E_INTEGRITY: actual discovery activation changed or skipped a retained field".into());
