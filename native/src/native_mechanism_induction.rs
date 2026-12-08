@@ -155,6 +155,107 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
         "uncertainty":if !variable{"unidentified-variable-response"}else{"bounded-observational-law-not-causal-proof"}}),variable))
 }
 
+// Induce variable-size typed relational fragments from fitting works only.
+// A graph represented by native vertex/edge rows can learn selection and
+// endpoint/attribute transformation without freezing observed graph sizes.
+// The exact held-out selection works falsify the resulting ordinary AST.
+fn row_value(path:&str)->Value{
+    if path.is_empty(){json!({"op":"var","name":"measuredRow"})}
+    else{json!({"op":"get","value":{"op":"var","name":"measuredRow"},"path":path})}
+}
+fn row_paths(value:&Value,prefix:&str,paths:&mut Vec<String>,budget:&mut Budget<'_>,depth:u32)->Result<()>{
+    budget.charge(1,0)?;
+    if paths.len()>=64||depth>budget.limits.depth.min(8){return Ok(());}
+    paths.push(prefix.into());
+    if let Some(fields)=value.as_object(){for(k,v)in fields{
+        row_paths(v,&format!("{prefix}/{}",escape(k)),paths,budget,depth+1)?;
+    }}Ok(())
+}
+fn row_abstraction(pairs:&[(&Value,&Value)],budget:&mut Budget<'_>,depth:u32)->Result<Option<Value>>{
+    budget.branch()?;
+    if pairs.is_empty()||depth>budget.limits.depth.min(8){return Ok(None);}
+    let(first_input,first_output)=pairs[0];
+    let mut paths=Vec::new();row_paths(first_input,"",&mut paths,budget,0)?;
+    for path in paths{
+        budget.charge(pairs.len()as u64,0)?;
+        if pairs.iter().all(|(input,output)|input.pointer(&path)==Some(*output)){
+            return Ok(Some(row_value(&path)));
+        }
+    }
+    budget.charge(pairs.len()as u64,0)?;
+    if pairs.iter().all(|(_,output)|*output==first_output){return Ok(Some(constant(first_output.clone())));}
+    if let Some(fields)=first_output.as_object(){
+        let mut result=Map::new();
+        if pairs.iter().any(|(_,v)|v.as_object().is_none_or(|o|o.len()!=fields.len()||o.keys().ne(fields.keys()))){return Ok(None);}
+        for key in fields.keys(){
+            let children=pairs.iter().map(|(input,output)|(*input,&output[key])).collect::<Vec<_>>();
+            let Some(expr)=row_abstraction(&children,budget,depth+1)?else{return Ok(None);};
+            result.insert(key.clone(),expr);
+        }return Ok(Some(json!({"op":"record","fields":result})));
+    }
+    if let Some(items)=first_output.as_array(){
+        if pairs.iter().any(|(_,v)|v.as_array().is_none_or(|a|a.len()!=items.len())){return Ok(None);}
+        let mut result=Vec::new();for index in 0..items.len(){
+            let children=pairs.iter().map(|(input,output)|(*input,&output[index])).collect::<Vec<_>>();
+            let Some(expr)=row_abstraction(&children,budget,depth+1)?else{return Ok(None);};result.push(expr);
+        }return Ok(Some(json!({"op":"array","items":result})));
+    }
+    Ok(None)
+}
+fn relational_laws(field:&Field<'_>,out:&Field<'_>,samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<Vec<Value>>{
+    if field.kind!="array"||out.kind!="array"||!same_type(field,out){return Ok(Vec::new());}
+    let mut observations=Vec::new();let mut exemplars=Vec::new();
+    for sample in samples.iter().filter(|s|!s.selection){
+        let inputs=typed(sample.input,field)?.as_array().ok_or("E_TYPE: relational input")?;
+        let outputs=typed(sample.output,out)?.as_array().ok_or("E_TYPE: relational output")?;
+        if inputs.len()>256||outputs.len()>512{return Ok(Vec::new());}
+        budget.charge((inputs.len()+outputs.len())as u64+1,0)?;
+        exemplars.extend(inputs.iter().take(64usize.saturating_sub(exemplars.len())));
+        observations.push((inputs,outputs));
+    }
+    if exemplars.is_empty(){return Ok(Vec::new());}
+    let mut conditions=vec![(None,Value::Null,false)];
+    let mut paths=Vec::new();row_paths(exemplars[0],"",&mut paths,budget,0)?;
+    for path in paths{
+        if path.is_empty()||conditions.len()>=128{continue;}
+        let mut distinct=Vec::new();
+        for row in &exemplars{
+            budget.charge(1,0)?;
+            let Some(v)=row.pointer(&path).filter(|v|v.is_boolean()||v.is_string()||v.is_null()||v.is_number())else{continue;};
+            if !distinct.contains(v)&&distinct.len()<8{distinct.push(v.clone());}
+        }
+        // Only propose predicates whose measured path exists throughout fit.
+        if observations.iter().any(|(rows,_)|rows.iter().any(|row|row.pointer(&path).is_none())){continue;}
+        for value in distinct{
+            for negate in [false,true]{
+                if conditions.len()>=128{break;}
+                conditions.push((Some(path.clone()),value.clone(),negate));
+            }
+        }
+    }
+    let mut candidates=Vec::new();
+    for (path,value,negate) in conditions{
+        budget.branch()?;
+        let mut paired=Vec::new();let mut admissible=true;
+        for (inputs,outputs) in &observations{
+            budget.charge(inputs.len()as u64+1,0)?;
+            let selected=inputs.iter().filter(|row|path.as_ref().is_none_or(|p|(row.pointer(p)==Some(&value))!=negate)).collect::<Vec<_>>();
+            if selected.len()!=outputs.len(){admissible=false;break;}
+            paired.extend(selected.into_iter().zip(outputs.iter()));
+            if paired.len()>4096{admissible=false;break;}
+        }
+        if !admissible||paired.is_empty(){continue;}
+        let Some(body)=row_abstraction(&paired,budget,0)?else{continue;};
+        let collection=if let Some(path)=path{json!({"op":"filter","value":input(field.path),"itemName":"measuredRow",
+            "body":{"op":"compare","operator":if negate{"ne"}else{"eq"},"args":[row_value(&path),constant(value)]}})}
+            else{input(field.path)};
+        let expr=json!({"op":"map","value":collection,"itemName":"measuredRow","body":body});
+        if !candidates.contains(&expr){candidates.push(expr);}
+        if candidates.len()>=32{break;}
+    }
+    Ok(candidates)
+}
+
 fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
     let target=samples.iter().map(|s|typed(s.output,out)).collect::<Result<Vec<_>>>()?;
     let first=*target.iter().zip(samples).find(|(_,s)|!s.selection).ok_or("E_EVIDENCE: fit partition")?.0;
@@ -173,8 +274,34 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
     if candidates.is_empty()&&!variable&&target.iter().all(|v|*v==target[0]){
         candidates.push(constant(target[0].clone()));
     }
+    let mut rejected=Vec::new();
+    if out.kind=="array"&&variable{
+        for field in ins.iter().filter(|f|same_type(f,out)){
+            for expr in relational_laws(field,out,samples,budget)?{
+                budget.branch()?;
+                let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":expr});
+                let mut counterexamples=Vec::new();
+                // Fit generated the hypotheses. Selection labels are read
+                // only to reject a frozen executable candidate.
+                let cap=budget.limits.memory_bytes/4;
+                for (sample,expected) in samples.iter().zip(&target){
+                    let actual=budget.with_memory_cap(cap,|b|super::execute(&program,sample.input,b,&mut |_,_,_,_|Err("E_EFFECT: relational law cannot call a host".into())));
+                    match actual{
+                        Ok(v)if v==**expected=>{},
+                        Ok(_)=>counterexamples.push(json!({"observation":sample.id,"partition":if sample.selection{"selection"}else{"fit"},"reason":"nonmatching-output"})),
+                        Err(e)if e.to_string().starts_with("E_PATH")||e.to_string().starts_with("E_TYPE")=>counterexamples.push(json!({"observation":sample.id,"partition":if sample.selection{"selection"}else{"fit"},"reason":"unsupported-row-domain"})),
+                        Err(e)=>return Err(e)
+                    }
+                }
+                if counterexamples.is_empty(){if !candidates.contains(&expr){candidates.push(expr);}}
+                else{rejected.push(json!({"body":expr,"counterexamples":counterexamples}));}
+                if candidates.len()+rejected.len()>=64{break;}
+            }
+            if candidates.len()+rejected.len()>=64{break;}
+        }
+    }
     let best=candidates.first().ok_or("E_UNIDENTIFIED: no typed structural mapping explains every observed fragment")?.clone();
-    Ok((best,json!({"path":out.path,"kind":"structural","alternatives":candidates,
+    Ok((best,json!({"path":out.path,"kind":"structural","alternatives":candidates,"rejected":rejected,
         "uncertainty":if variable{"observationally-equivalent-structural-mappings"}else{"invariant-observed-fragment"}}),variable))
 }
 fn escape(key:&str)->String{key.replace('~',"~0").replace('/',"~1")}
