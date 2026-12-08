@@ -38,7 +38,28 @@ def discourse_program(namespace,plan,operations):
                 id=get(var("handle"),"/object"),pointer=get(var("inputs"),"/memoryPointer"))}),
         ],get(require({"op":"and","items":[get(var("selected"),"/complete"),compare("eq",length(get(var("selected"),"/records")),const(1))]},
             at(get(var("selected"),"/records"),const(0)),"actual-pinned-narrative-memory"),"/value")))))
+    functions["discourse.capture"]=function(["inputs","memory","source_document","perspective","language"],
+        record(instruction=get(var("inputs"),"/instruction"),nativeMemory=var("memory"),
+            sourceText=branch(compare("eq",var("source_document"),const(None)),const(None),get(var("source_document"),"/text")),
+            protected=get(var("inputs"),"/protectedAssertions",[]),protectedSpans=get(var("inputs"),"/protectedSpans",[]),
+            revisionSelection=get(var("inputs"),"/revisionEditSpans",[]),
+            documentContext=get(var("inputs"),"/documentContext",None),narrativePerspective=var("perspective"),writingLanguage=var("language")))
     inputs={"op":"input","path":""}
+    if plan.get("plans_only"):
+        body=bind([
+            ("source_document",call("revision.source",inputs)),
+            ("memory",call("discourse.memory",inputs)),
+            ("perspective",call("perspective.scope",var("memory"),get(inputs,"/narrativePerspective",None))),
+            ("writing_language",call("writing.locale",get(inputs,"/writingLocale",None))),
+            ("captured",call("discourse.capture",inputs,var("memory"),var("source_document"),var("perspective"),language_trace)),
+            ("frontier",call("discourse.frontier",var("memory"),var("captured"),get(inputs,"/protectedAssertions",[]),const(True))),
+            ("options",call("writing.distinct-plan-options",get(var("frontier"),"/options"))),
+        ],record(
+            state=branch(compare("gt",length(var("options")),const(1)),const("structurally-distinct-feasible-plans"),
+                branch(compare("eq",length(var("options")),const(1)),const("one-distinct-feasible-plan"),const("unresolved-plan-frontier"))),
+            alternatives=var("options"),trace=get(var("frontier"),"/trace"),
+            literalProductionPerformed=const(False),canonicalWrite=const(False)))
+        return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":body}
     if plan.get("reading_only"):
         body=bind([
             ("source",call("revision.source",inputs)),
@@ -114,11 +135,9 @@ def discourse_program(namespace,plan,operations):
 
         ("memory",call("discourse.memory",inputs)),
         ("perspective",call("perspective.scope",var("memory"),get(inputs,"/narrativePerspective",None))),
-        ("captured",record(instruction=get(inputs,"/instruction"),nativeMemory=var("memory"),
-            sourceText=branch(compare("eq",var("source_document"),const(None)),const(None),get(var("source_document"),"/text")),
-            protected=get(inputs,"/protectedAssertions",[]),protectedSpans=get(inputs,"/protectedSpans",[]),
-            documentContext=get(inputs,"/documentContext",None),narrativePerspective=var("perspective"),writingLanguage=language_trace)),
-        ("planning",call("discourse.search",var("memory"),var("captured"),get(inputs,"/protectedAssertions",[]),get(inputs,"/seed"),get(inputs,"/deterministic",False))),
+        ("captured",call("discourse.capture",inputs,var("memory"),var("source_document"),var("perspective"),language_trace)),
+        ("planning",call("discourse.search",var("memory"),var("captured"),get(inputs,"/protectedAssertions",[]),
+            get(inputs,"/seed"),get(inputs,"/deterministic",False),get(inputs,"/writingPlanChoice",None))),
         ("encoded",get(var("planning"),"/encoded")),
         ("selected",get(var("planning"),"/selected")),
         ("plan",get(var("selected"),"/value")),
@@ -150,7 +169,8 @@ def discourse_program(namespace,plan,operations):
         revision=var("revision"),sourceDocument=var("source_document"),
         duplexSemantics=var("corrected"),grammarRealization=get(var("document"),"/grammar",None),semanticTree=get(var("document"),"/semanticTree",None),
         grammarSurfacePreserved=branch(grammar_mode,compare("eq",var("text"),get(var("document"),"/value/text")),const(None)),
-        planSearch=get(var("planning"),"/trace"),
+        planSearch=get(var("planning"),"/trace"),writingPlanChoice=get(inputs,"/writingPlanChoice",None),
+        comparedPlanAlternatives=get(var("planning"),"/alternatives"),
         seed=get(inputs,"/seed"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     if plan.get("continuation_protocol") == "asterion.continuation/1":
         from .document_continuation_native import document_task_program

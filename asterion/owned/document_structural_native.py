@@ -70,6 +70,8 @@ def structural_functions(namespace,plan,entries):
         ],record(start=integer("sub",var("a"),get(passage,"/start")),end=integer("sub",var("z"),get(passage,"/start")),
             source=text_slice(get(source,"/text"),var("a"),var("z"))))))
     f["structure.initialize"]=function(["request"],bind([
+        ("plan_choice",require(compare("eq",get(request,"/writingPlanChoice",None),const(None)),const(True),
+            "a-single-passage-plan-choice-cannot-bind-an-entire-structural-revision")),
         ("source",call("structure.source",request)),
         ("edit_scope",call("revision.selection",get(source,"/text"),get(request,"/revisionEditSpans",[]))),
         ("scoped",compare("gt",length(get(var("edit_scope"),"/selected")),const(0))),

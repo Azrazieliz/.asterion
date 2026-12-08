@@ -218,7 +218,7 @@ class ExecutableNativeConstructor:
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
                                 memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],revisionEditSpans=[],
                                 permittedAmbiguities=[],semanticProtectedSpans=[],realizationMode="learned",documentContext=None,documentPlan=None,
-                                narrativePerspective=None,narrativePerspectives={},writingLocale=None,
+                                narrativePerspective=None,narrativePerspectives={},writingLocale=None,writingPlanChoice=None,
                                 documentSource=None,documentSourcePointer="/payload",documentRevisionUnits=[],documentAction="create",outputFormat="txt")
             elif item.derivative=="E08":
                 defaults.update(taxonomy=None,characters=[])
@@ -1073,6 +1073,16 @@ class ExecutableNativeConstructor:
                     native_type="asterion:grounded-duplex-interpretation")
                 plans.append({**plan,"operation":reading_operation,"mode":"deterministic","reading_only":True,
                     "input_defaults":reading_defaults,"contract":reading_contract})
+                options_operation="study/writing-plans/"+label
+                option_defaults={key:defaults[key] for key in ("nativeInputs","originalText","nativeMemory","memoryHandle","memoryPointer",
+                    "narrativePerspective","writingLocale","protectedAssertions","protectedSpans","revisionEditSpans","documentContext")}
+                option_defaults["instruction"]=""
+                options_contract=contract(options_operation,list(option_defaults),
+                    ["state","alternatives","trace","literalProductionPerformed","canonicalWrite"],nullable=tuple(option_defaults))
+                options_contract["outputs"]["alternatives"].update(semantic_id="asterion:linguistics/grounded-writing-plan-options",
+                    native_type="asterion:writing-plan-options")
+                plans.append({**plan,"operation":options_operation,"mode":"deterministic","plans_only":True,
+                    "input_defaults":option_defaults,"contract":options_contract})
                 document_task_operation="produce/document-task/"+label
                 plans.append({**plan,"operation":document_task_operation,"mode":"deterministic","continuation_protocol":"asterion.continuation/1","request_contract":plan["contract"],
                     "input_defaults":{},"request_defaults":defaults,
@@ -1420,6 +1430,7 @@ class ExecutableNativeConstructor:
             assembly.data["factualReconciliationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-factual-reconciliation"]
             assembly.data["groundedReadingOperations"]=[plan["operation"] for plan in plans if plan.get("reading_only")]
             assembly.data["morphologicalRealizationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-writing-morphology"]
+            assembly.data["writingPlanStudyOperations"]=[plan["operation"] for plan in plans if plan.get("plans_only")]
         if item.derivative in ("E08","E09"):
             assembly.data["recognitionCalibrationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-recognition-calibration"]
         if item.derivative in ("E06","E09"):

@@ -282,6 +282,8 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
     functions["document.request"] = function([], merge(captured, record(**normalized)))
     request = call("document.request")
     functions["document.initialize"] = function(["request"], bind([
+        ("plan_choice",require(compare("eq",get(var("request"),"/writingPlanChoice",None),const(None)),const(True),
+            "a-single-passage-plan-choice-cannot-bind-an-entire-document-task")),
         ("selection",require(compare("eq",length(get(var("request"),"/revisionEditSpans",[])),const(0)),const(True),
             "long-existing-text-selection-requires-its-retained-document-source")),
         ("writing_locale",call("writing.locale",get(var("request"),"/writingLocale",None))),

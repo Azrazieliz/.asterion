@@ -251,6 +251,23 @@ class NativeDocumentContinuationTests(unittest.TestCase):
             self.invoke(call("writing.locale",const("ja")),extra_functions=functions)
         self.assertIn("requested-Writing-locale-needs-its-own-acquired-language",str(failed.exception))
 
+    def test_variation_catalog_does_not_count_renaming_as_different_story(self):
+        from asterion.owned.writing_variations_native import writing_variation_functions
+        functions=writing_variation_functions()
+        def candidate(temporary, place):
+            event={"id":"temporarily-authored-"+temporary,"time":12,"duration":2,"viewpoint":temporary,"participants":[temporary],
+                "preconditions":[],"effects":[{"id":"effect-"+temporary,"entity":temporary,"property":"location","value":place}],
+                "causes":[]}
+            return {"value":{"events":[event],"entities":[{"id":temporary,"name":"Camille","role":"courier"}],
+                "structure":["arrival"],"changes":[]},"tokens":[1,2]}
+        body=call("writing.distinct-plan-options",call("writing.plan-options",
+            const([candidate("draft1","harbor"),candidate("draft2","harbor"),candidate("draft3","station")]),
+            const(self.memory()),const({"instruction":"Use one of the feasible arrivals."})))
+        options=self.invoke(body,extra_functions=functions)
+        self.assertEqual(len(options),2)
+        self.assertNotEqual(options[0]["semanticSignature"],options[1]["semanticSignature"])
+        self.assertEqual([o["plan"]["events"][0]["effects"][0]["value"] for o in options],["harbor","station"])
+
 class NativeDocumentStructuralTests(NativeDocumentContinuationTests):
     """Independent literal/correspondence checks; not literary acceptance."""
     def structure(self, expression):
