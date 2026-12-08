@@ -2263,7 +2263,10 @@ continuation. No other branch is merged or changed.
   with the material endpoint. Continuous rotating-camera visibility uses
   directed interval enclosures of the Asterion projection axes, actual
   clock intervals and adaptive geometry/occlusion cells. Failed
-  enclosures stay unresolved. Time-varying optics, third-party viewer
+  enclosures stay unresolved. Native time-varying perspective angles
+  now drive the actual lens and signed visibility over linear intervals
+  and exact STEP cuts. The optional conventional export abstains rather
+  than freezing those lens curves. Other intrinsics, third-party viewer
   behavior and rendered-pixel equivalence remain distinct obligations.
 
 - E04 independent manifold force reactions now cover signed

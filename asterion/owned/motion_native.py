@@ -69,8 +69,10 @@ def mechanical_schema(limits):
         "background":arr({"type":"integer","minimum":0,"maximum":255,"maxDigits":3},4,4)})
     camera_path_fields={"times":arr(time,4096,2),"positions":arr(vector(3),4096,2),"interpolation":{"enum":["linear","step"]}}
     view["properties"]["cameraDolly"]={"oneOf":[
-        object_schema({**camera_path_fields,"schema":{"const":"asterion.native-fixed-basis-camera-dolly/1"}}),
-        object_schema({**camera_path_fields,"schema":{"const":"asterion.native-camera-transform-track/1"},"orientations":arr(vector(4),4096,2)}),
+        object_schema({**camera_path_fields,**path,**optics})
+        for path in [{"schema":{"const":"asterion.native-fixed-basis-camera-dolly/1"}},
+                     {"schema":{"const":"asterion.native-camera-transform-track/1"},"orientations":arr(vector(4),4096,2)}]
+        for optics in [{},{"verticalFovDegrees":arr({**positive,"minimum":0.01,"maximum":179},4096,2)}]
     ]}
     step=object_schema({"time":time,"forces":arr(number,limits["coordinates"],1),"forceRoots":{"oneOf":[{"type":"null"},arr(node,limits["coordinates"],1)]},"damping":nonnegative})
     return object_schema({"bindings":arr(binding,limits["coordinates"],1),"initialCoordinates":arr(number,limits["coordinates"],1),

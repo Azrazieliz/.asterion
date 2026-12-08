@@ -9,7 +9,7 @@ pub(crate) const MAX_KEYS:usize=4096;
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub(crate) enum Interpolation{Linear,Step}
 #[derive(Clone,Copy,Debug)]
-pub(crate) struct Key{pub rational:[u64;2],pub time:f64,pub eye:[f32;3],pub orientation:Option<[f32;4]>}
+pub(crate) struct Key{pub rational:[u64;2],pub time:f64,pub eye:[f32;3],pub orientation:Option<[f32;4]>,pub fov:Option<f32>}
 #[derive(Clone,Debug)]
 pub(crate) struct Dolly{pub keys:Vec<Key>,pub interpolation:Interpolation}
 pub(crate) fn normalized(q:[f32;4])->Result<[f64;4]>{
@@ -32,6 +32,20 @@ fn short_sine(value:f64)->f64{
     for k in 1..=12{term=-(term*square)/f64::from((2*k)*(2*k+1));sum+=term;}
     sum
 }
+fn short_sine_enclosure(value:crate::owned_mechanics::interval::Range)->crate::owned_mechanics::interval::Range{
+    use crate::owned_mechanics::interval::Range;
+    let square=value.mul(value);let mut term=value;let mut sum=value;
+    for k in 1..=12{term=term.mul(square).neg().div(Range::exact(f64::from((2*k)*(2*k+1))));sum=sum.add(term);}
+    sum
+}
+const HALF_FOV_RAD:f64=std::f64::consts::PI/360.;
+pub(crate) fn lens_scale(height:u32,field_degrees:f32)->Result<f32>{
+    if height==0||!(0.01..179.).contains(&field_degrees){return Err("E_TYPE: finite animated perspective lens".into());}
+    let angle=f64::from(field_degrees)*HALF_FOV_RAD;
+    let value=(f64::from(height)*0.5*short_sine(std::f64::consts::FRAC_PI_2-angle)/short_sine(angle))as f32;
+    if !value.is_finite()||value<=0.{return Err("E_NUMERIC: animated perspective projection scale".into());}
+    Ok(value)
+}
 fn aligned(a:[f64;4],mut z:[f64;4])->([f64;4],f64){
     let mut cosine=a.into_iter().zip(z).map(|(a,z)|a*z).sum::<f64>();
     if cosine<0.{z=z.map(|v|-v);cosine=-cosine;}
@@ -48,14 +62,19 @@ pub(crate) fn exact_time(value:&Value)->Result<[u64;2]>{
 }
 impl Dolly{
     pub(crate) fn count(value:&Value)->Result<usize>{
-        if value["schema"]!="asterion.native-fixed-basis-camera-dolly/1"&&value["schema"]!="asterion.native-camera-transform-track/1"
-            ||value.as_object().is_none_or(|fields|fields.len()!=if value["schema"]=="asterion.native-camera-transform-track/1"{5}else{4}){
+        let rotates=value["schema"]=="asterion.native-camera-transform-track/1";
+        let focal=value.get("verticalFovDegrees").is_some();
+        if value["schema"]!="asterion.native-fixed-basis-camera-dolly/1"&&!rotates
+            ||value.as_object().is_none_or(|fields|fields.len()!=4+usize::from(rotates)+usize::from(focal)){
             return Err("E_TYPE: exact native authored camera translation timeline".into());
         }
         let count=value["times"].as_array().filter(|v|(2..=MAX_KEYS).contains(&v.len())).map(Vec::len)
             .ok_or("E_LIMIT: admitted authored camera keys")?;
         if value["positions"].as_array().is_none_or(|v|v.len()!=count){return Err("E_BINDING: complete camera eye key clock incidence".into());}
-        if value["schema"]=="asterion.native-camera-transform-track/1"&&value["orientations"].as_array().is_none_or(|v|v.len()!=count){
+        if focal&&value["verticalFovDegrees"].as_array().is_none_or(|v|v.len()!=count){
+            return Err("E_BINDING: every camera pose needs its corresponding perspective lens key".into());
+        }
+        if rotates&&value["orientations"].as_array().is_none_or(|v|v.len()!=count){
             return Err("E_BINDING: complete camera orientation key clock incidence".into());
         }
         Ok(count)
@@ -88,7 +107,12 @@ impl Dolly{
                 }
                 normalized(q)?;Some(q)
             }else{None};
-            keys.push(Key{rational,time,eye,orientation});
+            let fov=if let Some(row)=value.get("verticalFovDegrees"){
+                let degrees=row[i].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: actual animated vertical field of view")? as f32;
+                if !(0.01..179.).contains(&degrees){return Err("E_RANGE: actual finite perspective optics".into());}
+                Some(degrees)
+            }else{None};
+            keys.push(Key{rational,time,eye,orientation,fov});
         }
         Ok(Self{keys,interpolation})
     }
@@ -112,6 +136,54 @@ impl Dolly{
         Ok(position)
     }
     pub(crate) fn has_orientation(&self)->bool{self.keys[0].orientation.is_some()}
+    pub(crate) fn has_lens(&self)->bool{self.keys[0].fov.is_some()}
+    pub(crate) fn sample_lens(&self,time:f64,exact_step:Option<[u64;2]>)->Result<Option<f32>>{
+        if !self.has_lens(){return Ok(None);}
+        let next=if let Some(rational)=exact_step.filter(|_|self.interpolation==Interpolation::Step){
+            self.keys.partition_point(|key|compare(key.rational,rational)!=std::cmp::Ordering::Greater)
+        }else{self.keys.partition_point(|key|key.time<=time)};
+        let current=self.keys[next.saturating_sub(1)];
+        let fov=current.fov.ok_or("E_BINDING: actual animated field of view at this key")?;
+        if next==0||next==self.keys.len()||self.interpolation==Interpolation::Step{return Ok(Some(fov));}
+        let later=self.keys[next];
+        let new=later.fov.ok_or("E_BINDING: actual later optical key")?;
+        if fov==new{return Ok(Some(fov));}
+        let u=((time-current.time)/(later.time-current.time)).clamp(0.,1.);
+        Ok(Some(((1.-u)*f64::from(fov)+u*f64::from(new))as f32))
+    }
+    pub(crate) fn linear_optical_scale(&self,time:crate::owned_mechanics::interval::Range,height:u32,
+        b:&mut crate::owned_inference::Budget,c:&AtomicBool)->Result<Option<crate::owned_mechanics::interval::Range>>{
+        use crate::owned_mechanics::interval::Range;
+        if !time.defined||!self.has_lens()||self.interpolation!=Interpolation::Linear{return Ok(None);}
+        let first=time.low.clamp(self.keys[0].time,self.keys[self.keys.len()-1].time);
+        let last=time.high.clamp(self.keys[0].time,self.keys[self.keys.len()-1].time);
+        let start=self.keys.partition_point(|key|key.time<first).saturating_sub(1);
+        let mut low=f64::INFINITY;let mut high=f64::NEG_INFINITY;
+        let scalar=Range::exact;
+        for pair in self.keys[start..].windows(2){
+            b.charge(384,c)?;
+            if pair[0].time>last{break;}
+            if pair[1].time<first{continue;}
+            let evaluation=Range::interval(first.max(pair[0].time),last.min(pair[1].time));
+            let u=evaluation.sub(scalar(pair[0].time)).div(scalar(pair[1].time-pair[0].time));
+            if !u.defined{return Ok(None);}
+            let u=Range::interval(u.low.clamp(0.,1.),u.high.clamp(0.,1.));
+            let a=f64::from(pair[0].fov.ok_or("E_BINDING: actual lens start value")?);
+            let z=f64::from(pair[1].fov.ok_or("E_BINDING: actual lens end value")?);
+            let degrees=if a==z{scalar(a)}else{scalar(1.).sub(u).mul(scalar(a)).add(u.mul(scalar(z)))};
+            if !degrees.defined{return Ok(None);}
+            let degrees=Range::interval(f64::from(degrees.low as f32),f64::from(degrees.high as f32));
+            let angle=degrees.mul(scalar(HALF_FOV_RAD));
+            let sine=short_sine_enclosure(angle);
+            let cosine=short_sine_enclosure(scalar(std::f64::consts::FRAC_PI_2).sub(angle));
+            if sine.low<=0.||cosine.low<=0.{return Ok(None);}
+            let scale=scalar(f64::from(height)*0.5).mul(cosine).div(sine);
+            if !scale.defined{return Ok(None);}
+            low=low.min(f64::from(scale.low as f32));high=high.max(f64::from(scale.high as f32));
+        }
+        let value=Range::interval(low,high);Ok(value.defined.then_some(value))
+    }
+
     pub(crate) fn sample_basis(&self,time:f64,exact_step:Option<[u64;2]>)->Result<Option<[[f64;3];3]>>{
         if !self.has_orientation(){return Ok(None);}
         let after=if let Some(rational)=exact_step.filter(|_|self.interpolation==Interpolation::Step){
@@ -201,11 +273,6 @@ impl Dolly{
             true
         };
         let scalar=Range::exact;
-        let sine_range=|value:Range|{
-            let square=value.mul(value);let mut term=value;let mut sum=value;
-            for k in 1..=12{term=term.mul(square).neg().div(scalar(f64::from((2*k)*(2*k+1))));sum=sum.add(term);}
-            sum
-        };
         let square=|v:Range|{
             if !v.defined{return v;}
             let least=if v.low<=0.&&v.high>=0.{0.}else{v.low.abs().min(v.high.abs())};
@@ -230,7 +297,7 @@ impl Dolly{
             let v=scalar(1.).sub(u);
             let (a,t)=if cosine>=1.-8.*f64::EPSILON{(v,u)}else{
                 let angle=libm::acos(cosine);let d=scalar(short_sine(angle));
-                (sine_range(v.mul(scalar(angle))).div(d),sine_range(u.mul(scalar(angle))).div(d))
+                (short_sine_enclosure(v.mul(scalar(angle))).div(d),short_sine_enclosure(u.mul(scalar(angle))).div(d))
             };
             let unnormalized:[Range;4]=std::array::from_fn(|i|a.mul(scalar(q[i])).add(t.mul(scalar(z[i]))));
             let sum=unnormalized.into_iter().fold(scalar(0.),|a,q|a.add(square(q)));
@@ -256,6 +323,7 @@ impl Dolly{
             "positions":self.keys.iter().map(|k|k.eye).collect::<Vec<_>>(),
             "interpolation":match self.interpolation{Interpolation::Linear=>"linear",Interpolation::Step=>"step"}});
         if self.has_orientation(){record["orientations"]=json!(self.keys.iter().map(|k|k.orientation).collect::<Vec<_>>());}
+        if self.has_lens(){record["verticalFovDegrees"]=json!(self.keys.iter().map(|k|k.fov).collect::<Vec<_>>());}
         record
     }
 }

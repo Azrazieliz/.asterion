@@ -145,7 +145,7 @@ fn reopen(doc:&Value,raw:&[u8],scene:usize,c:&AtomicBool)->Result<Option<Observe
             let value=[f32_at(raw,4*i)?,f32_at(raw,4*i+1)?,f32_at(raw,4*i+2)?,f32_at(raw,4*i+3)?];
             normalized(value)?;Some(value)
         }else{None};
-        decoded.push(Key{rational:ratio(time)?,time:f64::from(time),eye,orientation});
+        decoded.push(Key{rational:ratio(time)?,time:f64::from(time),eye,orientation,fov:None});
     }
     view.eye=super::tuple::<3>(&parent["translation"])?.map(super::float);
     if view.eye!=decoded[0].eye.map(f64::from){return Err("E_EXPORT: base camera translation differs from its first actual channel sample".into());}
@@ -251,6 +251,7 @@ pub(super) fn extend(source:&Value,timeline:&Value,base:&[u8],b:&mut Budget,c:&A
         b.reserve(u64::try_from(count)?.checked_mul(384).and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: owned decoded camera tracks")?)?;
         b.charge(u64::try_from(count)?.checked_mul(256).ok_or("E_LIMIT: owned camera path projection work")?,c)?;
         let track=Dolly::read(&source["dolly"],c)?;
+        if track.has_lens(){return Err(crate::owned_codec::mechanical_glb::Unavailable("native optical curves require independently reopened portable camera lens channels").into());}
         let scene_times=row(&timeline["times"])?;
         track.validate_extent(scene_times.first().ok_or("E_CLOCK: source scene start")?,scene_times.last().ok_or("E_CLOCK: source scene end")?)?;
         let camera=View::from_source(source)?;

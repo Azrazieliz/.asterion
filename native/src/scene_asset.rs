@@ -642,7 +642,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum NativeMode{Surface,Topology,Uv,CrossSection}
 #[derive(Clone,Debug)]
-pub struct NativeCamera{pub position:[f32;3],pub target:[f32;3],pub up:[f32;3],pub vertical_fov_degrees:f32,pub near:f32,pub far:f32,pub orthographic_height:Option<f32>,fixed_look_direction:Option<[f32;3]>,sampled_right:Option<[f32;3]>}
+pub struct NativeCamera{pub position:[f32;3],pub target:[f32;3],pub up:[f32;3],pub vertical_fov_degrees:f32,pub near:f32,pub far:f32,pub orthographic_height:Option<f32>,fixed_look_direction:Option<[f32;3]>,sampled_right:Option<[f32;3]>,animated_perspective:bool}
 fn vector3(value:&Value)->Result<V3>{let array=value.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: camera/light vector extent")?;
     let mut out=[0.;3];for(k,v)in array.iter().enumerate(){out[k]=v.as_f64().filter(|n|n.is_finite()&&n.abs()<=f32::MAX as f64).ok_or("E_TYPE: finite camera/light vector")?as f32;}Ok(out)}
 impl NativeCamera{
@@ -652,10 +652,14 @@ impl NativeCamera{
         let out=Self{position:vector3(&v["position"])?,target:vector3(&v["target"])?,up:vector3(&v["up"])?,
             vertical_fov_degrees:if orthographic_height.is_none(){scalar("verticalFovDegrees")?}else{45.},near:scalar("near")?,far:scalar("far")?,orthographic_height,
             fixed_look_direction:v.get("fixedLookDirection").filter(|v|!v.is_null()).map(vector3).transpose()?,
-            sampled_right:v.get("sampledCameraRight").filter(|v|!v.is_null()).map(vector3).transpose()?};
+            sampled_right:v.get("sampledCameraRight").filter(|v|!v.is_null()).map(vector3).transpose()?,
+            animated_perspective:v["animatedPerspectiveSample"]==true};
         if out.near<=0.||out.far<=out.near||out.orthographic_height.is_some_and(|h|h<=0.)||!(0.01..179.).contains(&out.vertical_fov_degrees){return Err("E_RANGE: explicit camera frustum".into());}
         let direction=out.fixed_look_direction.unwrap_or_else(||sub(out.target,out.position));let basis=cross(direction,out.up);
         if direction.iter().chain(basis.iter()).any(|n|!n.is_finite())||dot(direction,direction)<=1e-20||dot(basis,basis)<=1e-20{return Err("E_RANGE: degenerate camera direction/up".into());}
+        if out.animated_perspective&&out.orthographic_height.is_some(){
+            return Err("E_BINDING: a perspective optical curve cannot control an orthographic source".into());
+        }
         if let Some(right)=out.sampled_right{
             if out.fixed_look_direction.is_none()||[right,out.up,direction].into_iter().any(|a|(dot(a,a)-1.).abs()>4e-6)
                 ||[dot(right,out.up),dot(right,direction),dot(out.up,direction)].into_iter().any(|x|x.abs()>4e-6)
@@ -671,11 +675,21 @@ impl NativeCamera{
             "verticalFovDegrees":self.vertical_fov_degrees});
         if let Some(direction)=self.fixed_look_direction{out["fixedLookDirection"]=json!(direction);}
         if let Some(right)=self.sampled_right{out["sampledCameraRight"]=json!(right);}
+        if self.animated_perspective{out["animatedPerspectiveSample"]=json!(true);}
         out
     }
     fn with_dolly_eye(&mut self,eye:[f32;3]){
         self.fixed_look_direction=Some(self.fixed_look_direction.unwrap_or_else(||sub(self.target,self.position)));
         self.position=eye;
+    }
+    fn with_optical_sample(&mut self,fov:Option<f32>)->Result<()>{
+        if let Some(degrees)=fov{
+            if self.orthographic_height.is_some()||!(0.01..179.).contains(&degrees){
+                return Err("E_BINDING: actual animated field of view must match a finite perspective camera".into());
+            }
+            self.vertical_fov_degrees=degrees;self.animated_perspective=true;
+        }
+        Ok(())
     }
     fn with_track_sample(&mut self,eye:[f32;3],basis:Option<[[f64;3];3]>){
         self.with_dolly_eye(eye);
@@ -784,7 +798,9 @@ impl Camera{
                 let forward=norm(camera.fixed_look_direction.unwrap_or_else(||sub(camera.target,camera.position)));
                 let right=norm(cross(forward,camera.up));(right,cross(right,forward),forward)
             };
-            let scale=if let Some(height_world)=camera.orthographic_height{height as f32/height_world}else{height as f32*0.5/((camera.vertical_fov_degrees*0.5).to_radians().tan())};
+            let scale=if let Some(height_world)=camera.orthographic_height{height as f32/height_world}
+                else if camera.animated_perspective{crate::scene_camera_dolly::lens_scale(height,camera.vertical_fov_degrees)?}
+                else{height as f32*0.5/((camera.vertical_fov_degrees*0.5).to_radians().tan())};
             if !scale.is_finite()||scale<=0.{return Err("E_NUMERIC: camera projection scale".into());}
             return Ok(Self{eye:camera.position,right,up,forward,scale,width,height,near:camera.near,far:camera.far,orthographic:camera.orthographic_height.is_some()});
         }
@@ -836,7 +852,7 @@ pub(crate) fn production_camera_basis(value:&Value)->Result<[[f32;3];3]>{
 /// inspection view has a different line-of-sight contract.
 pub(crate) struct EventPerspective{
     pub eye:[f64;3],pub right:[f64;3],pub up:[f64;3],pub forward:[f64;3],
-    pub scale:f64,pub near:f64,pub far:f64,pub width:f64,pub height:f64,
+    pub scale:f64,pub near:f64,pub far:f64,pub width:f64,pub height:f64,pub vertical_fov_degrees:f32,
 }
 pub(crate) fn event_perspective(view:&Value,extent:&Value)->Result<EventPerspective>{
     let view=NativeView::from_value(view)?;
@@ -854,7 +870,7 @@ pub(crate) fn event_perspective(view:&Value,extent:&Value)->Result<EventPerspect
     let actual=Camera::configured([[0.;3];2],width,height,&view)?;
     Ok(EventPerspective{eye:actual.eye.map(f64::from),right:actual.right.map(f64::from),up:actual.up.map(f64::from),
         forward:actual.forward.map(f64::from),scale:f64::from(actual.scale),near:f64::from(actual.near),far:f64::from(actual.far),
-        width:f64::from(width),height:f64::from(height)})
+        width:f64::from(width),height:f64::from(height),vertical_fov_degrees:explicit.vertical_fov_degrees})
 }
 fn edge(a:[f32;2],b:[f32;2],p:[f32;2])->f32{(p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0])}
 struct Rendered{rgba:Vec<u8>,depth:Vec<f32>,ids:Vec<u32>,faces:Vec<(u32,usize)>,width:u32,height:u32,work:u64}
@@ -1181,6 +1197,7 @@ impl NativeAsset{
                     *work=camera_work;
                     let track=crate::scene_camera_dolly::Dolly::read(&camera_source["cameraDolly"],c)?;
                     camera.with_track_sample(track.sample(view.time)?,track.sample_basis(view.time,None)?);
+                    camera.with_optical_sample(track.sample_lens(view.time,None)?)?;
                 }
                 effective.camera=Some(camera);
             }
@@ -1382,10 +1399,15 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
                 return Err("E_BINDING: initial authored orientation differs from the actual original production camera".into());
             }
         }
+        if dolly.keys[0].fov.is_some_and(|fov|fov!=camera.vertical_fov_degrees||camera.orthographic_height.is_some()){
+            return Err("E_BINDING: initial optical key needs the original actual perspective lens".into());
+        }
         let basis=dolly.sample_basis(view.time,Some(source_clock))?;
+        let fov=dolly.sample_lens(view.time,Some(source_clock))?;
         camera.with_track_sample(eye,basis);
+        camera.with_optical_sample(fov)?;
         camera_observation=json!({"state":"exact-authored-clock-camera-transform-sampled","actualEye":eye,"keyCount":count,
-            "interpolation":authored["interpolation"],"actualSampledOrientation":basis,"sourceClockBound":true});
+            "interpolation":authored["interpolation"],"actualSampledOrientation":basis,"sampledOpticalFieldDegrees":fov,"sourceClockBound":true});
     }
     if collision.is_some()&&(view.animation!=Some(0)||view.loop_animation||!native["timeline"]["coordinatePath"].is_object()){
         return Err("E_BINDING: a collision-bound render must sample the retained native mechanics timeline".into());

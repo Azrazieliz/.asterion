@@ -8,7 +8,7 @@ use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 type Point=[Range;3];
 #[derive(Clone,Copy,PartialEq)]
-struct CameraStep{eye:[f32;3],axes:Option<[[f64;3];3]>}
+struct CameraStep{eye:[f32;3],axes:Option<[[f64;3];3]>,scale:Option<f64>}
 fn exact(p:[f64;3])->Point{p.map(Range::exact)}
 fn sub(a:Point,z:Point)->Point{std::array::from_fn(|i|a[i].sub(z[i]))}
 fn dot(a:Point,z:Point)->Range{a.into_iter().zip(z).fold(ZERO,|sum,(a,z)|sum.add(a.mul(z)))}
@@ -65,6 +65,9 @@ impl<'a> Scope<'a>{
             }
             if track.keys[0].eye.map(f64::from)!=camera.eye{
                 return Err("E_BINDING: actual moving visibility eye starts outside the authored view basis".into());
+            }
+            if track.keys[0].fov.is_some_and(|fov|fov!=camera.vertical_fov_degrees){
+                return Err("E_BINDING: signed visibility optical trajectory starts outside the production lens".into());
             }
             Some(track)
         };
@@ -235,7 +238,12 @@ fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:
         if !depth.defined||depth.low<=scope.camera.near||depth.high>=scope.camera.far||!axis.defined||axis.low<=0.{
             return Ok(ResultCell::Unknown);
         }
-        let scale=Range::exact(scope.camera.scale);
+        let scale=if let Some(value)=step_view.and_then(|v|v.scale){Range::exact(value)}
+            else if let Some(track)=scope.dolly.as_ref().filter(|v|v.has_lens()){
+                let clock=state.time.ok_or("E_CLOCK: moving perspective needs the actual scene clock")?;
+                let Some(scale)=track.linear_optical_scale(clock,scope.camera.height as u32,b,c)?else{return Ok(ResultCell::Unknown);};
+                scale
+            }else{Range::exact(scope.camera.scale)};
         let x=Range::exact(scope.camera.width*0.5).add(scale.mul(dot(offset,right)).div(depth));
         let y=Range::exact(scope.camera.height*0.5).sub(scale.mul(dot(offset,up)).div(depth));
         if !x.defined||!y.defined||x.low<=scope.margin||x.high>=scope.camera.width-scope.margin
@@ -283,7 +291,9 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
                 let sampled=|clock:&Value|->Result<CameraStep>{
                     let source=exact_time(clock)?;
                     let basis=track.sample_basis(0.,Some(source))?.map(production_rotating_axes);
-                    Ok(CameraStep{eye:track.step_eye(source),axes:basis})
+                    let scale=track.sample_lens(0.,Some(source))?.map(|fov|crate::scene_camera_dolly::lens_scale(scope.camera.height as u32,fov))
+                        .transpose()?.map(f64::from);
+                    Ok(CameraStep{eye:track.step_eye(source),axes:basis,scale})
                 };
                 (Some(sampled(&times[step])?),Some(sampled(&times[step+1])?))
             }else{(None,None)};
@@ -327,6 +337,7 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
             "signedViewScope":scope.identity(),"wholeFaceMaskTransitionsBound":masks.is_some(),
             "fixedBasisDollyIntervalsBound":scope.dolly.as_ref().is_some_and(|track|!track.has_orientation()),
             "rotatingCameraBasisIntervalsBound":scope.dolly.as_ref().is_some_and(Dolly::has_orientation),
+            "animatedPerspectiveIntervalsBound":scope.dolly.as_ref().is_some_and(Dolly::has_lens),
             "rasterPixelVisibilityProved":false}))
     })();
     b.live_bytes=baseline;
@@ -415,6 +426,19 @@ mod tests{
         let opposite=Scope::read(&rule,&request,&a,&a,&a,&first,&moving,&extent,&mut b,&c).unwrap();
         let not_visible=observe(&opposite,&first,&times,&states,0,1,false,&program,9,0.00001,256,None,&mut b,&c).unwrap();
         assert_eq!(not_visible["complete"],false);
+        moving["cameraDolly"]=json!({"schema":"asterion.native-fixed-basis-camera-dolly/1",
+            "times":[key(0),key(1)],"positions":[[0.,0.,2.],[0.,0.,2.]],"interpolation":"linear",
+            "verticalFovDegrees":[60.,50.]});
+        let zoom=Scope::read(&rule,&request,&a,&a,&a,&first,&moving,&extent,&mut b,&c).unwrap();
+        let scoped=observe(&zoom,&first,&times,&states,0,1,false,&program,9,0.00001,256,None,&mut b,&c).unwrap();
+        assert_eq!(scoped["complete"],true);
+        assert_eq!(scoped["animatedPerspectiveIntervalsBound"],true);
+        moving["cameraDolly"]["interpolation"]=json!("step");
+        moving["cameraDolly"]["verticalFovDegrees"][1]=json!(6.);
+        let cropped=Scope::read(&rule,&request,&a,&a,&a,&first,&moving,&extent,&mut b,&c).unwrap();
+        let scoped=observe(&cropped,&first,&times,&states,0,1,false,&program,9,0.00001,256,None,&mut b,&c).unwrap();
+        assert_eq!(scoped["complete"],false);
+        assert_eq!(scoped["intervals"][0]["rightEndpointCameraStateChecked"],true);
         let mut isolated=view;isolated["isolation"]=json!([0]);
         assert!(Scope::read(&rule,&request,&a,&a,&a,&first,&isolated,&extent,&mut b,&c).is_err());
     }
