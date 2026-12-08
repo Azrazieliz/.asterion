@@ -21,7 +21,7 @@ fn compressed_rows(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{
     for pixels in rgba.chunks_exact(row){z.write_all(&[0])?;z.write_all(pixels)?;}Ok(z.finish()?)
 }
 fn png_header(width:usize,height:usize)->Result<Vec<u8>>{if width==0||height==0{return Err("E_TYPE: positive image extent".into());}let mut h=Vec::new();h.extend_from_slice(&u32::try_from(width)?.to_be_bytes());h.extend_from_slice(&u32::try_from(height)?.to_be_bytes());h.extend_from_slice(&[8,6,0,0,0]);Ok(h)}
-fn png(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"sRGB",&[0])?;png_chunk(&mut out,b"IDAT",&compressed_rows(rgba,width,height)?)?;png_chunk(&mut out,b"IEND",&[])?;Ok(out)}
+pub(crate) fn png(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"sRGB",&[0])?;png_chunk(&mut out,b"IDAT",&compressed_rows(rgba,width,height)?)?;png_chunk(&mut out,b"IEND",&[])?;Ok(out)}
 
 fn pixels(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<u8>>,usize,usize)>{
     if program["layout"]=="RGBA8"{

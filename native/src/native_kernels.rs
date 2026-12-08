@@ -134,6 +134,13 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     numeric.acceleration.configure(program)?;
     numeric.acceleration.bind_qualifications(qualification,trust,json!({"namespace":source.namespace(),"revision":source.revision(),"mechanism":mechanism_id,
         "mechanismDigest":operative::digest("native-acceleration-mechanism",&mechanism)?,"programDigest":operative::digest("native-acceleration-program",acquisition_context.map(|context|&context.program).unwrap_or(program))?}),now,acquisition_authorized)?;
+    if q["kernel"]=="media.encode"&&program["layout"]=="animation-window"{
+        let task=task.ok_or("E_PERMISSION: retaining animation windows requires the captured authenticated task writer")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_animation_windows::retain(program,&q["inputs"],task,source.namespace(),source.revision(),budget);
+        budget.limits.memory_bytes=memory;
+        return result;
+    }
     if q["kernel"]=="media.encode"&&program["layout"]=="animation-frames"{
         let task=task.ok_or("E_PERMISSION: streaming animation requires the captured authenticated task frames")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;

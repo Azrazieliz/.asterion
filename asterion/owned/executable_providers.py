@@ -346,6 +346,41 @@ class ExecutableNativeConstructor:
                         native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",playCountInput="plays",plays=1,gifPolicy=gif)
                         native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit")
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
+                        if "long_animation" in profile:
+                            from .animation_continuation_native import animation_window_policy
+                            factor=2**len(spec.codec_widths)
+                            window_policy=animation_window_policy(profile["long_animation"],extent,factor)
+                            evidence=assets.get("animation_continuation_acquisition",{})
+                            if not evidence.get("revision") or not evidence.get("evidence") or not set(evidence["evidence"])<=actual.keys():
+                                raise OwnedFault("unacquired_temporal_continuation","Long E04 windows need actual authorized model and overlap calibration evidence")
+                            window_operation=prefix+"retain-animation-window"
+                            native_entries["retain_animation_window"]=window_operation
+                            codecs.append({"operation":window_operation,"program":{"schema":"asterion.codec/1","format":"png","input":"media",
+                                "layout":"animation-window","windowFrames":extent[0],"height":extent[1],"width":extent[2],**window_policy},
+                                "kernel":"media.encode","max_input_bytes":maximum_input,
+                                "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation"],
+                                    nullable=["nativeTail","anchor","overlapObservation"])})
+                            native_entries["export_animation_windows"]=codec(prefix+"complete-stream-planar-animation","apng",layout="animation-frames",
+                                maximumFrames=window_policy["maximumFrames"],maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2])
+                            long_operation="produce/planar-animation-task/"+label
+                            long_defaults={**defaults,"frameCount":extent[0],"outputFormat":"apng"}
+                            request_contract=contract(long_operation+"/request",["instruction","seed","revision",*long_defaults],
+                                ["artifacts","objects","outputs","construction","state"],nullable=long_defaults)
+                            plans.append({**plan,"operation":long_operation,"kind":"native-planar-animation-task","animation_windows":window_policy,
+                                "acquisition":evidence,"codec_factor":factor,"mode":"creative","continuation_protocol":"asterion.continuation/1",
+                                "request_contract":request_contract,"request_defaults":long_defaults,"input_defaults":{},
+                                "contract":contract(long_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                    ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                            assembly.object("production/planar-long/"+label,"owned:production-interface",{
+                                "title":"Recoverable 2D animation","description":"Resume at the next retained image-native window.",
+                                "actions":{"produce":{"operation":long_operation,"taskOperation":long_operation,"mode":"creative",
+                                    "continuationProtocol":"asterion.continuation/1"}},"actionLabels":{"produce":"Construct long 2D animation"},
+                                "inputSlots":[{"id":"source","label":"Original artwork","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
+                                    "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
+                                "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
+                                    "maximum":window_policy["maximumFrames"],"default":extent[0]}],
+                                "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         from .artwork_motion_native import artwork_schema
                         artwork=profile["artwork"]
                         artwork_context_count=math.prod(profile["latent_shape"][-2:])

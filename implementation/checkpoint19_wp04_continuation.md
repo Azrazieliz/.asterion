@@ -255,6 +255,19 @@ continuation. No other branch is merged or changed.
   spatial work. It does not yet solve only the affected segment or support
   local appearance/oblique-contact correction.
 
+- A source-enrolled standalone long 2D E04 task now runs the existing owned
+  temporal model in independently bounded windows. It pins the exact global
+  clock and indexed latent noise, carries the actual preceding frame anchor
+  and overlapping samples through authenticated checkpoints, conditions
+  native inference on that anchor, checks measured overlap against authored
+  acquired limits, and keeps previously emitted frames rather than hiding
+  failed seams by blending or rewriting them. Original still artwork stays
+  on the native image path and existing protected-pixel rules apply. Journal
+  frame output streams into the same independently reopened APNG path.
+  Enrollment needs authorized window calibration; none was acquired or run.
+  This route does not yet support long Motion-bound planar work, standalone
+  loop synthesis, or full persistent continuous latent/appearance history.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

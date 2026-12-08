@@ -296,7 +296,7 @@ def visual_program(profile, namespace, plan, operations):
     entries = {name: operations[operation] for name, operation in plan["entries"].items()}
     from .construction_native import native_functions, condition_bindings
     functions.update(native_functions(namespace, plan, entries))
-    if profile == "E04":
+    if profile == "E04" and plan.get("kind") != "native-planar-animation-task":
         from .artwork_motion_native import artwork_functions, prepare_artwork
         from .motion_verification_native import verification_functions
         if not {"artwork_source", "artwork_plan", "artwork_cycle", "artwork_observe"} <= entries.keys():
@@ -332,6 +332,9 @@ def visual_program(profile, namespace, plan, operations):
     functions["visual.preserve"]=function(["media","source"],record(shape=get(var("media"),"/shape"),
         values=map_(range_(length(get(var("media"),"/values"))),"element",branch(at(get(var("source"),"/locality/editable"),pixel),
             at(get(var("media"),"/values"),var("element")),at(get(var("source"),"/pixels/values"),source_element)))))
+    if plan.get("kind") == "native-planar-animation-task":
+        from .animation_continuation_native import window_program
+        return window_program(namespace,plan,entries,functions)
     context_shape = plan["context_shape"]
     latent_shape = plan["latent_shape"]
     if profile == "E04" and len(latent_shape) != 5 or profile != "E04" and len(latent_shape) != 4:
@@ -494,7 +497,7 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") in ("native-inverse-image","native-inverse-tiled-task"):
         from .radiance_inverse_native import inverse_program
         return inverse_program(namespace,plan,operations)
-    if plan.get("kind") == "native-visual-flow":
+    if plan.get("kind") in ("native-visual-flow", "native-planar-animation-task"):
         return visual_program(profile, namespace, plan, operations)
     if plan.get("kind") == "native-tiled-image-task":
         from .visual_tiling_native import tiled_program
