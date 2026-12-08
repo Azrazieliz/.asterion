@@ -69,6 +69,30 @@ def resource_functions():
     ], record(bytes=var("bytes"), metadata=var("info"), handle=handle)))}
 
 
+def bounded_image_projection(handle, plan, *, extent=None, channels=None, maximum_pixels=None, window=None):
+    """Generic source projection through the existing immutable resource grant.
+
+    This constructs a portable native-program expression, not a host-side
+    image decoder. Original media is retained; no complete compressed JSON
+    value or decoded source canvas is needed for a bounded condition.
+    """
+    height,width=plan["extent"][-2:]
+    extent=[width,height] if extent is None else extent
+    channels=plan["source_conditioning_channels"] if channels is None else channels
+    maximum_pixels=plan["maximum_source_pixels"] if maximum_pixels is None else maximum_pixels
+    def request(operation, **fields):
+        return {"op":"native.query","request":scoped_request(handle,operation=const(operation),id=get(handle,"/object"),**fields)}
+    mime=get(var("bounded_image_info"),"/mime")
+    codec=branch(compare("eq",mime,const("image/png")),const("png"),branch(compare("eq",mime,const("image/jpeg")),const("jpeg"),
+        require(compare("eq",mime,const("image/webp")),const("webp"),"admitted-bounded-original-image-codec")))
+    return bind([
+        ("bounded_image_info",get(request("resourceInfo"),"/info")),
+        ("bounded_image_codec",codec),
+    ],request("conditionImage",codec=var("bounded_image_codec"),maximumSourceBytes=const(plan["maximum_source_bytes"]),
+        maximumPixels=const(maximum_pixels),conditioningExtent=extent if isinstance(extent,dict) else const(extent),
+        conditioningChannels=const(channels),window=const(None) if window is None else window))
+
+
 def length(value):
     return {"op": "length", "value": value}
 
@@ -347,12 +371,14 @@ def visual_program(profile, namespace, plan, operations):
         ("initial", initial),
         ("source_state", branch(compare("gt", {"op": "length", "value": var("source")}, const(0)), bind([
             ("selected", require(compare("eq", {"op": "length", "value": var("source")}, const(1)), at(var("source"), const(0)), "select-exact-native-image")),
-            ("resource", call("read_resource", var("selected"))),
-            ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
+            *(([("decoded",bounded_image_projection(var("selected"),plan))] if profile in ("E01","E02") else [
+                ("resource", call("read_resource", var("selected"))),
+                ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
+            ])),
             ("localization",get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs")),
             ("locality",call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None))),
             ("source_latent", get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
-        ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"))), const(None))),
+        ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"),sourceMetadata=get(var("decoded"),"/native"))), const(None))),
         *([("artwork_motion", branch(compare("gt", length(get(inputs, "/motionSources", [])), const(0)),
                 prepare_artwork(namespace, plan, entries, inputs), const(None))),
            ("context", branch(compare("eq", var("artwork_motion"), const(None)), var("context"), get(var("artwork_motion"), "/context"))),
