@@ -845,3 +845,57 @@ mod tests{
     }
 
 }
+
+#[cfg(any(test,all(target_os="android",feature="phone-qualification-fixtures")))]
+pub(crate) fn inference_spill_fixture(root:&Path,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+    use crate::owned_inference as inference;
+    // Force actual graph-level spill under a smaller grant, not merely an
+    // isolated call to a paged primitive. The descriptor's full hash is
+    // generated independently and the source never materializes the table.
+    let outer=tempfile::Builder::new().prefix("asterion-inference-fixture-").tempdir_in(root)?;
+    let mut host=Budget::new(Limits{memory_bytes:128<<20,read_bytes:1<<30,work:4_000_000_000,output_bytes:1<<30,..Limits::default()},c);
+    let store=Storage::open(outer.path(),128<<20,None,&mut host)?;
+    store.admit_metadata(4<<20)?;store.grant(Arc::new(operative::ReadMeter::new(1<<30)),512<<20)?;
+    struct Source<'a>{store:&'a Storage}
+    impl ParameterSource for Source<'_>{
+        fn inference_storage(&self)->Option<&dyn CheckpointStorage>{Some(self.store)}
+        fn load(&self,_:&str,_:&Value,_:&mut NumericBudget,_:&AtomicBool)->Result<Tensor>{Err("E_FIXTURE: resident materialization of oversized parameter".into())}
+        fn visit_f32(&self,_:&str,d:&Value,consume:&mut dyn FnMut(&[f32],&mut NumericBudget,&AtomicBool)->Result<()>,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+            let n=extent(&integers(&d["shape"])?)?;b.with_live_scope(|b|{
+                b.reserve(64<<10)?;
+                for start in (0..n).step_by(16384){let count=(n-start).min(16384);b.charge(count as u64,c)?;
+                    let block=(start..start+count).map(|i|(i%131)as f32/128.0).collect::<Vec<_>>();consume(&block,b,c)?;}
+                Ok(())
+            })
+        }
+    }
+    let source=Source{store:&store};let rows=2_097_153usize;let n=rows*4;
+    let original_limit=b.max_bytes;b.max_bytes=original_limit.min(16<<20);
+    let result=b.with_live_scope(|b|{
+        b.reserve(4<<20)?;
+        let mut hash=Sha256::new();for i in 0..n{if i%16384==0{b.charge((n-i).min(16384)as u64,c)?;}hash.update(((i%131)as f32/128.0).to_le_bytes());}
+        let graph=json!({"version":1,"origin":"asterion-developed","inputs":{"ids":{"shape":[2]}},"parameters":{"table":{"shape":[rows,4],"dtype":"f32le","sha256":format!("{:x}",hash.finalize()),"bytes":n*4}},
+            "nodes":[{"id":"out","op":"embedding","inputs":["ids","table"],"shape":[2,4],"attrs":{}}],"outputs":{"value":"out"}});
+        let ids=Tensor::new(vec![2],vec![0.0,(rows-1)as f32])?;
+        let inputs=BTreeMap::from([("ids".to_owned(),ids)]);
+        let output=inference::execute(&graph,&inputs,&source,b,c)?;
+        let expected=(0..4).chain((rows-1)*4..rows*4).map(|i|(i%131)as f32/128.0).collect::<Vec<_>>();
+        if output["value"].values!=expected{return Err("E_FIXTURE: graph-level paged parameter output".into());}
+        let peak=b.peak_bytes;
+        let field=json!({"version":1,"origin":"asterion-developed","inputs":{"state":{"shape":[1,4]},"time":{"shape":[1]}},"parameters":{},"nodes":[
+            {"id":"v","op":"add","inputs":["state","time"],"shape":[1,4],"attrs":{}}],"outputs":{"velocity":"v"}});
+        let state=Tensor::new(vec![1,4],vec![0.0,0.25,-0.5,1.0])?;
+        let inputs=BTreeMap::from([("state".to_owned(),state.clone())]);
+        let observed=inference::integrate_paged(&store,&field,&inputs,&source,"state","time","velocity",&[1],5,b,c)?;
+        let reference=inference::integrate(state,5,b,c,|s,t,_|Tensor::new(s.shape.clone(),s.values.iter().map(|x|*x+t).collect()))?;
+        if observed.values.iter().map(|x|x.to_bits()).ne(reference.values.iter().map(|x|x.to_bits())){return Err("E_FIXTURE: paged Heun differs from resident reference".into());}
+        if peak>16<<20||store.written()==0{return Err("E_FIXTURE: actual bounded private spill not observed".into());}
+        Ok(json!({"parameterBytes":n*4,"peakNumericalBytes":peak,"scratchWrittenBytes":store.written(),"exactEmbeddingCompared":true,"exactHeunCompared":true,"canonicalWrite":false,"actual":b.acceleration.receipt()}))
+    });b.max_bytes=original_limit;result
+}
+#[cfg(test)]
+#[test]
+fn graph_level_spill_and_heun_have_an_independent_reference(){
+    let root=tempfile::tempdir().unwrap();let c=AtomicBool::new(false);let mut b=NumericBudget::new(32<<20,4_000_000_000);
+    inference_spill_fixture(root.path(),&mut b,&c).unwrap();
+}

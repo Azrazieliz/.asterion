@@ -217,7 +217,7 @@ fn thermal_control(b:&mut Budget,c:&AtomicBool)->Result<Value>{
     Ok(json!({"actual":b.acceleration.receipt(),"hostThermalSignalInjected":true,"actualThermalThrottlingClaimed":false,"recoveredAgainstReference":true}))
 }
 
-pub(crate) fn run(mode:&str,maximum:u64,work:u64)->Result<Value>{
+pub(crate) fn run(mode:&str,maximum:u64,work:u64,fixture_root:&std::path::Path)->Result<Value>{
     if maximum<32<<20||maximum>512<<20||work==0||work>20_000_000_000{return Err("E_RESOURCE: bounded integrated fixture grant".into());}
     let mut b=Budget::new(maximum,work);let cancelled=AtomicBool::new(false);let c=&cancelled;
     let result=match mode{
@@ -228,6 +228,7 @@ pub(crate) fn run(mode:&str,maximum:u64,work:u64)->Result<Value>{
         "htp-batched"=>matrix("batch_matmul",&[vec![2,64,64],vec![2,64,64]],&["qnn-htp"],&mut b,c),
         "heterogeneous"=>matrix("linear",&[vec![256,128],vec![192,128]],&["qnn-htp","vulkan"],&mut b,c),
         "optimizer"=>optimizer(&mut b,c),
+        "inference-spill"=>crate::native_session::acquisition_storage::inference_spill_fixture(fixture_root,&mut b,c),
         "dependency-wave"=>dependency_wave(&mut b,c),
         "reverse-wave"=>reverse_wave_fixture(&mut b,c),
         "vulkan-inflight-revoke"|"vulkan-loss-recovery"|"htp-inflight-revoke"=>fault_case(mode,&mut b,c),

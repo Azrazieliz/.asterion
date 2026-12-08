@@ -94,7 +94,7 @@ pub extern "system" fn Java_org_asterion_runtime_NativeAcceleration_assemble0(en
 #[cfg(feature="phone-qualification-fixtures")]
 #[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_PhoneNativeAccelerationFixture_run0(
-    env:JNIEnv,_:JClass,mode:JString,maximum:jlong,work:jlong,
+    env:JNIEnv,_:JClass,mode:JString,maximum:jlong,work:jlong,root:JString,
 )->jstring{boundary(env,|env|{
     let maximum=u64::try_from(maximum)?;if maximum<32<<20||maximum>512<<20{return Err("E_RESOURCE: bounded fixture workspace".into());}
     crate::android::string_extent(env,&mode,128)?;
@@ -102,7 +102,9 @@ pub extern "system" fn Java_org_asterion_runtime_PhoneNativeAccelerationFixture_
     // grant. The existing process allocator charges backend memory separately.
     let _lease=crate::host::admit_foreign_memory(maximum)?;
     let mode:String=env.get_string(&mode)?.into();
-    let observed=acceleration::run_phone_fixtures(&mode,maximum,u64::try_from(work)?)?;
+    crate::android::string_extent(env,&root,4096)?;let root:String=env.get_string(&root)?.into();let root=std::path::Path::new(&root);
+    if !root.is_absolute()||root.canonicalize()?!=root||!root.is_dir(){return Err("E_PERMISSION: trusted private fixture root".into());}
+    let observed=acceleration::run_phone_fixtures(&mode,maximum,u64::try_from(work)?,root)?;
     let encoded=serde_json::to_string(&observed)?;if encoded.len()>1<<20{return Err("E_RESOURCE: fixture observation extent".into());}
     Ok(env.new_string(encoded)?.into_raw())
 })}

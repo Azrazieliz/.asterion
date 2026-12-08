@@ -12,7 +12,7 @@ public final class PhoneNativeAccelerationFixture {
     private PhoneNativeAccelerationFixture() {}
     public static String run(Context context,String fixture,long memoryBytes,long work) throws IOException {
         NativeAcceleration.initialize(context);
-        return run0(fixture,memoryBytes,work);
+        return run0(fixture,memoryBytes,work,context.getCacheDir().getCanonicalPath());
     }
-    private static native String run0(String fixture,long memoryBytes,long work) throws IOException;
+    private static native String run0(String fixture,long memoryBytes,long work,String privateRoot) throws IOException;
 }
