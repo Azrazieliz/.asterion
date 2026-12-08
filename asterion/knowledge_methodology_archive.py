@@ -72,6 +72,7 @@ def validate_archive_policy(methodology):
     parameters = mutations.get("parameters", ())
     if not parameters:
         fail("unacquired_native_mutations", "Parameter variation needs actual owned native parameter intervals")
+    occupied = set()
     for parameter in parameters:
         if not isinstance(parameter.get("path"), str) or not parameter["path"].startswith("/") or not parameter.get("role"):
             fail("unacquired_native_mutations", "A parameter mutation needs its actual native path and domain role")
@@ -80,6 +81,40 @@ def validate_archive_policy(methodology):
             fail("invalid_native_mutation", "Native variation requires an ordered finite interval and declared law")
         if parameter["mode"] == "offset" and finite(parameter.get("maximumStep", 0)) <= 0:
             fail("invalid_native_mutation", "A bounded parameter offset requires its actual positive step")
+        alignment = parameter.get("semanticAlignment")
+        paths = [parameter["path"]]
+        if alignment is not None:
+            if not isinstance(alignment, dict) or set(alignment) != {"canonicalScope","tolerance","variants","evidence"}:
+                fail("invalid_semantic_alignment", "Semantic parameter correspondence must be explicitly authored and evidence-bound")
+            canonical = alignment["canonicalScope"]
+            if (not isinstance(canonical, dict) or set(canonical) != {"role","semanticType","semanticAnchor","unit","frame"}
+                    or canonical["role"] != parameter["role"] or any(not isinstance(v,str) or not v for v in canonical.values())
+                    or finite(alignment["tolerance"]) < 0):
+                fail("invalid_semantic_alignment", "Actual canonical role, stable anchor, unit, frame and numerical tolerance required")
+            roots = alignment["evidence"]
+            if (not isinstance(roots,list) or not roots or any(not isinstance(v,str) or len(v)!=64 or any(c not in "0123456789abcdef" for c in v) for v in roots)
+                    or len(set(roots)) != len(roots) or not isinstance(policy["evidence"],list) or not set(roots)<=set(policy["evidence"])):
+                fail("invalid_semantic_alignment", "Correspondence requires exact evidence already granted to the owned Methodology")
+            variants = alignment["variants"]
+            if not isinstance(variants,list) or not 1<=len(variants)<=64:
+                fail("invalid_semantic_alignment", "Bounded actual representation alternatives required")
+            paths = []
+            for variant in variants:
+                if not isinstance(variant,dict) or set(variant)!={"path","scope","scale","offset"}:
+                    fail("invalid_semantic_alignment", "An actual affine scalar correspondence requires a native path and typed local scope")
+                path, local = variant["path"], variant["scope"]
+                if (not isinstance(path,str) or not path.startswith("/") or len(path)>4096 or not isinstance(local,dict)
+                        or any(local.get(k)!=canonical[k] for k in ("role","semanticType","semanticAnchor"))
+                        or not local.get("representation") or not (local.get("unit") or local.get("units"))
+                        or not (local.get("frame") or local.get("coordinateFrame")) or finite(variant["scale"])==0):
+                    fail("invalid_semantic_alignment", "Exact typed local representation and actual affine conversion required")
+                finite(variant["offset"]);paths.append(path)
+            if parameter["path"] not in paths:
+                fail("invalid_semantic_alignment", "The primary authored native parameter must be one actual variant")
+        for path in paths:
+            if len(occupied)>=4096 or any(path==other or path.startswith(other+"/") or other.startswith(path+"/") for other in occupied):
+                fail("overlapping_semantic_alignment", "One actual field cannot be governed by competing parameter laws")
+            occupied.add(path)
     return policy
 
 
@@ -347,6 +382,9 @@ def _reproduction_functions(functions, methodology, namespace, call, define, pol
                         before=V("old"), after=V("new"), interval=C([lower, upper]), law=C(parameter["mode"]), applied=C(True)))),
                 R(native=V("native"), trace=R(kind=C("owned-native-parameter-mutation"), parameter=C(parameter["role"]),
                     path=C(parameter["path"]), applied=C(False), state=C("native-numeric-parameter-unavailable")))))
+        if parameter.get("semanticAlignment") is not None:
+            body = L([("random",random)], {"op":"intervention.mutate-aligned","native":V("native"),
+                "parameters":C(parameter),"input":V("random")})
         parameter_dispatch = T(Q("eq", V("parameter"), C(index)), body, parameter_dispatch)
     # Reuse an observed variable frontier to explore a previously unmeasured
     # mutable native field. The allowed mutation laws and intervals still
@@ -359,8 +397,7 @@ def _reproduction_functions(functions, methodology, namespace, call, define, pol
         Either(Q("ne", G(V("item"), "/numericResponse/strongestMixed", C(None)), C(None)),
             Q("gt", Len(Filter(G(V("item"), "/contextualResponses", C([])), G(V("item"), "/contextDependent"))), C(0))))),
         G(V("item"), "/path"))
-    eligible_focus = Filter(Range(C(0), C(len(parameters))), Q("in",
-        At(C([parameter["path"] for parameter in parameters]), V("item")), V("focusPaths")))
+    eligible_focus = {"op":"intervention.focused","native":V("native"),"parameters":C(parameters),"input":V("focusPaths")}
     retained = G(owned_profile_domain(profile_id, "methodology"), "/learnedVariableSearch", C(None)) if profile_id else C(methodology.get("learnedVariableSearch"))
     learned_indices = {"op": "intervention.eligible", "native": V("native"),
         "parameters": C(parameters), "learned": V("learned")}
