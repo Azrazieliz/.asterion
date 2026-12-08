@@ -2581,3 +2581,19 @@ with that outgoing state; a final key does not require such a flight.
 Source fixtures cover both terminal and intermediate source windows and
 tampered derivatives. Irrational clocks and discrete periodic impact
 shooting are still open. No fixtures, builds or product were executed.
+
+### Signed periodic replay of an independently resolved impact orbit
+
+`owned_mechanics_cycle.rs` accepts explicitly admitted exact hybrid
+impact cycles (`shooting.allowExactHybridCycle`) separately from smooth
+shooting. It replays the given native phase state through the regular
+affine/ballistic impact and collision machinery, preserving all internal
+one-sided states. It requires a rational full schedule, exact Euclidean
+phase-space closure and no impulse at the period seam. Existing staged
+cycle replay checkpoints each completed source cell; smooth Newton trials
+are not used for this exact-orbit mode. `motion_native.py` and the native
+trajectory binder now retain and independently rebind eligible internal
+impulses in a repeating visible timeline. Source fixtures cover a genuinely
+elastic gravity-driven orbit, staged/nonstaged replay, lack of policy
+authorization, and an unclosed seed. The general nonsmooth shooting solve
+and seam impacts remain open. No builds, tests or product execution.

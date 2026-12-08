@@ -371,7 +371,7 @@ mod fixtures{
             "clock":{"start":time(i),"end":time(i+1),"units":"s"}});
         let steps=[step(0,1.),step(1,-1.)];let input=json!({});
         let schedule=Schedule{program:&policy,steps:&steps,inputs:&input,n:1,scale:&[1.,1.],fixed:vec![(0,0.)],
-            start_time:0.,clocks:Some(vec![(0.,1.),(1.,1.)]),windings:Windings::new()};
+            start_time:0.,clocks:Some(vec![(0.,1.),(1.,1.)]),hybrid:false,windings:Windings::new()};
         let settings=json!({"residualTolerance":1e-8,"differenceStep":0.00001,"pivotTolerance":1e-12,
             "multipleShooting":{"schema":"asterion.native-multiple-shooting-policy/1","maximumBlocks":2,"maximumVariables":8,
                 "maximumIterations":8,"maximumLineSearch":8,"regularization":1e-10}});

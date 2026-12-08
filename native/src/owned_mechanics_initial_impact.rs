@@ -422,6 +422,46 @@ mod fixtures{
     }
 
     #[test]
+    fn elastic_ballistic_hybrid_cycle_replays_exact_internal_contact_and_phase_seam(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let (mut step,mut program)=restitution_fixture(false);
+        let mut law=step.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
+        law["restitution"]=json!(1.);
+        step["discoverContactImpact"]=law;
+        step["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        step["dt"]=json!(2.);step["damping"]=json!(0.);step["forces"]=json!([-4.]);
+        step["clock"]["end"]=json!({"numerator":2,"denominator":1});
+        program["operation"]=json!("periodic-cycle");
+        program["continuous"]["allowConstantForceBallisticDiscovery"]=json!(true);
+        program["shooting"]=json!({"residualTolerance":1e-8,"differenceStep":1e-5,"pivotTolerance":1e-9,
+            "maximumIterations":4,"maximumLineSearch":4,"allowExactHybridCycle":true});
+        let mut input=json!({"initial":{"coordinates":[1.75],"velocity":[-1.]},"stateScale":[1.,1.],
+            "fixed":[],"steps":[step]});
+        let output=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(output["method"],"exact-hybrid-cycle-replay");
+        assert_eq!(output["converged"],true);
+        assert_eq!(output["final"],input["initial"]);
+        let cells=output["frames"][0]["segmentFrames"].as_array().unwrap();
+        assert_eq!(cells.len(),2);
+        assert_eq!(cells[1]["integration"]["discoveredImpactClock"],json!({"numerator":1,"denominator":2}));
+        assert_eq!(cells[1]["integration"]["initialContactImpact"]["actualPostImpactVelocity"],json!([2.]));
+        let mut staged_program=program.clone();staged_program["operation"]=json!("periodic-cycle-stage");
+        let seed=super::super::execute(&staged_program,&input,&mut b,&c).unwrap();
+        input["frontier"]=seed["frontier"].clone();
+        let replay=super::super::execute(&staged_program,&input,&mut b,&c).unwrap();
+        input["frontier"]=replay["frontier"].clone();
+        let completed=super::super::execute(&staged_program,&input,&mut b,&c).unwrap();
+        assert_eq!(completed["solution"],output);
+        input["frontier"]=Value::Null;
+        program["shooting"]["allowExactHybridCycle"]=json!(false);
+        assert!(super::super::execute(&program,&input,&mut b,&c).is_err());
+        program["shooting"]["allowExactHybridCycle"]=json!(true);
+        input["initial"]["coordinates"]=json!([2.75]);
+        let unresolved=super::super::execute(&program,&input,&mut b,&c);
+        assert!(unresolved.as_ref().is_err()||unresolved.unwrap()["converged"]!=true);
+    }
+
+    #[test]
     fn automatic_law_commits_a_terminal_impulse_without_rewriting_the_approach(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
         let (mut inputs,program)=restitution_fixture(false);

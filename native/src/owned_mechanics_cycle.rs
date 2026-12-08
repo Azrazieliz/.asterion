@@ -69,7 +69,7 @@ fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budge
 #[path="owned_mechanics_rotation_seam.rs"]mod rotation_seam;
 #[path="owned_mechanics_multiple_shooting.rs"]mod multiple_shooting;
 
-struct Schedule<'a>{program:&'a Value,steps:&'a[Value],inputs:&'a Value,n:usize,scale:&'a[f64],fixed:Vec<(usize,f64)>,start_time:f64,clocks:Option<Vec<(f64,f64)>>,windings:rotation_seam::Windings<'a>}
+struct Schedule<'a>{program:&'a Value,steps:&'a[Value],inputs:&'a Value,n:usize,scale:&'a[f64],fixed:Vec<(usize,f64)>,start_time:f64,clocks:Option<Vec<(f64,f64)>>,hybrid:bool,windings:rotation_seam::Windings<'a>}
 impl Schedule<'_>{
     fn single(&self,sample:usize,current:&[f64],time:f64,retain:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,f64)>{
         b.charge(1,c)?;
@@ -84,7 +84,10 @@ impl Schedule<'_>{
         if input.get("forceScale").is_none(){if let Some(source)=self.inputs.get("forceScale"){input["forceScale"]=copy(source,b,c)?;}}
         let dt=real(&input["dt"])?;if self.clocks.as_ref().is_some_and(|clocks|clocks[sample].1!=dt){return Err("E_CLOCK: numerical step differs from the actual rational source interval".into());}
         let next=actual_time+dt;if dt<=0.||!next.is_finite()||next<=actual_time{return Err("E_CLOCK: representable increasing actual cycle time".into());}
-        let response=if retain{integration::step(self.program,&input,b,c)?}else{integration::trial(self.program,&input,b,c)?};
+        let response=if self.hybrid&&super::optional(&input,"discoverContactImpact").is_some(){
+            if !retain{return Err("E_INVARIANT: exact hybrid cycle cannot substitute an unverified trial for an event flight".into());}
+            super::affine_impact::solve(self.program,&input,b,c)?
+        }else if retain{integration::step(self.program,&input,b,c)?}else{integration::trial(self.program,&input,b,c)?};
         Ok((response,next))
     }
     fn integrate(&self,state:&[f64],retain:bool,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<Value>,bool)>{
@@ -148,13 +151,19 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
     b.reserve(bytes(variables,8)?)?;let mut initial=Vec::new();initial.try_reserve_exact(variables)?;
     for key in ["coordinates","velocity"]{let source=inputs["initial"][key].as_array().filter(|rows|rows.len()==n).ok_or("E_TYPE: actual periodic phase-space extent")?;for item in source{initial.push(real(item)?);}}
     let steps=inputs["steps"].as_array().filter(|steps|!steps.is_empty()).ok_or("E_TYPE: actual complete cycle schedule")?;
+    let settings=&program["shooting"];
+    let mut hybrid=false;
     for step in steps{
         b.charge(4,c)?;
-        if super::optional(step,"initialContactImpact").is_some()||super::optional(step,"discoverContactImpact").is_some(){
+        if super::optional(step,"initialContactImpact").is_some()||super::optional(step,"contactImpactBoundary").is_some(){
             return Err("E_SCOPE: one-shot normal impulses cannot enter repeating native shooting".into());
         }
+        hybrid|=super::optional(step,"discoverContactImpact").is_some();
     }
-    let settings=&program["shooting"];let tolerance=real(&settings["residualTolerance"])?;let difference=real(&settings["differenceStep"])?;
+    if hybrid&&settings["allowExactHybridCycle"]!=true{
+        return Err("E_SCOPE: exact repeating automatic impact replay needs an explicit native hybrid cycle grant".into());
+    }
+let tolerance=real(&settings["residualTolerance"])?;let difference=real(&settings["differenceStep"])?;
     let pivot=real(&settings["pivotTolerance"])?;let iterations=size(&settings["maximumIterations"])?;let searches=size(&settings["maximumLineSearch"])?;
     if tolerance<=0.||difference<=0.||pivot<=0.||pivot>=1.||iterations==0||searches==0{return Err("E_TYPE: explicit periodic solve policy".into());}
     let scale=vector(&inputs["stateScale"],variables,b)?;if scale.iter().any(|value|*value<=0.){return Err("E_TYPE: positive actual phase-space residual scales".into());}
@@ -172,23 +181,30 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
         }Some(result)
     }else{None};
     let windings=rotation_seam::read(steps,n,program,b,c)?;
-    let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time,clocks,windings};
-    let allow_boundary=multiple_shooting::allowed(settings)?;
+    if hybrid&&(clocks.is_none()||!windings.is_empty()){
+        return Err("E_SCOPE: exact repeating impact replay requires a complete rational clock and Euclidean phase-space seam".into());
+    }
+    let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time,clocks,hybrid,windings};
+    let allow_boundary=multiple_shooting::allowed(settings)?&&!hybrid;
     let trial_steps=super::optional(settings,"maximumTrialStepsPerStage").map(size).transpose()?;
     if trial_steps==Some(0){return Err("E_TYPE: positive native trial step checkpoint budget".into());}
     b.reserve(bytes(iterations,std::mem::size_of::<(usize,f64)>())?)?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
-    let mut finalize=false;
+    let mut finalize=hybrid;
     if staged&&!inputs["frontier"].is_null(){
         let frontier=&inputs["frontier"];
         if frontier["schema"]!="asterion.native-periodic-shooting-frontier/1"{return Err("E_TYPE: actual periodic frontier".into());}
         finalize=frontier["finalize"].as_bool().ok_or("E_TYPE: explicit periodic final replay decision")?;
-        let rows=frontier["trace"].as_array().filter(|v|v.len()<=iterations&&(!v.is_empty()||
+        let rows=frontier["trace"].as_array().filter(|v|v.len()<=iterations&&(hybrid||!v.is_empty()||
             trial_steps.is_some()&&!frontier["newton"].is_null()&&!finalize))
             .ok_or("E_TYPE: bounded periodic iteration history")?;
         if !frontier["newton"].is_null()&&(finalize||trial_steps.is_none()||!frontier["replay"].is_null()){
             return Err("E_SCOPE: unfinished native Newton checkpoint cannot masquerade as final replay".into());
         }
         if rows.len()==iterations&&!finalize{return Err("E_SCOPE: periodic iteration grant exhausted".into());}
+        if hybrid&&(!finalize||!rows.is_empty()||!frontier["newton"].is_null()||
+            !frontier["multipleShooting"].is_null()||!frontier["multipleShootingFrontier"].is_null()){
+            return Err("E_BINDING: exact hybrid replay cannot restore a smooth Newton frontier".into());
+        }
         for (index,row) in rows.iter().enumerate(){
             b.charge(4,c)?;
             if size(&row["iteration"])?!=index{return Err("E_SCOPE: exact ordered periodic iteration history".into());}
@@ -197,7 +213,21 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
             trace.push((index,residual));
         }
         let candidate=frontier["candidateBits"].as_array().filter(|v|v.len()==variables).ok_or("E_SHAPE: exact retained periodic phase space")?;
-        for (i,value) in candidate.iter().enumerate(){b.charge(16,c)?;initial[i]=exact_float(value)?;}
+        for (i,value) in candidate.iter().enumerate(){
+            b.charge(16,c)?;
+            let decoded=exact_float(value)?;
+            if hybrid&&initial[i].to_bits()!=decoded.to_bits(){
+                return Err("E_BINDING: restored exact hybrid replay changed its native initial phase state".into());
+            }
+            initial[i]=decoded;
+        }
+    }
+    if staged&&hybrid&&inputs["frontier"].is_null(){
+        b.reserve(bytes(variables,96)?.checked_add(8192).ok_or("E_LIMIT: exact hybrid replay frontier")?)?;
+        return Ok(json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
+            "candidateBits":initial.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
+            "trace":[],
+            "finalize":true,"replay":null},"solution":null}));
     }
     if staged&&!finalize{
         if let Some(step_limit)=trial_steps{
@@ -205,7 +235,7 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
         }
     }
     let from=trace.len();
-    let until=if !staged{iterations}else if finalize{from}else{(from+1).min(iterations)};
+    let until=if hybrid{from}else if !staged{iterations}else if finalize{from}else{(from+1).min(iterations)};
     let matrix_count=variables.checked_mul(variables).ok_or("E_LIMIT: periodic Jacobian extent")?;
     for iteration in from..until{let before=b.live_bytes;
         let updated=(||->Result<Option<Vec<f64>>>{
@@ -315,6 +345,10 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
         let error=schedule.phase_error(&initial,&current,b,c)?;
         let converged=frames.iter().all(|frame|frame["converged"]==true);
         (current,frames,converged,error)
+    }else if hybrid{
+        let (returned,frames,converged)=schedule.integrate(&initial,true,b,c)?;
+        let error=schedule.phase_error(&initial,&returned,b,c)?;
+        (returned,frames,converged,error)
     }else{
         let error=schedule.residual(&initial,b,c)?;
         let (returned,frames,converged)=schedule.integrate(&initial,true,b,c)?;
@@ -334,7 +368,10 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
         Some(rotation_seam::witness(&schedule.windings,&initial,&final_state,&scale,tolerance,b,c)?)
     };
     let maximum=closure.iter().map(|value|value.abs()).fold(0.,f64::max).max(winding.as_ref().map_or(0.,|(bound,_)|*bound));
-    let converged=steps_converged&&shooting_maximum<=tolerance&&maximum<=tolerance;
+    let hybrid_seam=!hybrid||history.last().is_some_and(|last|last["integration"]["terminalContactImpact"].is_null())
+        &&initial.iter().zip(&final_state).all(|(a,z)|a.to_bits()==z.to_bits())
+        &&schedule.fixed.iter().all(|&(index,value)|initial[index]==value);
+    let converged=steps_converged&&shooting_maximum<=tolerance&&maximum<=tolerance&&hybrid_seam;
     b.reserve(bytes(variables,256)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual periodic result")?)?;
     let force_complete=history.iter().all(|frame|frame["forceVerification"]["state"]=="converged");
     let continuous_state=if program.get("continuous").is_none(){"not-requested"}else if history.iter().all(|frame|frame["continuousVerification"]["state"]=="proved"){"proved"}
@@ -343,11 +380,15 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
         "converged":converged,"maximumScaledClosureResidual":maximum,"scaledClosureResidual":closure,
         "maximumScaledShootingResidual":shooting_maximum,"scaledShootingResidual":error,
         "trace":trace.iter().map(|(iteration,maximum)|json!({"iteration":iteration,"maximumScaledShootingResidual":maximum})).collect::<Vec<_>>(),"frames":history,
-        "method":if boundary_receipt.is_null(){"nonlinear-periodic-shooting"}else{"bounded-multiple-shooting-then-actual-coupled-replay"},
+        "method":if hybrid{"exact-hybrid-cycle-replay"}else if boundary_receipt.is_null(){"nonlinear-periodic-shooting"}else{"bounded-multiple-shooting-then-actual-coupled-replay"},
         "endpointBlending":false,"empiricalAcceptance":"pending",
         "forceVerification":{"state":if force_complete{"converged"}else{"unresolved"},"scope":"every-retained-actual-substep","integrationTruncationErrorBounded":false},
         "continuousVerification":{"schema":"asterion.mechanical-cycle-continuous-verification/1","state":continuous_state,
             "scope":"every-retained-actual-substep","certificateLocation":"frames/*/continuousVerification","empiricalAcceptance":"pending"}});
+    if hybrid{
+        output["continuousVerification"]["hybridSeam"]=json!({"state":if hybrid_seam{"exact-same-native-phase"}else{"unresolved"},
+            "interiorImpactReplayEnabled":true,"terminalSeamJumpAllowed":false,"smoothNewtonTrialsUsed":false});
+    }
     if let Some((_,witness))=winding{output["continuousVerification"]["liftedRotationSeam"]=witness;}
     if !boundary_receipt.is_null(){output["continuousVerification"]["multipleShooting"]=boundary_receipt;}
     if staged{Ok(json!({"state":"completed","frontier":null,"solution":output}))}else{Ok(output)}

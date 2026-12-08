@@ -212,6 +212,21 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
         }
         Ok(true)
     };
+    // A repeating track may have actual interior impulses only when
+    // the retained cyclic solver replays every cell and its seam closes
+    // on the same native state without a boundary jump.
+    let closure=&timeline["closure"];
+    let hybrid=timeline["periodic"]==true&&closure["method"]=="exact-hybrid-cycle-replay";
+    if hybrid{
+        let last=states.last().ok_or("E_BINDING: actual final hybrid phase state")?;
+        if closure["converged"]!=true||closure["continuousVerification"]["state"]!="proved"
+            ||closure["continuousVerification"]["hybridSeam"]["state"]!="exact-same-native-phase"
+            ||!match_vectors(&states[0]["coordinates"],&last["coordinates"],b)?
+            ||!match_vectors(&states[0]["velocity"],&last["velocity"],b)?
+            ||last.get("outgoingVelocity").is_some(){
+            return Err("E_BINDING: repeating native impact track requires exact phase closure and no seam impulse".into());
+        }
+    }
     let impact=&timeline["initialContactImpact"];
     let recorded=&certified[0]["integration"]["initialContactImpact"];
     if impact!=recorded{return Err("E_BINDING: the rendered trajectory must preserve the actual solved initial impact witness".into());}
@@ -276,7 +291,7 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
         if !terminal_impulse.is_null(){
             let incoming=&integration["discoveredImpactSourceClock"];
             let window=&integration["affineDiscoveryOriginalWindow"];
-            if timeline["periodic"]==true||terminal_impulse["terminalFlightBoundary"]!=true
+            if (timeline["periodic"]==true&&(!hybrid||index+1==segments.len()))||terminal_impulse["terminalFlightBoundary"]!=true
                 ||terminal_impulse["trajectoryStartsWithPostImpactState"]!=false
                 ||terminal_impulse["state"]!="independently-observed-native-initial-normal-impulse"
                 ||incoming!=&segment["sourceClock"]||window["units"]!="s"
@@ -303,7 +318,7 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
             }
             let boundary_impulse=if previous_terminal.is_null(){source_impulse}else{previous_terminal};
             if let Some(outgoing)=outgoing{
-                if timeline["periodic"]==true||boundary_impulse["state"]!="independently-observed-native-initial-normal-impulse"
+                if (timeline["periodic"]==true&&!hybrid)||boundary_impulse["state"]!="independently-observed-native-initial-normal-impulse"
                     ||!same_rational(&boundary_impulse["originalClock"],&times[index])?
                     ||!match_vectors(&boundary_impulse["actualPostImpactVelocity"],outgoing,b)?
                     ||!match_vectors(&boundary_impulse["originalVelocity"],&states[index]["velocity"],b)?{
