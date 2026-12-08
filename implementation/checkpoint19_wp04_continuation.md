@@ -1907,6 +1907,15 @@ continuation. No other branch is merged or changed.
   timed hard-contact adaptation remain open. Future source
   fixtures were not executed.
 
+- Variable spatial action graphs now bind explicit per-action
+  visibility to the actual actor or target material point, exact
+  action window, native perspective camera, and independently
+  enumerated moving occluders. A successful distance predicate
+  alone cannot pass a hidden action. This supplies real geometric
+  evidence to the same candidate correction gate without claiming
+  transparency or final pixel visibility. Future source fixtures
+  were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

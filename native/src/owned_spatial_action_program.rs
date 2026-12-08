@@ -2,7 +2,7 @@
 //! program can repeat actions or observe different contacts concurrently;
 //! they are verified on the same actual native mechanical trajectory.
 use super::{anchor,boundary,bytes,clock_projection,controls,distance_json,nonlinear,norm2,observe_transformed_segment,prove,relative,
-    shape,threshold,Gate,Budget,Range,Result,Value,ZERO};
+    shape,threshold,visibility,Gate,Budget,Range,Result,Value,ZERO};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 struct Plan<'a>{actions:&'a[Value],precedence:&'a[Value]}
@@ -18,8 +18,10 @@ fn plan(value:&Value,maximum:usize)->Result<Plan<'_>>{
     Ok(Plan{actions,precedence})
 }
 fn window(action:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(usize,usize)>{
-    if !(shape(action,&["id","kind","actor","target","window","distance"])||
-        shape(action,&["id","kind","actor","target","window","distance","solverConstraint"]))||action["id"].as_str().is_none_or(str::is_empty)
+    let required=["id","kind","actor","target","window","distance"];
+    let actual=action.as_object().ok_or("E_TYPE: actual typed spatial action window")?;
+    if !required.iter().all(|key|actual.contains_key(*key))||actual.keys().any(|key|
+        !required.contains(&key.as_str())&&!matches!(key.as_str(),"solverConstraint"|"visibility"))||action["id"].as_str().is_none_or(str::is_empty)
         ||!shape(&action["window"],&["start","end"])||!shape(&action["distance"],&["nearMetres","farMetres"]){
         return Err("E_TYPE: actual typed spatial action, bound material anchors and exact window".into());
     }
@@ -59,7 +61,7 @@ pub(super) fn extent(value:&Value,times:&[Value],maximum:usize,b:&mut Budget,c:&
     Ok((start,end))
 }
 pub(super) fn observe(value:&Value,geometry:&Value,times:&[Value],states:&[Value],cubic:bool,depth:u32,min:f64,maximum:usize,
-    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    program:&Value,view:&Value,viewport:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         let Plan{actions,precedence}=plan(value,maximum)?;
@@ -119,8 +121,14 @@ pub(super) fn observe(value:&Value,geometry:&Value,times:&[Value],states:&[Value
                 Gate::Hold=>first.high<band.near.low&&last.high<band.near.low,
                 Gate::Clear=>first.low>band.far.high&&last.low>band.far.high,
             };
-            complete&=endpoints&&covered;
-            let proof=json!({"id":request["id"],"kind":kind,"state":if endpoints&&covered{"proved"}else{"unresolved"},
+            let visibility=request.get("visibility").filter(|v|!v.is_null()).map(|scope|->Result<Value>{
+                let bound=visibility::Scope::read_action(scope,request,&a,&z,geometry,view,viewport,b,c)?;
+                visibility::observe(&bound,geometry,times,states,start,end,cubic,program,depth,min,maximum,b,c)
+            }).transpose()?;
+            let proved=endpoints&&covered&&visibility.as_ref().is_none_or(|value|value["complete"]==true);
+            complete&=proved;
+            let proof=json!({"id":request["id"],"kind":kind,"state":if proved{"proved"}else{"unresolved"},
+                "geometricVisibility":visibility,
                 "clock":{"start":&times[start],"end":&times[end],"units":"s"},"solverIntervals":end-start,
                 "visitedSubcells":visited,"endpointsProved":endpoints,"fullIntervalPredicateProved":covered,
                 "startDistanceSquaredMetres":distance_json(first),"endDistanceSquaredMetres":distance_json(last)});
@@ -134,4 +142,44 @@ pub(super) fn observe(value:&Value,geometry:&Value,times:&[Value],states:&[Value
     b.live_bytes=baseline;
     if let Ok(value)=&result{let retained=super::super::held(value,b,c)?;b.reserve(retained)?;}
     result
+}
+
+#[cfg(test)]
+mod fixtures{
+    use super::*;
+    #[test]
+    fn variable_action_does_not_pass_when_its_actual_bound_subject_is_occluded()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let point=|position|json!({"position":position});
+        let mut points=[
+            point([-0.5,-0.5,0.]),point([0.5,-0.5,0.]),point([0.,0.5,0.]),
+            point([0.75,-0.3,0.]),point([1.25,-0.3,0.]),point([1.,0.2,0.]),
+            point([10.,-1.,1.]),point([12.,-1.,1.]),point([11.,1.,1.])];
+        let model=|points:&[Value]|json!({"vertices":points,"triangles":[
+            {"source":{"component":"subject","triangle":0},"vertices":[0,1,2]},
+            {"source":{"component":"target","triangle":0},"vertices":[3,4,5]},
+            {"source":{"component":"obstruction","triangle":0},"vertices":[6,7,8]}]});
+        let view=json!({"camera":{"projection":"perspective","position":[0.,0.,2.],"target":[0.,0.,0.],
+            "up":[0.,1.,0.],"verticalFovDegrees":60.,"near":0.1,"far":10.}});
+        let extent=json!([128,128]);
+        let time=|n|json!({"numerator":n,"denominator":1});
+        let anchor=|name|json!({"component":name,"triangle":0,"weights":[1,1,2],"denominator":4});
+        let rule=json!({"schema":"asterion.spatial-anchor-action-program/1","id":"visible-contact-study","precedence":[],"actions":[
+            {"id":"near-subject","kind":"hold","actor":anchor("subject"),"target":anchor("target"),
+                "window":{"start":time(0),"end":time(1)},"distance":{"nearMetres":2.,"farMetres":3.},
+                "visibility":{"schema":"asterion.native-spatial-action-visibility/1","subject":"actor",
+                    "minimumScreenMarginPixels":1.,"maximumTriangles":3}}]});
+        let states=[json!({"coordinates":[0.],"velocity":[0.]}),json!({"coordinates":[0.],"velocity":[0.]})];
+        let times=[time(0),time(1)];
+        let program=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":16});
+        let proof=observe(&rule,&model(&points),&times,&states,false,12,0.001,32,&program,&view,&extent,&mut b,&c)?;
+        assert_eq!(proof["complete"],true);
+        assert_eq!(proof["observed"][0]["geometricVisibility"]["independentTriangleUniverse"],3);
+        points[6]=point([-1.,-1.,1.]);points[7]=point([1.,-1.,1.]);points[8]=point([0.,1.,1.]);
+        let denied=observe(&rule,&model(&points),&times,&states,false,12,0.001,32,&program,&view,&extent,&mut b,&c)?;
+        assert_eq!(denied["complete"],false);
+        assert_eq!(denied["observed"][0]["fullIntervalPredicateProved"],true);
+        assert_eq!(denied["observed"][0]["geometricVisibility"]["intervals"][0]["observedGeometricSegmentObstruction"],true);
+        Ok(())
+    }
 }

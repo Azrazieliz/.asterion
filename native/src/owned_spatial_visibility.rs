@@ -11,7 +11,7 @@ fn sub(a:Point,z:Point)->Point{std::array::from_fn(|i|a[i].sub(z[i]))}
 fn dot(a:Point,z:Point)->Range{a.into_iter().zip(z).fold(ZERO,|sum,(a,z)|sum.add(a.mul(z)))}
 fn cross(a:Point,z:Point)->Point{std::array::from_fn(|i|a[(i+1)%3].mul(z[(i+2)%3]).sub(a[(i+2)%3].mul(z[(i+1)%3])))}
 
-struct Scope<'a>{camera:EventPerspective,subject:&'a Value,chosen:&'a Anchor<'a>,phases:BTreeSet<&'a str>,margin:f64,triangles:Vec<[usize;3]>,target:usize}
+pub(super) struct Scope<'a>{camera:EventPerspective,subject:&'a Value,chosen:&'a Anchor<'a>,phases:BTreeSet<&'a str>,margin:f64,triangles:Vec<[usize;3]>,target:usize}
 impl<'a> Scope<'a>{
     pub(super) fn read(scope:&'a Value,request:&'a Value,actor:&'a Anchor<'a>,target:&'a Anchor<'a>,recovery:&'a Anchor<'a>,geometry:&Value,
         view:&Value,extent:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
@@ -23,18 +23,34 @@ impl<'a> Scope<'a>{
             Some("actor")=>(&request["actor"],actor),Some("target")=>(&request["target"],target),Some("recoveryAnchor")=>(&request["recoveryAnchor"],recovery),
             _=>return Err("E_SCOPE: visibility must name an actual bound event material point".into()),
         };
-        if chosen.weights.iter().any(|v|!v.defined||v.low<=0.){
-            return Err("E_SCOPE: continuous visible anchor must lie strictly inside its actual oriented face".into());
-        }
-        let camera=event_perspective(view,extent)?;
-        let margin=real(&scope["minimumScreenMarginPixels"])?;
-        if margin<=0.||margin>=0.5*camera.width.min(camera.height){return Err("E_SCOPE: positive open viewport margin for continuous visibility".into());}
         let mut phases=BTreeSet::new();
         for row in scope["phases"].as_array().filter(|v|!v.is_empty()&&v.len()<=5).ok_or("E_SCOPE: actual visibility event phases")?{
             b.charge(4,c)?;b.reserve(64)?;
             let phase=row.as_str().filter(|v|super::PHASES.contains(v)).ok_or("E_SCOPE: visibility phase is not an enrolled event phase")?;
             if !phases.insert(phase){return Err("E_SCOPE: repeated active visibility phase".into());}
         }
+        Self::bind(scope,subject,chosen,phases,geometry,view,extent,b,c)
+    }
+    pub(super) fn read_action(scope:&Value,request:&'a Value,actor:&'a Anchor<'a>,target:&'a Anchor<'a>,geometry:&Value,
+        view:&Value,extent:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if !shape(scope,&["schema","subject","minimumScreenMarginPixels","maximumTriangles"])||
+            scope["schema"]!="asterion.native-spatial-action-visibility/1"{
+            return Err("E_TYPE: actual signed variable spatial action visibility scope".into());
+        }
+        let (subject,chosen)=match scope["subject"].as_str(){
+            Some("actor")=>(&request["actor"],actor),Some("target")=>(&request["target"],target),
+            _=>return Err("E_SCOPE: action visibility must name its actual bound actor or target".into()),
+        };
+        Self::bind(scope,subject,chosen,BTreeSet::new(),geometry,view,extent,b,c)
+    }
+    fn bind(scope:&Value,subject:&'a Value,chosen:&'a Anchor<'a>,phases:BTreeSet<&'a str>,geometry:&Value,
+        view:&Value,extent:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if chosen.weights.iter().any(|v|!v.defined||v.low<=0.){
+            return Err("E_SCOPE: continuous visible anchor must lie strictly inside its actual oriented face".into());
+        }
+        let camera=event_perspective(view,extent)?;
+        let margin=real(&scope["minimumScreenMarginPixels"])?;
+        if margin<=0.||margin>=0.5*camera.width.min(camera.height){return Err("E_SCOPE: positive open viewport margin for continuous visibility".into());}
         let rows=geometry["triangles"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual visibility triangle universe")?;
         if rows.len()>size(&scope["maximumTriangles"])?{return Err("E_BUDGET: actual visibility occluder universe exceeds its signed grant".into());}
         let vertices=geometry["vertices"].as_array().ok_or("E_BINDING: actual visibility position universe")?.len();

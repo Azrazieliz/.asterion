@@ -335,7 +335,8 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
             if previous["id"]==request["id"]{return Err("E_BINDING: duplicate spatial event sequence identifier".into());}
         }
         if request["schema"]=="asterion.spatial-anchor-action-program/1"{
-            results.push(action_program::observe(request,geometry,times,states,cubic,depth,minimum,nodes,program,b,c)?);
+            results.push(action_program::observe(request,geometry,times,states,cubic,depth,minimum,nodes,program,
+                &inputs["view"],&inputs["viewport"],b,c)?);
             continue;
         }
         let event_keys=["schema","id","actor","target","recoveryAnchor","targetDistance","recoveryDistance","windows"];
