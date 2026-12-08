@@ -130,12 +130,32 @@ fn single_axis_log(value:&Value)->bool{
         !(v.as_f64()==Some(0.)||v["op"]=="constant"&&v["value"].as_f64()==Some(0.))
     }).count()<=1)
 }
-fn velocity_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'_>,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
+fn angular_speed(q:[Range;4],dq:[Range;4],limit:f64)->Verdict{
+    let (spin,_)=conjugate_product(q,dq);
+    let scaled=norm_sq(spin).mul(Range::exact(4.));
+    // The physical speed of the normalized representative is
+    // 2 ||Im(conjugate(q)*dq)|| / ||q||².
+    let bound=Range::exact(limit).square().mul(norm_sq(q).square());
+    inside(scaled.sub(bound),f64::NEG_INFINITY,0.)
+}
+fn observed_rotation_rate(raw:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<([Range;4],[Range;4])>>{
+    let row=raw.as_array().filter(|v|v.len()==4).ok_or("E_TYPE: actual normalized rotation derivative expressions")?;
+    let mut q=[Range::exact(0.);4];let mut dq=q;
+    for (i,term) in row.iter().enumerate(){
+        let(value,rate)=super::interval::evaluate_with_rate(term,state,acceleration,program,b,c)?;
+        if !value.defined||!rate.defined{return Ok(None);}
+        q[i]=value;dq[i]=rate;
+    }
+    Ok(Some((q,dq)))
+}
+fn velocity_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
     let mut verdict=Verdict::Proved;
     if !envelope["maximumAngularSpeedRadiansPerSecond"].is_null(){
         let limit=real(&envelope["maximumAngularSpeedRadiansPerSecond"])?;
         if limit<=0.{return Err("E_TYPE: positive authored angular joint rate".into());}
-        let result=if !joint["rotationLog"].is_null(){
+        let mut result=if !joint["rotationLog"].is_null(){
             if let Some(rate)=source_derivatives::<3>(&joint["rotationLog"],state,b,c)?{
                 // The exponential rotation-vector Jacobian never expands
                 // angular speed relative to the chart velocity. Equality
@@ -144,13 +164,13 @@ fn velocity_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'_>,b
                 if bounded==Verdict::Violating&&!single_axis_log(&joint["rotationLog"]){Verdict::Unresolved}else{bounded}
             }else{Verdict::Unresolved}
         }else if let Some(dq)=source_derivatives::<4>(&joint["rawRotation"],state,b,c)?{
-            let (spin,_)=conjugate_product(q,dq);
-            let scaled=norm_sq(spin).mul(Range::exact(4.));
-            // Normalization derivative removes the radial quaternion
-            // component. The physical speed is 2 ||Im(q* dq)|| / ||q||².
-            let bound=Range::exact(limit).square().mul(norm_sq(q).square());
-            inside(scaled.sub(bound),f64::NEG_INFINITY,0.)
+            angular_speed(q,dq,limit)
         }else{Verdict::Unresolved};
+        if result==Verdict::Unresolved{
+            if let Some((q,dq))=observed_rotation_rate(&joint["rawRotation"],state,acceleration,program,b,c)?{
+                result=angular_speed(q,dq,limit);
+            }
+        }
         verdict=verdict.add(result);
     }
     if !envelope["maximumTranslationSpeedMetresPerSecond"].is_null(){
@@ -183,10 +203,18 @@ fn acceleration_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'
         let limit=real(&envelope["maximumAngularAccelerationRadiansPerSecondSquared"])?;
         if limit<=0.{return Err("E_TYPE: positive authored joint angular acceleration".into());}
         let bounded=if !joint["rotationLog"].is_null(){
+            let acceleration=source_derivatives::<3>(&joint["rotationLog"],&second,b,c)?;
             if single_axis_log(&joint["rotationLog"]){
-                if let Some(rate)=source_derivatives::<3>(&joint["rotationLog"],&second,b,c)?{
+                if let Some(rate)=acceleration{
                     inside(norm_sq(rate).sub(Range::exact(limit).square()),f64::NEG_INFINITY,0.)
                 }else{Verdict::Unresolved}
+            }else if let(Some(dq),Some(ddq))=(source_derivatives::<3>(&joint["rotationLog"],state,b,c)?,acceleration){
+                // J(r) is an average of unitary 3D rotations
+                // exp(-s [r]x), 0<=s<=1. Duhamel gives
+                // ||dJ/dt|| <= (integral s ds) ||r'||. This proves an
+                // upper bound, not a violation when that bound is loose.
+                let upper=super::interval::sqrt_range(norm_sq(ddq),b,c)?.add(norm_sq(dq).mul(Range::exact(0.5)));
+                if upper.defined&&upper.high<=limit{Verdict::Proved}else{Verdict::Unresolved}
             }else{Verdict::Unresolved}
         }else{
             let velocity=source_derivatives::<4>(&joint["rawRotation"],state,b,c)?;
@@ -255,7 +283,7 @@ fn evaluate_joint(joint:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Res
         }
         if !envelope["swingTwist"].is_null(){result=result.add(swing_twist(&envelope["swingTwist"],quaternion,b,c)?);}
         if !envelope["ellipticalSwing"].is_null(){result=result.add(elliptical_swing(&envelope["ellipticalSwing"],quaternion,b,c)?);}
-        result=result.add(velocity_envelope(envelope,joint,quaternion,state,b,c)?);
+        result=result.add(velocity_envelope(envelope,joint,quaternion,state,acceleration,program,b,c)?);
         result=result.add(acceleration_envelope(envelope,joint,quaternion,state,acceleration,b,c)?);
     }
     if !joint["hingeLimits"].is_null(){
@@ -411,6 +439,20 @@ mod anatomical_envelope_tests{
         assert_eq!(verify(&program,&inputs,&outside,0.,&mut b,&c).unwrap().unwrap()["state"],"violating");
     }
     #[test]
+    fn generalized_chart_acceleration_bound_cannot_turn_an_inconclusive_upper_bound_into_violation(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let coordinate=|_:usize|Ok(Range::exact(0.));
+        let velocity=|_:usize|Ok(Range::exact(0.25));
+        let acceleration=|_:usize|Ok(Range::exact(0.125));
+        let state=State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(0.))};
+        let joint=json!({"rotationLog":[{"op":"coordinate","index":0},{"op":"coordinate","index":1},0.]});
+        let q=[Range::exact(0.),Range::exact(0.),Range::exact(0.),Range::exact(1.)];
+        let high=json!({"maximumAngularAccelerationRadiansPerSecondSquared":0.3});
+        let low=json!({"maximumAngularAccelerationRadiansPerSecondSquared":0.1});
+        assert!(acceleration_envelope(&high,&joint,q,&state,&acceleration,&mut b,&c).unwrap()==Verdict::Proved);
+        assert!(acceleration_envelope(&low,&joint,q,&state,&acceleration,&mut b,&c).unwrap()==Verdict::Unresolved);
+    }
+    #[test]
     fn relative_swing_and_twist_are_independently_admitted_and_quaternion_sign_invariant(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
         let profile=json!({"referenceQuaternion":[0.,0.,0.,1.],"axisInReferenceFrame":[0.,0.,1.],
@@ -447,8 +489,10 @@ mod wp04_directional_joint_source_tests{
             "translation":[{"op":"coordinate","index":4},0,0]});
         let q=[0.,0.,0.,1.].map(Range::exact);
         let mut envelope=json!({"maximumAngularSpeedRadiansPerSecond":2.01,"maximumTranslationSpeedMetresPerSecond":3.01});
-        assert!(velocity_envelope(&envelope,&joint,q,&state,&mut b,&c).unwrap()==Verdict::Proved);
+        assert!(velocity_envelope(&envelope,&joint,q,&state,&|_|Ok(Range::exact(0.)),
+            &json!({"maximumExpressionNodes":64,"maximumExpressionDepth":8}),&mut b,&c).unwrap()==Verdict::Proved);
         envelope["maximumAngularSpeedRadiansPerSecond"]=json!(1.99);
-        assert!(velocity_envelope(&envelope,&joint,q,&state,&mut b,&c).unwrap()==Verdict::Violating);
+        assert!(velocity_envelope(&envelope,&joint,q,&state,&|_|Ok(Range::exact(0.)),
+            &json!({"maximumExpressionNodes":64,"maximumExpressionDepth":8}),&mut b,&c).unwrap()==Verdict::Violating);
     }
 }

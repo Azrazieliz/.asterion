@@ -1324,6 +1324,12 @@ continuation. No other branch is merged or changed.
   cubic proxy. Singular or unsupported branches remain unresolved.
   Future transformed-anchor fixtures not executed.
 
+- E04 now also bounds general local rotation-chart acceleration from
+  actual vector velocity/acceleration and the exponential-map Jacobian.
+  If a speed bound is inconclusive, supported actual normalized rotation
+  expressions are independently differentiated. A loose upper bound
+  never becomes a reported violation. Future joint fixtures not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
