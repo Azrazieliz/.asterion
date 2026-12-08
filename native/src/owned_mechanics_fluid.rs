@@ -37,21 +37,37 @@ fn bed_interface(a:State,z:State,beds:[f64;2],g:f64,floor:f64)->Result<[State;2]
     if beds[0]==beds[1]{let flux=interface(a,z,g,floor)?;return Ok([flux;2]);}
     let crown=beds[0].max(beds[1]);
     let recover=|q:State,bed:f64|->Result<State>{
-        if q[0]==0.{primitive(q,g,floor)?;return Ok(q);}
+        primitive(q,g,floor)?;
+        if q[0]==0.{return Ok(q);}
         let h=(q[0]+(bed-crown)).max(0.);
         let scale=h/q[0];
         let values=[h,q[1]*scale,q[2]*scale];
-        primitive(values,g,floor)?;
+        // The wet-cell storage floor is not a lower bound on an
+        // interface's hydrostatically reconstructed fluid depth.
+        primitive(values,g,0.)?;
         Ok(values)
     };
     let left=recover(a,beds[0])?;let right=recover(z,beds[1])?;
-    let common=interface(left,right,g,floor)?;
+    let common=interface(left,right,g,0.)?;
     let mut side=[common;2];
     side[0][1]+=0.5*g*(a[0]*a[0]-left[0]*left[0]);
     side[1][1]+=0.5*g*(z[0]*z[0]-right[0]*right[0]);
     if side.iter().flatten().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual hydrostatic bed pressure split".into());}
     Ok(side)
 }
+/// Exact constant-drive linear drag source update at the current
+/// finite-volume substep, avoiding the cancellation in 1 - exp(-x).
+fn source_integral(drag:f64,dt:f64)->Result<(f64,f64)>{
+    let product=drag*dt;
+    if !product.is_finite()||product<0.||!dt.is_finite()||dt<=0.{
+        return Err("E_NUMERIC: actual liquid drive-and-drag clock".into());
+    }
+    let attenuation=libm::exp(-product);
+    let impulse=if product==0.{dt}else{-libm::expm1(-product)/drag};
+    if !impulse.is_finite()||impulse<=0.{return Err("E_NUMERIC: actual liquid impulse duration".into());}
+    Ok((attenuation,impulse))
+}
+
 fn reflect(mut value:State)->State{value[1]=-value[1];value}
 fn ledger(values:&[State],area:f64,b:&mut Budget,c:&AtomicBool)->Result<[interval::Range;2]>{
     let mut result=[interval::Range::exact(0.);2];
@@ -121,11 +137,11 @@ fn integrate(initial:&[State],bed:&[f64],clock:&[Value],max_steps:usize,config:&
             flux[cells]=if periodic{flux[0]}else{
                 let mut f=interface(water[cells-1],reflect(water[cells-1]),gravity,depth_floor)?;f[0]=0.;f[2]=0.;[f;2]
             };
-            let ratio=dt/dx;let attenuation=libm::exp(-drag*dt);
+            let ratio=dt/dx;let (attenuation,impulse)=source_integral(drag,dt)?;
             for i in 0..cells{
                 b.charge(96,c)?;
                 let mut next=std::array::from_fn(|k|water[i][k]+ratio*(flux[i][1][k]-flux[i+1][0][k]));
-                next[1]=attenuation*next[1]+dt*driver*next[0];
+                next[1]=attenuation*next[1]+(impulse*driver)*next[0];
                 primitive(next,gravity,depth_floor)?;
                 updated[i]=next;
             }
@@ -501,6 +517,31 @@ mod future_liquid_source_fixtures{
         assert!(after[1][0]>0.&&after[1][2]>0.);
         let sampled=wetness_material_channels(&config,&json!(before),&frames,&clock,&mut b,&c).unwrap();
         assert_eq!(sampled["channels"][1]["values"],json!([[0.],[1.]]));
+    }
+
+    #[test]
+    fn almost_exposed_wet_bed_is_balanced_with_no_mistaken_storage_floor(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<24);
+        let config=json!({"boundary":"reflecting","minimumDepthMetres":0.0625,"cellLengthMetres":1.,"channelWidthMetres":1.,
+            "gravityMetresPerSecondSquared":8.,"linearDragPerSecond":0.,"maximumVolumeResidualCubicMetres":1e-8,
+            "maximumTracerResidualCubicMetres":1e-8,"courantLimit":0.4,"accelerationMetresPerSecondSquared":[0.]});
+        // Stored cells are wet; also verify a face reconstruction can
+        // become dry across a sealed topographic discontinuity.
+        let flux=bed_interface([0.125,0.,0.01],[0.0625,0.,0.01],[0.,0.25],8.,0.0625).unwrap();
+        assert_eq!(flux[0][0],flux[1][0]);
+        assert_eq!(flux[0][2],flux[1][2]);
+        let before=[[0.25,0.,0.],[0.0625,0.,0.],[0.125,0.,0.]];
+        let clock=[json!({"numerator":0,"denominator":1}),json!({"numerator":1,"denominator":32})];
+        let (_,after,_,_)=integrate(&before,&[0.,0.1875,0.125],&clock,32,&config,&mut b,&c).unwrap();
+        assert_eq!(after,before);
+    }
+
+    #[test]
+    fn exact_constant_drive_matches_the_terminal_drift_with_drag(){
+        let (attenuation,impulse)=source_integral(2.,0.5).unwrap();
+        assert!((attenuation*3.+impulse*6.-3.).abs()<1e-14);
+        assert!((source_integral(1e-30,0.5).unwrap().1-0.5).abs()<1e-14);
+        assert_eq!(source_integral(0.,0.5).unwrap(),(1.,0.5));
     }
 
 }

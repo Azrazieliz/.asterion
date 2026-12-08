@@ -336,9 +336,17 @@ def realization_functions(namespace,plan,entries):
         compare("eq",get(motion,"/initialContactImpact",None),const(None)),
         compare("eq",get(motion,"/potentialExpression",None),const(None)),
         compare("eq",get(motion,"/potentialRoot",None),const(None)),
+        compare("eq",get(motion,"/massMatrix",None),const(None)),
+        compare("eq",length(get(motion,"/fixed",[])),const(0)),
         all_(get(motion,"/bindings"),"binding",and_(compare("eq",get(var("binding"),"/kind"),const("component")),
             compare("eq",get(var("binding"),"/unit"),const("m")))),
-        all_(get(motion,"/steps"),"step",all_(get(var("step"),"/forces"),"force",compare("eq",var("force"),const(0.))))),
+        all_(get(motion,"/steps"),"step",and_(
+            compare("eq",get(var("step"),"/damping"),const(0.)),
+            compare("eq",get(var("step"),"/forceRoots",None),const(None)),
+            compare("eq",get(var("step"),"/forceExpressions",None),const(None)),
+            compare("eq",get(var("step"),"/boundaryContactImpact",None),const(None)),
+            compare("eq",get(var("step"),"/discoverContactImpact",None),const(None)),
+            all_(get(var("step"),"/forces"),"force",compare("eq",var("force"),const(0.)))))),
         liquid_native,"independent-direct-liquid-transport-cannot-conflict-with-other-authored-force-or-contact-authority")
     functions["motion.liquid-solution"] = function(["motion","sources","prepared"],liquid_admission)
     functions["motion.solve"] = function(["scene","motion","sources"],bind([

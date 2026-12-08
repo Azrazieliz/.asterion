@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-08 23:19 UTC)
+## Current source continuation (2026-12-08 23:17 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `319a5eca5e81300789443aca2c51142f8b952c2d`.
+this update: `b39d58686112c2f555fa7e9780435eef534a4c2e`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -2986,3 +2986,16 @@ isotropic/rotated alternatives, cross-azimuth prediction, holdout conflict
 and unauthorized orientation. This is bounded controlled directional
 response; no full BRDF, layered transmission or arbitrary surface texture
 orientation claim. No source fixture was executed.
+
+### Liquid source terms, high bed steps and authority
+
+Both existing finite-volume solvers now distinguish the admissible
+stored cell depth from the nonnegative hydrostatic interface depth. A
+high step no longer rejects a legitimately dry reconstructed interface
+between wet stored cells. The drag/drive source split now uses its
+analytic semigroup on each actual clock interval instead of adding an
+undamped full-interval impulse after exponential drag. The E04 producer
+also refuses an authored generalized force, damping, fixed coordinate,
+metric field or impact that its separate fluid solver cannot apply;
+previously some of those channels could be ignored. This does not
+qualify general interaction or resume inside an ongoing fluid pass.

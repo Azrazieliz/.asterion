@@ -302,13 +302,13 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                         }
                         zflux[rows*columns+col]=if wrapped{zflux[col]}else{wall(water[last],bed[last],1,true,gravity,floor)?};
                     }
-                    let attenuation=libm::exp(-drag*dt);
+                    let (attenuation,impulse)=source_integral(drag,dt)?;
                     for row in 0..rows{for col in 0..columns{
                         b.charge(160,c)?;
                         let at=row*columns+col;let x=row*(columns+1)+col;
                         let mut q=std::array::from_fn(|k|water[at][k]+dt/dx*(xflux[x][1][k]-xflux[x+1][0][k])+
                             dt/dz*(zflux[at][1][k]-zflux[at+columns][0][k]));
-                        q[1]=attenuation*q[1]+dt*ax*q[0];q[3]=attenuation*q[3]+dt*az*q[0];
+                        q[1]=attenuation*q[1]+(impulse*ax)*q[0];q[3]=attenuation*q[3]+(impulse*az)*q[0];
                         primitive(axis(q,0),gravity,floor)?;primitive(axis(q,1),gravity,floor)?;
                         updated[at]=q;
                     }}
