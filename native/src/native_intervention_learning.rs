@@ -82,8 +82,10 @@ pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value
         .ok_or("E_PENDING: at least two actual operational experiment episodes")?;
     let mut scopes=BTreeMap::<(String,String),Response>::new();
     let mut episodes=BTreeSet::new();
-    let mut assigned_groups=BTreeSet::<String>::new();
-    let mut work_ids=BTreeSet::new();
+    // Retain every admitted observation. Later stages and provenance aliases
+    // are joined into connected work components rather than being dropped:
+    // an adverse observation from a related episode still has evidential force.
+    let mut work_groups=BTreeMap::<String,BTreeSet<String>>::new();
     let mut total=0u64;
     let limit=b.limits.memory_bytes/4;
     for record in records{
@@ -110,10 +112,9 @@ pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value
         let work=operative::digest("intervention-learning-work/v1",&json!({
             "entry":entry,"request":specification["request"],"pins":specification["pins"]
         }))?;
-        if !work_ids.insert(work.clone())||!assigned_groups.is_disjoint(&groups){continue;}
-        assigned_groups.extend(groups.iter().cloned());
+        work_groups.entry(work.clone()).or_default().extend(groups.iter().cloned());
         let Some(population)=stats.pointer("/after/native_state/population").and_then(Value::as_array)else{continue;};
-        let mut local=BTreeMap::<(String,String),(bool,BTreeSet<String>,Value)>::new();
+        let mut local=BTreeMap::<(String,String),(bool,bool,BTreeSet<String>,Value)>::new();
         for candidate in population{
             b.branch()?;
             let Some(discovery)=frontier(candidate)else{continue;};
@@ -122,7 +123,7 @@ pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value
                 b.branch()?;
                 let path=operative::field(row,"path")?;
                 let Some(parameter)=catalog.get(path)else{continue;};
-                if row["scopeMetadataConsistent"]!=true||row["unavailableInterventions"]!=0||
+                if row["declaredMeasurement"]!=false||row["scopeMetadataConsistent"]!=true||row["unavailableInterventions"]!=0||row["numericResponse"]["unknownCoefficients"]!=0||
                     pointer(&candidate["native"],path).and_then(Value::as_f64).is_none(){continue;}
                 let actual_scope=scope(&candidate["native"],path,b)?;
                 // The exact authored role/path is necessary, but it does not
@@ -133,34 +134,57 @@ pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value
                     total=total.checked_add(crate::native_program::value_bytes(&actual_scope,limit,0)?+path.len()as u64+1024)
                         .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: cross-experiment variable frontier")?;
                 }
-                let observation=local.entry(key).or_insert((false,BTreeSet::new(),actual_scope));
-                observation.0|=responds(row);
-                observation.1.insert(lattice.to_owned());
+                let observation=local.entry(key).or_insert((false,false,BTreeSet::new(),actual_scope));
+                let support=responds(row);observation.0|=support;observation.1|=!support;
+                observation.2.insert(lattice.to_owned());
                 b.charge(1,0)?;
                 // Retain the actual declaration, not a learned replacement of
                 // its units, bounds, role, or preconditions.
                 let _=parameter_digest(parameter)?;
             }
         }
-        for((path,scope_key),(positive,lattices,local_scope))in local{
+        for((path,scope_key),(positive,negative,lattices,local_scope))in local{
             b.branch()?;
             let parameter=catalog.get(&path).ok_or("E_INTEGRITY: authored search parameter disappeared")?;
             let row=scopes.entry((path,scope_key)).or_default();
-            if positive{row.positive.insert(work.clone());}else{row.negative.insert(work.clone());}
+            if positive{row.positive.insert(work.clone());}if negative{row.negative.insert(work.clone());}
             row.lattices.extend(lattices);row.groups.extend(groups.iter().cloned());
             row.scopes=Some(local_scope);row.parameter=Some((**parameter).clone());
             total=total.checked_add(256+groups.iter().map(|g|g.len()as u64+64).sum::<u64>())
                 .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: cross-experiment provenance frontier")?;
         }
     }
+    // Deterministic transitive lineage union. Two works sharing any group,
+    // even through a third work, cannot count as independent support.
+    let mut components:Vec<(BTreeSet<String>,BTreeSet<String>)>=Vec::new();
+    for(work,groups)in work_groups{
+        b.branch()?;let mut component=(BTreeSet::from([work]),groups);
+        let mut i=0;
+        while i<components.len(){
+            b.charge(component.1.len() as u64+components[i].1.len() as u64+1,0)?;
+            if !component.1.is_disjoint(&components[i].1){
+                let prior=components.remove(i);component.0.extend(prior.0);component.1.extend(prior.1);i=0;
+            }else{i+=1;}
+        }
+        components.push(component);
+    }
+    let mut independent=BTreeMap::new();
+    for (works,_) in &components{
+        let id=operative::digest("intervention-independent-work-component/v1",&json!(works))?;
+        for work in works{independent.insert(work.clone(),id.clone());}
+    }
+    let mut observed_components=BTreeSet::new();
     let mut candidates=Vec::new();
     let mut rejected=Vec::new();
     for((path,scope_digest),row)in scopes{
         b.branch()?;
         let parameter=row.parameter.ok_or("E_INTEGRITY: observed search parameter")?;
-        let positive=row.positive.len();let negative=row.negative.len();
+        let support=row.positive.iter().filter_map(|work|independent.get(work).cloned()).collect::<BTreeSet<_>>();
+        let conflict=row.negative.iter().filter_map(|work|independent.get(work).cloned()).collect::<BTreeSet<_>>();
+        observed_components.extend(support.iter().cloned());observed_components.extend(conflict.iter().cloned());
+        let positive=support.len();let negative=conflict.len();
         let witness=json!({"path":path,"role":parameter["role"],"parameterDigest":parameter_digest(&parameter)?,
-            "scope":row.scopes,"scopeDigest":scope_digest,"positiveWorks":row.positive,"negativeWorks":row.negative,
+            "scope":row.scopes,"scopeDigest":scope_digest,"positiveWorks":support,"negativeWorks":conflict,"observedPositiveEpisodes":row.positive,"observedNegativeEpisodes":row.negative,
             "lattices":row.lattices,"sourceGroups":row.groups,"observedResponseOnly":true});
         // Conservative eligibility: repeated responses in distinct works,
         // with no contradictory observed work in this exact scope. Keep
@@ -170,13 +194,29 @@ pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value
             candidates.push(witness);
         }else{rejected.push(witness);}
     }
-    if candidates.is_empty(){
+    // An independently released allocation remains useful until an actual
+    // contradictory observation or changed authored parameter invalidates
+    // that exact scope. A learned withdrawal goes through release too.
+    if previous["schema"]==SCHEMA&&previous["state"]=="candidate-search-allocation"{
+        for old in previous["parameters"].as_array().into_iter().flatten(){
+            b.branch()?;
+            let path=operative::field(old,"path")?;
+            let Some(parameter)=catalog.get(path)else{continue;};
+            if old["parameterDigest"]!=parameter_digest(parameter)?{continue;}
+            let same=|row:&Value|row["path"]==old["path"]&&row["scopeDigest"]==old["scopeDigest"];
+            if candidates.iter().any(same)||rejected.iter().any(|row|same(row)&&row["negativeWorks"].as_array().is_some_and(|v|!v.is_empty())){continue;}
+            candidates.push(old.clone());
+        }
+    }
+    let withdrawal=previous["schema"]==SCHEMA&&previous["state"]=="candidate-search-allocation"&&
+        previous["parameters"].as_array().is_some_and(|rows|!rows.is_empty())&&candidates.is_empty();
+    if candidates.is_empty()&&!withdrawal{
         return Ok(json!({"schema":SCHEMA,"state":"insufficient-independent-work-evidence",
-            "parameters":[],"rejected":rejected,"episodes":episodes,"independentWorkCount":work_ids.len(),
+            "parameters":[],"rejected":rejected,"episodes":episodes,"independentWorkCount":observed_components.len(),
             "canonicalMutation":false,"independentAcceptance":false}));
     }
     let mut result=json!({"schema":SCHEMA,"state":"candidate-search-allocation",
-        "parameters":candidates,"rejected":rejected,"episodes":episodes,"independentWorkCount":work_ids.len(),
+        "parameters":candidates,"rejected":rejected,"episodes":episodes,"independentWorkCount":observed_components.len(),
         "previousDigest":operative::digest("native-search-learning-prior/v1",previous)?,
         "canonicalMutation":false,"independentAcceptance":false,
         "meaning":"operational search-allocation hypothesis; not artistic score or causal authority"});
@@ -240,7 +280,12 @@ mod tests{
         assert_eq!(eligible(&json!({"joint":{"role":"joint","unit":"m","value":1.5}}),&params,&learned,&mut b).unwrap(),json!([0]));
         assert_eq!(eligible(&json!({"joint":{"role":"joint","unit":"cm","value":1.5}}),&params,&learned,&mut b).unwrap(),json!([]));
         rows.as_array_mut().unwrap().push(episode("c","source:c",3,false));
-        assert_eq!(learn(&rows,&params,"owner",&learned,&mut b).unwrap()["state"],"insufficient-independent-work-evidence");
+        let withdrawn=learn(&rows,&params,"owner",&learned,&mut b).unwrap();
+        assert_eq!(withdrawn["state"],"candidate-search-allocation");
+        assert_eq!(withdrawn["parameters"],json!([]));
+        assert_eq!(eligible(&json!({"joint":{"role":"joint","unit":"m","value":1.5}}),&params,&withdrawn,&mut b).unwrap(),json!([]));
+        let contradictory_alias=json!([episode("a","source:a",1,true),episode("b","source:b",2,true),episode("c","source:a",3,false)]);
+        assert_eq!(learn(&contradictory_alias,&params,"owner",&Value::Null,&mut b).unwrap()["state"],"insufficient-independent-work-evidence");
         let aliases=json!([episode("a","source:a",1,true),episode("b","source:a",2,true)]);
         assert_eq!(learn(&aliases,&params,"owner",&Value::Null,&mut b).unwrap()["state"],"insufficient-independent-work-evidence");
     }
