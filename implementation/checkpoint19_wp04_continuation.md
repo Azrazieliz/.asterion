@@ -2497,6 +2497,13 @@ continuation. No other branch is merged or changed.
   its old surface/appearance partition remains fully present. Existing
   stricter edge and contact grants are unchanged.
 
+- K01 distinguishes genuinely different measured geometry from different
+  interior diagonals. Two independently observed planar charts with the
+  same exact oriented boundary, stable face orientation, and complete
+  nonintersecting manifold support now share one retained representative
+  even if their interior triangles are non-nested. Both originals remain
+  inspectable; partial non-nested overlap outside this scope stays separate.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

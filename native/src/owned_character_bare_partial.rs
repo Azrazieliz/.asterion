@@ -436,3 +436,73 @@ pub(super) fn stitch_near(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,
     if let Some(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
     Ok(result)
 }
+
+/// A planar material region with the same exact oriented boundary has
+/// the same enclosed support even when its interior diagonals cross
+/// differently. Keep one actual triangulation; never match index numbers
+/// or invent intersection vertices to make equivalent originals agree.
+pub(super) fn same_planar_domain(first:&ExactPatch<'_>,second:&ExactPatch<'_>,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if maximum<2||first.frame!=second.frame||first.region!=second.region||first.root==second.root||first.media==second.media||
+        first.face_ids==second.face_ids{return Ok(None);}
+    let outcome=b.with_live_scope(|b|->Result<Option<Value>>{
+        use std::cmp::Ordering;
+        let reference=first.oriented[0].map(exact_point);
+        let mut axis=None;let mut sign=Ordering::Equal;
+        for k in 0..3{
+            let project=|p:[f64;3]|[p[(k+1)%3],p[(k+2)%3]];
+            let observed=crate::native_geometry::orientation_2d(reference.map(project),b,c)?;
+            if observed!=Ordering::Equal{axis=Some(k);sign=observed;break;}
+        }
+        let Some(axis)=axis else{return Ok(None)};
+        let project=|p:[f64;3]|[p[(axis+1)%3],p[(axis+2)%3]];
+        let mut spent=0usize;
+        let mut boundaries=Vec::new();
+        for source in [first,second]{
+            let n=source.oriented.len();
+            b.reserve(u64::try_from(n)?.checked_mul(1536).ok_or("E_LIMIT: actual coplanar coverage incidence")?)?;
+            let mut indices=BTreeMap::new();let mut current=Vec::new();let mut faces=Vec::new();
+            let mut edge_counts=BTreeMap::<[MetricPosition;2],(usize,bool)>::new();
+            for tri in &source.oriented{
+                b.charge(96,c)?;
+                if crate::native_geometry::orientation_2d(tri.map(exact_point).map(project),b,c)?!=sign{return Ok(None);}
+                let mut f=[0;3];
+                for (i,key) in tri.iter().enumerate(){
+                    if let Some(&known)=indices.get(key){f[i]=known;}else{
+                        let point=exact_point(*key);
+                        if crate::native_geometry::orientation_3d([reference[0],reference[1],reference[2],point],b,c)?!=Ordering::Equal{
+                            return Ok(None);
+                        }
+                        f[i]=current.len();indices.insert(*key,f[i]);current.push(point);
+                    }
+                    let end=tri[(i+1)%3];let direction=*key<end;
+                    let edge=[(*key).min(end),(*key).max(end)];
+                    if let Some((count,first))=edge_counts.get_mut(&edge){
+                        if *count!=1||*first==direction{return Ok(None);}
+                        *count=2;
+                    }else{edge_counts.insert(edge,(1,direction));}
+                }
+                faces.push(f);
+            }
+            let Some(_)=shell(&faces,current.len(),b,c)?else{return Ok(None)};
+            let tree=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|p|current[p])),b,c)?;
+            let allowance=maximum.checked_sub(spent).filter(|v|*v>0).ok_or("E_LIMIT: complete independent planar face-pair budget")?;
+            let (tested,hits)=match tree.surface_intersections(&faces,allowance,1,b,c){
+                Ok(v)=>v,
+                Err(e) if e.to_string().starts_with("E_LIMIT: complete surface intersection proof exceeds its admitted pair bound")=>return Ok(None),
+                Err(e)=>return Err(e),
+            };
+            if !hits.is_empty(){return Ok(None);}
+            spent=spent.checked_add(tested).ok_or("E_LIMIT: actual complete planar support enumeration")?;
+            let boundary=edge_counts.into_iter().filter_map(|([a,z],(count,direction))|
+                (count==1).then_some(if direction{[a,z]}else{[z,a]})).collect::<BTreeSet<_>>();
+            boundaries.push(boundary);
+        }
+        if boundaries[0].is_empty()||boundaries[0]!=boundaries[1]{return Ok(None);}
+        Ok(Some(json!({"state":"same-exact-oriented-planar-domain-different-triangulation",
+            "exactOrientedBoundaryEdges":boundaries[0].len(),"independentOriginalSurfacePairTests":spent,
+            "projectedPlaneAxis":axis,"retainedOriginalChart":0,"bothOriginalMeasuredSurfacesRetained":true,
+            "newIntersectionsOrAveragedVertices":false})))
+    })?;
+    if let Some(value)=&outcome{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
+    Ok(outcome)
+}

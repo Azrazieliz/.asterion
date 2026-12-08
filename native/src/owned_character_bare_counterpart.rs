@@ -637,6 +637,57 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                     "geometryAveragedOrWelded":false,"actualMetricPositionsChanged":false}));
             }
         }
+        let mut planar_pair_checks=0usize;let mut planar_triangle_checks=0usize;
+        if exact_partial_support{
+            let extent=|proof:&ExactPatch<'_>,b:&mut Budget|->Result<[[f64;2];3]>{
+                let mut extent=[[f64::INFINITY,f64::NEG_INFINITY];3];
+                for p in &proof.positions{
+                    b.charge(16,c)?;
+                    for k in 0..3{let value=f64::from_bits(p[k]);extent[k][0]=extent[k][0].min(value);extent[k][1]=extent[k][1].max(value);}
+                }
+                Ok(extent)
+            };
+            'planar:for a in 0..fixed{
+                if representative[a]!=a||aliases.contains_key(&a){continue;}
+                let Some(first)=&proofs[a]else{continue;};
+                let same_extent=extent(first,b)?;
+                let mut members=vec![a];let mut reconciled=Vec::new();
+                let mut originals=BTreeSet::from([first.media]);let mut fit_roots=BTreeSet::from([first.root]);
+                let mut bounded=true;
+                for z in fixed..envelope.len(){
+                    b.charge(24,c)?;
+                    if planar_pair_checks==maximum||planar_triangle_checks==maximum_triangles{bounded=false;break;}
+                    planar_pair_checks+=1;
+                    if representative[z]!=z||aliases.contains_key(&z){continue;}
+                    let Some(second)=&proofs[z]else{continue;};
+                    if first.frame!=second.frame||first.region!=second.region||originals.contains(second.media)||fit_roots.contains(second.root)||
+                        extent(second,b)?!=same_extent{continue;}
+                    let needed=first.oriented.len().checked_mul(first.oriented.len().saturating_sub(1))
+                        .and_then(|v|v.checked_add(second.oriented.len().checked_mul(second.oriented.len().saturating_sub(1))?))
+                        .ok_or("E_LIMIT: exact planar-domain pair admission")?;
+                    let given=(maximum_triangles-planar_triangle_checks).min(needed.max(2));
+                    if given<2{bounded=false;break;}
+                    let proof=partial_support::same_planar_domain(first,second,given,b,c)?;
+                    let spent=proof.as_ref().and_then(|v|v["independentOriginalSurfacePairTests"].as_u64())
+                        .and_then(|v|usize::try_from(v).ok()).unwrap_or(given);
+                    planar_triangle_checks=planar_triangle_checks.checked_add(spent).filter(|v|*v<=maximum_triangles)
+                        .ok_or("E_LIMIT: aggregate measured coplanar proof pair count")?;
+                    if let Some(proof)=proof{
+                        if members.len()==5{bounded=false;break;}
+                        b.reserve(1024)?;
+                        originals.insert(second.media);fit_roots.insert(second.root);members.push(z);
+                        reconciled.push(json!({"source":locator(z),"actualCorrespondence":proof}));
+                    }
+                }
+                if planar_pair_checks==maximum||planar_triangle_checks==maximum_triangles&&!bounded{break 'planar;}
+                if !bounded||members.len()==1{continue;}
+                for &source in &members[1..]{representative[source]=a;}
+                aliases.insert(a,members);
+                exact_reconciliations.push(json!({"scope":"exact-same-oriented-planar-domain-different-native-tessellation",
+                    "representative":locator(a),"independentlyHeldoutVerifiedAliases":reconciled,
+                    "allFittingAndHeldoutOriginalObservationsRetained":true,"geometryAveragedOrWelded":false,"actualMetricPositionsChanged":false}));
+            }
+        }
         let mut near_reconciliations=Vec::new();let mut near_patch_checks=0usize;let mut near_vertex_checks=0usize;
         let mut near_exhausted=false;
         if let Some(context)=cross{
@@ -710,8 +761,8 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
         // any merge. An unverified, aliased, or wrong-region member blocks the
         // whole component; a convenient exact pair cannot hide that conflict.
         let mut partial=Vec::new();
-        let mut partial_comparisons=0usize;
-        let mut triangles=0usize;
+        let mut partial_comparisons=planar_pair_checks;
+        let mut triangles=planar_triangle_checks;
         'merges:for a in 0..(if exact_partial_support{fixed}else{0}){
             if aliases.contains_key(&a)||representative[a]!=a{continue;}
             let Some(first)=&proofs[a]else{continue;};
@@ -993,6 +1044,27 @@ mod tests{
             ["newlyObservedOriginalViews"][1]["sourceBareSha256"]=json!("b".repeat(64));
         assert!(super::super::super::independent_body::compose(&json!([]),&rebound,&json!({"frame":"body"}),
             &json!({"characterForm":"observed"}),&policy,&mut b,&c).is_err());
+    }
+    #[test]
+    fn crossing_native_diagonals_do_not_duplicate_one_exact_measured_planar_domain(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<25);
+        let chart=|first:bool|{
+            let mut value=verified_patch(0.,2,if first{"primary"}else{"alternate"},if first{'a'}else{'b'},false);
+            value["geometry"]["vertices"]=json!([[0.,0.,1.],[1.,0.,1.],[1.,1.,1.],[0.,1.,1.]]);
+            value["geometry"]["triangles"]=if first{json!([[0,1,2],[0,2,3]])}else{json!([[0,1,3],[1,2,3]])};
+            value["actualSourceVertexRays"].as_array_mut().unwrap().push(json!({"worldCoordinateL1UncertaintyMetres":0.001}));
+            value["actualFaceEvidence"]=json!([{"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":1},
+                {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":2}]);
+            value
+        };
+        let primary=json!([chart(true)]);
+        let mut alternative=[json!({"sourceFitPair":"alternate","sourceFitBareSha256":"b".repeat(64),"patches":[chart(false)]})];
+        let solved=select_supplement(&primary,&alternative,64,64,0.001,None,true,&mut b,&c).unwrap();
+        assert_eq!(solved["exactSupportReconciliations"][0]["scope"],"exact-same-oriented-planar-domain-different-native-tessellation");
+        assert_eq!(solved["overlappingAlternatives"],json!([]));
+        alternative[0]["patches"][0]["geometry"]["vertices"][3][2]=json!(1.0001);
+        let rejected=select_supplement(&primary,&alternative,64,64,0.001,None,true,&mut b,&c).unwrap();
+        assert_eq!(rejected["exactSupportReconciliations"],json!([]));
     }
     #[test]
     fn exact_renumbering_keeps_one_body_patch_and_retains_independent_geometry_correspondence(){
