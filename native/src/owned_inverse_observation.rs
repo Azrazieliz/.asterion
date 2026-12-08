@@ -166,3 +166,44 @@ pub(super) fn finish_view(program:&Value,observation:&Value,result:&mut Evaluati
         "fullExtent":full_extent(observation)?,"windowCount":view.windows,
         "scope":"actual unresampled, selected, opaque and unsaturated original samples in global sensor coordinates"}));Ok(())
 }
+
+
+#[cfg(test)]
+mod future_tests{
+    use super::*;
+    fn program()->Value{
+        json!({"policy":{"maximumViews":4,"maximumMeasurements":48,"maximumObservationPixels":8},
+            "calibration":{"schema":"asterion.radiometric-calibration/1","id":"calibration","evidence":["measured"],
+                "minimumVariance":0.00001,"clippedLow":0.0,"clippedHigh":1.0,"encoding":"sRGB",
+                "blackOffset":[0.0,0.0,0.0],"readNoiseVariance":[0.001,0.001,0.001],
+                "shotNoiseCoefficient":[0.01,0.01,0.01],"sensorToLinear":[[1,0,0],[0,1,0],[0,0,1]]},
+            "transport":{"maximumExtent":[2,1],"rasterWindowInput":"sensorWindow","maximumRasterPixels":32}})
+    }
+    fn view(hash:&str,partition:&str)->Value{
+        let window=|x:usize|json!({"origin":[x,2],"sourceSha256":hash,
+            "pixels":{"sampleFormat":"uint16-expanded-rgb","shape":[1,3,1,2],"values":[2000,3000,4000,5000,6000,7000]},
+            "mask":[true,true]});
+        json!({"sourceSha256":hash,"partition":partition,"calibrationId":"calibration","sourceBound":true,"resampled":false,
+            "fullExtent":[8,4],"sourceMetadata":{"width":8,"height":4,"presentationOrientationApplied":true},
+            "windows":[window(1),window(6)]})
+    }
+    #[test]
+    fn actual_disjoint_windows_preserve_global_geometry_and_evidence_partitions(){
+        let fit=view(&"a".repeat(64),"fit");let held=view(&"b".repeat(64),"held-out");
+        let p=program();let c=AtomicBool::new(false);
+        let rows=json!([fit.clone(),held.clone()]);
+        let mut b=Budget::new(1<<20,1<<30);
+        assert!(admit(&p,&rows,&mut b,&c).is_ok());
+        let r=rectangle(&rows[0],&rows[0]["windows"][1]).unwrap();
+        assert_eq!([r.x,r.y,r.w,r.h],[6,2,2,1]);
+        let mut overlapping=rows.clone();overlapping[0]["windows"][1]["origin"]=json!([2,2]);
+        let mut b=Budget::new(1<<20,1<<30);
+        assert!(admit(&p,&overlapping,&mut b,&c).is_err());
+        let mut duplicate=rows.clone();duplicate[1]=view(&"a".repeat(64),"held-out");
+        let mut b=Budget::new(1<<20,1<<30);
+        assert!(admit(&p,&duplicate,&mut b,&c).is_err());
+        let mut foreign=rows.clone();foreign[0]["windows"][0]["sourceSha256"]=json!("c".repeat(64));
+        let mut b=Budget::new(1<<20,1<<30);
+        assert!(admit(&p,&foreign,&mut b,&c).is_err());
+    }
+}
