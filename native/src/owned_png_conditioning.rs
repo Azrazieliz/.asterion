@@ -31,7 +31,7 @@ pub(crate) trait ImageByteSource{
     fn len(&self)->usize;
     fn read_at(&mut self,offset:usize,out:&mut[u8])->Result<()>;
 }
-pub(super) struct SliceSource<'a>(pub(super) &'a[u8]);
+pub(crate) struct SliceSource<'a>(pub(crate) &'a[u8]);
 impl ImageByteSource for SliceSource<'_>{
     fn len(&self)->usize{self.0.len()}
     fn read_at(&mut self,offset:usize,out:&mut[u8])->Result<()>{
