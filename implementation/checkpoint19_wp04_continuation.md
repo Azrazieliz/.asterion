@@ -1160,6 +1160,14 @@ continuation. No other branch is merged or changed.
   are not repurposed as continuous forces. Coupled kinetic, tangent and
   general manifold loads remain unresolved. Future fixtures not run.
 
+- E04 now separates learned spatial proposal selection from its actual
+  dynamics in the long continuation. Generated candidates next retain
+  individual nonperiodic solver steps or periodic shooting/verified
+  intervals, reusing the authored stepper. Candidate decisions retain
+  trace digests and complete current assessment; a continuation cannot
+  publish a stalled or failed prefix. Short production is unchanged.
+  Future stage semantic fixture was not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -1172,8 +1180,7 @@ continuation. No other branch is merged or changed.
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
 - E03/E04: arbitrary scoped topology replacement, more general and short-path inverse physical planar correction,
   continuous visible standalone loop closure and general phase-trained synthesis, within-stage force-based planar
-  recovery, and checkpointing within individual generated spatial candidates
-  or individual periodic verification intervals remain. Continue from `asterion/owned/artwork_motion_native.py` and
+  recovery, and checkpointing inside a single mechanical solve or verified interval remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04
   cross-branch execution fixtures remain separately deferred.
 - WP03 and WP07/WP08 remain separately owned. Reuse shared resource and hardware

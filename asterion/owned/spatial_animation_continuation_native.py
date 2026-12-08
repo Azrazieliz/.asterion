@@ -18,7 +18,7 @@ def spatial_render_policy(value, extent):
     return dict(value)
 
 
-def spatial_continuation(namespace, plan, entries, functions, setup, correction, correction_steps):
+def spatial_continuation(namespace, plan, entries, functions, setup, correction_steps):
     from .animation_exports import exact_ugoira_clock
     context, state = V("taskContext"), V("state")
     captured = I("/request")
@@ -74,16 +74,13 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction,
     solve_schema=C("asterion.spatial-solve-state/2")
     cycle_schema=C("asterion.spatial-cycle-state/1")
     render_schema=C("asterion.spatial-render-state/1")
-    proposal_schema=C("asterion.spatial-generated-proposal-state/1")
-    define("correct-proposal",["captured","setup","search","iteration"],L([
-        ("scene",G(base,"/scene")),("observations",G(base,"/observations")),("base_encoded",G(base,"/baseEncoded"))],
-        _request(correction,V("captured"))))
+    proposal_schema=C("asterion.spatial-generated-proposal-state/2")
     define("initialize",["captured"],L([
         ("count",call("frame-grant",V("captured"))),
         ("authored",G(V("captured"),"/nativeDynamics",C(None))),
         ("setup",call("native-setup",V("captured")))],
         T(Q("eq",V("authored"),C(None)),
-            R(schema=proposal_schema,setup=base,search=C(None),failed=C(None)),
+            R(schema=proposal_schema,setup=base,search=C(None),candidate=C(None),failed=C(None)),
             L([("admitted",Call("motion.validate",G(base,"/scene"),G(base,"/motion"))),
                ("ready",T(G(V("admitted"),"/periodic"),
                     Call("motion.prepare-solve",G(base,"/scene"),V("admitted"),G(base,"/observations")),
@@ -94,15 +91,43 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction,
                     "periodic-spatial-path-requires-all-selected-Motion-controls"),
                 R(schema=solve_schema,setup=setup_fields,planned=V("ready"),frames=C([]),
                   definitions=C([]),clock=C({"numerator":0,"denominator":1}),current=G(V("ready"),"/initial"),failed=C(None)))))))
-    define("advance-proposal",["state","captured"],L([
-        ("setup",G(state,"/setup")),("search",G(state,"/search")),
-        ("next",T(Q("eq",V("search"),C(None)),
-            R(current=Call("motion.assess",G(base,"/scene"),G(base,"/motion"),G(base,"/observations")),trace=C([])),
-            call("correct-proposal",V("captured"),base,V("search"),Len(G(V("search"),"/trace"))))),
-        ("exhausted",Both(Q("eq",G(V("next"),"/current/converged"),C(False)),
-            Q("ge",Len(G(V("next"),"/trace")),C(correction_steps))))],
-        Merge(state,R(search=V("next"),failed=T(V("exhausted"),
-            R(state=C("unclosed-generated-spatial-correction-frontier"),assessment=G(V("next"),"/current"),trace=G(V("next"),"/trace")),C(None))))))
+    nested=G(state,"/candidate")
+    work=G(nested,"/work")
+    search=G(state,"/search")
+    chosen=V("choice")
+    current=V("assessment")
+    define("retain-generated-assessment",["state","choice","assessment"],L([
+        ("priorTrace",G(search,"/trace",C([]))),
+        ("decision",R(iteration=Len(V("priorTrace")),seed=G(chosen,"/seed"),
+            previousAssessmentDigest=T(Q("eq",search,C(None)),C(None),
+                {"op":"digest","domain":"owned-E04-correction-frontier/v1","value":G(search,"/current")}),
+            converged=G(current,"/converged"),admission=G(current,"/admission/accepted"),
+            assessmentDigest={"op":"digest","domain":"owned-E04-checked-spatial-candidate/v1","value":current})),
+        ("history",T(Q("eq",search,C(None)),V("priorTrace"),Concat(V("priorTrace"),List(V("decision"))))),
+        ("exhausted",Both(Q("eq",G(current,"/converged"),C(False)),Q("ge",Len(V("history")),C(correction_steps))))],
+        Merge(state,R(candidate=C(None),search=R(current=current,trace=V("history")),
+            failed=T(V("exhausted"),R(state=C("unclosed-generated-spatial-correction-frontier"),
+                assessment=current,trace=V("history")),C(None))))))
+    define("begin-generated-candidate",["state"],L([
+        ("setup",G(state,"/setup")),
+        ("choice",T(Q("eq",search,C(None)),R(motion=G(base,"/motion"),seed=C(None)),
+            Call("motion.correction-proposal",G(base,"/scene"),G(base,"/baseEncoded"),G(base,"/observations"),
+                search,Len(G(search,"/trace"))))),
+        ("admission",{"op":"attempt","value":Call("motion.validate",G(base,"/scene"),G(chosen,"/motion"))}),
+    ],T(G(V("admission"),"/accepted"),L([
+        ("motion",G(V("admission"),"/value")),
+        ("periodic",G(V("motion"),"/periodic")),
+        ("ready",T(V("periodic"),Call("motion.prepare-solve",G(base,"/scene"),V("motion"),G(base,"/observations")),
+            Call("motion.prepare-receiver",G(base,"/scene"),V("motion"),G(base,"/observations"))))],
+        T(T(V("periodic"),G(V("ready"),"/controlReady"),C(True)),
+            Merge(state,R(candidate=R(choice=chosen,admission=V("admission"),work=T(V("periodic"),
+                R(schema=cycle_schema,setup=setup_fields,planned=V("ready"),frontier=C(None),solved=C(None),failed=C(None)),
+                R(schema=solve_schema,setup=setup_fields,planned=V("ready"),frames=C([]),definitions=C([]),
+                    clock=C({"numerator":0,"denominator":1}),current=G(V("ready"),"/initial"),failed=C(None)))))),
+            call("retain-generated-assessment",state,chosen,R(motion=V("motion"),converged=C(False),admission=V("admission"),
+                solved=R(initial=G(V("ready"),"/initial"),frames=C([]),definitions=G(V("ready"),"/definitions"),
+                    converged=C(False),state=C("native-Motion-applicability-unresolved")))))),
+        call("retain-generated-assessment",state,chosen,R(motion=G(chosen,"/motion"),admission=V("admission"),solved=C(None),converged=C(False))))))
     define("advance-cycle",["state"],L([
         ("plan",G(state,"/planned")),("motion",G(V("plan"),"/motion")),
         ("trial",invoke("mechanical_cycle_stage",R(initial=G(V("plan"),"/initial"),stateScale=G(V("motion"),"/stateScale"),
@@ -142,6 +167,28 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction,
             R(state=G(state,"/current"),converged=C(True),scope=C("individually-journaled-native-nonperiodic-steps")))))
     define("prepared-after-cycle",["state","captured"],call("prepared-spatial",state,V("captured"),
         shared_solution(G(state,"/solved/initial"),G(state,"/solved/frames"),G(state,"/planned/definitions"),G(state,"/solved"))))
+    nested_periodic=Q("eq",G(work,"/schema"),cycle_schema)
+    nested_failure=Q("ne",G(work,"/failed",C(None)),C(None))
+    nested_finished=T(nested_periodic,Q("ne",G(work,"/solved"),C(None)),
+        Q("eq",Len(G(work,"/frames")),Len(G(work,"/planned/motion/steps"))))
+    define("finish-generated-candidate",["state"],L([
+        ("periodic",nested_periodic),
+        ("converged",Q("eq",nested_failure,C(False))),
+        ("actual",T(V("periodic"),G(work,"/solved"),R(state=G(work,"/current"),
+            converged=V("converged"),scope=C("individually-journaled-generated-native-steps")))),
+        ("initial",T(V("periodic"),G(V("actual"),"/initial"),G(work,"/planned/initial"))),
+        ("frames",T(V("periodic"),G(V("actual"),"/frames"),G(work,"/frames"))),
+        ("definitions",T(V("periodic"),G(work,"/planned/definitions"),
+            Map(G(work,"/definitions"),Merge(V("item"),R(collisionGeometry=G(work,"/planned/collisionGeometry")))))),
+        ("solved",R(initial=V("initial"),frames=V("frames"),definitions=V("definitions"),solution=V("actual"),
+            collisionGeometry=G(work,"/planned/collisionGeometry"),receiverState=G(work,"/planned/receiverState"),timeUnit=C("s"),
+            failed=G(work,"/failed"),converged=V("converged"))),
+    ],call("retain-generated-assessment",state,G(nested,"/choice"),
+        R(motion=G(work,"/planned/motion"),solved=V("solved"),admission=G(nested,"/admission"),converged=V("converged")))))
+    define("advance-proposal",["state"],T(Q("eq",nested,C(None)),
+        call("begin-generated-candidate",state),
+        T(T(nested_failure,C(True),nested_finished),call("finish-generated-candidate",state),
+            Merge(state,R(candidate=Merge(nested,R(work=T(nested_periodic,call("advance-cycle",work),call("advance-solve",work)))))))))
     define("prepared-after-proposals",["state","captured"],L([
         ("candidate",G(state,"/search/current")),
         ("prepared",call("prepared-spatial",Merge(state,R(planned=R(motion=G(V("candidate"),"/motion")))),V("captured"),G(V("candidate"),"/solved")))],
@@ -216,7 +263,13 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction,
                     Q("le",Len(G(prior,"/spatial/frames")),Len(G(prior,"/spatial/planned/motion/steps")))),
                 T(Q("eq",G(prior,"/spatial/schema"),cycle_schema),G(prior,"/spatial/planned/controlReady"),
                     T(Q("eq",G(prior,"/spatial/schema"),proposal_schema),
-                        Q("le",Len(G(prior,"/spatial/search/trace",C([]))),C(correction_steps)),
+                        Both(Q("le",Len(G(prior,"/spatial/search/trace",C([]))),C(correction_steps)),
+                            T(Q("eq",G(prior,"/spatial/candidate"),C(None)),C(True),
+                                T(Q("eq",G(prior,"/spatial/candidate/work/schema"),cycle_schema),
+                                    G(prior,"/spatial/candidate/work/planned/controlReady"),
+                                    Both(Q("eq",G(prior,"/spatial/candidate/work/schema"),solve_schema),
+                                        Q("eq",Len(G(prior,"/spatial/candidate/work/frames")),Len(G(prior,"/spatial/candidate/work/definitions"))),
+                                        Q("le",Len(G(prior,"/spatial/candidate/work/frames")),Len(G(prior,"/spatial/candidate/work/planned/motion/steps"))))))),
                         Q("le",Len(G(prior,"/spatial/frames")),G(prior,"/spatial/frameCount")))))),G(prior,"/spatial"),
             "authenticated-exact-spatial-trajectory-and-frame-coverage"))),
         ("complete",Both(Q("ne",prior,C(None)),T(Q("eq",G(state,"/schema"),render_schema),
@@ -228,7 +281,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction,
                         call("render-state",V("captured"),call("prepared-after-cycle",state,V("captured")))),artifact=C(None)),
                     T(generated,R(state=T(G(state,"/search/current/converged",C(False)),
                             call("render-state",V("captured"),call("prepared-after-proposals",state,V("captured"))),
-                            call("advance-proposal",state,V("captured"))),artifact=C(None)),
+                            call("advance-proposal",state)),artifact=C(None)),
                         call("step",state,V("scope"),V("captured")))))))),
         ("failure",G(next_state,"/failed",C(None))),
         ("next_solver",Q("eq",G(next_state,"/schema"),solve_schema)),
@@ -240,7 +293,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction,
                 artifacts=T(Q("eq",G(V("step"),"/artifact"),C(None)),prior_artifacts,Concat(prior_artifacts,List(G(V("step"),"/artifact")))),
                 completedFrames=T(Q("eq",G(next_state,"/schema"),render_schema),Len(G(next_state,"/frames")),C(0)),
                 completedMechanicalSteps=T(V("next_solver"),Len(G(next_state,"/frames")),
-                    Len(G(next_state,"/frontier/replay/frames",G(next_state,"/solved/frames",C([]))))),
+                    T(V("next_generated"),Len(G(next_state,"/candidate/work/frames",G(next_state,"/candidate/work/frontier/replay/frames",C([])))),
+                        Len(G(next_state,"/frontier/replay/frames",G(next_state,"/solved/frames",C([])))))),
                 completedShootingIterations=T(V("next_periodic"),Len(G(next_state,"/frontier/trace",G(next_state,"/solved/trace",C([])))),
                     Len(G(next_state,"/solved/solution/trace",C([])))),
                 completedCorrectionTrials=T(V("next_generated"),Len(G(next_state,"/search/trace",C([]))),
@@ -252,7 +306,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction,
             T(V("next_periodic"),T(Q("eq",G(next_state,"/solved"),C(None)),
                     T(Q("eq",G(next_state,"/frontier/replay",C(None)),C(None)),C("retained-periodic-shooting-iterate"),
                         C("retained-periodic-verified-interval")),C("retained-periodic-verified-trajectory")),
-                T(V("next_generated"),C("retained-generated-spatial-correction"),
+                T(V("next_generated"),T(Q("eq",G(next_state,"/candidate",C(None)),C(None)),
+                        C("retained-generated-spatial-assessment"),C("retained-generated-spatial-candidate-interval")),
                     T(Q("eq",G(V("step"),"/artifact"),C(None)),C("retained-native-trajectory"),C("retained-one-spatial-frame")))))),
         nativeState=V("result"),continuation=T(Both(Q("eq",V("failure"),C(None)),Q("eq",V("complete"),C(False))),
             R(schema=C("asterion.spatial-render-continuation/1"),scope=V("scope"),spatial=next_state),C(None)),

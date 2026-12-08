@@ -250,7 +250,7 @@ def spatial_motion_program(namespace,plan,operations):
     required={"context","construction_labels","construction_fields","spatial_scene","spatial_plan","mechanical_step","mechanical_cycle","spatial_render",
         "spatial_glb","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov"}
     if plan.get("kind")=="native-spatial-render-task":
-        required |= {"spatial_frame_png","spatial_frames_apng"}
+        required |= {"spatial_frame_png","spatial_frames_apng","spatial_frames_mov","spatial_frames_ugoira","mechanical_cycle_stage"}
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Native spatial animation lacks an actual owned planning/constraint/render/export path")
     profile=plan["spatial_profile"]
@@ -319,7 +319,7 @@ def spatial_motion_program(namespace,plan,operations):
     # nonperiodic solve no longer has to complete before its first checkpoint.
     spatial_setup=bind(values[:-1],record(scene=var("scene"),motion=var("motion"),observations=var("observations"),
         prior=var("prior_spatial"),edit=var("spatial_edit"),baseEncoded=var("base_encoded")))
-    correction=bind([
+    functions["motion.correction-proposal"]=function(["scene","base_encoded","observations","search","iteration"],bind([
         ("context",call("construction.context",record(scene=var("scene"),previous=get(var("search"),"/current"),
             sourceRequest=inputs,motionSources=var("observations"),numericPolicy=const(profile["mechanics"])),
             get(var("base_encoded"),"/context"),get(var("base_encoded"),"/mask"))),
@@ -327,9 +327,12 @@ def spatial_motion_program(namespace,plan,operations):
         ("seed",record(original=get(inputs,"/seed"),stage=const("mechanical-correction"),iteration=var("iteration"),
             previous={"op":"digest","domain":"owned-E04-correction-frontier/v1","value":get(var("search"),"/current")})),
         ("proposal",get(call("choose",var("decoded"),var("seed"),get(inputs,"/deterministic")),"/value")),
-        ("assessment",call("motion.assess",var("scene"),var("proposal"),var("observations"))),
+    ],record(motion=var("proposal"),seed=var("seed"))))
+    correction=bind([
+        ("choice",call("motion.correction-proposal",var("scene"),var("base_encoded"),var("observations"),var("search"),var("iteration"))),
+        ("assessment",call("motion.assess",var("scene"),get(var("choice"),"/motion"),var("observations"))),
     ],record(current=var("assessment"),trace=concat(get(var("search"),"/trace"),array(record(iteration=var("iteration"),
-        seed=var("seed"),previous=get(var("search"),"/current"))))))
+        seed=get(var("choice"),"/seed"),previous=get(var("search"),"/current"))))))
     search={"op":"iterate","stateName":"search","indexName":"iteration","maximum":const(profile["correction_steps"]),
         "initial":record(current=var("first"),trace=const([])),
         "condition":and_({"op":"not","value":get(var("search"),"/current/converged")},compare("eq",get(inputs,"/nativeDynamics",None),const(None))),
@@ -343,7 +346,7 @@ def spatial_motion_program(namespace,plan,operations):
         call("spatial.edit.verify",var("spatial_edit"),var("prior_spatial"),var("solved"),var("motion"),var("observations"),var("view")))
     if plan.get("kind")=="native-spatial-render-task":
         from .spatial_animation_continuation_native import spatial_continuation
-        return spatial_continuation(namespace,plan,entries,functions,spatial_setup,correction,profile["correction_steps"])
+        return spatial_continuation(namespace,plan,entries,functions,spatial_setup,profile["correction_steps"])
     from .animation_exports import selected_export
     render_values=[
         ("view",edit_view),
