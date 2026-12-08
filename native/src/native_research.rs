@@ -332,6 +332,46 @@ impl NativeSession{
         let out=json!({"body":body,"digest":digest,"issuer":c["hostIssuer"],"signatureRequired":true});
         b.output(&out)?;Ok(out)
     }
+    // Other signed transports may supply a window plan but cannot omit original
+    // text. Read the actual capability-bound source, rather than trusting its
+    // claimed scalar extent or confusing Unicode scalars with UTF-8 bytes.
+    fn verify_transport_text_extent(&self,source:&Value,expected_scalars:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        use sha2::{Digest as HashDigest,Sha256};
+        let bytes=positive(source,"bytes",1<<34)?;
+        let resource=&source["resource"];
+        let block=(32u64<<10).min(b.limits.memory_bytes/256).min(b.limits.output_bytes/8);
+        if block==0{return Err("E_RESOURCE_EXHAUSTED: exact transport text verification block".into());}
+        let mut query=resource.clone();query["id"]=resource["object"].clone();query["operation"]=json!("readResource");
+        let mut hash=Sha256::new();let mut offset=0u64;let mut scalars=0u64;let mut carry=Vec::<u8>::new();
+        while offset<bytes{
+            b.check()?;
+            if source["expires"].as_u64().is_none_or(|t|t<=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_secs()).unwrap_or(u64::MAX))){
+                return Err("E_REVOKED: original transport text rights expired".into());
+            }
+            let end=offset.saturating_add(block).min(bytes);query["start"]=json!(offset);query["end"]=json!(end);
+            let result=self.query_metered(&query,b,cancel.clone())?;
+            if result["resource"]!=resource["object"]||result["revision"]!=resource["revision"]||result["namespace"]!=resource["namespace"]||
+               result["sha256"]!=source["sha256"]||result["mime"]!=source["mime"]||result["start"]!=offset||result["end"]!=end{
+                return Err("E_INTEGRITY: exact transport text slice identity".into());
+            }
+            let raw=result["bytes"].as_array().filter(|a|a.len()as u64==end-offset).ok_or("E_INTEGRITY: transport text slice extent")?;
+            b.charge(end-offset,0)?;
+            for v in raw{let byte=v.as_u64().filter(|n|*n<=255).ok_or("E_TYPE: actual original byte")? as u8;carry.push(byte);}
+            hash.update(&carry[carry.len()-raw.len()..]);
+            let valid=match std::str::from_utf8(&carry){Ok(_)=>carry.len(),Err(error) if error.error_len().is_none()=>error.valid_up_to(),
+                Err(_)=>return Err("E_TYPE: exact original transport UTF-8".into())};
+            scalars=scalars.checked_add(std::str::from_utf8(&carry[..valid])?.chars().count()as u64).ok_or("E_LIMIT: text scalar extent")?;
+            carry=carry[valid..].to_vec();offset=end;
+        }
+        b.check()?;
+        if source["expires"].as_u64().is_none_or(|t|t<=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_secs()).unwrap_or(u64::MAX))){
+            return Err("E_REVOKED: original transport text rights expired".into());
+        }
+        if !carry.is_empty()||scalars!=expected_scalars||source["sha256"]!=format!("{:x}",hash.finalize()){
+            return Err("E_EVIDENCE: transport windows must cover the complete exact original scalar stream".into());
+        }
+        Ok(())
+    }
     fn research_handoff(&self,c:&Value,s:&mut Value,receipt:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
         let body=&receipt["body"];
@@ -410,6 +450,9 @@ impl NativeSession{
                         }
                         append(s,"windows",json!({"source":resource,"sourceSha256":hash,"locale":source["locale"],"startScalar":start,"endScalar":end,"linguisticContext":context}))?;
                         prior_end=end;
+                    }
+                    if s["capturePlans"].get(&capture_key).is_none(){
+                        self.verify_transport_text_extent(source,prior_end,b,cancel)?;
                     }
                     for h in source["proofHandles"].as_array().into_iter().flatten(){
                         if !array(s,"proofHandles",4096)?.contains(h){append(s,"proofHandles",h.clone())?;}
