@@ -61,8 +61,13 @@ pub(super) fn extent(value:&Value,times:&[Value],maximum:usize,b:&mut Budget,c:&
     }
     Ok((start,end))
 }
-pub(super) fn observe(value:&Value,geometry:&Value,times:&[Value],states:&[Value],cubic:bool,depth:u32,min:f64,maximum:usize,
+#[cfg(test)]
+fn observe(value:&Value,geometry:&Value,times:&[Value],states:&[Value],cubic:bool,depth:u32,min:f64,maximum:usize,
     program:&Value,view:&Value,viewport:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    observe_with_mask(value,geometry,times,states,cubic,depth,min,maximum,program,view,viewport,None,b,c)
+}
+pub(super) fn observe_with_mask(value:&Value,geometry:&Value,times:&[Value],states:&[Value],cubic:bool,depth:u32,min:f64,maximum:usize,
+    program:&Value,view:&Value,viewport:&Value,masks:Option<&visibility::MaskTimeline<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         let Plan{actions,precedence}=plan(value,maximum)?;
@@ -124,7 +129,7 @@ pub(super) fn observe(value:&Value,geometry:&Value,times:&[Value],states:&[Value
             };
             let visibility=request.get("visibility").filter(|v|!v.is_null()).map(|scope|->Result<Value>{
                 let bound=visibility::Scope::read_action(scope,request,&a,&z,geometry,view,viewport,b,c)?;
-                visibility::observe(&bound,geometry,times,states,start,end,cubic,program,depth,min,maximum,b,c)
+                visibility::observe(&bound,geometry,times,states,start,end,cubic,program,depth,min,maximum,masks,b,c)
             }).transpose()?;
             let facing=request.get("facing").filter(|v|!v.is_null()).map(|scope|
                 facing::observe(scope,request,geometry,times,states,start,end,cubic,program,depth,min,maximum,b,c)).transpose()?;

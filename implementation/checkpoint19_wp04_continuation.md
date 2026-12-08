@@ -2181,6 +2181,13 @@ continuation. No other branch is merged or changed.
   aggregate temporal proof grant is not reset when a law changes;
   actual changing support without an enrolled/passing law stays open.
 
+- E04 spatial action visibility now binds the actual per-face native
+  material slot and exact retained discrete MASK clock. A hidden target
+  cannot pass a geometry-only visibility gate. A proved whole-face
+  hidden blocker can be excluded for its actual open step, with a
+  separate observation when the right-endpoint barrier changes.
+  Texture-cutout and rendered-pixel visibility remain separate evidence.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

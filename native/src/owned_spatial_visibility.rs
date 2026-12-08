@@ -4,7 +4,7 @@
 use super::{bytes,clock_projection,evaluate,real,shape,size,Anchor,Budget,Path,Range,Result,State,Value,ZERO};
 use crate::scene_asset::{event_perspective,EventPerspective};
 use serde_json::json;
-use std::{collections::BTreeSet,sync::atomic::AtomicBool};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 type Point=[Range;3];
 fn exact(p:[f64;3])->Point{p.map(Range::exact)}
 fn sub(a:Point,z:Point)->Point{std::array::from_fn(|i|a[i].sub(z[i]))}
@@ -73,6 +73,83 @@ impl<'a> Scope<'a>{
     pub(super) fn identity(&self)->Value{json!({"subject":self.subject,"nativeViewBasisPinned":true,
         "projection":"perspective","minimumScreenMarginPixels":self.margin,"geometryOnly":true})}
 }
+/// Rebind each actual collision triangle to its rendered source
+/// material slot. Filter only a proved whole-face native MASK gate:
+/// arbitrary alpha texture cutouts remain geometric-only evidence.
+pub(super) struct MaskTimeline<'a>{tracks:Vec<Option<&'a [Value]>>,changes:Vec<bool>}
+impl<'a> MaskTimeline<'a>{
+    pub(super) fn read(timeline:&'a Value,appearance:&'a Value,geometry:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        let authored=&timeline["materialChannels"];
+        let Some(channels)=authored["channels"].as_array()else{return Ok(None);};
+        if !channels.iter().any(|row|row["property"]=="surface-visibility"){return Ok(None);}
+        let original=authored["times"].as_array().filter(|v|v.len()==times.len()).ok_or("E_CLOCK: signed material visibility shares the actual path clock")?;
+        for (one,two) in original.iter().zip(times){
+            b.charge(32,c)?;
+            if super::cmp(super::ratio(one)?,super::ratio(two)?)!=std::cmp::Ordering::Equal{
+                return Err("E_CLOCK: exact native visibility mask moved off its actual retained path clock".into());
+            }
+        }
+        let materials=appearance["materials"].as_array().ok_or("E_BINDING: actual native material authority for typed visibility")?;
+        let components=appearance["components"].as_array().ok_or("E_BINDING: actual native face/material authority for typed visibility")?;
+        let mut curves=BTreeMap::new();let mut applicable=BTreeSet::new();
+        b.reserve(bytes(times.len(),std::mem::size_of::<bool>())?)?;
+        let mut changes=vec![false;times.len()];
+        for row in channels.iter().filter(|row|row["property"]=="surface-visibility"){
+            b.charge(48,c)?;b.reserve(256)?;
+            let id=row["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual native visibility component")?;
+            let material=size(&row["material"])?;
+            let record=materials.get(material).ok_or("E_BINDING: actual owned MASK slot")?;
+            let original_mode=record.get("gltf").filter(|v|v.is_object()).unwrap_or(record);
+            if row["interpolation"]!="step"||original_mode["alphaMode"]!="MASK"{
+                return Err("E_SCOPE: visibility event needs an actual independently rebound whole MASK step".into());
+            }
+            let values=row["values"].as_array().filter(|v|v.len()==times.len())
+                .ok_or("E_CLOCK: native MASK steps cover the complete actual event clock")?;
+            for (i,key) in values.iter().enumerate(){
+                b.charge(12,c)?;
+                let valid=key.as_array().is_some_and(|v|v.len()==1&&(v[0]==0.||v[0]==1.));
+                if !valid{return Err("E_BINDING: exact binary material visibility key".into());}
+                if i>0&&key!=&values[i-1]{changes[i]=true;}
+            }
+            if curves.insert((id,material),values.as_slice()).is_some(){
+                return Err("E_BINDING: more than one actual native visibility law on a rendered material".into());
+            }
+        }
+        let mut parts=BTreeMap::new();
+        for part in components{
+            b.charge(12,c)?;b.reserve(128)?;
+            let id=part["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: exact actual renderer component domain")?;
+            if parts.insert(id,part).is_some(){return Err("E_BINDING: duplicate native material visibility component identity".into());}
+        }
+        let triangles=geometry["triangles"].as_array().ok_or("E_BINDING: actual collision face universe for visibility masks")?;
+        b.reserve(bytes(triangles.len(),std::mem::size_of::<Option<&[Value]>>())?)?;
+        let mut tracks=Vec::new();tracks.try_reserve_exact(triangles.len())?;
+        for triangle in triangles{
+            b.charge(24,c)?;
+            let source=&triangle["source"];
+            let name=source["component"].as_str().ok_or("E_BINDING: actual rendered collision face owner")?;
+            let owner=parts.get(name).ok_or("E_BINDING: collision visibility face missing from native rendering surface")?;
+            let face=size(&source["triangle"])?;
+            let count=size(&owner["faceCount"])?;
+            if face>=count{return Err("E_BINDING: collision visibility face outside actual rendering surface".into());}
+            let material=if owner["faceMaterials"].is_null(){&owner["material"]}else{
+                &owner["faceMaterials"].as_array().filter(|v|v.len()==count).ok_or("E_BINDING: complete actual face material assignment")?[face]
+            };
+            let target=optional_material(material)?;
+            let curve=target.and_then(|slot|curves.get(&(name,slot)).map(|&keys|(slot,keys)));
+            if let Some((slot,_))=curve{
+                if applicable.insert((name,slot)){b.reserve(144)?;}
+            }
+            tracks.push(curve.map(|(_,keys)|keys));
+        }
+        if applicable.len()!=curves.len(){return Err("E_BINDING: a spatial mask curve has no actual admitted rendered face".into());}
+        Ok(Some(Self{tracks,changes}))
+    }
+    fn hidden(&self,face:usize,key:usize)->bool{
+        self.tracks.get(face).and_then(|v|*v).and_then(|keys|keys.get(key)).is_some_and(|v|v[0]==0.)
+    }
+}
+fn optional_material(value:&Value)->Result<Option<usize>>{if value.is_null(){Ok(None)}else{Ok(Some(size(value)?))}}
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum ResultCell{Clear,Unknown,Obstructed}
 fn ray_against(eye:Point,p:Point,tri:[Point;3])->ResultCell{
@@ -101,6 +178,10 @@ fn ray_against(eye:Point,p:Point,tri:[Point;3])->ResultCell{
     ResultCell::Unknown
 }
 fn cell(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<ResultCell>{
+    cell_with_masks(scope,vertices,path,time,u,program,None,b,c)
+}
+fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:Range,program:&Value,masks:Option<(&MaskTimeline<'_>,usize)>,
+    b:&mut Budget,c:&AtomicBool)->Result<ResultCell>{
     let live=b.live_bytes;
     let result=(||->Result<ResultCell>{
         let coordinates=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
@@ -129,7 +210,7 @@ fn cell(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:Range,progr
             ||y.low<=scope.margin||y.high>=scope.camera.height-scope.margin{return Ok(ResultCell::Unknown);}
         let mut complete=true;
         for (i,triangle) in scope.triangles.iter().enumerate(){
-            if i==scope.target{continue;}
+            if i==scope.target||masks.is_some_and(|(m,key)|m.hidden(i,key)){continue;}
             b.charge(192,c)?;
             match ray_against(eye,p,triangle.map(|v|world[v])){
                 ResultCell::Clear=>(),ResultCell::Unknown=>complete=false,ResultCell::Obstructed=>return Ok(ResultCell::Obstructed),
@@ -140,13 +221,20 @@ fn cell(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:Range,progr
     b.live_bytes=live;result
 }
 pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[Value],start:usize,end:usize,cubic:bool,program:&Value,
-    depth:u32,min:f64,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    depth:u32,min:f64,maximum:usize,masks:Option<&MaskTimeline<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         let vertices=geometry["vertices"].as_array().ok_or("E_BINDING: complete raw visibility domain")?;
         b.reserve(bytes(end.saturating_sub(start),1024)?.checked_add(bytes(depth as usize+2,64)?).ok_or("E_LIMIT: actual visibility output history")?)?;
         let mut intervals=Vec::new();let mut complete=true;
         for step in start..end{
+            let target_hidden=masks.is_some_and(|m|m.hidden(scope.target,step)||m.hidden(scope.target,step+1));
+            if target_hidden{
+                b.charge(24,c)?;b.reserve(1024)?;complete=false;
+                intervals.push(json!({"solverInterval":step,"complete":false,"actualMaterialVisibilityGateClosed":true,
+                    "geometricPathEvaluated":false,"visitedSubcells":0}));
+                continue;
+            }
             let numeric=b.live_bytes;
             let load=|value:&Value,key:&str,b:&mut Budget|->Result<Vec<f64>>{
                 let values=value[key].as_array().ok_or("E_BINDING: actual retained visibility coordinates")?;
@@ -163,7 +251,7 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
             let (mut verified,mut obstruction,mut count,mut cursor)=(true,false,0usize,0.);
             while let Some((a,z,level))=work.pop(){
                 b.charge(12,c)?;
-                let proof=if count<maximum{count+=1;cell(scope,vertices,&path,time,Range::interval(a,z),program,b,c)?}
+                let proof=if count<maximum{count+=1;cell_with_masks(scope,vertices,&path,time,Range::interval(a,z),program,masks.map(|m|(m,step)),b,c)?}
                     else{ResultCell::Unknown};
                 if proof==ResultCell::Unknown&&count<maximum&&level<depth&&z-a>min{
                     let mid=a+(z-a)*0.5;
@@ -173,12 +261,25 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
                 cursor=z;verified&=proof==ResultCell::Clear;obstruction|=proof==ResultCell::Obstructed;
             }
             if cursor!=1.{return Err("E_INVARIANT: geometric visibility did not cover an actual solver interval".into());}
+            let changed=masks.is_some_and(|m|m.changes[step+1]);
+            let end_mask_checked=if let Some(m)=masks.filter(|_|changed){
+                // STEP changes can alter occluders at the exact right
+                // endpoint. Keep a distinct actual endpoint query rather
+                // than borrowing the left-hand material state.
+                if count<maximum{
+                    count+=1;
+                    let proof=cell_with_masks(scope,vertices,&path,time,Range::exact(1.),program,Some((m,step+1)),b,c)?;
+                    verified&=proof==ResultCell::Clear;obstruction|=proof==ResultCell::Obstructed;true
+                }else{verified=false;false}
+            }else{false};
             drop((a,z,av,zv,work));b.live_bytes=numeric;
             b.reserve(1024)?;complete&=verified;
-            intervals.push(json!({"solverInterval":step,"complete":verified,"observedGeometricSegmentObstruction":obstruction,"visitedSubcells":count}));
+            intervals.push(json!({"solverInterval":step,"complete":verified,"observedGeometricSegmentObstruction":obstruction,
+                "actualMaterialVisibilityGateClosed":false,"rightEndpointMaterialStateChanged":changed,
+                "rightEndpointMaterialStateChecked":end_mask_checked,"visitedSubcells":count}));
         }
         Ok(json!({"complete":complete,"independentTriangleUniverse":scope.triangles.len(),"intervals":intervals,
-            "signedViewScope":scope.identity(),"rasterPixelVisibilityProved":false}))
+            "signedViewScope":scope.identity(),"wholeFaceMaskTransitionsBound":masks.is_some(),"rasterPixelVisibilityProved":false}))
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{let e=super::super::held(value,b,c)?;b.reserve(e)?;}
@@ -214,6 +315,28 @@ mod tests{
         assert!(cell(&scope,&vertices,&path,0.,Range::interval(0.,1.),&program,&mut b,&c).unwrap()==ResultCell::Clear);
         vertices[3]=point([-1.,-1.,1.]);vertices[4]=point([1.,-1.,1.]);vertices[5]=point([0.,1.,1.]);
         assert!(cell(&scope,&vertices,&path,0.,Range::interval(0.,1.),&program,&mut b,&c).unwrap()==ResultCell::Obstructed);
+        let second=geometry(&vertices);
+        let appearance=json!({"materials":[{"alphaMode":"MASK"},{"alphaMode":"MASK"}],
+            "components":[{"id":"subject","faceCount":1,"material":0},{"id":"obstruction","faceCount":1,"material":1}]});
+        let key=|i:usize|json!({"numerator":i,"denominator":1});let times=vec![key(0),key(1)];
+        let states=[json!({"coordinates":[0.],"velocity":[0.]}),json!({"coordinates":[0.],"velocity":[0.]})];
+        let mut timeline=json!({"materialChannels":{"schema":"asterion.native-material-timeline/1","times":times,
+            "channels":[{"component":"obstruction","material":1,"property":"surface-visibility","interpolation":"step","values":[[0.],[0.]]}]}});
+        let masks=MaskTimeline::read(&timeline,&appearance,&second,&times,&mut b,&c).unwrap().unwrap();
+        let cleared=observe(&scope,&second,&times,&states,0,1,false,&program,3,0.001,16,Some(&masks),&mut b,&c).unwrap();
+        assert_eq!(cleared["complete"],true);
+        assert_eq!(cleared["wholeFaceMaskTransitionsBound"],true);
+        timeline["materialChannels"]["channels"][0]["values"][1]=json!([1.]);
+        let masks=MaskTimeline::read(&timeline,&appearance,&second,&times,&mut b,&c).unwrap().unwrap();
+        let endpoint=observe(&scope,&second,&times,&states,0,1,false,&program,3,0.001,16,Some(&masks),&mut b,&c).unwrap();
+        assert_eq!(endpoint["complete"],false);
+        assert_eq!(endpoint["intervals"][0]["rightEndpointMaterialStateChecked"],true);
+        timeline["materialChannels"]["channels"][0]=json!({"component":"subject","material":0,"property":"surface-visibility",
+            "interpolation":"step","values":[[1.],[0.]]});
+        let masks=MaskTimeline::read(&timeline,&appearance,&second,&times,&mut b,&c).unwrap().unwrap();
+        let concealed=observe(&scope,&second,&times,&states,0,1,false,&program,3,0.001,16,Some(&masks),&mut b,&c).unwrap();
+        assert_eq!(concealed["complete"],false);
+        assert_eq!(concealed["intervals"][0]["actualMaterialVisibilityGateClosed"],true);
         let mut isolated=view;isolated["isolation"]=json!([0]);
         assert!(Scope::read(&rule,&request,&a,&a,&a,&first,&isolated,&extent,&mut b,&c).is_err());
     }

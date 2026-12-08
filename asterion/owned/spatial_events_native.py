@@ -1,15 +1,20 @@
 """Typed E04 anchor event gate shared by finite and journaled production."""
 from .construction_native import all_, and_, or_
 from .production_native import length, native_invocation
-from .resolver_native import bind, branch, call, compare, const, function, get, record, require, var
+from .resolver_native import bind, branch, call, compare, const, function, get, map_, record, require, var
 
 
 def event_functions(namespace, entry):
     requested, prior = var("requested"), var("prior")
     requirements, animated, solved = var("requirements"), var("animated"), var("solved")
+    part=var("nativeVisibilityPart")
+    appearance=record(components=map_(get(animated,"/components",get(animated,"/parts",[])),"nativeVisibilityPart",
+        record(id=get(part,"/id"),material=get(part,"/material",None),faceMaterials=get(part,"/faceMaterials",None),
+            faceCount=length(get(part,"/triangles",get(part,"/faces",[]))))),materials=get(animated,"/materials",[]))
     certificate = get(native_invocation(namespace, entry, record(
         requirements=requirements, timeline=get(animated, "/timeline"),
-        geometry=get(solved, "/collisionGeometry"), certified=get(solved, "/frames"), view=var("view"), viewport=var("viewport"))), "/result")
+        geometry=get(solved, "/collisionGeometry"), certified=get(solved, "/frames"), view=var("view"), viewport=var("viewport"),
+        appearance=appearance)), "/result")
     ratio=lambda value:{"op":"rational","value":value}
     complete_window=lambda endpoint:{"op":"not","value":all_(var("times"),"clock",compare("ne",
         ratio(var("clock")),ratio(get(var("window"),"/"+endpoint))))}
@@ -36,7 +41,8 @@ def event_functions(namespace, entry):
                 requirements=requirements, observation=var("observed"),
                 bindingDigest={"op":"digest", "domain":"owned-E04-spatial-typed-events/v1", "value":record(
                     coordinatePath=get(animated, "/timeline/coordinatePath"), clocks=get(animated, "/timeline/times"),
-                    geometry=get(solved, "/collisionGeometry"), requirements=requirements, view=var("view"), viewport=var("viewport"), observed=var("observed"))})))),
+                    geometry=get(solved, "/collisionGeometry"), requirements=requirements, view=var("view"), viewport=var("viewport"),
+                    appearance=appearance, observed=var("observed"))})))),
         "spatial.events.complete": function(["events"], branch(compare("eq", var("events"), const(None)), const(True),
             get(var("events"), "/observation/complete"))),
     }

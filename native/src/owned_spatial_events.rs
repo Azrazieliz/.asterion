@@ -303,6 +303,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
             return Err("E_CLOCK: exact event path clocks must be strictly sorted".into());
         }
     }
+    let masks=visibility::MaskTimeline::read(timeline,&inputs["appearance"],geometry,times,b,c)?;
     let mut first_step=times.len();let mut end_step=0;
     for request in requests{
         if request["schema"]=="asterion.spatial-anchor-action-program/1"{
@@ -336,8 +337,8 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
             if previous["id"]==request["id"]{return Err("E_BINDING: duplicate spatial event sequence identifier".into());}
         }
         if request["schema"]=="asterion.spatial-anchor-action-program/1"{
-            results.push(action_program::observe(request,geometry,times,states,cubic,depth,minimum,nodes,program,
-                &inputs["view"],&inputs["viewport"],b,c)?);
+            results.push(action_program::observe_with_mask(request,geometry,times,states,cubic,depth,minimum,nodes,program,
+                &inputs["view"],&inputs["viewport"],masks.as_ref(),b,c)?);
             continue;
         }
         let event_keys=["schema","id","actor","target","recoveryAnchor","targetDistance","recoveryDistance","windows"];
@@ -397,7 +398,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
                 Gate::Clear=>first.low>band.far.high&&last.low>band.far.high,
             };
             let visibility=if let Some(scope)=visible.as_ref().filter(|v|v.applies(PHASES[order])){
-                Some(visibility::observe(scope,geometry,times,states,start,end,cubic,program,depth,minimum,nodes,b,c)?)
+                Some(visibility::observe(scope,geometry,times,states,start,end,cubic,program,depth,minimum,nodes,masks.as_ref(),b,c)?)
             }else{None};
             let valid=covered&&boundaries&&visibility.as_ref().is_none_or(|v|v["complete"]==true);
             complete&=valid;
