@@ -464,7 +464,9 @@ continuation. No other branch is merged or changed.
   from the exact same signed observation rows (never caller-supplied values).
   An independent held-out partition measures color separately from geometry.
   The native field exposes actual barycentric samples over the inferred
-  surface; failed appearance is unresolved without discarding valid geometry.
+  surface and emits the same solution in the existing renderer's linear
+  vertex-color set 0. Failed appearance omits that field's values without
+  discarding valid geometry.
   Arbitrary textures, detailed hidden material response and evidence
   acquisition from general images are still outside this bounded route.
 

@@ -219,6 +219,20 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         }
         if checked_appearance.is_empty(){appearance_ready=false;}
     }
+    if appearance_ready{
+        // A positive harmonic operator cannot take the result outside its
+        // diffuse observations' convex range. Only machine round-off at
+        // the code-domain endpoints is projected back onto that range.
+        for rgb in &mut appearance{
+            b.charge(6,c)?;
+            if rgb.iter().any(|v|*v < -1e-12||*v > 1.+1e-12){return Err("E_NUMERIC: diffuse harmonic convex range".into());}
+            for value in rgb{*value=value.clamp(0.,1.);}
+        }
+    }
+    let render_colors=if appearance_ready{
+        let projected=appearance.iter().map(|[r,g,b]|[*r,*g,*b,1.]).collect::<Vec<_>>();
+        json!({"0":projected})
+    }else{Value::Null};
     let field=if appearance_ready{json!({"schema":"asterion.character-surface-appearance/1","kind":"vertex-diffuse-albedo",
         "colorSpace":"linear-srgb","calibration":calibration,"valuePerVertex":appearance,
         "interpolation":"barycentric","inferredVerticesNeverObserved":true,"observedBoundary":locked})}else{Value::Null};
@@ -228,7 +242,8 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         "independentSurfaceObservation":{"nondegenerateFaces":faces.len(),"exactTestedPairs":tested,"selfIntersection":false},
         "representation":{"frame":request["frame"],"units":"m","faces":faces,"uv":chart,"vertices":positions,
             "vertexIds":vertices.iter().map(|v|&v["id"]).collect::<Vec<_>>(),
-            "observedBoundary":locked,"sourceEvidence":fit_roots,"inferredVerticesNeverObserved":true,"appearance":field}});
+            "observedBoundary":locked,"sourceEvidence":fit_roots,"inferredVerticesNeverObserved":true,"appearance":field,
+            "colors":render_colors}});
     out["appearanceVerification"]=json!({"state":if appearance_ready{"inferred-supported-candidate"}else{appearance_reason},
         "maximumIndependentEquationResidual":if appearance_ready{Some(appearance_worst)}else{None},
         "heldout":checked_appearance,"canonicalMutation":false});
@@ -284,12 +299,16 @@ mod tests{
             "maximumAppearanceEquationError":1e-8,"maximumHeldoutAppearanceError":1e-4});
         let result=complete(&input,&policy,&mut b,&c).unwrap();
         assert_eq!(result["appearanceVerification"]["state"],"inferred-supported-candidate");
+        let colors=&result["representation"]["colors"]["0"];
+        assert_eq!(colors[4][3],1.);
+        assert_eq!(colors[4][0],result["representation"]["appearance"]["valuePerVertex"][4][0]);
         assert!((result["representation"]["appearance"]["valuePerVertex"][4][0].as_f64().unwrap()-0.5).abs()<1e-8);
         input["vertices"][4]["appearance"]["rgb"]=json!([0.75,0.,0.]);
         let result=complete(&input,&policy,&mut b,&c).unwrap();
         assert_eq!(result["state"],"inferred-supported-candidate");
         assert_eq!(result["appearanceVerification"]["state"],"independent-diffuse-appearance-disagrees");
         assert!(result["representation"]["appearance"].is_null());
+        assert!(result["representation"]["colors"].is_null());
     }
 
 }
