@@ -5,6 +5,14 @@ use serde_json::{json,Value};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 use crate::operative::contracts::Rational;
 
+fn exact_float(value:&Value)->Result<f64>{
+    let bits=value.as_str().filter(|v|v.len()==16&&v.bytes().all(|v|v.is_ascii_hexdigit()&&!v.is_ascii_uppercase()))
+        .ok_or("E_TYPE: actual exact periodic binary64 checkpoint value")?;
+    let value=f64::from_bits(u64::from_str_radix(bits,16)?);
+    if !value.is_finite(){return Err("E_TYPE: finite actual periodic checkpoint value".into());}
+    Ok(value)
+}
+
 fn rational(value:&Value)->Result<Rational>{
     let fields=value.as_object().filter(|v|v.len()==2&&v.contains_key("numerator")&&v.contains_key("denominator")).ok_or("E_CLOCK: exact native rational clock fields")?;
     let numerator=fields["numerator"].as_i64().ok_or("E_CLOCK: signed exact native clock numerator")?;
@@ -95,6 +103,12 @@ impl Schedule<'_>{
 }
 
 pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    shooting(program,inputs,false,b,c)
+}
+pub(super) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    shooting(program,inputs,true,b,c)
+}
+fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let rows=inputs["initial"]["coordinates"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: periodic native coordinates")?;
     let n=rows.len();let variables=n.checked_mul(2).ok_or("E_LIMIT: periodic phase space")?;b.charge(variables as u64,c)?;
     b.reserve(bytes(variables,8)?)?;let mut initial=Vec::new();initial.try_reserve_exact(variables)?;
@@ -119,8 +133,28 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     }else{None};
     let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time,clocks};
     b.reserve(bytes(iterations,std::mem::size_of::<(usize,f64)>())?)?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
+    let mut finalize=false;
+    if staged&&!inputs["frontier"].is_null(){
+        let frontier=&inputs["frontier"];
+        if frontier["schema"]!="asterion.native-periodic-shooting-frontier/1"{return Err("E_TYPE: actual periodic frontier".into());}
+        finalize=frontier["finalize"].as_bool().ok_or("E_TYPE: explicit periodic final replay decision")?;
+        let rows=frontier["trace"].as_array().filter(|v|!v.is_empty()&&v.len()<=iterations)
+            .ok_or("E_TYPE: bounded periodic iteration history")?;
+        if rows.len()==iterations&&!finalize{return Err("E_SCOPE: periodic iteration grant exhausted".into());}
+        for (index,row) in rows.iter().enumerate(){
+            b.charge(4,c)?;
+            if size(&row["iteration"])?!=index{return Err("E_SCOPE: exact ordered periodic iteration history".into());}
+            let residual=exact_float(&row["residualBits"])?;
+            if residual<0.{return Err("E_TYPE: nonnegative actual periodic residual".into());}
+            trace.push((index,residual));
+        }
+        let candidate=frontier["candidateBits"].as_array().filter(|v|v.len()==variables).ok_or("E_SHAPE: exact retained periodic phase space")?;
+        for (i,value) in candidate.iter().enumerate(){b.charge(16,c)?;initial[i]=exact_float(value)?;}
+    }
+    let from=trace.len();
+    let until=if !staged{iterations}else if finalize{from}else{(from+1).min(iterations)};
     let matrix_count=variables.checked_mul(variables).ok_or("E_LIMIT: periodic Jacobian extent")?;
-    for iteration in 0..iterations{let before=b.live_bytes;
+    for iteration in from..until{let before=b.live_bytes;
         let updated=(||->Result<Option<Vec<f64>>>{
             let error=schedule.residual(&initial,b,c)?;let maximum=error.iter().map(|value|value.abs()).fold(0.,f64::max);trace.push((iteration,maximum));if maximum<=tolerance{return Ok(None);}
             b.reserve(bytes(matrix_count,8)?)?;let mut jacobian=vec![0.;matrix_count];
@@ -143,7 +177,18 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             }Ok(None)
         })()?;
         b.live_bytes=before;
-        if let Some(value)=updated{let old=bytes(initial.capacity(),8)?;drop(initial);b.release(old);b.reserve(bytes(value.capacity(),8)?)?;initial=value;}else{break;}
+        if let Some(value)=updated{let old=bytes(initial.capacity(),8)?;drop(initial);b.release(old);b.reserve(bytes(value.capacity(),8)?)?;initial=value;}
+        else{finalize=true;break;}
+    }
+    if staged&&from!=until{
+        // A terminal replay is its own stage. This frontier is the actual
+        // numerical candidate, not an accepted set of seam observations.
+        b.reserve(bytes(variables,96)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(8192))
+            .ok_or("E_LIMIT: retained periodic shooting frontier")?)?;
+        return Ok(json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
+            "candidateBits":initial.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
+            "trace":trace.iter().map(|(iteration,maximum)|json!({"iteration":iteration,"residualBits":format!("{:016x}",maximum.to_bits())}))
+                .collect::<Vec<_>>(),"finalize":finalize||trace.len()==iterations},"solution":null}));
     }
     let error=schedule.residual(&initial,b,c)?;let shooting_maximum=error.iter().map(|value|value.abs()).fold(0.,f64::max);
     let(final_state,history,steps_converged)=schedule.integrate(&initial,true,b,c)?;b.reserve(bytes(variables,8)?)?;
@@ -153,12 +198,13 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     let force_complete=history.iter().all(|frame|frame["forceVerification"]["state"]=="converged");
     let continuous_state=if program.get("continuous").is_none(){"not-requested"}else if history.iter().all(|frame|frame["continuousVerification"]["state"]=="proved"){"proved"}
         else if history.iter().any(|frame|frame["continuousVerification"]["state"]=="violating"){"violating"}else{"unresolved"};
-    Ok(json!({"initial":{"coordinates":&initial[..n],"velocity":&initial[n..]},"final":{"coordinates":&final_state[..n],"velocity":&final_state[n..]},
+    let output=json!({"initial":{"coordinates":&initial[..n],"velocity":&initial[n..]},"final":{"coordinates":&final_state[..n],"velocity":&final_state[n..]},
         "converged":converged,"maximumScaledClosureResidual":maximum,"scaledClosureResidual":closure,
         "maximumScaledShootingResidual":shooting_maximum,"scaledShootingResidual":error,
         "trace":trace.iter().map(|(iteration,maximum)|json!({"iteration":iteration,"maximumScaledShootingResidual":maximum})).collect::<Vec<_>>(),"frames":history,
         "method":"nonlinear-periodic-shooting","endpointBlending":false,"empiricalAcceptance":"pending",
         "forceVerification":{"state":if force_complete{"converged"}else{"unresolved"},"scope":"every-retained-actual-substep","integrationTruncationErrorBounded":false},
         "continuousVerification":{"schema":"asterion.mechanical-cycle-continuous-verification/1","state":continuous_state,
-            "scope":"every-retained-actual-substep","certificateLocation":"frames/*/continuousVerification","empiricalAcceptance":"pending"}}))
+            "scope":"every-retained-actual-substep","certificateLocation":"frames/*/continuousVerification","empiricalAcceptance":"pending"}});
+    if staged{Ok(json!({"state":"completed","frontier":null,"solution":output}))}else{Ok(output)}
 }

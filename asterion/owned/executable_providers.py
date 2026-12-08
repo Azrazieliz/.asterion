@@ -460,6 +460,12 @@ class ExecutableNativeConstructor:
                         if "long_render" in spatial:
                             from .spatial_animation_continuation_native import spatial_render_policy
                             long_render=spatial_render_policy(spatial["long_render"],extent)
+                            native_entries["mechanical_cycle_stage"]=prefix+"journal-periodic-shooting"
+                            codecs.append({"operation":native_entries["mechanical_cycle_stage"],"program":{
+                                **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+                                "operation":"periodic-cycle-stage","warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                "contract":contract(native_entries["mechanical_cycle_stage"],["initial","stateScale","fixed","steps","frontier"],
+                                    ["state","frontier","solution"],nullable=["frontier","solution"])})
                             native_entries["spatial_frame_png"]=codec(prefix+"journal-spatial-frame","png",layout="RGBA8")
                             native_entries["spatial_frames_apng"]=codec(prefix+"complete-stream-spatial","apng",layout="animation-frames",
                                 maximumFrames=long_render["maximumFrames"],maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],

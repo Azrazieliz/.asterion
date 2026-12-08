@@ -417,7 +417,11 @@ continuation. No other branch is merged or changed.
   verification/export contract. A nonconvergent
   interval terminates with explicit evidence and publishes no animation. Only a
   fully solved path passes into the existing frame and APNG journal. Generated
-  correction search and periodic shooting still use their existing whole solve.
+  correction search still uses its existing whole solve. Authored periodic
+  shooting now journals an actual Newton iterate per stage and finishes with
+  a distinct full seam verification replay before rendering. The deferred
+  parity fixture compares a reopened frontier and the monolithic actual
+  result. Within-iteration and within-replay interruption are not checkpointed.
   Deferred `tests/test_wp04_spatial_recovery.py` reopens the real host at every
   interval/frame, pauses and resumes mid-solve, reads exact past checkpoints
   and independently checks the emitted APNG digest and rational clock.
@@ -499,8 +503,8 @@ continuation. No other branch is merged or changed.
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
 - E03/E04: scoped topology/material changes, dynamic and long Motion-bound
   planar kinematic correction, independent standalone long-loop synthesis, incremental global planar
-  solve, and checkpointing during generated spatial recovery/periodic shooting
-  remain. Continue from `asterion/owned/artwork_motion_native.py` and
+  solve, and checkpointing during generated spatial recovery or within the
+  periodic verification replay remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04
   cross-branch execution fixtures remain separately deferred.
 - WP03 and WP07/WP08 remain separately owned. Reuse shared resource and hardware

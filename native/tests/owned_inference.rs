@@ -140,6 +140,34 @@ fn nonlinear_cycle_solves_the_actual_forced_compliant_fixed_point(){
     assert_eq!(result["frames"].as_array().unwrap().len(),10);
 }
 
+
+#[test]
+fn periodic_shooting_frontier_reopens_each_iteration_and_replays_its_actual_seam(){
+    let mut program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"periodic-cycle",
+        "maximumExpressionNodes":128,"maximumExpressionDepth":32,"maximumIterations":16,"residualTolerance":1e-10,"warmStart":false,
+        "shooting":{"maximumIterations":16,"maximumLineSearch":16,"residualTolerance":1e-8,"differenceStep":1e-5,"pivotTolerance":1e-12}});
+    let step=json!({"dt":0.1,"damping":1.,"inverseMass":{"diagonal":[1.]},"forces":[1.],"coordinateUnits":["m"],
+        "constraints":[{"id":"actual-restoring-law","kind":"equal","compliance":1.,"residualScale":1.,"expression":{"op":"coordinate","index":0}}]});
+    let mut input=json!({"initial":{"coordinates":[0.],"velocity":[0.]},"stateScale":[1.,1.],"fixed":[],"steps":vec![step;10]});
+    let c=AtomicBool::new(false);
+    let ordinary=asterion_store::owned_mechanics::execute(&program,&input,&mut Budget::new(1<<26,1<<28),&c).unwrap();
+    program["operation"]=json!("periodic-cycle-stage");
+    input["frontier"]=serde_json::Value::Null;
+    let mut iterations=0;
+    for _ in 0..17{
+        let result=asterion_store::owned_mechanics::execute(&program,&input,&mut Budget::new(1<<26,1<<28),&c).unwrap();
+        if result["state"]=="completed"{
+            assert!(iterations>=2);assert_eq!(result["solution"],ordinary);
+            assert!(result["frontier"].is_null());return;
+        }
+        iterations+=1;
+        assert_eq!(result["state"],"yielded");assert!(result["solution"].is_null());
+        assert_eq!(result["frontier"]["trace"].as_array().unwrap().len(),iterations);
+        input["frontier"]=serde_json::from_slice(&serde_json::to_vec(&result["frontier"]).unwrap()).unwrap();
+    }
+    panic!("an enrolled finite Newton iteration/replay sequence did not finish");
+}
+
 #[test]
 fn periodic_gauge_cannot_hide_actual_position_drift(){
     let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"periodic-cycle",

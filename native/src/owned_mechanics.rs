@@ -45,6 +45,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     let result=(||->Result<Value>{match program["operation"].as_str(){
         Some("constrained-step")=>integration::step(program,inputs,budget,cancel),
         Some("periodic-cycle")=>cycle::solve(program,inputs,budget,cancel),
+        Some("periodic-cycle-stage")=>cycle::stage(program,inputs,budget,cancel),
         Some("observe-path")=>{
             let count=inputs["previous"]["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual retained observation path extent")?.len();
             let previous=vector(&inputs["previous"]["coordinates"],count,budget)?;let previous_velocity=vector(&inputs["previous"]["velocity"],count,budget)?;
