@@ -31,7 +31,7 @@ pub(crate) trait ImageByteSource{
     fn len(&self)->usize;
     fn read_at(&mut self,offset:usize,out:&mut[u8])->Result<()>;
 }
-struct SliceSource<'a>(&'a[u8]);
+pub(super) struct SliceSource<'a>(pub(super) &'a[u8]);
 impl ImageByteSource for SliceSource<'_>{
     fn len(&self)->usize{self.0.len()}
     fn read_at(&mut self,offset:usize,out:&mut[u8])->Result<()>{
@@ -50,7 +50,7 @@ fn crc_update(crc:&mut u32,bytes:&[u8]){
 
 /// TIFF IFD0 orientation, read by bounded offsets. Large unrelated EXIF
 /// metadata is authenticated and discarded rather than retained.
-fn exif_orientation(source:&mut impl ImageByteSource,start:usize,length:usize,b:&mut Budget,c:&AtomicBool)->Result<u16>{
+pub(super) fn exif_orientation(source:&mut impl ImageByteSource,start:usize,length:usize,b:&mut Budget,c:&AtomicBool)->Result<u16>{
     let mut prefix=[0u8;6];
     if length<8{return Err("E_TRUNCATED: PNG EXIF TIFF header".into());}
     read_at(source,start,&mut prefix,b,c)?;
@@ -349,20 +349,86 @@ impl Axis{
         lanczos((source as f64-self.center(dest))/self.scale)/self.normal[dest]
     }
 }
-fn oriented(header:&Header,x:usize,y:usize)->(usize,usize){
-    match header.orientation{
-        1=>(x,y),2=>(header.width-1-x,y),3=>(header.width-1-x,header.height-1-y),
-        4=>(x,header.height-1-y),5=>(y,x),6=>(header.height-1-y,x),
-        7=>(header.height-1-y,header.width-1-x),8=>(y,header.width-1-x),
+pub(super) fn oriented_xy(width:usize,height:usize,orientation:u16,x:usize,y:usize)->(usize,usize){
+    match orientation{
+        1=>(x,y),2=>(width-1-x,y),3=>(width-1-x,height-1-y),
+        4=>(x,height-1-y),5=>(y,x),6=>(height-1-y,x),
+        7=>(height-1-y,width-1-x),8=>(y,width-1-x),
         _=>unreachable!(),
     }
 }
+fn oriented(header:&Header,x:usize,y:usize)->(usize,usize){
+    oriented_xy(header.width,header.height,header.orientation,x,y)
+}
+
+/// Shared streaming projection for independent compressed still-image
+/// decoders. Each raw source scanline contributes once (or once per Adam7
+/// pass). A caller reserves the bounded scratch and output before creation.
+pub(super) struct ScanlineProjection{
+    ax:Axis,ay:Axis,accum:Vec<[f64;4]>,mixed:Vec<[f64;4]>,output:[usize;2],
+    source:[usize;2],orientation:u16,
+}
+impl ScanlineProjection{
+    pub(super) fn allocation(output:[usize;2])->Result<usize>{
+        let[ow,oh]=output;
+        [amount(amount(ow,oh)?,36)?,amount(ow.max(oh),32)?,amount(checked_add(ow,oh)?,8)?]
+            .into_iter().try_fold(0usize,checked_add)
+    }
+    pub(super) fn new(source:[usize;2],orientation:u16,window:[usize;4],output:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let[x,y,w,h]=window;let[ow,oh]=output;
+        let[dw,dh]=if orientation>=5{[source[1],source[0]]}else{source};
+        if !(1..=8).contains(&orientation)||w==0||h==0||ow==0||oh==0||
+            checked_add(x,w)?>dw||checked_add(y,h)?>dh{return Err("E_TYPE: actual oriented conditioning window".into());}
+        Ok(Self{ax:Axis::new(x,w,ow,b,c)?,ay:Axis::new(y,h,oh,b,c)?,
+            accum:filled(amount(ow,oh)?,[0.;4])?,mixed:filled(ow.max(oh),[0.;4])?,
+            output,source,orientation})
+    }
+    pub(super) fn row(&mut self,raw_y:usize,sx:usize,dx:usize,pw:usize,
+        mut pixel:impl FnMut(usize)->Result<[u8;4]>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if pw==0||dx==0||raw_y>=self.source[1]||checked_add(sx,amount(pw-1,dx)?)?>=self.source[0]{
+            return Err("E_INTEGRITY: actual raw scanline incidence".into());}
+        let transposed=self.orientation>=5;
+        let(tx,ty)=oriented_xy(self.source[0],self.source[1],self.orientation,sx,raw_y);
+        let(along,fixed,fixed_coord)=if transposed{(&self.ay,&self.ax,tx)}else{(&self.ax,&self.ay,ty)};
+        let fixed_dest=fixed.destinations(fixed_coord);
+        self.mixed[..along.output].fill([0.;4]);
+        for px in 0..pw{
+            let rgba=pixel(px)?;
+            if fixed_dest.is_empty(){continue;}
+            let(tx,ty)=oriented_xy(self.source[0],self.source[1],self.orientation,sx+px*dx,raw_y);
+            let coord=if transposed{ty}else{tx};
+            let dests=along.destinations(coord);
+            b.charge(u64::try_from(dests.len())?.checked_mul(40).ok_or("E_LIMIT: horizontal sample work")?,c)?;
+            for dest in dests{
+                let weight=along.weight(coord,dest);
+                for k in 0..4{self.mixed[dest][k]+=weight*f64::from(rgba[k]);}
+            }
+        }
+        if !fixed_dest.is_empty(){
+            b.charge(u64::try_from(checked_product(&[fixed_dest.len(),along.output,12])?)?,c)?;
+            for dest in fixed_dest{
+                let weight=fixed.weight(fixed_coord,dest);
+                for i in 0..along.output{
+                    let index=if transposed{i*self.output[0]+dest}else{dest*self.output[0]+i};
+                    for k in 0..4{self.accum[index][k]+=weight*self.mixed[i][k];}
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn finish(self,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
+        let[ow,oh]=self.output;let count=amount(ow,oh)?;
+        let mut bytes=Vec::new();bytes.try_reserve_exact(amount(count,4)?)?;
+        b.charge(u64::try_from(count)?.checked_mul(8).ok_or("E_LIMIT: output quantization work")?,c)?;
+        for pixel in self.accum{for value in pixel{
+            if !value.is_finite(){return Err("E_INTEGRITY: nonfinite conditioning sample".into());}
+            bytes.push(value.round().clamp(0.,255.)as u8);
+        }}
+        RgbaImage::from_raw(u32::try_from(ow)?,u32::try_from(oh)?,bytes).ok_or_else(||"E_INTEGRITY: actual conditioned extent".into())
+    }
+}
 fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],output:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
-    let[x,y,w,h]=window;let[ow,oh]=output;
-    let ax=Axis::new(x,w,ow,b,c)?;let ay=Axis::new(y,h,oh,b,c)?;
-    let count=amount(ow,oh)?;
-    let mut accum=filled(count,[0f64;4])?;
-    let mut mixed=filled(ow.max(oh),[0f64;4])?;
+    let mut projection=ScanlineProjection::new([header.width,header.height],header.orientation,window,output,b,c)?;
     let max_row=row_bytes(header.width,header.samples,header.depth)?;
     let mut current=filled(max_row,0u8)?;let mut previous=filled(max_row,0u8)?;
     let bpp=checked_add(amount(header.samples,header.depth)?,7)?/8;
@@ -380,48 +446,12 @@ fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],ou
             let mut filter=[0u8;1];stream.exact(&mut filter,b,c)?;
             stream.exact(&mut current[..len],b,c)?;
             unfilter(filter[0],&mut current[..len],&previous[..len],bpp)?;
-            let raw_y=sy+py*dy;
-            let transposed=header.orientation>=5;
-            let(first_x,first_y)=oriented(header,sx,raw_y);
-            let(along,fixed,fixed_coord)=if transposed{(&ay,&ax,first_x)}else{(&ax,&ay,first_y)};
-            let fixed_dest=fixed.destinations(fixed_coord);
-            // The whole stream is decoded and validated even for a crop;
-            // out-of-window pixels are not retained in the output.
-            mixed[..along.output].fill([0.;4]);
-            for px in 0..pw{
-                let raw_x=sx+px*dx;
-                let rgba=header.rgba(&current[..len],px)?;
-                if fixed_dest.is_empty(){continue;}
-                let(tx,ty)=oriented(header,raw_x,raw_y);
-                let coord=if transposed{ty}else{tx};
-                let dests=along.destinations(coord);
-                b.charge(u64::try_from(dests.len())?.checked_mul(40).ok_or("E_LIMIT: PNG horizontal sample work")?,c)?;
-                for dest in dests{
-                    let weight=along.weight(coord,dest);
-                    for k in 0..4{mixed[dest][k]+=weight*f64::from(rgba[k]);}
-                }
-            }
-            if !fixed_dest.is_empty(){
-                b.charge(u64::try_from(checked_product(&[fixed_dest.len(),along.output,12])?)?,c)?;
-                for dest in fixed_dest{
-                    let weight=fixed.weight(fixed_coord,dest);
-                    for i in 0..along.output{
-                        let index=if transposed{i*ow+dest}else{dest*ow+i};
-                        for k in 0..4{accum[index][k]+=weight*mixed[i][k];}
-                    }
-                }
-            }
+            projection.row(sy+py*dy,sx,dx,pw,|px|header.rgba(&current[..len],px),b,c)?;
             std::mem::swap(&mut current,&mut previous);
         }
     }
     stream.finish(header.compressed,b,c)?;
-    let mut bytes=Vec::new();bytes.try_reserve_exact(amount(count,4)?)?;
-    b.charge(u64::try_from(count)?.checked_mul(8).ok_or("E_LIMIT: PNG output quantization work")?,c)?;
-    for pixel in accum{for value in pixel{
-        if !value.is_finite(){return Err("E_INTEGRITY: nonfinite PNG conditioning sample".into());}
-        bytes.push(value.round().clamp(0.,255.)as u8);
-    }}
-    RgbaImage::from_raw(u32::try_from(ow)?,u32::try_from(oh)?,bytes).ok_or_else(||"E_INTEGRITY: actual conditioned PNG extent".into())
+    projection.finish(b,c)
 }
 
 /// A bounded, exact unsigned RGBA tile, in presentation-oriented coordinates.
@@ -513,7 +543,7 @@ pub(crate) fn decode_png_conditioning_source(source:&mut impl ImageByteSource,ma
         if pixels>maximum{return Err("E_BUDGET: actual PNG conditioning output extent".into());}
         let retained=amount(pixels,4)?;
         let row=amount(row_bytes(header.width,header.samples,header.depth)?,2)?;
-        let scratch=[SCRATCH,65536,row,amount(pixels,32)?,amount(ow.max(oh),32)?,amount(checked_add(ow,oh)?,8)?]
+        let scratch=[SCRATCH,65536,row,ScanlineProjection::allocation([ow,oh])?.checked_sub(retained).ok_or("E_LIMIT: PNG projection scratch")?]
             .into_iter().try_fold(0usize,checked_add)?;
         let reservation=u64::try_from(checked_add(retained,scratch)?)?;
         b.charge(header.compressed.checked_mul(16).ok_or("E_LIMIT: PNG compressed decoding work")?,c)?;
