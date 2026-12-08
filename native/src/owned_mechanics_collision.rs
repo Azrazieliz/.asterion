@@ -330,8 +330,43 @@ fn separating_axis(a:[Point;3],z:[Point;3],first_mid:[[f64;3];3],second_mid:[[f6
         let mut af=f64::INFINITY;let mut al=f64::NEG_INFINITY;let mut zf=f64::INFINITY;let mut zl=f64::NEG_INFINITY;let mut valid=true;
         for point in a{let value=dot(point,exact);valid&=value.defined;af=af.min(value.low);al=al.max(value.high);}for point in z{let value=dot(point,exact);valid&=value.defined;zf=zf.min(value.low);zl=zl.max(value.high);}
         if valid{let first=Range::exact(zf).sub(Range::exact(al));let second=Range::exact(af).sub(Range::exact(zl));let gap=first.low.max(second.low);
-            if gap>padding||radius>0.&&gap>=padding{return Ok(Some((axis,false)));}}
+            if gap>padding{return Ok(Some((axis,false)));}}
     }Ok(None)
+}
+
+struct MovingAxis{index:usize,direction:Point,signed_lower:f64,thickness_upper:f64}
+fn moving_axis(a:[Point;3],z:[Point;3],radius:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingAxis>>{
+    if !all_defined(&a)||!all_defined(&z){return Ok(None);}
+    let ae=std::array::from_fn::<_,3,_>(|i|subtract(a[(i+1)%3],a[i]));
+    let ze=std::array::from_fn::<_,3,_>(|i|subtract(z[(i+1)%3],z[i]));
+    let an=cross(ae[0],ae[1]);let zn=cross(ze[0],ze[1]);
+    let mut candidates=[[Range::exact(0.);3];17];candidates[0]=an;candidates[1]=zn;
+    let mut next=2;
+    for x in ae{for y in ze{candidates[next]=cross(x,y);next+=1;}}
+    for edge in ae{candidates[next]=cross(an,edge);next+=1;}
+    for edge in ze{candidates[next]=cross(zn,edge);next+=1;}
+    for (index,direction) in candidates.into_iter().enumerate(){
+        b.charge(243,c)?;
+        if direction.iter().any(|v|!v.defined){continue;}
+        let l1=direction.into_iter().fold(Range::exact(0.),|a,v|
+            a.add(Range::exact(v.low.abs().max(v.high.abs()))));
+        let padding=l1.mul(Range::exact(radius));
+        if !padding.defined{continue;}
+        let mut forward=f64::INFINITY;let mut reverse=f64::INFINITY;let mut defined=true;
+        for one in a{for two in z{
+            // Shared time parameter; independent intervals only overbound
+            // the actual simultaneous dot product, never pair samples from
+            // different time cells or infer a constant midpoint direction.
+            let product=dot(subtract(two,one),direction);
+            defined&=product.defined;forward=forward.min(product.low);reverse=reverse.min(-product.high);
+        }}
+        let gap=forward.max(reverse);
+        if defined&&gap>padding.high{
+            let signed=if forward>=reverse{direction}else{direction.map(Range::neg)};
+            return Ok(Some(MovingAxis{index,direction:signed,signed_lower:gap,thickness_upper:padding.high}));
+        }
+    }
+    Ok(None)
 }
 // A strict edge/triangle interior crossing is a sufficient independent
 // intersection witness. Directed ranges make this valid at every parameter
@@ -565,7 +600,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut admitted_thick=false;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut admitted_thick=false;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -590,7 +625,11 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                         if vertex_only{topological=Some("shared-vertex-separating-halfspaces");}
                     }}
             }
-            if axis.is_none()&&topological.is_none(){
+            if axis.is_none()&&topological.is_none()&&common_frame.is_none()&&!common_translation{
+                let radius=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
+                if radius.defined{moving=moving_axis(a,z,radius.high,b,c)?;}
+            }
+            if axis.is_none()&&moving.is_none()&&topological.is_none(){
                 crossing=transverse_crossing(a,z,b,c)?;
                 if crossing.is_none(){
                     let common=if common_frame.is_some(){[false;3]}else{match common_plane{
@@ -622,7 +661,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                     }
                 }
             }
-            if axis.is_none()&&topological.is_none()&&crossing.is_none()&&common_frame.is_none()&&
+            if axis.is_none()&&moving.is_none()&&topological.is_none()&&crossing.is_none()&&common_frame.is_none()&&
                 (triangles[first].radius>0.||triangles[second].radius>0.)&&
                 a.iter().chain(&z).flatten().all(|v|v.defined&&v.low==v.high){
                 let radii=[triangles[first].radius,triangles[second].radius];
@@ -654,11 +693,11 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
         let band_settled=thick_separated||admitted_thick||thick_overlap
             ||thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area);
         if ((!band_settled&&crossing.is_none()&&((planar_contact.is_none()&&fixed_contact.is_none())||
-            admitted_constraint.is_some()&&planar_contact.is_some()&&!admitted_patch)&&axis.is_none()&&topological.is_none())
+            admitted_constraint.is_some()&&planar_contact.is_some()&&!admitted_patch)&&axis.is_none()&&moving.is_none()&&topological.is_none())
             ||(contact.is_some()&&near.is_none()))&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{
             let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
-        let separated=axis.is_some()||topological.is_some()||thick_separated;
+        let separated=axis.is_some()||moving.is_some()||topological.is_some()||thick_separated;
         proved&=separated||admitted_patch||admitted_thick;
         penetration|=crossing.is_some()||thick_overlap;
         let witness=crossing.map(|(side,edge,bounds)|json!({
@@ -684,7 +723,11 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                 }else{"unresolved-overlap"},
             "commonTranslationCancelled":common_translation,
             "commonAffineDeterminantBound":common_frame.map(|v|[v.low,v.high]),
-            "axisFrame":if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},"axis":axis,"topologyPredicate":topological,"transverseWitness":witness,"coplanarContactWitness":contact_patch,
+            "axisFrame":if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},"axis":axis,
+            "movingAxis":moving.map(|proof|json!({"actualAxisIndex":proof.index,
+                "worldDirectionEnclosure":proof.direction.map(|v|[v.low,v.high]),"signedGapLower":proof.signed_lower,
+                "physicalThicknessProjectionUpper":proof.thickness_upper,"predicate":"strict actual time-varying face or edge axis in directed world bounds"})),
+            "topologyPredicate":topological,"transverseWitness":witness,"coplanarContactWitness":contact_patch,
             "exactFixedContact":fixed_contact.map(|predicate|json!({"predicate":predicate,
                 "scope":if common_frame.is_some(){"exact-reference-incidence-throughout-common-invertible-affine-motion"}
                     else if common_translation{"exact-relative-coordinates-throughout-common-translation"}else{"exact-coordinates-throughout-cell"},
@@ -805,6 +848,23 @@ mod tests{
         let far=proximity(a,z,0.01,&mut b,&stop).unwrap().unwrap();
         assert_eq!(far["state"],"far");
     }
+    #[test]
+    fn directed_moving_axes_distinguish_strict_separation_from_thickness_boundary(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let point=|x,y,z|[Range::exact(x),Range::exact(y),z];
+        let first=[point(0.,0.,Range::exact(0.)),point(1.,0.,Range::interval(-0.02,0.02)),
+            point(0.,1.,Range::interval(-0.01,0.01))];
+        let other=[point(0.,0.,Range::interval(0.5,0.55)),point(1.,0.,Range::interval(0.48,0.57)),
+            point(0.,1.,Range::interval(0.44,0.60))];
+        let proof=moving_axis(first,other,0.125,&mut b,&c).unwrap().unwrap();
+        assert_eq!(proof.index,0);
+        assert!(proof.direction[0].low<proof.direction[0].high);
+        assert!(proof.signed_lower>proof.thickness_upper);
+        let lower=[point(0.,0.,Range::exact(0.)),point(1.,0.,Range::exact(0.)),point(0.,1.,Range::exact(0.))];
+        let boundary=[point(0.,0.,Range::exact(0.25)),point(1.,0.,Range::exact(0.25)),point(0.,1.,Range::exact(0.25))];
+        assert!(moving_axis(lower,boundary,0.25,&mut b,&c).unwrap().is_none());
+    }
+
     #[test]
     fn closest_interior_edge_parameters_are_witnesses_not_plane_intersections(){
         let pair=segment_pair_candidate([-1.,0.,0.],[1.,0.,0.],[0.,-1.,0.03],[0.,1.,0.03]).unwrap();

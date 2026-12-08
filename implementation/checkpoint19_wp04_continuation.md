@@ -784,6 +784,14 @@ continuation. No other branch is merged or changed.
   entirely unobserved areas. See `native/src/owned_character_texture_completion.rs`;
   fixture source not run.
 
+- E04's independent swept-pair verifier can now use actual time-varying
+  face, edge-cross-edge and in-plane axes. It bounds all nine simultaneous
+  vertex-pair projections and the outward thickness padding across the
+  whole cell before claiming strict separation. Point/contact equality is
+  not a separation certificate and retains its separate contact path. The
+  solver still abstains if interval dependency leaves no separating proof.
+  See `native/src/owned_mechanics_collision.rs`; fixture source not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
