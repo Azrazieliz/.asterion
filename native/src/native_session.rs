@@ -251,15 +251,52 @@ pub(crate) fn read_resource(source:&PackageSnapshot,resource:&Value,start:u64,en
         let count=item["length"].as_u64().unwrap_or(reference.raw_bytes);let offset=item["offset"].as_u64().unwrap_or(0);
         if offset.checked_add(count).is_none_or(|value|value>reference.raw_bytes){return Err("E_RANGE: native chunk subrange".into());}
         let next=logical.checked_add(count).filter(|value|*value<=size).ok_or("E_INTEGRITY: resource declared extent")?;
-        if next>start&&logical<end{
-            b.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
-            let chunk=source.reader.get_bounded(reference.digest,available,b.cancellation())?;reference.verify(&chunk)?;
-            let from=usize::try_from(offset+start.saturating_sub(logical))?;let until=usize::try_from(offset+end.min(next)-logical)?;
-            for block in chunk.bytes[from..until].chunks(65536){b.check()?;result.extend_from_slice(block);}
+        if length!=0&&next>start&&logical<end{
+            let chunk={
+                let cancel=b.cancellation();
+                let debit=std::cell::RefCell::new(&mut *b);
+                // Reader binds the locator kind/extent, validates physical
+                // framing, and authenticates the complete digest. A second
+                // hash here would repeat work without gaining evidence.
+                source.reader.get_metered(reference.digest,available,cancel,&|work,bytes|debit.borrow_mut().charge(work,bytes))?
+            };
+            let from=usize::try_from(offset+start.saturating_sub(logical))?;let until=usize::try_from(offset+(end.min(next)-logical))?;
+            for block in chunk.bytes[from..until].chunks(65536){b.charge((block.len()as u64).div_ceil(64),0)?;result.extend_from_slice(block);}
         }
         logical=next;
     }
     if logical!=size||result.len()as u64!=length{return Err("E_INTEGRITY: resource slice coverage".into());}Ok(result)
+}
+
+#[cfg(test)]
+mod resource_read_observation{
+    use super::*;
+    #[test]
+    fn short_native_slice_accounts_for_its_physical_envelope_and_failed_payload_admission()->Result<()>{
+        use crate::neutral::{container::{Codec,RECORD_BYTES},identity::{Genesis,RevisionManifest}};
+        let dir=tempfile::tempdir()?;let path=dir.path().join("resource-meter.asterion");
+        let cancel=AtomicBool::new(false);let key=ed25519_dalek::SigningKey::from_bytes(&[76;32]);
+        let mut id=[76;16];id[6]=0x4c;id[8]=0x8c;let namespace=NamespaceId(id);
+        let mut trust=TrustedKeys::default();trust.keys.insert(namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
+        let physical=ReadLimits::default();let mut writer=Writer::create(&path,physical)?;
+        let genesis=writer.put(ChunkKind::AUTHORITY,&Genesis::bind(namespace,"resource-meter",&key)?.bytes()?)?;
+        let chunk=writer.put_chunk(ChunkKind::NATIVE,b"abcd",Codec::Raw)?;
+        let signed=SignedManifest::sign(RevisionManifest::new(namespace,genesis,None)?,AuthorityScope::publication(namespace,0),&key)?;
+        writer.commit(signed,|m|trust.authorize(m),&cancel)?;drop(writer);
+        let snapshot=PackageSnapshot::new(Arc::new(Reader::open(&path,physical,|m|trust.authorize(m))?));
+        let resource=json!({"size":4,"chunks":[{"chunk":chunk.digest.to_string(),"kind":chunk.kind.0,"bytes":4}]});
+        let mut budget=Budget::new(Limits::default(),&cancel);
+        assert!(read_resource(&snapshot,&resource,2,2,&mut budget)?.is_empty());
+        assert_eq!(budget.read_bytes,0);
+        assert_eq!(read_resource(&snapshot,&resource,1,3,&mut budget)?,b"bc");
+        assert_eq!(budget.read_bytes,RECORD_BYTES+4);
+        let shared=Arc::new(operative::ReadMeter::new(RECORD_BYTES));
+        let mut deny=Budget::with_reads(Limits{read_bytes:RECORD_BYTES,..Limits::default()},&cancel,shared.clone());
+        assert!(read_resource(&snapshot,&resource,1,3,&mut deny).is_err());
+        assert_eq!(deny.read_bytes,RECORD_BYTES);assert_eq!(shared.used(),RECORD_BYTES);
+        assert!(deny.work>=4*32+4*8+512,"already-admitted decode tariff survives denied payload");
+        Ok(())
+    }
 }
 
 struct PublicationSnapshot{journal:PathBuf,participant:String,vector:operative::transactions::HeadVector,coherence:Option<Value>}

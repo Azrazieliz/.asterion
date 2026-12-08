@@ -1,7 +1,7 @@
 //! Generic checked kernels over the invoking file's immutable program graph.
 //! Domain topology, contracts, adapters, codecs and all learned parameters
 //! remain native objects/chunks owned by that file.
-use crate::{native_session::PackageSnapshot,neutral::{ChunkRead,ChunkKind,identity::Digest},
+use crate::{native_session::PackageSnapshot,neutral::{ChunkKind,identity::Digest},
     operative::{self,Budget,Snapshot},owned_inference::{self,Tensor,ParameterSource},Result};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,str::FromStr,sync::atomic::{AtomicBool,Ordering}};
@@ -285,21 +285,17 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             let read=|id:&str,maximum:usize,c:&AtomicBool|->Result<Vec<u8>>{
                 if c.load(Ordering::Acquire){return Err("E_CANCELLED: illustration input".into());}
                 let mut reads=reads.borrow_mut();
-                let record=source.record("objects",id,&mut reads)?.ok_or("E_UNAVAILABLE: owned illustration layer")?;
-                let resource=&record["payload"];let size=resource["size"].as_u64().ok_or("E_TYPE: layer byte size")?;
-                if size>maximum as u64/2{return Err("E_RESOURCE_EXHAUSTED: illustration layer bytes and decode scratch".into());}
-                let mut bytes=Vec::with_capacity(usize::try_from(size)?);
-                for item in resource["chunks"].as_array().ok_or("E_TYPE: layer chunk map")?{
-                    reads.check()?;let reference=crate::neutral::closure::ChunkRef::from_value(&crate::native_session::native_value(item.get("reference").unwrap_or(item))?)?;
-                    let offset=item["offset"].as_u64().unwrap_or(0);let length=item["length"].as_u64().unwrap_or(reference.raw_bytes);
-                    if bytes.len() as u64+length>size{return Err("E_INTEGRITY: layer extent".into());}
-                    if reference.raw_bytes.checked_mul(2).and_then(|n|n.checked_add(size)).is_none_or(|n|n>maximum as u64){return Err("E_RESOURCE_EXHAUSTED: illustration chunk scratch".into());}
-                    reads.charge(reference.raw_bytes,reference.raw_bytes)?;
-                    let chunk=source.reader.get_bounded(reference.digest,(maximum as u64).saturating_sub(size),c)?;reference.verify(&chunk)?;
-                    let end=offset.checked_add(length).filter(|end|*end<=reference.raw_bytes).ok_or("E_RANGE: layer slice")?;
-                    bytes.extend_from_slice(&chunk.bytes[usize::try_from(offset)?..usize::try_from(end)?]);
-                }
-                if bytes.len() as u64!=size{return Err("E_INTEGRITY: layer coverage".into());}Ok(bytes)
+                reads.with_memory_cap(maximum as u64,|reads|{
+                    let record=source.record("objects",id,reads)?.ok_or("E_UNAVAILABLE: owned illustration layer")?;
+                    let resource=&record["payload"];let size=resource["size"].as_u64().ok_or("E_TYPE: layer byte size")?;
+                    // read_resource accounts for the payload itself. Keep
+                    // the still-live enclosing record's other bytes separate.
+                    let record_bytes=crate::native_program::value_bytes(&record,reads.limits.memory_bytes,0)?;
+                    let payload_bytes=crate::native_program::value_bytes(resource,reads.limits.memory_bytes,0)?;
+                    let available=reads.limits.memory_bytes.checked_sub(record_bytes.saturating_sub(payload_bytes))
+                        .ok_or("E_RESOURCE_EXHAUSTED: illustration resource descriptor memory")?;
+                    reads.with_memory_cap(available,|reads|crate::native_session::read_resource(source,resource,0,size,reads))
+                })
             };
             let image_size=crate::native_program::value_bytes(native,budget.limits.memory_bytes,0)?;
             let available=compute_memory.checked_sub(image_size).ok_or("E_RESOURCE_EXHAUSTED: illustration source state")?;

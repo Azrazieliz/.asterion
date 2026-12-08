@@ -21067,7 +21067,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "fd3e316ab21965aea21e0e300b292745c9d7bc5e",
+    "sourceCheckpointParent": "7dddbee9ec511babad5945de4a3adfbdb6ee6ded",
+    "nativeVisualReadTariffs": "Connected resource slices charge actual physical I/O and codec work.",
     "directNumericalSettlement": "Direct evaluator paths settle measured numerical work before canceling output.",
     "acceleratorVisibleResidency": "Explicit Vulkan and HTP allocations obey shared residency and canceled submissions retain work.",
     "embeddedLibraryTransfer": "Transport and observation work remain recorded if embedded Library reply processing is canceled.",

@@ -139,3 +139,7 @@ The actual native drivers track simultaneous client buffers and imported cache r
 ## ASRC-010: direct symbolic numerical failure settlement
 
 All direct symbolic-to-numerical evaluator call sites share the observed child work and overlapping workspace settlement. Cancellation never erases those charges or promotes an otherwise late successful result. Fixture source was authored only.
+
+## ASRC-010: ordinary native resource and illustration reads
+
+The common native resource read path, used by illustrations and scene textures, meters actual submitted bytes and prior codec work instead of charging logical slices and rehashing afterward. Empty ranges do not touch native data. A future signed fixture covers the physical read and failure-prefix receipts.
