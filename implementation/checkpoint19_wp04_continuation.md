@@ -145,6 +145,12 @@ continuation. No other branch is merged or changed.
   as a loop; periodic outputs retain repeat behavior. APNG independently
   reopens and reports the encoded count.
 
+- APNG/Ugoira export verification now observes decoded frames as a bounded
+  stream instead of holding a second full decoded animation. The owning
+  acquisition decoder still retains frames for its existing callers; the
+  export observer retains the exact timing table and a bounded frame/canvas
+  working set. Recoverable production across long projects is still open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

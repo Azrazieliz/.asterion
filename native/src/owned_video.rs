@@ -464,7 +464,8 @@ fn schedule_json(raw:&[u8],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Valu
 }
 #[derive(Clone,Copy)]
 struct Control{width:u32,height:u32,x:u32,y:u32,delay:Time,dispose:u8,blend:u8}
-fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<RgbaImage>,Vec<(Time,Option<Time>)>,Value,usize)>{
+type FrameObserver<'a>=&'a mut dyn FnMut(usize,&RgbaImage,&mut Budget)->Result<()>;
+fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool,mut observer:Option<FrameObserver<'_>>)->Result<(Vec<RgbaImage>,Vec<(Time,Option<Time>)>,Value,usize)>{
     let maximum=required(program,"maximumFrames")?;
     let maximum_pixels=required(program,"maximumPixels")?;
     let maximum_frame=required(program,"maximumFramePixels")?;
@@ -484,11 +485,11 @@ fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Rgb
     let mut metadata_used=8192usize;
     if metadata_used>metadata_limit{return Err("E_BUDGET: actual APNG metadata grant".into());}
     b.reserve(metadata_used as u64)?;
-    let finish=|control:Control,data:&mut Vec<&[u8]>,canvas:&mut RgbaImage,header:&[u8;13],
+    let mut finish=|control:Control,data:&mut Vec<&[u8]>,canvas:&mut RgbaImage,header:&[u8;13],
         global:&Vec<([u8;4],&[u8])>,frames:&mut Vec<RgbaImage>,controls:&mut Vec<Control>,orientation:u16,b:&mut Budget|->Result<()>{
-        if data.is_empty()||frames.len()>=maximum{return Err("E_TYPE: actual APNG frame data/count".into());}
+        if data.is_empty()||controls.len()>=maximum{return Err("E_TYPE: actual APNG frame data/count".into());}
         let pixels=usize::try_from(u64::from(canvas.width())*u64::from(canvas.height()))?;
-        if frames.len().checked_add(1).and_then(|n|n.checked_mul(pixels)).is_none_or(|value|value>maximum_pixels){
+        if controls.len().checked_add(1).and_then(|n|n.checked_mul(pixels)).is_none_or(|value|value>maximum_pixels){
             return Err("E_BUDGET: complete APNG canvas pixels".into());
         }
         if control.width==0||control.height==0||control.x.checked_add(control.width).is_none_or(|n|n>canvas.width())
@@ -524,7 +525,10 @@ fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Rgb
                 }
             }
         }
-        reserve_items(frames,1,b)?;reserve_items(controls,1,b)?;
+        reserve_items(controls,1,b)?;
+        if let Some(visit)=observer.as_mut().filter(|_|orientation==1){
+            visit(controls.len(),canvas,b)?;
+        }else{
         b.reserve(canvas_bytes as u64)?;
         let frame=if orientation==1{canvas.clone()}else{
             let(width,height)=canvas.dimensions();let(w,h)=if orientation>=5{(height,width)}else{(width,height)};
@@ -535,7 +539,14 @@ fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Rgb
                 display.put_pixel(tx,ty,*canvas.get_pixel(x,y));
             }}display
         };
-        frames.push(frame);controls.push(control);
+        if let Some(visit)=observer.as_mut(){
+            visit(controls.len(),&frame,b)?;
+            drop(frame);b.release(canvas_bytes as u64);
+        }else{
+            reserve_items(frames,1,b)?;frames.push(frame);
+        }
+        }
+        controls.push(control);
         if control.dispose==1{
             for y in 0..control.height{b.charge(u64::from(control.width),c)?;for x in 0..control.width{
                 canvas.put_pixel(control.x+x,control.y+y,image::Rgba([0,0,0,0]));
@@ -582,7 +593,7 @@ fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Rgb
                     finish(control,&mut data,canvas.as_mut().ok_or("E_TYPE: APNG canvas")?,header.as_ref().ok_or("E_TYPE: APNG header")?,
                         &global,&mut frames,&mut controls,source_orientation.unwrap_or(1),b)?;
                 }else{default_excluded=idat;}
-                if frames.len()>=declared.ok_or("E_TYPE: APNG declared schedule")?{return Err("E_TYPE: excess actual APNG frame controls".into());}
+                if controls.len()>=declared.ok_or("E_TYPE: APNG declared schedule")?{return Err("E_TYPE: excess actual APNG frame controls".into());}
                 let numerator=u16::from_be_bytes(body[20..22].try_into()?);let denominator=u16::from_be_bytes(body[22..24].try_into()?);
                 current=Some(Control{width:be32(body,4)?,height:be32(body,8)?,x:be32(body,12)?,y:be32(body,16)?,
                     delay:Time::new(i128::from(numerator),u128::from(if denominator==0{100}else{denominator}))?,dispose:body[24],blend:body[25]});
@@ -631,10 +642,10 @@ fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Rgb
             }
         }
     }
-    if !ended||at!=bytes.len()||declared!=Some(frames.len()){return Err("E_TRUNCATED: complete APNG frame schedule".into());}
+    if !ended||at!=bytes.len()||declared!=Some(controls.len()){return Err("E_TRUNCATED: complete APNG frame schedule".into());}
     let canvas=canvas.ok_or("E_TYPE: APNG canvas")?;
     let(width,height)=canvas.dimensions();let pixels=usize::try_from(u64::from(width)*u64::from(height))?;
-    let total=pixels.checked_mul(frames.len()).ok_or("E_LIMIT: APNG total pixels")?;
+    let total=pixels.checked_mul(controls.len()).ok_or("E_LIMIT: APNG total pixels")?;
     drop(canvas);b.release(amount(pixels,4)?as u64);
     let mut time=Time::new(0,1)?;let mut clocks=vector(controls.len(),b)?;
     for control in &controls{b.charge(1,c)?;clocks.push((time,Some(control.delay)));time=time.add(control.delay)?;}
@@ -645,7 +656,7 @@ fn apng(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Rgb
         "pixelSpace":"source-codec-raster-with-explicit-orientation","colorProfiles":"retained-in-original-resource; no colorimetric calibration asserted",
         "zeroDelayMeaning":"source-declared-as-fast-as-possible"}),total))
 }
-fn ugoira(bytes:&[u8],inputs:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<RgbaImage>,Vec<(Time,Option<Time>)>,Value,usize)>{
+fn ugoira(bytes:&[u8],inputs:&Value,program:&Value,b:&mut Budget,c:&AtomicBool,mut observer:Option<FrameObserver<'_>>)->Result<(Vec<RgbaImage>,Vec<(Time,Option<Time>)>,Value,usize)>{
     let maximum=required(program,"maximumFrames")?;
     let maximum_frame=required(program,"maximumFramePixels")?;
     let maximum_pixels=required(program,"maximumPixels")?;
@@ -676,7 +687,8 @@ fn ugoira(bytes:&[u8],inputs:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)-
     if archive.len()!=rows.len().checked_add(usize::from(embedded)).ok_or("E_LIMIT: exact Ugoira entry coverage")?{
         return Err("E_TYPE: complete Ugoira schedule must identify every actual frame member".into());
     }
-    let mut frames=vector::<RgbaImage>(rows.len(),b)?;
+    let mut frames=vector::<RgbaImage>(if observer.is_some(){0}else{rows.len()},b)?;
+    let mut dimensions=None;
     let mut clocks=vector(rows.len(),b)?;
     let mut total=0usize;let mut time=Time::new(0,1)?;
     let mut seen=std::collections::BTreeSet::new();
@@ -701,12 +713,17 @@ fn ugoira(bytes:&[u8],inputs:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)-
             return Err("E_CAPABILITY: actual Ugoira image codec".into());
         }
         let image=decode_image(&raw,format,maximum_frame,maximum_pixels.saturating_sub(total),None,b,c)?;
-        if frames.first().is_some_and(|first|first.dimensions()!=image.dimensions()){
+        if dimensions.is_some_and(|first|first!=image.dimensions()){
             return Err("E_CAPABILITY: changing Ugoira display extent needs independent native segments".into());
         }
         let pixels=usize::try_from(u64::from(image.width())*u64::from(image.height()))?;
         total=total.checked_add(pixels).filter(|n|*n<=maximum_pixels).ok_or("E_BUDGET: complete actual Ugoira pixels")?;
-        frames.push(image);clocks.push((time,Some(duration)));time=time.add(duration)?;
+        dimensions=Some(image.dimensions());
+        if let Some(visit)=observer.as_mut(){
+            visit(clocks.len(),&image,b)?;
+            drop(image);b.release(u64::try_from(amount(pixels,4)?)?);
+        }else{frames.push(image);}
+        clocks.push((time,Some(duration)));time=time.add(duration)?;
         let allocation=raw.capacity();drop(raw);b.release(allocation as u64);
     }
     drop(archive);drop(seen);b.release(index+seen_memory as u64);
@@ -987,11 +1004,11 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
         return finish(images,clocks,metadata,total,bytes,b,c);
     }
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n"){
-        let(images,clocks,metadata,total)=apng(bytes,program,b,c)?;
+        let(images,clocks,metadata,total)=apng(bytes,program,b,c,None)?;
         return finish(images,clocks,metadata,total,bytes,b,c);
     }
     if bytes.starts_with(b"PK\x03\x04"){
-        let(images,clocks,metadata,total)=ugoira(bytes,inputs,program,b,c)?;
+        let(images,clocks,metadata,total)=ugoira(bytes,inputs,program,b,c,None)?;
         return finish(images,clocks,metadata,total,bytes,b,c);
     }
     let maximum=required(program,"maximumFrames")?;
@@ -1222,15 +1239,17 @@ pub(crate) fn verify_lossless_export(format:&str,bytes:&[u8],frames:&[Vec<u8>],w
         let empty=json!({});
         let(detected,clocks)=match format{
             "apng"|"ugoira"=>{
+                let mut compare_frame=|index:usize,decoded:&RgbaImage,b:&mut Budget|{
+                    compare(decoded,frames.get(index).ok_or("E_EXPORT: extra conventional frame")?,b)
+                };
                 let (images,clocks,metadata,_)=if format=="apng"{
                     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("E_EXPORT: encoded APNG signature".into());}
-                    apng(bytes,&decoded_limits,b,c)?
-                }else{ugoira(bytes,&empty,&decoded_limits,b,c)?};
-                if images.len()!=frames.len(){return Err("E_EXPORT: decoded animation frame count changed".into());}
+                    apng(bytes,&decoded_limits,b,c,Some(&mut compare_frame))?
+                }else{ugoira(bytes,&empty,&decoded_limits,b,c,Some(&mut compare_frame))?};
+                if !images.is_empty(){return Err("E_INVARIANT: streamed export verifier retained decoded frames".into());}
                 if format=="apng"&&metadata["plays"].as_u64()!=Some(u64::from(plays)){
                     return Err("E_EXPORT: decoded APNG loop count differs".into());
                 }
-                for (decoded,actual) in images.iter().zip(frames){compare(decoded,actual,b)?;}
                 (metadata,clocks)
             }
             "mov"=>{
