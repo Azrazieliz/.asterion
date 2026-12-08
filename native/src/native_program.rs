@@ -812,10 +812,13 @@ impl Machine<'_,'_,'_>{
                 let native=self.eval(&e["native"],scope,depth+1)?;
                 let parameter=self.eval(&e["parameters"],scope,depth+1)?;
                 let input=self.eval(&e["input"],scope,depth+1)?;
+                let learned=if e["op"]=="intervention.mutate-aligned"&&e.get("learned").is_some(){Some(self.eval(&e["learned"],scope,depth+1)?)}else{None};
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: semantic alignment shared live memory")?;
                 let result=self.budget.with_memory_cap(available,|b|if e["op"]=="intervention.focused"{
                     intervention_learning::focused(&native,&parameter,&input,b)
+                }else if let Some(policy)=learned.as_ref(){
+                    intervention_learning::mutate_with_learning(&native,&parameter,&input,policy,b)
                 }else{intervention_learning::mutate_aligned(&native,&parameter,&input,b)})?;
                 self.memory.reserve(value_bytes(&result,available,0)?)?;result
             }
