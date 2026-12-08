@@ -89,13 +89,14 @@ impl NativeSession{
     // verification of the signed native file. Return a pending effect or the
     // authenticated external source projection from a reconciled snapshot.
     pub(super) fn collection_external_association(&self,configuration:&Value,call:&StageCall,taxonomy:&mut NativeSession,
-        authority:&Value,current:&Value,target:&Value,maintenance:&Value,b:&mut Budget<'_>)->Result<Value>{
+        authority:&Value,snapshot_pending:bool,current:&Value,target:&Value,maintenance:&Value,b:&mut Budget<'_>)->Result<Value>{
         let issuer=self.collection_external_issuer(configuration)?;
         if authority["mode"]!="external-authority"||authority["completeSnapshot"]!=true{return Err("E_INCOMPLETE: complete authoritative snapshot required".into());}
         let context=task_body(&call.spec);let construction=&context["construction"];
         let work=Work::open(construction,operative::field(context,"job")?,true)?;
         let existing=read(&work,"association-intent.json",b)?;
         let envelope=if let Some(value)=existing{value}else{
+            if snapshot_pending{return Err("E_PENDING: reconcile existing authority snapshot before a new association".into());}
             if external_facts(&current["payload"])?!=external_facts(&context["entry"])?||
                 current["payload"]["sourceRecord"]["revision"]!=context["entry"]["sourceRecord"]["revision"]{
                 return Err("E_CONFLICT: actual authority entry changed since approved construction; native Character retained".into());
@@ -135,7 +136,7 @@ impl NativeSession{
             if matches!(actual["state"].as_str(),Some("rejected"|"conflict")){
                 return Ok(json!({"state":"conflict","externalAssociation":envelope,"externalReceipt":signed,"reason":"Authority refused the exact association; published native file remains retained."}));
             }
-            if matches!(actual["state"].as_str(),Some("committed"|"unchanged"))&&authority["revision"]==actual["revision"]{
+            if !snapshot_pending&&matches!(actual["state"].as_str(),Some("committed"|"unchanged"))&&authority["revision"]==actual["revision"]{
                 let effect=&actual["effects"][0];let record=&current["payload"]["sourceRecord"];
                 if record["revision"]!=effect["entryRevision"]||record["canonicalId"]!=context["identity"]||
                     external_facts(&current["payload"])?!=intent["sourceFacts"]||
