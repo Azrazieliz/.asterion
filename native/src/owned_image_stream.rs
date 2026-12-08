@@ -5,6 +5,7 @@
 use crate::{operative::{Budget,tasks::{TaskReadBinding,TaskOutputWriter}},Result};
 use serde_json::{json,Value};
 use std::collections::VecDeque;
+use crate::owned_video::image_color;
 const CACHE:usize=65536;
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual image extent")?)?)}
 fn scalar(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: finite actual image scalar".into())}
@@ -136,7 +137,7 @@ fn mask_at(runs:&[MaskRun],x:usize,y:usize)->u16{
     let r=runs[at-1];if r.y==y&&x<r.end{r.weight}else{0}
 }
 struct EditSelection{regions:Vec<Rect>,protected:Vec<Rect>,mask:Vec<MaskRun>,protected_mask:Vec<MaskRun>,
-    feather:usize,source_depth:usize,srgb_intent:Option<u8>,feature:bool,reserved:u64}
+    feather:usize,source_depth:usize,srgb_intent:Option<u8>,profile:Option<(Vec<u8>,image_color::ColorTransform)>,feature:bool,reserved:u64}
 impl EditSelection{
     fn parse(value:&Value,canvas:[usize;2],bitdepth:usize,b:&mut Budget<'_>)->Result<Self>{
         if value["schema"]!="asterion.image-region-correction/1"{return Err("E_TYPE: explicit native image region correction".into());}
@@ -174,7 +175,17 @@ impl EditSelection{
             let n=u8::try_from(count(&value["srgbIntent"])?)?;
             if n>3{return Err("E_TYPE: source sRGB rendering intent".into());}Some(n)
         };
-        Ok(Self{regions,protected,mask,protected_mask,feather,source_depth,srgb_intent,feature,reserved})
+        let mut reserved=reserved;
+        let profile=if value["iccProfile"].is_null(){None}else{
+            if srgb_intent.is_some(){return Err("E_CONFLICT: exact correction cannot substitute competing color authority".into());}
+            reserve(image_color::PROFILE_WORKSPACE,b)?;
+            reserved=reserved.checked_add(image_color::PROFILE_WORKSPACE).ok_or("E_LIMIT: exact correction profile reservation")?;
+            let raw=image_color::descriptor_bytes(&value["iccProfile"])?;
+            b.charge(u64::try_from(raw.len())?.checked_mul(64).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: correction ICC initialization")?,0)?;
+            let transform=image_color::ColorTransform::new(&raw)?;
+            Some((raw,transform))
+        };
+        Ok(Self{regions,protected,mask,protected_mask,feather,source_depth,srgb_intent,profile,feature,reserved})
     }
     fn coverage(&self,x:usize,y:usize,b:&mut Budget<'_>)->Result<f64>{
         b.charge(u64::try_from(self.regions.len().checked_add(self.protected.len()).ok_or("E_LIMIT: selection work")?)?,0)?;
@@ -264,7 +275,13 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let tolerance=scalar(&program["maximumOverlapRms"])?;let maximum=scalar(&program["maximumOverlapAbsolute"])?;if tolerance<0.||maximum<0.{return Err("E_TYPE: actual overlap quality tolerance".into());}
     let mut writer=binding.output_writer(namespace,revision,b)?;writer.write(b"\x89PNG\r\n\x1a\n",b)?;let mut header=Vec::new();header.extend_from_slice(&u32::try_from(source.extent[0])?.to_be_bytes());header.extend_from_slice(&u32::try_from(source.extent[1])?.to_be_bytes());header.extend_from_slice(&[bitdepth as u8,6,0,0,0]);chunk(b"IHDR",&header,&mut writer,b)?;
     // A correction must not silently relabel an untagged original as sRGB.
-    if let Some(edit)=&edit{if let Some(intent)=edit.srgb_intent{chunk(b"sRGB",&[intent],&mut writer,b)?;}}
+    if let Some(edit)=&edit{
+        if let Some((raw,_))=&edit.profile{
+            b.charge(u64::try_from(raw.len())?.checked_mul(32).ok_or("E_LIMIT: exact source ICC compression work")?,0)?;
+            let profile=image_color::png_chunk_data(raw)?;
+            chunk(b"iCCP",&profile,&mut writer,b)?;
+        }else if let Some(intent)=edit.srgb_intent{chunk(b"sRGB",&[intent],&mut writer,b)?;}
+    }
     else{chunk(b"sRGB",&[0],&mut writer,b)?;}
     let compression=count(&program["compressionLevel"])?;if compression>9{return Err("E_TYPE: actual PNG zlib compression level".into());}
     let mut compressor=flate2::Compress::new(flate2::Compression::new(compression as u32),true);let mut buffer=Vec::with_capacity(CACHE);let mut error=0.;let mut compared=0u64;let mut max_error=0f64;let mut preserved=0u64;let mut corrected=0u64;
@@ -285,7 +302,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
                 }
                 if coverage>0.&&(!edit.feature||classification==Some(1)){
                     let mut rgba=proposed.map(|n|f64::from(n)/65535.);
-                    if edit.srgb_intent.is_some(){for i in 0..3{rgba[i]=linear(rgba[i]);}}
+                    if edit.srgb_intent.is_some()||edit.profile.is_some(){for i in 0..3{rgba[i]=linear(rgba[i]);}}
                     for i in 0..3{rgba[i]*=rgba[3];}
                     for i in 0..4{color[i]+=rgba[i]*w;}total+=w;values.push(rgba);
                 }
@@ -301,10 +318,24 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         if let(Some(edit),Some(base))=(&edit,original){
             if exact.is_none()&&coverage<1.{
                 let mut rgba=base.map(|n|f64::from(n)/65535.);
-                if edit.srgb_intent.is_some(){for i in 0..3{rgba[i]=linear(rgba[i]);}}
+                if let Some((_,transform))=&edit.profile{
+                    b.charge(1024,0)?;
+                    let rgb=transform.linear([rgba[0],rgba[1],rgba[2]])?;
+                    rgba[..3].copy_from_slice(&rgb);
+                }else if edit.srgb_intent.is_some(){for i in 0..3{rgba[i]=linear(rgba[i]);}}
                 for i in 0..3{rgba[i]*=rgba[3];}
                 for i in 0..4{color[i]=color[i]*coverage+rgba[i]*(1.-coverage);}
             }
+        }
+        let mut encoded_rgb=[0.;3];
+        if exact.is_none()&&color[3]>0.{
+            let linear_rgb=[color[0]/color[3],color[1]/color[3],color[2]/color[3]];
+            encoded_rgb=if let Some((_,transform))=edit.as_ref().and_then(|e|e.profile.as_ref()){
+                b.charge(1024,0)?;
+                transform.source(linear_rgb)?
+            }else if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){
+                linear_rgb
+            }else{linear_rgb.map(|v|srgb(v.clamp(0.,1.)))};
         }
         for i in 0..4{
             let sample=if let Some(base)=exact{
@@ -315,10 +346,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
                     base[i]/257
                 }else{base[i]}
             }else{
-                let actual=if i==3{color[i]}else if color[3]>0.{
-                    let v=(color[i]/color[3]).clamp(0.,1.);
-                    if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){v}else{srgb(v)}
-                }else{0.};
+                let actual=if i==3{color[i]}else{encoded_rgb[i]};
                 let limit=if bitdepth==8{255.}else{65535.};(actual.clamp(0.,1.)*limit).round()as u16
             };
             if bitdepth==8{buffer.push(sample as u8);}else{buffer.extend_from_slice(&sample.to_be_bytes());}
@@ -328,8 +356,8 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     if edit.is_some()&&corrected==0{return Err("E_SCOPE: correction selection contains no unprotected pixels".into());}
     chunk(b"IEND",&[],&mut writer,b)?;let extent=source.extent;let reserved=source.reserved.checked_add(edit.as_ref().map_or(0,|e|e.reserved)).ok_or("E_LIMIT: image stream memory settlement")?;drop(source);drop(buffer);drop(compressor);b.limits.memory_bytes+=reserved;let reference=writer.finish(b)?;
     Ok(json!({"bytes":reference,"sha256":reference["sha256"],"mime":"image/png","format":"png","metadata":{"extent":extent,"bitDepth":bitdepth,
-        "overlapRms":rms,"maximumOverlapDifference":max_error,"comparedChannels":compared,"blend":if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){"untagged-source-code-value-premultiplied-alpha-partition-of-unity"}else{"linear-srgb-premultiplied-alpha-partition-of-unity"},"completePixelCoverage":true,
-        "exactCorrection":edit.as_ref().map(|e|json!({"sourceBitDepth":e.source_depth,"srgbIntent":e.srgb_intent,"localization":if e.feature{"acquired-feature"}else{"explicit"},"overlapFeatureClassificationChecked":e.feature,"protectedOrUnaffectedPixels":preserved,"selectedPixels":corrected,
+        "overlapRms":rms,"maximumOverlapDifference":max_error,"comparedChannels":compared,"blend":if edit.as_ref().is_some_and(|e|e.profile.is_some()){"ICC-managed-extended-linear-srgb-premultiplied-alpha-partition-of-unity"}else if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){"untagged-source-code-value-premultiplied-alpha-partition-of-unity"}else{"linear-srgb-premultiplied-alpha-partition-of-unity"},"completePixelCoverage":true,
+        "exactCorrection":edit.as_ref().map(|e|json!({"sourceBitDepth":e.source_depth,"srgbIntent":e.srgb_intent,"iccProfileSha256":e.profile.as_ref().map(|(raw,_)|{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))}),"localization":if e.feature{"acquired-feature"}else{"explicit"},"overlapFeatureClassificationChecked":e.feature,"protectedOrUnaffectedPixels":preserved,"selectedPixels":corrected,
             "protectedSourceCodesWrittenDirectly":true,"overlappingSourceCodesCheckedExactly":true,"independentOriginalComparison":"pending"})),"independentIdentityAndArtisticAcceptance":"pending"}}))
 }
 
