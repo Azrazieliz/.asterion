@@ -24,9 +24,10 @@ import org.json.JSONObject;
 
 /** Actual owner-authorized Internet source transport. MediaWiki's public
  * revision and image APIs are used only at explicitly enrolled HTTPS
- * endpoints. Discovery reads revision metadata, never fabricates hits.
- * Selected acquisition checks the remote revision SHA-1 and extent, derives
- * the native SHA-256 from the actual received bytes, and never treats network
+ * endpoints. An owner may also enroll a bounded catalog of exact independent
+ * HTTPS documents with known SHA-256, revision and lineage. Discovery
+ * enumerates those frozen pins; selected acquisition retrieves actual bytes.
+ * Both routes verify the exact remote digest and extent and never treat network
  * accessibility, filenames or source metadata as canonical facts or rights. */
 final class WebResearch {
     static final String CONTRACT="asterion.web-original/1";
@@ -51,12 +52,24 @@ final class WebResearch {
         for(int i=0;i<providers.length();i++){
             JSONObject p=providers.getJSONObject(i);
             String id=p.getString("id"),api=p.getString("api");
-            URI address=uri(api);NexusCorpusClient.require(ids.add(id)&&label(id,512)&&address.getRawQuery()==null&&address.getRawFragment()==null&&
-                address.getPath()!=null&&address.getPath().endsWith("/api.php")&&p.getBoolean("researchAuthorized")&&
+            URI address=uri(api);String kind=p.optString("kind","mediawiki");
+            NexusCorpusClient.require(ids.add(id)&&label(id,512)&&p.getBoolean("researchAuthorized")&&
                 label(p.getString("researchRightsReference"),4096)&&label(p.getString("lineageGroup"),512)&&
-                p.getLong("expiresAtEpochMs")>System.currentTimeMillis(),"E_PERMISSION: actual authorized MediaWiki API and current research rights required");
+                p.getLong("expiresAtEpochMs")>System.currentTimeMillis(),"E_PERMISSION: actual authorized HTTPS source and current research rights required");
             if(p.optBoolean("constructionAuthorized",false))NexusCorpusClient.require(label(p.getString("constructionRightsReference"),4096),
                 "E_PERMISSION: explicit separate construction-use rights reference required");
+            if("pinned-https".equals(kind)){
+                JSONArray docs=p.getJSONArray("documents");
+                NexusCorpusClient.require(docs.length()>0&&docs.length()<=4096,"E_RESOURCE: bounded owner-pinned HTTPS catalog");
+                Set<String> pins=new HashSet<>();
+                for(int j=0;j<docs.length();j++){
+                    JSONObject pin=docs.getJSONObject(j);validatePinned(p,pin);
+                    NexusCorpusClient.require(pins.add(NexusCorpusClient.sha256(pin)),"E_EVIDENCE: duplicate pinned HTTPS document");
+                }
+                continue;
+            }
+            NexusCorpusClient.require("mediawiki".equals(kind)&&address.getRawQuery()==null&&address.getPath()!=null&&address.getPath().endsWith("/api.php"),
+                "E_PERMISSION: actual authorized MediaWiki API required");
             JSONArray origins=p.getJSONArray("imageOrigins");
             NexusCorpusClient.require(origins.length()<=64,"E_RESOURCE: bounded approved image origins");
             for(int j=0;j<origins.length();j++){
@@ -130,6 +143,34 @@ final class WebResearch {
     private static boolean imageMime(String mime){
         return java.util.Arrays.asList("image/png","image/apng","image/jpeg","image/webp","image/gif","image/tiff").contains(mime);
     }
+    static boolean textMime(String mime){
+        return java.util.Arrays.asList("text/plain","text/markdown","text/csv","text/tab-separated-values",
+            "application/json","application/x-ndjson","text/html","application/xhtml+xml","application/xml","text/xml").contains(mime);
+    }
+    private void validatePinned(JSONObject provider,JSONObject pin)throws Exception{
+        String sha=pin.getString("remoteSha256"),mime=pin.getString("mime"),locator=pin.getString("locator");
+        NexusCorpusClient.digest(sha);uri(locator);
+        NexusCorpusClient.require(pin.length()==13&&CONTRACT.equals(pin.getString("contract"))&&"HTTPS-PINNED".equals(pin.getString("sourceKind"))&&
+            provider.getString("id").equals(pin.getString("providerId"))&&provider.getString("api").equals(pin.getString("api"))&&
+            label(pin.getString("assetId"),8192)&&label(pin.getString("assetRevision"),8192)&&label(locator,2048)&&
+            pin.getLong("originalBytes")>0&&pin.getLong("originalBytes")<=maximumOriginalBytes&&
+            (imageMime(mime)||textMime(mime))&&!pin.getBoolean("claimsCanonicalTruth")&&!pin.has("originalSha256")&&
+            label(pin.getJSONObject("metadata").getString("title"),8192),
+            "E_PERMISSION: exact bounded independently pinned HTTPS document");
+        JSONArray groups=pin.getJSONArray("sourceGroups");boolean providerGroup=false,contentGroup=false;Set<String> distinct=new HashSet<>();
+        NexusCorpusClient.require(groups.length()>0&&groups.length()<=4096,"E_EVIDENCE: source lineage required");
+        for(int i=0;i<groups.length();i++){
+            String group=groups.getString(i);
+            NexusCorpusClient.require(label(group,4096)&&distinct.add(group),"E_EVIDENCE: exact source lineage groups");
+            providerGroup|=provider.getString("lineageGroup").equals(group);contentGroup|=("content-sha256:"+sha).equals(group);
+        }
+        NexusCorpusClient.require(providerGroup&&contentGroup,"E_EVIDENCE: owner and content lineage must be retained");
+    }
+    private boolean pinnedAllowed(JSONObject provider,JSONObject pin)throws Exception{
+        validatePinned(provider,pin);String exact=NexusCorpusClient.canonical(pin);JSONArray docs=provider.getJSONArray("documents");
+        for(int i=0;i<docs.length();i++)if(exact.equals(NexusCorpusClient.canonical(docs.getJSONObject(i))))return true;
+        return false;
+    }
     private boolean imageAllowed(JSONObject provider,String locator)throws Exception{
         URI u=uri(locator);JSONArray allowed=provider.getJSONArray("imageOrigins");
         for(int i=0;i<allowed.length();i++)if(origin(u).equals(allowed.getString(i)))return true;return false;
@@ -171,12 +212,40 @@ final class WebResearch {
             .put("claimsCanonicalTruth",false);
         return new JSONObject().put("id",NexusCorpusClient.sha256(pin)).put("title",title).put("locator",locator).put("sourceGroup",group).put("originalPin",pin);
     }
+    private JSONObject discoverPinned(JSONObject provider,int providerIndex,String media,String queryDigest,JSONObject cursor,CancellationSignal signal)throws Exception{
+        JSONArray docs=provider.getJSONArray("documents"),hits=new JSONArray();
+        JSONObject continuation=cursor==null?null:cursor.optJSONObject("webContinue");
+        int ordinal=continuation==null?0:continuation.getInt("ordinal"),scanned=0;long extent=512;
+        NexusCorpusClient.require(ordinal>=0&&ordinal<=docs.length()&&(continuation==null||continuation.length()==1),"E_STALE: exact pinned HTTPS catalog cursor");
+        while(ordinal<docs.length()&&scanned<pageSize){
+            check(signal);live(provider);JSONObject pin=docs.getJSONObject(ordinal);
+            String mime=pin.getString("mime");
+            if(("image".equals(media)&&imageMime(mime))||("text".equals(media)&&textMime(mime))){
+                JSONObject hit=new JSONObject().put("id",NexusCorpusClient.sha256(pin)).put("title",pin.getJSONObject("metadata").getString("title"))
+                    .put("locator",pin.getString("locator")).put("sourceGroup",provider.getString("lineageGroup")).put("originalPin",pin);
+                long next=Math.addExact(extent,hit.toString().getBytes(StandardCharsets.UTF_8).length+32L);
+                if(next>maximumReceiptBytes){NexusCorpusClient.require(hits.length()>0,"E_RESOURCE: one exact document pin exceeds receipt extent");break;}
+                extent=next;hits.put(hit);
+            }
+            ordinal++;scanned++;
+        }
+        // Enumeration retains actual enrolled sources; native research
+        // selects and interprets their evidence. Metadata is never truth.
+        JSONObject next=ordinal<docs.length()?new JSONObject().put("ordinal",ordinal):null;
+        if(next==null)providerIndex++;
+        Object retained=providerIndex>=providers.length()?JSONObject.NULL:new JSONObject().put("queryDigest",queryDigest)
+            .put("transport","web").put("webProviderIndex",providerIndex).put("webContinue",next==null?JSONObject.NULL:next).toString();
+        long expires=Math.min(System.currentTimeMillis()/1000+60,provider.getLong("expiresAtEpochMs")/1000);
+        NexusCorpusClient.require(expires>System.currentTimeMillis()/1000,"E_REVOKED: pinned HTTPS discovery rights expired");
+        return new JSONObject().put("status","ok").put("hits",hits).put("continuation",retained).put("expires",expires);
+    }
     JSONObject discover(JSONObject action,String queryDigest,JSONObject cursor,CancellationSignal signal)throws Exception{
         int providerIndex=cursor==null?0:cursor.getInt("webProviderIndex");
         NexusCorpusClient.require(providerIndex>=0&&providerIndex<providers.length(),"E_STALE: exact web discovery continuation");
         JSONObject provider=providers.getJSONObject(providerIndex);live(provider);
         String media=action.getString("media"),query=action.getString("query");
         NexusCorpusClient.require(label(query,4096)&&("text".equals(media)||"image".equals(media)),"E_TYPE: actual bounded web research query");
+        if("pinned-https".equals(provider.optString("kind")))return discoverPinned(provider,providerIndex,media,queryDigest,cursor,signal);
         Map<String,String> params=new LinkedHashMap<>();
         params.put("action","query");params.put("generator","search");params.put("gsrsearch",query);
         params.put("gsrnamespace","image".equals(media)?"6":"0");params.put("gsrlimit",Integer.toString(pageSize));
@@ -218,8 +287,12 @@ final class WebResearch {
         JSONObject provider=provider(pin);long expected=pin.getLong("originalBytes");
         NexusCorpusClient.require(expected>0&&expected<=maximumOriginalBytes&&CONTRACT.equals(pin.getString("contract")),
             "E_RESOURCE: exact selected source extent");
-        String mime=pin.getString("mime");boolean text="text/plain".equals(mime);
-        if(!text)NexusCorpusClient.require(imageMime(mime)&&imageAllowed(provider,pin.getString("locator")),"E_PERMISSION: actual selected image origin");
+        String mime=pin.getString("mime");boolean direct="pinned-https".equals(provider.optString("kind")),text="text/plain".equals(mime);
+        if(direct)NexusCorpusClient.require(pinnedAllowed(provider,pin),"E_PERMISSION: exact selected HTTPS document is no longer granted");
+        else{
+            NexusCorpusClient.require("HTTPS-MEDIAWIKI".equals(pin.getString("sourceKind")),"E_SCOPE: MediaWiki source kind");
+            if(!text)NexusCorpusClient.require(imageMime(mime)&&imageAllowed(provider,pin.getString("locator")),"E_PERMISSION: actual selected image origin");
+        }
         File temporary=File.createTempFile("asterion-web-original-",".tmp",cache);
         boolean retained=false;
         try{
@@ -227,7 +300,7 @@ final class WebResearch {
                 "E_PERMISSION: private source spool permissions");
             MessageDigest remote=MessageDigest.getInstance("SHA-1"),nativeDigest=MessageDigest.getInstance("SHA-256");long size=0;
             try(FileOutputStream output=new FileOutputStream(temporary)){
-                if(text){
+                if(text&&!direct){
                     Map<String,String> request=new LinkedHashMap<>();request.put("action","query");request.put("prop","revisions");request.put("revids",pin.getString("assetRevision"));
                     request.put("rvprop","ids|sha1|size|content");request.put("rvslots","main");
                     JSONObject response=api(provider,request,signal);
@@ -256,9 +329,10 @@ final class WebResearch {
                 }
                 check(signal);live(provider);output.getFD().sync();
             }
-            NexusCorpusClient.require(size==expected&&hex(remote.digest()).equals(pin.getString("remoteSha1")),
+            String actualSha256=hex(nativeDigest.digest());
+            NexusCorpusClient.require(size==expected&&(direct?actualSha256.equals(pin.getString("remoteSha256")):hex(remote.digest()).equals(pin.getString("remoteSha1"))),
                 "E_INTEGRITY: actual source bytes no longer match frozen remote revision");
-            JSONObject receipt=NexusCorpusClient.copy(pin).put("originalSha256",hex(nativeDigest.digest())).put("purpose","research")
+            JSONObject receipt=NexusCorpusClient.copy(pin).put("originalSha256",actualSha256).put("purpose","research")
                 .put("rightsReference",provider.getString("researchRightsReference")).put("expiresAtEpochMs",provider.getLong("expiresAtEpochMs"));
             JSONObject construction=null;
             if(constructionAllowed){
