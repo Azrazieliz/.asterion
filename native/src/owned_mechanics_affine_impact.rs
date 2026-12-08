@@ -96,9 +96,8 @@ fn exact_interior_clock(start:&Value,end:&Value,gap:BigInt,rate:BigInt,b:&mut Bu
     let mut a=BigInt::from(start.numerator)*speed+gap*BigInt::from(start.denominator);
     use std::cmp::Ordering::*;
     match (&a*BigInt::from(end.denominator)).cmp(&(BigInt::from(end.numerator)*&z)){
-        Less=>{},
+        Less|Equal=>{},
         Greater=>return Ok(None),
-        Equal=>return Err("E_EVIDENCE: automatic contact exactly at the terminal knot needs an authorized following step".into()),
     }
     let mut left=a.clone();let mut right=z.clone();
     while right.sign()!=Sign::NoSign{
@@ -112,12 +111,33 @@ fn exact_interior_clock(start:&Value,end:&Value,gap:BigInt,rate:BigInt,b:&mut Bu
     cycle::rational(&value)?;
     Ok(Some(value))
 }
+fn first_clock<'a,'b>(candidates:&'a [(Value,&'b Value)],b:&mut Budget,c:&AtomicBool)->Result<Option<(&'a Value,Vec<&'b Value>)>>{
+    let mut selection:Option<(&Value,crate::operative::contracts::Rational)>=None;
+    let mut active=Vec::new();active.try_reserve_exact(candidates.len())?;
+    for (clock,request) in candidates{
+        b.charge(64,c)?;
+        let rational=cycle::rational(clock)?;
+        let ordering=selection.map(|(_,old)|
+            (i128::from(rational.numerator)*i128::from(old.denominator)).cmp(
+                &(i128::from(old.numerator)*i128::from(rational.denominator))));
+        use std::cmp::Ordering::*;
+        match ordering{
+            None|Some(Less)=>{selection=Some((clock,rational));active.clear();active.push(*request);},
+            Some(Equal)=>active.push(*request),
+            Some(Greater)=>{},
+        }
+    }
+    Ok(selection.map(|(value,_)|(value,active)))
+}
+
 pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(law)=optional(inputs,"discoverContactImpact")else{
         let mut output=integration::step(program,inputs,b,c)?;output["segmentFrames"]=Value::Null;return Ok(output);
     };
-    if law["schema"]!="asterion.native-initial-frictionless-contact-impact/1"||
-        optional(inputs,"initialContactImpact").is_some()||optional(inputs,"contactImpactBoundary").is_some()||
+    let coulomb=law["schema"]=="asterion.native-initial-coulomb-contact-impact/1";
+    let single=coulomb||law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
+    let multi=law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
+    if !(single||multi)||optional(inputs,"initialContactImpact").is_some()||optional(inputs,"contactImpactBoundary").is_some()||
         ["forceExpressions","potentialExpression","massMatrix","frontier"].iter().any(|key|optional(inputs,key).is_some())||
         inputs["controlReceipts"].as_array().is_some_and(|v|!v.is_empty())||real(&inputs["damping"])?!=0.||
         inputs["trajectory"]["interpolation"]!="cubic-hermite"||program["warmStart"]==true||
@@ -127,31 +147,69 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     cycle::validate_step_clock(inputs)?;
     let clock=&inputs["clock"];
     if cycle::rational(&clock["start"])?.numerator<0{return Err("E_CLOCK: nonnegative automatic impact clock".into());}
-    let constraints=inputs["constraints"].as_array().filter(|v|v.len()==1).ok_or("E_SCOPE: exactly one enrolled rigid relation for automatic affine impact")?;
-    let bound=&constraints[0];
-    if bound["id"]!=law["constraint"]||bound["kind"]!="nonnegative"||real(&bound["compliance"])?!=0.||
-        law.as_object().is_none_or(|v|v.len()!=5)||!(0.0..=1.0).contains(&real(&law["restitution"])?)
-        ||real(&law["maximumMomentumResidualNewtonSeconds"])?<=0.||real(&law["maximumNormalSpeedResidualMetresPerSecond"])?<=0.{
-        return Err("E_BINDING: unique actual signed automatic impact law and rigid relation".into());
+    let requests=if single{std::slice::from_ref(law)}else{
+        law["contacts"].as_array().filter(|v|(2..=8).contains(&v.len())).map(Vec::as_slice)
+            .ok_or("E_SCOPE: at most eight enrolled contacts for automatic affine impact")?
+    };
+    let constraints=inputs["constraints"].as_array().filter(|v|v.len()==requests.len())
+        .ok_or("E_SCOPE: exact enrolled rigid relation catalog for automatic affine impact")?;
+    if law.as_object().is_none_or(|v|v.len()!=if single{5}else{4})||
+        real(&law["maximumMomentumResidualNewtonSeconds"])?<=0.||real(&law["maximumNormalSpeedResidualMetresPerSecond"])?<=0.{
+        return Err("E_BINDING: actual signed automatic impact law calibration".into());
     }
-    if bound["friction"]["coefficient"]!=0.||
-        !super::friction::independently_admits_boundary(bound,&inputs["collisionGeometry"],b,c)?{
-        return Err("E_SCOPE: affine event needs the actual signed finite frictionless sheet binding".into());
+    let mut staged=Vec::new();let mut ids=std::collections::BTreeSet::new();
+    b.reserve(bytes(requests.len(),512)?)?;
+    for request in requests{
+        b.charge(64,c)?;
+        let id=request["constraint"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_BINDING: exact automatic impact relation identity")?;
+        if !ids.insert(id)||!(0.0..=1.0).contains(&real(&request["restitution"])?)||
+            (multi&&request.as_object().is_none_or(|v|v.len()!=2)){
+            return Err("E_BINDING: unique automatic impact relation and actual material restitution".into());
+        }
+        let mut matched=constraints.iter().filter(|r|r["id"]==id);
+        let bound=matched.next().ok_or("E_BINDING: actual signed affine contact relation")?;
+        let coefficient=real(&bound["friction"]["coefficient"])?;
+        if matched.next().is_some()||bound["kind"]!="nonnegative"||real(&bound["compliance"])?!=0.||
+            (coulomb&&coefficient<=0.)||(!coulomb&&coefficient!=0.)||
+            !super::friction::independently_admits_boundary(bound,&inputs["collisionGeometry"],b,c)?{
+            return Err("E_SCOPE: affine event needs actual independently signed finite surface relations".into());
+        }
+        staged.push((request,&bound["expression"]));
     }
     let state=&inputs["state"];
     let n=state["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: affine impact start coordinate extent")?.len();
     let original_velocity=state["velocity"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: affine impact velocity extent")?;
     let forces=inputs["forces"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: affine impact source force extent")?;
     for value in forces{b.charge(4,c)?;if real(value)?!=0.{return Err("E_SCOPE: automatic affine impact has nonzero applied force".into());}}
-    let boundary=b.with_live_scope(|b|->Result<_>{
-        b.reserve(bytes(48,1024)?)?;
-        let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
-        let mut visited=0;
-        let (gap,rate)=along(&bound["expression"],state,n,limits,0,&mut visited,b,c)?;
-        exact_interior_clock(&clock["start"],&clock["end"],gap,rate,b,c)
-    })?;
-    let Some(boundary)=boundary else{
+    let mut candidates=Vec::new();candidates.try_reserve_exact(staged.len())?;
+    for (request,equation) in staged{
+        let boundary=b.with_live_scope(|b|->Result<_>{
+            b.reserve(bytes(48,1024)?)?;
+            let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
+            let mut visited=0;
+            let (gap,rate)=along(equation,state,n,limits,0,&mut visited,b,c)?;
+            exact_interior_clock(&clock["start"],&clock["end"],gap,rate,b,c)
+        })?;
+        if let Some(boundary)=boundary{b.reserve(512)?;candidates.push((boundary,request));}
+    }
+    let Some((boundary,active))=first_clock(&candidates,b,c)? else{
         let mut output=integration::step(program,inputs,b,c)?;output["segmentFrames"]=Value::Null;return Ok(output);
+    };
+    if boundary==&clock["end"]{
+        return Err("E_EVIDENCE: automatic contact exactly at the terminal knot needs an authorized following step".into());
+    }
+    let boundary=copy(boundary,b,c)?;
+    let active_law=if single{copy(law,b,c)?}else{
+        b.reserve(bytes(active.len(),2048)?)?;
+        if active.len()==1{
+            json!({"schema":"asterion.native-initial-frictionless-contact-impact/1","constraint":active[0]["constraint"],
+                "restitution":active[0]["restitution"],"maximumMomentumResidualNewtonSeconds":law["maximumMomentumResidualNewtonSeconds"],
+                "maximumNormalSpeedResidualMetresPerSecond":law["maximumNormalSpeedResidualMetresPerSecond"]})
+        }else{
+            json!({"schema":"asterion.native-initial-frictionless-impact-manifold/1","contacts":active,
+                "maximumMomentumResidualNewtonSeconds":law["maximumMomentumResidualNewtonSeconds"],
+                "maximumNormalSpeedResidualMetresPerSecond":law["maximumNormalSpeedResidualMetresPerSecond"]})
+        }
     };
     b.reserve(4096)?;
     let original=copy(clock,b,c)?;
@@ -170,15 +228,36 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     after["clock"]=json!({"start":boundary,"end":clock["end"],"units":"s"});
     after["time"]=json!(time);after["dt"]=json!(dt);
     after["state"]=copy(&first["state"],b,c)?;
-    after["initialContactImpact"]=copy(law,b,c)?;
+    after["initialContactImpact"]=active_law;
     after["contactImpactBoundary"]=boundary.clone();
     let mut second=integration::step(program,&after,b,c)?;
     if second["converged"]!=true||second["integration"]["initialContactImpact"].is_null(){
         return Err("E_EVIDENCE: discovered contact lacks an independently admitted signed impulse and outgoing motion cell".into());
     }
     first["integration"]["discoveredImpactSourceClock"]=original;
+    b.reserve(bytes(candidates.len(),1024)?)?;
+    first["integration"]["affineCandidateContactClocks"]=json!(candidates.iter().map(|(clock,request)|
+        json!({"clock":clock,"constraint":request["constraint"]})).collect::<Vec<_>>());
     second["integration"]["discoveredImpactClock"]=boundary;
     let mut terminal=copy(&second,b,c)?;
     terminal["segmentFrames"]=json!([first,second]);
     Ok(terminal)
+}
+
+#[cfg(test)]
+mod source_fixtures{
+    use super::*;
+    #[test]
+    fn exact_earliest_event_keeps_every_tied_original_and_no_later_contact(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<24);
+        let start=json!({"numerator":1,"denominator":4});
+        let end=json!({"numerator":3,"denominator":2});
+        let t=|gap:f64,rate:f64,b:&mut Budget|
+            exact_interior_clock(&start,&end,dyadic_scaled(gap),dyadic_scaled(rate),b,&c).unwrap().unwrap();
+        let late=json!({"constraint":"late"});let a=json!({"constraint":"first"});let z=json!({"constraint":"simultaneous"});
+        let candidates=[(t(1.,-1.,&mut b),&late),(t(0.5,-2.,&mut b),&a),(t(0.25,-1.,&mut b),&z)];
+        let (selected,law)=first_clock(&candidates,&mut b,&c).unwrap().unwrap();
+        assert_eq!(*selected,json!({"numerator":1,"denominator":2}));
+        assert_eq!(law,vec![&a,&z]);
+    }
 }

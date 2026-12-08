@@ -98,7 +98,7 @@ def mechanical_schema(limits):
                        "contacts":arr(object_schema(impact_contact),8,2),**impact_admission}),
     ]}
     step["properties"]["boundaryContactImpact"]=schema["properties"]["initialContactImpact"]
-    step["properties"]["discoverContactImpact"]=schema["properties"]["initialContactImpact"]["oneOf"][0]
+    step["properties"]["discoverContactImpact"]=schema["properties"]["initialContactImpact"]
     return schema
 
 

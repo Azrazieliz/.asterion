@@ -2353,8 +2353,12 @@ continuation. No other branch is merged or changed.
   cells travel into the native renderer/GLB clock and keep one-sided rates.
   A long-render continuation saves the two cells together at its original
   step boundary under the same budget; partial cells are not committed.
-  Non-affine, forced and simultaneous event discovery, frictional jumps,
-  exact terminal knots and periodic impacts remain separate source limits.
+  A bounded affine contact catalog now selects the earliest rational knot,
+  groups all exact ties for independent simultaneous frictionless restitution,
+  and retains every candidate clock for provenance. The signed single-contact
+  Coulomb law can also use this discovery route. Non-affine, forced, multiple
+  successive events within one scheduled step, exact terminal ties and
+  periodic impacts remain separate source limits.
 
 - E04 admits a separately signed single Coulomb impulse at an authored
   exact boundary. The tangent solve uses the actual positive-definite
