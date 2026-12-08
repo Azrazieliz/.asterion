@@ -91,7 +91,7 @@ def cooperation_functions(namespace,plan):
         return {"op":"get","value":record_,"path":"/payload/native","default":get(record_,"/payload")}
     null_receivers=dict(receiver=const(None),correspondence=const(None),receiverState=const(None),correspondenceState=const(None))
     source_fields=foreign(get(source,"/operation"),record(start=const({"numerator":0,"denominator":1}),end=const({"numerator":1,"denominator":1}),
-        drivers=get(source,"/drivers",None),periods=get(source,"/periods",None),**null_receivers))
+        drivers=get(source,"/drivers",None),periods=get(source,"/periods",None),intensities=get(source,"/intensities",None),**null_receivers))
     prototypes=map_({"op":"entries","value":get(var("profile"),"/payload/data/motion/retargeting/prototypes")},"entry",record(
         driver=at(var("entry"),const(0)),record=one(read(at(var("entry"),const(1))))))
     functions["motion.observe-source"] = function(["source"],bind([
@@ -176,7 +176,7 @@ def cooperation_functions(namespace,plan):
     ],branch(compare("eq",length(var("periods")),const(0)),const(None),{"op":"object","entries":map_(var("periods"),"period",
         array(get(var("period"),"/driver"),array(get(var("period"),"/period/numerator"),get(var("period"),"/period/denominator"))))})))
 
-    request_inputs=record(start=var("start"),end=var("end"),drivers=get(source,"/drivers",None),periods=call("motion.selected-periods",motion,var("source_index")),receiver=const(None),correspondence=const(None),
+    request_inputs=record(start=var("start"),end=var("end"),drivers=get(source,"/drivers",None),periods=call("motion.selected-periods",motion,var("source_index")),intensities=get(source,"/intensities",None),receiver=const(None),correspondence=const(None),
         receiverState=var("receiver"),correspondenceState=call("motion.correspondence-state",motion,var("source_index"),var("source_pin"),var("receiver")))
     functions["motion.native-control"] = function(["source","source_index","source_pin","motion","receiver","start","end"],bind([
         ("called",foreign(get(source,"/operation"),request_inputs)),
