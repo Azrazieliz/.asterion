@@ -667,19 +667,41 @@ final class NativeResultPane {
             LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
             TextView guidance=new TextView(context);guidance.setText("Select actual native components or face labels. The enrolled surface fitter protects shared boundaries, UV seams, rig and unselected native atoms.");panel.addView(guidance);
             final ArrayList<CheckBox> whole=new ArrayList<>();final ArrayList<ArrayList<CheckBox>> faces=new ArrayList<>();
+            final ArrayList<LinearLayout> materialPanels=new ArrayList<>();final ArrayList<EditText[]> materialFields=new ArrayList<>();
+            final Spinner mode=new Spinner(context);final ArrayList<String> modes=new ArrayList<>(),modeTitles=new ArrayList<>();
+            modes.add("geometry");modeTitles.add("Reference-based surface fit");
+            JSONArray admittedModes=offer.optJSONArray("requestModes");if(admittedModes!=null)for(int i=0;i<admittedModes.length();i++){
+                String key=admittedModes.optString(i);if("material".equals(key)||"refine".equals(key)){modes.add(key);modeTitles.add("material".equals(key)?"Whole-component material revision":"Selected face refinement");}}
+            mode.setContentDescription("Scoped surface correction mode");mode.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,modeTitles));panel.addView(mode);
             for(int i=0;i<regions.length();i++){
                 JSONObject region=regions.optJSONObject(i);if(region==null)return;
                 CheckBox all=new CheckBox(context);all.setText("Whole component: "+region.optString("label")+" · "+region.optLong("triangleCount")+" triangles");panel.addView(all);whole.add(all);
                 ArrayList<CheckBox> labels=new ArrayList<>();faces.add(labels);JSONArray rows=region.optJSONArray("faceLabels");
                 if(rows!=null)for(int j=0;j<rows.length();j++){JSONObject row=rows.optJSONObject(j);CheckBox part=new CheckBox(context);part.setText("    "+row.optString("label")+" · "+row.optLong("triangleCount")+" faces");panel.addView(part);labels.add(part);}
-                all.setOnCheckedChangeListener((b,checked)->{for(CheckBox part:labels)part.setEnabled(!checked);});
+                LinearLayout materialPanel=new LinearLayout(context);materialPanel.setOrientation(1);panel.addView(materialPanel);materialPanels.add(materialPanel);
+                EditText[] fields=new EditText[6];String[] captions={"Red","Green","Blue","Alpha","Metallic","Roughness"};
+                TextView hint=new TextView(context);hint.setText("Leave an entire field group empty to preserve it.");materialPanel.addView(hint);
+                for(int k=0;k<fields.length;k++){EditText field=new EditText(context);field.setHint(captions[k]+" (0–1)");field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);field.setContentDescription(region.optString("label")+" "+captions[k]);fields[k]=field;materialPanel.addView(field);}
+                materialFields.add(fields);materialPanel.setVisibility(View.GONE);
+                all.setOnCheckedChangeListener((b,checked)->{boolean material="material".equals(modes.get(mode.getSelectedItemPosition()));for(CheckBox part:labels)part.setEnabled(!checked&&!material);materialPanel.setVisibility(checked&&material?View.VISIBLE:View.GONE);});
             }
             Spinner producer=new Spinner(context);ArrayList<String> names=new ArrayList<>();for(int i=0;i<choices.length();i++)names.add(choices.optJSONObject(i).optString("title","Surface fitter"));
             producer.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,names));panel.addView(producer);
             Button pick=action("Choose independent reference views",()->{});panel.addView(pick);TextView imported=new TextView(context);panel.addView(imported);
-            EditText instruction=new EditText(context);instruction.setHint("Describe the precise surface correction using the chosen reference views");instruction.setMinLines(2);panel.addView(instruction);
-            ScrollView scroll=new ScrollView(context);scroll.addView(panel);AlertDialog edit=new AlertDialog.Builder(context).setTitle("Protected native surface correction").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Fit selected surface",null).create();
+            EditText inserted=new EditText(context);inserted.setHint("Maximum inserted vertices");inserted.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);inserted.setVisibility(View.GONE);panel.addView(inserted);
+            EditText instruction=new EditText(context);instruction.setHint("Describe the precise scoped surface correction");instruction.setMinLines(2);panel.addView(instruction);
+            ScrollView scroll=new ScrollView(context);scroll.addView(panel);AlertDialog edit=new AlertDialog.Builder(context).setTitle("Protected native surface correction").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Submit correction",null).create();
             final JSONArray[] sources={new JSONArray()};final int[] generation={0};final boolean[] importing={false};
+            mode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                public void onNothingSelected(android.widget.AdapterView<?> p){}
+                public void onItemSelected(android.widget.AdapterView<?> p,View v,int position,long id){
+                    generation[0]++;sources[0]=new JSONArray();importing[0]=false;producer.setEnabled(true);
+                    String selectedMode=modes.get(position);boolean material="material".equals(selectedMode),geometry="geometry".equals(selectedMode);
+                    pick.setVisibility(geometry?View.VISIBLE:View.GONE);pick.setEnabled(geometry);inserted.setVisibility("refine".equals(selectedMode)?View.VISIBLE:View.GONE);
+                    for(int i=0;i<whole.size();i++){materialPanels.get(i).setVisibility(material&&whole.get(i).isChecked()?View.VISIBLE:View.GONE);for(CheckBox part:faces.get(i))part.setEnabled(!material&&!whole.get(i).isChecked());}
+                    imported.setText(geometry?"Independent original views are required.":material?"Select whole components and actual material values.":"Select actual faces and a bounded insertion count.");
+                }
+            });
             producer.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
                 public void onNothingSelected(android.widget.AdapterView<?> p){}
                 public void onItemSelected(android.widget.AdapterView<?> p,View v,int position,long id){generation[0]++;sources[0]=new JSONArray();imported.setText("No reference views selected.");}
@@ -694,19 +716,31 @@ final class NativeResultPane {
                         for(Uri uri:uris){String mime=context.getContentResolver().getType(uri);boolean admitted=types.length==0;for(String type:types)if(type.equals(mime)||(type.endsWith("/*")&&mime!=null&&mime.startsWith(type.substring(0,type.length()-1))))admitted=true;
                             if(!admitted)throw new IOException("Original does not match the actual reference slot.");actual.put(new JSONObject(file.importGrantedUri(context,uri,maximum)));}
                         ui.post(()->{if(open&&edit.isShowing()&&g==generation[0]){sources[0]=actual;importing[0]=false;pick.setEnabled(true);producer.setEnabled(true);imported.setText(actual.length()+" retained original reference view(s).");}});
-                    }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()&&g==generation[0]){importing[0]=false;pick.setEnabled(true);producer.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
+                    }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()&&g==generation[0]){importing[0]=false;pick.setEnabled(geometry);producer.setEnabled(true);mode.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
                 });
             });
             edit.setOnDismissListener(d->generation[0]++);
             edit.setOnShowListener(d->edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
-                JSONArray selected=new JSONArray();for(int i=0;i<regions.length();i++){JSONArray labels=new JSONArray(),actual=regions.getJSONObject(i).getJSONArray("faceLabels");
+                String selectedMode=modes.get(mode.getSelectedItemPosition());boolean geometry="geometry".equals(selectedMode),material="material".equals(selectedMode);
+                JSONArray selected=new JSONArray(),edits=new JSONArray();for(int i=0;i<regions.length();i++){JSONArray labels=new JSONArray(),actual=regions.getJSONObject(i).getJSONArray("faceLabels");
                     for(int j=0;j<faces.get(i).size();j++)if(faces.get(i).get(j).isChecked())labels.put(actual.getJSONObject(j).getString("label"));
-                    if(whole.get(i).isChecked()||labels.length()>0)selected.put(new JSONObject().put("component",regions.getJSONObject(i).getString("component")).put("faceLabels",whole.get(i).isChecked()?JSONObject.NULL:labels));}
-                String requested=instruction.getText().toString().trim();if(importing[0]||selected.length()==0||sources[0].length()==0||requested.isEmpty()){imported.setText("Choose actual regions, independent original views, and the precise requested change.");return;}
+                    if(whole.get(i).isChecked()||!material&&labels.length()>0){
+                        String component=regions.getJSONObject(i).getString("component");selected.put(new JSONObject().put("component",component).put("faceLabels",whole.get(i).isChecked()?JSONObject.NULL:labels));
+                        if(material){
+                            EditText[] fields=materialFields.get(i);JSONObject revision=new JSONObject().put("component",component);JSONArray rgba=new JSONArray();boolean hasColor=false;
+                            for(int k=0;k<4;k++)if(!fields[k].getText().toString().trim().isEmpty())hasColor=true;
+                            if(hasColor){for(int k=0;k<4;k++){double value=Double.parseDouble(fields[k].getText().toString().trim());if(!Double.isFinite(value)||value<0||value>1)throw new IOException("Enter all four RGBA values in the unit interval.");rgba.put(value);}revision.put("baseColor",rgba);}
+                            for(int k=4;k<6;k++){String raw=fields[k].getText().toString().trim();if(!raw.isEmpty()){double value=Double.parseDouble(raw);if(!Double.isFinite(value)||value<0||value>1)throw new IOException("Material values must be between zero and one.");revision.put(k==4?"metallic":"roughness",value);}}
+                            if(revision.length()==1)throw new IOException("Enter a material change for every selected complete component.");edits.put(revision);
+                        }
+                    }}
+                String requested=instruction.getText().toString().trim();if(importing[0]||selected.length()==0||geometry&&sources[0].length()==0||requested.isEmpty()){imported.setText("Choose actual regions and the requested change. A fit also requires independent original views.");return;}
                 JSONObject choice=choices.getJSONObject(producer.getSelectedItemPosition());
-                JSONObject q=pin(handle,"nativeRetainedSurfaceCorrection").put("operation","invoke").put("object",handle.getString("object")).put("productionObject",choice.getString("object")).put("action",choice.getString("action")).put("regions",selected).put("sources",sources[0]).put("instruction",requested);
-                edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);pick.setEnabled(false);producer.setEnabled(false);edit.setCancelable(false);
-                worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));if(result.optJSONObject("correction")==null||!handle.getString("object").equals(result.getJSONObject("correction").optString("source")))throw new IOException("No actual scoped native surface correction returned.");
+                JSONObject q=pin(handle,"nativeRetainedSurfaceCorrection").put("operation","invoke").put("object",handle.getString("object")).put("productionObject",choice.getString("object")).put("action",choice.getString("action")).put("regions",selected).put("sources",geometry?sources[0]:new JSONArray()).put("instruction",requested).put("mode",selectedMode);
+                if(material)q.put("materialEdits",edits);
+                if("refine".equals(selectedMode)){long maximum=Long.parseLong(inserted.getText().toString().trim());if(maximum<=0)throw new IOException("Enter a positive inserted-vertex limit.");q.put("maximumInsertedVertices",maximum);}
+                edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);pick.setEnabled(false);producer.setEnabled(false);mode.setEnabled(false);edit.setCancelable(false);
+                worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));if(result.optJSONObject("correction")==null||!handle.getString("object").equals(result.getJSONObject("correction").optString("source")))throw new IOException("No actual scoped native surface correction returned.");if(!selectedMode.equals(result.getJSONObject("correction").optString("mode"))||result.optJSONObject("surfaceCorrectionEvidence")==null)throw new IOException("The actual enrolled producer did not verify this correction mode.");
                     JSONObject comparison=new JSONObject().put("previousResult",original).put("currentResult",result);ui.post(()->{edit.dismiss();if(open){close();openCorrection.accept(comparison);}});
                 }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.setCancelable(true);edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);pick.setEnabled(true);producer.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
             }catch(Exception e){failure.report(e);}}));edit.show();

@@ -337,34 +337,67 @@ async function rasterCorrection(card,item,capability,box,expanded){
   dialog.append(panel);document.body.append(dialog);dialog.showModal();
 }
 async function retainedSurfaceCorrection(card, offer, box, expanded) {
-  const dialog=el("dialog"),panel=el("div",null,"native-form"),note=el("p","Select actual native components or named face regions. The fitter protects shared boundaries and UV seams.","caption"),
-    regionBox=el("div"),sourceBox=el("div"),producer=el("select"),instruction=el("textarea");
-  let busy=false;const task={inputs:{}},selected=new Map();
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),note=el("p","Select actual native components or named face regions.","caption"),
+    regionBox=el("div"),sourceBox=el("div"),producer=el("select"),instruction=el("textarea"),mode=el("select"),options=el("div");
+  let busy=false;const task={inputs:{}},selected=new Map(),modeRows=[],materialFields=new Map();
+  for(const [key,title] of [["geometry","Reference-based surface fit"],["material","Whole-component material revision"],["refine","Selected face refinement"]]){
+    if(key!=="geometry"&&!offer.requestModes?.includes(key))continue;
+    const o=el("option",title);o.value=key;mode.append(o);
+  }
+  mode.setAttribute("aria-label","Scoped surface correction mode");
   for(const [i,row] of offer.choices.entries()){const o=el("option",row.title||row.action);o.value=i;producer.append(o);}
-  producer.setAttribute("aria-label","Enrolled surface fitter");instruction.setAttribute("aria-label","Precise requested surface correction");instruction.placeholder="Describe how the selected surface should change, using the reference views.";
+  producer.setAttribute("aria-label","Enrolled surface producer");instruction.setAttribute("aria-label","Precise requested surface correction");
+  instruction.placeholder="Describe the requested scoped change.";
+  const numeric=(label,min,max,step)=>{const field=el("input");field.type="number";field.min=min;field.max=max;field.step=step;field.setAttribute("aria-label",label);const row=el("label",label);row.append(field);return [row,field];};
+  const refinement=numeric("Maximum inserted vertices",1,Number.MAX_SAFE_INTEGER,1);
   for(const region of offer.regions){
     const row=el("details"),whole=el("input"),wholeLabel=el("label","Whole component"),labels=el("div");whole.type="checkbox";wholeLabel.prepend(whole);
     row.append(el("summary",region.label+" · "+region.triangleCount+" triangles"),wholeLabel,labels);regionBox.append(row);
     const chosen=new Set(),boxes=[];
-    const sync=()=>{if(whole.checked)selected.set(region.component,null);else if(chosen.size)selected.set(region.component,[...chosen]);else selected.delete(region.component);};
-    whole.onchange=()=>{for(const node of boxes)node.disabled=whole.checked;sync();};
+    const fields=["Base red","Base green","Base blue","Base alpha","Metallic","Roughness"].map(label=>numeric(region.label+" "+label,0,1,"any"));
+    const materials=el("div");materials.append(el("p","Leave an entire field group empty to preserve it.","caption"),...fields.map(row=>row[0]));row.append(materials);
+    materialFields.set(region.component,fields.map(row=>row[1]));
+    const sync=()=>{if(whole.checked)selected.set(region.component,null);else if(mode.value!=="material"&&chosen.size)selected.set(region.component,[...chosen]);else selected.delete(region.component);materials.hidden=mode.value!=="material"||!whole.checked;};
+    whole.onchange=()=>{for(const node of boxes)node.disabled=whole.checked||mode.value==="material";sync();};
     for(const entry of region.faceLabels||[]){const node=el("input"),label=el("label",entry.label+" · "+entry.triangleCount+" faces");node.type="checkbox";node.onchange=()=>{if(node.checked)chosen.add(entry.label);else chosen.delete(entry.label);sync();};boxes.push(node);label.prepend(node);labels.append(label);}
+    modeRows.push(()=>{for(const node of boxes)node.disabled=whole.checked||mode.value==="material";sync();});
   }
-  const sources=()=>{task.inputs={};sourceBox.replaceChildren(inputSlot(offer.choices[Number(producer.value)].sourceSlot,card,task));};
-  producer.onchange=sources;sources();
+  const sources=()=>{task.inputs={};sourceBox.replaceChildren();if(mode.value==="geometry")sourceBox.append(inputSlot(offer.choices[Number(producer.value)].sourceSlot,card,task));};
+  const refresh=()=>{for(const update of modeRows)update();options.replaceChildren();
+    if(mode.value==="refine")options.append(refinement[0],el("p","Refines only actual selected faces, transferring native vertex and seam data.","caption"));
+    note.textContent=mode.value==="geometry"?"Import independent original views; the owned fitter checks shared boundaries and UV seams.":mode.value==="material"?"Choose complete components. The owned producer must retain shared materials, geometry and unselected components.":"Choose components or face labels and an explicit insertion bound. The actual enrolled producer must verify the refinement and GLB roundtrip.";
+    sources();};
+  producer.onchange=sources;mode.onchange=refresh;refresh();
   const close=()=>{dialog.close();dialog.remove();};
-  const apply=button("Fit selected surface",async node=>{
-    if(busy)return;if(!selected.size||!task.inputs.source?.length||!instruction.value.trim()){
-      note.textContent="Select an actual surface region, import independent original reference views, and describe the correction.";return;}
+  const apply=button("Submit selected correction",async node=>{
+    if(busy)return;
+    const selectedMode=mode.value;
+    if(!selected.size||!instruction.value.trim()||selectedMode==="geometry"&&!task.inputs.source?.length){note.textContent="Select actual native regions and describe the requested correction; a fit also needs independent original views.";return;}
     if(sourceBox.querySelector('[aria-busy="true"]')){note.textContent="Complete the selected original imports first.";return;}
+    const additional={};
+    if(selectedMode==="material"){
+      additional.materialEdits=[];
+      for(const [component,labels] of selected){
+        if(labels!==null){note.textContent="Material revision is restricted to whole selected components.";return;}
+        const fields=materialFields.get(component),color=fields.slice(0,4).map(v=>v.value),edit={component};
+        const unit=value=>value!==""&&Number.isFinite(Number(value))&&Number(value)>=0&&Number(value)<=1;
+        if(color.some(v=>v!=="")){if(!color.every(unit)){note.textContent="Enter all four finite RGBA values from zero to one.";return;}edit.baseColor=color.map(Number);}
+        for(const [i,key] of [[4,"metallic"],[5,"roughness"]]){if(fields[i].value!==""){if(!unit(fields[i].value)){note.textContent="Material values must be finite and between zero and one.";return;}edit[key]=Number(fields[i].value);}}
+        if(Object.keys(edit).length===1){note.textContent="Enter at least one actual material change for each selected component.";return;}
+        additional.materialEdits.push(edit);
+      }
+    }else if(selectedMode==="refine"){
+      const n=Number(refinement[1].value);if(!Number.isSafeInteger(n)||n<=0){note.textContent="Enter a positive bounded inserted-vertex count.";return;}additional.maximumInsertedVertices=n;
+    }
     busy=true;node.disabled=true;const choice=offer.choices[Number(producer.value)];
-    try{const result=await rpc("nativeRetainedSurfaceCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,
-      regions:[...selected].map(([component,faceLabels])=>({component,faceLabels})),sources:task.inputs.source,instruction:instruction.value.trim()});
-      if(!result.correction||result.correction.source!==card.id)throw new Error("No actual scoped native surface correction returned.");
-      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected 3D candidate"));box.append(comparison);await operationOutputs(result,comparison,card,expanded);
+    try{const result=await rpc("nativeRetainedSurfaceCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,mode:selectedMode,
+      regions:[...selected].map(([component,faceLabels])=>({component,faceLabels})),sources:selectedMode==="geometry"?task.inputs.source:[],instruction:instruction.value.trim(),...additional});
+      if(!result.correction||result.correction.source!==card.id||result.correction.mode!==selectedMode||!result.surfaceCorrectionEvidence)throw new Error("No actual scoped native correction and decoded structure evidence returned.");
+      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected 3D candidate"),valueView(result.surfaceCorrectionEvidence));box.append(comparison);await operationOutputs(result,comparison,card,expanded);
     }catch(problem){busy=false;node.disabled=false;note.textContent=problem.message;}
   },"primary");
-  panel.append(el("h2","Protected native surface correction"),note,regionBox,producer,sourceBox,instruction,el("p","This operation requires actual independent reference views. The enrolled fitter may reject insufficient camera or surface evidence. It does not replace the rig, topology, or unselected native atoms.","caption"),apply,button("Close",()=>{if(!busy)close();}));
+  panel.append(el("h2","Protected native surface correction"),mode,note,regionBox,producer,sourceBox,options,instruction,
+    el("p","Requested modes require the actual signed producer. An unsupported or unverified correction cannot be accepted by this view.","caption"),apply,button("Close",()=>{if(!busy)close();}));
   dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();
 }
 
