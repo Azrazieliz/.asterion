@@ -1246,6 +1246,48 @@ mod tests{
         assert!(result.unwrap_err().to_string().starts_with("E_CANCELLED:"));
         assert_eq!(machine.budget.work,29);Ok(())
     }
+    // Authored numeric regressions. Execution remains reserved for the
+    // separately authorized qualification phase.
+    #[test]
+    fn bounded_image_tile_slicing_preserves_channel_order_and_exact_codes()->Result<()>{
+        let source=program(json!({"op":"image.tileSlice","tensor":{"op":"input","path":"/tensor"},
+            "origin":{"op":"const","value":[1,0]},"extent":{"op":"const","value":[2,2]}}));
+        let input=json!({"tensor":{"shape":[1,4,2,3],"sampleFormat":"uint16-expanded-rgba","values":(0..24u64).collect::<Vec<_>>()}});
+        let cancel=AtomicBool::new(false);
+        let result=run(&source,&input,limits(),&cancel)?;
+        assert_eq!(result["shape"],json!([1,4,2,2]));
+        assert_eq!(result["sampleFormat"],"uint16-expanded-rgba");
+        assert_eq!(result["values"],json!([1,2,4,5,7,8,10,11,13,14,16,17,19,20,22,23]));
+        let mut bad=input;bad["tensor"]["values"][23]=json!(65536);
+        assert!(run(&source,&bad,limits(),&cancel).is_err());Ok(())
+    }
+    #[test]
+    fn globally_projected_overview_tiles_agree_at_shared_absolute_locations()->Result<()>{
+        let source=program(json!({"op":"image.latentTile","tensor":{"op":"input","path":"/tensor"},
+            "origin":{"op":"input","path":"/origin"},"canvas":{"op":"const","value":[8,6]},
+            "extent":{"op":"const","value":[3,2]},"factor":{"op":"const","value":2}}));
+        let mut input=json!({"tensor":{"shape":[1,1,3,4],"values":[0,1,2,3,10,11,12,13,20,21,22,23]},"origin":[0,0]});
+        let cancel=AtomicBool::new(false);let a=run(&source,&input,limits(),&cancel)?;
+        input["origin"]=json!([4,0]);let b=run(&source,&input,limits(),&cancel)?;
+        assert_eq!(a["values"],json!([0.,1.,2.,10.,11.,12.]));
+        assert_eq!(b["values"],json!([2.,3.,3.,12.,13.,13.]));
+        assert_eq!(a["values"][2],b["values"][0]);assert_eq!(a["values"][5],b["values"][3]);Ok(())
+    }
+    #[test]
+    fn repeat_capture_statistics_exclude_masked_transparent_and_clipped_samples()->Result<()>{
+        let source=program(json!({"op":"image.pairedStatistics","left":{"op":"input","path":"/left"},
+            "right":{"op":"input","path":"/right"},"mask":{"op":"input","path":"/mask"},
+            "encoding":{"op":"const","value":"linear"},"policy":{"op":"const","value":{"clippedLow":0.,"clippedHigh":1.,"minimumValidPixels":1}}}));
+        let a=[10000,30000,20000,65535,10000,30000,20000,65535,10000,30000,20000,65535,65535,65535,0,65535];
+        let b=[12000,50000,25000,65535,12000,50000,25000,65535,12000,50000,25000,65535,65535,65535,0,65535];
+        let capture=|values:&[i32]|json!({"extent":[4,1],"metadata":{"encoding":"linear"},"values":values});
+        let mut input=json!({"left":capture(&a),"right":capture(&b),"mask":[true,false,true,true]});
+        let cancel=AtomicBool::new(false);let result=run(&source,&input,limits(),&cancel)?;
+        for row in result.as_array().unwrap(){assert_eq!(row["count"],1);
+            assert!((numeric(&row["mean"])?-11000./65535.).abs()<1e-14);
+            assert!((numeric(&row["variance"])?-0.5*(2000./65535.0f64).powi(2)).abs()<1e-14);}
+        input["mask"]=json!([false,false,true,true]);assert!(run(&source,&input,limits(),&cancel).is_err());Ok(())
+    }
     #[test]
     fn indexed_noise_uses_one_global_field_across_odd_boundaries_and_channels()->Result<()>{
         for distribution in ["normal","uniform"]{
