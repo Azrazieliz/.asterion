@@ -321,7 +321,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "e3e8d648f1df23f7c719c38fb99f82ddab698812",
+    "sourceCheckpointParent": "fd3e316ab21965aea21e0e300b292745c9d7bc5e",
+    "directNumericalSettlement": "Direct evaluator paths settle measured numerical work before canceling output.",
     "acceleratorVisibleResidency": "Explicit Vulkan and HTP allocations obey shared residency and canceled submissions retain work.",
     "embeddedLibraryTransfer": "Transport and observation work remain recorded if embedded Library reply processing is canceled.",
     "physicalOpenFfi": "String conversion, parsing, format probing and native opening share one host grant.",

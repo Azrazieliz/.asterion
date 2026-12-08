@@ -227,6 +227,16 @@ impl Machine<'_,'_,'_>{
         self.budget.charge(self.memory.work-self.memory.reported,0)?;self.memory.reported=self.memory.work;
         self.memory.work_limit=self.memory.work.checked_add(self.budget.limits.work.saturating_sub(self.budget.work)).ok_or("E_LIMIT: symbolic work accounting")?;Ok(())
     }
+    fn finish_numerical<T>(&mut self,numerical:&crate::owned_inference::Budget,result:Result<T>)->Result<T>{
+        // The child's work is already spent, even when cancellation won
+        // before publication. Keep the parent/child memory overlap as well.
+        self.budget.record_observed(numerical.work,0,true)?;
+        self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes)
+            .ok_or("E_LIMIT: combined symbolic and numerical peak")?);
+        let value=result?;
+        self.budget.check()?;
+        Ok(value)
+    }
     fn result(&mut self,v:Value)->Result<Value>{
         value_bytes(&v,self.memory.limit,0)?;Ok(v)
     }
@@ -682,8 +692,7 @@ impl Machine<'_,'_,'_>{
                 let remaining=self.budget.limits.work.saturating_sub(self.budget.work);
                 let mut numerical=crate::owned_inference::Budget::new(available,remaining);
                 let result=affine::fit(&fit,&heldout,&policy,&mut numerical,self.budget.cancellation());
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: affine live peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "independent.measure"=>{
                 let spec=self.eval(&e["spec"],scope,depth+1)?;
@@ -702,8 +711,7 @@ impl Machine<'_,'_,'_>{
                 let model=model.as_str().ok_or("E_TYPE: camera projection model")?;
                 let result=match heldout.as_ref(){Some(heldout)=>camera_fit::fit(&fit,heldout,model,&policy,&mut numerical,self.budget.cancellation()),
                     None=>camera_fit::estimate(&fit,model,&policy,&mut numerical,self.budget.cancellation())};
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: camera fit live peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "geometry.fit-surface"=>{
                 let asset=self.eval(&e["asset"],scope,depth+1)?;
@@ -715,16 +723,14 @@ impl Machine<'_,'_,'_>{
                 let remaining=self.budget.limits.work.saturating_sub(self.budget.work);
                 let mut numerical=crate::owned_inference::Budget::new(available,remaining);
                 let result=surface_fit::fit(&asset,&cameras,&sources,&request,&mut numerical,self.budget.cancellation());
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: surface fit live peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "geometry.depth-features"=>{
                 let sources=self.eval(&e["sources"],scope,depth+1)?;let profile=self.eval(&e["profile"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual depth perception input memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=crate::owned_poisson::conditioning(&sources,&profile,&policy,&mut numerical,self.budget.cancellation());
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: actual depth perception workspace")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "geometry.reconstruct-solid"=>{
                 let asset=self.eval(&e["asset"],scope,depth+1)?;let request=self.eval(&e["request"],scope,depth+1)?;
@@ -732,16 +738,14 @@ impl Machine<'_,'_,'_>{
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: solid field live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=crate::owned_poisson::reconstruct(&asset,&request,&sources,&policy,&mut numerical,self.budget.cancellation());
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: actual solid reconstruction peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "geometry.isolate-element"=>{
                 let native=self.eval(&e["native"],scope,depth+1)?;let owner=self.eval(&e["owner"],scope,depth+1)?;self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual independent element live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=crate::owned_element::isolate(&native,&owner,&mut numerical,self.budget.cancellation());
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: actual independent element workspace")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "geometry.fit-skin"|"geometry.verify-skin"=>{
                 let asset=self.eval(&e["asset"],scope,depth+1)?;let requirements=self.eval(&e["requirements"],scope,depth+1)?;
@@ -749,8 +753,7 @@ impl Machine<'_,'_,'_>{
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual rig live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=crate::owned_skin::execute(&asset,&requirements,&policy,e["op"]=="geometry.fit-skin",&mut numerical,self.budget.cancellation());
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: actual rig workspace peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "geometry.prepare-surface"|"geometry.verify-export"=>{
                 let asset=self.eval(&e["asset"],scope,depth+1)?;let requirements=self.eval(&e["requirements"],scope,depth+1)?;
@@ -761,8 +764,7 @@ impl Machine<'_,'_,'_>{
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=if e["op"]=="geometry.prepare-surface"{crate::owned_surface::prepare(&asset,&requirements,&policy,&mut numerical,self.budget.cancellation())}
                     else{crate::owned_surface::verify_export(&asset,&decoded,&requirements,&policy,&mut numerical,self.budget.cancellation())};
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: actual surface workspace peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "geometry.ray-query"=>{
                 let triangles=self.eval(&e["triangles"],scope,depth+1)?;let rays=self.eval(&e["rays"],scope,depth+1)?;
@@ -772,8 +774,7 @@ impl Machine<'_,'_,'_>{
                 let remaining=self.budget.limits.work.saturating_sub(self.budget.work);
                 let mut numerical=crate::owned_inference::Budget::new(available,remaining);
                 let result=crate::native_geometry::query(&triangles,&rays,leaf,&mut numerical,self.budget.cancellation());
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: geometry live peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "numeric.sum"=>{
                 let values=self.eval(&e["values"],scope,depth+1)?;
@@ -800,8 +801,7 @@ impl Machine<'_,'_,'_>{
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=if acquisition{gesture::fit_targets(&model,&data,&policy,&mut numerical,self.budget.cancellation())}
                     else{gesture::trajectory(&model,&data,&policy,&mut numerical,self.budget.cancellation())};
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: gesture live peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "signal.fit-acoustics"=>{
                 let model=self.eval(&e["model"],scope,depth+1)?;
@@ -811,8 +811,7 @@ impl Machine<'_,'_,'_>{
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: acoustic fit live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=acoustic_fit::fit(&model,&observations,&policy,&mut numerical,self.budget.cancellation());
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: acoustic fit live peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "statistics.fit-recognition-calibration"=>{
                 let observations=self.eval(&e["observations"],scope,depth+1)?;
@@ -820,8 +819,7 @@ impl Machine<'_,'_,'_>{
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: recognition calibration live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=recognition_calibration::fit(&observations,&policy,&mut numerical,self.budget.cancellation());
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: recognition calibration live peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"=>{
                 let acquisition=e["op"]!="text.apply-morphology";
@@ -834,8 +832,7 @@ impl Machine<'_,'_,'_>{
                     Some("text.acquire-grammar")=>linguistic_acquisition::acquire(&value,&configuration,&mut numerical,self.budget.cancellation()),
                     Some("text.acquire-morphology")=>linguistic_acquisition::acquire_morphology(&value,&configuration,&mut numerical,self.budget.cancellation()),
                     _=>linguistic_acquisition::apply_morphology(&value,&configuration,&mut numerical,self.budget.cancellation())};
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: linguistic acquisition live peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "text.realize-grammar"=>{
                 let grammar_value=self.eval(&e["grammar"],scope,depth+1)?;
@@ -846,8 +843,7 @@ impl Machine<'_,'_,'_>{
                 let remaining=self.budget.limits.work.saturating_sub(self.budget.work);
                 let mut numerical=crate::owned_inference::Budget::new(available,remaining);
                 let result=grammar::realize(&grammar_value,&tree,&events,&mut numerical,self.budget.cancellation());
-                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: grammar live peak")?);
-                self.budget.charge(numerical.work,0)?;result?
+                self.finish_numerical(&numerical,result)?
             }
             "text.byte-length"=>{
                 let value=self.eval(&e["value"],scope,depth+1)?;
@@ -1101,6 +1097,25 @@ mod tests{
             budget.work
         };
         assert_eq!(run(29),run(0)+29);
+    }
+    #[test]
+    fn numerical_child_work_and_overlapping_peak_survive_revocation()->Result<()>{
+        use std::sync::atomic::Ordering;
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(limits(),&cancel);
+        let source=Value::Null;
+        let mut native=|_:u32,_:&Value,_:u64,_:u64|->Result<(Value,u64)>{Err("unexpected native call".into())};
+        let mut machine=Machine{program:&source,input:&source,budget:&mut budget,native:&mut native,trace:Vec::new(),trace_bytes:0,
+            memory:Memory{live:64,peak:64,limit:1024,work:0,reported:0,work_limit:100},pure_depth:0};
+        let mut child=crate::owned_inference::Budget::new(960,100);
+        child.charge(29,&cancel)?;child.reserve(96)?;child.release(96);
+        cancel.store(true,Ordering::Release);
+        let error=machine.finish_numerical::<()>(&child,Err("E_CANCELLED: fixture numerical child".into())).unwrap_err();
+        assert_eq!(error.to_string(),"E_CANCELLED: fixture numerical child");
+        assert_eq!(machine.budget.work,29);assert_eq!(machine.memory.peak,160);assert_eq!(machine.memory.live,64);
+        let result=machine.finish_numerical(&crate::owned_inference::Budget::new(960,71),Ok(42));
+        assert!(result.unwrap_err().to_string().starts_with("E_CANCELLED:"));
+        assert_eq!(machine.budget.work,29);Ok(())
     }
     #[test]
     fn indexed_noise_uses_one_global_field_across_odd_boundaries_and_channels()->Result<()>{

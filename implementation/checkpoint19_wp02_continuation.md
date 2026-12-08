@@ -135,3 +135,7 @@ The native embedded Library caller budgets its encoded/normalized request plus a
 ## ASRC-010: accelerator live buffers and dispatched work
 
 The actual native drivers track simultaneous client buffers and imported cache residency across Vulkan and HTP, including callback-owned work surviving cancellation. Submitted work and transfer observations settle even when results are revoked. The native kernel wrapper forwards failed numerical work and physical parameter reads through the existing budget. Opaque SDK and vendor-private allocations remain a separately bounded qualification concern.
+
+## ASRC-010: direct symbolic numerical failure settlement
+
+All direct symbolic-to-numerical evaluator call sites share the observed child work and overlapping workspace settlement. Cancellation never erases those charges or promotes an otherwise late successful result. Fixture source was authored only.
