@@ -499,6 +499,7 @@ impl NativeSession{
                 "nativeIdentity":plan["identity"],"pin":plan["pin"]});
             b.output(&result)?;return Ok(result);
         }
+        if op=="portraitCalibrationCases"{return self.research_portrait_calibration_cases(&c,&s,q,b);}
         if op=="portraitCalibrationRequirements"{return self.research_portrait_calibration_requirements(&c,&s,q,b);}
         if op=="capturePortraitPrediction"{
             let result=self.research_capture_portrait_prediction(&c,&work,&mut s,q,b,&cancel)?;
