@@ -156,7 +156,13 @@ def serve(session,port=0,*,ready=None):
                                 new=stage.enter_context(library.open(path,**options))
                             else:
                                 require(getattr(session,"native",False),"E_DEP","Neutral clips require a compatible native session")
-                                new=stage.enter_context(session.with_dependency(path))
+                                expected=self.headers.get("X-Receiver-Revision","")
+                                require(bool(expected),"E_STALE","Context selection requires the exact receiving workspace revision")
+                                result=session.request({"method":"nativeContextAttach","params":{"path":str(path),"expected":expected,"maximumBytes":n}})
+                                require(result.get("attached") and result.get("recipient",{}).get("revision")==expected,"E_DEP","The actual contextual source was not admitted")
+                                # The native runtime captured its own immutable
+                                # bytes; keep the existing receiver and results.
+                                return self.body(200,"application/json",json.dumps({"ok":True,"result":result},allow_nan=False).encode())
                         else:
                             require(self.path=="/open" or not getattr(session,"native",False),"E_DEP","Legacy file cannot impersonate a native clipped source")
                             package=stage.enter_context(Package(path))
