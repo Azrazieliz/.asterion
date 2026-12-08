@@ -19,10 +19,9 @@ impl NativeSession{
     /// A canonical association is a reference to a real, independently signed
     /// K01 revision, not a path, label or unverifiable candidate claim.
     pub(super) fn verify_canonical_character_change(&self,prior:Option<&Value>,record:&Value,budget:&mut Budget<'_>)->Result<()>{
-        if record["type"]!="taxonomy:candidate"{return Ok(());}
+        if !crate::canonical_catalog::changed_character_reference(prior,record){return Ok(());}
         let payload=&record["payload"];
         let target=&payload["character"];
-        if prior.is_some_and(|old|old["payload"]["character"]==*target&&old["payload"]["associationStatus"]==payload["associationStatus"]){return Ok(());}
         let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
         let root=self.source.record("objects",&profile.to_string(),budget)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
         crate::canonical_catalog::require_local_association_authority(&root["payload"]["data"]["taxonomy"])?;

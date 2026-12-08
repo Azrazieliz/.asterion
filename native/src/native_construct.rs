@@ -220,6 +220,11 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
             let data=source_chunk(descriptor,limits,writer.budget.get_mut())?;let digest=writer.put(chunk_kind,&data)?;
             if descriptor.get("expectedDigest").is_some_and(|v|v!=digest.to_string()){return Err("E_INTEGRITY: native digest mismatch".into());}
         }
+        if profile==Profile::Knowledge(7)&&existing.is_some(){
+            let object=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 profile")?.object.to_string();
+            let(_,root,_)=stored_record(&writer,&manifest,&object,memory)?;
+            crate::canonical_catalog::require_mutable_native_view(&root["payload"]["data"]["taxonomy"])?;
+        }
         let mut canonical_records=BTreeMap::<String,Value>::new();let mut canonical_receipt=Value::Null;let mut canonical_accounting=Value::Null;
         let mut canonical_replacements=BTreeMap::<Digest,ChunkRef>::new();
         let mut canonical_profile_replacement:Option<(String,Digest)>=None;
@@ -250,6 +255,16 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
                 crate::canonical_series::Maintenance::Changed{root,records,evidence,receipt,publication}=>{
                     if publication.is_some(){return Err("E_PERMISSION: external snapshot publication requires its authenticated opening host".into());}
                     if records.contains_key(&object)||root["id"]!=object{return Err("E_IDENTITY: canonical entity cannot replace the owning profile".into());}
+                    for (id,record) in &records{
+                        if record["type"]=="taxonomy:candidate"{
+                            let semantic=SemanticId::from_str(id)?;
+                            let prior=(MerkleMap{root:manifest.semantic_roots.get("objects").copied()}).get(&writer,&semantic.key())?
+                                .map(|hash|->Result<Value>{let chunk=writer.get(hash)?;projection(&cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/8)?)?)}).transpose()?;
+                            if crate::canonical_catalog::changed_character_reference(prior.as_ref(),record){
+                                return Err("E_PERMISSION: changed native Character associations require a host-selected signed K01 session".into());
+                            }
+                        }
+                    }
                     canonical_records=records;canonical_records.insert(object.clone(),root);
                     canonical_profile_replacement=Some((object,old_profile_hash));
                     manifest.evidence_roots.extend(evidence);manifest.validation_receipts.clear();canonical_receipt=receipt;
@@ -310,7 +325,12 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
                     let old=index.get(&writer,&semantic.key())?.map(|hash|->Result<Value>{
                         let chunk=writer.get(hash)?;projection(&cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/8)?)?)
                     }).transpose()?;
-                    if profile==Profile::Knowledge(7){crate::canonical_series::protect_generic_change(old.as_ref(),record)?;}
+                    if profile==Profile::Knowledge(7){
+                        crate::canonical_series::protect_generic_change(old.as_ref(),record)?;
+                        if crate::canonical_catalog::changed_character_reference(old.as_ref(),record){
+                            return Err("E_PERMISSION: changed native Character associations require a host-selected signed K01 session".into());
+                        }
+                    }
                     crate::native_session::protect_operational_memory(old.as_ref(),record)?;
                 }
                 let bytes=cbor::encode(&native_value(record)?,Default::default())?;let hash=writer.put(table_kind(table)?,&bytes)?;

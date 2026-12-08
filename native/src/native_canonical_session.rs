@@ -7,6 +7,7 @@ use std::cell::RefCell;
 
 impl NativeSession{
     pub(super) fn synchronize_external_canonical(&mut self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if self.embedded_library.is_some(){return Err("E_PERMISSION: embedded Nexus is a read-only legacy source, not a canonical writer".into());}
         let host=self.task_runtime.as_ref().and_then(|runtime|runtime.get("canonicalAuthority"))
             .ok_or("E_PERMISSION: opening host has not configured the canonical snapshot provider")?;
         if !self.edit||self.output_only||self.signing.is_none()||host["snapshotGrant"]!=true||
@@ -64,7 +65,8 @@ impl NativeSession{
         }
         let operation=match operative::field(q,"operation")?{
             "begin"=>"legacyBegin","retain-member"=>"legacyMember","page"=>"legacyPage","verify"=>"legacyVerify",
-            "activate"=>"legacyActivate","abort"=>"legacyAbort","rollback"=>"legacyRollback",_=>return Err("E_UNSUPPORTED: native legacy migration operation".into()),
+            "activate"=>"legacyActivate","abort"=>"legacyAbort","rollback"=>"legacyRollback",
+            "reactivate"=>"legacyReactivate","pause-native"=>"legacyPauseNative","resume-native"=>"legacyResumeNative",_=>return Err("E_UNSUPPORTED: native legacy migration operation".into()),
         };
         if operation=="legacyBegin"&&host["baseline"]!=self.source.revision(){
             return Err("E_STALE: migration must begin at the exact owner-approved K07 baseline".into());
@@ -77,7 +79,47 @@ impl NativeSession{
         let mut action=q.clone();action["operation"]=json!(operation);
         // Only this authenticated entry point can supply the historical root.
         // Never allow an RPC argument to stand in for the actual signed parent.
-        if let Some(fields)=action.as_object_mut(){fields.remove("verifiedRollback");}
+        if let Some(fields)=action.as_object_mut(){fields.remove("verifiedRollback");fields.remove("verifiedReactivation");}
+        if matches!(operation,"legacyReactivate"|"legacyPauseNative"|"legacyResumeNative"){
+            let state=&taxonomy["nativeMigration"];
+            let activation=if state["mode"]=="rollback-read-only"{&state["activation"]}else{state};
+            if host["recoveryGrant"]!=true||host["legacyWriterFrozen"]!=true||host["recoveryRevision"]!=self.source.revision()||
+                activation["source"]!=q["source"]||activation["freezeReceipt"]!=host["freezeReceipt"]||
+                operative::field(host,"recoveryReceipt")?.is_empty()||q["recoveryReceipt"]!=host["recoveryReceipt"]{
+                return Err("E_PERMISSION: separately approved recovery of the exact signed native head and frozen legacy writer required".into());
+            }
+            if matches!(operation,"legacyReactivate"|"legacyResumeNative")&&
+                (host["resumeGrant"]!=true||operative::field(host,"reconciliationReceipt")?.is_empty()||q["reconciliationReceipt"]!=host["reconciliationReceipt"]){
+                return Err("E_PERMISSION: owner-approved reconciliation and native resumption required".into());
+            }
+            if operation=="legacyReactivate"{
+                let activated=operative::field(state,"activatedRevision")?;
+                if state["mode"]!="rollback-read-only"||self.source.reader.manifest().manifest.parents.as_slice()!=[activated.parse::<Digest>()?]{
+                    return Err("E_CONFLICT: only an unchanged immediate rollback can restore its exact activated view".into());
+                }
+                let reader=memory::open_reader(&self.path,Some(activated),false,&self.trust,0,b)?;
+                let saved=PackageSnapshot::new(Arc::new(reader));
+                if saved.namespace()!=self.source.namespace()||
+                    saved.reader.manifest().manifest.exports.get("asterion.profile").map(|e|e.object)!=Some(profile){
+                    return Err("E_AUTHORITY: actual signed activation owner or profile changed".into());
+                }
+                let saved_profile=saved.record("objects",&profile.to_string(),b)?.ok_or("E_INTEGRITY: retained signed activation")?;
+                let saved_taxonomy=&saved_profile["payload"]["data"]["taxonomy"];
+                if saved_taxonomy["nativeMigration"]!=*activation||!saved_taxonomy["externalAuthority"].is_null()||!saved_taxonomy["externalPending"].is_null(){
+                    return Err("E_INTEGRITY: rollback does not identify its exact signed activation".into());
+                }
+                let ready_revision=operative::field(activation,"activationParent")?;
+                let ready=PackageSnapshot::new(Arc::new(memory::open_reader(&self.path,Some(ready_revision),false,&self.trust,0,b)?));
+                let ready_profile=ready.record("objects",&profile.to_string(),b)?.ok_or("E_INTEGRITY: retained signed ready stage")?;
+                let stage=&ready_profile["payload"]["data"]["taxonomy"]["externalPending"];
+                if ready.namespace()!=self.source.namespace()||stage["phase"]!="ready"||stage["source"]!=activation["source"]||
+                    stage["sourceHeaderDigest"]!=activation["headerDigest"]{
+                    return Err("E_INTEGRITY: signed activation lacks its independently verified ready stage".into());
+                }
+                let objects=saved.reader.manifest().manifest.semantic_roots.get("objects").ok_or("E_INTEGRITY: signed activated objects")?;
+                action["verifiedReactivation"]=json!({"activatedRevision":activated,"objectsRoot":objects.to_string(),"taxonomy":saved_taxonomy,"replacements":stage["replacements"]});
+            }
+        }
         if operation=="legacyRollback"{
             let activated=&taxonomy["nativeMigration"];
             let parent=operative::field(activated,"activationParent")?;
@@ -227,7 +269,7 @@ impl NativeSession{
                 cursor=page.next;if cursor.is_none(){break;}
             }
         }
-        if action["operation"]=="legacyRollback"{
+        if matches!(action["operation"].as_str(),Some("legacyRollback"|"legacyReactivate")){
             let mut cursor=None;
             loop {
                 let maximum=usize::try_from(store.budget.borrow().limits.work.saturating_sub(store.budget.borrow().work))?;
@@ -301,6 +343,7 @@ impl NativeSession{
     }
 
     fn external_canonical_action(&self,external:&Value,expected:&str,action:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if self.embedded_library.is_some(){return Err("E_PERMISSION: embedded Nexus canonical delegation is disabled".into());}
         if external["contract"]!="asterion.nexus-corpus/1"||external["mode"]!="external-authority"||external["completeSnapshot"]!=true{
             return Err("E_INCOMPLETE: an external canonical mirror requires a complete admitted source snapshot".into());
         }

@@ -59,6 +59,11 @@ impl NativeSession{
     pub(super) fn write_snapshot(&self,writer:&mut Writer,snapshot:&Value,expected:&str,budget:&mut Budget<'_>)->Result<(SignedManifest,BTreeSet<String>)>{
         use sha2::Digest as _;
         if expected!=self.source.revision()||snapshot["namespace"]!=self.source.namespace(){return Err("E_STALE: snapshot publication parent or owner".into());}
+        if self.source.reader.manifest().manifest.profile==Some(Profile::Knowledge(7)){
+            let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
+            let root=self.source.record("objects",&profile.to_string(),budget)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
+            crate::canonical_catalog::require_mutable_native_view(&root["payload"]["data"]["taxonomy"])?;
+        }
         writer.inherit_semantic_admission(&self.source.reader)?;
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: host signing capability unavailable")?;
         let retained=crate::native_program::value_bytes(snapshot,budget.limits.memory_bytes,0)?;
@@ -116,7 +121,10 @@ impl NativeSession{
                     }
                     merge_native(&decoded,record)?},None=>{
                     if table=="objects"{
-                        if manifest.profile==Some(Profile::Knowledge(7)){crate::canonical_series::protect_generic_change(None,record)?;}
+                        if manifest.profile==Some(Profile::Knowledge(7)){
+                            crate::canonical_series::protect_generic_change(None,record)?;
+                            self.verify_canonical_character_change(None,record,store.budget.get_mut())?;
+                        }
                         super::protect_operational_memory(None,record)?;
                     }
                     native_value(record)?

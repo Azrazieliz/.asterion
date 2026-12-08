@@ -359,6 +359,60 @@ fn rollback(store:&mut Store<'_,'_,'_>,root:&Value,action:&Value)->Result<Mainte
         publication:Some(SnapshotPublication{objects,replacements:reverse})})
 }
 
+fn recover_native(store:&mut Store<'_,'_,'_>,root:&Value,action:&Value)->Result<Maintenance>{
+    let taxonomy=&root["payload"]["data"]["taxonomy"];
+    let state=&taxonomy["nativeMigration"];
+    let operation=operative::field(action,"operation")?;
+    let receipt=operative::field(action,"recoveryReceipt")?;
+    if receipt.is_empty()||!taxonomy["externalAuthority"].is_null()||!taxonomy["externalPending"].is_null(){
+        return Err("E_AUTHORITY: exact native-only recovery receipt required".into());
+    }
+    let mut next=root.clone();
+    let mut publication=None;
+    let (result,enabled)=match operation{
+        "legacyPauseNative"=>{
+            if state["mode"]!="local-k07"||state["source"]!=*source(action)?{return Err("E_CONFLICT: only active native K07 can enter recovery".into());}
+            let mut retained=state.clone();
+            retained["mode"]=json!("recovery-read-only");
+            retained["recovery"]=json!({"frozenFromRevision":action["expected"],"receipt":receipt});
+            next["payload"]["data"]["taxonomy"]["nativeMigration"]=retained;
+            ("native-recovery-read-only",false)
+        },
+        "legacyResumeNative"=>{
+            if state["mode"]!="recovery-read-only"||state["source"]!=*source(action)?||state["recovery"]["receipt"]!=receipt||
+                operative::field(action,"reconciliationReceipt")?.is_empty(){
+                return Err("E_CONFLICT: resume requires the exact retained recovery hold and approved reconciliation".into());
+            }
+            let mut retained=state.clone();
+            retained["mode"]=json!("local-k07");
+            retained["lastRecovery"]=json!({"hold":state["recovery"],"resumedFromRevision":action["expected"],"reconciliationReceipt":action["reconciliationReceipt"]});
+            retained.as_object_mut().ok_or("E_INTEGRITY: native authority metadata")?.remove("recovery");
+            next["payload"]["data"]["taxonomy"]["nativeMigration"]=retained;
+            ("native-authority-resumed-without-reverting-decisions",true)
+        },
+        "legacyReactivate"=>{
+            let verified=&action["verifiedReactivation"];
+            let activation=&state["activation"];
+            if state["mode"]!="rollback-read-only"||activation["source"]!=*source(action)?||
+                state["activatedRevision"]!=verified["activatedRevision"]||verified["taxonomy"]["nativeMigration"]!=*activation||
+                operative::field(action,"reconciliationReceipt")?.is_empty(){
+                return Err("E_AUTHORITY: exact independently opened signed activation required".into());
+            }
+            ensure_size(verified,&store.budget)?;
+            let objects=MerkleMap{root:Some(operative::field(verified,"objectsRoot")?.parse()?)};
+            let replacements=read_map(store,&verified["replacements"])?;
+            next["payload"]["data"]["taxonomy"]=verified["taxonomy"].clone();
+            next["payload"]["data"]["taxonomy"]["nativeMigration"]["lastRecovery"]=json!({"reactivatedRevision":state["activatedRevision"],
+                "restoredFromRevision":action["expected"],"recoveryReceipt":receipt,"reconciliationReceipt":action["reconciliationReceipt"]});
+            publication=Some(SnapshotPublication{objects,replacements});
+            ("native-activation-restored",true)
+        },
+        _=>return Err("E_TYPE: native recovery operation".into()),
+    };
+    Ok(Maintenance::Changed{root:next,records:BTreeMap::new(),evidence:BTreeSet::new(),
+        receipt:json!({"state":result,"localCanonicalAllocation":enabled,"legacyWritesEnabled":false,"independentEmpiricalAcceptance":false}),publication})
+}
+
 pub(super) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root:&Value,action:&Value,namespace:NamespaceId,budget:&mut Budget<'_>)->Result<Maintenance>{
     let mut store=Store{writer,budget:RefCell::new(budget)};
     let mut next=root.clone();let mut evidence=BTreeSet::new();let mut publication=None;
@@ -366,6 +420,7 @@ pub(super) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
     let native_mode=operation.starts_with("legacy");
     if native_mode!=is_legacy(source(action)?){return Err("E_AUTHORITY: canonical source mode and operation disagree".into());}
     if operation=="legacyRollback"{return rollback(&mut store,root,action);}
+    if matches!(operation,"legacyReactivate"|"legacyPauseNative"|"legacyResumeNative"){return recover_native(&mut store,root,action);}
     if matches!(operation,"externalPage"|"externalVerify"|"legacyMember"|"legacyPage"|"legacyVerify"|"legacyActivate"){
         let retained=pending(root,action)?;let profile:SemanticId=operative::field(root,"id")?.parse()?;
         let live=MerkleMap{root:baseline.get("objects").copied()};

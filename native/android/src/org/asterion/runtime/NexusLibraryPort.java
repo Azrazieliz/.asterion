@@ -92,7 +92,7 @@ final class NexusLibraryPort {
             }
             String reply=new JSONObject().put("operation",operation).put("data",data)
                 .put("claimsCanonicalTruth",false).put("authorityWrite",false).toString();
-            NexusCorpusClient.require(reply.getBytes(StandardCharsets.UTF_8).length<=maxReply,"E_RESOURCE: bounded Library stream reply");
+            if(reply.getBytes(StandardCharsets.UTF_8).length>maxReply){release();throw new IOException("E_RESOURCE: bounded Library stream reply");}
             return reply;
         }catch(IOException failure){throw failure;}
         catch(Exception failure){throw new IOException("E_UNAVAILABLE: session-local Library stream",failure);}

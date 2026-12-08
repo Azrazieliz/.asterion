@@ -10,6 +10,9 @@ impl NativeSession {
         if self.output_only||!self.compute{
             return Err("E_PERMISSION: embedded Library binding requires a trusted compute session".into());
         }
+        if self.task_runtime.as_ref().and_then(|runtime|runtime.get("canonicalAuthority")).is_some_and(|value|!value.is_null()){
+            return Err("E_PERMISSION: embedded Library session cannot retain an external canonical writer grant".into());
+        }
         if self.embedded_library.is_some(){
             return Err("E_CONFLICT: existing embedded Library binding cannot be retargeted".into());
         }
