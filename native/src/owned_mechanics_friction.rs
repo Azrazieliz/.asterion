@@ -192,6 +192,19 @@ fn verify_bound_geometry(law:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)
     Ok(true)
 }
 
+pub(super) fn independently_admits_boundary(constraint:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(law)=super::optional(constraint,"friction")else{return Ok(false);};
+    if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?!=0.||
+        !verify_bound_geometry(law,geometry,b,c)?{return Ok(false);}
+    let terms=operation(&constraint["expression"],"add",2)?;
+    let normal=law["normalVector"].as_array().ok_or("E_BINDING: verified absolute contact normal")?;
+    let displacement=law["relativeDisplacement"].as_array().ok_or("E_BINDING: verified absolute contact displacement")?;
+    if !dot_binding(&terms[0],normal,displacement,b,c)?||!same(&terms[1],&law["normalOffset"],b,c)?{
+        return Err("E_BINDING: admitted boundary normal law is not the true triangle gap".into());
+    }
+    Ok(true)
+}
+
 pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let source=inputs["constraints"].as_array().ok_or("E_TYPE: actual friction frame source constraints")?;let count=source.iter().filter(|row|super::optional(row,"friction").is_some()).count();
     b.charge(source.len()as u64,c)?;if count==0{return Ok(None);}let tolerance=real(&program["frictionSolve"]["basisTolerance"])?;

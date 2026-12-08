@@ -562,6 +562,13 @@ continuation. No other branch is merged or changed.
   gain geometry approval from an annotation. Continuous reaction force and
   active manifold admission remain separate.
 
+- E04 collision policy `allowBoundSurfaceContact` can now admit a
+  zero-thickness positive-area patch only from the actual authored unilateral
+  boundary law and independent continuous opposed-face geometry. The exact
+  authorized pair is isolated; other pairs and solid checks must still pass.
+  Same-facing overlaps and thick patches remain unresolved, and the receipt
+  explicitly denies proof of continuous load transfer.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
