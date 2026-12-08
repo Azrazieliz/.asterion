@@ -55,7 +55,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let(codec,mime,implementation)=match(q["codec"].as_str(),info["mime"].as_str()){
         (Some("png"),Some("image/png"))=>("png","image/png","authenticated-range-png-scanline-adam7"),
         (Some("jpeg"),Some("image/jpeg"))=>("jpeg","image/jpeg","authenticated-range-jpeg-mcu-strips"),
-        (Some("webp"),Some("image/webp"))=>("webp","image/webp","authenticated-range-webp-lossless-scanlines"),
+        (Some("webp"),Some("image/webp"))=>("webp","image/webp","authenticated-range-webp-rolling-scanlines"),
         _=>return Err("E_UNSUPPORTED: bounded authenticated resource codec".into())
     };
     let size=positive(info,"size")?;
@@ -119,7 +119,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                         "sourceBitDepth":tile.depth,"srgbIntent":tile.srgb_intent,"otherColorMetadata":tile.other_color_metadata,
                         "originalResourcePreserved":true,"presentationOrientationApplied":true,
                         "conditioning":{"origin":origin,"extent":output,"padding":"replicated-edge-outside-canvas",
-                            "implementation":if codec=="png"{"authenticated-range-png-exact-tile"}else{"authenticated-range-webp-lossless-exact-tile"},"fullOriginalDecodedCanvasRetained":false,
+                            "implementation":if codec=="png"{"authenticated-range-png-exact-tile"}else{"authenticated-range-webp-native-decoded-tile"},"fullOriginalDecodedCanvasRetained":false,
                             "fullOriginalCompressedProjectionRetained":false}}}))
             })();
             drop(tile);numeric.release(retained_bytes);return result;
@@ -127,10 +127,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         let(image,(width,height),selected,digest)=if codec=="png"{
             decode_png_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?
         }else if codec=="jpeg"{decode_jpeg_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?}
-        else{match decode_webp_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?{
-            Some(decoded)=>decoded,
-            None=>return Ok(json!({"status":"unsupported-bounded-process","codecProcess":"webp-vp8-lossy"})),
-        }};
+        else{decode_webp_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?};
         let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: conditioned image allocation")?;
         if !digest.eq_ignore_ascii_case(expected){
             drop(image);numeric.release(rgba_bytes);
