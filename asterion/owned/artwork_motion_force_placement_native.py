@@ -134,13 +134,19 @@ def force_placement_functions():
         T(Q("lt",into,ramp_in),bernstein_rate(into,ramp_in,"fadeInSeconds",1),
             T(Q("lt",until,ramp_out),bernstein_rate(until,ramp_out,"fadeOutSeconds",-1),C(0.0))),C(0.0))
     call_row=At(G(sampled,"/calls"),G(V("field"),"/sampleCallIndex",G(V("field"),"/sourceIndex")))
+    placement_identity=G(V("field"),"/placementId",C(None))
+    bind_instance=T(Q("eq",placement_identity,C(None)),C(True),Both(
+        Q("eq",placement_identity,G(V("receipt"),"/placement/clipId")),
+        Q("eq",G(V("field"),"/sampleCallIndex"),G(V("receipt"),"/sampleCallIndex")),
+        Q("eq",G(V("field"),"/sourceIndex"),G(V("receipt"),"/sourceIndex")),
+        Q("eq",G(V("field"),"/placement"),G(V("receipt"),"/placement"))))
     owners=Map(fields,L([
         ("receipt",call_row),
         ("sourceFields",G(V("receipt"),"/invocation/result/fields")),
         ("selected",Filter(V("sourceFields"),Q("eq",G(V("item"),"/id"),G(V("field"),"/id")))),
         ("sourceField",At(Require(Both(Q("eq",Len(V("selected")),C(1)),
             Q("eq",G(V("receipt"),"/invocation/result/source"),G(V("receipt"),"/pin")),
-            Q("eq",G(V("field"),"/source"),G(V("receipt"),"/pin"))),V("selected"),
+            Q("eq",G(V("field"),"/source"),G(V("receipt"),"/pin")),bind_instance),V("selected"),
             "exact-independently-sampled-owner-force-field-receipt"),C(0))),
     ],Require(Both(field_eligible(V("sourceField")),Q("eq",Len(G(V("sourceField"),"/samples")),Len(times)),
         Q("eq",G(V("sourceField"),"/effect"),G(V("field"),"/effect")),
@@ -152,7 +158,7 @@ def force_placement_functions():
         ("selected",Filter(V("sourceFields"),Q("eq",G(V("item"),"/id"),G(V("field"),"/id")))),
         ("sourceField",At(Require(Both(Q("eq",Len(V("selected")),C(1)),
             Q("eq",G(V("receipt"),"/invocation/result/source"),G(V("receipt"),"/pin")),
-            Q("eq",G(V("field"),"/source"),G(V("receipt"),"/pin"))),V("selected"),
+            Q("eq",G(V("field"),"/source"),G(V("receipt"),"/pin")),bind_instance),V("selected"),
             "continuous-force-must-use-its-original-owner-invocation"),C(0))),
     ],Require(Both(external_force(V("sourceField")),
         Q("eq",G(V("sourceField"),"/coordinateBinding"),G(V("field"),"/coordinateBinding")),
@@ -297,6 +303,9 @@ def force_placement_functions():
             "coupled-forces-must-match-independently-source-sampled-physical-laws")),
     ],Merge(R(state=C("checked-native-force-at-every-solved-step"),sourcePins=Map(G(sampled,"/calls"),G(V("item"),"/pin")),
         maximumScaledDifference=V("largest"),perStepMaximumScaledDifference=V("errors"),
+        independentlyReboundPlacedLaws=Map(Filter(fields,Q("ne",G(V("item"),"/placementId",C(None)),C(None))),
+            R(clipId=G(V("item"),"/placementId"),callIndex=G(V("item"),"/sampleCallIndex"),
+                source=G(V("item"),"/source"),driver=G(V("item"),"/id"),effect=G(V("item"),"/effect"))),
         forceEnvelopeVerification=T(mixed,C("separate-pinned-external-loads-and-target-jets-at-one-actual-receiver-state"),
             T(soft,C("raw-pinned-target-jets-and-actual-solved-receiver-state"),
                 C("raw-pinned-owner-samples-and-independent-ordinal-Bernstein-taper"))),

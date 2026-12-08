@@ -3139,3 +3139,15 @@ instances. Existing stationary and unplaced hard-goal identities are
 unchanged. The future qualification fixture independently reconstructs
 both shifted trajectories and verifies simultaneous contributions at
 one original artwork point. No runtime validation was executed.
+
+The repeated-clip route also admits already enrolled additive external
+loads and soft feedback, with the same owner-period, phase, taper and
+feedback eligibility conditions as a single physical clip. The
+independent force observer checks each field against its actual source
+call, clip, owner pin, raw law and exact retimed clock, then independently
+reconstructs the summed forces on the actual receiving solver states.
+This supersedes the preceding single-physical-instance limitation for
+those applicable laws. Arbitrary hard contact and source-authored
+state-law remapping are not silently inferred. Future source includes
+overlapping distinct force clips of one exact owner on the same real
+receiver coordinate.

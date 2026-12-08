@@ -353,3 +353,44 @@ def test_two_clips_use_the_same_immutable_motion_on_different_actual_phase_clock
                     active.append(clip)
         overlap|=len(set(active))==2
     assert overlap
+
+
+def test_repeated_external_force_clips_are_independently_summed_at_the_actual_receiver():
+    filename=os.environ.get("ASTERION_WP04_REPEATED_EXTERNAL_FORCE_QUALIFICATION_CASE")
+    if not filename:
+        raise OwnedFault("unacquired_acceptance_case","Freeze two overlapping force placements using one exact source")
+    case=json.loads(Path(filename).read_text("utf-8"))
+    if case.get("schema")!="asterion.e04-repeated-external-force-qualification/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied","Repeated native force verification needs authorized execution")
+    library=NativeLibrary(case["nativeLibrary"])
+    produced=case["produced"]
+    with library.open(produced["package"],**produced["openOptions"]) as session:
+        motion=_value(session,produced,"/payload/motionConstruction")
+    sampled=motion["sampled"];solved=motion["solved"]
+    assert sampled["externalForcePlacement"] and solved["converged"]
+    assert len(sampled["calls"])==2 and sampled["calls"][0]["pin"]==sampled["calls"][1]["pin"]
+    assert all(len(c["fields"])==len(c["invocation"]["result"]["fields"])==1 for c in sampled["calls"])
+    times=list(map(_time,sampled["times"]))
+    delay=times[1]-times[0];duration=_time(sampled["duration"])
+    assert not solved.get("physicalCorrection")
+    shared=set(sampled["calls"][0]["fields"][0]["coordinateBinding"]["indices"])
+    shared.intersection_update(sampled["calls"][1]["fields"][0]["coordinateBinding"]["indices"])
+    assert shared
+    overlap=False
+    for i,(t,step) in enumerate(zip(times[1:],solved["frames"],strict=True),1):
+        actual=step["forceVerification"]["evaluatedForces"]
+        expected=[0.]*len(actual);contributions=[]
+        for c in sampled["calls"]:
+            p=c["placement"]
+            f=c["invocation"]["result"]["fields"][0]
+            coordinates=f["coordinateBinding"]["indices"]
+            shift=duration-p["firstFrame"]*delay+_time(p["phaseOffset"])
+            value,_=_field_value(f["nativeDriver"],t+shift)
+            scale,_=_gate(i,p,delay)
+            assert len(coordinates)==len(value)
+            contributions.append({index:scale*x for index,x in zip(coordinates,value,strict=True)})
+            for coordinate,x in zip(coordinates,value,strict=True):
+                expected[coordinate]+=scale*x
+        _same(actual,expected)
+        overlap|=any(all(abs(row[k])>1e-8 for row in contributions) for k in shared)
+    assert overlap

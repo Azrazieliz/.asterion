@@ -137,10 +137,8 @@ def placement_functions(policy):
                 Q("ne",G(art,"/dynamics",C(None)),C(None)),all_physical),
                 Both(Q("eq",G(art,"/dynamics",C(None)),C(None)),sources_have_no_physics))),C(True),
             "owned-additive-physical-placement-cannot-admit-a-hard-contact-or-hidden-state-law")),
-    ],Require(Both(Q("eq",Len({"op":"unique","value":Map(V("rows"),G(V("item"),"/clipId"))}),Len(V("rows"))),
-        T(Q("eq",V("physicalPlacements"),C(0)),C(True),
-            Q("eq",Len({"op":"unique","value":Map(V("rows"),G(V("item"),"/sourceIndex"))}),Len(V("rows"))))),
-        V("rows"),"distinct-clip-identities-and-unique-physical-source-incidence-until-law-repeated-instance-evidence-is-enrolled")))
+    ],Require(Q("eq",Len({"op":"unique","value":Map(V("rows"),G(V("item"),"/clipId"))}),Len(V("rows"))),
+        V("rows"),"distinct-native-clip-identities-for-exact-source-law-receipts")))
     define("for-source",["placements","sourceIndex"],Filter(placements,
         Q("eq",G(V("item"),"/sourceIndex"),V("sourceIndex"))))
 
