@@ -682,7 +682,7 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
         let mut partial=Vec::new();
         let mut partial_comparisons=0usize;
         let mut triangles=0usize;
-        'merge_pairs:for a in 0..if exact_partial_support{fixed}else{0}{
+        'merge_pairs:for a in 0..(if exact_partial_support{fixed}else{0}){
             if aliases.contains_key(&a)||representative[a]!=a{continue;}
             let Some(first)=&proofs[a]else{continue;};
             for z in fixed..envelope.len(){
@@ -692,12 +692,6 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                 if aliases.contains_key(&z)||representative[z]!=z||separated_axis(envelope[a].1,envelope[z].1,gap){continue;}
                 let Some(second)=&proofs[z]else{continue;};
                 if first.frame!=second.frame||first.region!=second.region||first.root==second.root||first.media==second.media{continue;}
-                let mut shared=0usize;
-                for face in first.face_ids.keys(){
-                    b.charge(24,c)?;
-                    if second.face_ids.contains_key(face){shared+=1;}
-                }
-                if shared==0||shared>=second.face_ids.len(){continue;}
                 let mut unique=true;
                 for (other,&(_,bounds)) in envelope.iter().enumerate(){
                     if other==a||other==z{continue;}
@@ -709,10 +703,11 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                 // Spend the full reserved pair allowance on unsuccessful
                 // proof instead of assuming partial predicate work refunded.
                 let count=first.oriented.len().checked_add(second.oriented.len()).ok_or("E_LIMIT: exact partial chart face count")?;
-                let possible=count.checked_mul(count.saturating_sub(1)).ok_or("E_LIMIT: exact partial chart pair allowance")?/2;
+                let possible=count.checked_mul(count.saturating_sub(1)).and_then(|v|v.checked_add(count))
+                    .ok_or("E_LIMIT: exact partial chart support and geometry pair allowance")?;
                 let admitted=(maximum_triangles-triangles).min(possible.max(1));
                 let proof=partial_support::stitch(first,second,envelope[a].0,envelope[z].0,admitted,b,c)?;
-                let charged=proof.as_ref().and_then(|v|v["actualSurfacePairsInspected"].as_u64())
+                let charged=proof.as_ref().and_then(|v|v["actualCombinedProofPairWork"].as_u64())
                     .and_then(|n|usize::try_from(n).ok()).unwrap_or(admitted);
                 triangles=triangles.checked_add(charged).filter(|n|*n<=maximum_triangles).ok_or("E_LIMIT: exact joined counterpart total proof allowance")?;
                 if let Some(proof)=proof{
@@ -815,6 +810,23 @@ mod tests{
             &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
         assert_eq!(body["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),2);
         assert_eq!(body["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][1][0]["sourceFitPair"],"alternate");
+        let mut refined=alternate.clone();
+        let patch=&mut refined[0]["patches"][0];
+        patch["geometry"]["vertices"].as_array_mut().unwrap().push(json!([0.25,0.,1.]));
+        patch["actualSourceVertexRays"].as_array_mut().unwrap().push(json!({"worldCoordinateL1UncertaintyMetres":0.001}));
+        patch["geometry"]["triangles"]=json!([[0,4,2],[4,1,2],[1,3,2]]);
+        patch["actualFaceEvidence"]=json!([{"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":9},
+            {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":10},
+            {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":12}]);
+        let complete=select_supplement(&primary,&refined,64,32,0.001,None,true,&mut b,&c).unwrap();
+        let tessellation=&complete["partialExactSupportMerges"][0]["evidence"];
+        assert_eq!(tessellation["independentlyRetessellatedPrimaryFaces"],1);
+        assert_eq!(tessellation["exactSharedOrientedFaces"],0);
+        let retessellated=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":primary,
+            "alternateFitCharts":refined,"multiViewSupplement":complete});
+        let composed=super::super::super::independent_body::compose(&json!([]),&retessellated,&json!({"frame":"body"}),
+            &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
+        assert_eq!(composed["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),3);
         let competitor=[alternate[0].clone(),json!({"sourceFitPair":"third","sourceFitBareSha256":"c".repeat(64),
             "patches":[verified_patch(0.25,2,"third",'c',false)]})];
         let doubtful=select_supplement(&primary,&competitor,64,32,0.001,None,true,&mut b,&c).unwrap();

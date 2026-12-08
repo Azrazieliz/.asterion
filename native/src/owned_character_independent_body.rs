@@ -100,21 +100,40 @@ fn rebind_partial(receipt:&Value,primary:&Value,alternate:&Value,b:&mut Budget,c
     };
     b.reserve(u64::try_from(maps.len())?.checked_mul(384).ok_or("E_LIMIT: actual source location rebind worksets")?)?;
     let mut ids=Vec::new();let mut result=Vec::new();let mut seen=BTreeSet::new();
+    let mut complete_partitions=BTreeMap::<usize,Vec<[Point;3]>>::new();
     for (refs,merged) in maps.iter().zip(triangles){
         b.charge(96,c)?;
         let refs=refs.as_array().filter(|r|(1..=2).contains(&r.len())).ok_or("E_BINDING: actual independent source chart overlap scope")?;
         let actual=triangle(mesh,merged)?;
+        if !refs.iter().any(|r|r["relation"]=="exact-original-triangle") {
+            return Err("E_BINDING: each refined material face must have at least one original registered direct witness".into());
+        }
+        let mut sides=BTreeSet::new();
         for row in refs{
             b.charge(128,c)?;
             let side=count(&row["inputChart"])?;
+            if !sides.insert(side){return Err("E_BINDING: repeated original chart source for one actual output face".into());}
             let origin=stages.get(side).ok_or("E_BINDING: exact independently retained source side")?;
             let old=count(&row["actualPatchFace"])?;
             let face=origin["geometry"]["triangles"].as_array().and_then(|r|r.get(old)).ok_or("E_BINDING: actual original retained face index")?;
             let expected=triangle(&origin["geometry"],face)?;
-            if !seen.insert((side,old))||row["sourceFitPair"]!=origin["sourceFitPair"]||row["sourceFitBareSha256"]!=origin["sourceFitBareSha256"]
-                ||origin["actualFaceEvidence"].as_array().and_then(|r|r.get(old))!=Some(&row["actualFaceEvidence"])
-                ||!(0..3).any(|i|actual==[expected[i],expected[(i+1)%3],expected[(i+2)%3]]){
-                return Err("E_BINDING: partial body chart face did not carry its exact original oriented verified observations".into());
+            if row["sourceFitPair"]!=origin["sourceFitPair"]||row["sourceFitBareSha256"]!=origin["sourceFitBareSha256"]
+                ||origin["actualFaceEvidence"].as_array().and_then(|r|r.get(old))!=Some(&row["actualFaceEvidence"]){
+                return Err("E_BINDING: original independently registered partial chart witness changed".into());
+            }
+            match row["relation"].as_str(){
+                Some("exact-original-triangle")=>{
+                    if complete_partitions.contains_key(&old)&&side==0||!seen.insert((side,old))
+                        ||!(0..3).any(|i|actual==[expected[i],expected[(i+1)%3],expected[(i+2)%3]]){
+                        return Err("E_BINDING: partial body chart face did not carry its exact original oriented verified observations".into());
+                    }
+                },
+                Some("exact-oriented-partition-of-original") if side==0=>{
+                    if seen.contains(&(0,old)){return Err("E_BINDING: a primary chart cannot carry both a complete face and its subdivided copies".into());}
+                    b.reserve(192)?;
+                    complete_partitions.entry(old).or_default().push(actual);
+                },
+                _=>return Err("E_BINDING: unsupported claimed partial chart geometry relation".into()),
             }
         }
         let mut bytes=128u64;
@@ -125,6 +144,13 @@ fn rebind_partial(receipt:&Value,primary:&Value,alternate:&Value,b:&mut Budget,c
         b.reserve(bytes)?;
         ids.push(count(&refs[0]["actualFaceEvidence"]["sourceCandidateFace"])?);
         result.push(Value::Array(refs.clone()));
+    }
+    for (old,subdivision) in complete_partitions{
+        b.charge(96,c)?;
+        let face=primary["geometry"]["triangles"].as_array().and_then(|r|r.get(old)).ok_or("E_BINDING: exact source surface partition index")?;
+        if !crate::native_geometry::exact_planar_partition(triangle(&primary["geometry"],face)?,&subdivision,b,c)?||!seen.insert((0,old)){
+            return Err("E_BINDING: original primary body triangle is not completely and exactly covered by its measured refined children".into());
+        }
     }
     let total=rows(&primary["geometry"],"triangles")?.checked_add(rows(&alternate["geometry"],"triangles")?).ok_or("E_LIMIT: actual primary and alternate incidence")?;
     if seen.len()!=total{return Err("E_BINDING: partial chart lost some independently measured original source faces".into());}

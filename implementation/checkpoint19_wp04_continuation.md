@@ -2237,8 +2237,12 @@ continuation. No other branch is merged or changed.
   records from the actual body composition. A third competing envelope,
   reversed original face, unresolved topology, or exhausted proof
   cannot produce a merge. Per-face source uncertainty and both raw
-  charts remain available. Arbitrary differing tessellations, near
-  partial overlaps, and ambiguous multiway assemblies remain open.
+  charts remain available. When independently observed alternate faces
+  exactly partition an original primary face, the alternate tessellation
+  can preserve that surface and connect its actual extension. Complete
+  coverage and paired source provenance are recomputed by the native
+  body consumer. Incomplete planar overlays, near partial overlaps,
+  and ambiguous multiway assemblies remain open.
 
 - E04 native spatial rendering now samples fixed-basis camera translation
   on the actual retained scene clock (linear or exact STEP). The direct
