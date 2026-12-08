@@ -817,7 +817,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut exact_envelope=None;let mut strict_moving_overlap=None;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -979,6 +979,28 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 }
                 admitted_thick=thick.as_ref().is_some_and(|proof|proof.thickness==Ordering::Equal&&proof.projected_open_area)&&
                     admitted_constraint.is_some()&&exact_sum(radii[0],radii[1]).is_some();
+                let parallel_decides=thick.as_ref().is_some_and(|proof|proof.thickness==Ordering::Greater||proof.projected_open_area);
+                if !parallel_decides&&a.iter().chain(&z).flatten().all(|v|v.defined&&v.low==v.high){
+                    exact_envelope=Some(crate::native_geometry::exact_triangle_envelopes(
+                        a.map(|p|p.map(|v|v.low)),z.map(|p|p.map(|v|v.low)),radii,contact,law.and_then(|law|law.anchor_rows),b,c)?);
+                    admitted_thick=exact_envelope.as_ref().is_some_and(|proof|proof.thickness==Ordering::Equal&&proof.author_anchors_at_minimum);
+                }else if !parallel_decides&&all_defined(&a)&&all_defined(&z){
+                    // One actual pair of valid material points suffices
+                    // for strict overlap even when closest-feature order
+                    // changes. The outward upper bound must be strictly
+                    // below the exact combined radius throughout the cell.
+                    let radius=Range::exact(radii[0]).add(Range::exact(radii[1]));
+                    if radius.defined&&radius.low>0.{
+                        let threshold=Range::exact(radius.low).square();
+                        if threshold.defined{
+                            if let Some(proof)=proximity(a,z,radius.low,b,c)?{
+                                if proof["state"]=="within-distance"&&proof["distanceUpperSquaredSquareMetres"].as_f64().is_some_and(|v|v<threshold.low){
+                                    strict_moving_overlap=Some(proof);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if let Some(gap)=contact{
                 if let Some(vertex)=triangles[first].vertices.iter().find(|vertex|triangles[second].vertices.contains(*vertex)){
@@ -997,6 +1019,9 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                     near=Some(json!({"state":"within-distance","cause":"proved-unique-moving-edge-crossing-contact","distanceUpperSquaredSquareMetres":0.}));
                 }else if moving_edge.is_some(){
                     near=Some(json!({"state":"within-distance","cause":"proved-moving-collinear-boundary-contact","distanceUpperSquaredSquareMetres":0.}));
+                }else if let Some((relation,square))=exact_envelope.as_ref().and_then(|proof|proof.observation.map(|relation|(relation,proof.square_metres))){
+                    near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
+                        "cause":"exact-complete-finite-triangle-distance","metricThresholdMetres":gap,"distanceSquaredSquareMetresEnclosure":square}));
                 }else if let Some(relation)=thick.as_ref().and_then(|proof|proof.metric_threshold){
                     near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
                         "cause":"exact-parallel-centresheet-gap","metricThresholdMetres":gap}));
@@ -1007,9 +1032,11 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 }
             }
         }
-        let thick_separated=thick.as_ref().is_some_and(|p|p.thickness==Ordering::Greater);
-        let thick_overlap=thick.as_ref().is_some_and(|p|p.thickness==Ordering::Less&&p.projected_open_area);
-        let band_settled=thick_separated||admitted_thick||thick_overlap
+        let thick_separated=thick.as_ref().is_some_and(|p|p.thickness==Ordering::Greater)
+            ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Greater);
+        let thick_overlap=thick.as_ref().is_some_and(|p|p.thickness==Ordering::Less&&p.projected_open_area)
+            ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Less)||strict_moving_overlap.is_some();
+        let band_settled=thick_separated||admitted_thick||thick_overlap||exact_envelope.is_some()
             ||thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area);
         let admitted_edge=moving_edge.is_some()&&admitted_constraint.is_some();
         let admitted_point=isolated_point.is_some_and(|(i,j,_)|
@@ -1045,7 +1072,8 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 else if admitted_point{"proved-admitted-isolated-point-contact"}
                 else if isolated_point.is_some(){"proved-unadmitted-isolated-point-contact"}
                 else if thick_overlap{"proved-thickness-envelope-overlap"}
-                else if thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area){"proved-unadmitted-thickness-boundary-contact"}
+                else if thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area)
+                    ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Equal){"proved-unadmitted-thickness-boundary-contact"}
                 else if contact_patch.is_some(){"proved-coplanar-area-contact"}else if fixed_contact.is_some(){
                     if common_frame.is_some(){"proved-common-affine-boundary-contact"}
                     else if common_translation{"proved-co-translated-contact"}else{"proved-fixed-pose-contact"}
@@ -1085,6 +1113,12 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 "projectionFrame":if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},
                 "positiveProjectedOverlapLower":overlap,"admittedConstraint":if admitted_edge{admitted_constraint}else{None},
                 "scope":"zero-thickness finite edge overlap with opposing open surface domains","continuousLoadTransferProved":false})),
+            "exactFiniteEnvelope":exact_envelope.map(|p|json!({
+                "gapVersusExactThicknessSum":match p.thickness{Ordering::Less=>"less",Ordering::Equal=>"equal",Ordering::Greater=>"greater"},
+                "minimumSquaredSquareMetresEnclosure":p.square_metres,"nearestFeature":p.feature,"featureIndices":p.indices,
+                "admittedConstraint":if admitted_thick{admitted_constraint}else{None},"authorAnchorsAtMinimum":p.author_anchors_at_minimum,
+                "scope":"complete fixed-relative finite triangle distance; isotropic thickness; no continuous load transfer"})),
+            "strictMovingEnvelopeOverlap":strict_moving_overlap,
             "parallelThicknessEnvelope":thick.map(|p|json!({
                 "gapVersusExactThicknessSum":match p.thickness{Ordering::Less=>"less",Ordering::Equal=>"equal",Ordering::Greater=>"greater"},
                 "positiveProjectedOverlap":p.projected_open_area,"admittedConstraint":if admitted_thick{admitted_constraint}else{None},
@@ -1472,6 +1506,33 @@ mod translated_contact_tests{
         sources[3]=rotating(-1.,-1.);sources[2]=point([0.,0.,1.5]);
         let same_side=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert!(same_side["intervals"].as_array().unwrap().iter().all(|v|v["movingAnchoredEdgeContact"].is_null()));
+    }
+
+    #[test]
+    fn skew_thickness_contact_requires_the_actual_closest_material_anchors_and_detects_overlap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let point=|[x,y,z]:[f64;3]|json!({"position":[x,y,z]});
+        let sources=[point([-1.,0.,0.]),point([1.,0.,0.]),point([0.,0.,-1.]),
+            point([0.,-1.,0.25]),point([0.,1.,0.25]),point([0.,0.,1.])];
+        let mut triangles=[Triangle{vertices:[0,1,2],radius:0.125,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.125,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.],current_velocity:&[0.],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.125});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let law=BoundaryLaw{id:"signed-skew-thick-contact",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
+        let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert_eq!(proof["state"],"proved");
+        let row=&proof["intervals"][0];
+        assert_eq!(row["classification"],"proved-admitted-thickness-boundary-contact");
+        assert_eq!(row["exactFiniteEnvelope"]["nearestFeature"],"edge-edge");
+        assert_eq!(row["surfaceProximity"]["state"],"far");
+        let bad=BoundaryLaw{anchor_rows:Some([[1.,0.,0.],[0.5,0.5,0.]]),..law};
+        let wrong=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(bad),&mut b,&c).unwrap();
+        assert_eq!(wrong["state"],"unresolved");
+        triangles[0].radius=0.25;
+        let overlap=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert_eq!(overlap["state"],"violating");
+        assert_eq!(overlap["intervals"][0]["classification"],"proved-thickness-envelope-overlap");
     }
 
     #[test]

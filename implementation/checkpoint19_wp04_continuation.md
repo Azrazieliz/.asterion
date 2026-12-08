@@ -1517,6 +1517,13 @@ continuation. No other branch is merged or changed.
   seams. General nonconvex Boolean difference/union and unrepresentable
   cuts are not claimed. Future source fixtures were not executed.
 
+- E04 now independently derives complete exact finite triangle distance
+  for fixed-relative isotropic surface envelopes, including skew
+  interior-edge witnesses. Tangency needs the signed actual nearest
+  material points; strict moving overlap can be proved by directed
+  distance of real material points throughout a cell. It does not infer
+  general thick grazing or forces. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

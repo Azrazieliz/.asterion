@@ -4,6 +4,8 @@
 use super::{Arithmetic,Budget,Bvh,Point,Triangle,Result,EXACT_SCRATCH,exponent,next_up};
 use num_bigint::{BigInt,Sign};
 use std::{cmp::Ordering,sync::atomic::AtomicBool};
+#[path="native_geometry_distance.rs"]mod distance;
+pub(crate) use distance::exact_triangle_envelopes;
 
 fn opposite(a:Sign,b:Sign)->bool{matches!((a,b),(Sign::Plus,Sign::Minus)|(Sign::Minus,Sign::Plus))}
 fn orient2(points:[[f64;2];3],a:&mut Arithmetic<'_>)->Result<BigInt>{
