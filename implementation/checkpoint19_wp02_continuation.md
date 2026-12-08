@@ -245,3 +245,7 @@ The shared Android viewer now reserves the Java frame array and later retained B
 ### Closure expansion, DFS growth and retention results
 
 Canonical closure descriptors now verify order directly in the decoded fields instead of producing another full canonical encoding next to the retained descriptor. Typed edge projection, signed-manifest dependency roots, Merkle projections and discovered references each admit their own live overlap. DFS growth reserves the old and new frontier together before reallocating. Reclamation counts the live inventory, root sets, verified closure and output candidates before growing them. Fixtures for denied edge growth and noncanonical typed order were authored only.
+
+### Owned value grammar expansion and beam work
+
+The shared constrained decoder now admits token/context projection, grammar state copies and candidate beam buffers before allocation. Stable online top-k retains the same score/token ordering without holding every vocabulary expansion simultaneously. Its surrounding scope releases temporary memory on failure or cancellation without refunding actual work. The native encoder path also admits byte/merge tables, tensor inputs, masks and returned projection. A deferred failure fixture checks exact restoration of the caller's live-byte slot and retention of actual work; no linguistic capability or product output was evaluated.

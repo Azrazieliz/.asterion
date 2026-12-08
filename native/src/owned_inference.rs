@@ -47,6 +47,14 @@ impl Budget {
         self.peak_bytes = self.peak_bytes.max(next);
         Ok(())
     }
+    /// Revoke a phase's live scratch on every return. Work already observed
+    /// and the recorded peak do not roll back with memory ownership.
+    pub(crate) fn with_live_scope<T>(&mut self,phase:impl FnOnce(&mut Self)->Result<T>)->Result<T>{
+        let base=self.live_bytes;
+        let result=phase(self);
+        self.live_bytes=base;
+        result
+    }
     pub fn release(&mut self, bytes: u64) { self.live_bytes = self.live_bytes.saturating_sub(bytes); }
 }
 

@@ -13,6 +13,22 @@ enum Atom { Literal(Vec<u8>), Bytes(BTreeSet<u8>), Choice(Vec<Vec<Cursor>>), Rep
 type State=Vec<Cursor>;
 type States=BTreeSet<State>;
 struct Grammar { atoms:Vec<Atom>,root:Vec<Cursor>,max_states:usize }
+const CURSOR_BYTES:u64=std::mem::size_of::<Cursor>()as u64;
+fn state_memory(count:usize)->Result<u64>{
+    (count as u64).checked_mul(CURSOR_BYTES).and_then(|n|n.checked_add(192)).ok_or_else(||"E_LIMIT: grammar cursor stack memory".into())
+}
+fn states_memory(states:&States)->Result<u64>{
+    states.iter().try_fold(128u64,|sum,state|sum.checked_add(state_memory(state.capacity())?).ok_or_else(||"E_LIMIT: grammar frontier memory".into()))
+}
+fn push_state(queue:&mut Vec<State>,parts:&[&[Cursor]],budget:&mut Budget,c:&AtomicBool)->Result<()>{
+    let count=parts.iter().try_fold(0usize,|sum,part|sum.checked_add(part.len()).ok_or("E_LIMIT: grammar cursor stack"))?;
+    budget.charge(count as u64+1,c)?;
+    budget.reserve(state_memory(count)?)?;
+    let mut next=Vec::new();next.try_reserve_exact(count)?;
+    if next.capacity()>count{return Err("E_LIMIT: exact grammar state allocation".into());}
+    for part in parts{next.extend_from_slice(part);}
+    queue.push(next);Ok(())
+}
 fn size(value:&Value,key:&str)->Result<usize>{Ok(usize::try_from(value[key].as_u64().ok_or_else(||format!("E_SCHEMA: {key}"))?)?)}
 fn literal_bytes(value:&Value)->Result<Vec<u8>>{Ok(serde_json::to_vec(value)?)}
 impl Grammar {
@@ -86,42 +102,71 @@ impl Grammar {
         }
     }
     fn closure(&self,states:States,budget:&mut Budget,c:&AtomicBool)->Result<States>{
-        let mut queue:Vec<_>=states.into_iter().collect();let(mut seen,mut result)=(BTreeSet::new(),BTreeSet::new());
-        while let Some(state)=queue.pop(){if !seen.insert(state.clone()){continue;}budget.charge(1,c)?;
-            if seen.len()>self.max_states{return Err("E_BUDGET: grammar states".into());}
-            let Some(first)=state.first()else{result.insert(state);continue;};let rest=&state[1..];
-            match &self.atoms[first.atom]{
-                Atom::Choice(choices)=>for choice in choices{let mut next=choice.clone();next.extend_from_slice(rest);queue.push(next);},
-                Atom::Repeat{value,minimum,maximum}=>{
-                    if first.offset>=*minimum{queue.push(rest.to_vec());}
-                    if first.offset<*maximum{let mut next=value.clone();next.push(Cursor{atom:first.atom,offset:first.offset+1});next.extend_from_slice(rest);queue.push(next);}
-                },
-                Atom::Fields{values,required,comma}=>{
-                    let index=first.offset/2;let nonempty=first.offset%2!=0;
-                    if index==values.len(){queue.push(rest.to_vec());}
-                    else{
-                        let offset=index.checked_add(1).and_then(|index|index.checked_mul(2)).ok_or("E_LIMIT: native field cursor")?;
-                        if !required[index]{let mut next=vec![Cursor{atom:first.atom,offset:offset+usize::from(nonempty)}];next.extend_from_slice(rest);queue.push(next);}
-                        let mut next=Vec::new();if nonempty{next.push(*comma);}next.extend_from_slice(&values[index]);
-                        next.push(Cursor{atom:first.atom,offset:offset+1});next.extend_from_slice(rest);queue.push(next);
-                    }
-                },
-                Atom::Literal(bytes)if first.offset==bytes.len()=>queue.push(rest.to_vec()),
-                _=>{result.insert(state);},
-            }
-        }Ok(result)
+        budget.with_live_scope(|budget|{
+            budget.reserve(states_memory(&states)?)?;
+            let mut queue:Vec<_>=states.into_iter().collect();let(mut seen,mut result)=(BTreeSet::new(),BTreeSet::new());
+            while let Some(state)=queue.pop(){
+                budget.charge(state.len()as u64+1,c)?;
+                if seen.contains(&state){continue;}
+                if seen.len()>=self.max_states{return Err("E_BUDGET: grammar states".into());}
+                budget.reserve(state_memory(state.len())?)?;seen.insert(state.clone());
+                let Some(first)=state.first()else{result.insert(state);continue;};let rest=&state[1..];
+                match &self.atoms[first.atom]{
+                    Atom::Choice(choices)=>for choice in choices{push_state(&mut queue,&[choice,rest],budget,c)?;},
+                    Atom::Repeat{value,minimum,maximum}=>{
+                        if first.offset>=*minimum{push_state(&mut queue,&[rest],budget,c)?;}
+                        if first.offset<*maximum{let cursor=[Cursor{atom:first.atom,offset:first.offset+1}];
+                            push_state(&mut queue,&[value,&cursor,rest],budget,c)?;}
+                    },
+                    Atom::Fields{values,required,comma}=>{
+                        let index=first.offset/2;let nonempty=first.offset%2!=0;
+                        if index==values.len(){push_state(&mut queue,&[rest],budget,c)?;}
+                        else{
+                            let offset=index.checked_add(1).and_then(|index|index.checked_mul(2)).ok_or("E_LIMIT: native field cursor")?;
+                            if !required[index]{let skip=[Cursor{atom:first.atom,offset:offset+usize::from(nonempty)}];
+                                push_state(&mut queue,&[&skip,rest],budget,c)?;}
+                            let separator=[*comma];let suffix=[Cursor{atom:first.atom,offset:offset+1}];
+                            push_state(&mut queue,&[&separator[..usize::from(nonempty)],&values[index],&suffix,rest],budget,c)?;
+                        }
+                    },
+                    Atom::Literal(bytes)if first.offset==bytes.len()=>push_state(&mut queue,&[rest],budget,c)?,
+                    _=>{result.insert(state);},
+                }
+            }Ok(result)
+        })
     }
     fn step(&self,states:&States,byte:u8,budget:&mut Budget,c:&AtomicBool)->Result<States>{
-        let mut next=BTreeSet::new();for state in states{let Some(first)=state.first()else{continue;};
-            match &self.atoms[first.atom]{
-                Atom::Literal(bytes)if bytes.get(first.offset)==Some(&byte)=>{let mut value=state.clone();value[0].offset+=1;next.insert(value);},
-                Atom::Bytes(allowed)if allowed.contains(&byte)=>{next.insert(state[1..].to_vec());},
-                _=>{},
+        budget.with_live_scope(|budget|{
+            let mut next=BTreeSet::new();
+            for state in states{
+                budget.charge(state.len()as u64+1,c)?;
+                let Some(first)=state.first()else{continue;};
+                match &self.atoms[first.atom]{
+                    Atom::Literal(bytes)if bytes.get(first.offset)==Some(&byte)=>{
+                        budget.reserve(state_memory(state.len())?)?;
+                        let mut value=state.clone();value[0].offset+=1;next.insert(value);
+                    },
+                    Atom::Bytes(allowed)if allowed.contains(&byte)=>{
+                        budget.reserve(state_memory(state.len()-1)?)?;next.insert(state[1..].to_vec());
+                    },
+                    _=>{},
+                }
             }
-        }self.closure(next,budget,c)
+            self.closure(next,budget,c)
+        })
     }
     fn consume(&self,states:&States,bytes:&[u8],budget:&mut Budget,c:&AtomicBool)->Result<States>{
-        let mut state=states.clone();for &byte in bytes{state=self.step(&state,byte,budget,c)?;if state.is_empty(){break;}}Ok(state)
+        budget.with_live_scope(|budget|{
+            let mut held=states_memory(states)?;budget.reserve(held)?;
+            let mut state=states.clone();
+            for &byte in bytes{
+                let next=self.step(&state,byte,budget,c)?;
+                state=next;budget.release(held);
+                held=states_memory(&state)?;budget.reserve(held)?;
+                if state.is_empty(){break;}
+            }
+            Ok(state)
+        })
     }
 }
 
@@ -157,7 +202,19 @@ pub(crate) fn valid(value:&Value,s:&Value)->bool{
 }
 
 #[derive(Clone)]
-struct Beam{score:f64,tokens:Vec<usize>,states:States,raw:Vec<u8>}
+struct Beam{score:f64,tokens:Vec<usize>,states:States,raw:Vec<u8>,held:u64}
+fn beam_memory(tokens:usize,raw:usize,states:&States)->Result<u64>{
+    let arrays=(tokens as u64).checked_mul(std::mem::size_of::<usize>()as u64)
+        .and_then(|n|n.checked_add(raw as u64)).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: beam token/prefix arrays")?;
+    states_memory(states)?.checked_add(arrays).and_then(|n|n.checked_add(512)).ok_or_else(||"E_LIMIT: live beam state".into())
+}
+fn beam_order(a:&Beam,b:&Beam)->std::cmp::Ordering{b.score.total_cmp(&a.score).then_with(||a.tokens.cmp(&b.tokens))}
+fn insert_beam(next:&mut Vec<Beam>,candidate:Beam,maximum:usize,discarded:&mut f64,budget:&mut Budget){
+    let position=next.partition_point(|entry|beam_order(entry,&candidate)!=std::cmp::Ordering::Greater);
+    if position>=maximum{*discarded=discarded.max(candidate.score);budget.release(candidate.held);return;}
+    if next.len()==maximum{if let Some(old)=next.pop(){*discarded=discarded.max(old.score);budget.release(old.held);}}
+    next.insert(position,candidate);
+}
 struct Finished{score:f64,value:Value,tokens:Vec<usize>}
 fn tensor(value:&Value)->Result<Tensor>{
     let shape=value["shape"].as_array().ok_or("E_TYPE: native context shape")?.iter().map(|n|Ok(usize::try_from(n.as_u64().ok_or("E_TYPE: native dimension")?)?)).collect::<Result<_>>()?;
@@ -166,15 +223,29 @@ fn tensor(value:&Value)->Result<Tensor>{
 }
 
 fn encode_bytes(raw:&[u8],tokenizer:&Value,pieces:&BTreeMap<usize,Vec<u8>>,budget:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
-    let offset=tokenizer["byte_offset"].as_u64().unwrap_or(8)as usize;
+    let offset=usize::try_from(tokenizer["byte_offset"].as_u64().unwrap_or(8))?;
+    let first_merge=offset.checked_add(256).ok_or("E_LIMIT: tokenizer byte identities")?;
+    let bytes=(raw.len()as u64).checked_mul(4*std::mem::size_of::<usize>()as u64).and_then(|n|n.checked_add(4096))
+        .ok_or("E_LIMIT: actual tokenizer sequence workspace")?;
+    budget.reserve(bytes)?;
+    budget.charge(raw.len()as u64+256,c)?;
     let mut tokens=raw.iter().map(|b|offset+*b as usize).collect::<Vec<_>>();
-    for byte in 0..=255u8{if pieces.get(&(offset+byte as usize))!=Some(&vec![byte]){return Err("E_MODEL: tokenizer is not byte complete".into());}}
+    for byte in 0..=255u8{if pieces.get(&(offset+byte as usize)).map(Vec::as_slice)!=Some(&[byte][..]){return Err("E_MODEL: tokenizer is not byte complete".into());}}
     let mut ranks=BTreeMap::new();
-    if let Some(merges)=tokenizer["merges"].as_array(){for(rank,pair)in merges.iter().enumerate(){
+    if let Some(merges)=tokenizer["merges"].as_array(){
+        budget.reserve((merges.len()as u64).checked_mul(192).ok_or("E_LIMIT: tokenizer rank table")?)?;
+        for(rank,pair)in merges.iter().enumerate(){
         let pair=pair.as_array().filter(|x|x.len()==2).ok_or("E_MODEL: BPE merge")?;
         let a=usize::try_from(pair[0].as_u64().ok_or("E_MODEL: BPE token")?)?;let b=usize::try_from(pair[1].as_u64().ok_or("E_MODEL: BPE token")?)?;
-        let token=offset+256+rank;let mut expected=pieces.get(&a).ok_or("E_MODEL: BPE source")?.clone();expected.extend_from_slice(pieces.get(&b).ok_or("E_MODEL: BPE source")?);
-        if pieces.get(&token)!=Some(&expected)||ranks.insert((a,b),(rank,token)).is_some(){return Err("E_MODEL: BPE merge closure".into());}
+        let token=first_merge.checked_add(rank).ok_or("E_LIMIT: BPE merge identity")?;
+        let left=pieces.get(&a).ok_or("E_MODEL: BPE source")?;
+        let right=pieces.get(&b).ok_or("E_MODEL: BPE source")?;
+        let extent=left.len().checked_add(right.len()).ok_or("E_LIMIT: expected BPE byte extent")?;
+        budget.charge(extent as u64+1,c)?;
+        let matches=pieces.get(&token).is_some_and(|slice|{
+            slice.len()==extent&&slice.starts_with(left)&&slice.ends_with(right)
+        });
+        if !matches||ranks.insert((a,b),(rank,token)).is_some(){return Err("E_MODEL: BPE merge closure".into());}
     }}
     loop{
         budget.charge(u64::try_from(tokens.len())?,c)?;let mut selected=None;
@@ -199,14 +270,25 @@ fn token_pieces(tokenizer:&Value)->Result<BTreeMap<usize,Vec<u8>>>{
 /// tokenizer and intent network. Native knowledge must enter separate typed
 /// numeric/callable ports; this function is not inter-model prompt exchange.
 pub fn encode(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    budget.with_live_scope(|budget|encode_metered(program,inputs,source,budget,cancel))
+}
+fn encode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
     if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: owned context program".into());}
-    let tokenizer=&program["tokenizer"];let pieces=token_pieces(tokenizer)?;let encoder=&program["encoder"];
+    let tokenizer=&program["tokenizer"];
+    let bytes=crate::native_program::value_bytes(tokenizer,budget.max_bytes,0)?;
+    budget.reserve(bytes.checked_mul(4).ok_or("E_LIMIT: actual tokenizer table memory")?)?;
+    budget.charge(bytes.div_ceil(16)+1,cancel)?;
+    let pieces=token_pieces(tokenizer)?;let encoder=&program["encoder"];
     let binding=&program["context_encode"];let context_name=binding["input"].as_str().ok_or("E_MODEL: captured context input")?;
     let context=inputs.get(context_name).ok_or("E_CONTEXT: actual user input missing")?;
+    let context_bytes=crate::native_program::value_bytes(context,budget.max_bytes,0)?;
+    budget.reserve(context_bytes.checked_mul(8).ok_or("E_LIMIT: encoded native context workspace")?)?;
+    budget.charge(context_bytes.div_ceil(8)+1,cancel)?;
     let bytes=if binding["textOnly"]==true{context.as_str().ok_or("E_TYPE: actual user text")?.as_bytes().to_vec()}else{serde_json::to_vec(context)?};
     let tokens=encode_bytes(&bytes,tokenizer,&pieces,budget,cancel)?;
     if program["encode_only"]==true{
         let capacity=size(program,"token_capacity")?;if tokens.len()>capacity{return Err("E_BUDGET: actual native token sequence exceeds its admitted capacity".into());}
+        budget.reserve((capacity as u64).checked_mul(128).ok_or("E_LIMIT: native token and mask projection")?)?;
         let pad=size(tokenizer,"pad")?;let mut values=vec![pad;capacity];
         for(index,&token)in tokens.iter().enumerate(){if token>16_777_216{return Err("E_MODEL: exact native token identity".into());}values[index]=token;}
         budget.charge(u64::try_from(capacity)?,cancel)?;
@@ -216,10 +298,12 @@ pub fn encode(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&m
     let encoder_shape=encoder["inputs"][encoder_input]["shape"].as_array().filter(|s|s.len()==2&&s[0]==1).ok_or("E_MODEL: context encoder shape")?;
     let capacity=usize::try_from(encoder_shape[1].as_u64().ok_or("E_MODEL: context capacity")?)?;
     if tokens.len()>capacity{return Err("E_BUDGET: complete context exceeds owned admitted capacity".into());}
+    budget.reserve((capacity as u64).checked_mul(96).ok_or("E_LIMIT: native encoder input and mask workspace")?)?;
     let pad=size(tokenizer,"pad")?;let mut values=vec![pad as f32;capacity];for(index,&token)in tokens.iter().enumerate(){if token>16_777_216{return Err("E_MODEL: token index precision".into());}values[index]=token as f32;}
     let arguments=BTreeMap::from([(encoder_input.into(),Tensor::new(vec![1,capacity],values)?)]);
     let encoded=owned_inference::execute(encoder,&arguments,source,budget,cancel)?;
     let output_name=binding["output"].as_str().ok_or("E_MODEL: context output port")?;let output=encoded.get(output_name).ok_or("E_MODEL: actual encoded context missing")?;
+    budget.reserve(output.bytes()?.checked_mul(24).ok_or("E_LIMIT: typed encoded context result and projection")?)?;
     Ok(json!({"context":{"shape":output.shape,"values":output.values},"mask":{"shape":[1,1,1,capacity],"values":(0..capacity).map(|i|if i<tokens.len(){1}else{0}).collect::<Vec<_>>()},"tokenCount":tokens.len()}))
 }
 
@@ -227,75 +311,132 @@ pub fn encode(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&m
 /// makes the logits at the actual final prefix token independent of later PAD
 /// positions. Exhausting capacity yields incomplete, never implicit truncation.
 pub fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    budget.with_live_scope(|budget|decode_metered(program,inputs,source,budget,cancel))
+}
+fn decode_metered(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
     if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: owned decode program".into());}
     let policy=&program["policy"];let beam_width=size(policy,"beam_width")?;let max_tokens=size(policy,"max_tokens")?;let max_states=size(policy,"max_grammar_states")?;let maximum_results=size(policy,"max_interpretations")?;
     let margin=policy["plausibility_log_margin"].as_f64().filter(|x|x.is_finite()&&*x>=0.0).ok_or("E_POLICY: plausibility margin")?;
     if beam_width==0||max_tokens==0||max_states==0||maximum_results==0{return Err("E_POLICY: decode limits".into());}
-    let tokenizer=&program["tokenizer"];let bos=size(tokenizer,"bos")?;let eos=size(tokenizer,"eos")?;let pad=size(tokenizer,"pad")?;
+    let tokenizer=&program["tokenizer"];
+    let tokenizer_bytes=crate::native_program::value_bytes(tokenizer,budget.max_bytes,0)?;
+    budget.reserve(tokenizer_bytes.checked_mul(4).ok_or("E_LIMIT: tokenizer projection workspace")?)?;
+    budget.charge(tokenizer_bytes.div_ceil(16)+1,cancel)?;
+    let bos=size(tokenizer,"bos")?;let eos=size(tokenizer,"eos")?;let pad=size(tokenizer,"pad")?;
     let pieces=token_pieces(tokenizer)?;
     // The calling owned program may derive a value grammar from a pinned native
     // catalog. This affects admissible structure, never linguistic logits or
     // authority: the caller's owned compiler still grounds every decoded value.
     let schema=if let Some(port)=program["schema_input"].as_str(){inputs.get(port).ok_or("E_CONTEXT: owned native value schema missing")?}else{&program["schema"]};
+    let schema_extent=crate::native_program::value_bytes(schema,budget.max_bytes,0)?;
+    budget.reserve(schema_extent.checked_mul(24).and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: decoded grammar compilation workspace")?)?;
+    budget.charge(schema_extent.div_ceil(4)+1,cancel)?;
     let grammar=Grammar::new(schema,max_states)?;
     let forward=&program["forward"];let token_input=program["token_input"].as_str().ok_or("E_MODEL: decoder token input")?;let logits_output=program["logits_output"].as_str().ok_or("E_MODEL: decoder logits output")?;
     let shape=forward["inputs"][token_input]["shape"].as_array().ok_or("E_MODEL: token input shape")?;
     if shape.len()!=2||shape[0]!=1{return Err("E_MODEL: deterministic decode token shape".into());}let capacity=usize::try_from(shape[1].as_u64().ok_or("E_MODEL: token capacity")?)?;
+    let input_bytes=crate::native_program::value_bytes(inputs,budget.max_bytes,0)?;
+    budget.reserve(input_bytes.checked_mul(4).ok_or("E_LIMIT: retained context projection")?)?;
+    budget.charge(input_bytes.div_ceil(16)+1,cancel)?;
     let mut prepared=inputs.clone();
     if let Some(encoder)=program.get("encoder"){
         let binding=&program["context_encode"];
         let context_name=binding["input"].as_str().ok_or("E_MODEL: captured context input")?;
         let encoded_input=inputs.get(context_name).ok_or("E_CONTEXT: captured complete context missing")?;
+        let extent=crate::native_program::value_bytes(encoded_input,budget.max_bytes,0)?;
+        budget.reserve(extent.checked_mul(8).ok_or("E_LIMIT: captured decoder context workspace")?)?;
+        budget.charge(extent.div_ceil(8)+1,cancel)?;
         let bytes=serde_json::to_vec(encoded_input)?;
         let encoded=encode_bytes(&bytes,tokenizer,&pieces,budget,cancel)?;
         let encoder_input=binding["token_input"].as_str().ok_or("E_MODEL: context token binding")?;
         let encoder_shape=encoder["inputs"][encoder_input]["shape"].as_array().filter(|s|s.len()==2&&s[0]==1).ok_or("E_MODEL: context encoder shape")?;
         let admitted=usize::try_from(encoder_shape[1].as_u64().ok_or("E_MODEL: context capacity")?)?;
         if encoded.len()>admitted{return Err("E_BUDGET: complete captured context exceeds admitted capacity; no truncation".into());}
+        budget.reserve((admitted as u64).checked_mul(96).ok_or("E_LIMIT: captured decoder token and mask workspace")?)?;
         let mut token_values=vec![pad as f32;admitted];for(i,token)in encoded.iter().enumerate(){token_values[i]=*token as f32;}
         let encoder_arguments=BTreeMap::from([(encoder_input.into(),Tensor::new(vec![1,admitted],token_values)?)]);
         let encoded_output=owned_inference::execute(encoder,&encoder_arguments,source,budget,cancel)?;
         let output_name=binding["output"].as_str().ok_or("E_MODEL: encoded context output")?;
         let value=encoded_output.get(output_name).ok_or("E_MODEL: context encoder returned no native value")?;
         let port=binding["native_port"].as_str().ok_or("E_MODEL: native context destination")?;
+        budget.reserve(value.bytes()?.checked_mul(24).ok_or("E_LIMIT: captured typed context output workspace")?)?;
         prepared[port]=json!({"shape":value.shape,"values":value.values});
         let mask_port=binding["mask_port"].as_str().ok_or("E_MODEL: context mask port")?;
         prepared[mask_port]=json!({"shape":[1,1,1,admitted],"values":(0..admitted).map(|i|if i<encoded.len(){1}else{0}).collect::<Vec<_>>()});
     }
-    let mut fixed=BTreeMap::new();for (forward_name,input_name)in program["context_inputs"].as_object().ok_or("E_MODEL: native context binding")?{
-        let name=input_name.as_str().ok_or("E_MODEL: context port")?;fixed.insert(forward_name.clone(),tensor(&prepared[name])?);
+    let mut fixed=BTreeMap::new();let mut fixed_bytes=0u64;
+    for (forward_name,input_name)in program["context_inputs"].as_object().ok_or("E_MODEL: native context binding")?{
+        let name=input_name.as_str().ok_or("E_MODEL: context port")?;let input=&prepared[name];
+        let count=input["values"].as_array().ok_or("E_TYPE: captured numerical context values")?.len()as u64;
+        let bytes=count.checked_mul(4).and_then(|n|n.checked_add(512+forward_name.len()as u64)).ok_or("E_LIMIT: native fixed decoder tensors")?;
+        budget.reserve(bytes)?;budget.charge(count+1,cancel)?;
+        fixed_bytes=fixed_bytes.checked_add(bytes).ok_or("E_LIMIT: aggregate fixed decoder tensors")?;
+        fixed.insert(forward_name.clone(),tensor(input)?);
     }
     let prefix=inputs.get("prefix_tokens").map(|v|v.as_array().ok_or("E_TYPE: prefix tokens")?.iter().map(|n|Ok(usize::try_from(n.as_u64().ok_or("E_TYPE: prefix token")?)?)).collect::<Result<Vec<_>>>()).transpose()?.unwrap_or_else(||vec![bos]);
     if prefix.is_empty()||prefix.len()>capacity{return Err("E_BUDGET: initial token capacity".into());}
     let initial=grammar.closure(BTreeSet::from([grammar.root.clone()]),budget,cancel)?;
-    let mut beams=vec![Beam{score:0.0,tokens:prefix,states:initial,raw:Vec::new()}];let mut finished=Vec::<Finished>::new();let mut discarded=f64::NEG_INFINITY;let mut incomplete=false;
+    let slots=(beam_width as u64).checked_mul(2*std::mem::size_of::<Beam>()as u64).ok_or("E_LIMIT: simultaneous beam frontiers")?;
+    budget.reserve(slots)?;
+    let held=beam_memory(prefix.capacity(),0,&initial)?;budget.reserve(held)?;
+    let mut beams=Vec::new();beams.try_reserve_exact(beam_width)?;
+    beams.push(Beam{score:0.0,tokens:prefix,states:initial,raw:Vec::new(),held});
+    let mut finished=Vec::<Finished>::new();let mut discarded=f64::NEG_INFINITY;let mut incomplete=false;
+    drop(prepared);
     for _ in 0..max_tokens{
-        let mut expanded=Vec::new();
+        let mut expanded=Vec::new();expanded.try_reserve_exact(beam_width)?;
         for beam in beams.drain(..){
-            budget.charge(1,cancel)?;if beam.tokens.len()>capacity{incomplete=true;continue;}
+            budget.charge(1,cancel)?;
+            if beam.tokens.len()>capacity{incomplete=true;budget.release(beam.held);continue;}
+            let arguments_bytes=fixed_bytes.checked_add((capacity as u64).checked_mul(4).ok_or("E_LIMIT: decode token tensor")?)
+                .and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: native decoder argument copy")?;
+            budget.reserve(arguments_bytes)?;
             let mut arguments=fixed.clone();let mut tokens=vec![pad as f32;capacity];
             for(index,&token)in beam.tokens.iter().enumerate(){if token>16_777_216{return Err("E_MODEL: f32 token index precision".into());}tokens[index]=token as f32;}
             arguments.insert(token_input.into(),Tensor::new(vec![1,capacity],tokens)?);
-            let output=owned_inference::execute(forward,&arguments,source,budget,cancel)?;let logits=output.get(logits_output).ok_or("E_MODEL: decoder logits missing")?;
+            let output=owned_inference::execute(forward,&arguments,source,budget,cancel)?;
+            let output_bytes=output.values().try_fold(0u64,|sum,tensor|->Result<u64>{
+                sum.checked_add(tensor.bytes()?).and_then(|n|n.checked_add(512)).ok_or_else(||"E_LIMIT: retained decoder logits".into())
+            })?;budget.reserve(output_bytes)?;
+            let logits=output.get(logits_output).ok_or("E_MODEL: decoder logits missing")?;
             if logits.shape.len()!=3||logits.shape[0]!=1||logits.shape[1]!=capacity{return Err("E_MODEL: decoder logits dimensions".into());}
             let vocabulary=logits.shape[2];if eos>=vocabulary{return Err("E_MODEL: stop token outside vocabulary".into());}
+            budget.charge((vocabulary as u64).checked_mul(4).ok_or("E_LIMIT: logit normalization work")?,cancel)?;
             let start=(beam.tokens.len()-1)*vocabulary;let row=&logits.values[start..start+vocabulary];let max=row.iter().copied().fold(f32::NEG_INFINITY,f32::max)as f64;
             let normalizer=libm::log(row.iter().map(|x|libm::exp(*x as f64-max)).sum::<f64>())+max;
             if beam.states.contains(&Vec::new()){
-                if let Ok(crate::owned_json::StrictValue(value))=serde_json::from_slice(&beam.raw){if valid(&value,schema){let mut tokens=beam.tokens.clone();tokens.push(eos);finished.push(Finished{score:beam.score+row[eos]as f64-normalizer,value,tokens});}}
+                let parsed=(beam.raw.len()as u64).checked_mul(128).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: completed decode projection")?;
+                budget.reserve(parsed)?;budget.charge((beam.raw.len()as u64).div_ceil(8)+1,cancel)?;
+                if let Ok(crate::owned_json::StrictValue(value))=serde_json::from_slice(&beam.raw){
+                    if valid(&value,schema){
+                        let held=crate::native_program::value_bytes(&value,budget.max_bytes,0)?.checked_mul(4)
+                            .and_then(|n|n.checked_add((beam.tokens.len()as u64+1)*16+512)).ok_or("E_LIMIT: finished decode retention")?;
+                        budget.reserve(held)?;
+                        let mut tokens=beam.tokens.clone();tokens.push(eos);
+                        finished.push(Finished{score:beam.score+row[eos]as f64-normalizer,value,tokens});
+                    }
+                }
+                budget.release(parsed);
             }
             for (&token,piece)in &pieces{
                 if token>=vocabulary{return Err("E_MODEL: owned tokenizer exceeds output vocabulary".into());}
                 let states=grammar.consume(&beam.states,piece,budget,cancel)?;if states.is_empty(){continue;}
-                let mut tokens=beam.tokens.clone();tokens.push(token);let mut raw=beam.raw.clone();raw.extend_from_slice(piece);
-                budget.charge(u64::try_from(raw.len()+tokens.len())?,cancel)?;
-                expanded.push(Beam{score:beam.score+row[token]as f64-normalizer,tokens,states,raw});
+                let count=beam.raw.len().checked_add(piece.len()).ok_or("E_LIMIT: actual decoded byte extent")?;
+                let held=beam_memory(beam.tokens.len().checked_add(1).ok_or("E_LIMIT: native token count")?,count,&states)?;
+                budget.reserve(held)?;
+                budget.charge((count as u64).checked_add(beam.tokens.len()as u64+1).and_then(|n|n.checked_add(expanded.len()as u64))
+                    .ok_or("E_LIMIT: beam copy and insertion work")?,cancel)?;
+                let mut tokens=Vec::new();tokens.try_reserve_exact(beam.tokens.len()+1)?;
+                tokens.extend_from_slice(&beam.tokens);tokens.push(token);
+                let mut raw=Vec::new();raw.try_reserve_exact(count)?;raw.extend_from_slice(&beam.raw);raw.extend_from_slice(piece);
+                insert_beam(&mut expanded,Beam{score:beam.score+row[token]as f64-normalizer,tokens,states,raw,held},beam_width,&mut discarded,budget);
             }
+            drop(output);drop(arguments);budget.release(output_bytes+arguments_bytes);budget.release(beam.held);
         }
         if expanded.is_empty(){break;}
-        expanded.sort_by(|a,b|b.score.total_cmp(&a.score).then_with(||a.tokens.cmp(&b.tokens)));
-        if let Some(best)=finished.iter().map(|f|f.score).max_by(f64::total_cmp){expanded.retain(|b|b.score>=best-margin);}
-        if expanded.len()>beam_width{discarded=discarded.max(expanded[beam_width].score);expanded.truncate(beam_width);}
+        if let Some(best)=finished.iter().map(|f|f.score).max_by(f64::total_cmp){
+            expanded.retain(|candidate|{if candidate.score>=best-margin{true}else{budget.release(candidate.held);false}});
+        }
         beams=expanded;if beams.is_empty(){break;}
     }
     if !beams.is_empty(){incomplete=true;}
@@ -306,4 +447,19 @@ pub fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&m
     if unique.len()>maximum_results{incomplete=true;}
     Ok(json!({"complete":!incomplete,"values":unique.into_values().take(maximum_results).collect::<Vec<_>>(),
         "decode_policy":policy["revision"],"bounded_search":{"beam":beam_width,"tokens":max_tokens,"truncated":incomplete}}))
+}
+
+
+#[cfg(test)]
+mod future_frontier_admission{
+    use super::*;
+    #[test]fn a_denied_grammar_expansion_restores_temporary_live_bytes_without_refunding_work()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(1024,100_000);
+        budget.reserve(32)?;
+        let grammar=Grammar{atoms:vec![Atom::Choice(vec![vec![Cursor{atom:1,offset:0}];16]),Atom::Literal(b"x".to_vec())],
+            root:vec![Cursor{atom:0,offset:0}],max_states:20};
+        assert!(grammar.closure(BTreeSet::from([grammar.root.clone()]),&mut budget,&cancel).is_err());
+        assert_eq!(budget.live_bytes,32);assert!(budget.work>0);
+        Ok(())
+    }
 }
