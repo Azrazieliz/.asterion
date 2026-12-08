@@ -39,7 +39,7 @@ INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "q
     "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial", "viewRecognitionEvidence",
     "resultPick", "resultPresentation", "nativeRecognitionCorrection"})
 EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeExport", "conversationResolve", "contextCommand",
-    "nativeRetainedAnimationCorrection", "nativeRetainedSpatialAnimationCorrection"})
+    "nativeRetainedAnimationCorrection", "nativeRetainedSpatialAnimationCorrection", "nativeRetainedSurfaceCorrection"})
 OWNER_EFFECTS = frozenset({"conversationCommit", "nativeStagePatch", "nativeCommitPatch", "clipIssue", "clipAttach", "clipRevoke", "clipDetach"})
 HOST_FIELDS = frozenset({"path", "journal", "directory", "outputPath", "signingKeyFile", "trustedKeys", "revokedKeys",
     "minimumEpochs", "dependencies", "publication", "inspectUntrusted", "compute", "edit", "construct"}) | SENSITIVE_FIELDS
