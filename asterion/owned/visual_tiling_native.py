@@ -79,7 +79,6 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
     scope={"op":"digest","domain":"owned-authenticated-native-high-resolution/v1","value":R(entry=G(context,"/entry"),operation=C(plan["operation"]),request=request,
         context=G(context,"/context"),pins=G(context,"/pins"),dependencies=G(context,"/dependencyFingerprints"),policy=C(p),numericPolicy=G(context,"/numericPolicy"),
         studySide=V("studySide") if embedded else C(None))}
-    integer=lambda v:G({"op":"rational","value":v},"/numerator")
     maximum=lambda a,b:T(Q("gt",a,b),a,b)
     minimum=lambda a,b:T(Q("lt",a,b),a,b)
     ceildiv=lambda n,d:Z("div",Z("add",n,Z("sub",d,C(1))),d)
@@ -149,21 +148,11 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
         R(schema=C("asterion.high-resolution-state/1"),width=V("width"),height=V("height"),columns=V("columns"),rows=V("rows"),count=V("tiles"),index=C(0),
             encoded=V("encoded"),condition=V("condition"),knowledge=V("knowledge"),overview=V("overview"),source=V("source"),referenceMode=V("referenceMode"),edit=V("edit"),editSource=C(None),tiles=C([]),artifacts=C([])))
     define("initialize",["request"],initialize)
-    # Sample the original global latent field at physical tile locations. The
-    # field remains independently retained; detail does not rewrite it.
-    value=lambda x,y:At(G(V("overview"),"/values"),Z("add",Z("mul",V("channel"),C(lh*lw)),Z("add",Z("mul",y,C(lw)),x)))
-    bilinear=L([("x0",integer(A("floor",V("x")))),("y0",integer(A("floor",V("y")))),
-        ("x1",minimum(C(lw-1),Z("add",V("x0"),C(1)))),("y1",minimum(C(lh-1),Z("add",V("y0"),C(1)))),
-        ("dx",A("sub",V("x"),V("x0"))),("dy",A("sub",V("y"),V("y0")))],A("add",
-            A("mul",A("sub",C(1.),V("dx")),A("sub",C(1.),V("dy")),value(V("x0"),V("y0"))),
-            A("mul",V("dx"),A("sub",C(1.),V("dy")),value(V("x1"),V("y0"))),
-            A("mul",A("sub",C(1.),V("dx")),V("dy"),value(V("x0"),V("y1"))),A("mul",V("dx"),V("dy"),value(V("x1"),V("y1")))))
-    define("sample",["overview","channel","x","y"],bilinear)
-    source_tile=R(shape=C(latent),values=Map(Range(C(0),C(channels*lh*lw)),L([
-        ("channel",Z("div",V("element"),C(lh*lw))), ("pixel",Z("rem",V("element"),C(lh*lw))),
-        ("x",A("max",C(0.),A("min",C(lw-1.),A("sub",A("mul",A("div",A("add",V("x"),A("mul",C(factor),A("add",Z("rem",V("pixel"),C(lw)),C(.5)))),G(state,"/width")),C(lw)),C(.5))))),
-        ("y",A("max",C(0.),A("min",C(lh-1.),A("sub",A("mul",A("div",A("add",V("y"),A("mul",C(factor),A("add",Z("div",V("pixel"),C(lw)),C(.5)))),G(state,"/height")),C(lh)),C(.5)))))],
-        call("sample",G(state,"/overview"),V("channel"),V("x"),V("y"))),"element"))
+    # Sample the retained global latent in absolute output coordinates using
+    # one bounded numerical traversal rather than copying the tensor per scalar.
+    source_tile={"op":"image.latentTile","tensor":G(state,"/overview"),
+        "origin":List(V("x"),V("y")),"canvas":List(G(state,"/width"),G(state,"/height")),
+        "extent":C([lw,lh]),"factor":C(factor)}
     # Decode one contiguous band for several neighboring detail tiles.
     # This avoids reopening the entropy stream for every overlapping tile.
     # A band is admitted and used only within one authenticated task stage;
