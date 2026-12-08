@@ -72,7 +72,7 @@ impl State {
         "uploadNanoseconds":v.upload_ns,"executeNanoseconds":v.execute_ns,"downloadNanoseconds":v.download_ns,"referenceNanoseconds":v.reference_ns,
         "observedDriverBuffersPeakBytes":v.peak_bytes,"vendorInternalMemoryIncluded":false,"processRssPeakBytes":v.process_rss_peak,"minimumObservedAvailableMemoryBytes":v.minimum_available,"transferBytes":v.transfer_bytes,"cacheHits":v.cache_hits,
         "actualDevice":v.actual_device,"maximumObservedThermalStatus":v.maximum_thermal,"qualifiedCallsWithoutRepeatedOracle":v.qualified_calls,"lastIndependentQualification":v.last_qualification,"rejectedComparisons":v.rejected,"maximumAbsoluteError":v.maximum_absolute,"maximumRelativeError":v.maximum_relative,"diagnostic":v.diagnostic})).collect::<Vec<_>>();
-        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"qnnParameterAcquisition":false,"referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false})}
+        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-QNN-client-imported-cache","qnnParameterAcquisition":false,"referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false})}
     fn record(&mut self,op:&str,stage:&str,r:&Receipt,reference_ns:u64,comparison:Option<(f64,f64,bool)>){
         let key=format!("{op}/{stage}/{}/{}/{}",backend(r.backend),precision(r.precision),r.status);let value=self.observed.entry(key).or_default();
         value.calls=value.calls.saturating_add(1);value.work=value.work.saturating_add(r.submitted_work);value.prepare_ns=value.prepare_ns.saturating_add(r.prepare_ns);
@@ -177,11 +177,46 @@ fn compare64(candidate:&[f32],reference:&[f64],rule:&Rule)->(f64,f64,bool){let(m
         if !a.is_finite()||!z.is_finite()||delta>rule.absolute+rule.relative*z.abs(){okay=false;}}
     (absolute,relative,okay)
 }
-fn observe_driver(b:&mut Budget,r:&Receipt,c:&AtomicBool)->Result<()> {
-    // Driver allocations coexist with the actual retained tensors. Disposed
-    // scratch is charged at its observed peak; opaque vendor RSS is separate.
-    b.reserve(r.allocated_bytes)?;b.release(r.allocated_bytes);
-    b.charge(r.transfer_bytes,c)
+fn transfer_ceiling(r:&Request)->Result<u64>{
+    let(width,inputs,metadata)=match r.backend{
+        1=>(4u64,r.inputs.len(),(144*std::mem::size_of::<u32>())as u64),
+        2=>(if r.precision==3{1}else{2},usize::try_from(r.input_count)?,0),
+        3=>return Ok(0),
+        _=>return Err("E_INTEGRITY: unknown transfer backend".into()),
+    };
+    let inputs=r.inputs.get(..inputs).ok_or("E_LIMIT: accelerator transfer input arity")?;
+    let sum=inputs.iter().try_fold(r.output.count,|sum,input|sum.checked_add(
+        if r.backend==1{input.count.max(1)}else{input.count}).ok_or("E_LIMIT: accelerator transfer elements"))?;
+    sum.checked_mul(width).and_then(|bytes|bytes.checked_add(metadata)).ok_or_else(||"E_LIMIT: accelerator transfer bytes".into())
+}
+fn settle_driver_receipt(b:&mut Budget,r:&Request,receipt:&Receipt,transfer:u64,admitted:u64)->Result<()>{
+    if receipt.submitted_work>r.maximum_work||receipt.transfer_bytes>transfer{
+        return Err("E_INTEGRITY: accelerator work or byte receipt exceeds its admission".into());
+    }
+    let used=receipt.submitted_work.checked_add(receipt.transfer_bytes).ok_or("E_LIMIT: measured accelerator work")?;
+    // The global explicit backend peak was observed alongside the live Rust
+    // tensors. Opaque SDK/driver-private memory is not included in this number.
+    b.settle_admitted_work(admitted,used)?;
+    b.reserve(receipt.allocated_bytes)?;b.release(receipt.allocated_bytes);
+    Ok(())
+}
+fn dispatch_accounted(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor,b:&mut Budget,c:&AtomicBool)->Result<Receipt>{
+    let transfer=transfer_ceiling(r)?;
+    let admitted=r.maximum_work.checked_add(transfer).ok_or("E_LIMIT: complete accelerator submission and transfer work")?;
+    b.charge(admitted.checked_add(1).ok_or("E_LIMIT: accelerator dispatch control work")?,c)?;
+    // If the driver violates its ABI or does not yield an interpretable
+    // receipt, retain the conservative admitted work instead of refunding it.
+    let receipt=dispatch(r,op,args,out)?;
+    let stage=match r.stage{0=>"forward",1=>"backward",2=>"update",_=>"unknown"};
+    if let Err(error)=settle_driver_receipt(b,r,&receipt,transfer,admitted){
+        b.acceleration.record(op,stage,&receipt,0,None);return Err(error);
+    }
+    if receipt.status==4||receipt.status==7||c.load(Ordering::Acquire){
+        b.acceleration.record(op,stage,&receipt,0,None);
+        return if receipt.status==7{Err("E_THERMAL: native acceleration checkpoint required".into())}
+            else{Err("E_CANCELLED: native acceleration result withheld".into())};
+    }
+    Ok(receipt)
 }
 fn observe_probe(op:&str,phase:&str,attrs:&Value,args:&[&Tensor],out:&Tensor,reference:crate::native_acceleration_qualification::Reference<'_>,receipt:&Receipt,rule:&Rule,originals:&[(usize,&[f64])],b:&mut Budget,c:&AtomicBool)->Result<()> {
     if !b.acceleration.qualifications.observing(){return Ok(());}let Some(device)=device(receipt)else{return Ok(())};
@@ -224,13 +259,14 @@ pub(crate) fn forward(op:&str,args:&[&Tensor],attrs:&Value,b:&mut Budget,c:&Atom
     let result=(||{b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: accelerator/reference coexistence")?)?;let mut reference:Option<Tensor>=None;
         for route in &rule.routes{cancellation(c)?;let mut candidate=Tensor{shape:shape.clone(),values:vec![0.0;count]};
             let mut r=request(op,args,&candidate,attrs,route,0,0,&rule,b,c)?;r.destination=candidate.values.as_mut_ptr();r.maximum_work=work(op,args,attrs,count,0,0)?;
-            if r.maximum_bytes<bytes{continue;}b.charge(r.maximum_work,c)?;let receipt=dispatch(&r,op,args,&mut candidate)?;observe_driver(b,&receipt,c)?;
-            if receipt.status==4{return Err("E_CANCELLED: native acceleration".into());}if receipt.status==7{return Err("E_THERMAL: native acquisition checkpoint required".into());}
+            if r.maximum_bytes<bytes{continue;}
+            let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
             if receipt.status!=0{b.acceleration.record(op,"forward",&receipt,0,None);continue;}
             cancellation(c)?;if let Some(proof)=b.acceleration.qualified(op,"forward",attrs,args,&candidate,&receipt,&rule,&[]){b.acceleration.record_qualified(op,"forward",&receipt,proof);return Ok(Some(candidate));}
             let start=Instant::now();if reference.is_none(){b.acceleration.oracle=true;let output=owned_inference::primitive_reference(op,args,attrs,b,c);b.acceleration.oracle=false;reference=Some(output?);}
-            let ref_ns=nanos(start);let comparison=compare(&candidate.values,&reference.as_ref().ok_or("E_INVARIANT: actual numerical oracle")?.values,&rule);
-            b.charge(count as u64,c)?;b.acceleration.record(op,"forward",&receipt,ref_ns,Some(comparison));
+            let ref_ns=nanos(start);b.charge(count as u64,c)?;
+            let comparison=compare(&candidate.values,&reference.as_ref().ok_or("E_INVARIANT: actual numerical oracle")?.values,&rule);
+            b.acceleration.record(op,"forward",&receipt,ref_ns,Some(comparison));
             observe_probe(op,"forward",attrs,args,&candidate,crate::native_acceleration_qualification::Reference::F32(&reference.as_ref().ok_or("E_INVARIANT: qualification oracle")?.values),&receipt,&rule,&[],b,c)?;
             if comparison.2{return Ok(Some(candidate));}
         }
@@ -254,8 +290,8 @@ pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value
         for route in &rule.routes{if route.backend!=1{continue;}let mut candidates=Vec::new();let mut receipts=Vec::new();let mut supported=true;
             for(argument,input)in args.iter().enumerate(){let mut candidate=Tensor{shape:input.shape.clone(),values:vec![0.0;input.values.len()]};
                 let mut r=request(op,args,&candidate,attrs,route,1,argument as u32,&rule,b,c)?;r.inputs[4]=raw_tensor(&gradient)?;r.params[31]=u32::try_from(out.values.len())?;r.destination=candidate.values.as_mut_ptr();
-                r.maximum_work=work(op,args,attrs,input.values.len(),1,argument)?;b.charge(r.maximum_work,c)?;let receipt=dispatch(&r,op,args,&mut candidate)?;observe_driver(b,&receipt,c)?;
-                if receipt.status==4{return Err("E_CANCELLED: adjoint acceleration".into());}if receipt.status==7{return Err("E_THERMAL: actual adjoint pause".into());}
+                r.maximum_work=work(op,args,attrs,input.values.len(),1,argument)?;
+                let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
                 if receipt.status!=0{b.acceleration.record(op,"backward",&receipt,0,None);supported=false;break;}candidates.push(candidate);receipts.push(receipt);}
             if !supported{for prior in &receipts{b.acceleration.record(op,"backward",prior,0,None);}continue;}
             let mut qualification_args=args.to_vec();qualification_args.push(&gradient);let mut qualifications=Vec::new();
@@ -266,6 +302,7 @@ pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value
                 let result=crate::owned_backward::backward_reference(op,args,out,g,attrs,b,c,|argument,index,value|{values[argument][index]+=value;Ok(())});b.acceleration.oracle=false;result?;reference=Some(values);}
             let elapsed=nanos(start);let mut accepted=true;
             for(index,(candidate,receipt))in candidates.iter().zip(&receipts).enumerate(){let reference=reference.as_ref().ok_or("E_INVARIANT: true adjoint oracle")?;
+                b.charge(candidate.values.len()as u64,c)?;
                 let comparison=compare64(&candidate.values,&reference[index],&rule);
                 let attributes=json!({"operator":attrs,"adjointInput":index,"upstreamStorage":"f64-to-f32-nearest-even"});
                 observe_probe(op,"backward",&attributes,&qualification_args,candidate,crate::native_acceleration_qualification::Reference::F64(&reference[index]),receipt,&rule,&[(args.len(),g)],b,c)?;
@@ -289,9 +326,8 @@ pub(crate) fn adamw(values:&mut [f32],first:&mut[f64],second:&mut[f64],gradient:
         let [rate,decay,beta1,beta2,epsilon,_unused,scale,c1,c2]=coefficients;
         for route in &rule.routes{if route.backend!=1{continue;}let mut proposed=Vec::new();let mut receipts=Vec::new();let mut qualifications=Vec::new();let mut supported=true;
             for index in 0..3{let mut target=Tensor{shape:vec![n],values:vec![0.0;n]};let mut r=request("adamw",&args,&target,&json!({}),route,2,index as u32,&rule,b,c)?;
-                for(i,x)in coefficients.iter().enumerate(){r.scalars[i]=finite_cast(*x)?;}r.destination=target.values.as_mut_ptr();r.maximum_work=(n as u64).checked_mul(32).ok_or("E_LIMIT: optimizer kernel work")?;b.charge(r.maximum_work,c)?;
-                let receipt=dispatch(&r,"adamw",&args,&mut target)?;observe_driver(b,&receipt,c)?;
-                if receipt.status==4{return Err("E_CANCELLED: optimizer result withheld".into());}if receipt.status==7{return Err("E_THERMAL: optimizer checkpoint pause".into());}
+                for(i,x)in coefficients.iter().enumerate(){r.scalars[i]=finite_cast(*x)?;}r.destination=target.values.as_mut_ptr();r.maximum_work=(n as u64).checked_mul(32).ok_or("E_LIMIT: optimizer kernel work")?;
+                let receipt=dispatch_accounted(&r,"adamw",&args,&mut target,b,c)?;
                 if receipt.status!=0{b.acceleration.record("adamw","update",&receipt,0,None);supported=false;break;}
                 let attrs=json!({"optimizerSlot":index,"sourceStorage":["f32","f64-to-f32-nearest-even","f64-to-f32-nearest-even","f64-to-f32-nearest-even","f64-controls-to-f32-nearest-even"]});
                 qualifications.push(b.acceleration.qualified("adamw","update",&attrs,&qualified_args,&target,&receipt,&rule,&[(1,gradient),(2,first),(3,second),(4,&coefficients)]));
@@ -301,11 +337,11 @@ pub(crate) fn adamw(values:&mut [f32],first:&mut[f64],second:&mut[f64],gradient:
             if qualified{for(receipt,proof)in receipts.iter().zip(qualifications){b.acceleration.record_qualified("adamw","update",receipt,proof.ok_or("E_INVARIANT: actual optimizer qualification")?);}}
             else{
                 let start=Instant::now();if reference.is_none(){let mut refs=[vec![0.0f64;n],vec![0.0;n],vec![0.0;n]];
-                    for i in 0..n{let g=gradient[i]*scale;let first=beta1*first[i]+(1.0-beta1)*g;let second=beta2*second[i]+(1.0-beta2)*g*g;
+                    for i in 0..n{if i%1024==0{b.charge(((n-i).min(1024)as u64)*32,c)?;}let g=gradient[i]*scale;let first=beta1*first[i]+(1.0-beta1)*g;let second=beta2*second[i]+(1.0-beta2)*g*g;
                         refs[0][i]=((values[i]as f64*(1.0-rate*decay)-rate*(first/c1)/(libm::sqrt(second/c2)+epsilon))as f32)as f64;refs[1][i]=first;refs[2][i]=second;}
-                    b.charge((n as u64).checked_mul(32).ok_or("E_LIMIT: optimizer oracle work")?,c)?;reference=Some(refs);}
+                    reference=Some(refs);}
                 let oracle_ns=nanos(start);
-                for(index,(target,receipt))in proposed.iter().zip(&receipts).enumerate(){let comparison=compare64(&target.values,&reference.as_ref().ok_or("E_INVARIANT: optimizer reference")?[index],&rule);
+                for(index,(target,receipt))in proposed.iter().zip(&receipts).enumerate(){b.charge(target.values.len()as u64,c)?;let comparison=compare64(&target.values,&reference.as_ref().ok_or("E_INVARIANT: optimizer reference")?[index],&rule);
                     let attrs=json!({"optimizerSlot":index,"sourceStorage":["f32","f64-to-f32-nearest-even","f64-to-f32-nearest-even","f64-to-f32-nearest-even","f64-controls-to-f32-nearest-even"]});
                     observe_probe("adamw","update",&attrs,&qualified_args,target,crate::native_acceleration_qualification::Reference::F64(&reference.as_ref().ok_or("E_INVARIANT: optimizer qualification oracle")?[index]),receipt,&rule,&[(1,gradient),(2,first),(3,second),(4,&coefficients)],b,c)?;
                     b.acceleration.record("adamw","update",receipt,if index==0{oracle_ns}else{0},Some(comparison));good&=comparison.2;}
@@ -413,6 +449,37 @@ mod source_authored_tests {
             "routes":[{"backend":"qnn-htp","precision":"float16"}],"absoluteTolerance":0.01,"relativeTolerance":0.01,
             "verification":"all-output-elements","required":true,"maximumDispatchNanoseconds":1_000_000}}}});
         assert!(State::default().configure(&json!({"accelerationPolicy":policy})).is_err());
+    }
+    #[test]
+    fn cancelled_driver_receipt_records_only_submitted_arithmetic_and_transferred_bytes(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let x=Tensor::new(vec![2],vec![1.0,2.0]).unwrap();
+        let route=Route{backend:1,precision:1,quantization:Value::Null};
+        let mut r=request("relu",&[&x],&x,&json!({}),&route,0,0,&rule(),&b,&cancel).unwrap();
+        r.maximum_work=100;
+        let transfer=transfer_ceiling(&r).unwrap();
+        assert_eq!(transfer,(2+5+2)*4+576);
+        let admitted=r.maximum_work+transfer;
+        b.charge(admitted+1,&cancel).unwrap();b.reserve(128).unwrap();
+        cancel.store(true,Ordering::Release);
+        let receipt=Receipt{backend:1,status:4,submitted_work:17,transfer_bytes:12,allocated_bytes:512,..Receipt::default()};
+        settle_driver_receipt(&mut b,&r,&receipt,transfer,admitted).unwrap();
+        assert_eq!(b.work,1+17+12);assert_eq!(b.live_bytes,128);assert_eq!(b.peak_bytes,640);
+        assert!(b.charge(1,&cancel).is_err());
+    }
+    #[test]
+    fn contradictory_driver_receipt_does_not_refund_its_reservation(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        let x=Tensor::new(vec![1],vec![1.0]).unwrap();
+        let route=Route{backend:1,precision:1,quantization:Value::Null};
+        let mut r=request("relu",&[&x],&x,&json!({}),&route,0,0,&rule(),&b,&cancel).unwrap();r.maximum_work=80;
+        let transfer=transfer_ceiling(&r).unwrap();let admitted=r.maximum_work+transfer;
+        b.charge(admitted,&cancel).unwrap();
+        let receipt=Receipt{backend:1,submitted_work:81,transfer_bytes:12,..Receipt::default()};
+        assert!(settle_driver_receipt(&mut b,&r,&receipt,transfer,admitted).is_err());
+        assert_eq!(b.work,admitted);
+        assert!(b.charge(b.max_work,&cancel).is_err());
+        assert_eq!(b.work,admitted,"rejected future work was never admitted");
     }
     #[test]
     fn no_reference_receipt_can_be_confused_with_a_device_dispatch(){

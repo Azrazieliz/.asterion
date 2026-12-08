@@ -59,7 +59,7 @@ fn tensor_for(value:&Value,signature:&Value)->Result<Tensor>{
     };
     Tensor::new(dimensions,values)
 }
-struct NativeParameters<'a>{source:&'a PackageSnapshot,read_bytes:Cell<u64>,read_limit:u64,reads:Option<std::sync::Arc<operative::ReadMeter>>}
+struct NativeParameters<'a>{source:&'a PackageSnapshot,read_bytes:Cell<u64>,read_limit:Cell<u64>,reads:Option<std::sync::Arc<operative::ReadMeter>>}
 impl ParameterSource for NativeParameters<'_>{
     fn load(&self,_name:&str,descriptor:&Value,budget:&mut owned_inference::Budget,cancelled:&AtomicBool)->Result<Tensor>{
         if cancelled.load(Ordering::Acquire){return Err("E_CANCELLED: parameter materialization".into());}
@@ -68,29 +68,44 @@ impl ParameterSource for NativeParameters<'_>{
         let extent=dimensions.iter().try_fold(1usize,|a,n|a.checked_mul(*n).ok_or("E_LIMIT: parameter extent"))?;
         let bytes=extent.checked_mul(4).ok_or("E_LIMIT: parameter bytes")?;
         if bytes as u64>budget.max_bytes||descriptor["bytes"].as_u64()!=Some(bytes as u64){return Err("E_RESOURCE_EXHAUSTED: parameter allocation".into());}
-        let mut values=Vec::with_capacity(extent);let mut hash=Sha256::new();let mut carry=Vec::new();let mut total=0usize;
+        let mut values=Vec::with_capacity(extent);let mut hash=Sha256::new();let mut carry=[0u8;4];let mut carry_len=0usize;let mut total=0usize;
         for reference in descriptor["chunks"].as_array().ok_or("E_INCOMPLETE: actual native parameter chunks")?{
             if cancelled.load(Ordering::Acquire){return Err("E_CANCELLED: parameter read".into());}
             let actual=self.source.reader.reference(Digest::from_str(operative::field(reference,"chunk")?)?)?;
             if actual.kind!=ChunkKind::NATIVE||reference["kind"].as_u64()!=Some(u64::from(actual.kind.0))||reference["bytes"].as_u64()!=Some(actual.raw_bytes){
                 return Err("E_INTEGRITY: parameter descriptor differs from actual bounded native chunk".into());
             }
-            let scratch=actual.raw_bytes.checked_mul(2).ok_or("E_LIMIT: parameter scratch")?;
+            // The reader debits physical read attempts and its codec/digest
+            // tariff before their respective work, including failed reads.
+            let scratch=actual.raw_bytes.checked_add(4).ok_or("E_LIMIT: parameter scratch")?;
             let peak=budget.live_bytes.checked_add(scratch).filter(|n|*n<=budget.max_bytes).ok_or("E_RESOURCE_EXHAUSTED: parameter decode scratch")?;
+            let decode_memory=budget.max_bytes.saturating_sub(budget.live_bytes).saturating_sub(4);
+            let charged=RefCell::new(&mut *budget);
+            let debit=|work:u64,read:u64|->Result<()>{
+                let mut budget=charged.borrow_mut();
+                let next_work=budget.work.checked_add(work).filter(|n|*n<=budget.max_work).ok_or("E_RESOURCE_EXHAUSTED: parameter read work")?;
+                let next_read=self.read_bytes.get().checked_add(read).filter(|n|*n<=self.read_limit.get()).ok_or("E_RESOURCE_EXHAUSTED: parameter read grant")?;
+                if let Some(reads)=&self.reads{reads.reserve(read)?;}
+                budget.work=next_work;self.read_bytes.set(next_read);Ok(())
+            };
+            let chunk=self.source.reader.get_metered(actual.digest,decode_memory,cancelled,&debit)?;
             budget.peak_bytes=budget.peak_bytes.max(peak);
-            let raw=actual.raw_bytes;
-            let used=self.read_bytes.get().checked_add(raw).filter(|bytes|*bytes<=self.read_limit).ok_or("E_RESOURCE_EXHAUSTED: parameter read grant")?;
-            if let Some(reads)=&self.reads{reads.reserve(raw)?;}self.read_bytes.set(used);
-            let chunk=self.source.reader.get_bounded(actual.digest,budget.max_bytes.saturating_sub(budget.live_bytes),cancelled)?;
             if chunk.kind!=ChunkKind::NATIVE||reference["kind"].as_u64()!=Some(u64::from(chunk.kind.0))||reference["bytes"].as_u64()!=Some(chunk.bytes.len() as u64){return Err("E_INTEGRITY: parameter native reference".into());}
             total=total.checked_add(chunk.bytes.len()).filter(|n|*n<=bytes).ok_or("E_INTEGRITY: parameter overrun")?;
-            hash.update(&chunk.bytes);carry.extend_from_slice(&chunk.bytes);
-            let complete=carry.len()/4*4;
-            for value in carry[..complete].chunks_exact(4){values.push(f32::from_le_bytes(value.try_into()?));}
-            carry.drain(..complete);
-            budget.work=budget.work.checked_add(chunk.bytes.len() as u64).filter(|n|*n<=budget.max_work).ok_or("E_RESOURCE_EXHAUSTED: parameter read work")?;
+            budget.charge(chunk.bytes.len() as u64,cancelled)?;
+            hash.update(&chunk.bytes);
+            let mut input=chunk.bytes.as_slice();
+            if carry_len>0{
+                let take=(4-carry_len).min(input.len());
+                carry[carry_len..carry_len+take].copy_from_slice(&input[..take]);carry_len+=take;
+                if carry_len<4{continue;}
+                values.push(f32::from_le_bytes(carry));input=&input[take..];
+            }
+            let mut groups=input.chunks_exact(4);
+            for value in &mut groups{values.push(f32::from_le_bytes(value.try_into()?));}
+            let tail=groups.remainder();carry[..tail.len()].copy_from_slice(tail);carry_len=tail.len();
         }
-        if !carry.is_empty()||total!=bytes||format!("{:x}",hash.finalize())!=operative::field(descriptor,"sha256")?{
+        if carry_len!=0||total!=bytes||format!("{:x}",hash.finalize())!=operative::field(descriptor,"sha256")?{
             return Err("E_INTEGRITY: parameter extent/hash".into());
         }
         Tensor::new(dimensions,values)
@@ -113,35 +128,36 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         .ok_or("E_RESOURCE_EXHAUSTED: owned program metadata memory")?;
     let compute_memory=budget.limits.memory_bytes.checked_sub(resident).filter(|bytes|*bytes>0).ok_or("E_RESOURCE_EXHAUSTED: owned kernel live memory")?;
     let mut numeric=owned_inference::Budget::new(compute_memory,remaining);
+    let parameters=NativeParameters{source,read_bytes:Cell::new(0),read_limit:Cell::new(budget.limits.read_bytes.saturating_sub(budget.read_bytes)),reads:budget.read_meter()};
+    let cancelled=budget.cancellation();
+    let outcome=(||->Result<Value>{
     numeric.acceleration.configure(program)?;
     numeric.acceleration.bind_qualifications(qualification,trust,json!({"namespace":source.namespace(),"revision":source.revision(),"mechanism":mechanism_id,
         "mechanismDigest":operative::digest("native-acceleration-mechanism",&mechanism)?,"programDigest":operative::digest("native-acceleration-program",acquisition_context.map(|context|&context.program).unwrap_or(program))?}),now,acquisition_authorized)?;
-    let parameters=NativeParameters{source,read_bytes:Cell::new(0),read_limit:budget.limits.read_bytes.saturating_sub(budget.read_bytes),reads:budget.read_meter()};
-    let cancelled=budget.cancellation();
     if q["kernel"]=="media.encode"&&matches!(program["layout"].as_str(),Some("native-image-tile"|"image-tiles")){
         let task=task.ok_or("E_PERMISSION: native tiled image requires the captured authenticated task artifact capability")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
         let result=if program["layout"]=="native-image-tile"{crate::owned_image_stream::retain(program,&q["inputs"],task,source.namespace(),source.revision(),budget)}
             else{crate::owned_image_stream::encode(program,&q["inputs"],task,source.namespace(),source.revision(),budget)};budget.limits.memory_bytes=memory;
-        let result=result?;budget.output(&result)?;return Ok(result);
+        return result;
     }
     if q["kernel"]=="media.encode"&&program["format"]=="wav"&&program["sampleFormat"]=="float64"&&task.is_some(){
         let task=task.ok_or("E_PERMISSION: actual retained waveform task capability")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
         let result=crate::owned_signal::stream::retain_float(program,&q["inputs"],task,source.namespace(),source.revision(),budget);budget.limits.memory_bytes=memory;
-        let result=result?;budget.output(&result)?;return Ok(result);
+        return result;
     }
     if q["kernel"]=="signal.program"&&program["operation"]=="master-blocks"&&q["inputs"]["blocks"][0].get("retained").is_some(){
         let task=task.ok_or("E_PERMISSION: complete-stream mastering requires the live captured task artifact capability")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
         let result=crate::owned_signal::stream::master(program,&q["inputs"],task,budget);budget.limits.memory_bytes=memory;
-        let result=result?;budget.output(&result)?;return Ok(result);
+        return result;
     }
     if q["kernel"]=="media.encode"&&program["layout"]=="audio-blocks"&&q["inputs"]["media"]["blocks"][0].get("retained").is_some(){
         let task=task.ok_or("E_PERMISSION: complete-stream encoding requires the live captured task artifact capability")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
         let result=crate::owned_signal::stream::encode(program,&q["inputs"],task,source.namespace(),source.revision(),budget);budget.limits.memory_bytes=memory;
-        let result=result?;budget.output(&result)?;return Ok(result);
+        return result;
     }
     if q["kernel"]=="tensor.acquire"{
         if !acquisition_authorized||acquisition_storage.is_none()||body["acquisitionGrantRequired"]!=true||program["schema"]!="asterion.native-acquisition/1"{
@@ -154,7 +170,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 return Err("E_INTEGRITY: actual native architecture admission changed before numerical execution".into());
             }
             let value=crate::owned_training::acquire(&context.program,&context.graphs,&q["inputs"],&parameters,&mut numeric,cancelled,&tensor_for,acquisition_storage,Some(&context.batch))?;
-            budget.charge(numeric.work,0)?;budget.observed_precharged_reads(parameters.read_bytes.get())?;budget.output(&value)?;return Ok(value);
+            return Ok(value);
         }
         if acquisition_context.is_some()||program["source"]!="authenticated-operational-episodes"{return Err("E_PERMISSION: exact owned acquisition source mode".into());}
         let mut graphs=BTreeMap::new();
@@ -183,8 +199,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             graphs.insert(name,graph);
         }
         numeric.max_work=budget.limits.work.saturating_sub(budget.work);
+        parameters.read_limit.set(budget.limits.read_bytes.saturating_sub(budget.read_bytes));
         let value=crate::owned_training::acquire(program,&graphs,&q["inputs"],&parameters,&mut numeric,cancelled,&tensor_for,acquisition_storage,None)?;
-        budget.charge(numeric.work,0)?;budget.observed_precharged_reads(parameters.read_bytes.get())?;budget.output(&value)?;return Ok(value);
+        return Ok(value);
     }
     if q["kernel"]=="media.render"{
         if program["schema"]!="asterion.render/1"||program["layout"]!="native-scene"{return Err("E_UNSUPPORTED: owned native scene render program".into());}
@@ -217,9 +234,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             if bytes>maximum as u64{return Err("E_RESOURCE_EXHAUSTED: scoped texture byte extent".into());}
             crate::native_session::read_resource(source,info,0,bytes,&mut reads)
         };
-        let raster=crate::scene_asset::rasterize_native_scene(scene,view,extent[0],extent[1],&render,&resolve,cancelled)?;
-        let read_receipt=reads.borrow();budget.charge(read_receipt.work,0)?;budget.observed_precharged_reads(read_receipt.read_bytes)?;drop(read_receipt);
-        budget.charge(raster.work,0)?;budget.charge(projection_work,0)?;
+        let raster=crate::scene_asset::rasterize_native_scene(scene,view,extent[0],extent[1],&render,&resolve,cancelled);
+        let read_receipt=reads.borrow();budget.record_observed(read_receipt.work,read_receipt.read_bytes,read_receipt.read_meter().is_some())?;drop(read_receipt);
+        let raster=raster?;budget.record_observed(raster.work,0,true)?;budget.charge(projection_work,0)?;
         let mut result=json!({"width":raster.width,"height":raster.height,"metadata":raster.metadata,"work":raster.work,"alpha":"straight","colorSpace":"srgb"});
         if selected.contains("rgba"){result["rgba"]=json!({"nativeBytes":raster.rgba});}
         if selected.contains("depth"){
@@ -232,32 +249,31 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             for block in raster.face_ids.chunks(65536){budget.check()?;for value in block{bytes.extend_from_slice(&value.to_le_bytes());}}
             result["faceIds"]=json!({"bytes":{"nativeBytes":bytes},"dtype":"u32le","shape":[raster.height,raster.width]});
         }
-        budget.output(&result)?;return Ok(result);
+        return Ok(result);
     }
     if q["kernel"]=="signal.program"{
         let value=crate::owned_signal::execute(program,&q["inputs"],&mut numeric,cancelled)?;
-        budget.charge(numeric.work,0)?;budget.observed_precharged_reads(parameters.read_bytes.get())?;budget.output(&value)?;return Ok(value);
+        return Ok(value);
     }
     if q["kernel"]=="mechanics.program"{
         let value=crate::owned_mechanics::execute(program,&q["inputs"],&mut numeric,cancelled)?;
-        budget.charge(numeric.work,0)?;budget.output(&value)?;return Ok(value);
+        return Ok(value);
     }
     if q["kernel"]=="media.transport"{
         let value=crate::owned_transport::execute(program,&q["inputs"],&mut numeric,cancelled)?;
-        budget.charge(numeric.work,0)?;budget.output(&value)?;return Ok(value);
+        return Ok(value);
     }
     if q["kernel"]=="media.inverse-transport"{
-        let value=crate::owned_inverse_transport::execute(program,&q["inputs"],&mut numeric,cancelled);
-        budget.charge(numeric.work,0)?;let value=value?;budget.output(&value)?;return Ok(value);
+        return crate::owned_inverse_transport::execute(program,&q["inputs"],&mut numeric,cancelled);
     }
     if q["kernel"]=="geometry.ray-query"{
         let value=crate::native_geometry::execute(program,&q["inputs"],&mut numeric,cancelled)?;
-        budget.charge(numeric.work,0)?;budget.output(&value)?;return Ok(value);
+        return Ok(value);
     }
     if matches!(q["kernel"].as_str(),Some("sequence.decode"|"sequence.encode")){
         let value=if q["kernel"]=="sequence.decode"{crate::owned_decode::decode(program,&q["inputs"],&parameters,&mut numeric,cancelled)?}
             else{crate::owned_decode::encode(program,&q["inputs"],&parameters,&mut numeric,cancelled)?};
-        budget.charge(numeric.work,0)?;budget.observed_precharged_reads(parameters.read_bytes.get())?;budget.output(&value)?;return Ok(value);
+        return Ok(value);
     }
     if matches!(q["kernel"].as_str(),Some("media.encode"|"media.decode")){
         if q["kernel"]=="media.encode"&&program["layout"]=="native-illustration"{
@@ -287,9 +303,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             };
             let image_size=crate::native_program::value_bytes(native,budget.limits.memory_bytes,0)?;
             let available=compute_memory.checked_sub(image_size).ok_or("E_RESOURCE_EXHAUSTED: illustration source state")?;
-            let(image,work,_peak)=crate::neutral_view::rasterize_illustration_bounded(native,extent,&read,cancelled,available,remaining/3)?;
-            let read_receipt=reads.borrow();budget.charge(read_receipt.work,0)?;budget.observed_precharged_reads(read_receipt.read_bytes)?;drop(read_receipt);
-            budget.charge(work,0)?;
+            let image=crate::neutral_view::rasterize_illustration_bounded(native,extent,&read,cancelled,available,remaining/3);
+            let read_receipt=reads.borrow();budget.record_observed(read_receipt.work,read_receipt.read_bytes,read_receipt.read_meter().is_some())?;drop(read_receipt);
+            let(image,work,_peak)=image?;budget.record_observed(work,0,true)?;
             let mut bytes=Vec::new();
             use image::ImageEncoder;
             struct Output<'a>{bytes:&'a mut Vec<u8>,maximum:usize,cancel:&'a AtomicBool}
@@ -306,11 +322,11 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             image::codecs::png::PngEncoder::new(Output{bytes:&mut bytes,maximum:usize::try_from(maximum/64)?,cancel:cancelled})
                 .write_image(image.as_raw(),image.width(),image.height(),image::ExtendedColorType::Rgba8)?;
             let value=json!({"sha256":format!("{:x}",Sha256::digest(&bytes)),"mime":"image/png","bytes":{"nativeBytes":bytes},"format":"png"});
-            budget.output(&value)?;return Ok(value);
+            return Ok(value);
         }
         let value=if q["kernel"]=="media.encode"{crate::owned_codec::encode(program,&q["inputs"],&mut numeric,cancelled)?}
             else{crate::owned_codec::decode(program,&q["inputs"],&mut numeric,cancelled)?};
-        budget.charge(numeric.work,0)?;budget.output(&value)?;return Ok(value);
+        return Ok(value);
     }
     let input=if q["inputs"]["tensors"].is_object(){&q["inputs"]["tensors"]}else{&q["inputs"]};
     let input=input.as_object().ok_or("E_TYPE: native tensor inputs")?;
@@ -355,11 +371,16 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     numeric.reserve(result_bytes)?;
     let projected=result_bytes.checked_mul(16).and_then(|bytes|bytes.checked_add((result.len()as u64).checked_mul(8192)?)).ok_or("E_LIMIT: typed tensor output projection")?;
     numeric.reserve(projected)?;
-    budget.charge(numeric.work,0)?;budget.observed_precharged_reads(parameters.read_bytes.get())?;
     let outputs=result.into_iter().map(|(name,t)|(name,json!({"shape":t.shape,"values":t.values,"dtype":"float32"}))).collect::<serde_json::Map<_,_>>();
     let value=json!({"outputs":outputs,"program":program_id,"namespace":source.namespace(),"revision":source.revision(),
         "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes,"dispatch":numeric.acceleration.receipt()});
-    budget.output(&value)?;Ok(value)
+    Ok(value)
+    })();
+    // Revocation prevents publication, not accounting for a child that already executed.
+    budget.record_observed(numeric.work,parameters.read_bytes.get(),parameters.reads.is_some())?;
+    let output=outcome?;
+    budget.output(&output)?;
+    Ok(output)
 }
 
 #[cfg(test)]

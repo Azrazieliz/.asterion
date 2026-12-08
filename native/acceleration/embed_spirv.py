@@ -24,7 +24,7 @@ with destination.open("w", encoding="ascii") as output:
 import hashlib
 root = pathlib.Path(__file__).resolve().parents[1]
 digest = hashlib.sha256()
-for relative in ("Cargo.toml", "Cargo.lock", "android/build.sh", "acceleration/asterion_accel.h", "acceleration/driver.cpp", "acceleration/qnn.cpp",
+for relative in ("Cargo.toml", "Cargo.lock", "android/build.sh", "acceleration/asterion_accel.h", "acceleration/visible_memory.h", "acceleration/driver.cpp", "acceleration/qnn.cpp",
                  "acceleration/shaders/tensor.comp", "src/native_acceleration.rs", "src/native_acceleration_qualification.rs",
                  "src/owned_inference.rs", "src/owned_backward.rs", "src/owned_training.rs"):
     data = (root / relative).read_bytes()

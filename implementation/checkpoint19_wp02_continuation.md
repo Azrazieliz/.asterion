@@ -131,3 +131,7 @@ The actual C and JNI open paths account for initial conversion, bounded format p
 ## ASRC-010: embedded Library transfer accounting
 
 The native embedded Library caller budgets its encoded/normalized request plus admitted response before Binder dispatch. Returned transport bytes and work are settled before cancellation; decoding and canonical observation hashing then spend the remaining workspace. A future canceled-reply fixture checks exact transport debit and no promoted observation.
+
+## ASRC-010: accelerator live buffers and dispatched work
+
+The actual native drivers track simultaneous client buffers and imported cache residency across Vulkan and HTP, including callback-owned work surviving cancellation. Submitted work and transfer observations settle even when results are revoked. The native kernel wrapper forwards failed numerical work and physical parameter reads through the existing budget. Opaque SDK and vendor-private allocations remain a separately bounded qualification concern.

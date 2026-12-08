@@ -1,6 +1,7 @@
 // Qualcomm-owned ABI, Asterion-owned graph and parameters. This translation
 // unit uses the shipped QAIRT headers; it never duplicates their layout.
 #include "asterion_accel.h"
+#include "visible_memory.h"
 #include <QnnInterface.h>
 #include <QnnOpDef.h>
 #include <HTP/QnnHtpCommon.h>
@@ -61,9 +62,9 @@ struct Runtime {
     ~Runtime(){release();}
 };
 struct Shared {
-    std::shared_ptr<Runtime> runtime;Qnn_MemHandle_t handle=nullptr;void*data=nullptr;uint64_t size=0;std::vector<uint8_t> raw;
+    std::shared_ptr<Runtime> runtime;Qnn_MemHandle_t handle=nullptr;void*data=nullptr;uint64_t size=0;std::unique_ptr<uint8_t[]> raw;
     Shared()=default;Shared(const Shared&)=delete;Shared&operator=(const Shared&)=delete;
-    ~Shared(){if(handle)runtime->api.memDeRegister(&handle,1);if(data&&raw.empty())runtime->rpc_free(data);}
+    ~Shared(){if(handle)runtime->api.memDeRegister(&handle,1);if(data&&!raw)runtime->rpc_free(data);}
     void allocate(std::shared_ptr<Runtime>r,Qnn_ContextHandle_t context,Qnn_Tensor_t&t,uint64_t bytes){
         runtime=r;size=bytes;
         // rpcmem constants are the documented system heap and default flags.
@@ -72,7 +73,7 @@ struct Shared {
                 if(r->api.memRegister(context,&descriptor,1,&handle)==QNN_SUCCESS){t.v1.memType=QNN_TENSORMEMTYPE_MEMHANDLE;t.v1.memHandle=handle;return;}}
                 r->rpc_free(data);data=nullptr;}}
         // Raw client buffers are a separately observed path, not zero-copy.
-        raw.resize(size);data=raw.data();t.v1.memType=QNN_TENSORMEMTYPE_RAW;t.v1.clientBuf={data,uint32_t(size)};
+        raw.reset(new uint8_t[static_cast<size_t>(size)]);data=raw.get();t.v1.memType=QNN_TENSORMEMTYPE_RAW;t.v1.clientBuf={data,uint32_t(size)};
     }
 };
 struct Graph;
@@ -80,7 +81,7 @@ struct Run {std::shared_ptr<Graph>graph;std::mutex mutex;std::condition_variable
 struct Graph {
     std::shared_ptr<Runtime>runtime;Qnn_ContextHandle_t context=nullptr;Qnn_GraphHandle_t graph=nullptr;Qnn_ProfileHandle_t profile=nullptr;
     std::array<Qnn_Tensor_t,4> tensors{};std::array<std::array<uint32_t,16>,4>dimensions{};std::array<std::string,4>names{};
-    std::array<std::unique_ptr<Shared>,4>buffers{};uint32_t inputs=0;uint64_t bytes=0;std::vector<uint8_t>key;std::weak_ptr<Run>pending;
+    VisibleAllocation residency;std::array<std::unique_ptr<Shared>,4>buffers{};uint32_t inputs=0;uint64_t bytes=0;std::vector<uint8_t>key;
     Graph(std::shared_ptr<Runtime>r):runtime(r){}
     ~Graph(){for(auto&b:buffers)b.reset();if(profile)runtime->api.profileFree(profile);if(context)runtime->api.contextFree(context,nullptr);}
 };
@@ -107,9 +108,10 @@ static uint16_t half(float value){ // IEEE binary16, round-to-nearest/even.
 static float from_half(uint16_t h){uint32_t sign=uint32_t(h&0x8000)<<16,e=(h>>10)&31,m=h&1023,bits;
     if(e==0){if(m==0)bits=sign;else{int shift=0;while(!(m&1024)){m<<=1;++shift;}m&=1023;bits=sign|(uint32_t(127-14-shift)<<23)|(m<<13);}}
     else bits=sign|((e==31?255:e+112)<<23)|(m<<13);float value;std::memcpy(&value,&bits,4);return value;}
-static void pack(const AstTensorV1&t,uint32_t precision,Shared&buffer){
-    if(precision==AST_I8){auto*bytes=static_cast<int8_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i){double value=std::nearbyint(double(t.data[i])/t.scale)+t.zero_point;if(!std::isfinite(value)||value< -128||value>127)throw QFailure(AST_UNSUPPORTED,"actual input exceeds independently calibrated INT8 range");bytes[i]=int8_t(value);}}
-    else{auto*values=static_cast<uint16_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i){if(!std::isfinite(t.data[i])||std::abs(t.data[i])>65504)throw QFailure(AST_UNSUPPORTED,"actual input exceeds FP16 finite range");values[i]=half(t.data[i]);}}
+static void pack(const AstTensorV1&t,uint32_t precision,Shared&buffer,uint64_t&transferred){
+    if(precision==AST_I8){auto*bytes=static_cast<int8_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i){double value=std::nearbyint(double(t.data[i])/t.scale)+t.zero_point;if(!std::isfinite(value)||value< -128||value>127){transferred+=i;throw QFailure(AST_UNSUPPORTED,"actual input exceeds independently calibrated INT8 range");}bytes[i]=int8_t(value);}}
+    else{auto*values=static_cast<uint16_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i){if(!std::isfinite(t.data[i])||std::abs(t.data[i])>65504){transferred+=i*2;throw QFailure(AST_UNSUPPORTED,"actual input exceeds FP16 finite range");}values[i]=half(t.data[i]);}}
+    transferred+=buffer.size;
 }
 static void unpack(const AstTensorV1&t,uint32_t precision,const Shared&buffer,float*out){if(precision==AST_I8){auto*bytes=static_cast<const int8_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i)out[i]=(int32_t(bytes[i])-t.zero_point)*t.scale;}
     else{auto*values=static_cast<const uint16_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i)out[i]=from_half(values[i]);}}
@@ -118,7 +120,7 @@ static void node(Graph&g,const char*name,const char*type,Qnn_Tensor_t*inputs,uin
     qcheck(g.runtime->api.backendValidateOpConfig(g.runtime->backend,config),"QNN HTP exact operator validation");qcheck(g.runtime->api.graphAddNode(g.graph,config),"QNN HTP graphAddNode");
 }
 struct Driver {
-    std::shared_ptr<Runtime>runtime;std::shared_ptr<Graph>current;std::vector<uint8_t>imported;
+    std::shared_ptr<Runtime>runtime;std::shared_ptr<Graph>current;std::weak_ptr<Run>unsettled;ImportedCache imported;
     std::shared_ptr<Graph>prepare(const AstDispatchV1&r,AstReceiptV1&receipt){
         if(r.stage!=AST_FORWARD)throw QFailure(AST_UNSUPPORTED,"QNN HTP inference does not implement parameter acquisition");
         if(r.precision!=AST_F16&&r.precision!=AST_I8)throw QFailure(AST_UNSUPPORTED,"HTP precision must be explicitly FP16 or calibrated INT8");
@@ -126,12 +128,11 @@ struct Driver {
         if(r.operation<AST_LINEAR&&r.input_count>2)throw QFailure(AST_UNSUPPORTED,"QNN elementwise arity");
         if(r.operation<AST_LINEAR&&r.input_count==1&&r.operation<=AST_DIV)throw QFailure(AST_UNSUPPORTED,"QNN scalar operand must be an actual owned tensor");
         if(r.operation==AST_LINEAR&&r.input_count==3&&r.precision==AST_I8)throw QFailure(AST_UNSUPPORTED,"INT8 biased matrix requires separately calibrated intermediate range");
-        if(current){if(auto pending=current->pending.lock()){std::lock_guard<std::mutex>lock(pending->mutex);if(!pending->done)throw QFailure(AST_UNAVAILABLE,"prior cancelled HTP operation still owns its buffers");}}
+        if(auto pending=unsettled.lock()){std::lock_guard<std::mutex>lock(pending->mutex);if(!pending->done)throw QFailure(AST_UNAVAILABLE,"prior cancelled HTP operation still owns its buffers");}
         auto key=key_for(r);if(current&&current->key==key){if(current->bytes>r.maximum_bytes)throw QFailure(AST_LIMIT,"retained HTP buffers exceed the current invocation grant");++receipt.cache_hits;return current;}
         current.reset(); // Superseded buffers cannot overlap an unaccounted new arena.
         if(!runtime)runtime=std::make_shared<Runtime>();auto g=std::make_shared<Graph>(runtime);g->key=key;g->inputs=r.input_count;
         uint64_t bytes=0;for(uint32_t i=0;i<=r.input_count;++i){auto&t=i==r.input_count?r.output:r.inputs[i];uint64_t width=r.precision==AST_I8?1:2;if(t.count>UINT32_MAX/width)throw QFailure(AST_LIMIT,"QNN tensor byte extent");uint64_t n=t.count*width;if(n>r.maximum_bytes||bytes>r.maximum_bytes-n)throw QFailure(AST_LIMIT,"QNN shared buffers exceed granted working set");bytes+=n;descriptor(*g,i,t,r.precision,i==r.input_count);}
-        g->bytes=bytes;
         // Linear is a batch-flattened MatMul with a transposed owned weight.
         if(r.operation==AST_LINEAR){g->tensors[0].v1.rank=2;g->dimensions[0][0]=r.params[19];g->dimensions[0][1]=r.params[21];g->tensors[r.input_count].v1.rank=2;g->dimensions[r.input_count][0]=r.params[19];g->dimensions[r.input_count][1]=r.params[20];}
         bool restored=false;
@@ -150,26 +151,32 @@ struct Driver {
                 node(*g,"owned_matrix",type,g->tensors.data(),2,&intermediate,params.data(),np);Qnn_Tensor_t add[2]={intermediate,g->tensors[2]};node(*g,"owned_bias",QNN_OP_ELEMENT_WISE_ADD,add,2,&g->tensors[3]);}
             else node(*g,"owned_operation",type,g->tensors.data(),r.input_count,&g->tensors[r.input_count],params.data(),np);
             qcheck(runtime->api.graphFinalize(g->graph,nullptr,nullptr),"QNN HTP graphFinalize");}
+        // A cache binary is erased only after the SDK's synchronous import
+        // has returned. Client buffers can now be admitted under its released
+        // charge instead of pretending these two allocations overlap.
+        imported.clear();
+        if(!g->residency.reserve(bytes,r.maximum_bytes))throw QFailure(AST_LIMIT,"combined visible Vulkan/HTP/cache residency exceeds active grant");
+        g->bytes=bytes;
         for(uint32_t i=0;i<=r.input_count;++i){g->buffers[i]=std::make_unique<Shared>();auto&t=i==r.input_count?r.output:r.inputs[i];g->buffers[i]->allocate(runtime,g->context,g->tensors[i],t.count*(r.precision==AST_I8?1:2));}
         if(runtime->api.profileCreate&&runtime->api.profileFree)runtime->api.profileCreate(runtime->backend,QNN_PROFILE_LEVEL_BASIC,&g->profile);
         current=g;return g;
     }
     int dispatch(const AstDispatchV1&r,AstReceiptV1&receipt){uint64_t start=nanos();auto g=prepare(r,receipt);receipt.allocated_bytes=g->bytes;receipt.prepare_ns=nanos()-start;start=nanos();
-        for(uint32_t i=0;i<g->inputs;++i){pack(r.inputs[i],r.precision,*g->buffers[i]);receipt.transfer_bytes+=g->buffers[i]->size;}receipt.upload_ns=nanos()-start;
-        auto run=std::make_shared<Run>();run->graph=g;g->pending=run;auto*retained=new std::shared_ptr<Run>(run);start=nanos();
+        for(uint32_t i=0;i<g->inputs;++i){pack(r.inputs[i],r.precision,*g->buffers[i],receipt.transfer_bytes);}receipt.upload_ns=nanos()-start;
+        auto run=std::make_shared<Run>();run->graph=g;unsettled=run;auto*retained=new std::shared_ptr<Run>(run);start=nanos();
         auto callback=[](void*state,Qnn_NotifyStatus_t status){std::unique_ptr<std::shared_ptr<Run>>hold(static_cast<std::shared_ptr<Run>*>(state));auto run=*hold;{std::lock_guard<std::mutex>lock(run->mutex);run->error=status.error;run->done=true;}run->changed.notify_all();};
         auto status=runtime->api.graphExecuteAsync(g->graph,g->tensors.data(),g->inputs,&g->tensors[g->inputs],1,g->profile,nullptr,callback,retained);
         if(status!=QNN_SUCCESS){delete retained;qcheck(status,"QNN HTP graphExecuteAsync");}
+        receipt.submitted_work=r.maximum_work; // retained even if promotion or the wait is cancelled
         uint64_t deadline=r.timeout_ns>UINT64_MAX-start?UINT64_MAX:start+r.timeout_ns;std::unique_lock<std::mutex>lock(run->mutex);
         while(!run->done){if(r.cancelled&&r.cancelled(r.cancellation))throw QFailure(AST_CANCELLED,"HTP result promotion revoked; pending graph retains its private buffers");auto heat=thermal_status();if(heat<=6&&heat>=4)throw QFailure(AST_THERMAL,"HTP result withheld under critical Android thermal pressure");if(nanos()>deadline)throw QFailure(AST_LIMIT,"HTP deadline; private in-flight buffers retained until callback");run->changed.wait_for(lock,std::chrono::milliseconds(1));}
         qcheck(run->error,"QNN HTP execution result");receipt.execute_ns=nanos()-start;lock.unlock();
         if(r.cancelled&&r.cancelled(r.cancellation))throw QFailure(AST_CANCELLED,"cancelled before HTP output promotion");start=nanos();unpack(r.output,r.precision,*g->buffers[g->inputs],r.destination);receipt.download_ns=nanos()-start;receipt.transfer_bytes+=g->buffers[g->inputs]->size;
         receipt.allocated_bytes=g->bytes;receipt.device_vendor=0x5143;receipt.device_id=QNN_BACKEND_ID_HTP;receipt.driver_version=QNN_API_VERSION_MAJOR*10000+QNN_API_VERSION_MINOR;
         const char*build=nullptr;if(runtime->api.backendGetBuildId&&runtime->api.backendGetBuildId(&build)==QNN_SUCCESS&&build&&std::strlen(build)<sizeof(receipt.backend_build))std::strcpy(receipt.backend_build,build);
-        receipt.submitted_work=r.maximum_work;
         return AST_OK;
     }
-    int read(void*bytes,uint64_t capacity,uint64_t*written){if(!current||!runtime->api.contextGetBinarySize||!runtime->api.contextGetBinary)return AST_UNAVAILABLE;if(auto pending=current->pending.lock()){std::lock_guard<std::mutex>lock(pending->mutex);if(!pending->done)return AST_UNAVAILABLE;}Qnn_ContextBinarySize_t n=0;if(runtime->api.contextGetBinarySize(current->context,&n)!=QNN_SUCCESS)return AST_UNAVAILABLE;
+    int read(void*bytes,uint64_t capacity,uint64_t*written){if(!current||!runtime->api.contextGetBinarySize||!runtime->api.contextGetBinary)return AST_UNAVAILABLE;if(auto pending=unsettled.lock()){std::lock_guard<std::mutex>lock(pending->mutex);if(!pending->done)return AST_UNAVAILABLE;}Qnn_ContextBinarySize_t n=0;if(runtime->api.contextGetBinarySize(current->context,&n)!=QNN_SUCCESS)return AST_UNAVAILABLE;
         uint64_t prefix=32+current->key.size();if(n>UINT64_MAX-prefix)return AST_LIMIT;*written=prefix+n;if(!bytes)return AST_OK;if(capacity<*written)return AST_LIMIT;
         uint64_t ids=0;for(uint32_t i=0;i<=current->inputs;++i){if(current->tensors[i].v1.id>65535)return AST_UNSUPPORTED;ids|=uint64_t(current->tensors[i].v1.id)<<(16*i);}
         uint64_t header[4]={0x314e4e5154534141ull,current->key.size(),n,ids};std::memcpy(bytes,header,32);std::memcpy(static_cast<uint8_t*>(bytes)+32,current->key.data(),current->key.size());Qnn_ContextBinarySize_t actual=0;
@@ -178,6 +185,6 @@ struct Driver {
 thread_local std::unique_ptr<Driver>qnn;
 int qnn_dispatch(const AstDispatchV1&r,AstReceiptV1&receipt){try{if(!qnn)qnn=std::make_unique<Driver>();return qnn->dispatch(r,receipt);}catch(const QFailure&e){std::strncpy(receipt.diagnostic,e.what(),sizeof(receipt.diagnostic)-1);return e.code;}}
 int qnn_cache_read(void*bytes,uint64_t capacity,uint64_t*written){return qnn?qnn->read(bytes,capacity,written):AST_UNAVAILABLE;}
-int qnn_cache_write(const void*bytes,uint64_t n){if(n>64u*1024u*1024u)return AST_LIMIT;if(!qnn)qnn=std::make_unique<Driver>();if(n==0){qnn->imported.clear();return AST_OK;}auto*p=static_cast<const uint8_t*>(bytes);qnn->imported.assign(p,p+n);return AST_OK;}
-void qnn_trim(){if(qnn)qnn->current.reset();}
+int qnn_cache_write(const void*bytes,uint64_t n){if(!qnn)qnn=std::make_unique<Driver>();return qnn->imported.replace(bytes,n);}
+void qnn_trim(){if(qnn){qnn->imported.clear();qnn->current.reset();}}
 }

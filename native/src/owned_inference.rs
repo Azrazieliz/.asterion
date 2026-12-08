@@ -29,8 +29,15 @@ impl Budget {
     pub fn new(max_bytes: u64, max_work: u64) -> Self { Self { max_bytes, max_work, work: 0, live_bytes: 0, peak_bytes: 0, acceleration: crate::native_acceleration::State::default() } }
     pub fn charge(&mut self, work: u64, cancelled: &AtomicBool) -> Result<()> {
         if cancelled.load(Ordering::Relaxed) { return Err("E_CANCELLED".into()); }
-        self.work = self.work.checked_add(work).ok_or("E_LIMIT: work overflow")?;
-        if self.work > self.max_work { return Err("E_BUDGET: owned inference work".into()); }
+        let next=self.work.checked_add(work).ok_or("E_LIMIT: work overflow")?;
+        if next>self.max_work{return Err("E_BUDGET: owned inference work".into());}
+        self.work=next;Ok(())
+    }
+    /// Reconcile an already-admitted dispatch. Revocation still blocks new
+    /// arithmetic, not the receipt for submitted work or copies already done.
+    pub(crate) fn settle_admitted_work(&mut self,admitted:u64,observed:u64)->Result<()> {
+        let unused=admitted.checked_sub(observed).ok_or("E_INTEGRITY: numerical dispatch exceeded its admitted work")?;
+        self.work=self.work.checked_sub(unused).ok_or("E_INVARIANT: numerical dispatch reservation")?;
         Ok(())
     }
     pub fn reserve(&mut self, bytes: u64) -> Result<()> {
