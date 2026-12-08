@@ -146,6 +146,80 @@ fn live_source(expiry:u64)->Result<()>{
         return Err("E_REVOKED: current original research grant expired".into());
     }Ok(())
 }
+// Plan contiguous windows over the ORIGINAL Unicode scalar stream. A
+// structural boundary is lexical, not a claim that the source is true,
+// syntactically complete, or a separately decoded document. Oversized
+// records/tokens remain fully covered, explicitly as split fragments.
+struct TextWindowPlan{
+    format:&'static str,maximum:u64,limit:u64,start:u64,position:u64,boundary:u64,
+    quote:bool,escaped:bool,tag:bool,tag_quote:Option<char>,rows:Vec<Value>,
+}
+impl TextWindowPlan{
+    fn new(mime:&str,maximum:u64,limit:u64)->Result<Self>{
+        if maximum==0||limit==0{return Err("E_RESOURCE: positive research text window limits".into());}
+        let format=match mime{
+            "text/csv"|"text/tab-separated-values"=>"delimited-records",
+            "application/json"|"application/x-ndjson"=>"json-lexical",
+            "text/html"|"application/xhtml+xml"|"application/xml"|"text/xml"=>"markup-lexical",
+            "text/markdown"=>"markdown-lines",_=>"literal-lines",
+        };
+        Ok(Self{format,maximum,limit,start:0,position:0,boundary:0,quote:false,escaped:false,tag:false,tag_quote:None,rows:Vec::new()})
+    }
+    fn push(&mut self,end:u64,kind:&str,b:&mut Budget<'_>)->Result<()>{
+        b.branch()?;
+        if end<=self.start||end-self.start>self.maximum||self.rows.len()as u64>=self.limit||
+            (self.rows.len()as u64+1).saturating_mul(384)>b.limits.memory_bytes/8{
+            return Err("E_RESOURCE_EXHAUSTED: complete structured text exceeds the native research window frontier".into());
+        }
+        self.rows.push(json!({"startScalar":self.start,"endScalar":end,"sourceStructure":{"format":self.format,"endBoundary":kind,"lexicalOnly":true}}));
+        self.start=end;Ok(())
+    }
+    fn consume(&mut self,text:&str,b:&mut Budget<'_>)->Result<()>{
+        for ch in text.chars(){
+            b.charge(1,0)?;
+            // Emit before consuming another scalar; a boundary exactly at
+            // the limit remains usable. Never omit or duplicate a scalar.
+            if self.position-self.start==self.maximum{
+                let end=if self.boundary>self.start{self.boundary}else{self.position};
+                let kind=if end==self.boundary{"lexical-boundary"}else{"bounded-fragment"};
+                self.push(end,kind,b)?;
+            }
+            self.position=self.position.checked_add(1).ok_or("E_LIMIT: text scalar extent")?;
+            let boundary=match self.format{
+                "delimited-records"=>{
+                    // Doubled quotes toggle twice, without treating a
+                    // newline inside a quoted field as a record delimiter.
+                    if ch=='"'{self.quote=!self.quote;}
+                    ch=='\n'&&!self.quote
+                },
+                "json-lexical"=>{
+                    if self.quote{
+                        if self.escaped{self.escaped=false;}else if ch=='\\'{self.escaped=true;}else if ch=='"'{self.quote=false;}
+                        false
+                    }else if ch=='"'{self.quote=true;false}else{matches!(ch,','|'}'|']'|'\n')}
+                },
+                "markup-lexical"=>{
+                    // Quoted attributes cannot terminate a tag. Do not
+                    // resolve entities, execute markup, or invent text spans.
+                    if self.tag{
+                        if let Some(q)=self.tag_quote{if ch==q{self.tag_quote=None;}false}
+                        else if matches!(ch,'"'|'\''){self.tag_quote=Some(ch);false}
+                        else if ch=='>'{self.tag=false;true}else{false}
+                    }else if ch=='<'{self.tag=true;false}else{ch=='\n'}
+                },
+                _=>ch=='\n',
+            };
+            if boundary{self.boundary=self.position;}
+        }Ok(())
+    }
+    fn finish(mut self,b:&mut Budget<'_>)->Result<Value>{
+        if self.position==0{return Err("E_EVIDENCE: complete nonempty UTF-8 research original required".into());}
+        if self.start<self.position{
+            self.push(self.position,"original-end",b)?;
+        }
+        Ok(json!(self.rows))
+    }
+}
 fn text_windows(session:&NativeSession,handle:&Value,bytes:u64,window:u64,limit:u64,expiry:u64,b:&mut Budget<'_>)->Result<Value>{
     let snapshot=PackageSnapshot::new(session.source_at(operative::field(handle,"namespace")?,operative::field(handle,"revision")?)?);
     let id=operative::field(handle,"object")?;
@@ -154,7 +228,8 @@ fn text_windows(session:&NativeSession,handle:&Value,bytes:u64,window:u64,limit:
     if record["type"]!="native:resource"||resource["size"]!=bytes||!resource["mime"].as_str().is_some_and(crate::native_session::input::research_text_mime){return Err("E_INTEGRITY: exact native textual original".into());}
     let block=(1u64<<20).min(b.limits.memory_bytes/32).min(b.limits.output_bytes);
     if block<4096{return Err("E_RESOURCE_EXHAUSTED: native UTF-8 research window".into());}
-    let mut offset=0u64;let mut total=0u64;let mut carry=Vec::<u8>::new();
+    let mut offset=0u64;let mut carry=Vec::<u8>::new();
+    let mut plan=TextWindowPlan::new(operative::field(resource,"mime")?,window,limit)?;
     while offset<bytes{
         b.check()?;live_source(expiry)?;let end=offset.saturating_add(block).min(bytes);
         let chunk=read_resource(&snapshot,resource,offset,end,b)?;
@@ -165,16 +240,12 @@ fn text_windows(session:&NativeSession,handle:&Value,bytes:u64,window:u64,limit:
             Err(_)=>return Err("E_TYPE: source is not exact UTF-8 text".into()),
         };
         let text=std::str::from_utf8(&carry[..valid])?;
-        total=total.checked_add(text.chars().count()as u64).ok_or("E_LIMIT: text scalar extent")?;
-        if total.div_ceil(window)>limit{return Err("E_RESOURCE_EXHAUSTED: complete native source exceeds the research window frontier".into());}
-        b.charge((valid as u64).div_ceil(16)+1,0)?;
+        plan.consume(text,b)?;
         carry=carry[valid..].to_vec();offset=end;
     }
     live_source(expiry)?;
-    if !carry.is_empty()||total==0{return Err("E_EVIDENCE: complete nonempty UTF-8 research original required".into());}
-    let mut windows=Vec::new();let mut start=0u64;
-    while start<total{b.branch()?;let end=start.saturating_add(window).min(total);windows.push(json!({"startScalar":start,"endScalar":end}));start=end;}
-    Ok(json!(windows))
+    if !carry.is_empty(){return Err("E_EVIDENCE: complete UTF-8 research original required".into());}
+    plan.finish(b)
 }
 impl NativeSession{
     pub(super) fn research_capture_plan(&self,c:&Value,s:&mut Value,action:&Value,key:&str,b:&mut Budget<'_>)->Result<()>{
