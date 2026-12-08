@@ -432,3 +432,129 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
 def theme_publication_capability():
     """For the independently granted disposable Theme fixture only."""
     return {"publish": ExperimentCapability("nativeCommitPatch", None, {"/publicationGrant": True}, 2)}
+
+
+def d24_creation(action_object, *, knowledge, instruction, seed, limits, maximum_bytes, regions):
+    """Clip exact K01/K03/K04 operators, but leave new paint to the E01 model."""
+    required = {"characterSources", "characterSelections", "themeSource", "themeSelection",
+                "styleKnowledgeSource", "styleSelection"}
+    if set(knowledge) != required or any(not knowledge[key] for key in required):
+        fail("D24 creation requires actual Character, Theme and Style cooperation")
+    if "left-eye-mark" not in regions:
+        fail("D24 creation must retain the independently registered identity mark")
+    return flat_image_trial(action_object, instruction=instruction, seed=seed, extent=[1600, 2400],
+        limits=limits, maximum_bytes=maximum_bytes, regions=regions, knowledge=knowledge,
+        immutable=("visual", "character", "theme", "style"), identity="D24")
+
+
+def d24_worked_instruments(*, export_policy, max_input_bytes, maximum_elements, maximum_checks):
+    """The still-image equations only; the E04 owner supplies temporal equations."""
+    return compile_worked_fixture("D24", equations=("plate_extent_pixels", "protected_pixel_rgba"),
+        selectors={"plate_extent_pixels": "/independentVisual/edits/ribbon/extent",
+                   "protected_pixel_rgba": "/independentVisual/edits/ribbon/points/protected/editedRGBA8"},
+        tolerances={"plate_extent_pixels": 0, "protected_pixel_rgba": 0},
+        export_policy=export_policy, max_input_bytes=max_input_bytes,
+        maximum_elements=maximum_elements, maximum_checks=maximum_checks)["independent_measurements"]
+
+
+def component(operation, *pointers):
+    return {"operation": operation, "pointers": list(pointers)}
+
+
+def relative_equal(left, right):
+    return {"actual": left, "otherActual": right, "relation": "equal"}
+
+
+def relative_different(left, right):
+    return {"actual": left, "otherActual": right, "relation": "different"}
+
+
+def d27_instruments(*, ratio_path, interval_path, focal_path, stable_paths, focal_rule,
+                    export_policy, max_input_bytes, maximum_elements, maximum_checks):
+    """Compare actual resolved versions across guarded publications and reopen.
+
+    Paths are relative to the signed theme.resolve result, with independently
+    frozen semantic rule and stable sibling record selectors. The source pin
+    is deliberately excluded from sibling content equality.
+    """
+    for path in (ratio_path, interval_path, focal_path, *stable_paths):
+        if not isinstance(path, str) or not path.startswith(("/rules/", "/origins/", "/content/", "/objects/", "/systems/", "/relations/")):
+            fail("D27 independent selectors must address actual resolved semantic content")
+    if not stable_paths or ratio_path in stable_paths:
+        fail("D27 needs exact independently frozen unaffected sibling selectors")
+    p = lambda identity, field="": "/" + identity + "/result/result" + field
+    args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes, "maximum_elements": maximum_elements}
+    unchanged = [relative_equal(p("initial-a", path), p("local-a", path)) for path in stable_paths]
+    focal = [eq(p(identity, focal_path), focal_rule) for identity in
+             ("initial-a", "initial-b", "local-a", "local-b", "shared-a", "shared-b", "failure-final-a", "failure-final-b")]
+    result = [
+        exact_measure("D27/local_theme_rules", "/native_state/steps", [
+            eq(p("initial-b", ratio_path), 3.5), eq(p("local-b", ratio_path), 3),
+            eq(p("initial-a", ratio_path), 2.5), eq(p("local-a", ratio_path), 2.5), *unchanged], **args),
+        exact_measure("D27/shared_theme_rules", "/native_state/steps", [
+            eq(p("shared-a", interval_path), [2,3]), eq(p("shared-b", interval_path), [2,3]), *focal], **args),
+        exact_measure("D27/atomic_propagation", "/native_state/steps", [
+            eq("/publish-shared/result/status", "committed"), eq("/publish-shared/result/published", True),
+            relative_different("/publish-local/result/revision", "/publish-shared/result/revision"),
+            eq(p("shared-a", ratio_path), 2.5), eq(p("shared-b", ratio_path), 3), *focal], **args),
+        exact_measure("D27/rollback", "/native_state/steps", [
+            relative_equal(p("failure-initial-a"), p("failure-final-a")),
+            relative_equal(p("failure-initial-b"), p("failure-final-b"))], **args),
+        exact_measure("D27/historical_versions", "/native_state/steps", [
+            relative_equal(p("initial-a"), p("historic-a")), relative_equal(p("initial-b"), p("historic-b"))], **args)]
+    worked = compile_worked_fixture("D27",
+        selectors={"initial_local_light_ratios": [component("values", result_path("initial-a", "/result"+ratio_path)),
+                                                  component("values", result_path("initial-b", "/result"+ratio_path))],
+                   "locally_updated_light_ratios": [component("values", result_path("local-a", "/result"+ratio_path)),
+                                                    component("values", result_path("local-b", "/result"+ratio_path))],
+                   "shared_ratio_interval": result_path("shared-b", "/result"+interval_path)},
+        tolerances={"initial_local_light_ratios": 0, "locally_updated_light_ratios": 0, "shared_ratio_interval": 0},
+        export_policy=export_policy, max_input_bytes=max_input_bytes, maximum_elements=maximum_elements,
+        maximum_checks=maximum_checks)["independent_measurements"]
+    return result + worked
+
+
+def freeze_visual_task(trial, *, identity, profile, gate, evidence, independent_group, stratum,
+                       instrument_pins, worked_observations, worked_equations, annex_clauses, budget):
+    """Join the WP03 scenario to the real global CompleteProductPlan.
+
+    No pin is minted here. Each independently owned actual evaluator must
+    already be allocated by the later host. The global plan still demands
+    coverage of ALL D/G/Annex obligations and all sixteen derivatives.
+    """
+    from .conformance import GATE_OBSERVABLES
+    from .checkpoint19_worked_fixtures import REQUIRED_OBSERVATIONS
+    from .native_evaluation import observed_fingerprint
+    fixture = trial["fixture"]
+    if gate not in GATE_OBSERVABLES or profile not in {"K03", "K04", "E01", "E02"} or fixture not in REQUIRED_OBSERVATIONS:
+        fail("This allocation must belong to WP03 and the controlling trace registry")
+    equations = list(worked_equations)
+    allowed = {fixture + "/" + key for key in numerical_references(fixture)}
+    if len(set(equations)) != len(equations) or not set(equations) <= allowed:
+        fail("Worked equation selection is not part of this controlling trace")
+    observables = sorted(set(instrument_pins) - set(equations))
+    if (not observables or not set(observables) <= GATE_OBSERVABLES[gate] or
+            not set(worked_observations) <= set(REQUIRED_OBSERVATIONS[fixture]) or
+            not set(worked_observations.values()) <= set(observables)):
+        fail("Independent observable pins must match the exact controlling gate and trace roles")
+    for key, pin in instrument_pins.items():
+        if (not isinstance(pin, dict) or set(pin) != {"identity", "owner", "revision", "kind"}
+                or not isinstance(pin["revision"], str) or not re.fullmatch(r"[0-9a-f]{64}", pin["revision"])
+                or pin["kind"] not in {"exact", "empirical"} or not pin["identity"] or not pin["owner"]):
+            fail("Each independent instrument requires its actual immutable signed owner pin")
+        if key in equations and (pin["identity"] != key or pin["kind"] != "exact"):
+            fail("Each exact worked equation needs its own real named independent instrument")
+    if not set(equations) <= set(instrument_pins):
+        fail("Every selected worked equation needs its actual evaluator")
+    if any(pin["kind"] == "empirical" for pin in instrument_pins.values()) and "baseline" not in trial["request"]["experiments"]:
+        fail("Empirical gates must retain a real independently allocated paired baseline")
+    task = {"identity": name(identity), "profile": profile, "gate": gate,
+            "evidence": name(evidence), "independent_group": name(independent_group), "stratum": name(stratum),
+            "fixtures": [fixture], "observables": observables, "workedEquations": equations,
+            "workedObservations": {fixture: deepcopy(worked_observations)} if worked_observations else {},
+            "annexClauses": list(annex_clauses), "instruments": deepcopy(instrument_pins),
+            "requestDigest": observed_fingerprint(trial["request"], budget),
+            "truthDigest": observed_fingerprint(trial["truth"], budget)}
+    return {"frozenTask": task, "executionTask": {
+        **{key: task[key] for key in ("identity", "profile", "evidence", "independent_group", "stratum")},
+        "request": deepcopy(trial["request"]), "truth": deepcopy(trial["truth"])}}
