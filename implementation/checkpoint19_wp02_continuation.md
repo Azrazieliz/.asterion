@@ -221,3 +221,7 @@ The existing v1/v2 readers now preflight metadata parse amplification and compar
 ### Nested reads spend the live ancestor before I/O
 
 The actual task stage, native imports, postprocessing and direct remembered operations now use a bounded child read meter linked to any already-live ancestor at admission time. A denied ancestor debit rolls back only the locally attempted reservation before I/O. Reported totals mirror the exact child debit without double charging. This closes the race where a stale remaining-read snapshot could let a parallel path perform I/O before the ancestor accepted its final subtotal. A future fixture checks denial and exact settlement.
+
+### Public typed Rust controls share configured process ownership
+
+Construction, staging, publication, transactions, evolution and durable-task controls entered from public typed Rust now join the same configured host admission as C/JNI. Existing registered and C-forwarded invocations remain attached to their current scope and are not double reserved. Transaction and task authority/admission projections are withheld before creating journals or expanding source lists. Rust return ownership transfers to the external caller; C buffers still retain their lease through exact free. No acceptance fixture ran.

@@ -141,6 +141,18 @@ pub(crate) fn begin_abi_admission()->Result<AbiAdmission>{
     let allowance=crate::operative::Limits::default().memory_bytes;
     Ok(AbiAdmission(capacity.map(|capacity|ProcessReservation::begin(capacity,allowance)).transpose()?))
 }
+/// Public typed host controls join the same process grant as the six C
+/// controls. The caller owns its returned Rust value after the handoff;
+/// the admission here covers this runtime's request, effect and result.
+pub(crate) fn admit_typed_operation(request:&Value,limits:&mut crate::operative::Limits)->Result<AbiAdmission>{
+    let mut admission=begin_abi_admission()?;
+    if let Some(lease)=&mut admission.0{
+        if request.get("budget").is_none(){limits.memory_bytes=limits.memory_bytes.min(lease.bytes);}
+        lease.resize(limits.memory_bytes)?;
+    }
+    crate::native_program::value_bytes(request,limits.memory_bytes,0)?;
+    Ok(admission)
+}
 /// Foreign host code must hold this token across the admitted allocation
 /// and its cleanup, not just across the JNI conversion subcall. Without an
 /// explicit host process grant the caller's own ceiling continues to apply.
@@ -982,7 +994,7 @@ pub unsafe extern "C" fn ast_publish_candidate(data:*const u8,len:usize)->AstBuf
 /// A host-authorized publication journal is separate from all file mechanisms.
 #[no_mangle]
 pub unsafe extern "C" fn ast_transaction(data:*const u8,len:usize)->AstBuffer{
-    guard_standalone(|admission|standalone_reply(standalone_bytes(data,len)?,admission,WireEffect::journal,|q,cancel,b|run_standalone(q,cancel,b,crate::native_transactions::request)))
+    guard_standalone(|admission|standalone_reply(standalone_bytes(data,len)?,admission,WireEffect::journal,|q,cancel,b|run_standalone(q,cancel,b,crate::native_transactions::request_attached)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,h:u32)->AstBuffer{
@@ -1244,6 +1256,18 @@ mod deferred_control_admission_tests{
         configured.configure(32<<20).unwrap();
         assert!(configured.start_independent_rust_open().is_err());
         assert!(configured.start().is_some());
+    }
+
+    #[test]fn typed_standalone_control_grants_share_live_session_and_escaped_output_capacity()->Result<()>{
+        let mut gate=ProcessGate::default();gate.configure(16<<20)?;
+        let shared=gate.start().ok_or("fixture capacity")?;
+        let lease=ProcessReservation::begin(shared.clone(),12<<20)?;
+        let mut scratch=ProcessReservation::begin(shared.clone(),8<<20)?;
+        assert_eq!(scratch.bytes,4<<20);
+        assert!(scratch.resize((4<<20)+1).is_err());
+        drop(lease);scratch.resize(8<<20)?;
+        assert_eq!(shared.held.load(Ordering::Acquire),8<<20);
+        Ok(())
     }
 
 }

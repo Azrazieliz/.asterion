@@ -768,12 +768,12 @@ impl NativeSession {
                         let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>,available:&Limits,reads:Arc<operative::ReadMeter>|self.task_stage(&host,call,live,available,reads);
                         crate::native_tasks::run_next_metered(&host,cancel.clone(),&mut b,&mut execute)
                     }
-                    "nativeTask"=>crate::native_tasks::request(&host,&cancel),
+                    "nativeTask"=>crate::native_tasks::request_attached(&host,&cancel),
                     "nativeConstruct"=>b.with_memory_cap(scoped_memory,|b|crate::native_construct::construct_metered(&host,&cancel,b)),
                     "nativeStageCandidate"=>b.with_memory_cap(scoped_memory,|b|crate::native_construct::stage_candidate_metered(&host,&cancel,b)),
                     "nativePublishCandidate"=>b.with_memory_cap(scoped_memory,|b|crate::native_construct::publish_candidate_metered(&host,&cancel,b)),
-                    "nativeTransaction"=>crate::native_transactions::request(&host,&cancel),
-                    _=>crate::native_evolution::request(&host,&cancel),
+                    "nativeTransaction"=>crate::native_transactions::request_attached(&host,&cancel),
+                    _=>crate::native_evolution::request_attached(&host,&cancel),
                 }
             }
             "capabilities"=>Ok(json!({"protocol":"asterion.native/1","profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),

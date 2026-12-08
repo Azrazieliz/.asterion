@@ -160,7 +160,9 @@ fn nexus_evidence(writer:&mut Writer,descriptor:&Value,namespace:NamespaceId,bud
 }
 
 pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
-    let mut budget=operative::Budget::new(accounting::limits(q)?,cancel);construct_metered(q,cancel,&mut budget)
+    let mut limits=accounting::limits(q)?;
+    let _admission=crate::host::admit_typed_operation(q,&mut limits)?;
+    let mut budget=operative::Budget::new(limits,cancel);construct_standalone_metered(q,cancel,&mut budget)
 }
 pub(crate) fn construct_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
@@ -494,7 +496,9 @@ fn file_hash(path:&Path,maximum:u64,budget:&mut operative::Budget<'_>)->Result<(
 /// Stage a complete actual file before independent execution/quality review.
 /// This function does not move the final target or claim empirical acceptance.
 pub fn stage_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
-    let mut budget=operative::Budget::new(accounting::limits(q)?,cancel);stage_candidate_metered(q,cancel,&mut budget)
+    let mut limits=accounting::limits(q)?;
+    let _admission=crate::host::admit_typed_operation(q,&mut limits)?;
+    let mut budget=operative::Budget::new(limits,cancel);stage_candidate_standalone_metered(q,cancel,&mut budget)
 }
 pub(crate) fn stage_candidate_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: host candidate construction grant".into());}
@@ -530,7 +534,9 @@ fn stage_candidate_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut
 /// Publish exactly the independently inspected bytes under a stable target
 /// lock. The private candidate is retained for its review/evidence lineage.
 pub fn publish_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
-    let mut budget=operative::Budget::new(accounting::limits(q)?,cancel);publish_candidate_metered(q,cancel,&mut budget)
+    let mut limits=accounting::limits(q)?;
+    let _admission=crate::host::admit_typed_operation(q,&mut limits)?;
+    let mut budget=operative::Budget::new(limits,cancel);publish_candidate_standalone_metered(q,cancel,&mut budget)
 }
 pub(crate) fn publish_candidate_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
     accounting::run(q,budget,|budget|publish_candidate_inner(q,cancel,budget))

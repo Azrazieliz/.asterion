@@ -97,20 +97,29 @@ impl Admission for NativeAdmission{
     }
 }
 
-fn limits(q:&Value)->Result<Limits>{q.get("budget").map(|v|serde_json::from_value(v.clone())).transpose().map(|v|v.unwrap_or_default()).map_err(Into::into)}
+fn limits(q:&Value)->Result<Limits>{Ok(q.get("budget").map(<Limits as serde::Deserialize>::deserialize).transpose()?.unwrap_or_default())}
 fn policy(q:&Value)->Result<Policy>{q.get("schedulerPolicy").map(|v|serde_json::from_value(v.clone())).transpose().map(|v|v.unwrap_or_default()).map_err(Into::into)}
 fn mutation(q:&Value)->Result<()>{if q["taskGrant"]!=true{return Err("E_PERMISSION: host durable task capability".into());}Ok(())}
 
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
-    request_report(q,cancel,None)
+    let mut limits=limits(q)?;let _admission=crate::host::admit_typed_operation(q,&mut limits)?;
+    request_report(q,cancel,limits,crate::host::WireEffect::task(q))
+}
+pub(crate) fn request_attached(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    request_report(q,cancel,limits(q)?,None)
 }
 pub(crate) fn request_standalone(q:&Value,cancel:&AtomicBool)->Result<Value>{
-    request_report(q,cancel,crate::host::WireEffect::task(q))
+    request_report(q,cancel,limits(q)?,crate::host::WireEffect::task(q))
 }
-fn request_report(q:&Value,cancel:&AtomicBool,effect:Option<crate::host::WireEffect>)->Result<Value>{
+fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate::host::WireEffect>)->Result<Value>{
     let operation=operative::field(q,"operation")?;
+    let mut b=Budget::new(limits,cancel);
+    let extent=crate::native_program::value_bytes(q,b.limits.memory_bytes/4,0)?;
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(extent.checked_mul(4).ok_or("E_LIMIT: task host request and admission projection")?)
+        .filter(|n|*n>=65536).ok_or("E_RESOURCE_EXHAUSTED: task host envelope workspace")?;
+    b.charge(extent.div_ceil(16)+1,0)?;
     if operation=="describeExport"{
-        let mut b=Budget::new(limits(q)?,cancel);let admission=NativeAdmission::new(q)?;
+        let admission=NativeAdmission::new(q)?;
         let namespace=operative::field(q,"namespace")?;let revision=operative::field(q,"revision")?;let name=operative::field(q,"export")?;
         let reader=admission.open(namespace,revision,&mut b)?;let export=reader.manifest().manifest.exports.get(name).ok_or("E_UNAVAILABLE: requested native export")?;
         let snapshot=PackageSnapshot::new(reader.clone());let record=snapshot.record("mechanisms",&export.object.to_string(),&mut b)?.ok_or("E_INCOMPATIBLE: requested export is not a mechanism")?;
@@ -125,7 +134,7 @@ fn request_report(q:&Value,cancel:&AtomicBool,effect:Option<crate::host::WireEff
             "acquisition_state":payload["acquisitionState"],"source":"actual authorized native export"});b.output(&result)?;return Ok(result);
     }
     let readonly=matches!(operation,"state"|"list"|"specification"|"checkpoint"|"readArtifact"|"artifactInfo"|"receipt"|"events"|"storage");
-    if !readonly{mutation(q)?;}let mut b=Budget::new(limits(q)?,cancel);
+    if !readonly{mutation(q)?;}
     crate::host::report_completed_operation(q,effect,&mut b,|b|{
         let mut journal=Journal::open(operative::field(q,"journal")?,policy(q)?,!readonly,b)?;
         Ok(match operation{
@@ -154,7 +163,8 @@ fn request_report(q:&Value,cancel:&AtomicBool,effect:Option<crate::host::WireEff
 /// cannot authorize publication; all outputs first enter immutable task state.
 /// A stopped or interrupted stage retains only its last durable checkpoint.
 pub fn run_next(q:&Value,outer:Arc<AtomicBool>,execute:&mut dyn FnMut(&StageCall,Arc<AtomicBool>)->Result<StageOutcome>)->Result<Value>{
-    let mut budget=Budget::new(limits(q)?,&outer);
+    let mut limits=limits(q)?;let _admission=crate::host::admit_typed_operation(q,&mut limits)?;
+    let mut budget=Budget::new(limits,&outer);
     // Older trusted adapters did not receive an attenuated budget. They
     // may run only when their entire declared callback slice is admitted.
     run_next_outer(q,outer.clone(),&mut budget,false,&mut |call,live,available,_|{

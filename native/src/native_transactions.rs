@@ -596,12 +596,24 @@ pub(crate) fn coherent_session_state(configuration:&Value,trust:&TrustedKeys,par
         independent_evaluators:authorities("independentEvaluators")?,participant:participant.into()};
     coherent_state(configuration,&root,None,b)
 }
+fn request_limits(q:&Value)->Result<Limits>{Ok(q.get("budget").map(<Limits as serde::Deserialize>::deserialize).transpose()?.unwrap_or_default())}
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    let mut limits=request_limits(q)?;let _admission=crate::host::admit_typed_operation(q,&mut limits)?;
+    request_admitted(q,cancel,limits)
+}
+pub(crate) fn request_attached(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    request_admitted(q,cancel,request_limits(q)?)
+}
+fn request_admitted(q:&Value,cancel:&AtomicBool,limits:Limits)->Result<Value>{
     let operation=operative::field(q,"operation")?;
     let readonly=matches!(operation,"state"|"inspect"|"proposalDigest"|"prepared"|"coordinatorDecision"|"coherentState"|"coherentHistorical"|"completion"|"coordinatorDelivery");
     if !readonly&&q["transactionGrant"]!=true{return Err("E_PERMISSION: host transaction capability".into());}
+    let mut budget=Budget::new(limits,cancel);
+    let extent=crate::native_program::value_bytes(q,budget.limits.memory_bytes/4,0)?;
+    budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(extent.checked_mul(4).ok_or("E_LIMIT: transaction host admission extent")?)
+        .filter(|n|*n>=65536).ok_or("E_RESOURCE_EXHAUSTED: transaction request, trust and journal workspace")?;
+    budget.charge(extent.div_ceil(16)+1,0)?;
     let journal=if readonly{Journal::open_readonly(operative::field(q,"journal")?)?}else{Journal::open(operative::field(q,"journal")?)?};let authority=admission(q)?;
-    let mut budget=Budget::new(q.get("budget").map(|v|serde_json::from_value::<Limits>(v.clone())).transpose()?.unwrap_or_default(),cancel);
     match operation{
         "coherentState"=>coherent_state(q,&authority,None,&mut budget),
         "coherentHistorical"=>{

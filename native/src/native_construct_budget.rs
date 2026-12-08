@@ -4,7 +4,7 @@
 use super::*;
 
 pub(super) fn limits(q:&Value)->Result<operative::Limits>{
-    Ok(q.get("budget").map(|v|serde_json::from_value::<operative::Limits>(v.clone())).transpose()?.unwrap_or_default())
+    Ok(q.get("budget").map(|v|<operative::Limits as serde::Deserialize>::deserialize(v)).transpose()?.unwrap_or_default())
 }
 pub(super) fn run<'a>(q:&Value,budget:&mut operative::Budget<'a>,operation:impl FnOnce(&mut operative::Budget<'a>)->Result<Value>)->Result<Value>{
     run_report(q,budget,None,operation)

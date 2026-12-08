@@ -210,7 +210,7 @@ impl NativeSession{
         // Existing authority handlers do not all issue total operation receipts.
         // Reserve their complete admitted slice rather than inventing zero work.
         b.charge(limits.work,limits.read_bytes)?;
-        let result=crate::native_evolution::request(&request,b.cancellation())?;b.output(&result)?;Ok(result)
+        let result=crate::native_evolution::request_attached(&request,b.cancellation())?;b.output(&result)?;Ok(result)
     }
     pub(super) fn learning_cycle(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.cycle_configuration()?;let operation=operative::field(q,"operation")?;

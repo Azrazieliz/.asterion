@@ -203,15 +203,20 @@ fn evidence_groups(q:&Value,partition:&Partition,budget:&mut Budget<'_>)->Result
     Ok((ids,groups,retired_keys))
 }
 
+fn request_limits(q:&Value)->Result<Limits>{Ok(q.get("budget").map(<Limits as serde::Deserialize>::deserialize).transpose()?.unwrap_or_default())}
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
-    request_report(q,cancel,None)
+    let mut limits=request_limits(q)?;let _admission=crate::host::admit_typed_operation(q,&mut limits)?;
+    request_report(q,cancel,limits,crate::host::WireEffect::evolution(q))
+}
+pub(crate) fn request_attached(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    request_report(q,cancel,request_limits(q)?,None)
 }
 pub(crate) fn request_standalone(q:&Value,cancel:&AtomicBool)->Result<Value>{
-    request_report(q,cancel,crate::host::WireEffect::evolution(q))
+    request_report(q,cancel,request_limits(q)?,crate::host::WireEffect::evolution(q))
 }
-fn request_report(q:&Value,cancel:&AtomicBool,effect:Option<crate::host::WireEffect>)->Result<Value>{
+fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate::host::WireEffect>)->Result<Value>{
     let operation=operative::field(q,"operation")?;
-    let mut budget=Budget::new(q.get("budget").map(|value|serde_json::from_value::<Limits>(value.clone())).transpose()?.unwrap_or_default(),cancel);
+    let mut budget=Budget::new(limits,cancel);
     let request_bytes=crate::native_program::value_bytes(q,budget.limits.memory_bytes,0)?;
     if request_bytes>budget.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: independent evaluation request memory".into());}
     budget.limits.memory_bytes-=request_bytes;
