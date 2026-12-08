@@ -108,6 +108,7 @@ final class NativeResearchPane implements AutoCloseable {
                     TextView visual=text(body,"Reading actual retained original…");
                     previewPending=true;preview(portrait,image,visual,displayGeneration);
                     text(body,"Original "+(portraitIndex+1)+" of "+portraits.length()+" · "+(portrait.optBoolean("identityVerified")?"native identity witness":"identity unverified"));
+                    if(file.hasResearchCalibration())action("Prepare independent calibration case",()->calibrationCases(candidate,portrait));
                     if(portraits.length()>1){
                         action("Previous original",()->{portraitIndex=(portraitIndex+portraits.length()-1)%portraits.length();render();});
                         action("Next original",()->{portraitIndex=(portraitIndex+1)%portraits.length();render();});
@@ -163,6 +164,53 @@ final class NativeResearchPane implements AutoCloseable {
             if(choice!=null)q.put("identityChoices",new JSONObject().put(candidate.getString("key"),choice));send("select",q);
         }catch(Exception e){error(e);}
     }
+    private void calibrationCases(JSONObject candidate,JSONObject portrait){
+        if(closed||busy||state==null||!file.hasResearchCalibration()||portrait==null)return;
+        final JSONObject selected;
+        try{selected=new JSONObject().put("run",state.getString("run")).put("expectedSequence",state.getLong("sequence"))
+            .put("candidate",candidate.getString("key")).put("originalSha256",portrait.getJSONObject("source").getString("sha256"));}
+        catch(Exception e){error(e);return;}
+        busy=true;render();
+        worker.execute(()->{try{
+            JSONObject cases=file.researchCalibrationCases(selected);
+            JSONArray entries=cases.getJSONArray("cases");
+            view.post(()->{
+                busy=false;if(closed||dialog==null||!dialog.isShowing())return;render();
+                if(entries.length()==0){new AlertDialog.Builder(context()).setTitle("No retained calibration comparison")
+                    .setMessage("An actual cross-original measured comparison with retained grounded regions is required. No label or prediction has been invented.")
+                    .setPositiveButton("Close",null).show();return;}
+                ArrayList<String> labels=new ArrayList<>();
+                for(int i=0;i<entries.length();i++){
+                    JSONObject row=entries.optJSONObject(i),pair=obj(row,"sourcePair");
+                    String left=obj(pair,"left").optString("sha256"),right=obj(pair,"right").optString("sha256");
+                    labels.add("Pair "+(i+1)+" · "+left.substring(0,Math.min(12,left.length()))+" / "+right.substring(0,Math.min(12,right.length())));
+                }
+                choose("Select exact measured original pair",labels,index->{
+                    JSONObject row=entries.optJSONObject(index);if(row==null)return;
+                    confirm("Separate calibration authorization","Transfer this retained unadjudicated comparison and prepare the independent original-pair review without supplying scores or a label. The trusted host must separately authorize both originals.",
+                        ()->transferCalibration(selected,row));
+                });
+            });
+        }catch(Exception e){view.post(()->{busy=false;if(closed)return;error(e);if(dialog!=null&&dialog.isShowing())render();});}});
+    }
+    private void transferCalibration(JSONObject selection,JSONObject row){
+        if(closed||busy||state==null||dialog==null||!dialog.isShowing())return;
+        final JSONObject selected;
+        try{
+            if(!state.getString("run").equals(selection.getString("run"))||state.getLong("sequence")!=selection.getLong("expectedSequence"))
+                throw new IOException("E_CONFLICT: inspect the current original comparison again");
+            selected=copy(selection).put("comparison",row.getString("comparison"));
+        }catch(Exception e){error(e);return;}
+        busy=true;render();
+        worker.execute(()->{try{
+            JSONObject captured=file.transferResearchCalibration(selected);
+            view.post(()->{busy=false;if(closed||dialog==null||!dialog.isShowing())return;render();
+                new AlertDialog.Builder(context()).setTitle("Independent review required")
+                    .setMessage("The measured prediction and score-free review material were transferred to their separate authorized sinks. Calibration is not accepted and no canonical identity was changed.")
+                    .setPositiveButton("Close",null).show();});
+        }catch(Exception e){view.post(()->{busy=false;if(closed)return;error(e);if(dialog!=null&&dialog.isShowing())render();});}});
+    }
+
     private void chooseIdentity(JSONObject candidate,JSONObject portrait){
         JSONArray matches=rows(obj(candidate,"canonicalMatches"),"entries");ArrayList<String> labels=new ArrayList<>();ArrayList<JSONObject> choices=new ArrayList<>();
         try{
