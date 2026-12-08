@@ -25,7 +25,7 @@ impl Settings {
 struct Piece{
     family:&'static str,region:usize,source_object_index:usize,
     vertices:Vec<Point>,faces:Vec<[usize;3]>,vertex_source:Vec<usize>,face_source:Vec<usize>,
-    bare_patch_incidence:Option<Value>,
+    bare_patch_incidence:Option<Value>,partial_face_incidence:Option<Vec<Value>>,
 }
 impl Piece{
     fn read(family:&'static str,ordinal:usize,region:usize,native:&Value,vertex_map:Option<&Value>,face_source:Vec<usize>,frame:&Value,
@@ -59,7 +59,7 @@ impl Piece{
             let rows=source.as_array().filter(|v|v.len()==positions.len()).ok_or("E_INTEGRITY: body source vertex provenance")?;
             rows.iter().map(|value|{b.charge(16,c)?;count(value)}).collect::<Result<Vec<_>>>()?
         }else{(0..positions.len()).collect()};
-        Ok(Self{family,region,source_object_index:ordinal,vertices:positions,faces:incidence,vertex_source,face_source,bare_patch_incidence:None})
+        Ok(Self{family,region,source_object_index:ordinal,vertices:positions,faces:incidence,vertex_source,face_source,bare_patch_incidence:None,partial_face_incidence:None})
     }
 }
 #[derive(Clone,Copy)]
@@ -67,12 +67,68 @@ struct Ref{domain:usize,face:usize}
 fn source_receipt(pieces:&[Piece],face:Ref)->Value{
     let source=&pieces[face.domain];
     json!({"sourceKind":source.family,"sourcePatchIndex":source.source_object_index,"originalRegionSeed":source.region,
-        "sourceFace":source.face_source[face.face],"barePatchIncidence":source.bare_patch_incidence})
+        "sourceFace":source.face_source[face.face],"barePatchIncidence":source.bare_patch_incidence,
+        "actualPartialChartOriginalFaces":source.partial_face_incidence.as_ref().and_then(|v|v.get(face.face))})
 }
 fn source_face_indices(rows:&Value,field:Option<&str>,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
     let rows=rows.as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: exact independent body surface provenance")?;
     b.reserve(u64::try_from(rows.len())?.checked_mul(24).ok_or("E_LIMIT: actual body face provenance")?)?;
     rows.iter().map(|v|{b.charge(16,c)?;count(field.map_or(v,|key|&v[key]))}).collect()
+}
+fn rebind_partial(receipt:&Value,primary:&Value,alternate:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<usize>,Vec<Value>)>{
+    let evidence=&receipt["evidence"];
+    let rows=|value:&Value,key:&str|value.get(key).and_then(Value::as_array).map(Vec::len)
+        .ok_or("E_INTEGRITY: exact measured partial body incidence");
+    let stages=[primary,alternate];
+    let maps=evidence["actualIndependentFaceSources"].as_array().ok_or("E_BINDING: exact partial chart source map")?;
+    let mesh=&evidence["geometry"];
+    let triangles=mesh["triangles"].as_array().ok_or("E_BINDING: exact partial chart triangles")?;
+    if evidence["state"]!="exact-partially-overlapping-measured-surface"||maps.len()!=triangles.len()||triangles.is_empty()
+        ||evidence["originalRegionSeed"]!=primary["priorEquippedRegionSeedFace"]
+        ||evidence["originalRegionSeed"]!=alternate["priorEquippedRegionSeedFace"]
+        ||mesh["frame"]!=primary["geometry"]["frame"]||mesh["frame"]!=alternate["geometry"]["frame"]{
+        return Err("E_BINDING: exact registered merged Character chart identity".into());
+    }
+    let position=|geometry:&Value,index:&Value|->Result<Point>{
+        let id=count(index)?;
+        let value=geometry["vertices"].as_array().and_then(|points|points.get(id)).ok_or("E_BINDING: actual chart triangle position")?;
+        tuple::<3>(value)
+    };
+    let triangle=|geometry:&Value,indices:&Value|->Result<[Point;3]>{
+        let r=indices.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual original chart oriented triangle")?;
+        Ok([position(geometry,&r[0])?,position(geometry,&r[1])?,position(geometry,&r[2])?])
+    };
+    b.reserve(u64::try_from(maps.len())?.checked_mul(384).ok_or("E_LIMIT: actual source location rebind worksets")?)?;
+    let mut ids=Vec::new();let mut result=Vec::new();let mut seen=BTreeSet::new();
+    for (refs,merged) in maps.iter().zip(triangles){
+        b.charge(96,c)?;
+        let refs=refs.as_array().filter(|r|(1..=2).contains(&r.len())).ok_or("E_BINDING: actual independent source chart overlap scope")?;
+        let actual=triangle(mesh,merged)?;
+        for row in refs{
+            b.charge(128,c)?;
+            let side=count(&row["inputChart"])?;
+            let origin=stages.get(side).ok_or("E_BINDING: exact independently retained source side")?;
+            let old=count(&row["actualPatchFace"])?;
+            let face=origin["geometry"]["triangles"].as_array().and_then(|r|r.get(old)).ok_or("E_BINDING: actual original retained face index")?;
+            let expected=triangle(&origin["geometry"],face)?;
+            if !seen.insert((side,old))||row["sourceFitPair"]!=origin["sourceFitPair"]||row["sourceFitBareSha256"]!=origin["sourceFitBareSha256"]
+                ||origin["actualFaceEvidence"].as_array().and_then(|r|r.get(old))!=Some(&row["actualFaceEvidence"])
+                ||!(0..3).any(|i|actual==[expected[i],expected[(i+1)%3],expected[(i+2)%3]]){
+                return Err("E_BINDING: partial body chart face did not carry its exact original oriented verified observations".into());
+            }
+        }
+        let mut bytes=128u64;
+        for row in refs{
+            bytes=bytes.checked_add(crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0)?)
+                 .ok_or("E_LIMIT: retained original chart evidence")?;
+        }
+        b.reserve(bytes)?;
+        ids.push(count(&refs[0]["actualFaceEvidence"]["sourceCandidateFace"])?);
+        result.push(Value::Array(refs.clone()));
+    }
+    let total=rows(&primary["geometry"],"triangles")?.checked_add(rows(&alternate["geometry"],"triangles")?).ok_or("E_LIMIT: actual primary and alternate incidence")?;
+    if seen.len()!=total{return Err("E_BINDING: partial chart lost some independently measured original source faces".into());}
+    Ok((ids,result))
 }
 fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Vec<Piece>>{
     let mut out=Vec::new();let mut vertices=s.vertices;let mut faces=s.faces;
@@ -90,6 +146,17 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&A
         let mut patches=Vec::new();
         b.reserve(u64::try_from(primary.len())?.checked_mul(24).ok_or("E_LIMIT: actual measured native bare body primary references")?)?;
         patches.extend(primary.iter().enumerate().map(|(i,patch)|(patch,Some(i),None)));
+        let mut partial_merges=BTreeMap::new();
+        if let Some(merges)=bare["multiViewSupplement"]["partialExactSupportMerges"].as_array(){
+            for merged in merges{
+                b.charge(32,c)?;b.reserve(128)?;
+                let a=count(&merged["primary"]["primaryPatch"])?;
+                let z=&merged["extension"];
+                if a>=primary.len()||partial_merges.insert(a,(merged,count(&z["chart"])?,count(&z["patch"])?)).is_some(){
+                    return Err("E_BINDING: independently joined chart must have one exact primary input".into());
+                }
+            }
+        }
         let mut reconciliation_ids=BTreeMap::new();
         if let Some(reconciliations)=bare["multiViewSupplement"]["exactSupportReconciliations"].as_array(){
             for (i,record) in reconciliations.iter().enumerate(){
@@ -134,9 +201,24 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&A
         for (i,(patch,primary,alternate)) in patches.into_iter().enumerate(){
             if out.len()>=s.parts{return Err("E_LIMIT: actual independent body source regions".into());}
             b.reserve(512)?;
-            let indices=source_face_indices(&patch["actualFaceEvidence"],Some("sourceCandidateFace"),b,c)?;
-            let mut source=Piece::read("measured-bare-counterpart",i,count(&patch["priorEquippedRegionSeedFace"])?,&patch["geometry"],None,
-                indices,frame,&mut vertices,&mut faces,b,c)?;
+            let mut source=if let Some((receipt,chart,ordinal))=primary.and_then(|at|partial_merges.remove(&at)){
+                let extension=bare["alternateFitCharts"].as_array().and_then(|v|v.get(chart))
+                    .and_then(|v|v["patches"].as_array()).and_then(|v|v.get(ordinal))
+                    .ok_or("E_BINDING: actual measured partial extension input")?;
+                if receipt["primary"]["sourceFitPair"]!=patch["sourceFitPair"]||receipt["primary"]["sourceFitBareSha256"]!=patch["sourceFitBareSha256"]
+                    ||receipt["extension"]["sourceFitPair"]!=extension["sourceFitPair"]
+                    ||receipt["extension"]["sourceFitBareSha256"]!=extension["sourceFitBareSha256"]{
+                    return Err("E_BINDING: exact original registered partial body chart locators".into());
+                }
+                let (indices,observations)=rebind_partial(receipt,patch,extension,b,c)?;
+                let mut piece=Piece::read("measured-bare-counterpart",i,count(&patch["priorEquippedRegionSeedFace"])?,
+                    &receipt["evidence"]["geometry"],None,indices,frame,&mut vertices,&mut faces,b,c)?;
+                piece.partial_face_incidence=Some(observations);piece
+            }else{
+                let indices=source_face_indices(&patch["actualFaceEvidence"],Some("sourceCandidateFace"),b,c)?;
+                Piece::read("measured-bare-counterpart",i,count(&patch["priorEquippedRegionSeedFace"])?,&patch["geometry"],None,
+                    indices,frame,&mut vertices,&mut faces,b,c)?
+            };
             if !patch["sourceFitPair"].is_null(){
                 b.reserve(1024)?;
                 source.bare_patch_incidence=Some(json!({"primaryPatch":primary,"alternateChartAndPatch":alternate,
@@ -435,6 +517,8 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
                 "sourceRegionSeed":source.region,"barePatchIncidence":source.bare_patch_incidence,
                 "sourceVertexIndices":part.vertices.iter().map(|&v|source.vertex_source[v]).collect::<Vec<_>>(),
                 "sourceFaceIndices":part.source_local_faces.iter().map(|&f|source.face_source[f]).collect::<Vec<_>>(),
+                "actualPartialChartOriginalFaces":source.partial_face_incidence.as_ref().map(|map|
+                    part.source_local_faces.iter().map(|f|&map[*f]).collect::<Vec<_>>()),
                 "actualNativeBoundaryEdges":part.boundary}));
         }
         let mut native=if parts.is_empty(){Value::Null}else{json!({"schema":"asterion.character-independent-observed-body-mesh/1",

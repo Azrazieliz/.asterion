@@ -7,9 +7,10 @@ use crate::{native_geometry::{exact_triangle_envelopes,orientation_2d,Bvh},owned
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_bare_near.rs"]mod near_support;
+#[path="owned_character_bare_partial.rs"]mod partial_support;
 
 pub(super) struct Settings{
-    primary:String,alternates:Vec<String>,near_support:Option<near_support::Limits>,supplemental_checks:usize,supplemental_triangles:usize,supplemental_gap:f64,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
+    primary:String,alternates:Vec<String>,near_support:Option<near_support::Limits>,exact_partial_support:bool,supplemental_checks:usize,supplemental_triangles:usize,supplemental_gap:f64,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
     min_check_pixels:usize,min_check_pairs:usize,max_span:f64,max_edge:f64,max_vertex_error:f64,max_disagreement:f64,
 }
 impl Settings {
@@ -37,7 +38,14 @@ impl Settings {
             if alternates.is_empty(){return Err("E_SCOPE: actual separate fit originals for cross-view near support".into());}
             Some(near_support::Limits::read(&scope["crossViewNearSupport"])?)
         };
-        let out=Self{primary:primary.into(),alternates,near_support,supplemental_checks,supplemental_triangles,supplemental_gap,stride:size(&scope["sampleStridePixels"])?,max_rays:size(&scope["maximumWitnessRaysPerView"])?,
+        let exact_partial_support=match scope.get("exactPartialSupport"){
+            Some(v)=>v.as_bool().ok_or("E_TYPE: explicit partial registered body chart authority")?,
+            None=>false,
+        };
+        if exact_partial_support&&(alternates.is_empty()||supplemental_triangles==0){
+            return Err("E_SCOPE: partial chart composition needs independent alternate originals and triangle proof admission".into());
+        }
+        let out=Self{primary:primary.into(),alternates,near_support,exact_partial_support,supplemental_checks,supplemental_triangles,supplemental_gap,stride:size(&scope["sampleStridePixels"])?,max_rays:size(&scope["maximumWitnessRaysPerView"])?,
             max_vertices:size(&scope["maximumCandidateVertices"])?,max_faces:size(&scope["maximumCandidateFaces"])?,
             max_pairs:size(&scope["maximumIntersectionPairs"])?,min_fit_pixels:size(&scope["minimumFitPixelsPerFace"])?,
             min_check_pixels:size(&scope["minimumHeldoutPixelsPerFace"])?,min_check_pairs:size(&scope["minimumHeldoutPairs"])?,
@@ -337,11 +345,12 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
                 charts.push(chart);
             }
             let cross=s.near_support.as_ref().map(|limits|near_support::Context{limits,settings:s,pairs,clouds,regions:&mapping,near,band});
-            let supplemental=select_disjoint_observed(&output["patches"],&charts,s.supplemental_checks,s.supplemental_triangles,s.supplemental_gap,
-                cross.as_ref(),b,c)?;
+            let supplemental=select_supplement(&output["patches"],&charts,s.supplemental_checks,s.supplemental_triangles,s.supplemental_gap,
+                cross.as_ref(),s.exact_partial_support,b,c)?;
             output["alternateFitCharts"]=Value::Array(charts);
             output["multiViewSupplement"]=supplemental;
-            if output["multiViewSupplement"]["patches"].as_array().is_some_and(|v|!v.is_empty()){
+            if output["multiViewSupplement"]["patches"].as_array().is_some_and(|v|!v.is_empty())
+                ||output["multiViewSupplement"]["partialExactSupportMerges"].as_array().is_some_and(|v|!v.is_empty()){
                 output["state"]=json!("independently-supported-editable-open-bare-body-counterpart");
             }
         }
@@ -559,8 +568,13 @@ fn exact_support_correspondence(one:&ExactPatch<'_>,representative:&ExactPatch<'
 fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,maximum_triangles:usize,gap:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     select_disjoint_observed(primary,alternate,maximum,maximum_triangles,gap,None,b,c)
 }
+#[cfg(test)]
 fn select_disjoint_observed(primary:&Value,alternate:&[Value],maximum:usize,maximum_triangles:usize,gap:f64,
     cross:Option<&near_support::Context<'_,'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    select_supplement(primary,alternate,maximum,maximum_triangles,gap,cross,false,b,c)
+}
+fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_triangles:usize,gap:f64,
+    cross:Option<&near_support::Context<'_,'_>>,exact_partial_support:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let mut candidates=Vec::new();
         let mut envelope=Vec::new();
@@ -661,11 +675,60 @@ fn select_disjoint_observed(primary:&Value,alternate:&[Value],maximum:usize,maxi
                 }
             }
         }
-        let mut retained=Vec::new();let mut rejected=Vec::new();let mut comparisons=0usize;let mut triangles=0usize;
+        // A primary view can be extended exactly by one independently
+        // admitted partial chart. If another active chart intersects either
+        // evidence envelope, keep all raw alternatives rather than selecting
+        // a convenient pair or welding through an uncertain collection.
+        let mut partial=Vec::new();
+        let mut partial_comparisons=0usize;
+        let mut triangles=0usize;
+        'merge_pairs:for a in 0..if exact_partial_support{fixed}else{0}{
+            if aliases.contains_key(&a)||representative[a]!=a{continue;}
+            let Some(first)=&proofs[a]else{continue;};
+            for z in fixed..envelope.len(){
+                b.charge(16,c)?;
+                if partial_comparisons==maximum||triangles==maximum_triangles{break 'merge_pairs;}
+                partial_comparisons+=1;
+                if aliases.contains_key(&z)||representative[z]!=z||separated_axis(envelope[a].1,envelope[z].1,gap){continue;}
+                let Some(second)=&proofs[z]else{continue;};
+                if first.frame!=second.frame||first.region!=second.region||first.root==second.root||first.media==second.media{continue;}
+                let mut shared=0usize;
+                for face in first.face_ids.keys(){
+                    b.charge(24,c)?;
+                    if second.face_ids.contains_key(face){shared+=1;}
+                }
+                if shared==0||shared>=second.face_ids.len(){continue;}
+                let mut unique=true;
+                for (other,&(_,bounds)) in envelope.iter().enumerate(){
+                    if other==a||other==z{continue;}
+                    if partial_comparisons==maximum{break 'merge_pairs;}
+                    partial_comparisons+=1;b.charge(24,c)?;
+                    if !separated_axis(bounds,envelope[a].1,gap)||!separated_axis(bounds,envelope[z].1,gap){unique=false;break;}
+                }
+                if !unique{continue;}
+                // Spend the full reserved pair allowance on unsuccessful
+                // proof instead of assuming partial predicate work refunded.
+                let count=first.oriented.len().checked_add(second.oriented.len()).ok_or("E_LIMIT: exact partial chart face count")?;
+                let possible=count.checked_mul(count.saturating_sub(1)).ok_or("E_LIMIT: exact partial chart pair allowance")?/2;
+                let admitted=(maximum_triangles-triangles).min(possible.max(1));
+                let proof=partial_support::stitch(first,second,envelope[a].0,envelope[z].0,admitted,b,c)?;
+                let charged=proof.as_ref().and_then(|v|v["actualSurfacePairsInspected"].as_u64())
+                    .and_then(|n|usize::try_from(n).ok()).unwrap_or(admitted);
+                triangles=triangles.checked_add(charged).filter(|n|*n<=maximum_triangles).ok_or("E_LIMIT: exact joined counterpart total proof allowance")?;
+                if let Some(proof)=proof{
+                    b.reserve(1024)?;
+                    representative[z]=a;
+                    partial.push(json!({"primary":locator(a),"extension":locator(z),"evidence":proof}));
+                    break;
+                }
+            }
+        }
+        let mut retained=Vec::new();let mut rejected=Vec::new();let mut comparisons=partial_comparisons;
         let exhausted=|comparisons:usize,triangles:usize|json!({"state":"unresolved-incomplete-supplemental-spatial-verification",
             "patches":[],"comparisons":comparisons,"trianglePairsInspected":triangles,"exactSupportReconciliations":exact_reconciliations,
             "crossVerifiedNearSupportReconciliations":near_reconciliations,"crossNearPairEnumerationIncomplete":near_exhausted,
-            "allAlternateChartsRetained":true,"overlappingGeometryMerged":false});
+            "partialExactSupportMerges":partial,"partialSharedOriginalFacesCoalesced":!partial.is_empty(),
+            "allAlternateChartsRetained":true,"overlappingGeometryMerged":!partial.is_empty()});
         for i in 0..candidates.len(){
             let full=fixed+i;
             if representative[full]!=full{continue;}
@@ -699,7 +762,8 @@ fn select_disjoint_observed(primary:&Value,alternate:&[Value],maximum:usize,maxi
             "trianglePairsInspected":triangles,"exactSupportReconciliations":exact_reconciliations,
             "crossVerifiedNearSupportReconciliations":near_reconciliations,"crossNearPairEnumerationIncomplete":near_exhausted,
             "crossNearPatchPairsInspected":near_patch_checks,"crossNearVertexPairsInspected":near_vertex_checks,
-            "allAlternateChartsRetained":true,"overlappingGeometryMerged":false}))
+            "partialExactSupportMerges":partial,"partialSharedOriginalFacesCoalesced":!partial.is_empty(),
+            "allAlternateChartsRetained":true,"overlappingGeometryMerged":!partial.is_empty()}))
     }).and_then(|result|{
         let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(bytes)?;Ok(result)
@@ -724,6 +788,37 @@ mod tests{
         value["sourceFitBareSha256"]=json!(media.to_string().repeat(64));
         value["actualFaceEvidence"]=json!([{"fitRayComparisons":8,"independentHeldoutPairs":1}]);
         value
+    }
+    #[test]
+    fn exact_partial_bare_chart_extends_actual_native_body_and_retains_each_original_face(){
+        let mut a=verified_patch(0.,2,"primary",'a',false);
+        a["actualFaceEvidence"][0]["sourceCandidateFace"]=json!(7);
+        let mut extension=verified_patch(0.,2,"alternate",'b',false);
+        extension["geometry"]["vertices"].as_array_mut().unwrap().push(json!([0.5,1.0,1.0]));
+        extension["actualSourceVertexRays"].as_array_mut().unwrap().push(json!({"worldCoordinateL1UncertaintyMetres":0.001}));
+        extension["geometry"]["triangles"]=json!([[0,1,2],[1,3,2]]);
+        extension["actualFaceEvidence"]=json!([{"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":9},
+            {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":12}]);
+        let primary=json!([a]);let alternate=[json!({"sourceFitPair":"alternate","sourceFitBareSha256":"b".repeat(64),"patches":[extension]})];
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let support=select_supplement(&primary,&alternate,64,32,0.001,None,true,&mut b,&c).unwrap();
+        let proof=&support["partialExactSupportMerges"][0]["evidence"];
+        assert_eq!(proof["actualUniqueExtensionFaces"],1);
+        assert_eq!(proof["exactSharedOrientedFaces"],1);
+        assert_eq!(proof["actualIndependentFaceSources"][0].as_array().unwrap().len(),2);
+        let observed=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":primary,
+            "alternateFitCharts":alternate,"multiViewSupplement":support});
+        let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
+            "maximumSourceVertices":32,"maximumSourceFaces":32,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
+            "maximumConflictPairs":16});
+        let body=super::super::super::independent_body::compose(&json!([]),&observed,&json!({"frame":"body"}),
+            &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
+        assert_eq!(body["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),2);
+        assert_eq!(body["partSourceEvidence"][0]["actualPartialChartOriginalFaces"][1][0]["sourceFitPair"],"alternate");
+        let competitor=[alternate[0].clone(),json!({"sourceFitPair":"third","sourceFitBareSha256":"c".repeat(64),
+            "patches":[verified_patch(0.25,2,"third",'c',false)]})];
+        let doubtful=select_supplement(&primary,&competitor,64,32,0.001,None,true,&mut b,&c).unwrap();
+        assert_eq!(doubtful["partialExactSupportMerges"],json!([]));
     }
     #[test]
     fn exact_renumbering_keeps_one_body_patch_and_retains_independent_geometry_correspondence(){

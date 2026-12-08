@@ -180,7 +180,7 @@ mod tests{
                 (p,BareRay{source_face:0,bare:if disagree&&view==1&&inside{[0.989,0.99]}else{depth}})
             }).collect::<BareRays>()
         });
-        let s=Settings{primary:"fit-first".into(),alternates:vec!["fit-second".into()],near_support:None,
+        let s=Settings{primary:"fit-first".into(),alternates:vec!["fit-second".into()],near_support:None,exact_partial_support:false,
             supplemental_checks:32,supplemental_triangles:32,supplemental_gap:0.0001,stride:4,max_rays:4000,max_vertices:128,max_faces:128,
             max_pairs:256,min_fit_pixels:2,min_check_pixels:1,min_check_pairs:1,max_span:0.01,max_edge:1.,max_vertex_error:0.01,max_disagreement:0.002};
         let limits=Limits{patch_pairs:8,vertex_pairs:64,max:0.002};

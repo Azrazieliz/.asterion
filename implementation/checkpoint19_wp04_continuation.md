@@ -2228,6 +2228,18 @@ continuation. No other branch is merged or changed.
   refinement order. Multiple corrective stages, nonlinear interior laws
   and continuous pose-space verification remain open.
 
+- K01 opt-in `exactPartialSupport` now combines a measured bare-body
+  primary chart with a genuinely extending independent alternate when
+  same-region original triangles overlap with exact oriented incidence.
+  It retains shared faces once and unchanged original extension faces,
+  independently checks the complete open manifold and exact surface
+  intersections, and binds each output face back to the original chart
+  records from the actual body composition. A third competing envelope,
+  reversed original face, unresolved topology, or exhausted proof
+  cannot produce a merge. Per-face source uncertainty and both raw
+  charts remain available. Arbitrary differing tessellations, near
+  partial overlaps, and ambiguous multiway assemblies remain open.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

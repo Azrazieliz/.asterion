@@ -249,7 +249,7 @@ mod tests{
     use super::*;
     fn patch(family:&'static str,region:usize,points:[Point;3])->Piece{
         Piece{family,region,source_object_index:region,vertices:points.into(),faces:vec![[0,1,2]],
-            vertex_source:vec![0,1,2],face_source:vec![region],bare_patch_incidence:None}
+            vertex_source:vec![0,1,2],face_source:vec![region],bare_patch_incidence:None,partial_face_incidence:None}
     }
     fn check(pieces:&[Piece])->Value{
         assemble(pieces,&json!("world"),&json!({"characterForm":"example"}),&json!({"maximumSeamEdges":16,"maximumVerificationPairs":64}),
