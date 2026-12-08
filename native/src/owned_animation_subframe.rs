@@ -149,6 +149,128 @@ impl Error{
     fn value(&self,total:f64)->Value{json!({"rms":(self.sum/total).sqrt(),"maximum":self.maximum})}
     fn within(&self,total:f64,rms:f64,max:f64)->bool{(self.sum/total).sqrt()<=rms&&self.maximum<=max}
 }
+fn linear_premultiplied(bytes:&[u8],at:usize,linear:&[f64;256])->[f64;4]{
+    let a=f64::from(bytes[at+3])/255.;
+    std::array::from_fn(|i|if i==3{a}else{a*linear[usize::from(bytes[at+i])]})
+}
+fn exact_time(value:&Value)->Result<(u128,u128)>{
+    let n=u128::from(value["numerator"].as_u64().ok_or("E_CLOCK: exact unsigned observation numerator")?);
+    let d=u128::from(value["denominator"].as_u64().ok_or("E_CLOCK: exact unsigned observation denominator")?);
+    if d==0||value.as_object().is_none_or(|v|v.len()!=2){return Err("E_CLOCK: exact native retained rate witness time".into());}
+    Ok((n,d))
+}
+fn stencils(witness:&[RgbaImage;5],h:f64,b:&mut Budget,c:&AtomicBool)->Result<(Error,Error,Error,Error)>{
+    if !h.is_finite()||h<=0.{return Err("E_CLOCK: positive retained animation interval seconds".into());}
+    b.reserve(4096)?;b.charge(32768,c)?;
+    let linear=std::array::from_fn(|i|{let s=i as f64/255.;if s<=0.04045{s/12.92}else{((s+0.055)/1.055).powf(2.4)}});
+    let mut cross=Error::default();let mut scale=Error::default();
+    let mut left_speed=Error::default();let mut right_speed=Error::default();
+    let area=witness[2].as_raw().len()/4;
+    for i in 0..area{
+        if i%1024==0{b.charge(scaled((area-i).min(1024),512)?,c)?;}
+        let [aa,a,m,z,zz]=witness.each_ref().map(|pixels|linear_premultiplied(pixels.as_raw(),i*4,&linear));
+        let left=std::array::from_fn(|k|(m[k]-a[k])/h);let right=std::array::from_fn(|k|(z[k]-m[k])/h);
+        let left_wide=std::array::from_fn(|k|(m[k]-aa[k])/(2.*h));
+        let right_wide=std::array::from_fn(|k|(zz[k]-m[k])/(2.*h));
+        let left_quadratic=std::array::from_fn(|k|2.*left[k]-left_wide[k]);
+        let right_quadratic=std::array::from_fn(|k|2.*right[k]-right_wide[k]);
+        cross.observe(left,right);cross.observe(left_quadratic,right_quadratic);
+        scale.observe(left,left_wide);scale.observe(right,right_wide);
+        left_speed.observe(left,[0.;4]);right_speed.observe(right,[0.;4]);
+    }
+    b.release(4096);Ok((cross,scale,left_speed,right_speed))
+}
+
+/// Read the exact five artifacts already retained for assembly, not newly
+/// synthesized seam samples. Observed slopes are visible linear-light rates
+/// of the discrete playback candidate, not velocities of physical objects.
+pub(crate) fn observe_repeat(p:&Value,input:&Value,binding:&crate::operative::tasks::TaskReadBinding,
+    b:&mut Budget,host:&mut crate::operative::Budget<'_>,c:&AtomicBool)->Result<Value>{
+    let before=b.live_bytes;
+    let old_host=host.limits.memory_bytes;
+    let old_work=host.limits.work;
+    let result=(||->Result<Value>{
+        b.charge(1,c)?;
+        let (_,_,h,w)=dims(p)?;
+        let policy=&p["repeatPolicy"];
+        let max_rms=finite(&policy["maximumCrossCutRateRms"])?;let max_abs=finite(&policy["maximumCrossCutRateAbsolute"])?;
+        let scale_rms=finite(&policy["maximumScaleRateRms"])?;let scale_abs=finite(&policy["maximumScaleRateAbsolute"])?;
+        let activity=finite(&policy["minimumInwardActivityRms"])?;
+        if max_rms<0.||max_rms>max_abs||scale_rms<0.||scale_rms>scale_abs||activity<=0.{
+            return Err("E_RANGE: independently enrolled cross-cut linear-light rate bounds".into());
+        }
+        let manifest=input["frames"].as_array().filter(|v|v.len()==5).ok_or("E_SHAPE: five existing retained phase-cut PNGs")?;
+        let total=extent(&input["frameCount"])?;let subdivisions=extent(&input["subdivisions"])?;
+        if subdivisions<3||subdivisions>extent(&p["maximumSubframeDenominator"])?
+            ||total<subdivisions.checked_mul(3).ok_or("E_LIMIT: retained denser phase clock")?
+            ||total%subdivisions!=0||total>extent(&p["maximumFrames"])?{
+            return Err("E_CLOCK: distinct inward subframes on both sides of the actual cut".into());
+        }
+        let [left_far,left_near,center,right_near,right_far]=[total-2,total-1,0,1,2];
+        let indexes=[left_far,left_near,center,right_near,right_far];
+        let (dn,dd)=exact_time(&input["delay"])?;
+        if dn==0{return Err("E_CLOCK: observed denser phase delay is positive".into());}
+        let cap=extent(&p["maximumEncodedFrameBytes"])?;
+        let dimensions=(u32::try_from(w)?,u32::try_from(h)?);
+        let area=count(w,h)?;
+        b.reserve(8192)?;
+        let mut frames=Vec::new();frames.try_reserve_exact(5)?;
+        let mut fingerprints=Vec::new();fingerprints.try_reserve_exact(5)?;
+        for (row,index) in manifest.iter().zip(indexes){
+            let (n,d)=exact_time(&row["time"])?;let (width_n,width_d)=exact_time(&row["duration"])?;
+            let time_left=dd.checked_mul(n).ok_or("E_CLOCK: actual retained frame time cross-product")?;
+            let time_right=dn.checked_mul(d).and_then(|v|v.checked_mul(index as u128)).ok_or("E_CLOCK: actual retained frame index time")?;
+            if extent(&row["index"])?!=index||time_left!=time_right||width_n*dd!=dn*width_d{
+                return Err("E_CLOCK: actual cut frame index and equal rational delays are not the emitted lattice".into());
+            }
+            let handle=&row["retained"];let captured=binding.actual_handle(handle)?;
+            if captured.media_type!="image/png"||captured.bytes==0||captured.bytes>u64::try_from(cap)?||row["sha256"]!=captured.sha256{
+                return Err("E_BINDING: cut witness hash and media type must name its actual captured output".into());
+            }
+            // Journal read scratch and earlier decoded PNGs overlap in RAM.
+            host.limits.memory_bytes=b.max_bytes.checked_sub(b.live_bytes).ok_or("E_RESOURCE_EXHAUSTED: phase-cut retained PNGs")?;
+            host.limits.work=old_work.checked_sub(b.work).ok_or("E_RESOURCE_EXHAUSTED: already observed phase-cut work")?;
+            let raw=binding.read(handle["artifact"].as_str().ok_or("E_TYPE: captured phase-cut artifact")?,
+                0,captured.bytes,host)?;
+            host.limits.work=old_work;
+            b.max_work=old_work.saturating_sub(host.work);
+            let compressed=u64::try_from(raw.capacity())?.checked_add(128).ok_or("E_LIMIT: retained phase-cut PNG allocation")?;
+            b.reserve(compressed)?;
+            if raw.len()as u64!=captured.bytes||digest(&raw,b,c)?!=captured.sha256{
+                return Err("E_INTEGRITY: actual task spool cut witness PNG changed".into());
+            }
+            crate::owned_animation_phase_replay::admit_authored_png(&raw,dimensions.0,dimensions.1,b,c)?;
+            let frame=crate::owned_video::decode_image(&raw,image::ImageFormat::Png,area,area,Some(dimensions),b,c)?;
+            if frame.dimensions()!=dimensions||frame.as_raw().len()!=count(area,4)?{
+                return Err("E_SHAPE: actual phase-cut PNG does not cover the expected canvas".into());
+            }
+            // The decoder keeps the decoded logical pixel extent charged.
+            // Reserve capacity slack and each retained vector header too.
+            drop(raw);b.release(compressed);
+            b.reserve(u64::try_from(frame.as_raw().capacity().saturating_sub(frame.as_raw().len()))?
+                .checked_add(256).ok_or("E_LIMIT: retained phase-cut decoded PNG memory")?)?;
+            frames.push(frame);fingerprints.push(row["sha256"].clone());
+        }
+        if input["anchorSha256"]!=fingerprints[2]||input["incomingEndpointSha256"]!=fingerprints[2]
+            ||input["outgoingEndpointSha256"]!=fingerprints[2]{
+            return Err("E_BINDING: exact independently replayed incoming, outgoing and retained cut anchor PNGs must agree".into());
+        }
+        let images=<&[RgbaImage;5]>::try_from(frames.as_slice()).map_err(|_|"E_SHAPE: five decoded phase-cut observations")?;
+        let step=dn as f64/dd as f64;
+        let (cross,scale,left,right)=stencils(images,step,b,c)?;
+        let size=count(area,4)? as f64;
+        let active=(left.sum/size).sqrt()>=activity&&(right.sum/size).sqrt()>=activity;
+        let agrees=cross.within(size*2.,max_rms,max_abs)&&scale.within(size*2.,scale_rms,scale_abs);
+        Ok(json!({"schema":"asterion.planar-learned-sampled-cut/1","passed":active&&agrees,
+            "state":if !active{"unresolved-inward-visible-motion"}else if !agrees{"unresolved-sampled-cut-rates"}else{"bounded-sampled-visible-cut-rates"},
+            "indexes":indexes,"frameDigests":fingerprints,"exactStep":input["delay"],"twoInwardScales":true,
+            "linearLightUnit":"premultiplied-linear-RGBA-per-second","cutRateDisagreement":cross.value(size*2.),
+            "scaleRateDisagreement":scale.value(size*2.),"leftInwardRate":left.value(size),"rightInwardRate":right.value(size),
+            "exactDecodedAnchorAgreement":true,"continuousLearnedTrajectoryProved":false}))
+    })();
+    b.live_bytes=before;host.limits.memory_bytes=old_host;host.limits.work=old_work;
+    if result.is_ok(){b.reserve(8192)?;}result
+}
 pub(crate) fn observe_boundary(p:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let before=b.live_bytes;
     let result=(||->Result<Value>{
@@ -281,6 +403,25 @@ mod tests{
         let bytes=crate::owned_codec::png(&rgba,1,1)?;
         let hash=digest(&bytes,b,c)?;
         Ok(json!({"sha256":hash,"mime":"image/png","bytes":{"nativeBytes":bytes}}))
+    }
+    #[test]
+    fn cut_rates_use_two_inward_scales_and_refuse_reversal_or_static_padding()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let pictures=|alpha:[u8;5]|alpha.map(|a|RgbaImage::from_pixel(1,1,image::Rgba([255,255,255,a])));
+        // Premultiplied white is the encoded alpha level after linearization.
+        // Manually calculated physical rate is 16 alpha codes per 0.1 s.
+        let expected=16./255./0.1;
+        let (cross,scale,left,right)=stencils(&pictures([64,80,96,112,128]),0.1,&mut b,&c)?;
+        assert!(cross.within(8.,1e-12,1e-12)&&scale.within(8.,1e-12,1e-12));
+        assert!(((left.sum/4.).sqrt()-expected).abs()<1e-12&&((right.sum/4.).sqrt()-expected).abs()<1e-12);
+        let (cross,_,_,_)=stencils(&pictures([64,80,96,80,64]),0.1,&mut b,&c)?;
+        assert!(!cross.within(8.,0.1,0.2));
+        let (cross,scale,left,right)=stencils(&pictures([96;5]),0.1,&mut b,&c)?;
+        assert!(cross.within(8.,0.,0.)&&scale.within(8.,0.,0.)&&left.sum==0.&&right.sum==0.);
+        let (_,scale,_,_)=stencils(&pictures([60,80,96,112,150]),0.1,&mut b,&c)?;
+        assert!(!scale.within(8.,0.05,0.1));
+        assert!(exact_time(&json!({"numerator":1,"denominator":0})).is_err());
+        Ok(())
     }
     #[test]
     fn exact_noise_anchors_and_frozen_pair_produce_a_real_intermediate_state()->Result<()>{

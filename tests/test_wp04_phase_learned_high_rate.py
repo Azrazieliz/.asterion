@@ -2,7 +2,9 @@
 from copy import deepcopy
 from fractions import Fraction
 from hashlib import file_digest, sha256
+import io
 import json
+import math
 import os
 from pathlib import Path
 import struct
@@ -28,6 +30,7 @@ def intact_still_pngs(apng):
         size = struct.unpack_from(">I",apng,offset)[0]
         tag = bytes(apng[offset+4:offset+8])
         body = bytes(apng[offset+8:offset+8+size])
+        assert struct.unpack_from(">I",apng,offset+8+size)[0] == zlib.crc32(tag+body)&0xffffffff
         if tag==b"IHDR":
             header=body
         elif tag==b"sRGB":
@@ -46,6 +49,37 @@ def intact_still_pngs(apng):
             current.append(body[4:])
         offset+=size+12
     return control, decoded
+
+
+def independent_cut_rates(final_apng, indexes, delay):
+    from PIL import Image
+    with Image.open(io.BytesIO(final_apng)) as image:
+        rows = []
+        for index in indexes:
+            image.seek(index)
+            rows.append(image.convert("RGBA").tobytes())
+    def linear(rgb):
+        x = rgb/255
+        return x/12.92 if x <= 0.04045 else ((x+0.055)/1.055)**2.4
+    def components(image, index):
+        red, green, blue, alpha = image[index:index+4]
+        a = alpha/255
+        return a*linear(red),a*linear(green),a*linear(blue),a
+    def metrics(entries):
+        return {"rms":math.sqrt(math.fsum(x*x for x in entries)/len(entries)),"maximum":max(map(abs,entries))}
+    cross,scale,lates,early = [],[],[],[]
+    for offset in range(0,len(rows[2]),4):
+        for aa,a,m,z,zz in zip(*(components(row,offset) for row in rows),strict=True):
+            left = (m-a)/delay
+            right = (z-m)/delay
+            left_wide = (m-aa)/(2*delay)
+            right_wide = (zz-m)/(2*delay)
+            cross.extend((left-right,(2*left-left_wide)-(2*right-right_wide)))
+            scale.extend((left-left_wide,right-right_wide))
+            early.append(left)
+            lates.append(right)
+    return {"cutRateDisagreement":metrics(cross),"scaleRateDisagreement":metrics(scale),
+        "leftInwardRate":metrics(early),"rightInwardRate":metrics(lates)}
 
 
 def test_native_high_rate_task_reuses_one_verified_boundary_and_streams_exact_original_keys():
@@ -69,6 +103,7 @@ def test_native_high_rate_task_reuses_one_verified_boundary_and_streams_exact_or
     candidate = case["candidate"]
     with library.open(candidate["package"], **candidate["openOptions"]) as session:
         originals = _value(session,candidate,"/payload/phaseRasterReplay")
+        original_cut = _value(session,candidate,"/payload/standalonePhaseCandidate")["sampledCyclicCut"]
     task_spec = deepcopy(case["taskSpecification"])
     task = task_spec["id"]
     request = task_spec["request"]
@@ -78,13 +113,20 @@ def test_native_high_rate_task_reuses_one_verified_boundary_and_streams_exact_or
     subdivisions = request["subdivisions"]
     old_count = originals["frameCount"]
     expected = old_count * subdivisions
+    expected_plays = case.get("expectedPlaybackPlays",1)
+    witness_stages = case.get("expectedRepeatQualificationStages",6 if expected_plays == 0 else 0)
+    assert expected_plays in (0,1)
+    assert 0 <= witness_stages <= 6
+    if witness_stages or expected_plays == 0:
+        assert request["playback"] == "repeat-if-proved" and witness_stages
+    final_stage_cursor = expected + 1 + witness_stages
 
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"], prefix="wp04-learned-high-rate-") as directory:
         host = {**case["hostOptions"], "journal": str(Path(directory) / "journal")}
         library.task({**host, "operation": "submit", "spec": task_spec})
         current, committed = [], []
         active = None
-        for cursor in range(expected+2):
+        for cursor in range(final_stage_cursor+1):
             with library.open(executable, **case["openOptions"]) as session:
                 for clip in case["clipRequests"]:
                     assert clip["method"] == "clipAttach"
@@ -94,16 +136,30 @@ def test_native_high_rate_task_reuses_one_verified_boundary_and_streams_exact_or
             snapshot = observed["checkpoint"]
             state = snapshot["native_state"]
             stage_number = observed["task"]["stage"]
-            if cursor == expected+1:
+            if cursor == final_stage_cursor:
                 assert observed["task"]["status"] == "completed"
                 break
             assert observed["task"]["status"] == "queued"
-            assert state["completedFrames"] == cursor and not state["outputs"]
+            frame_cursor = min(expected,cursor)
+            assert state["completedFrames"] == frame_cursor and not state["outputs"]
             frontier = snapshot["continuation"]
             assert frontier["schema"] == "asterion.planar-learned-high-rate-state/1"
             assert frontier["frames"][:len(current)] == current
-            assert len(frontier["frames"]) == cursor
-            if cursor:
+            assert len(frontier["frames"]) == frame_cursor
+            if cursor > expected:
+                cut_stage = cursor-expected
+                assert len(frontier["repeatProjections"]) <= min(5,cut_stage)
+                if cut_stage == witness_stages:
+                    witness = frontier["repeatObservation"]
+                    assert witness["passed"] == (expected_plays == 0)
+                    assert witness["state"] == case["expectedRepeatWitnessState"]
+                    library.task({**host, "operation": "pause", "task": task, "reason": {"fixture":"after-retained-repeat-observation"}})
+                    assert library.task({**host, "operation": "state", "task": task})["checkpoint"] == snapshot
+                    library.task({**host, "operation": "resume", "task": task})
+                else:
+                    assert frontier["repeatObservation"] is None
+                    assert len(frontier["repeatProjections"]) == cut_stage
+            elif cursor:
                 row = frontier["frames"][-1]
                 index = cursor-1
                 assert row["index"] == index
@@ -136,7 +192,9 @@ def test_native_high_rate_task_reuses_one_verified_boundary_and_streams_exact_or
         construction = next(row["payload"] for row in state["objects"] if row["id"] == state["construction"])
         assert construction["frameJournal"] == current
         assert construction["continuousLearnedTrajectoryProved"] is False
-        assert construction["conventionalEncoding"]["plays"] == 1
+        assert construction["conventionalEncoding"]["plays"] == expected_plays
+        if witness_stages:
+            assert construction["repeatQualification"] == witness
         artifact = next(row for row in state["artifacts"] if row["filename"].endswith(".apng"))
         query = {**host, "task":task, "artifact":artifact["taskArtifactName"],"stage":stage_number}
         info = library.task({**query, "operation":"artifactInfo"})
@@ -149,7 +207,34 @@ def test_native_high_rate_task_reuses_one_verified_boundary_and_streams_exact_or
         delays = read_apng_clock(octets)
         (declared,plays), exact_frames = intact_still_pngs(octets)
         assert declared == len(delays) == len(exact_frames) == expected
-        assert plays == 1
+        assert plays == expected_plays
         assert exact_frames == [row["sha256"] for row in current]
         assert all(t == fraction(originals["delay"])/subdivisions for t in delays)
         assert sum(delays) == fraction(originals["period"])
+        if expected_plays == 0:
+            measurement = witness["measured"]
+            indexes=[expected-2,expected-1,0,1,2]
+            assert witness["signedCut"]["authority"] == original_cut["phaseAuthority"]
+            assert witness["signedCut"]["terminalWindowOrigin"] == original_cut["terminalOrigin"]
+            assert witness["signedCut"]["firstWindow"] == original_cut["entryWindow"]
+            assert witness["signedCut"]["lastWindow"] == original_cut["exitWindow"]
+            assert witness["exactAllWindowAnchorPngs"] is True
+            assert len(set(witness["inwardPhaseFeatureDigests"])) == 4
+            assert measurement["indexes"] == indexes
+            assert measurement["frameDigests"] == [exact_frames[i] for i in indexes]
+            assert measurement["continuousLearnedTrajectoryProved"] is False
+            phase_projections = witness["crossWindowProjections"]
+            assert [row["index"] for row in phase_projections] == indexes
+            assert [row["renderedSha256"] for row in phase_projections] == [exact_frames[i] for i in indexes]
+            assert [fraction(row["offset"]) for row in phase_projections] == [
+                Fraction(subdivisions-2,subdivisions),Fraction(subdivisions-1,subdivisions),Fraction(0),
+                Fraction(1,subdivisions),Fraction(2,subdivisions)]
+            assert len({row["phaseFeatureDigest"] for row in phase_projections}) == 5
+            assert {row["origin"] for row in phase_projections} == {original_cut["terminalOrigin"]}
+            for i in range(0,expected,subdivisions):
+                endpoints=current[i]["observation"]
+                assert endpoints["learnedLeftSha256"] == exact_frames[i]
+                assert endpoints["learnedRightSha256"] == exact_frames[(i+subdivisions)%expected]
+            for key, observed in independent_cut_rates(octets,indexes,float(delays[0])).items():
+                for measure,value in observed.items():
+                    assert math.isclose(value,measurement[key][measure],rel_tol=1e-10,abs_tol=1e-10)

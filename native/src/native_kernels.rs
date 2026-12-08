@@ -158,6 +158,16 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         let result=crate::owned_animation_subframe::spool(program,&q["inputs"],task,source.namespace(),source.revision(),budget);
         budget.limits.memory_bytes=memory;return result;
     }
+    if q["kernel"]=="media.encode"&&program["schema"]=="asterion.planar-learned-subframe-kernel/1"
+        &&program["layout"]=="animation-phase-high-rate-repeat-observer"{
+        let task=task.ok_or("E_PERMISSION: learned repeat observation requires actual authenticated retained output frames")?;
+        if !task.owned_by(source.namespace(),source.revision()){
+            return Err("E_PERMISSION: repeat observation requires the actual producing task owner".into());
+        }
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_animation_subframe::observe_repeat(program,&q["inputs"],task,&mut numeric,budget,cancelled);
+        budget.limits.memory_bytes=memory;return result;
+    }
     if q["kernel"]=="media.encode"&&program["layout"]=="animation-frames"{
         let task=task.ok_or("E_PERMISSION: streaming animation requires the captured authenticated task frames")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;

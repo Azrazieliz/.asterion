@@ -3,12 +3,13 @@
 Every original PNG remains byte-identical on the denser clock. Each interval
 gets a separate proof from the actual learned left and shifted right, and only
 then may actual conditioned interior PNGs enter the authenticated task spool.
-No unverified window, synthetic bridge, or repeat eligibility is published.
+Separately enrolled APNG repeat is limited to the exact observed lattice.
 """
 from __future__ import annotations
 
 from ..knowledge_providers import At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R, Require, T, V, Z
 from .animation_exports import exact_ugoira_clock
+from .animation_phase_repeat_native import signed_cut_function
 from .animation_phase_subframe_native import subframe_functions
 from .contracts import OwnedFault
 from .production_native import native_invocation, native_result, scoped_request, uuid_functions
@@ -27,6 +28,7 @@ def high_rate_program(namespace,plan,operations):
     _,height,width=plan["extent"]
     cap=plan["high_rate_maximum_frames"]
     policy=plan["subframe_capability"]["policy"]
+    repeat_policy=plan.get("learned_repeat_qualification")
     sub=lambda name,*args:Call("subframe."+name,*args)
     own=lambda name,*args:Call("phaseRate."+name,*args)
     define=lambda name,args,body:functions.update({"phaseRate."+name:{"parameters":args,"body":body}})
@@ -46,6 +48,8 @@ def high_rate_program(namespace,plan,operations):
     formats=C(["apng","mov","ugoira"])
     mo=Q("eq",fmt,C("mov"))
     ug=Q("eq",fmt,C("ugoira"))
+    requested_playback=T(Q("eq",G(request,"/playback",C(None)),C(None)),C("once"),G(request,"/playback"))
+    want_repeat=Q("eq",requested_playback,C("repeat-if-proved"))
     clock_bound=T(mo,C(2**32-1),C(65535))
     signed_desc=lambda d:digest("owned-E04-learned-high-rate-signed-source-descriptor/v1",d)
     frozen=G(state,"/frozen")
@@ -67,6 +71,13 @@ def high_rate_program(namespace,plan,operations):
             Q("le",G(request,"/subdivisions"),Z("div",C(cap),n))),
             G(request,"/subdivisions"),"actual-enrolled-output-frames-and-denser-fractional-phase-lattice")),
         ("frames",Z("mul",n,V("n"))),
+        ("playback",Require(Q("in",requested_playback,C(["once","repeat-if-proved"])),requested_playback,
+            "explicit-one-pass-or-enrolled-sampled-repeat")),
+        ("repeat",T(want_repeat,
+            T(C(repeat_policy is None),R(passed=C(False),state=C("no-independent-repeat-enrollment")),
+                T(Q("ne",fmt,C("apng")),R(passed=C(False),state=C("format-only-supports-one-pass")),
+                    T(Q("lt",V("n"),C(3)),R(passed=C(False),state=C("need-two-inward-learned-subframes-per-side")),C(None)))),
+            R(passed=C(False),state=C("one-pass-requested")))),
         ("delay",divide(G(V("opened"),"/descriptor/delay"),V("n"))),
         ("clock",Require(Both(Q("in",fmt,formats),Q("gt",G(V("delay"),"/numerator"),C(0)),
             Q("eq",{"op":"rational","value":V("delay"),"scale":V("frames")},
@@ -76,7 +87,8 @@ def high_rate_program(namespace,plan,operations):
             V("delay"),"exact-denser-frame-delay-needs-native-conventional-clock-support")),
     ],R(schema=C(SCHEMA),scope=scope,subdivisions=V("n"),originalFrameCount=n,frameCount=V("frames"),
         delay=V("clock"),frozen=R(pin=G(V("opened"),"/pin"),frames=G(V("opened"),"/frames"),windows=G(V("opened"),"/windows")),
-        descriptorDigest=signed_desc(G(V("opened"),"/descriptor")),frames=C([]),activeBoundary=C(None),failure=C(None))))
+        descriptorDigest=signed_desc(G(V("opened"),"/descriptor")),frames=C([]),activeBoundary=C(None),
+        repeatObservation=V("repeat"),repeatProjections=C([]),failure=C(None))))
     define("descriptor",["state","request"],L([
         ("descriptor",sub("read",handle,C("/payload/phaseLearnedSubframe"))),
     ],Require(Q("eq",signed_desc(descriptor),G(state,"/descriptorDigest")),descriptor,
@@ -137,6 +149,7 @@ def high_rate_program(namespace,plan,operations):
         Q("eq",G(V("item"),"/sha256"),G(frame,"/sha256")))))],
         R(index=G(frame,"/index"),duration=G(frame,"/duration"),retained=At(Require(Q("eq",Len(V("matches")),C(1)),
             V("matches"),"actual-exact-task-retained-learned-high-rate-frame"),C(0))))
+    define("bound-frame",["frame"],bound)
     anchored=Q("eq",Z("rem",V("frameIndex"),step_by),C(0))
     final_frame=At(receipts,V("frameIndex"))
     least=Z("div",V("frameIndex"),step_by)
@@ -144,6 +157,7 @@ def high_rate_program(namespace,plan,operations):
     right_original=At(G(frozen,"/frames"),Z("rem",Z("add",least,C(1)),G(state,"/originalFrameCount")))
     fractional={"op":"rational","value":R(numerator=Z("rem",V("frameIndex"),step_by),denominator=step_by)}
     ordered=Both(Q("eq",G(final_frame,"/index"),V("frameIndex")),Q("eq",G(final_frame,"/duration"),G(state,"/delay")),
+        Q("eq",G(final_frame,"/time"),{"op":"rational","value":G(state,"/delay"),"scale":V("frameIndex")}),
         Q("eq",G(final_frame,"/sourceLeftSha256"),G(original_frame,"/sha256")),
         Q("eq",G(final_frame,"/sourceRightSha256"),G(right_original,"/sha256")),
         Q("eq",G(final_frame,"/observation/originalLeftSha256"),G(original_frame,"/sha256")),
@@ -154,22 +168,112 @@ def high_rate_program(namespace,plan,operations):
                 Q("eq",G(final_frame,"/sha256"),G(final_frame,"/observation/sampleSha256")),
                 Q("eq",G(final_frame,"/observation/fraction"),fractional))),
         G(final_frame,"/observation/passed"))
+    start_frame=At(receipts,C(0))
+    incoming=At(receipts,Z("sub",count,step_by))
+    all_bound=Q("eq",Len(Filter(receipts,T(Q("eq",G(V("item"),"/withinIntervalNumerator"),C(0)),
+        Both(Q("eq",G(V("item"),"/observation/learnedLeftSha256"),G(V("item"),"/sourceLeftSha256")),
+            Q("eq",G(V("item"),"/observation/learnedRightSha256"),G(V("item"),"/sourceRightSha256"))),C(True)))),count)
+    repeat_view=G(state,"/repeatObservation",R(passed=C(False),state=C("prior-one-pass-materialization")))
+    repeat_passes=Both(C(repeat_policy is not None),want_repeat,Q("eq",fmt,C("apng")),G(repeat_view,"/passed",C(False)))
+    indexes=List(Z("sub",count,C(2)),Z("sub",count,C(1)),C(0),C(1),C(2))
+    chosen=Map(indexes,At(receipts,V("cutIndex")),"cutIndex")
+    chosen_hashes=Map(chosen,G(frame,"/sha256"),"frame")
+    saved_projections=G(state,"/repeatProjections",C([]))
+    inward_features=Map(Filter(chosen,Q("ne",G(frame,"/index"),C(0)),"frame"),G(frame,"/phaseFeatureDigest"),"frame")
+    distinct_inward=Both(Q("eq",Len(Filter(inward_features,Q("ne",V("item"),C(None)))),C(4)),
+        Q("eq",Len({"op":"unique","value":inward_features}),C(4)))
+    projected=Map(chosen,Merge(own("bound-frame",frame),R(time=G(frame,"/time"),sha256=G(frame,"/sha256"))),"frame")
+    cut=V("signedCut")
+    ordinal=V("projectionIndex")
+    current_period=G(state,"/originalFrameCount")
+    original_cell=T(Q("lt",ordinal,C(2)),Z("sub",current_period,C(1)),current_period)
+    fraction_numerator=T(Q("lt",ordinal,C(2)),Z("add",Z("sub",step_by,C(2)),ordinal),Z("sub",ordinal,C(2)))
+    witnessed_offset={"op":"rational","value":R(numerator=fraction_numerator,denominator=step_by)}
+    target_frame=At(chosen,ordinal)
+    witness_origin=G(cut,"/terminalWindowOrigin")
+    projection_row=At(saved_projections,ordinal)
+    projection_matches=Both(Q("eq",G(projection_row,"/index"),G(target_frame,"/index")),
+        Q("eq",G(projection_row,"/offset"),witnessed_offset),
+        Q("eq",G(projection_row,"/localFrame"),Z("sub",original_cell,witness_origin)),
+        Q("eq",G(projection_row,"/origin"),witness_origin),
+        Q("eq",G(projection_row,"/clockOnPeriod"),G(target_frame,"/time")),
+        Q("eq",G(projection_row,"/renderedSha256"),G(target_frame,"/sha256")),
+        Q("eq",G(projection_row,"/expectedSha256"),G(target_frame,"/sha256")),
+        Q("eq",G(projection_row,"/signedCutDigest"),G(cut,"/digest")))
+    projected_all=Both(Q("eq",Len(saved_projections),C(5)),Q("eq",Len(Filter(loop(C(5)),projection_matches,"projectionIndex")),C(5)),
+        Q("eq",Len({"op":"unique","value":Map(saved_projections,G(V("item"),"/phaseFeatureDigest"))}),C(5)))
+    if repeat_policy is not None:
+        functions["phaseRate.signed-cut"]=signed_cut_function(namespace,plan["codec_factor"])
+        define("repeat-project",["state","descriptor","signedCut"],L([
+            ("projectionIndex",Len(saved_projections)),
+            ("offset",witnessed_offset),
+            ("local",Z("sub",original_cell,witness_origin)),
+            ("phase",Require(Both(Q("ge",V("local"),C(0)),Q("lt",V("local"),C(plan["extent"][0]))),
+                R(origin=witness_origin,localFrame=V("local")),"distinct-signed-terminal-window-covers-the-exact-cross-cut-phase")),
+            ("sample",sub("bind-sample",descriptor,V("phase"),V("offset"))),
+            ("projection",R(index=G(target_frame,"/index"),clockOnPeriod=G(target_frame,"/time"),origin=witness_origin,localFrame=V("local"),
+                offset=V("offset"),phaseFeatureDigest=G(V("sample"),"/phaseFeatureDigest"),signedCutDigest=G(cut,"/digest"),
+                renderedSha256=G(V("sample"),"/raster/sha256"),expectedSha256=G(target_frame,"/sha256"))),
+        ],V("projection")))
+        def finish_observation(qualified, status, measurement=C(None), projections=saved_projections):
+            return R(state=Merge(state,R(repeatProjections=projections,repeatObservation=R(passed=qualified,state=status,
+                qualificationRevision=C(repeat_policy["revision"]),signedCut=cut,exactAllWindowAnchorPngs=V("endpoints"),
+                inwardPhaseFeatureDigests=inward_features,crossWindowProjections=projections,measured=measurement))),artifact=C(None))
+        def replay_one():
+            return L([
+                ("projection",own("repeat-project",state,descriptor,cut)),
+                ("prefix",Concat(saved_projections,List(V("projection")))),
+            ],T(Q("eq",G(V("projection"),"/renderedSha256"),G(V("projection"),"/expectedSha256")),
+                R(state=Merge(state,R(repeatProjections=V("prefix"))),artifact=C(None)),
+                finish_observation(C(False),C("independent-cross-window-learned-projection-differs"),projections=V("prefix"))))
+        observe_rates=L([
+            ("observation",invoke("phase_repeat_observer",
+                R(delay=G(state,"/delay"),frameCount=count,subdivisions=step_by,frames=projected,
+                    anchorSha256=G(start_frame,"/sha256"),incomingEndpointSha256=G(incoming,"/observation/learnedRightSha256"),
+                    outgoingEndpointSha256=G(start_frame,"/observation/learnedLeftSha256")))),
+        ],finish_observation(G(V("observation"),"/passed"),G(V("observation"),"/state"),V("observation")))
+        define("repeat-observe",["state","request","descriptor"],L([
+            ("signedCut",own("signed-cut",handle,descriptor,G(frozen,"/windows"))),
+            ("endpoints",all_bound),
+            ("phaseStencil",distinct_inward),
+        ],T(Both(G(cut,"/passed"),V("endpoints"),V("phaseStencil")),
+            T(Q("lt",Len(saved_projections),C(5)),replay_one(),
+                T(projected_all,observe_rates,finish_observation(C(False),C("cross-window-observations-not-bound-to-five-emitted-phases")))),
+            finish_observation(C(False),T(G(cut,"/passed"),T(V("endpoints"),C("distinct-inward-learned-phases-not-observed"),
+                C("exact-endpoint-reproduction-not-observed")),C("signed-cut-witness-not-bound"))))))
+    rebind=T(repeat_passes,L([("signedCut",own("signed-cut",handle,descriptor,G(frozen,"/windows")))],Require(Both(
+        Q("eq",cut,G(repeat_view,"/signedCut")),Q("eq",G(repeat_view,"/crossWindowProjections"),saved_projections),projected_all,
+        Q("eq",G(repeat_view,"/qualificationRevision"),C(repeat_policy["revision"])),
+        Q("eq",G(repeat_view,"/measured/indexes"),indexes),Q("eq",G(repeat_view,"/measured/frameDigests"),chosen_hashes),
+        Q("eq",G(repeat_view,"/inwardPhaseFeatureDigests"),inward_features),distinct_inward,
+        Q("eq",G(repeat_view,"/measured/exactStep"),G(state,"/delay")),G(repeat_view,"/measured/exactDecodedAnchorAgreement"),
+        G(repeat_view,"/exactAllWindowAnchorPngs"),all_bound),C(True),
+        "same-current-signed-cut-and-exact-retained-output-projections")),C(True)) if repeat_policy is not None else C(True)
+    plays=T(repeat_passes,C(0),C(1))
     result=native_result("E04",namespace,plan,payload=R(width=C(width),height=C(height),native2D=C(True),
         frameCount=count,subdivisions=step_by,duration={"op":"rational","value":G(state,"/delay"),"scale":count},
-        learnedHighRate=C(True),nativePlaybackRepeats=C(False)),
+        learnedHighRate=C(True),nativePlaybackRepeats=repeat_passes),
         construction=R(source=G(frozen,"/pin"),sourceDescriptorDigest=G(state,"/descriptorDigest"),integerAnchorCount=G(state,"/originalFrameCount"),
             subdivisions=step_by,exactDelay=G(state,"/delay"),frameJournal=receipts,phaseAuthority=G(descriptor,"/authority"),
             highRateScope=C("exact-original-keys-plus-independently-gated-actual-learned-phase-samples"),
-            conventionalEncoding=G(V("encoded"),"/metadata"),continuousLearnedTrajectoryProved=C(False),empiricalAcceptance=C("pending")),
+            conventionalEncoding=G(V("encoded"),"/metadata"),repeatQualification=repeat_view,
+            continuousLearnedTrajectoryProved=C(False),empiricalAcceptance=C("pending")),
         encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation")
     define("finish",["state","request","descriptor"],L([
         ("sourceGrants",Map(G(frozen,"/frames"),own("live-anchor-grant",request,anchor),"anchor")),
         ("ordered",Require(Both(Q("eq",Len(receipts),count),Q("eq",Len(Filter(loop(count),ordered,"frameIndex")),count)),
             C(True),"every-denser-frame-is-actually-observed-and-original-integer-anchors-remain-byte-identical")),
+        ("sameRepeatWitness",rebind),
         ("manifest",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
-            frames=Map(receipts,bound,"frame"),plays=C(1)))),
+            frames=Map(receipts,own("bound-frame",frame),"frame"),plays=plays))),
         ("encoded",T(mo,invoke("export_animation_windows_mov",V("manifest")),
             T(ug,invoke("export_animation_windows_ugoira",V("manifest")),invoke("export_animation_windows",V("manifest"))))),
+        ("observeRepeatEncoding",T(repeat_passes,Require(Both(Q("eq",G(V("encoded"),"/format"),C("apng")),
+            G(V("encoded"),"/metadata/sourceFramesReopened"),G(V("encoded"),"/metadata/byteObservation/complete"),
+            Q("eq",G(V("encoded"),"/metadata/byteObservation/frames"),count),
+            Q("eq",G(V("encoded"),"/metadata/byteObservation/clock"),C("exact-rational")),
+            Q("eq",G(V("encoded"),"/metadata/byteObservation/loopCount"),C(0))),C(True),
+            "independently-reopened-APNG-repeats-the-actual-verified-sample-lattice"),C(True))),
         ("signedResult",_request(result,Merge(request,R(seed=G(descriptor,"/recipe/seed"),instruction=G(descriptor,"/recipe/instruction"))))),
     ],Merge(V("signedResult"),R(artifacts=Concat(G(V("signedResult"),"/artifacts"),prior_artifacts)))))
 
@@ -178,12 +282,17 @@ def high_rate_program(namespace,plan,operations):
         ("state",T(first,own("initialize",request,scope),Require(Both(Q("eq",G(prior,"/schema"),C(SCHEMA)),
             Q("eq",G(prior,"/scope"),scope),Q("le",Len(G(prior,"/frames")),G(prior,"/frameCount")),
             Q("le",G(prior,"/frameCount"),C(cap)),Q("eq",G(prior,"/subdivisions"),G(request,"/subdivisions")),
+            Q("le",Len(G(prior,"/repeatProjections",C([]))),C(5)),
             Q("eq",Q("eq",Z("rem",Len(G(prior,"/frames")),G(prior,"/subdivisions")),C(0)),
                 Q("eq",G(prior,"/activeBoundary",C(None)),C(None)))),
             prior,"actual-authenticated-denser-phase-frontier"))),
-        ("complete",Q("eq",Len(receipts),count)),
+        ("framesDone",Q("eq",Len(receipts),count)),
+        ("observeRepeat",Both(V("framesDone"),Q("eq",repeat_view,C(None)))),
+        ("complete",Both(V("framesDone"),Q("eq",V("observeRepeat"),C(False)))),
         ("descriptor",T(first,C(None),own("descriptor",state,request))),
-        ("step",T(first,R(state=state,artifact=C(None)),T(V("complete"),R(state=state,artifact=C(None)),own("step",state,request,descriptor)))),
+        ("step",T(first,R(state=state,artifact=C(None)),T(V("complete"),R(state=state,artifact=C(None)),
+            T(V("observeRepeat"),own("repeat-observe",state,request,descriptor),own("step",state,request,descriptor))
+            if repeat_policy is not None else own("step",state,request,descriptor)))),
         ("next",G(V("step"),"/state")),
         ("failure",G(current,"/failure",C(None))),
         ("result",T(V("complete"),own("finish",state,request,descriptor),
@@ -191,8 +300,9 @@ def high_rate_program(namespace,plan,operations):
                 completedFrames=Len(G(current,"/frames")),totalFrames=count,failure=V("failure"),objects=C([]),outputs=C([]),
                 artifacts=T(Q("eq",G(V("step"),"/artifact"),C(None)),prior_artifacts,Concat(prior_artifacts,List(G(V("step"),"/artifact"))))))),
     ],R(protocol=C("asterion.continuation/1"),status=T(Q("ne",V("failure"),C(None)),C("failed"),T(V("complete"),C("completed"),C("yielded"))),
-        phase=T(V("complete"),C("complete-one-pass-learned-high-rate-animation"),
-            T(first,C("frozen-original-learned-phase-source"),C("retained-one-observed-denser-phase-frame"))),
+        phase=T(V("complete"),T(repeat_passes,C("complete-sampled-repeat-learned-high-rate-animation"),C("complete-one-pass-learned-high-rate-animation")),
+            T(V("observeRepeat"),C("observed-actual-retained-learned-sampled-cut"),
+                T(first,C("frozen-original-learned-phase-source"),C("retained-one-observed-denser-phase-frame")))),
         nativeState=V("result"),continuation=T(Both(Q("eq",V("failure"),C(None)),Q("eq",V("complete"),C(False))),current,C(None)),
         retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))
     authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),Q("eq",G(ctx,"/protocol"),C("asterion.task-context/1")),

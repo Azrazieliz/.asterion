@@ -1555,6 +1555,14 @@ continuation. No other branch is merged or changed.
   general deforming attachments remain separate. Future source fixtures
   were not executed.
 
+- E04 now optionally emits repeatable learned high-rate APNG only
+  after exact original-anchor reproduction, independently reenacted
+  alternate terminal-context cut projections, and native five-frame
+  two-scale visible rate checks. It independently reopens the final
+  APNG loop/frame data. Failed qualifications keep one pass; sampled
+  repeat is not a continuous semantic or kinematic claim. Future source
+  fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

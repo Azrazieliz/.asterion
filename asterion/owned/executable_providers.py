@@ -596,6 +596,10 @@ class ExecutableNativeConstructor:
                                     subframe={**subframe,"operation":subframe_operation,"taskOperation":phase_task,
                                         "rasterReplayOperation":phase_replay,"maximumFrames":phase_long["maximumFrames"],
                                         "highRateOperation":high_rate_operation}
+                                    learned_repeat=None
+                                    if "animation_phase_learned_repeat" in assets:
+                                        from .animation_phase_repeat_native import RATE_OUTPUTS, repeat_enrollment
+                                        learned_repeat=repeat_enrollment(assets["animation_phase_learned_repeat"],actual,phase,lift,subframe)
                                     fractional="prepare/planar-fractional-phase-input/"+label
                                     plans.append({**base,"operation":fractional,"kind":"native-planar-fractional-phase-input",
                                         "subframe_denominator":subframe["policy"]["maximumSubframeDenominator"],
@@ -622,6 +626,17 @@ class ExecutableNativeConstructor:
                                             "layout":layout,"latentShape":profile["latent_shape"],"mediaShape":[1,spec.input_channels,*extent],
                                             "codecFactor":factor,"maximumEncodedFrameBytes":subframe["maximumEncodedFrameBytes"],**subframe["policy"]},
                                             "kernel":"media.encode","max_input_bytes":maximum_input,"contract":contract(op,inputs_,outputs_)})
+                                    if learned_repeat is not None:
+                                        op=prefix+"animation-phase-high-rate-repeat-observer"
+                                        subframe_entries["phase_repeat_observer"]=op
+                                        codecs.append({"operation":op,"program":{"schema":"asterion.planar-learned-subframe-kernel/1",
+                                            "layout":"animation-phase-high-rate-repeat-observer","mediaShape":[1,spec.input_channels,*extent],
+                                            "maximumEncodedFrameBytes":subframe["maximumEncodedFrameBytes"],
+                                            "maximumSubframeDenominator":subframe["policy"]["maximumSubframeDenominator"],
+                                            "maximumFrames":window_policy["maximumFrames"],"repeatPolicy":learned_repeat["policy"]},
+                                            "kernel":"media.encode","max_input_bytes":maximum_input,
+                                            "contract":contract(op,["delay","frameCount","subdivisions","frames","anchorSha256",
+                                                "incomingEndpointSha256","outgoingEndpointSha256"],RATE_OUTPUTS)})
                                     subframe_plan={**base,"operation":subframe_operation,"kind":"native-planar-learned-subframe",
                                         "entries":{key:native_entries[key] for key in ("context","flow_source","codec","construction_labels","construction_fields")}
                                             |{"phase_input":phase_input,"phase_fractional_input":fractional}|subframe_entries,
@@ -632,10 +647,11 @@ class ExecutableNativeConstructor:
                                     plans.append({**subframe_plan,"operation":high_rate_operation,"kind":"native-planar-learned-high-rate-task",
                                         "entries":{**subframe_plan["entries"],**{key:native_entries[key] for key in
                                             ("export_animation_windows","export_animation_windows_mov","export_animation_windows_ugoira")}},
-                                        "continuation_protocol":"asterion.continuation/1","request_defaults":{},
+                                        "continuation_protocol":"asterion.continuation/1","request_defaults":{"playback":"once"},
+                                        "learned_repeat_qualification":learned_repeat,
                                         "high_rate_maximum_frames":window_policy["maximumFrames"],
-                                        "request_contract":contract(high_rate_operation+"/request",["revision","source","subdivisions","outputFormat"],
-                                            ["artifacts","objects","outputs","construction","state"]),
+                                        "request_contract":contract(high_rate_operation+"/request",["revision","source","subdivisions","outputFormat","playback"],
+                                            ["artifacts","objects","outputs","construction","state"],nullable=["playback"]),
                                         "contract":contract(high_rate_operation,
                                             ["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                                             HIGH_RATE_OUTPUTS,nullable=["nativeState","continuation"])})
@@ -1772,6 +1788,10 @@ class ExecutableNativeConstructor:
             assembly.data["planarLearnedSubframeOperations"]=learned_subframes
             assembly.data["planarLearnedHighRateOperations"]=[
                 plan["operation"] for plan in plans if plan.get("kind")=="native-planar-learned-high-rate-task"]
+            repeat_qualified=[plan["operation"] for plan in plans if plan.get("learned_repeat_qualification") is not None]
+            if "animation_phase_learned_repeat" in assets and not repeat_qualified:
+                raise OwnedFault("unacquired_planar_learned_repeat","Repeat needs actual owned learned high-rate production and a separately enrolled witness")
+            assembly.data["planarLearnedSampledRepeatOperations"]=repeat_qualified
         if item.derivative=="E05":
             assembly.data["roomDecayAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-room-decay-acquisition"]
             assembly.data["artistStudyOperations"]=audio_study_operations
