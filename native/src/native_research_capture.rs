@@ -16,7 +16,30 @@ fn grant(c:&Value)->Result<&Value>{
     }
     Ok(g)
 }
+fn web_pin(pin:&Value)->bool{pin["contract"]=="asterion.web-original/1"}
+fn web_provider<'a>(c:&'a Value,pin:&Value)->Result<&'a Value>{
+    let grant=c.get("webOriginalCapture").filter(|v|v.is_object()).ok_or("E_PERMISSION: explicit authorized web research grant")?;
+    let provider=array(grant,"providers",64)?.iter().find(|p|p["id"]==pin["providerId"]&&p["api"]==pin["api"])
+        .ok_or("E_PERMISSION: exact approved web endpoint required")?;
+    if provider["researchAuthorized"]!=true||label(provider,"researchRightsReference",4096)?.is_empty()||
+        !operative::field(provider,"api")?.starts_with("https://"){return Err("E_PERMISSION: actual owner-selected HTTPS research source and rights required".into());}
+    Ok(provider)
+}
+fn capture_grant<'a>(c:&'a Value,pin:&Value)->Result<&'a Value>{
+    if !web_pin(pin){return grant(c);}
+    web_provider(c,pin)?;
+    let g=&c["webOriginalCapture"];
+    positive(g,"maximumCacheBytes",1<<36)?;positive(g,"maximumReadWork",u64::MAX)?;
+    if positive(g,"chunkBytes",1<<20)?<4096{return Err("E_RESOURCE: native research capture chunk layout".into());}
+    positive(g,"maximumTextWindowScalars",65536)?;Ok(g)
+}
+fn discovery_pin(receipt:&Value)->Result<Value>{
+    if !web_pin(receipt){return crate::native_session::input::immutable_nexus_receipt(receipt);}
+    let mut pin=crate::native_session::input::immutable_web_receipt(receipt)?;
+    pin.as_object_mut().ok_or("E_TYPE: exact web pin")?.remove("originalSha256");Ok(pin)
+}
 fn construction_allowed(c:&Value,pin:&Value)->bool{
+    if web_pin(pin){return web_provider(c,pin).is_ok_and(|p|p["constructionAuthorized"]==true&&p["constructionRightsReference"].as_str().is_some_and(|v|!v.is_empty()));}
     c["nexusOriginalCapture"]["snapshots"].as_array().is_some_and(|rows|rows.iter().any(|row|
         row["id"]==pin["snapshotId"]&&row["revision"]==pin["snapshotRevision"]&&row["taxonomyRevision"]==pin["taxonomyRevision"]&&row["constructionAuthorized"]==true))
 }
@@ -34,7 +57,7 @@ fn approved_original(s:&Value,hash:&Value)->bool{
 }
 fn restoring(s:&Value,plan:&Value)->bool{
     !plan["acceptedReceipt"].is_null()&&(matches!(s["phase"].as_str(),Some("investigating"|"review"|"awaiting-host"))||
-        (post_submission(s)&&approved_original(s,&plan["pin"]["originalSha256"])))
+        (post_submission(s)&&approved_original(s,&plan["source"]["sha256"])))
 }
 fn groups(pin:&Value)->Result<BTreeSet<String>>{
     let mut result=BTreeSet::new();
@@ -48,6 +71,28 @@ fn groups(pin:&Value)->Result<BTreeSet<String>>{
     if result.is_empty(){return Err("E_EVIDENCE: original work lineage required".into());}Ok(result)
 }
 fn check_pin(c:&Value,action:&Value,hit:&Value,pin:&Value)->Result<()>{
+    if web_pin(pin){
+        let provider=web_provider(c,pin)?;capture_grant(c,pin)?;
+        if pin["sourceKind"]!="HTTPS-MEDIAWIKI"||pin["claimsCanonicalTruth"]!=false||pin["locator"]!=hit["locator"]||pin.get("originalSha256").is_some(){
+            return Err("E_AUTHORITY: exact web discovery identity must precede selected-byte capture".into());
+        }
+        for field in ["assetId","assetRevision","remoteSha1","locator"]{label(pin,field,8192)?;}
+        let sha=label(pin,"remoteSha1",64)?;
+        if sha.len()!=40||!sha.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_EVIDENCE: exact remote revision content hash".into());}
+        let mut complete=pin.clone();complete["originalSha256"]=json!("0".repeat(64));
+        if discovery_pin(&complete)?!=*pin{return Err("E_INTEGRITY: exact immutable web source projection".into());}
+        let locator=operative::field(pin,"locator")?;
+        if !locator.starts_with("https://"){return Err("E_PERMISSION: only actual HTTPS original locators".into());}
+        if action["media"]=="image"&&!provider["imageOrigins"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str().is_some_and(|origin|locator.strip_prefix(origin).is_some_and(|tail|tail.starts_with('/'))))){
+            return Err("E_PERMISSION: image is outside owner-approved HTTPS original origins".into());
+        }
+        if action["media"]=="text"&&!locator.starts_with(&format!("{}?",operative::field(provider,"api")?)){return Err("E_PERMISSION: text revision locator is outside exact authorized API".into());}
+        positive(pin,"originalBytes",positive(c,"maximumOriginalBytes",1<<34)?)?;
+        if !groups(pin)?.contains(&label(hit,"sourceGroup",512)?){return Err("E_EVIDENCE: exact original web lineage required".into());}
+        let mime=label(pin,"mime",256)?;
+        if (action["media"]=="image"&&!mime.starts_with("image/"))||(action["media"]=="text"&&mime!="text/plain"){return Err("E_TYPE: actual web research modality".into());}
+        return Ok(());
+    }
     let g=grant(c)?;
     if pin["contract"]!="asterion.nexus-corpus/1"||pin["sourceKind"]!="NEXUS"||pin["claimsCanonicalTruth"]!=false||
         pin["providerPackage"]!=g["providerPackage"]||pin["providerSigner"]!=g["providerSigner"]||
@@ -113,7 +158,7 @@ fn text_windows(session:&NativeSession,handle:&Value,bytes:u64,window:u64,limit:
 }
 impl NativeSession{
     pub(super) fn research_capture_plan(&self,c:&Value,s:&mut Value,action:&Value,key:&str,b:&mut Budget<'_>)->Result<()>{
-        if c["nexusOriginalCapture"].is_null()||action["kind"]!="acquire"{return Ok(());}
+        if action["kind"]!="acquire"||(c["nexusOriginalCapture"].is_null()&&c["webOriginalCapture"].is_null()){return Ok(());}
         let hit=selected_discovery(s,action)?;
         // Other authorized research transports retain their original contract.
         // Never reinterpret a web locator as a Nexus asset by name.
@@ -124,7 +169,7 @@ impl NativeSession{
         if s["capturePlans"].get(key).is_some(){return Err("E_CONFLICT: original research capture identity already reserved".into());}
         b.charge(1,0)?;let namespace=NamespaceId::mint()?;
         let identity=json!({"namespace":namespace.to_string(),"object":SemanticId::mint(namespace)?.to_string(),
-            "metadata":SemanticId::mint(namespace)?.to_string(),"chunkBytes":grant(c)?["chunkBytes"]});
+            "metadata":SemanticId::mint(namespace)?.to_string(),"chunkBytes":capture_grant(c,&pin)?["chunkBytes"]});
         object(s,"capturePlans")?.insert(key.to_owned(),json!({"key":key,"action":action,"pin":pin,"sourceGroup":group,"identity":identity,
             "source":null,"receipt":null,"acceptedReceipt":null}));
         Ok(())
@@ -153,7 +198,7 @@ impl NativeSession{
         let pending=s["phase"]=="awaiting-host"&&s["pending"]["digest"]==key;
         let restoring=restoring(s,plan);
         if !pending&&!restoring{return Err("E_STATE: source retrieval is outside the live research frontier".into());}
-        let _=grant(c)?;
+        let _=capture_grant(c,&plan["pin"])?;
         let body=json!({"run":s["id"],"scope":s["scope"],"sequence":s["sequence"],"captureKey":key,"pin":plan["pin"],"nativeIdentity":plan["identity"],"constructionAuthorized":construction_allowed(c,&plan["pin"])});
         let digest=operative::digest("nexus-research-source-preflight",&body)?;
         let verified=if q["proof"].is_null(){false}else{
@@ -171,20 +216,33 @@ impl NativeSession{
         let restoring=restoring(s,plan);
         if !pending&&!restoring{return Err("E_STATE: original capture is outside the live research frontier".into());}
         let receipt=&q["sourceReceipt"];
-        if receipt["purpose"]!="research"||crate::native_session::input::immutable_nexus_receipt(receipt)?!=plan["pin"]{
+        if receipt["purpose"]!="research"||discovery_pin(receipt)?!=plan["pin"]||
+            (plan["source"].is_object()&&receipt["originalSha256"]!=plan["source"]["sha256"]){
             return Err("E_AUTHORITY: renewed original receipt changed its frozen research source".into());
         }
         let expiry=positive(receipt,"expiresAtEpochMs",u64::MAX)?;
         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
         if expiry as u128<=now{return Err("E_REVOKED: exact original research grant expired".into());}
-        let _=grant(c)?;
+        let _=capture_grant(c,&plan["pin"])?;
+        if web_pin(receipt){
+            let provider=web_provider(c,&plan["pin"])?;
+            if receipt["rightsReference"]!=provider["researchRightsReference"]||expiry>positive(provider,"expiresAtEpochMs",u64::MAX)?{
+                return Err("E_PERMISSION: web acquisition cannot extend the actual opening research rights".into());
+            }
+        }
         let construction=&q["constructionReceipt"];
         if !construction.is_null(){
             if !construction_allowed(c,&plan["pin"])||construction["purpose"]!="construct_owned_file"||
-                crate::native_session::input::immutable_nexus_receipt(construction)?!=plan["pin"]{
+                discovery_pin(construction)?!=plan["pin"]||construction["originalSha256"]!=receipt["originalSha256"]{
                 return Err("E_PERMISSION: separate provider construction grant must bind the same approved original".into());
             }
             if positive(construction,"expiresAtEpochMs",u64::MAX)? as u128<=now{return Err("E_REVOKED: construction grant expired".into());}
+            if web_pin(construction){
+                let provider=web_provider(c,&plan["pin"])?;
+                if construction["rightsReference"]!=provider["constructionRightsReference"]||positive(construction,"expiresAtEpochMs",u64::MAX)?>positive(provider,"expiresAtEpochMs",u64::MAX)?{
+                    return Err("E_PERMISSION: web construction rights are not implied by retrieval".into());
+                }
+            }
             b.charge(crate::native_program::value_bytes(construction,b.limits.memory_bytes,0)?.saturating_mul(4),0)?;
         }
         b.charge(crate::native_program::value_bytes(receipt,b.limits.memory_bytes,0)?.saturating_mul(4),0)?;
@@ -199,8 +257,8 @@ impl NativeSession{
         let challenge=self.research_capture_digest(c,s,q,b)?;
         b.charge(6_400_000,0)?;
         verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-capture",&challenge["body"],&q["proof"])?;
-        let key=label(q,"captureKey",64)?;let plan=s["capturePlans"][&key].clone();let g=grant(c)?;
-        let identity=&plan["identity"];let pin=&plan["pin"];
+        let key=label(q,"captureKey",64)?;let plan=s["capturePlans"][&key].clone();let g=capture_grant(c,&plan["pin"])?;
+        let identity=&plan["identity"];let pin=&plan["pin"];let original_sha=&q["sourceReceipt"]["originalSha256"];
         let namespace=NamespaceId::from_str(operative::field(identity,"namespace")?)?;
         let object_id=SemanticId::from_str(operative::field(identity,"object")?)?;
         let metadata=SemanticId::from_str(operative::field(identity,"metadata")?)?;
@@ -242,12 +300,12 @@ impl NativeSession{
             maximum_file_bytes:available,maximum_work:positive(g,"maximumReadWork",u64::MAX)?,
             expected_revision:plan["source"]["resource"]["revision"].as_str().map(str::to_owned)};
         let request=json!({"path":descriptor,"mime":pin["mime"],"filename":pin["assetId"],"maximumBytes":bytes,
-            "expectedBytes":bytes,"expectedSha256":pin["originalSha256"],"sourceReceipt":q["sourceReceipt"],"purpose":"Nexus native research original"});
+            "expectedBytes":bytes,"expectedSha256":original_sha,"sourceReceipt":q["sourceReceipt"],"purpose":"Authenticated native research original"});
         let actual=self.import_resource_capture(&request,b,cancel,Some(&capture))?;
         let handle=exact_handle(&actual);
         let old=&plan["source"];
         if old.is_object()&&!same_resource(&old["resource"],&handle){return Err("E_INTEGRITY: restored original native identity changed".into());}
-        let mut source=json!({"sha256":pin["originalSha256"],"bytes":bytes,"mime":pin["mime"],"sourceGroup":plan["sourceGroup"],
+        let mut source=json!({"sha256":original_sha,"bytes":bytes,"mime":pin["mime"],"sourceGroup":plan["sourceGroup"],
             "sourceGroups":pin["sourceGroups"],"groups":groups(pin)?,"resource":handle,"rightsReceipt":challenge["body"]["grantDigest"],
             "notBefore":self.now,"expires":actual["sourceGrantExpires"],"purposes":["research"],"locale":s["objective"]["locale"],
             "provenance":pin,"metadataObject":actual["metadataObject"],"metadataDigest":actual["metadataDigest"]});
