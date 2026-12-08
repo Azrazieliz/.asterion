@@ -361,8 +361,8 @@ impl NativeSession{
                     if expected.get(field)!=asset.get(field){return Err("E_INTEGRITY: constructor changed the actual acquired input provenance or bytes".into());}
                 }
             }
-            let mut query=handle.clone();query["id"]=handle["object"].clone();query["operation"]=json!("resourceInfo");let info=self.query_metered(&query,b,cancel.clone())?;
-            if info["info"]["size"]!=descriptor["bytes"]||info["info"]["sha256"]!=descriptor["sha256"]||info["info"]["chunks"]!=descriptor["chunks"]{return Err("E_STALE: actual constructed asset transfer changed".into());}
+            let mut query=handle.clone();query["id"]=handle["object"].clone();query["operation"]=json!("resourceInfo");query["retention"]=json!("export");let info=self.query_metered(&query,b,cancel.clone())?;
+            if info["namespace"]!=handle["namespace"]||info["revision"]!=handle["revision"]||info["info"]["size"]!=descriptor["bytes"]||info["info"]["sha256"]!=descriptor["sha256"]||info["info"]["chunks"]!=descriptor["chunks"]||descriptor.get("mime").is_some_and(|mime|mime!=&info["info"]["mime"]){return Err("E_STALE: actual constructed asset transfer changed".into());}
             let mut offset=0u64;let mut complete=Sha256::new();
             for reference in descriptor["chunks"].as_array().ok_or("E_TYPE: actual transfer chunks")?{
                 let size=reference["bytes"].as_u64().filter(|n|*n>0&&*n<=b.limits.memory_bytes/32).ok_or("E_RESOURCE_EXHAUSTED: actual construction transfer span")?;
@@ -373,7 +373,7 @@ impl NativeSession{
                 while (bytes.len()as u64)<size{
                     let start=offset+bytes.len()as u64;let end=(offset+size).min(start+(b.limits.memory_bytes/512).clamp(1,1<<20));
                     query["operation"]=json!("readResource");query["start"]=json!(start);query["end"]=json!(end);let result=self.query_metered(&query,b,cancel.clone())?;
-                    if result["revision"]!=handle["revision"]||result["start"]!=start||result["end"]!=end{return Err("E_STALE: actual acquired transfer read changed".into());}
+                    if result["namespace"]!=handle["namespace"]||result["revision"]!=handle["revision"]||result["resource"]!=handle["object"]||result["sha256"]!=descriptor["sha256"]||result["start"]!=start||result["end"]!=end{return Err("E_STALE: actual acquired transfer read changed".into());}
                     let raw:Vec<u8>=serde_json::from_value(result["bytes"].get("nativeBytes").unwrap_or(&result["bytes"]).clone())?;
                     if raw.len()as u64!=end-start{return Err("E_INTEGRITY: acquired transfer extent".into());}bytes.extend_from_slice(&raw);
                 }
