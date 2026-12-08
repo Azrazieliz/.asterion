@@ -1292,7 +1292,7 @@ class ExecutableNativeConstructor:
                     production_actions["produce"].update(taskOperation=task_operation,continuationProtocol="asterion.continuation/1")
                 if document_task_operation is not None:
                     production_actions["composeDocument"]={"operation":document_task_operation,"taskOperation":document_task_operation,
-                        "mode":"creative","continuationProtocol":"asterion.continuation/1"}
+                        "mode":"creative","continuationProtocol":"asterion.continuation/1","conversationRevision":True}
                     production_labels["composeDocument"]="Create long document"
                 if sound_task_operation is not None:
                     assembly.object("production/long-sound/"+label,"owned:production-interface",{

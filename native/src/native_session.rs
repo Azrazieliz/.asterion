@@ -1018,7 +1018,10 @@ impl NativeSession {
         for(namespace,revision)in self.pinned_sources.keys(){revision_pins.entry(namespace.clone()).or_default().insert(revision.clone());}
         let units=if q["context"]["units"].is_object(){serde_json::from_value(q["context"]["units"].clone())?}else{BTreeMap::new()};
         let mut versions=BTreeMap::new();for(name,export)in &self.source.reader.manifest().manifest.exports{versions.insert(name.clone(),export.contract.to_string());}
-        let construction_actions=self.creator_conversation_actions(&utterance,b)?;
+        let mut construction_actions=self.creator_conversation_actions(&utterance,b)?;
+        for(id,descriptor)in self.writing_conversation_actions(&utterance,selection.as_ref(),b)?{
+            if construction_actions.insert(id,descriptor).is_some(){return Err("E_IDENTITY: captured conversational action identity".into());}
+        }
         operative::conversation::Context{utterance,selection,
             version:q["context"]["version"].as_str().or_else(||self.view_state["version"].as_str()).map(str::to_owned),
             playback_position:Some(operative::contracts::Rational::new(i64::try_from(self.view_state["tick"].as_u64().unwrap_or(0))?,20)?),
@@ -1213,6 +1216,21 @@ impl NativeSession {
                     "answer":{"text":patch.interpreted_intent},"revision":self.source.revision()}));
             }else if let operative::conversation::Interpretation::Construction{action,parameters,..}=operation{
                 let selected=context.construction_actions.get(&action).ok_or("E_CONTEXT: recorded construction action is absent")?;
+                if selected["kind"]=="writing-revision"{
+                    let live=self.writing_conversation_actions(&context.utterance,context.selection.as_ref(),budget)?;
+                    if live.get(&action)!=Some(selected){return Err("E_CONTEXT: exact signed Writing action or selected document changed".into());}
+                    let handle=context.selection.as_ref().ok_or("E_CONTEXT: actual selected Writing document")?;
+                    let mut selection=serde_json::to_value(handle)?;
+                    if let Some(range)=&context.text_selection{selection["textRange"]=serde_json::to_value(range)?;}
+                    let mut inputs=parameters;
+                    inputs["deterministic"]=json!(true);
+                    inputs["seed"]=json!(operative::digest("writing-conversation-revision-seed",&json!({"context":id,"action":action}))?);
+                    let started=self.action_task(&json!({"operation":"start","namespace":self.source.namespace(),
+                        "revision":self.source.revision(),"object":selected["object"],"action":selected["action"],
+                        "selection":selection,"inputs":inputs}),budget,cancel.clone())?;
+                    return Ok(json!({"resolution":id,"record":result,"state":"revising","result":started,"revision":self.source.revision(),
+                        "answer":{"text":"The revision is queued. The original document stays unchanged."}}));
+                }
                 let started=self.action_form(&json!({"operation":"invoke","namespace":self.source.namespace(),"revision":self.source.revision(),
                     "object":selected["object"],"action":selected["action"],"inputs":parameters}),budget,cancel.clone())?;
                 return Ok(json!({"resolution":id,"record":result,"state":"constructing","result":started,"revision":self.source.revision(),

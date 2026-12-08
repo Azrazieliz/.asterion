@@ -154,7 +154,13 @@ pub(crate) fn ground(i:&Interpretation,c:&Context,s:&dyn Snapshot,l:&Lease,b:&mu
             let descriptor=c.construction_actions.get(action).ok_or("E_PERMISSION: construction action is absent from the complete captured host scope")?;
             let actual=descriptor["referents"].as_array().ok_or("E_CONTEXT: native construction action referents")?.iter()
                 .map(|value|value.as_str().map(str::to_owned).ok_or_else(||"E_CONTEXT: actual construction referent".into())).collect::<Result<BTreeSet<String>>>()?;
-            if !l.effects.contains("candidate.write")||*referents!=actual||!crate::owned_decode::valid(parameters,&descriptor["input_schema"])||parameters["instruction"]!=c.utterance{
+            let writing=descriptor["kind"]=="writing-revision";
+            let effect_allowed=if writing{
+                let selected=c.selection.as_ref().ok_or("E_CONTEXT: writing revision must bind the actual selected document")?;
+                l.select(&selected.object,&selected.selector)?;
+                actual.contains(&selected.object)&&parameters["documentAction"]=="revise-selected"
+            }else{l.effects.contains("candidate.write")};
+            if !effect_allowed||*referents!=actual||!crate::owned_decode::valid(parameters,&descriptor["input_schema"])||parameters["instruction"]!=c.utterance{
                 return Err("E_PERMISSION: construction interpretation differs from its actual signed action, exact request or host-granted semantic choices".into());
             }
         }

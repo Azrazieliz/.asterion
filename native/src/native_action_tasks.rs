@@ -116,6 +116,48 @@ impl NativeSession{
         host["minimumEpochs"]=json!(self.trust.minimum_epoch.iter().map(|(namespace,epoch)|(namespace.to_string(),*epoch)).collect::<BTreeMap<_,_>>());
         Ok(host)
     }
+    pub(super) fn writing_conversation_actions(&self,utterance:&str,selection:Option<&operative::NativeHandle>,b:&mut Budget<'_>)->Result<BTreeMap<String,Value>>{
+        let mut actions=BTreeMap::new();
+        if self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(7))||!self.compute||
+            self.task_runtime.as_ref().is_none_or(|runtime|runtime["taskGrant"]!=true||runtime["executionAuthorized"]!=true){return Ok(actions);}
+        let Some(selection)=selection else{return Ok(actions)};
+        if selection.namespace!=self.source.namespace()||selection.revision!=self.source.revision(){return Ok(actions);}
+        let persisted=self.source.record("objects",&selection.object,b)?;
+        let Some(selected)=persisted.as_ref().or_else(||self.generated.get(&selection.object))else{return Ok(actions)};
+        let (_,body)=operative::text::body(selected);
+        if body["complete"]!=true||!body["text"].is_string()||!body["passages"].is_array()||
+            !body["documentPlan"].is_object()||!body["narrativeMemory"].is_object(){return Ok(actions);}
+        let exports=&self.source.reader.manifest().manifest.exports;
+        let profile_id=exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual Writing profile")?.object.to_string();
+        let profile=self.source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: signed Writing action catalog")?;
+        for id in profile["payload"]["content"]["executable.production"].as_array().into_iter().flatten(){
+            let id=id.as_str().ok_or("E_TYPE: actual Writing production card")?;
+            let object=self.source.record("objects",id,b)?.ok_or("E_INCOMPLETE: signed Writing production card")?;
+            for(name,action) in object["payload"]["actions"].as_object().into_iter().flatten(){
+                b.charge(1,0)?;
+                if action["conversationRevision"]!=true{continue;}
+                let operation=operative::field(action,"taskOperation")?;
+                let export=exports.get(operation).ok_or("E_INCOMPLETE: signed Writing revision task export")?;
+                let record=self.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual Writing revision mechanism")?;
+                let request=&record["payload"]["requestContract"];
+                if record["payload"]["continuationProtocol"]!="asterion.continuation/1"||
+                    request["effects"].as_array().is_none_or(|effects|!effects.is_empty())||
+                    ["instruction","documentAction","documentSource","revisionEditSpans"].iter().any(|key|request["inputs"].get(*key).is_none()){
+                    return Err("E_CAPABILITY: the selected Writing action has no exact bounded revision contract".into());
+                }
+                let schema=json!({"type":"object","properties":{"instruction":{"const":utterance},"documentAction":{"const":"revise-selected"}},
+                    "required":["instruction","documentAction"],"additionalProperties":false});
+                let key=operative::digest("native-writing-conversation-action",&json!({"object":id,"action":name,"source":&selection.object}))?;
+                if actions.len()>=1024{return Err("E_RESOURCE_EXHAUSTED: bounded Writing conversation scope".into());}
+                actions.insert(key,json!({"kind":"writing-revision","object":id,"action":name,"title":object["payload"]["title"],
+                    "operation":operation,"derivative":"E07","input_schema":schema,"referents":[id,&selection.object]}));
+            }
+        }
+        let bytes=crate::native_program::value_bytes(&serde_json::to_value(&actions)?,b.limits.memory_bytes,0)?;
+        if bytes>b.limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: complete Writing conversation scope".into());}
+        b.charge(bytes.div_ceil(16)+1,0)?;
+        Ok(actions)
+    }
     fn action_task_binding(&self,q:&Value,b:&mut Budget<'_>)->Result<(PackageSnapshot,Value,Value,Value,String)>{
         let namespace=q["namespace"].as_str().unwrap_or(self.source.namespace());
         let revision=q["revision"].as_str().unwrap_or(self.source.revision());
