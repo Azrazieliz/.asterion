@@ -1,8 +1,7 @@
 //! Range-backed sequential JPEG conditioning. Only three component MCU
 //! strips, the shared destination projection and bounded entropy metadata
 //! are retained. The immutable compressed original is never replaced.
-//! Progressive, arithmetic, lossless and noninterleaved multiscan pictures
-//! are deliberately not advertised as supported by this implementation.
+//! Arithmetic and lossless coding processes are not advertised as supported.
 use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,exif_orientation}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
@@ -78,6 +77,10 @@ impl<'a,'z,S:ImageByteSource> Bits<'a,'z,S>{
         }
         self.left-=1;Ok((self.value>>self.left)&1)
     }
+    fn unsigned(&mut self,n:u8,b:&mut Budget,c:&AtomicBool)->Result<u32>{
+        if n>16{return Err("E_TYPE: JPEG entropy magnitude".into());}
+        let mut v=0u32;for _ in 0..n{v=(v<<1)|u32::from(self.bit(b,c)?);}Ok(v)
+    }
     fn receive(&mut self,n:u8,b:&mut Budget,c:&AtomicBool)->Result<i32>{
         if n>11{return Err("E_TYPE: JPEG sequential coefficient magnitude".into());}
         if n==0{return Ok(0);}
@@ -100,7 +103,57 @@ struct Scan{component:usize,dc:usize,ac:usize}
 struct Frame{
     width:usize,height:usize,orientation:u16,components:Vec<Component>,
     quant:[Option<[u16;64]>;4],dc:[Option<Huff>;4],ac:[Option<Huff>;4],
-    scan:Vec<Scan>,restart:usize,rgb:bool,
+    scan:Vec<Scan>,restart:usize,rgb:bool,progressive:bool,spectral:[u8;4],
+}
+fn parse_huffman(data:&[u8],dc:&mut[Option<Huff>;4],ac:&mut[Option<Huff>;4])->Result<()>{
+    let mut at=0;
+    while at<data.len(){
+        let tag=*data.get(at).ok_or("E_TRUNCATED: JPEG Huffman selector")?;at+=1;
+        let kind=tag>>4;let id=usize::from(tag&15);
+        if kind>1||id>=4{return Err("E_TYPE: actual JPEG Huffman table selector".into());}
+        let counts:[u8;16]=data.get(at..add(at,16)?).ok_or("E_TRUNCATED: JPEG Huffman counts")?.try_into()?;at+=16;
+        let n:usize=counts.iter().map(|v|usize::from(*v)).sum();
+        let symbols=data.get(at..add(at,n)?).ok_or("E_TRUNCATED: JPEG Huffman symbols")?;at+=n;
+        let table=Huff::new(counts,symbols)?;
+        if kind==0{dc[id]=Some(table);}else{ac[id]=Some(table);}
+    }
+    Ok(())
+}
+fn parse_quantization(data:&[u8],quant:&mut[Option<[u16;64]>;4])->Result<()>{
+    let mut at=0;
+    while at<data.len(){
+        let tag=data[at];at+=1;let precision=tag>>4;let id=usize::from(tag&15);
+        if precision>1||id>=4{return Err("E_TYPE: actual JPEG quantization selector".into());}
+        let bytes=64*(usize::from(precision)+1);
+        let values=data.get(at..add(at,bytes)?).ok_or("E_TRUNCATED: JPEG quantization table")?;at+=bytes;
+        let mut table=[0u16;64];for k in 0..64{
+            let value=if precision==0{u16::from(values[k])}else{u16::from_be_bytes(values[k*2..k*2+2].try_into()?)};
+            if value==0{return Err("E_TYPE: positive JPEG quantization coefficient".into());}
+            table[ZIG[k]]=value;
+        }
+        quant[id]=Some(table);
+    }
+    Ok(())
+}
+fn scan_header(data:&[u8],components:&[Component],progressive:bool,
+    quant:&[Option<[u16;64]>;4],dc:&[Option<Huff>;4],ac:&[Option<Huff>;4])->Result<(Vec<Scan>,[u8;4])>{
+    let count=usize::from(*data.first().ok_or("E_TRUNCATED: JPEG scan")?);
+    if count==0||count>components.len()||data.len()!=1+2*count+3{return Err("E_TYPE: actual JPEG scan component count".into());}
+    let ss=data[1+2*count];let se=data[2+2*count];let ah=data[3+2*count]>>4;let al=data[3+2*count]&15;
+    if progressive{
+        if ss>se||se>63||ah>13||al>13||(ah!=0&&ah!=al+1)||(ss==0&&se!=0)||(ss>0&&count!=1){
+            return Err("E_TYPE: actual progressive JPEG spectral selection".into());}
+    }else if [ss,se,ah,al]!=[0,63,0,0]{return Err("E_TYPE: actual sequential JPEG spectral selection".into());}
+    let mut scan=Vec::new();
+    for entry in data[1..1+2*count].chunks_exact(2){
+        let component=components.iter().position(|v|v.id==entry[0]).ok_or("E_TYPE: actual JPEG scan component")?;
+        let d=usize::from(entry[1]>>4);let a=usize::from(entry[1]&15);
+        if d>=4||a>=4||((!progressive||(ss==0&&ah==0))&&dc[d].is_none())||
+            ((!progressive||ss>0)&&ac[a].is_none())||quant[components[component].q].is_none()||
+            scan.iter().any(|v:&Scan|v.component==component){return Err("E_TYPE: actual JPEG scan table binding".into());}
+        scan.push(Scan{component,dc:d,ac:a});
+    }
+    Ok((scan,[ss,se,ah,al]))
 }
 fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Frame>{
     if reader.marker(b,c)?!=0xd8{return Err("E_TYPE: actual JPEG SOI".into());}
@@ -108,15 +161,16 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
     let mut quant:[Option<[u16;64]>;4]=[None;4];
     let mut dc:[Option<Huff>;4]=std::array::from_fn(|_|None);
     let mut ac:[Option<Huff>;4]=std::array::from_fn(|_|None);
-    let mut exif=None;let mut adobe=None;let mut jfif=false;let mut restart=0usize;
+    let mut exif=None;let mut adobe=None;let mut jfif=false;let mut restart=0usize;let mut progressive=false;
     loop{
         b.charge(1,c)?;let marker=reader.marker(b,c)?;
         if marker==1{continue;}
         if matches!(marker,0xd0..=0xd9){return Err("E_TYPE: JPEG marker before scan".into());}
         let data=reader.segment(b,c)?;
         match marker{
-            0xc0|0xc1=>{
-                if dimensions.is_some()||data.len()<6||data[0]!=8{return Err("E_CAPABILITY: unique eight-bit sequential JPEG frame".into());}
+            0xc0|0xc1|0xc2=>{
+                progressive=marker==0xc2;
+                if dimensions.is_some()||data.len()<6||data[0]!=8{return Err("E_CAPABILITY: unique eight-bit DCT JPEG frame".into());}
                 let h=usize::from(u16::from_be_bytes(data[1..3].try_into()?));
                 let w=usize::from(u16::from_be_bytes(data[3..5].try_into()?));let n=usize::from(data[5]);
                 if w==0||h==0||amount(w,h)?>maximum{return Err("E_BUDGET: actual original JPEG pixels".into());}
@@ -132,34 +186,8 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
                     return Err("E_CAPABILITY: bounded JPEG interleaved MCU sampling".into());}
                 dimensions=Some((w,h));
             }
-            0xc4=>{
-                let mut at=0;
-                while at<data.len(){
-                    let tag=*data.get(at).ok_or("E_TRUNCATED: JPEG Huffman selector")?;at+=1;
-                    let kind=tag>>4;let id=usize::from(tag&15);
-                    if kind>1||id>=4{return Err("E_TYPE: actual JPEG Huffman table selector".into());}
-                    let counts:[u8;16]=data.get(at..add(at,16)?).ok_or("E_TRUNCATED: JPEG Huffman counts")?.try_into()?;at+=16;
-                    let n:usize=counts.iter().map(|v|usize::from(*v)).sum();
-                    let symbols=data.get(at..add(at,n)?).ok_or("E_TRUNCATED: JPEG Huffman symbols")?;at+=n;
-                    let table=Huff::new(counts,symbols)?;
-                    if kind==0{dc[id]=Some(table);}else{ac[id]=Some(table);}
-                }
-            }
-            0xdb=>{
-                let mut at=0;
-                while at<data.len(){
-                    let tag=data[at];at+=1;let precision=tag>>4;let id=usize::from(tag&15);
-                    if precision>1||id>=4{return Err("E_TYPE: actual JPEG quantization selector".into());}
-                    let bytes=64*(usize::from(precision)+1);
-                    let values=data.get(at..add(at,bytes)?).ok_or("E_TRUNCATED: JPEG quantization table")?;at+=bytes;
-                    let mut table=[0u16;64];for k in 0..64{
-                        let value=if precision==0{u16::from(values[k])}else{u16::from_be_bytes(values[k*2..k*2+2].try_into()?)};
-                        if value==0{return Err("E_TYPE: positive JPEG quantization coefficient".into());}
-                        table[ZIG[k]]=value;
-                    }
-                    quant[id]=Some(table);
-                }
-            }
+            0xc4=>parse_huffman(&data,&mut dc,&mut ac)?,
+            0xdb=>parse_quantization(&data,&mut quant)?,
             0xdd=>{
                 if data.len()!=2{return Err("E_TYPE: actual JPEG restart interval".into());}
                 restart=usize::from(u16::from_be_bytes(data[..].try_into()?));
@@ -175,18 +203,8 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
             }
             0xda=>{
                 let(width,height)=dimensions.ok_or("E_TYPE: JPEG frame before scan")?;
-                let count=usize::from(*data.first().ok_or("E_TRUNCATED: JPEG scan")?);
-                if count!=components.len()||data.len()!=1+2*count+3||data[1+2*count..]!=[0,63,0]{
-                    return Err("E_CAPABILITY: JPEG sequential complete interleaved scan required".into());
-                }
-                let mut scan=Vec::new();
-                for entry in data[1..1+2*count].chunks_exact(2){
-                    let component=components.iter().position(|v|v.id==entry[0]).ok_or("E_TYPE: actual JPEG scan component")?;
-                    let d=usize::from(entry[1]>>4);let a=usize::from(entry[1]&15);
-                    if d>=4||a>=4||dc[d].is_none()||ac[a].is_none()||quant[components[component].q].is_none()||
-                        scan.iter().any(|v:&Scan|v.component==component){return Err("E_TYPE: actual JPEG scan table binding".into());}
-                    scan.push(Scan{component,dc:d,ac:a});
-                }
+                let(scan,spectral)=scan_header(&data,&components,progressive,&quant,&dc,&ac)?;
+                let count=components.len();
                 let rgb_ids=components.iter().map(|v|v.id).eq([b'R',b'G',b'B']);
                 let ycc_ids=components.iter().map(|v|v.id).eq([1u8,2,3]);
                 let rgb=if count==1{false}else{match adobe{
@@ -194,7 +212,7 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
                     None if rgb_ids&&!jfif=>true,None if jfif||ycc_ids=>false,
                     None=>return Err("E_CAPABILITY: ambiguous JPEG component color interpretation".into())
                 }};
-                return Ok(Frame{width,height,orientation:exif.unwrap_or(1),components,quant,dc,ac,scan,restart,rgb})
+                return Ok(Frame{width,height,orientation:exif.unwrap_or(1),components,quant,dc,ac,scan,restart,rgb,progressive,spectral})
             }
             0xc0..=0xcf|0xdc|0xde|0xdf=>return Err("E_CAPABILITY: unsupported bounded JPEG coding process".into()),
             _=>{}
@@ -207,16 +225,14 @@ fn basis()->[[f64;8];8]{
         scale*((2*x+1)as f64*k as f64*std::f64::consts::PI/16.).cos()/2.
     }))
 }
-fn block<S:ImageByteSource>(frame:&Frame,scan:Scan,predictor:&mut i32,bits:&mut Bits<'_, '_,S>,
-    basis:&[[f64;8];8],b:&mut Budget,c:&AtomicBool)->Result<[u8;64]>{
-    b.charge(4096,c)?;
-    let q=frame.quant[frame.components[scan.component].q].as_ref().ok_or("E_INVARIANT: JPEG quantization")?;
+fn sequential_coefficients<S:ImageByteSource>(frame:&Frame,scan:Scan,predictor:&mut i32,bits:&mut Bits<'_, '_,S>,b:&mut Budget,c:&AtomicBool)->Result<[i32;64]>{
+    b.charge(2048,c)?;
     let dc=frame.dc[scan.dc].as_ref().ok_or("E_INVARIANT: JPEG DC table")?;
     let ac=frame.ac[scan.ac].as_ref().ok_or("E_INVARIANT: JPEG AC table")?;
     let n=dc.symbol(bits,b,c)?;
     *predictor=predictor.checked_add(bits.receive(n,b,c)?).ok_or("E_LIMIT: JPEG DC predictor")?;
     if !(-32768..=32767).contains(predictor){return Err("E_INTEGRITY: JPEG sequential DC coefficient range".into());}
-    let mut coef=[0f64;64];coef[0]=f64::from(*predictor)*f64::from(q[0]);
+    let mut coef=[0i32;64];coef[0]=*predictor;
     let mut k=1usize;
     while k<64{
         let symbol=ac.symbol(bits,b,c)?;let run=usize::from(symbol>>4);let n=symbol&15;
@@ -226,16 +242,27 @@ fn block<S:ImageByteSource>(frame:&Frame,scan:Scan,predictor:&mut i32,bits:&mut 
             k+=16;continue;
         }
         k+=run;if k>=64||n>10{return Err("E_INTEGRITY: JPEG AC coefficient run/magnitude".into());}
-        let index=ZIG[k];coef[index]=f64::from(bits.receive(n,b,c)?)*f64::from(q[index]);k+=1;
+        let index=ZIG[k];coef[index]=bits.receive(n,b,c)?;k+=1;
     }
+    Ok(coef)
+}
+fn inverse(coef:&[i32;64],q:&[u16;64],basis:&[[f64;8];8],b:&mut Budget,c:&AtomicBool)->Result<[u8;64]>{
+    b.charge(2048,c)?;
+    let dequantized:[f64;64]=std::array::from_fn(|i|f64::from(coef[i])*f64::from(q[i]));
     let mut tmp=[0f64;64];
-    for y in 0..8{for x in 0..8{tmp[y*8+x]=(0..8).map(|k|basis[x][k]*coef[y*8+k]).sum();}}
+    for y in 0..8{for x in 0..8{tmp[y*8+x]=(0..8).map(|k|basis[x][k]*dequantized[y*8+k]).sum();}}
     let mut out=[0u8;64];
     for y in 0..8{for x in 0..8{
         let value=128.+(0..8).map(|k|basis[y][k]*tmp[k*8+x]).sum::<f64>();
         out[y*8+x]=value.round().clamp(0.,255.)as u8;
     }}
     Ok(out)
+}
+fn block<S:ImageByteSource>(frame:&Frame,scan:Scan,predictor:&mut i32,bits:&mut Bits<'_, '_,S>,
+    basis:&[[f64;8];8],b:&mut Budget,c:&AtomicBool)->Result<[u8;64]>{
+    let coef=sequential_coefficients(frame,scan,predictor,bits,b,c)?;
+    let q=frame.quant[frame.components[scan.component].q].as_ref().ok_or("E_INVARIANT: JPEG quantization")?;
+    inverse(&coef,q,basis,b,c)
 }
 type Strip=Vec<Vec<u8>>;
 fn make_strip(frame:&Frame,columns:usize)->Result<Strip>{
@@ -290,6 +317,9 @@ fn digest(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<
     }
     Ok(format!("{:x}",hash.finalize()))
 }
+#[path="owned_jpeg_replay.rs"]
+mod replay;
+use replay::replay_conditioning;
 pub(crate) fn decode_jpeg_conditioning_source(source:&mut impl ImageByteSource,maximum:usize,
     window:Option<[u32;4]>,output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     b.reserve(SCRATCH)?;
@@ -304,6 +334,11 @@ pub(crate) fn decode_jpeg_conditioning_source(source:&mut impl ImageByteSource,m
         let mv=frame.components.iter().map(|v|v.v).max().ok_or("E_INVARIANT: JPEG component sampling")?;
         let columns=frame.width.div_ceil(mh*8);let rows=frame.height.div_ceil(mv*8);
         let strip_bytes=frame.components.iter().try_fold(0usize,|acc,comp|add(acc,amount(amount(columns,comp.h*8)?,comp.v*8)?))?;
+        if frame.progressive||frame.scan.len()!=frame.components.len(){
+            drop(reader);
+            let image=replay_conditioning(source,&frame,columns,rows,mh,mv,strip_bytes,selected,out,b,c)?;
+            return Ok((image,(u32::try_from(dw)?,u32::try_from(dh)?),selected,hash));
+        }
         let reservation=u64::try_from(add(amount(strip_bytes,3)?,ScanlineProjection::allocation(out)?)?)?;
         let retained=u64::try_from(amount(pixels,4)?)?;
         b.reserve(reservation)?;
