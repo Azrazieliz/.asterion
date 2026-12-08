@@ -21,7 +21,7 @@ fn pointer<'a>(value:&'a Value,path:&str)->Option<&'a Value>{
 }
 fn scope(root:&Value,path:&str,b:&mut Budget<'_>)->Result<Value>{
     let mut fields=serde_json::Map::new();
-    for key in ["units","unit","frame","coordinateFrame","semanticType","role"]{
+    for key in ["units","unit","frame","coordinateFrame","semanticType","role","semanticAnchor","representation"]{
         let mut current=path;
         loop{
             b.charge(current.len()as u64+1,0)?;
@@ -35,9 +35,148 @@ fn scope(root:&Value,path:&str,b:&mut Budget<'_>)->Result<Value>{
     Ok(Value::Object(fields))
 }
 fn parameter_digest(parameter:&Value)->Result<String>{operative::digest("native-search-parameter/v1",parameter)}
+
+// A correspondence is an owned, evidence-bound statement about two
+// actual scalar representations. A pointer match or similar numeric values
+// alone is never evidence of semantic identity. The canonical coordinate
+// is an authored parameter domain, not an artistic score or taxonomy.
+fn real(value:&Value)->Result<f64>{
+    if value.as_i64().is_some_and(|n|n.unsigned_abs()>1u64<<53)||value.as_u64().is_some_and(|n|n>1u64<<53){
+        return Err("E_NUMERIC: parameter cannot lose exact integral precision".into());
+    }
+    value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: finite scalar parameter required".into())
+}
+fn valid_pointer(path:&str)->bool{
+    path.starts_with('/')&&path.len()<=4096&&path.split('/').skip(1).all(|part|{
+        let mut chars=part.chars();while let Some(c)=chars.next(){if c=='~'&&!matches!(chars.next(),Some('0'|'1')){return false;}}true
+    })
+}
+fn overlap(a:&str,z:&str)->bool{
+    a==z||a.strip_prefix(z).is_some_and(|v|v.starts_with('/'))||z.strip_prefix(a).is_some_and(|v|v.starts_with('/'))
+}
+fn alignment(parameter:&Value)->Result<Option<&Value>>{
+    let Some(value)=parameter.get("semanticAlignment")else{return Ok(None);};
+    let canonical=&value["canonicalScope"];
+    if value.as_object().is_none_or(|m|m.len()!=4)||canonical.as_object().is_none_or(|m|m.keys().any(|k|
+        !matches!(k.as_str(),"role"|"semanticType"|"semanticAnchor"|"unit"|"frame")))||
+        canonical["role"]!=parameter["role"]||["role","semanticType","semanticAnchor","unit","frame"].iter().any(|k|
+            canonical[*k].as_str().is_none_or(str::is_empty))||
+        real(&value["tolerance"])?<0.0{
+        return Err("E_EVIDENCE: exact authored canonical semantic scalar scope and tolerance".into());
+    }
+    let evidence=value["evidence"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=256).ok_or("E_EVIDENCE: semantic correspondence original evidence")?;
+    let mut roots=BTreeSet::new();
+    for root in evidence{
+        let hash=root.as_str().ok_or("E_EVIDENCE: correspondence evidence root")?;
+        if hash.len()!=64||!hash.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))||!roots.insert(hash){
+            return Err("E_EVIDENCE: exact distinct semantic correspondence evidence roots".into());
+        }
+    }
+    let variants=value["variants"].as_array().filter(|v|!v.is_empty()&&v.len()<=64).ok_or("E_RESOURCE: bounded semantic representation variants")?;
+    let mut paths=Vec::<&str>::new();
+    for variant in variants{
+        let path=operative::field(variant,"path")?;let local=&variant["scope"];
+        if variant.as_object().is_none_or(|m|m.len()!=4)||!valid_pointer(path)||paths.iter().any(|p|overlap(p,path))||
+            local.as_object().is_none_or(|m|m.keys().any(|k|!matches!(k.as_str(),"role"|"semanticType"|"semanticAnchor"|"unit"|"units"|"frame"|"coordinateFrame"|"representation")))||
+            local["role"]!=canonical["role"]||local["semanticType"]!=canonical["semanticType"]||local["semanticAnchor"]!=canonical["semanticAnchor"]||
+            !["unit","units"].iter().any(|k|local[*k].as_str().is_some_and(|v|!v.is_empty()))||
+            !["frame","coordinateFrame"].iter().any(|k|local[*k].as_str().is_some_and(|v|!v.is_empty()))||
+            local["representation"].as_str().is_none_or(str::is_empty)||real(&variant["scale"])?==0.0{
+            return Err("E_EVIDENCE: semantic variant must bind actual identity, representation, local unit/frame and a nonzero affine coordinate map".into());
+        }
+        real(&variant["offset"])?;paths.push(path);
+    }
+    if !paths.iter().any(|p|Some(*p)==parameter["path"].as_str()){
+        return Err("E_EVIDENCE: semantic correspondence must include the actual authored parameter path".into());
+    }
+    Ok(Some(value))
+}
+fn paths_for(parameter:&Value)->Result<Vec<&str>>{
+    if let Some(aligned)=alignment(parameter)?{
+        aligned["variants"].as_array().unwrap().iter().map(|row|operative::field(row,"path")).collect()
+    }else{Ok(vec![operative::field(parameter,"path")?])}
+}
+// Resolve all simultaneously active representations and verify agreement
+// before permitting the actual common-coordinate mutation. Missing paths
+// are inapplicable; a present but contradictory representation is not.
+fn bindings(native:&Value,parameter:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let Some(aligned)=alignment(parameter)?else{return Ok(None);};
+    let mut values=Vec::new();let mut canonical=None;
+    let tolerance=real(&aligned["tolerance"])?;
+    for variant in aligned["variants"].as_array().unwrap(){
+        b.branch()?;let path=operative::field(variant,"path")?;
+        let Some(value)=native.pointer(path)else{continue;};
+        let Ok(value_number)=real(value)else{return Ok(None);};
+        let actual=scope(native,path,b)?;
+        if actual!=variant["scope"]{return Ok(None);}
+        let scale=real(&variant["scale"])?;let offset=real(&variant["offset"])?;
+        let mapped=value_number*scale+offset;
+        if !mapped.is_finite()||mapped<real(&parameter["minimum"])?-tolerance||mapped>real(&parameter["maximum"])?+tolerance||
+            canonical.is_some_and(|prior:f64|(prior-mapped).abs()>tolerance){
+            return Ok(None);
+        }
+        if canonical.is_none(){canonical=Some(mapped);}
+        values.push(json!({"path":path,"old":value,"scope":actual,"scale":scale,"offset":offset,"canonical":mapped}));
+    }
+    Ok(canonical.map(|old|json!({"old":old,"values":values,"scope":aligned["canonicalScope"],
+        "alignmentDigest":operative::digest("native-semantic-correspondence/v1",aligned).ok(),
+        "evidence":aligned["evidence"],"tolerance":tolerance})))
+}
+fn observed_scope(native:&Value,path:&str,parameter:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if alignment(parameter)?.is_some(){
+        let Some(bound)=bindings(native,parameter,b)?else{return Ok(None);};
+        if !bound["values"].as_array().unwrap().iter().any(|row|row["path"]==path){return Ok(None);}
+        Ok(Some(json!({"semanticScope":bound["scope"],"alignmentDigest":bound["alignmentDigest"],"evidence":bound["evidence"]})))
+    }else{
+        Ok(native.pointer(path).and_then(|v|real(v).ok()).map(|_|scope(native,path,b)).transpose()?)
+    }
+}
+pub(super) fn mutate_aligned(native:&Value,parameter:&Value,random:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let Some(bound)=bindings(native,parameter,b)?else{return Ok(json!({"native":native,"trace":{"kind":"owned-native-parameter-mutation",
+        "parameter":parameter["role"],"path":parameter["path"],"applied":false,"state":"semantic-alignment-unavailable-or-conflicted"}}));};
+    let random=real(random)?;if !(0.0..=1.0).contains(&random){return Err("E_RANGE: bounded mutation draw".into());}
+    let old=real(&bound["old"])?;let lower=real(&parameter["minimum"])?;let upper=real(&parameter["maximum"])?;
+    let new=match parameter["mode"].as_str(){
+        Some("resample")=>lower+(upper-lower)*random,
+        Some("offset")=>(old+real(&parameter["maximumStep"])?*(2.0*random-1.0)).clamp(lower,upper),
+        _=>return Err("E_TYPE: authored native parameter mutation law".into())
+    };
+    if !new.is_finite()||new<lower||new>upper{return Err("E_NUMERIC: aligned mutation escaped authored interval".into());}
+    let extent=crate::native_program::value_bytes(native,b.limits.memory_bytes,0)?;
+    if extent>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: atomic aligned native parameter patch".into());}
+    let mut output=native.clone();let mut changes=Vec::new();
+    for row in bound["values"].as_array().unwrap(){
+        b.branch()?;let path=operative::field(row,"path")?;
+        let scale=real(&row["scale"])?;let offset=real(&row["offset"])?;
+        let value=(new-offset)/scale;
+        if !value.is_finite()||(value*scale+offset-new).abs()>real(&bound["tolerance"])?{
+            return Err("E_NUMERIC: representation cannot preserve the declared canonical coordinate".into());
+        }
+        let current=output.pointer_mut(path).ok_or("E_INTEGRITY: actual representation disappeared")?;
+        if *current!=row["old"]{return Err("E_INTEGRITY: aligned source coordinate changed".into());}
+        *current=json!(value);
+        changes.push(json!({"path":path,"before":row["old"],"after":value,"scope":row["scope"]}));
+    }
+    let verified=bindings(&output,parameter,b)?.ok_or("E_INTEGRITY: aligned patch did not preserve all actual correspondences")?;
+    Ok(json!({"native":output,"trace":{"kind":"owned-native-parameter-mutation","parameter":parameter["role"],
+        "path":parameter["path"],"before":old,"after":new,"interval":[lower,upper],"law":parameter["mode"],"applied":true,
+        "semanticAlignment":{"digest":bound["alignmentDigest"],"evidence":bound["evidence"],"scope":bound["scope"],
+            "changes":changes,"verifiedCanonical":verified["old"],"independentAcceptance":false}}}))
+}
+pub(super) fn focused(native:&Value,parameters:&Value,paths:&Value,b:&mut Budget<'_>)->Result<Value>{
+    parameter_catalog(parameters,b)?;
+    let paths=strings(paths)?;let mut result=Vec::new();
+    for(index,parameter)in parameters.as_array().unwrap().iter().enumerate(){
+        for path in paths_for(parameter)?{
+            b.branch()?;
+            if paths.contains(path)&&observed_scope(native,path,parameter,b)?.is_some(){result.push(index);break;}
+        }
+    }
+    Ok(json!(result))
+}
 fn parameter_catalog<'a>(parameters:&'a Value,b:&mut Budget<'_>)->Result<BTreeMap<String,&'a Value>>{
     let rows=parameters.as_array().filter(|v|!v.is_empty()&&v.len()<=4096).ok_or("E_RESOURCE: authored search parameter extent")?;
-    let mut catalog=BTreeMap::new();
+    let mut catalog=BTreeMap::new();let mut occupied=Vec::<&str>::new();
     for row in rows{
         b.branch()?;
         let path=operative::field(row,"path")?;
@@ -48,6 +187,10 @@ fn parameter_catalog<'a>(parameters:&'a Value,b:&mut Budget<'_>)->Result<BTreeMa
             !matches!(row["mode"].as_str(),Some("offset"|"resample"))||
             catalog.insert(path.to_owned(),row).is_some(){
             return Err("E_TYPE: unique bounded typed native search parameter".into());
+        }
+        for variant in paths_for(row)?{
+            if occupied.iter().any(|p|overlap(p,variant)){return Err("E_SCOPE: overlapping authored parameter representation paths".into());}
+            occupied.push(variant);
         }
     }Ok(catalog)
 }
@@ -78,6 +221,8 @@ struct Response{
 // ordinary operation invocation cannot be confused with accepted learning.
 pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value,b:&mut Budget<'_>)->Result<Value>{
     let catalog=parameter_catalog(parameters,b)?;
+    let mut by_path=BTreeMap::new();
+    for parameter in catalog.values(){for path in paths_for(parameter)?{by_path.insert(path,*parameter);}}
     let records=evidence.as_array().filter(|rows|rows.len()>=2&&rows.len()<=64)
         .ok_or("E_PENDING: at least two actual operational experiment episodes")?;
     let mut scopes=BTreeMap::<(String,String),Response>::new();
@@ -122,14 +267,15 @@ pub(super) fn learn(evidence:&Value,parameters:&Value,owner:&str,previous:&Value
             for row in discovery["variables"].as_array().ok_or("E_EVIDENCE: complete discovered native variable rows")?{
                 b.branch()?;
                 let path=operative::field(row,"path")?;
-                let Some(parameter)=catalog.get(path)else{continue;};
+                let Some(parameter)=by_path.get(path)else{continue;};
                 if row["declaredMeasurement"]!=false||row["scopeMetadataConsistent"]!=true||row["unavailableInterventions"]!=0||row["numericResponse"]["unknownCoefficients"]!=0||
                     pointer(&candidate["native"],path).and_then(Value::as_f64).is_none(){continue;}
-                let actual_scope=scope(&candidate["native"],path,b)?;
+                let Some(actual_scope)=observed_scope(&candidate["native"],path,parameter,b)?else{continue;};
+                let canonical_path=operative::field(parameter,"path")?;
                 // The exact authored role/path is necessary, but it does not
                 // prove unrelated native entities have the same semantics.
                 // Repeated evidence is pooled only within equal local scope.
-                let key=(path.to_owned(),operative::digest("native-search-scope/v1",&actual_scope)?);
+                let key=(canonical_path.to_owned(),operative::digest("native-search-scope/v1",&actual_scope)?);
                 if !local.contains_key(&key){
                     total=total.checked_add(crate::native_program::value_bytes(&actual_scope,limit,0)?+path.len()as u64+1024)
                         .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: cross-experiment variable frontier")?;
@@ -242,9 +388,10 @@ pub(super) fn eligible(native:&Value,parameters:&Value,learned:&Value,b:&mut Bud
         let Some(parameter)=catalog.get(path)else{continue;};
         if row["role"]!=parameter["role"]||row["parameterDigest"]!=parameter_digest(parameter)?||
             row["observedResponseOnly"]!=true||row["positiveWorks"].as_array().is_none_or(|v|v.len()<2)||
-            row["negativeWorks"].as_array().is_none_or(|v|!v.is_empty())||
-            pointer(native,path).and_then(Value::as_f64).is_none(){continue;}
-        let actual=scope(native,path,b)?;
+            row["negativeWorks"].as_array().is_none_or(|v|!v.is_empty()){continue;}
+        let mut actual=None;
+        for variant in paths_for(parameter)?{if let Some(value)=observed_scope(native,variant,parameter,b)?{actual=Some(value);break;}}
+        let Some(actual)=actual else{continue;};
         if row["scope"]!=actual||row["scopeDigest"]!=operative::digest("native-search-scope/v1",&actual)?{continue;}
         selected.insert(path.to_owned());
     }
