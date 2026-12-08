@@ -1476,6 +1476,14 @@ continuation. No other branch is merged or changed.
   and exact conventional quaternion interchange remain separate.
   Future source fixtures were not executed.
 
+- E04's native material timeline now actually drives scoped continuous
+  metallic and roughness factors and base-color texture UV offsets on
+  retained samplers. The independent posed-state observer re-evaluates
+  the authored curves against the decoded clock and verifies active face
+  binding, untouched material slots and sampler properties. Conventional
+  exports still decline unsupported material animation. Future isolated
+  renderer/reference comparison fixtures were authored, not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

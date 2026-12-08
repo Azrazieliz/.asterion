@@ -217,7 +217,7 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
         for(node,primitive)in &surface_ids{admit(32)?;if track.surface(*node,*primitive).is_some(){return Err("E_CONFLICT: actual coordinate path and sampled cloth both own the same surface".into());}}
     }
     let material=value.get("materialChannels").filter(|row|!row.is_null()).map(|row|
-        material_timeline::Track::load(row,&times,&value["times"],end,parts,instances,materials,bytes,limit,admit)).transpose()?;
+        material_timeline::Track::load(row,&times,&value["times"],&value["duration"],end,parts,instances,materials,bytes,limit,admit)).transpose()?;
     if channels.is_empty()&&surfaces.is_empty()&&coordinate.is_none()&&material.is_none(){return Err("E_INCOMPLETE: retained timeline has no owned channels, surfaces, materials or coordinate path".into());}
     let clock_bytes=crate::native_program::value_bytes(&value["times"],limit.saturating_sub(*bytes)as u64,0)?
         .checked_add(crate::native_program::value_bytes(&value["duration"],limit.saturating_sub(*bytes)as u64,0)?).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: retained exact clock metadata")?;

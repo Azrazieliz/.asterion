@@ -3,22 +3,54 @@
 use super::*;
 
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
-enum Property{Color,Emissive,Opacity}
+enum Property{Color,Emissive,Opacity,Metallic,Roughness,BaseUvOffset}
 impl Property{
+    const ALL:[Self;6]=[Self::Color,Self::Emissive,Self::Opacity,Self::Metallic,Self::Roughness,Self::BaseUvOffset];
     fn parse(value:&Value)->Result<Self>{match value.as_str(){
         Some("base-color-linear-rgb")=>Ok(Self::Color),Some("emissive-linear-rgb")=>Ok(Self::Emissive),
-        Some("blend-opacity")=>Ok(Self::Opacity),_=>Err("E_UNSUPPORTED: typed native material property".into()),
+        Some("blend-opacity")=>Ok(Self::Opacity),Some("metallic-factor")=>Ok(Self::Metallic),
+        Some("roughness-factor")=>Ok(Self::Roughness),Some("base-color-uv-offset")=>Ok(Self::BaseUvOffset),
+        _=>Err("E_UNSUPPORTED: typed native material property".into()),
     }}
-    fn width(self)->usize{if self==Self::Opacity{1}else{3}}
+    fn width(self)->usize{match self{
+        Self::Color|Self::Emissive=>3,Self::BaseUvOffset=>2,_=>1,
+    }}
     fn admitted(self,material:&Material)->bool{match self{
-        Self::Opacity=>material.blend&&material.mask.is_none(),Self::Emissive=>!material.unlit,Self::Color=>true,
+        Self::Opacity=>material.blend&&material.mask.is_none(),
+        Self::Emissive|Self::Metallic|Self::Roughness=>!material.unlit,
+        Self::Color=>true,Self::BaseUvOffset=>material.base_texture.is_some(),
     }}
-    fn value(self,material:&Material,k:usize)->f32{match self{
+    fn value(self,material:&Material,k:usize)->Option<f32>{Some(match self{
         Self::Color=>material.base[k],Self::Emissive=>material.emissive[k],Self::Opacity=>material.base[3],
-    }}
-    fn write(self,material:&mut Material,k:usize,value:f32){match self{
+        Self::Metallic=>material.metallic,Self::Roughness=>material.roughness,
+        Self::BaseUvOffset=>material.base_texture.as_ref()?.transform[k][2],
+    })}
+    fn write(self,material:&mut Material,k:usize,value:f32)->Result<()>{match self{
         Self::Color=>material.base[k]=value,Self::Emissive=>material.emissive[k]=value,Self::Opacity=>material.base[3]=value,
+        Self::Metallic=>material.metallic=value,Self::Roughness=>material.roughness=value,
+        Self::BaseUvOffset=>material.base_texture.as_mut().ok_or("E_BINDING: sampled base texture absent")?.transform[k][2]=value,
+    }Ok(())}
+    fn renderer_path(self)->&'static str{match self{
+        Self::Color=>"base-linear-factor-before-texture-and-lighting",
+        Self::Emissive=>"lit-emissive-radiance-before-texture-and-exposure",
+        Self::Opacity=>"base-alpha-factor-in-blend-path",
+        Self::Metallic=>"GGX-metallic-factor-before-blue-texture-channel",
+        Self::Roughness=>"GGX-roughness-factor-before-green-texture-channel-and-renderer-floor",
+        Self::BaseUvOffset=>"base-sampler-absolute-UV-offset-before-wrap-and-filter",
     }}
+}
+fn sampler_preserved(a:Option<&Texture>,z:Option<&Texture>,animated_offset:bool)->bool{
+    let columns=if animated_offset{2}else{3};
+    match (a,z){
+        (None,None)=>true,
+        (Some(a),Some(z))=>a.image==z.image&&a.texcoord==z.texcoord
+            &&std::mem::discriminant(&a.wrap_s)==std::mem::discriminant(&z.wrap_s)
+            &&std::mem::discriminant(&a.wrap_t)==std::mem::discriminant(&z.wrap_t)
+            &&std::mem::discriminant(&a.mag)==std::mem::discriminant(&z.mag)
+            &&std::mem::discriminant(&a.min)==std::mem::discriminant(&z.min)
+            &&(0..2).all(|row|(0..columns).all(|col|a.transform[row][col].to_bits()==z.transform[row][col].to_bits())),
+        _=>false,
+    }
 }
 #[derive(Clone)]
 struct Channel{material:usize,property:Property,smooth:bool,values:Vec<[f64;3]>}
@@ -44,9 +76,10 @@ fn channel(row:&Value)->Result<(Property,bool,&[Value])>{
     Ok((kind,smooth,row["values"].as_array().map(Vec::as_slice).ok_or("E_TYPE: explicit material keys")?))
 }
 fn real(value:&Value,property:Property)->Result<f64>{
-    let maximum=if property==Property::Emissive{f64::from(f32::MAX)}else{1.};
-    value.as_f64().filter(|v|v.is_finite()&&(0.0..=maximum).contains(v))
-        .ok_or_else(||"E_RANGE: native linear color, radiance or opacity factor".into())
+    let wide=f64::from(f32::MAX);
+    let bounds=match property{Property::Emissive=>0.0..=wide,Property::BaseUvOffset=>-wide..=wide,_=>0.0..=1.};
+    value.as_f64().filter(|v|v.is_finite()&&bounds.contains(v))
+        .ok_or_else(||"E_RANGE: native authored material factor or texture coordinate".into())
 }
 fn parsed(value:&Value,property:Property)->Result<[f64;3]>{
     let values=value.as_array().filter(|v|v.len()==property.width()).ok_or("E_SHAPE: typed material key extent")?;
@@ -67,12 +100,15 @@ fn source_instance<'a>(row:&Value,parts:&[&'a Value],admit:&dyn Fn(u64)->Result<
 }
 
 impl Track{
-    pub(super) fn load(value:&Value,times:&[f64],exact_times:&Value,end:f64,parts:&[&Value],instances:&[Instance],materials:&[Material],
+    pub(super) fn load(value:&Value,times:&[f64],exact_times:&Value,exact_end:&Value,end:f64,parts:&[&Value],instances:&[Instance],materials:&[Material],
         bytes:&mut usize,limit:usize,admit:&dyn Fn(u64)->Result<()>)->Result<Self>{
         if times.len()<2||times.last().copied()!=Some(end){return Err("E_CLOCK: continuous material state needs complete native timeline clock".into());}
         let definitions=rows(value)?;
         let authored=value["times"].as_array().filter(|v|v.len()==times.len()).ok_or("E_CLOCK: exact material key clock length")?;
         let timeline=exact_times.as_array().filter(|v|v.len()==times.len()).ok_or("E_CLOCK: exact native clip clock length")?;
+        admit(128)?;
+        let (last_n,last_d)=ratio(&timeline[times.len()-1])?;let (end_n,end_d)=ratio(exact_end)?;
+        if last_n*end_d!=end_n*last_d{return Err("E_CLOCK: terminal material key differs from the exact native duration".into());}
         for (supplied,retained) in authored.iter().zip(timeline){
             admit(128)?;
             let (a,b)=ratio(supplied)?;let (n,d)=ratio(retained)?;
@@ -100,7 +136,7 @@ impl Track{
             }
             let material=slot.ok_or("E_BINDING: native material track must target an active, indexed material on its own component")?;
             if !materials.get(material).is_some_and(|base|property.admitted(base)){
-                return Err("E_UNSUPPORTED: opacity requires actual BLEND; emissive requires applicable lit shading".into());
+                return Err("E_UNSUPPORTED: material factor needs its actual lit, blend or base-texture renderer path".into());
             }
             if !uses.insert((material,property)){return Err("E_CONFLICT: more than one owned material track controls a factor".into());}
             if values.len()!=times.len(){return Err("E_CLOCK: material keys must fill the actual shared timeline exactly".into());}
@@ -129,7 +165,7 @@ impl Track{
             for k in 0..ch.property.width(){
                 let a=ch.values[index][k];let z=ch.values[later][k];
                 let value=if u==0.{a}else if u==1.{z}else{(from*a+to*z).clamp(a.min(z),a.max(z))};
-                ch.property.write(slot,k,value as f32);
+                ch.property.write(slot,k,value as f32)?;
             }
         }
         Ok(())
@@ -154,6 +190,9 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
     let times=timeline["times"].as_array().filter(|v|v.len()>=2).ok_or("E_CLOCK: actual material clocks")?;
     let authored=timeline["materialChannels"]["times"].as_array().filter(|v|v.len()==times.len()).ok_or("E_CLOCK: actual authored material clocks")?;
     if view.animation!=Some(0){return Err("E_BINDING: independent observation must name the actual native material clip".into());}
+    b.charge(128,c)?;
+    let (last_n,last_d)=ratio(&times[times.len()-1])?;let (end_n,end_d)=ratio(&timeline["duration"])?;
+    if last_n*end_d!=end_n*last_d{return Err("E_CLOCK: material observation lost the exact terminal clock".into());}
     let first=seconds(&times[0])?;let final_time=seconds(&timeline["duration"])?;
     let time=if view.loop_animation{first+(view.time-first).rem_euclid(final_time-first)}else{view.time.clamp(first,final_time)};
     let(mut cell,mut hi)=(0,times.len());
@@ -210,8 +249,11 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
             if target.replace(used).is_some_and(|first|first!=used){return Err("E_BINDING: independent material slot divergence".into());}
             let material=posed.materials.get(used).filter(|x|property.admitted(x)).ok_or("E_BINDING: actual shaded material slot")?;
             for k in 0..property.width(){
-                let factor=property.value(material,k);actual[k]=factor;
-                let tolerance=expected[k].abs()*f64::from(f32::EPSILON)*2.+f64::from(f32::from_bits(1));
+                let factor=property.value(material,k).ok_or("E_BINDING: no actual sampled renderer factor")?;actual[k]=factor;
+                // Independent Bernstein and sampled smoothstep have different
+                // arithmetic order. Signed UV offsets can cancel near zero.
+                let tolerance=expected[k].abs()*f64::from(f32::EPSILON)*2.+f64::from(f32::from_bits(1))
+                    +a[k].abs().max(z[k].abs())*f64::EPSILON*8.;
                 if !factor.is_finite()||(f64::from(factor)-expected[k]).abs()>tolerance
                     ||(u==0.&&factor.to_bits()!=(a[k] as f32).to_bits()){
                     return Err("E_BINDING: actual renderer material factor differs from independent authored curve".into());
@@ -222,19 +264,31 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
         let used=target.ok_or("E_BINDING: independent material observer has no actual shaded face incidence")?;
         if slots.insert((used,property),()).is_some(){return Err("E_BINDING: independent material observer duplicate target".into());}
         b.reserve((name.len()as u64).saturating_mul(2))?;
-        result.push(json!({"component":name,"sourceMaterial":source,"property":raw["property"],"sampledActual":&actual[..property.width()],
+        result.push(json!({"component":name,"sourceMaterial":source,"property":raw["property"],"rendererPath":property.renderer_path(),
+            "sampledActual":&actual[..property.width()],
             "posedFaces":matched,"closedValueAndDerivative":closed}));
     }
     for (i,(old,new)) in base.materials.iter().zip(&posed.materials).enumerate(){
-        for property in [Property::Color,Property::Emissive,Property::Opacity]{
+        for property in Property::ALL{
             b.charge(32,c)?;
-            if !slots.contains_key(&(i,property))&&(0..property.width()).any(|k|property.value(old,k).to_bits()!=property.value(new,k).to_bits()){
+            if !slots.contains_key(&(i,property))&&(0..property.width()).any(|k|property.value(old,k).map(f32::to_bits)!=property.value(new,k).map(f32::to_bits)){
                 return Err("E_BINDING: unaffected renderer material factor drifted".into());
             }
+        }
+        b.charge(256,c)?;
+        if !sampler_preserved(old.base_texture.as_ref(),new.base_texture.as_ref(),slots.contains_key(&(i,Property::BaseUvOffset)))
+            ||!sampler_preserved(old.metal_texture.as_ref(),new.metal_texture.as_ref(),false)
+            ||!sampler_preserved(old.emissive_texture.as_ref(),new.emissive_texture.as_ref(),false)
+            ||!sampler_preserved(old.normal_texture.as_ref().map(|(t,_)|t),new.normal_texture.as_ref().map(|(t,_)|t),false)
+            ||!sampler_preserved(old.occlusion_texture.as_ref().map(|(t,_)|t),new.occlusion_texture.as_ref().map(|(t,_)|t),false)
+            ||old.normal_texture.as_ref().map(|(_,n)|n.to_bits())!=new.normal_texture.as_ref().map(|(_,n)|n.to_bits())
+            ||old.occlusion_texture.as_ref().map(|(_,n)|n.to_bits())!=new.occlusion_texture.as_ref().map(|(_,n)|n.to_bits())
+            ||old.mask.map(f32::to_bits)!=new.mask.map(f32::to_bits)||old.blend!=new.blend||old.unlit!=new.unlit||old.double_sided!=new.double_sided{
+            return Err("E_BINDING: native material animation changed an unaffected sampler or shader setting".into());
         }
     }
     if base.materials.len()!=posed.materials.len(){return Err("E_BINDING: posed material slot count changed".into());}
     Ok(json!({"state":"observed-agreement","sampleSeconds":time,"clockCell":[&times[cell],&times[end]],"channels":result,
         "closedValueAndDerivative":seam,"scope":"actual-posed-renderer-material-factors-and-unchanged-off-track-factors",
-        "renderedVisibilityEveryFactorProved":false}))
+        "renderedVisibilityEveryFactorProved":false,"continuousRasterTrajectoryProved":false}))
 }

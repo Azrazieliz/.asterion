@@ -477,7 +477,22 @@ struct Coord{uv:[f32;2],dx:[f32;2],dy:[f32;2]}
 fn sample(image:&TextureImage,texture:&Texture,coord:Coord,srgb:bool)->[f32;4]{
     use gltf::texture::{MagFilter,MinFilter};
     let linear=|v:[f32;2]|std::array::from_fn(|k|texture.transform[k][0]*v[0]+texture.transform[k][1]*v[1]);
-    let mut uv=linear(coord.uv);for k in 0..2{uv[k]+=texture.transform[k][2];}
+    let mut uv=linear(coord.uv);
+    for (k,wrap) in [texture.wrap_s,texture.wrap_t].into_iter().enumerate(){
+        uv[k]+=texture.transform[k][2];
+        if !uv[k].is_finite(){
+            // A legal finite offset and transform can overflow during f32
+            // composition. Reduce the widened coordinate in sampler space,
+            // without saturating an offset onto the wrong repeat texel.
+            let [a,b,t]=texture.transform[k].map(f64::from);
+            let wide=a*f64::from(coord.uv[0])+b*f64::from(coord.uv[1])+t;
+            uv[k]=match wrap{
+                gltf::texture::WrappingMode::ClampToEdge=>wide.clamp(0.,1.),
+                gltf::texture::WrappingMode::Repeat=>wide.rem_euclid(1.),
+                gltf::texture::WrappingMode::MirroredRepeat=>wide.rem_euclid(2.),
+            } as f32;
+        }
+    }
     let coord=Coord{uv,dx:linear(coord.dx),dy:linear(coord.dy)};
     let levels=if srgb{&image.srgb}else{&image.linear};let base=&levels[0];
     let length=|d:[f32;2]|((d[0]*base.width as f32).powi(2)+(d[1]*base.height as f32).powi(2)).sqrt();
@@ -1428,8 +1443,84 @@ mod tests{
         assert!(acted>0&&protected>0);
         let mut bad=source.clone();bad["timeline"]["materialChannels"]["times"][1]=json!({"numerator":1,"denominator":2});
         assert!(rasterize_native_scene_observed(&bad,&view,48,48,&budget,&resolve,&c,&mut work).is_err());
+        let mut bad=source.clone();bad["timeline"]["duration"]=json!({"numerator":9007199254740993u64,"denominator":9007199254740992u64});
+        let failure=rasterize_native_scene_observed(&bad,&view,48,48,&budget,&resolve,&c,&mut work);
+        assert!(failure.err().expect("aliased f64 duration must not pass exact rational check").to_string().contains("exact native duration"));
         let mut bad=source.clone();bad["materials"][0]["alphaMode"]=json!("OPAQUE");
         assert!(rasterize_native_scene_observed(&bad,&view,48,48,&budget,&resolve,&c,&mut work).is_err());
+        Ok(())
+    }
+    #[test]
+    fn authored_pbr_and_uv_channels_match_independent_static_poses_and_leave_shared_catalog_neighbor_exact()->Result<()>{
+        let c=AtomicBool::new(false);let budget=RenderBudget::default();
+        let resolve=|_:&str,_:usize,_:&AtomicBool|Err("no fixture resources".into());
+        let mut base=authored_material_fixture();
+        base["materials"][0]=json!({"baseColor":[0.45,0.42,0.38,1.],"metallic":0.2,"roughness":0.25,"doubleSided":true,
+            "baseTexture":{"shape":[1,2,4],"values":[220,70,30,255,45,95,200,255],"offset":[-0.25,0.],
+                "sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"clamp"}}});
+        for component in [0,1]{
+            base["components"][component]["uvs"]=json!([[0.5,0.5],[0.5,0.5],[0.5,0.5]]);
+        }
+        let mut view=explicit_fixture_view();view["mode"]=json!("surface");view["animation"]=json!(0);view["loopAnimation"]=json!(false);
+        view["lighting"]=json!({"ambient":[0.15,0.15,0.15],"exposure":1,"toneMap":"linear",
+            "directional":[{"direction":[-0.18,0.12,1.],"radiance":[1.4,1.4,1.4]}]});
+        let cases=[
+            ("metallic-factor","GGX-metallic-factor-before-blue-texture-channel",json!([[0.2],[0.8],[0.2]]),json!([0.5])),
+            ("roughness-factor","GGX-roughness-factor-before-green-texture-channel-and-renderer-floor",json!([[0.25],[0.75],[0.25]]),json!([0.5])),
+            ("base-color-uv-offset","base-sampler-absolute-UV-offset-before-wrap-and-filter",json!([[-0.25,0.],[0.25,0.],[-0.25,0.]]),json!([0.,0.])),
+        ];
+        let mut work=0;
+        for (property,path,values,midpoint) in cases{
+            let mut source=base.clone();
+            source["timeline"]["materialChannels"]["channels"]=json!([
+                {"component":"acted","material":0,"property":property,"interpolation":"smooth-c1","values":values}]);
+            view["time"]=json!(0);
+            let first=rasterize_native_scene_observed(&source,&view,48,48,&budget,&resolve,&c,&mut work)?;
+            view["time"]=json!(1./6.);
+            let middle=rasterize_native_scene_observed(&source,&view,48,48,&budget,&resolve,&c,&mut work)?;
+            view["time"]=json!(1./3.);
+            let key=rasterize_native_scene_observed(&source,&view,48,48,&budget,&resolve,&c,&mut work)?;
+            view["time"]=json!(1);
+            let end=rasterize_native_scene_observed(&source,&view,48,48,&budget,&resolve,&c,&mut work)?;
+            let observed=&middle.metadata["sampledMaterialObservation"];
+            assert_eq!(observed["state"],"observed-agreement");
+            assert_eq!(observed["channels"][0]["rendererPath"],path);
+            assert_eq!(observed["channels"][0]["sampledActual"],midpoint);
+            assert_eq!(observed["closedValueAndDerivative"],true);
+            assert_eq!(observed["renderedVisibilityEveryFactorProved"],false);
+            assert_eq!(observed["continuousRasterTrajectoryProved"],false);
+            assert_eq!(first.rgba,end.rgba);
+            assert_eq!(first.face_ids,middle.face_ids);
+            assert_eq!(first.face_ids,key.face_ids);
+            assert_eq!(first.depth.iter().map(|n|n.to_bits()).collect::<Vec<_>>(),key.depth.iter().map(|n|n.to_bits()).collect::<Vec<_>>());
+            let mut changed=false;let mut protected=0;
+            for (p,face) in key.face_ids.iter().copied().enumerate(){
+                if face==0{changed|=first.rgba[4*p..4*p+4]!=key.rgba[4*p..4*p+4];}
+                if face==1{protected+=1;assert_eq!(first.rgba[4*p..4*p+4],middle.rgba[4*p..4*p+4]);
+                    assert_eq!(first.rgba[4*p..4*p+4],key.rgba[4*p..4*p+4]);}
+            }
+            assert!(changed&&protected>0,"{property} must independently affect actual targeted fragments");
+            // Independent oracle uses no temporal material channel. Split
+            // static instances' catalog references and set the explicit
+            // analytic half-key only on the originally addressed surface.
+            let mut oracle=base.clone();oracle.as_object_mut().unwrap().remove("timeline");
+            let mut evaluated=base["materials"][0].clone();
+            match property{
+                "metallic-factor"=>evaluated["metallic"]=json!(0.5),
+                "roughness-factor"=>evaluated["roughness"]=json!(0.5),
+                _=>evaluated["baseTexture"]["offset"]=json!([0.,0.]),
+            }
+            oracle["materials"].as_array_mut().unwrap().push(evaluated);
+            oracle["components"][0]["faceMaterials"][0]=json!(1);
+            let mut static_view=view.clone();static_view.as_object_mut().unwrap().remove("animation");
+            let expected=rasterize_native_scene_observed(&oracle,&static_view,48,48,&budget,&resolve,&c,&mut work)?;
+            assert_eq!(middle.rgba,expected.rgba);
+            assert_eq!(middle.face_ids,expected.face_ids);
+            let mut bad=source.clone();
+            if property=="base-color-uv-offset"{bad["materials"][0].as_object_mut().unwrap().remove("baseTexture");}
+            else{bad["materials"][0]["unlit"]=json!(true);}
+            assert!(rasterize_native_scene_observed(&bad,&view,48,48,&budget,&resolve,&c,&mut work).is_err());
+        }
         Ok(())
     }
     #[test]
