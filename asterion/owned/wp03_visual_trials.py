@@ -913,3 +913,54 @@ def factorial_visual_cells(base_inputs, factor_levels, *, maximum_cells, include
                     owner[key] = deepcopy(value)
         cells.append({"levels": labels, "inputs": inputs})
     return cells
+
+
+def physical_visual_trial(action_object, *, inputs, extent, regions, samples, radiance_intervals,
+                          maximum_tiles, maximum_tile_pixels, limits, maximum_bytes, maximum_tile_bytes,
+                          prefix=(), immutable=("visual",)):
+    """Actual E02 full-sensor production with independent lossless witnesses."""
+    if not isinstance(inputs, dict) or [inputs.get("width"), inputs.get("height")] != list(extent):
+        fail("Physical production must request the independently allocated complete sensor")
+    if not samples or set(samples) != set(radiance_intervals):
+        fail("Each independent sensor point requires a separately allocated radiance interval")
+    import math
+    for interval in radiance_intervals.values():
+        if (not isinstance(interval, list) or len(interval) != 2
+                or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in interval)
+                or interval[1] < interval[0]):
+            fail("Independent radiance intervals must be finite and ordered")
+    experiment = task_steps(action_object, inputs, limits, prefix=prefix, artifact_sets=[
+        _image_set("image", 1, 1),
+        {"prefix": "radiometry", "pointer": "/artifacts", "mediaType": "application/json",
+         "minimumCount": 1, "maximumCount": positive(maximum_tiles)}])
+    if "visual" not in immutable:
+        fail("The physical producer must retain its admitted executable closure")
+    experiment["immutableReceivers"] = list(immutable)
+    return {"fixture": None, "request": {"experiments": {"candidate": experiment},
+        "visualImageObservations": {"candidate": {"flat": {"artifact": "image-0",
+            "reader": reader(extent, maximum_bytes), "truthKey": "PhysicalImage"}}},
+        "radiometricObservations": {"candidate": {"sensor": {"prefix": "radiometry",
+            "reader": {"mediaTypes": ["application/json"], "maximumBytes": positive(maximum_tile_bytes)},
+            "truthKey": "Sensor", "recordStep": "construction", "recordPointer": "/records/0/payload"}}}},
+        "truth": {"PhysicalImage": {"extent": list(extent), "regions": deepcopy(regions)},
+            "Sensor": {"extent": list(extent), "samples": deepcopy(samples), "maximumTiles": maximum_tiles,
+                "maximumTilePixels": positive(maximum_tile_pixels)}, "RadianceIntervals": deepcopy(radiance_intervals)}}
+
+
+def radiometric_instruments(*, samples, extent, export_policy, max_input_bytes, maximum_elements):
+    """Test independently measured full-sensor coverage and radiance intervals."""
+    args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes, "maximum_elements": maximum_elements}
+    if not samples:
+        fail("The independent physical gate cannot substitute a producer success flag for sample values")
+    checks = [eq("/extent", list(extent)), eq("/coveredPixels", extent[0] * extent[1]),
+              eq("/completeCoverage", True), eq("/allTransportComplete", True)]
+    for key in samples:
+        escaped = name(key).replace("~", "~0").replace("/", "~1")
+        root = "/samples/" + escaped
+        checks.extend([truth_check(root + "/coordinate", "/Sensor/samples/" + escaped),
+            truth_check(root + "/minimumRadiance", "/RadianceIntervals/" + escaped + "/0", "greater-or-equal"),
+            truth_check(root + "/maximumRadiance", "/RadianceIntervals/" + escaped + "/1", "less-or-equal")])
+    return [exact_measure("E02/radiometric_response", "/independentVisual/radiometry/sensor", checks, **args),
+            exact_measure("E02/independent_physical_png", "/independentVisual/images/flat", [
+                eq("/extent", list(extent)), eq("/extentMatches", True), eq("/mediaType", "image/png")], **args),
+            exact_measure("E02/immutable_receiver", "/native_state", [eq("/receiverUnchanged", True)], **args)]

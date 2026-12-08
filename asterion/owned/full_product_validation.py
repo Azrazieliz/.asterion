@@ -18,6 +18,7 @@ from .contracts import OwnedFault, digest
 from .conformance import CompleteProductPlan, NativeIndependentInstrument, strict_json, reserved
 from .conventional_observation import observe_outputs
 from .visual_observation import observe_visual_edits, observe_visual_images, observe_visual_sets
+from .radiometric_observation import observe_radiometry
 from .native_evaluation import observed_fingerprint, save_evaluation_record
 from .native_experiments import NativeExperimentSession, recovery_submission
 from .ownership import MemoryOwner
@@ -199,7 +200,8 @@ class FullProductValidation:
                                 authorities=self.output_authorities, scratch_root=self.scratch_root))
                             visual = {"edits": observe_visual_edits(result, request.get("visualObservations", {}).get(side, {}), task["truth"], budget),
                                       "images": observe_visual_images(result, request.get("visualImageObservations", {}).get(side, {}), task["truth"], budget),
-                                      "sets": observe_visual_sets(result, request.get("visualSetObservations", {}).get(side, {}), task["truth"], budget)}
+                                      "sets": observe_visual_sets(result, request.get("visualSetObservations", {}).get(side, {}), task["truth"], budget),
+                                      "radiometry": observe_radiometry(result, request.get("radiometricObservations", {}).get(side, {}), task["truth"], budget)}
                             retained.claim(visual)
                             fingerprint = observed_fingerprint(replay_content(result, decoded, visual), budget)
                             previous = row["actualOutputs"].get(side)
