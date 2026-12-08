@@ -56,6 +56,157 @@ fn select_regions(choices:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value
     }
     Ok(Value::Array(result))
 }
+// Enumerate actual native interior-edge incidence; the owned producer alone
+// decides exact coplanarity, convexity, UV/feature ancestry and pose authority.
+fn edge_page(asset:&Value,component:&str,labels:&Value,after:usize,limit:usize,b:&mut Budget<'_>)->Result<Value>{
+    let part=asset["components"].as_array().and_then(|v|v.iter().find(|row|row["id"]==component)).ok_or("E_REFERENT: actual surface component")?;
+    let triangles=part["triangles"].as_array().ok_or("E_INTEGRITY: actual oriented triangles")?;
+    let vertices=part["vertices"].as_array().ok_or("E_INTEGRITY: actual native vertices")?;
+    let faces=part["faceLabels"].as_array().filter(|v|v.len()==triangles.len()).ok_or("E_INTEGRITY: actual face labels")?;
+    let allowed=labels.as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: explicit native face labels for diagonal selection")?;
+    if allowed.iter().any(|label|!label.is_string()||!faces.contains(label)){return Err("E_SCOPE: actual selected face label".into());}
+    if !(1..=128).contains(&limit){return Err("E_RANGE: bounded native edge page".into());}
+    let bytes=(triangles.len()as u64).checked_mul(384).ok_or("E_LIMIT: actual edge incidence")?;
+    if bytes>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: exact component edge incidence".into());}
+    let mut edges=BTreeMap::<(usize,usize),Vec<(usize,bool)>>::new();
+    for(i,face)in triangles.iter().enumerate(){
+        b.charge(4,0)?;b.check()?;
+        let row=face.as_array().filter(|v|v.len()==3).ok_or("E_INTEGRITY: actual triangle corners")?;
+        let mut v=[0;3];for(j,id)in row.iter().enumerate(){v[j]=usize::try_from(id.as_u64().ok_or("E_TYPE: actual vertex index")?)?;}
+        if v.iter().any(|i|*i>=vertices.len()){return Err("E_INTEGRITY: actual native vertex incidence".into());}
+        for j in 0..3{let(a,z)=(v[j],v[(j+1)%3]);if a==z{return Err("E_INTEGRITY: degenerate actual native edge".into());}
+            let key=(a.min(z),a.max(z));let row=edges.entry(key).or_default();
+            if row.len()<3{row.push((i,a<z));}
+        }
+    }
+    let mut index=0usize;let mut rows=Vec::new();let mut next=None;
+    for((a,z),hits)in edges{
+        b.charge(1,0)?;
+        if hits.len()!=2||hits[0].1==hits[1].1||faces[hits[0].0]!=faces[hits[1].0]||!allowed.contains(&faces[hits[0].0]){continue;}
+        if index>=after{
+            if rows.len()==limit{next=Some(index);break;}
+            let row=json!({"component":component,"edge":[a,z],"faceLabel":faces[hits[0].0],
+                "faceSlots":[hits[0].0,hits[1].0],"positions":[vertices[a],vertices[z]],
+                "admission":"requires-owned-exact-topology-verification"});
+            b.output(&row)?;rows.push(row);
+        }
+        index=index.checked_add(1).ok_or("E_LIMIT: actual edge index")?;
+    }
+    if after>index{return Err("E_RANGE: actual interior edge page offset".into());}
+    Ok(json!({"component":component,"faceLabels":labels,"rows":rows,"next":next}))
+}
+fn material_index(part:&Value,face:usize,count:usize)->Result<usize>{
+    let raw=if part["faceMaterials"].is_null(){&part["material"]}else{
+        part["faceMaterials"].as_array().filter(|v|v.len()==count).and_then(|v|v.get(face)).ok_or("E_INTEGRITY: actual native face material incidence")?
+    };
+    Ok(usize::try_from(raw.as_u64().ok_or("E_TYPE: actual material index")?)?)
+}
+fn verify_material_scope(old:&Value,new:&Value,selected:&Value,edits:&Value,proof:&Value,b:&mut Budget<'_>)->Result<()>{
+    let old_parts=old["components"].as_array().ok_or("E_INTEGRITY: original native components")?;
+    let new_parts=new["components"].as_array().filter(|v|v.len()==old_parts.len()).ok_or("E_INTEGRITY: corrected native components")?;
+    let catalog=old["materials"].as_array().ok_or("E_INTEGRITY: original native material catalog")?;
+    let revised=new["materials"].as_array().filter(|v|v.len()>catalog.len()&&v.starts_with(catalog)).ok_or("E_SCOPE: original shared material catalog changed")?;
+    let receipts=proof["materialChanges"].as_array().filter(|v|v.len()==selected.as_array().map_or(0,Vec::len)).ok_or("E_INTEGRITY: actual material witnesses")?;
+    let mut derived=BTreeSet::new();
+    for(a,z)in old_parts.iter().zip(new_parts){
+        b.charge(1,0)?;
+        let Some(region)=selected.as_array().and_then(|v|v.iter().find(|r|r["component"]==a["id"]))else{
+            if a!=z{return Err("E_SCOPE: unselected native component changed".into());}continue;
+        };
+        let edit=edits.as_array().and_then(|v|v.iter().find(|r|r["component"]==a["id"])).ok_or("E_INTEGRITY: selected material request")?;
+        let receipt=receipts.iter().find(|r|r["component"]==a["id"]).ok_or("E_INTEGRITY: actual material receipt")?;
+        let old_keys=a.as_object().ok_or("E_INTEGRITY: actual component fields")?;
+        let new_keys=z.as_object().ok_or("E_INTEGRITY: actual revised component fields")?;
+        if old_keys.iter().any(|(key,value)|!matches!(key.as_str(),"material"|"faceMaterials")&&new_keys.get(key)!=Some(value))||
+            new_keys.keys().any(|key|!old_keys.contains_key(key)&&key!="faceMaterials"){
+            return Err("E_SCOPE: scoped material change modified geometry or unrelated fields".into());
+        }
+        let count=a["triangles"].as_array().ok_or("E_INTEGRITY: actual original triangles")?.len();
+        let labels=a["faceLabels"].as_array().filter(|v|v.len()==count).ok_or("E_INTEGRITY: actual original face incidence")?;
+        let allowed=region["faceLabels"].as_array();let mut changed=Vec::new();let mut remap=BTreeMap::new();
+        for(face,label)in labels.iter().enumerate(){
+            b.charge(1,0)?;
+            let previous=material_index(a,face,count)?;let next=material_index(z,face,count)?;
+            let from=catalog.get(previous).ok_or("E_INTEGRITY: original face material")?;
+            let to=revised.get(next).ok_or("E_INTEGRITY: actual revised face material")?;
+            if allowed.is_some_and(|v|!v.contains(label)){
+                if previous!=next{return Err("E_SCOPE: unselected face material changed".into());}continue;
+            }
+            if previous==next{
+                if [("baseColor","base_color"),("metallic","metallic"),("roughness","roughness")].iter().any(|(key,field)|edit.get(*key).is_some_and(|v|from.get(*field)!=Some(v))){
+                    return Err("E_SCOPE: selected requested material value was not applied".into());
+                }
+                continue;
+            }
+            if next<catalog.len()||from==to{return Err("E_SCOPE: selected face did not obtain its actual private material revision".into());}
+            let before=from.as_object().ok_or("E_INTEGRITY: original material record")?;
+            let after=to.as_object().ok_or("E_INTEGRITY: corrected material record")?;
+            for(key,value)in before{
+                let requested=match key.as_str(){"base_color"=>edit.get("baseColor"),"metallic"=>edit.get("metallic"),"roughness"=>edit.get("roughness"),_=>None};
+                if after.get(key)!=Some(requested.unwrap_or(value)){return Err("E_SCOPE: material revision changed an unrequested property".into());}
+            }
+            for(key,value)in after{
+                if !before.contains_key(key){
+                    let requested=match key.as_str(){"base_color"=>edit.get("baseColor"),"metallic"=>edit.get("metallic"),"roughness"=>edit.get("roughness"),_=>None};
+                    if requested!=Some(value){return Err("E_SCOPE: unrequested additional material property".into());}
+                }
+            }
+            if remap.insert(previous,next).is_some_and(|v|v!=next){return Err("E_INTEGRITY: inconsistent private material remap".into());}
+            derived.insert(next);changed.push(face);
+        }
+        if changed.is_empty(){return Err("E_SCOPE: no actual selected material change".into());}
+        if receipt["scope"]=="exact-face-labels"||!a["faceMaterials"].is_null(){
+            if receipt["changedFaceIndices"]!=json!(changed)||receipt["materialRemap"]!=json!(remap.into_iter().collect::<Vec<_>>()){
+                return Err("E_INTEGRITY: actual scoped face material witness differs from retained assignments".into());
+            }
+        }else if receipt["priorMaterial"]!=a["material"]||receipt["material"]!=z["material"]{
+            return Err("E_INTEGRITY: actual component material witness differs".into());
+        }
+    }
+    if derived.len()!=revised.len()-catalog.len(){return Err("E_INTEGRITY: unbound private material revisions".into());}
+    Ok(())
+}
+fn verify_diagonals(old:&Value,new:&Value,selected:&Value,edits:&Value,proof:&Value,b:&mut Budget<'_>)->Result<()>{
+    let original=old["components"].as_array().ok_or("E_INTEGRITY: actual original components")?;
+    let corrected=new["components"].as_array().filter(|v|v.len()==original.len()).ok_or("E_INTEGRITY: actual revised components")?;
+    let edits=edits.as_array().ok_or("E_TYPE: actual selected diagonals")?;
+    let witnesses=proof["topologyChanges"].as_array().filter(|v|v.len()==edits.len()).ok_or("E_INTEGRITY: actual diagonal replacement witnesses")?;
+    if proof["changedVertices"]!=0||proof["insertedVertices"]!=0||proof["untargetedState"]!="exactly-retained"||old["materials"]!=new["materials"]{
+        return Err("E_SCOPE: diagonal replacement altered vertices or material authority".into());
+    }
+    for(a,z)in original.iter().zip(corrected){
+        b.charge(1,0)?;
+        let Some(region)=selected.as_array().and_then(|v|v.iter().find(|r|r["component"]==a["id"]))else{
+            if a!=z{return Err("E_SCOPE: unselected component changed".into());}continue;
+        };
+        let labels=region["faceLabels"].as_array().ok_or("E_SCOPE: explicit protected face-label cut")?;
+        for key in ["id","vertices","normals","uv","topologyVertices","uvVertices","sourceVertexWeights","faceLabels","faceMaterials","material","skin","morphTargets","surfaceFeatures"]{
+            if a[key]!=z[key]{return Err("E_SCOPE: diagonal change altered protected vertex, semantic, material or feature fields".into());}
+        }
+        let before=a["triangles"].as_array().ok_or("E_INTEGRITY: actual prior faces")?;
+        let after=z["triangles"].as_array().filter(|v|v.len()==before.len()).ok_or("E_INTEGRITY: corrected actual face slots")?;
+        let mut slots=BTreeSet::new();
+        for (request,witness)in edits.iter().zip(witnesses).filter(|(request,_)|request["component"]==a["id"]){
+            b.charge(1,0)?;
+            if witness["component"]!=a["id"]||witness["previous"]!=request["edge"]||witness["operation"]!="replace-exact-interior-diagonal"||
+                witness["geometryAndInterpolatedAttributes"]!="exact-unchanged-on-the-open-quadrilateral"{
+                return Err("E_INTEGRITY: exact owned diagonal witness".into());
+            }
+            let pair=witness["orientedFaceSlots"].as_array().filter(|v|v.len()==2).ok_or("E_INTEGRITY: actual affected face slots")?;
+            for value in pair{let f=usize::try_from(value.as_u64().ok_or("E_TYPE: actual affected face index")?)?;
+                if f>=before.len()||!labels.contains(&a["faceLabels"][f]){return Err("E_SCOPE: changed face outside exact selected labels".into());}
+                slots.insert(f);
+            }
+        }
+        if slots.is_empty(){return Err("E_SCOPE: selected component had no actual diagonal replacement".into());}
+        let mut changes=0usize;
+        for i in 0..before.len(){b.charge(1,0)?;if before[i]!=after[i]{
+            if !slots.contains(&i){return Err("E_SCOPE: unselected oriented face changed".into());}changes+=1;
+        }}
+        if changes==0{return Err("E_SCOPE: selected diagonal did not change actual topology".into());}
+    }
+    Ok(())
+}
 impl NativeSession{
     pub(super) fn retained_surface_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if self.output_only||self.foreign_request(q)||q["hostView"]==true||q["outputView"]==true||
@@ -101,9 +252,17 @@ impl NativeSession{
                 choices.push(json!({"object":object,"action":action,"title":declaration["payload"]["title"],"sourceSlot":slot}));
             }
         }
+        if q["operation"]=="edges"{
+            if choices.is_empty(){return Err("E_CAPABILITY: actual signed surface action is unavailable".into());}
+            let component=operative::field(q,"component")?;
+            let after=usize::try_from(q["after"].as_u64().unwrap_or(0))?;let limit=usize::try_from(q["limit"].as_u64().unwrap_or(32))?;
+            let mut page=edge_page(&body["asset"],component,&q["faceLabels"],after,limit,b)?;
+            page["namespace"]=json!(self.source.namespace());page["revision"]=json!(self.source.revision());page["object"]=json!(id);
+            b.output(&page)?;return Ok(page);
+        }
         if q["operation"]=="prepare"{
             let result=json!({"available":!choices.is_empty(),"namespace":self.source.namespace(),"revision":self.source.revision(),
-                "object":id,"construction":construction,"regions":regions,"choices":choices,"scope":"actual-native-component-and-face-label-fit","requiresReferenceViews":true,"requestModes":["geometry","material","refine"],"modeAdmission":"actual-signed-producer-and-returned-scope-verification"});
+                "object":id,"construction":construction,"regions":regions,"choices":choices,"scope":"actual-native-component-and-face-label-fit","requiresReferenceViews":true,"requestModes":["geometry","material","refine","retriangulate"],"modeAdmission":"actual-signed-producer-and-returned-scope-verification"});
             b.output(&result)?;return Ok(result);
         }
         if q["operation"]!="invoke"{return Err("E_OPERATION: retained surface correction".into());}
@@ -115,15 +274,15 @@ impl NativeSession{
         let native_inputs=match mode{
             "geometry"=>{
                 let originals=q["sources"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: independent original reference views are required for an evidence-based surface fit")?;
-                if !q["materialEdits"].is_null()||!q["maximumInsertedVertices"].is_null(){return Err("E_SCOPE: geometry fitting cannot silently apply another correction mode".into());}
+                if !q["materialEdits"].is_null()||!q["maximumInsertedVertices"].is_null()||!q["edgeFlips"].is_null(){return Err("E_SCOPE: geometry fitting cannot silently apply another correction mode".into());}
                 json!({"source":originals})
             },
             "material"=>{
-                if q["sources"].as_array().is_some_and(|v|!v.is_empty())||!q["maximumInsertedVertices"].is_null(){return Err("E_SCOPE: material correction must not substitute reference geometry".into());}
+                if q["sources"].as_array().is_some_and(|v|!v.is_empty())||!q["maximumInsertedVertices"].is_null()||!q["edgeFlips"].is_null(){return Err("E_SCOPE: material correction must not substitute reference geometry".into());}
                 let rows=selected.as_array().ok_or("E_TYPE: actual selected components")?;
                 let edits=q["materialEdits"].as_array().filter(|v|v.len()==rows.len()).ok_or("E_SCOPE: one explicit material correction per selected complete component")?;
                 let mut expected=BTreeSet::new();
-                for row in rows{if !row["faceLabels"].is_null()||!expected.insert(operative::field(row,"component")?){return Err("E_SCOPE: material correction cannot broaden a face-label cut".into());}}
+                for row in rows{if !expected.insert(operative::field(row,"component")?){return Err("E_SCOPE: exact selected material components".into());}}
                 for edit in edits{
                     b.charge(1,0)?;let component=operative::field(edit,"component")?;
                     if !expected.remove(component)||edit.as_object().is_none_or(|m|m.len()<2||m.keys().any(|key|!matches!(key.as_str(),"component"|"baseColor"|"metallic"|"roughness"))){return Err("E_SCOPE: exact selected material fields and component".into());}
@@ -134,7 +293,7 @@ impl NativeSession{
                 scope["mode"]=json!("material");scope["materialEdits"]=q["materialEdits"].clone();json!({})
             },
             "refine"=>{
-                if q["sources"].as_array().is_some_and(|v|!v.is_empty())||!q["materialEdits"].is_null(){return Err("E_SCOPE: native face refinement must not substitute reference geometry or material".into());}
+                if q["sources"].as_array().is_some_and(|v|!v.is_empty())||!q["materialEdits"].is_null()||!q["edgeFlips"].is_null(){return Err("E_SCOPE: native face refinement must not substitute reference geometry or material".into());}
                 let bound=q["maximumInsertedVertices"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: bounded selected refinement extent")?;
                 let mut count=0u64;
                 for row in selected.as_array().ok_or("E_TYPE: selected regions")?{
@@ -147,6 +306,25 @@ impl NativeSession{
                 }
                 if count==0||count>bound{return Err("E_RESOURCE_EXHAUSTED: selected native faces exceed the explicit refinement limit".into());}
                 scope["mode"]=json!("refine");scope["maximumInsertedVertices"]=json!(bound);json!({})
+            },
+            "retriangulate"=>{
+                if q["sources"].as_array().is_some_and(|v|!v.is_empty())||!q["materialEdits"].is_null()||!q["maximumInsertedVertices"].is_null(){
+                    return Err("E_SCOPE: actual diagonal replacement cannot import replacement geometry or material".into());
+                }
+                let edits=q["edgeFlips"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: exact selected native interior edges")?;
+                let mut unique=BTreeSet::new();
+                for edit in edits{
+                    b.charge(1,0)?;
+                    let component=operative::field(edit,"component")?;
+                    let region=selected.as_array().and_then(|v|v.iter().find(|row|row["component"]==component)).ok_or("E_SCOPE: exact selected diagonal component")?;
+                    if region["faceLabels"].as_array().is_none_or(|v|v.is_empty())||edit.as_object().is_none_or(|m|m.len()!=2||!m.contains_key("edge")){
+                        return Err("E_SCOPE: explicit selected native face labels and exact vertex indices".into());
+                    }
+                    let edge=edit["edge"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual edge pair")?;
+                    let a=edge[0].as_u64().ok_or("E_TYPE: actual vertex index")?;let z=edge[1].as_u64().ok_or("E_TYPE: actual vertex index")?;
+                    if a>=z||!unique.insert((component,a,z)){return Err("E_SCOPE: unique ordered native edge endpoints".into());}
+                }
+                scope["mode"]=json!("retriangulate");scope["edgeFlips"]=q["edgeFlips"].clone();json!({})
             },
             _=>return Err("E_TYPE: exact native surface correction mode".into()),
         };
@@ -171,32 +349,12 @@ impl NativeSession{
         let extent=crate::native_program::value_bytes(old,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(new,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: actual surface comparison")?;
         b.charge(extent.div_ceil(16)+1,0)?;
         if mode=="material"{
-            if proof["untargetedState"]!="exactly-retained"||proof["changedVertices"]!=0||
-                proof["materialChanges"].as_array().is_none_or(|v|v.len()!=selected.as_array().map_or(0,Vec::len)){
+            if proof["untargetedState"]!="exactly-retained"||proof["changedVertices"]!=0{
                 return Err("E_INTEGRITY: actual scoped material change witness".into());
             }
-            let old_parts=old["components"].as_array().ok_or("E_INTEGRITY: prior native components")?;
-            let new_parts=new["components"].as_array().filter(|v|v.len()==old_parts.len()).ok_or("E_INTEGRITY: corrected native components")?;
-            let old_materials=old["materials"].as_array().ok_or("E_INTEGRITY: original native material catalog")?;
-            let new_materials=new["materials"].as_array().filter(|v|v.len()==old_materials.len()+selected.as_array().map_or(0,Vec::len)).ok_or("E_INTEGRITY: appended private material revisions")?;
-            if !new_materials.starts_with(old_materials){return Err("E_SCOPE: original shared material changed".into());}
-            for (a,z) in old_parts.iter().zip(new_parts){
-                let edit=q["materialEdits"].as_array().and_then(|v|v.iter().find(|v|v["component"]==a["id"]));
-                if let Some(edit)=edit{
-                    let keys=a.as_object().ok_or("E_INTEGRITY: prior component fields")?;
-                    let target=z.as_object().filter(|v|v.len()==keys.len()).ok_or("E_INTEGRITY: corrected component fields")?;
-                    if keys.iter().any(|(key,value)|key!="material"&&target.get(key)!=Some(value)){return Err("E_SCOPE: material correction modified native geometry or other fields".into());}
-                    let old_index=usize::try_from(a["material"].as_u64().ok_or("E_INTEGRITY: prior material index")?)?;
-                    let index=usize::try_from(z["material"].as_u64().ok_or("E_INTEGRITY: new material index")?)?;
-                    let material=new_materials.get(index).filter(|_|index>=old_materials.len()).ok_or("E_SCOPE: actual selected private material")?;
-                    let original=old_materials.get(old_index).ok_or("E_INTEGRITY: original selected material")?;
-                    if material==original{return Err("E_SCOPE: material edit did not actually change the selected material".into());}
-                    for (field,key) in [("baseColor","base_color"),("metallic","metallic"),("roughness","roughness")]{
-                        if let Some(value)=edit.get(field){if material.get(key)!=Some(value){return Err("E_INTEGRITY: actual selected material value differs".into());}}
-                    }
-                    if !proof["materialChanges"].as_array().is_some_and(|rows|rows.iter().any(|row|row["component"]==a["id"]&&row["priorMaterial"]==old_index&&row["material"]==index)){return Err("E_INTEGRITY: material mapping differs from actual native result".into());}
-                }else if a!=z{return Err("E_SCOPE: unselected native component changed".into());}
-            }
+            verify_material_scope(old,new,&selected,&q["materialEdits"],proof,b)?;
+        }else if mode=="retriangulate"{
+            verify_diagonals(old,new,&selected,&q["edgeFlips"],proof,b)?;
         }else if mode=="refine"{
             let count=proof["insertedVertices"].as_u64().filter(|v|*v>0&&*v<=scope["maximumInsertedVertices"].as_u64().unwrap_or(0)).ok_or("E_INTEGRITY: actual inserted native vertex extent")?;
             let old_parts=old["components"].as_array().ok_or("E_INTEGRITY: prior native components")?;
