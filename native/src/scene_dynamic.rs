@@ -122,7 +122,7 @@ struct Animation{name:String,channels:Vec<Channel>,surfaces:Vec<SurfaceTrack>,co
     material:Option<material_timeline::Track>,start:f64,end:f64,clock:Option<Value>}
 pub(super) struct Rig{nodes:Vec<Node>,order:Vec<usize>,skins:Vec<Skin>,animations:Vec<Animation>,bytes:usize}
 
-fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:&[Material],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Animation>{
+fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:&[Material],native_joints:&[Value],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool,admit:&dyn Fn(u64)->Result<()>)->Result<Animation>{
     fn reserve(bytes:&mut usize,n:usize,limit:usize)->Result<()>{
         *bytes=bytes.checked_add(n).filter(|n|*n<=limit).ok_or("E_LIMIT: retained timeline memory")?;Ok(())
     }
@@ -211,7 +211,7 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
         admit(times.len()as u64)?;
         surfaces.push(SurfaceTrack{node:instance.node,primitive:instance.primitive,times:times.clone(),positions,interpolation});
     }
-    let coordinate=value.get("coordinatePath").map(|source|coordinate::Track::load(source,&times,&value["times"],parts,instances,names,joint_start,nodes,bytes,limit,c,admit)).transpose()?;
+    let coordinate=value.get("coordinatePath").map(|source|coordinate::Track::load(source,&times,&value["times"],parts,instances,native_joints,names,joint_start,nodes,bytes,limit,c,admit)).transpose()?;
     if let Some(track)=&coordinate{
         for(node,property)in track.joint_properties(){admit(32)?;if used.contains(&(node,property as u8)){return Err("E_CONFLICT: actual coordinate path and keyframe channel both own the same joint property".into());}}
         for(node,primitive)in &surface_ids{admit(32)?;if track.surface(*node,*primitive).is_some(){return Err("E_CONFLICT: actual coordinate path and sampled cloth both own the same surface".into());}}
@@ -303,7 +303,7 @@ impl Rig{
                 inverse.push(if value["matrixConvention"]=="column-major"{matrix}else{std::array::from_fn(|column|std::array::from_fn(|row|matrix[row][column]))});
             }vec![Skin{joints:(start..start+joints.len()).collect(),inverse}]
         };
-        let animations=if let Some(timeline)=value.get("timeline"){vec![native_timeline(timeline,parts,instances,materials,&names,start,&nodes,&mut bytes,limit,c,&admit)?]}else{Vec::new()};
+        let animations=if let Some(timeline)=value.get("timeline"){vec![native_timeline(timeline,parts,instances,materials,joints,&names,start,&nodes,&mut bytes,limit,c,&admit)?]}else{Vec::new()};
         Ok(Some(Self{nodes,order,skins,animations,bytes}))
     }
     pub fn load(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,limit:usize,c:&AtomicBool,observed:&Cell<u64>)->Result<Self>{
@@ -630,7 +630,7 @@ mod glb_rig_accounting {
         let nodes=[Node{matrix:None,translation:[0.;3],rotation:[0.,0.,0.,1.],scale:[1.;3],weights:Vec::new(),skin:None,parent:None}];
         let names=BTreeMap::from([("root",0)]);
         let observed=Cell::new(0u64);let cancel=AtomicBool::new(false);let mut bytes=0;
-        let result=native_timeline(&authored,&[],&[],&[],&names,0,&nodes,&mut bytes,1<<20,&cancel,&|units|{
+        let result=native_timeline(&authored,&[],&[],&[],&[],&names,0,&nodes,&mut bytes,1<<20,&cancel,&|units|{
             observed.set(observed.get()+units);Ok(())
         });
         assert!(result.err().ok_or("malformed key produced an animation")?.to_string().contains("finite retained channel scalar"));

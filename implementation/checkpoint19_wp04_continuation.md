@@ -1467,6 +1467,15 @@ continuation. No other branch is merged or changed.
   not assert continuous neural semantics, repeat equivalence or recovery
   inside an individual render. Future host fixture source was not executed.
 
+- E04 now has a separately authorized fixed-axis rotation lift. The
+  same actual unwrapped radians drive the rig equations and retained local
+  renderer across the principal chart cut; the independent verifier
+  rebinds the signed coordinate and exact quaternion exponential and
+  checks continuous angular limits without sign-flipping at the cut.
+  General multi-axis chart rebasing, periodic turn/gauge seam acceptance,
+  and exact conventional quaternion interchange remain separate.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

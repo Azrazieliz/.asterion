@@ -240,15 +240,80 @@ fn acceleration_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'
     Ok(verdict)
 }
 
-fn evaluate_joint(joint:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,
+#[derive(Clone,Copy)]
+struct RotationLift{coordinate:usize,maximum:f64,reference_norm:Range}
+fn prepare_rotation_lift(joint:&Value,bindings:&Value,id:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<RotationLift>>{
+    let Some(lift)=joint.get("rotationLift").filter(|v|!v.is_null())else{return Ok(None);};
+    let scope=&lift["scope"];
+    if scope["schema"]!="asterion.native-joint-axis-lift/1"||!joint["hingeLimits"].is_null(){
+        return Err("E_BINDING: signed unwrapped joint axis without a conflicting principal hinge limit".into());
+    }
+    let axis=size(&scope["axis"])?;let maximum=real(&scope["maximumAbsRadians"])?;
+    if axis>=3||maximum<=0.||lift["coordinate"]["op"]!="coordinate"{
+        return Err("E_TYPE: actual bounded fixed local lifted joint axis".into());
+    }
+    let coordinate=size(&lift["coordinate"]["index"])?;
+    let source=bindings.as_array().and_then(|v|v.get(coordinate)).ok_or("E_BINDING: actual lifted source coordinate")?;
+    if source["id"].as_str()!=Some(id)||source["kind"]!="joint"||source["path"]!="rotation-axis-lift"
+        ||source["frame"]!="local"||source["unit"]!="rad"||source["axis"]!=scope["axis"]
+        ||source["maximumAbsRadians"]!=scope["maximumAbsRadians"]{
+        return Err("E_BINDING: lifted verifier and actual source coordinate/authority differ".into());
+    }
+    let vector=joint["rotationLog"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual native lifted angular variables")?;
+    for (i,item) in vector.iter().enumerate(){
+        if i==axis{
+            if item!=&lift["coordinate"]{return Err("E_BINDING: actual lifted angular coordinate and rate are different".into());}
+        }else if item["op"]!="constant"||real(&item["value"])?!=0.{
+            return Err("E_BINDING: a lifted angular path may not use another varying axis".into());
+        }
+    }
+    let reference=&lift["referenceQuaternion"];
+    let base=array::<4>(reference)?;
+    let reference_norm=norm_sq(base.map(Range::exact));
+    if !reference_norm.defined||reference_norm.low<=1e-24{return Err("E_NUMERIC: valid actual native lifted joint rotation reference".into());}
+    let baseline=b.live_bytes;
+    let proof=(||->Result<()>{
+        let actual_bytes=crate::native_program::value_bytes(&joint["rawRotation"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(actual_bytes.checked_add(512).ok_or("E_LIMIT: exact lift equation verification work")?,c)?;
+        b.reserve(actual_bytes.checked_mul(3).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: exact lift equation verification")?)?;
+        let half=json!({"op":"mul","args":[{"op":"constant","value":0.5},lift["coordinate"]]});
+        let mut increment=[json!({"op":"constant","value":0.}),json!({"op":"constant","value":0.}),
+            json!({"op":"constant","value":0.}),json!({"op":"cos","args":[half]})];
+        increment[axis]=json!({"op":"sin","args":[half]});
+        if base==[0.,0.,0.,1.]&&joint["rawRotation"]==json!(increment){return Ok(());}
+        let baked: [Value;4]=std::array::from_fn(|i|json!({"op":"constant","value":reference[i]}));
+        let [a,z,k,w]=&baked;let [x,y,t,h]=&increment;
+        let mul=|a:&Value,z:&Value|json!({"op":"mul","args":[a,z]});
+        let neg=|x:Value|json!({"op":"neg","args":[x]});
+        let sum=|args:[Value;4]|json!({"op":"add","args":args});
+        let checked=[sum([mul(w,x),mul(a,h),mul(z,t),neg(mul(k,y))]),
+            sum([mul(w,y),mul(z,h),mul(k,x),neg(mul(a,t))]),
+            sum([mul(w,t),mul(k,h),mul(a,y),neg(mul(z,x))]),
+            sum([mul(w,h),neg(mul(a,x)),neg(mul(z,y)),neg(mul(k,t))])];
+        if joint["rawRotation"]!=json!(checked){
+            return Err("E_BINDING: independently checked phase lift is not the actual raw joint rotation equation".into());
+        }
+        Ok(())
+    })();
+    b.live_bytes=baseline;proof?;
+    Ok(Some(RotationLift{coordinate,maximum,reference_norm}))
+}
+
+fn evaluate_joint(joint:&Value,lift:Option<RotationLift>,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
     let quaternion=expression::<4>(&joint["rawRotation"],state,program,b,c)?;
     let scale=expression::<3>(&joint["scale"],state,program,b,c)?;
     let translation=expression::<3>(&joint["translation"],state,program,b,c)?;
-    let norm=norm_sq(quaternion);
+    // With an independently rebound exact fixed-axis exponential the
+    // quaternion norm equals the actual reference norm everywhere. A
+    // full-turn interval need not box all trigonometric components away
+    // from zero simultaneously to establish this identity.
+    let norm=lift.map(|v|v.reference_norm).unwrap_or_else(||norm_sq(quaternion));
     let mut result=inside(norm,1e-24,f64::INFINITY);
     for value in scale{result=result.add(inside(value,f64::MIN_POSITIVE,f64::INFINITY));}
-    if !joint["rotationLog"].is_null(){
+    if let Some(lift)=lift{
+        result=result.add(inside((state.coordinate)(lift.coordinate)?,-lift.maximum,lift.maximum));
+    }else if !joint["rotationLog"].is_null(){
         let radius=real(&joint["rotationLogMaximumRadians"])?;
         if radius<=0.||radius>std::f64::consts::PI{
             return Err("E_TYPE: actual admitted single local rotation-log chart radius".into());
@@ -330,6 +395,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,start:f64,b:&mu
     for joint in joints{
         let id=joint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual joint identity")?;
         if !identities.insert(id){return Err("E_BINDING: duplicate derived joint envelope".into());}
+        let lift=prepare_rotation_lift(joint,&inputs["collisionGeometry"]["sourceBindings"],id,b,c)?;
         let scratch=bytes(depth+2,32)?;b.reserve(scratch)?;
         let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push((0f64,1f64,0usize));
         let mut intervals=Vec::new();let mut used=0usize;let mut result=Verdict::Proved;let mut cursor=0.;
@@ -340,7 +406,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,start:f64,b:&mu
                 let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
                 let state=State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(path.dt))))};
                 let acceleration=|i|path.acceleration(i,u);
-                evaluate_joint(joint,&state,&acceleration,program,b,c)?
+                evaluate_joint(joint,lift,&state,&acceleration,program,b,c)?
             };
             if bound==Verdict::Unresolved&&used<maximum&&level<depth&&z-a>width{
                 let middle=a+(z-a)*0.5;
@@ -352,7 +418,8 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,start:f64,b:&mu
         }
         if cursor!=1.{return Err("E_INVARIANT: joint interval enumeration did not reach the endpoint".into());}
         total=total.add(result);drop(pending);b.release(scratch);
-        reports.push(json!({"joint":id,"state":result.text(),"intervals":intervals}));
+        reports.push(json!({"joint":id,"state":result.text(),"intervals":intervals,
+            "rotationAuthority":if lift.is_some(){"exact-bound-fixed-axis-lift-across-principal-chart"}else{"native-retained-joint-chart"}}));
     }
     Ok(Some(json!({"state":total.text(),"joints":reports,"scope":"all supplied native joint envelopes on the full retained coordinate path",
         "coverageComplete":true,"independentAuthorityBinding":"native scene playback joint enumeration",
@@ -362,6 +429,30 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,start:f64,b:&mu
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn actual_unwrapped_rotation_uses_the_bound_joint_coordinate_across_pi(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let program=json!({"maximumExpressionNodes":256,"maximumExpressionDepth":16,
+            "continuous":{"maximumIntervals":128,"maximumDepth":8,"minimumParameterWidth":0.001}});
+        let coordinate=json!({"op":"coordinate","index":0});
+        let half=json!({"op":"mul","args":[{"op":"constant","value":0.5},coordinate]});
+        let zero=json!({"op":"constant","value":0.});
+        let mut inputs=json!({"collisionGeometry":{"sourceBindings":[{"kind":"joint","id":"wheel","path":"rotation-axis-lift",
+            "axis":2,"unit":"rad","frame":"local","maximumAbsRadians":7.}],
+            "jointEnvelopes":[{"id":"wheel","rawRotation":[zero,zero,{"op":"sin","args":[half]},{"op":"cos","args":[half]}],
+                "rotationLog":[zero,zero,coordinate],"rotationLift":{"scope":{"schema":"asterion.native-joint-axis-lift/1","axis":2,"maximumAbsRadians":7.},
+                    "coordinate":coordinate,"referenceQuaternion":[0.,0.,0.,1.]},"scale":[1.,1.,1.],"translation":[0.,0.,0.],
+                "authoredEnvelope":{"schema":"asterion.native-joint-envelope/1","maximumAngularSpeedRadiansPerSecond":1.1,
+                    "maximumAngularAccelerationRadiansPerSecondSquared":0.1}}]}});
+        let path=Path{previous:&[3.],previous_velocity:&[1.],current:&[4.],current_velocity:&[1.],dt:1.,cubic:true};
+        let result=verify(&program,&inputs,&path,0.,&mut b,&c).unwrap().unwrap();
+        assert_eq!(result["state"],"proved");
+        assert_eq!(result["joints"][0]["rotationAuthority"],"exact-bound-fixed-axis-lift-across-principal-chart");
+        let outside=Path{previous:&[8.],previous_velocity:&[0.],current:&[8.],current_velocity:&[0.],dt:1.,cubic:true};
+        assert_eq!(verify(&program,&inputs,&outside,0.,&mut b,&c).unwrap().unwrap()["state"],"violating");
+        inputs["collisionGeometry"]["jointEnvelopes"][0]["rawRotation"][2]=json!({"op":"cos","args":[half]});
+        assert!(verify(&program,&inputs,&path,0.,&mut b,&c).is_err());
+    }
     #[test]
     fn bounded_joint_rotation_detects_an_interior_overshoot_with_legal_endpoints(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);

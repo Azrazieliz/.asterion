@@ -35,7 +35,10 @@ def surface_functions():
     binding=var("binding")
     normalized=branch(compare("eq",get(binding,"/kind"),const("component")),
         record(kind=get(binding,"/kind"),id=get(binding,"/id"),vertex=get(binding,"/vertex"),axis=get(binding,"/axis"),frame=get(binding,"/frame"),unit=get(binding,"/unit")),
-        record(kind=get(binding,"/kind"),id=get(binding,"/id"),path=get(binding,"/path"),axis=get(binding,"/axis"),frame=get(binding,"/frame"),unit=get(binding,"/unit")))
+        branch(compare("eq",get(binding,"/path"),const("rotation-axis-lift")),
+            record(kind=get(binding,"/kind"),id=get(binding,"/id"),path=get(binding,"/path"),axis=get(binding,"/axis"),
+                frame=get(binding,"/frame"),unit=get(binding,"/unit"),maximumAbsRadians=get(binding,"/maximumAbsRadians")),
+            record(kind=get(binding,"/kind"),id=get(binding,"/id"),path=get(binding,"/path"),axis=get(binding,"/axis"),frame=get(binding,"/frame"),unit=get(binding,"/unit"))))
     functions["surface.binding-normalized"] = function(["binding"],normalized)
     functions["surface.binding-key"] = function(["binding"],keyed(normalized))
     functions["surface.binding-index"] = function(["bindings"],{"op":"object","entries":map_(range_(length(var("bindings"))),"index",
@@ -75,9 +78,22 @@ def surface_functions():
     coordinate_terms=lambda value:{"op":"filter","value":value,"itemName":"value",
         "body":compare("eq",get(var("value"),"/op"),const("coordinate"))}
     has_log=compare("gt",length(coordinate_terms(var("log"))),const(0))
+    lift=get(joint,"/rotationAxisLift",None)
+    lifted_binding=record(kind=const("joint"),id=get(joint,"/id"),path=const("rotation-axis-lift"),axis=get(var("lift"),"/axis"),
+        frame=const("local"),unit=const("rad"),maximumAbsRadians=get(var("lift"),"/maximumAbsRadians"))
+    functions["surface.rotation-lift"]=function(["joint","index"],bind([("lift",lift)],branch(
+        compare("eq",var("lift"),const(None)),const(None),bind([
+            ("coordinate",call("surface.coordinate",var("index"),lifted_binding,const(0.))),
+        ],branch(compare("eq",get(var("coordinate"),"/op"),const("coordinate")),
+            record(scope=var("lift"),coordinate=var("coordinate"),referenceQuaternion=call("surface.rotation",joint)),const(None))))))
     zero_rotation=const([0.,0.,0.,1.])
-    functions["surface.rotation-log"]=function(["joint","index"],bind([("log",log)],
-        branch(has_log,var("log"),const(None))))
+    functions["surface.rotation-log"]=function(["joint","index"],bind([
+        ("log",log),("lifted",call("surface.rotation-lift",joint,var("index"))),
+    ],branch(compare("ne",var("lifted"),const(None)),
+        require(compare("eq",has_log,const(False)),map_(range_(const(3)),"axis",
+            branch(compare("eq",var("axis"),get(var("lifted"),"/scope/axis")),get(var("lifted"),"/coordinate"),scalar(const(0.)))),
+            "separate-principal-chart-and-unwrapped-joint-coordinate-ownership"),
+        branch(has_log,var("log"),const(None)))))
     a0,a1,a2,a3=(at(var("reference"),const(i)) for i in range(4))
     x0,x1,x2,x3=(at(var("increment"),const(i)) for i in range(4))
     mul=lambda a,z:term("mul",a,z)
@@ -97,12 +113,24 @@ def surface_functions():
         ("rotation",call("surface.rotation",joint)),
         ("reference",map_(var("rotation"),"coordinate",scalar(var("coordinate")))),
     ],branch(compare("eq",var("rotation"),zero_rotation),var("increment"),product))
+    from_lift=bind([
+        ("distinct",require(compare("eq",length(coordinate_terms(var("raw"))),const(0)),const(True),
+            "one-rotation-authority-with-unwrapped-native-axis")),
+        ("half",mul(scalar(const(0.5)),get(var("lifted"),"/coordinate"))),
+        ("increment",concat(map_(range_(const(3)),"axis",branch(compare("eq",var("axis"),get(var("lifted"),"/scope/axis")),
+            term("sin",var("half")),scalar(const(0.)))),array(term("cos",var("half"))))),
+        ("rotation",get(var("lifted"),"/referenceQuaternion")),
+        ("reference",map_(var("rotation"),"coordinate",scalar(var("coordinate")))),
+    ],branch(compare("eq",var("rotation"),zero_rotation),var("increment"),product))
     functions["surface.raw-joint-rotation"]=function(["joint","index"],bind([
-        ("log",log),("raw",raw),
-    ],branch(has_log,from_log,var("raw"))))
+        ("log",call("surface.rotation-log",joint,var("index"))),("raw",raw),
+        ("lifted",call("surface.rotation-lift",joint,var("index"))),
+    ],branch(compare("ne",var("lifted"),const(None)),from_lift,
+        branch(compare("ne",var("log"),const(None)),from_log,var("raw")))))
     functions["surface.joint-envelope"] = function(["joint","index"],record(
         id=get(joint,"/id"),rawRotation=call("surface.raw-joint-rotation",joint,var("index")),
         rotationLog=call("surface.rotation-log",joint,var("index")),
+        rotationLift=call("surface.rotation-lift",joint,var("index")),
         rotationLogMaximumRadians=get(joint,"/rotationChartLimitRadians",math.pi),
         scale=array(*(joint_value("scale",axis,"unit") for axis in range(3))),
         translation=array(*(joint_value("translation",axis,"m") for axis in range(3))),

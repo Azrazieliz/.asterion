@@ -39,6 +39,8 @@ def mechanical_schema(limits):
     binding={"oneOf":[
         object_schema({"kind":{"const":"component"},"id":label,"vertex":{**integer_,"maximum":limits["vertices"]-1},"axis":{**integer_,"maximum":2},"frame":{"const":"world"},"unit":{"const":"m"}}),
         object_schema({"kind":{"const":"joint"},"id":label,"path":{"enum":["translation","rotation","rotation-log","scale"]},"axis":{**integer_,"maximum":3},"frame":{"const":"local"},"unit":{"enum":["m","unit","rad"]}}),
+        object_schema({"kind":{"const":"joint"},"id":label,"path":{"const":"rotation-axis-lift"},"axis":{**integer_,"maximum":2},
+                       "frame":{"const":"local"},"unit":{"const":"rad"},"maximumAbsRadians":positive}),
     ]}
     expressions={"oneOf":[
         object_schema({"kind":{"const":"constant"},"value":number}),
@@ -142,9 +144,17 @@ def realization_functions(namespace,plan,entries):
     selected=filter_(table,"object",compare("eq",get(var("object"),"/id"),get(binding,"/id")))
     part_check=and_(compare("lt",get(binding,"/vertex"),length(get(var("object"),"/vertices"))),compare("lt",get(binding,"/axis"),const(3)),
         compare("eq",get(binding,"/frame"),const("world")),compare("eq",get(binding,"/unit"),const("m")))
+    lift=compare("eq",get(binding,"/path"),const("rotation-axis-lift"))
+    lift_scope=get(var("object"),"/rotationAxisLift",None)
+    lift_check=branch(lift,and_(
+        compare("eq",get(lift_scope,"/schema",None),const("asterion.native-joint-axis-lift/1")),
+        compare("eq",get(binding,"/axis"),get(lift_scope,"/axis",None)),
+        compare("eq",get(binding,"/maximumAbsRadians",None),get(lift_scope,"/maximumAbsRadians",None)),
+        compare("gt",get(binding,"/maximumAbsRadians",0.),const(0.)),
+        compare("eq",get(var("object"),"/limits",None),const(None))),const(True))
     joint_check=and_(compare("lt",get(binding,"/axis"),branch(compare("eq",get(binding,"/path"),const("rotation")),const(4),const(3))),
         compare("eq",get(binding,"/frame"),const("local")),compare("eq",get(binding,"/unit"),branch(compare("eq",get(binding,"/path"),const("translation")),
-            const("m"),branch(compare("eq",get(binding,"/path"),const("rotation-log")),const("rad"),const("unit")))))
+            const("m"),branch(compare("in",get(binding,"/path"),const(["rotation-log","rotation-axis-lift"])),const("rad"),const("unit")))),lift_check)
     functions["motion.binding"] = function(["scene","binding"],bind([
         ("object",at(require(compare("eq",length(selected),const(1)),selected,"mechanical-binding-actual-scene-identity"),const(0))),
     ],require(branch(compare("eq",get(binding,"/kind"),const("component")),part_check,joint_check),binding,"native-mechanical-coordinate-frame")))
