@@ -164,28 +164,31 @@ pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:
     let mut nodes=0;walk(e,state,0,&mut nodes,size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?,b,c)
 }
 
+#[path="owned_mechanics_second_derivative.rs"]mod second;
+pub(super) use second::evaluate_with_second;
+fn sinc_squared_rate(x:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if !x.defined||x.low<0.||x.high>16.{return Ok(Range::unknown());}
+    // d sinc(sqrt(s))/ds = sum (-1)^k k s^(k-1)/(2k+1)!.
+    // On this domain terms decrease after k=24. The first omitted
+    // term bounds the tail of the actual alternating real series.
+    let mut term=Range::exact(-1.).div(Range::exact(6.));let mut total=term;
+    for k in 1..=24usize{
+        b.charge(16,c)?;
+        let n=2*k+2;
+        let coefficient=Range::exact((k+1)as f64).div(Range::exact((k*n*(n+1))as f64));
+        term=term.mul(x).mul(coefficient).neg();
+        if k<24{total=total.add(term);}
+    }
+    if !term.defined{return Ok(Range::unknown());}
+    let remainder=term.low.abs().max(term.high.abs());
+    Ok(total.add(Range::interval(-remainder,remainder)))
+}
+
 // Native time-directional AD with independent outward enclosures. Existing
 // pure value observation remains authoritative on branches that do not
 // require a derivative; unsupported/singular derivatives stay undefined.
 pub(super) fn evaluate_with_rate(e:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
-    fn sinc_squared_rate(x:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
-        if !x.defined||x.low<0.||x.high>16.{return Ok(Range::unknown());}
-        // d sinc(sqrt(s))/ds = sum (-1)^k k s^(k-1)/(2k+1)!.
-        // On this domain terms decrease after k=24. The first omitted
-        // term bounds the tail of the actual alternating real series.
-        let mut term=Range::exact(-1.).div(Range::exact(6.));let mut total=term;
-        for k in 1..=24usize{
-            b.charge(16,c)?;
-            let n=2*k+2;
-            let coefficient=Range::exact((k+1)as f64).div(Range::exact((k*n*(n+1))as f64));
-            term=term.mul(x).mul(coefficient).neg();
-            if k<24{total=total.add(term);}
-        }
-        if !term.defined{return Ok(Range::unknown());}
-        let remainder=term.low.abs().max(term.high.abs());
-        Ok(total.add(Range::interval(-remainder,remainder)))
-    }
     fn walk(e:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,depth:usize,nodes:&mut usize,
         limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
         b.charge(8,c)?;

@@ -1816,6 +1816,14 @@ continuation. No other branch is merged or changed.
   unresolved cyclic-cubic joins and integration truncation error
   remain separate. Future source fixtures were not executed.
 
+- Native joint envelopes now independently observe analytic first and
+  second physical derivatives of actual nonlinear translation and
+  normalized quaternion expressions. The observer derives the exact
+  per-segment trajectory rates, accelerations and cubic jerk from the
+  retained path, encloses nonlinear expressions throughout the
+  admitted intervals, and refuses singular branches. It does not infer
+  cross-knot impulses or forces. Future fixtures were authored, not run.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

@@ -80,6 +80,17 @@ impl Path<'_>{
         let end=base.neg().add(Range::exact(2.).mul(v0)).add(Range::exact(4.).mul(v1)).div(dt);
         Ok(bernstein_cell([start,end],u))
     }
+    pub fn jerk(&self,index:usize)->Result<Range>{
+        let q0=Range::exact(*self.previous.get(index).ok_or("E_TYPE: actual trajectory coordinate")?);
+        let q1=Range::exact(*self.current.get(index).ok_or("E_TYPE: actual trajectory coordinate")?);
+        if !self.cubic{return Ok(Range::exact(0.));}
+        let v0=Range::exact(*self.previous_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);
+        let v1=Range::exact(*self.current_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);
+        let dt=Range::exact(self.dt);
+        let offset=if q0.defined&&q1.defined&&q0.low==q1.low{Range::exact(0.)}else{q1.sub(q0)};
+        Ok(v0.add(v1).mul(Range::exact(6.)).sub(offset.div(dt).mul(Range::exact(12.))).div(dt.square()))
+    }
+
 }
 #[derive(Clone,Copy)]struct Segment{low:f64,high:f64,depth:usize}
 #[derive(Clone,Copy)]struct Enclosed{segment:Segment,bound:Range,class:&'static str}
