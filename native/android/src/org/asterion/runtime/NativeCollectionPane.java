@@ -107,6 +107,20 @@ final class NativeCollectionPane implements Closeable {
                         if("unavailable".equals(item.optString("status"))||"paused".equals(item.optString("taskStatus"))){
                             Button retry=button(entries,"Retry "+identity+" with current access");retry.setOnClickListener(ignored->worker.execute(()->{try{request("retry",new JSONObject().put("identity",identity));refresh();}catch(Exception error){postError(error);}}));
                         }
+                        if(!item.isNull("task")&&("paused".equals(item.optString("taskStatus"))||"cancelled".equals(item.optString("taskStatus")))){
+                            Button renew=button(entries,"Inspect expired original access · "+identity);
+                            renew.setOnClickListener(ignored->worker.execute(()->{try{
+                                JSONObject requirement=request("renewalRequirements",new JSONObject().put("identity",identity));
+                                view.post(()->{if(!live())return;
+                                    if(!requirement.optBoolean("eligible")){detail.setText("This checkpoint is not eligible for expired-source renewal.");return;}
+                                    new AlertDialog.Builder(view.getContext()).setTitle("Renew exact stopped work")
+                                        .setMessage("Current owner-granted originals must be supplied by the opening host. Preserve the old task, its checkpoint and private history; admit a new continuation only for the same sources.")
+                                        .setPositiveButton("Renew",(dialog,which)->worker.execute(()->{try{
+                                            request("renewEntry",new JSONObject().put("identity",identity).put("task",requirement.getString("task")).put("expected",requirement.getString("expected")));refresh();
+                                        }catch(Exception error){postError(error);}})).setNegativeButton("Cancel",null).show();
+                                });
+                            }catch(Exception error){postError(error);}}));
+                        }
                         if("associated".equals(item.optString("status"))||"unchanged".equals(item.optString("status"))){
                             Button inspect=button(entries,"Open "+identity);inspect.setOnClickListener(ignored->worker.execute(()->{try{JSONObject actual=request("inspectEntry",new JSONObject().put("identity",identity));view.post(()->{if(live())openFile.accept(actual.optJSONObject("targetFile"));});}catch(Exception error){postError(error);}}));
                         }
