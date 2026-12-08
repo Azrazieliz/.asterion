@@ -144,9 +144,11 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
                 C(True),"exact-correction-needs-supported-native-decoded-source-and-original-oriented-extent"))),
         ("flowInputs",R(state=V("noise"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),
         ("overview",G(T(Q("eq",V("source"),C(None)),invoke("flow",V("flowInputs")),
-            invoke("flow_source",Merge(V("flowInputs"),R(source=G(V("source"),"/latent"))))),"/outputs/state"))],
+            invoke("flow_source",Merge(V("flowInputs"),R(source=G(V("source"),"/latent"))))),"/outputs/state")),
+        ("compositionSignature",{"op":"image.compositionSignature","tensor":G(invoke("codec",R(latent=V("overview"))),"/outputs/media")}
+            if plan.get("retain_composition_signature") else C(None))],
         R(schema=C("asterion.high-resolution-state/1"),width=V("width"),height=V("height"),columns=V("columns"),rows=V("rows"),count=V("tiles"),index=C(0),
-            encoded=V("encoded"),condition=V("condition"),knowledge=V("knowledge"),overview=V("overview"),source=V("source"),referenceMode=V("referenceMode"),edit=V("edit"),editSource=C(None),tiles=C([]),artifacts=C([])))
+            encoded=V("encoded"),condition=V("condition"),knowledge=V("knowledge"),overview=V("overview"),compositionSignature=V("compositionSignature"),source=V("source"),referenceMode=V("referenceMode"),edit=V("edit"),editSource=C(None),tiles=C([]),artifacts=C([])))
     define("initialize",["request"],initialize)
     # Sample the retained global latent in absolute output coordinates using
     # one bounded numerical traversal rather than copying the tensor per scalar.
@@ -242,7 +244,7 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
             Q("eq",G(V("item"),"/sha256"),G(V("tile"),"/sha256")),Q("eq",G(V("item"),"/bytes"),G(V("artifact"),"/size")))))],
         R(retained=At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),"journal-authenticated-exact-generated-image-tile"),C(0)))),"tile")
     final=native_result(profile,namespace,plan,payload=R(width=G(state,"/width"),height=G(state,"/height"),native2D=C(True),nativeTiles=G(state,"/tiles")),
-        construction=R(scope=V("scope"),overview=G(state,"/overview"),source=G(state,"/source"),tiles=G(state,"/tiles"),tileExtent=C([width,height]),sourceTraversal=C("bounded-horizontal-band-per-stage"),maximumSourceTilesPerStage=C(p["maximumSourceTilesPerStage"]),
+        construction=R(scope=V("scope"),overview=G(state,"/overview"),compositionSignature=G(state,"/compositionSignature",C(None)),source=G(state,"/source"),tiles=G(state,"/tiles"),tileExtent=C([width,height]),sourceTraversal=C("bounded-horizontal-band-per-stage"),maximumSourceTilesPerStage=C(p["maximumSourceTilesPerStage"]),
             overlap=C(overlap),referenceMode=G(state,"/referenceMode"),editSelection=G(state,"/edit",C(None)),editSourceMetadata=G(state,"/editSource",C(None)),globalNativeConditioning=G(state,"/condition/retained"),knowledgeCooperation=G(state,"/knowledge/retained"),exportVerification=G(V("png"),"/metadata"),
             acquisition=C(plan["acquisition"]),monolithicInferenceEquivalenceAsserted=C(False),independentHighResolutionIdentityAndArtisticAcceptance=C("pending")),
         encoded=V("png"),format_="png",medium="media:image")
