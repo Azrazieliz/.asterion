@@ -1,0 +1,162 @@
+{
+  "schema": "asterion.wp-source-reconciliation/1",
+  "work_package": "WP03",
+  "specification": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
+  "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
+  "branch": "implementation/wp03-05-production",
+  "base_commit": "908f0a907c56f36f59e9bdd60b8324a01cfb03ff",
+  "audited_implementation_commit": "edb738d3c0347806af6fa3c2452b1bd14508aaa5",
+  "phase": "strictly-code-only",
+  "implementation_state": "source-handoff-complete-with-explicit-capability-and-integration-boundaries",
+  "unconditional_product_completion": false,
+  "product_executed": false,
+  "tests_executed": false,
+  "training_or_acquisition_executed": false,
+  "branch_merged": false,
+  "source_review": {
+    "method": "Read actual connected source and controlling specification; textual delimiter/literal scan of 20 changed Python files; no parser, compiler, runtime or test invocation.",
+    "source_requirements": [
+      {
+        "id": "K03.1/K03.2",
+        "specification": "5.3, 5.3.1, Annex A K03",
+        "connected": [
+          "asterion/knowledge_providers.py",
+          "asterion/knowledge_scene.py",
+          "asterion/owned/visual_knowledge_native.py",
+          "asterion/owned/visual_study_native.py"
+        ],
+        "implementation": "Existing same-namespace resolved version grammar and owned role construction with explicit constraints, source invocation, scoped version controls, source-authority checked actual comparative constructions and retained visual results.",
+        "state": "connected-source-unexecuted",
+        "qualification": "Actual accepted versions, interaction/environment/lighting laws, version inheritance propagation and unfamiliar morphology interventions remain independent evidence obligations."
+      },
+      {
+        "id": "K04.1/K04.2",
+        "specification": "5.4, Annex A K04",
+        "connected": [
+          "asterion/knowledge_providers.py",
+          "asterion/knowledge_style_native_evidence.py",
+          "asterion/knowledge_style_native_fit.py",
+          "asterion/knowledge_style_native_palette.py",
+          "asterion/knowledge_style_study.py",
+          "native/src/owned_image_resource.rs",
+          "native/src/owned_image_color.rs"
+        ],
+        "implementation": "Actual source-bound neutral/treatment role extraction with independent alignment, source-coordinate paint measurements, bounded exact color conversion, existing role-conditioned morphology/stroke/material/palette fits including weighted isotonic projection, render passes, registered matched-subject and cross-file boundary comparisons retaining actual output bytes and provenance.",
+        "state": "connected-source-unexecuted",
+        "qualification": "Requires authorized aligned evidence and independent verifier, unfamiliar subjects, actual authored owned operators and blinded style/identity acceptance. Source-conditioned operators do not establish acquired general artistic competence."
+      },
+      {
+        "id": "E01.1",
+        "specification": "6.1 and Annex A E01",
+        "connected": [
+          "asterion/owned/illustration_native.py",
+          "asterion/owned/illustration_continuation_native.py",
+          "asterion/owned/production_native.py",
+          "asterion/owned/visual_tiling_native.py",
+          "asterion/owned/visual_study_native.py",
+          "native/src/owned_image_stream.rs",
+          "native/src/owned_codec.rs"
+        ],
+        "implementation": "Analytic drawing with continuation, independent direct image-native learned production routes, local exact original conditioning, explicit/acquired feature protection, whole original oriented-source correction without downquantizing protected codes, full resolution streaming PNG, actual retained matched high-resolution study and bounded distinct-seed multi-composition portfolio with coarse layout and duplicate screening.",
+        "state": "connected-source-unexecuted",
+        "qualification": "Portfolio screening is not a proof of meaningful artistic diversity, anatomy, identity or perceptual quality. Requires actual independent release evidence."
+      },
+      {
+        "id": "E01.2",
+        "specification": "6.1 native Knowledge and specialist production",
+        "connected": [
+          "asterion/owned/visual_knowledge_native.py",
+          "asterion/owned/production_native.py",
+          "asterion/owned/illustration_native.py",
+          "asterion/owned/visual_tiling_native.py",
+          "asterion/owned/radiance_native.py",
+          "asterion/owned/radiance_inverse_native.py",
+          "native/src/native_session.rs"
+        ],
+        "implementation": "Direct typed exported operation selection and receipt retention for independently owned Character, Theme and Style; actual native drawing/physical state and learned visual context bindings. General Artwork does not force Methodology or receiver retraining; specialist uses its existing scoped operation.",
+        "state": "connected-source-unexecuted",
+        "qualification": "Actual unfamiliar compatible Knowledge transfer and hard obligation correctness require independent evidence; UI bindings coordinated with WP08."
+      },
+      {
+        "id": "E02.1",
+        "specification": "6.2 and Annex A E02",
+        "connected": [
+          "asterion/owned/radiance_native.py",
+          "asterion/owned/radiance_tiling_native.py",
+          "asterion/owned/radiance_inverse_native.py",
+          "asterion/owned/sensor_calibration_native.py",
+          "asterion/owned/executable_providers.py",
+          "native/src/owned_inverse_observation.rs",
+          "native/src/owned_inverse_transport.rs",
+          "asterion/owned/production_native.py"
+        ],
+        "implementation": "Separate owned realistic image-native production and physical spectral renderer; original-resolution inverse observations with camera-global coordinates, non-overlapping fit/holdout evidence, repeated capture sensor response/noise fitting, explicit calibration candidate revision admission, bounded physical/learned continuation and actual matched studies.",
+        "state": "connected-source-unexecuted",
+        "qualification": "Actual measured calibration, independent approval and promoted acquired assets, independent physical credibility and realistic image quality remain required."
+      },
+      {
+        "id": "ASRC-007",
+        "specification": "bounded compressed original reference media",
+        "connected": [
+          "native/src/owned_png_conditioning.rs",
+          "native/src/owned_jpeg_conditioning.rs",
+          "native/src/owned_jpeg_replay.rs",
+          "native/src/owned_webp_conditioning.rs",
+          "native/src/owned_vp8/mod.rs",
+          "native/src/owned_image_color.rs",
+          "native/src/owned_image_resource.rs",
+          "native/src/owned_codec.rs",
+          "asterion/owned/visual_tiling_native.py",
+          "asterion/owned/production_native.py",
+          "asterion/owned/radiance_inverse_native.py",
+          "asterion/owned/sensor_calibration_native.py",
+          "asterion/knowledge_style_native_evidence.py"
+        ],
+        "implementation": "Mandatory admitted still reference acquisition/generation paths use bounded authenticated range decoding or bounded conditioning of admitted compressed bytes; retain original compressed authority and exact source codes only for the requested windows. PNG scanline/Adam7, sequential and progressive Huffman DCT JPEG MCU/replay, VP8 and VP8L WebP; shared bounded horizontal source bands, global coordinate scaling, correction, color/profile paths. Existing full-image legacy/non-conditioning API is not claimed removed globally.",
+        "state": "source-correction-complete-for-admitted-still-codecs",
+        "source_complete_for_admitted_scope": true,
+        "unrestricted_codec_universality": false,
+        "runtime_verified": false,
+        "qualification": "Exact conventional decoder equivalence, corruption/memory/error paths, continuation, original digest and device measurements must be executed in the authorized phase. Unsupported codec modes are explicit admission boundaries, not successful decodes."
+      },
+      {
+        "id": "D02/D03/D06/D24/D27/G04/G05/G13/G14/G15",
+        "specification": "independent observable acceptance; WP03 portions",
+        "connected": [
+          "asterion/owned/visual_study_native.py",
+          "asterion/knowledge_scene.py",
+          "asterion/knowledge_style_study.py",
+          "asterion/owned/conformance.py",
+          "asterion/owned/conventional_observation.py",
+          "asterion/owned/independent_metrics.py",
+          "native/src/native_independent_metrics.rs",
+          "tests/test_owned_conformance.py",
+          "native/src/owned_image_stream_tests.rs"
+        ],
+        "implementation": "Actual retained artwork comparisons, independent original/output conventional decoding, independent exact 8/16-bit and lossless mixed precision comparison including transparent RGB and source color authority, frozen evaluator/owner-review integration. Future regression source covers actual bytes, original precision/profile, orientation, masks, boundary, corruption and missing/forged evidence.",
+        "state": "wp03-instrument-source-connected-unexecuted",
+        "qualification": "Full frozen end-to-end recipes and all gates still require shared WP06/WP08 and other work-package integration, admitted evidence, authorized execution and independent ratings. No D/G gate accepted."
+      }
+    ]
+  },
+  "capability_boundaries": [
+    "Still PNG admitted legal 1/2/4/8/16-bit samples and Adam7; JPEG admitted eight-bit Huffman DCT grayscale/RGB/YCbCr sequential and progressive/multiscan; WebP still VP8/VP8L and applicable alpha. This does not claim arbitrary codecs, JPEG arithmetic/12-bit/CMYK/YCCK, or animation inputs as stills.",
+    "Bounded complete RGB ICC, explicit complete gAMA+cHRM and standard sRGB/untagged source-code semantics are handled. Partial, conflicting or unadmitted HDR/CMYK/grayscale ICC authority is not silently relabelled; exact correction rejects unsupported color metadata.",
+    "Bounded band reuse reduces repeated traversal but does not establish optimal asymptotic or actual phone performance; progressive replay and overlapping windows may repeat source reads.",
+    "Actual profile/capture/region evidence, model acquisition and independent ratings are not manufactured by this branch. Existing shared acceleration, package, scheduler, accounting and consent/evolution mechanisms are reused."
+  ],
+  "handoff": {
+    "shared_branch": "implementation/checkpoint19-code-only",
+    "merge_authorized": false,
+    "global_ledger_unchanged": true,
+    "proposed_shared_reconciliation": "ASRC-007 mandatory full-original-decoded acquisition/generation defect is corrected for the explicit admitted still image profiles; preserve all remaining shared defects, explicit unsupported format scope and runtime_verified=false. Do not equate this branch-local implementation handoff with globally complete WP03 product or all-format ASRC-007 acceptance.",
+    "dependencies": [
+      "Reconcile concurrent shared accounting/runtime changes on authorized integration.",
+      "WP08 bind actual contextual native study/edit/portfolio and review controls.",
+      "Shared independent end-to-end experiment/release orchestration.",
+      "Owner-authorized later build, test, acquisition and on-phone qualification."
+    ],
+    "wp04": "deferred",
+    "wp05": "discontinued-from-this-agent-schedule"
+  }
+}
