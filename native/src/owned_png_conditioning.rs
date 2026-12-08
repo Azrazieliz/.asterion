@@ -315,14 +315,14 @@ fn lanczos(x:f64)->f64{if x.abs()>=3.{0.}else{sinc(x)*sinc(x/3.)}}
 /// oriented window. Only destination-axis normalization and one row/column
 /// of contributions are retained. The final destination is the sole raster.
 struct Axis{
-    begin:usize,end:usize,output:usize,ratio:f64,scale:f64,normal:Vec<f64>
+    begin:usize,end:usize,output:usize,origin:usize,ratio:f64,scale:f64,normal:Vec<f64>
 }
 impl Axis{
-    fn new(begin:usize,length:usize,output:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        if length==0||output==0{return Err("E_TYPE: empty PNG conditioning axis".into());}
+    fn new(begin:usize,length:usize,canvas:usize,origin:usize,output:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if length==0||canvas==0||output==0||checked_add(origin,output)?>canvas{return Err("E_TYPE: empty PNG conditioning axis".into());}
         let end=checked_add(begin,length)?;
-        let ratio=length as f64/output as f64;let scale=ratio.max(1.);
-        let mut axis=Self{begin,end,output,ratio,scale,normal:filled(output,0.)?};
+        let ratio=length as f64/canvas as f64;let scale=ratio.max(1.);
+        let mut axis=Self{begin,end,output,origin,ratio,scale,normal:filled(output,0.)?};
         for dest in 0..output{
             let center=axis.center(dest);let support=3.*scale;
             let first=((center-support).ceil().max(begin as f64))as usize;
@@ -335,19 +335,19 @@ impl Axis{
         }
         Ok(axis)
     }
-    fn center(&self,dest:usize)->f64{self.begin as f64+(dest as f64+0.5)*self.ratio-0.5}
+    fn center(&self,dest:usize)->f64{self.begin as f64+((self.origin+dest)as f64+0.5)*self.ratio-0.5}
     fn destinations(&self,source:usize)->std::ops::Range<usize>{
         if source<self.begin||source>=self.end{return 0..0;}
-        if self.ratio==1.{let index=source-self.begin;return index..index+1;}
+        if self.ratio==1.{let index=source-self.begin;if index<self.origin||index-self.origin>=self.output{return 0..0;}let index=index-self.origin;return index..index+1;}
         let s=source as f64+0.5-self.begin as f64;let support=3.*self.scale;
         // A conservative one-index margin avoids excluding a nonzero tap
         // due to floating-point rounding; weight() discards zero support.
-        let first=(((s-support)/self.ratio-0.5).floor().max(0.))as usize;
-        let end=(((s+support)/self.ratio-0.5).ceil()+1.).max(0.)as usize;
+        let first=(((s-support)/self.ratio-0.5-self.origin as f64).floor().max(0.))as usize;
+        let end=(((s+support)/self.ratio-0.5-self.origin as f64).ceil()+1.).max(0.)as usize;
         first.min(self.output)..end.min(self.output)
     }
     fn weight(&self,source:usize,dest:usize)->f64{
-        if self.ratio==1.{return if source==self.begin+dest{1.}else{0.};}
+        if self.ratio==1.{return if source==self.begin+self.origin+dest{1.}else{0.};}
         lanczos((source as f64-self.center(dest))/self.scale)/self.normal[dest]
     }
 }
@@ -366,8 +366,10 @@ fn oriented(header:&Header,x:usize,y:usize)->(usize,usize){
 /// Shared streaming projection for independent compressed still-image
 /// decoders. Each raw source scanline contributes once (or once per Adam7
 /// pass). A caller reserves the bounded scratch and output before creation.
+#[derive(Clone,Copy)]
+pub(crate) struct ProjectionGrid{pub canvas:[u32;2],pub origin:[u32;2]}
 pub(super) struct ScanlineProjection{
-    ax:Axis,ay:Axis,accum:Vec<[f64;4]>,mixed:Vec<[f64;4]>,output:[usize;2],
+    ax:Axis,ay:Axis,accum:Vec<[f64;4]>,mixed:Vec<[f64;4]>,output:[usize;2],valid:[usize;2],
     source:[usize;2],orientation:u16,
 }
 impl ScanlineProjection{
@@ -376,14 +378,20 @@ impl ScanlineProjection{
         [amount(amount(ow,oh)?,36)?,amount(ow.max(oh),32)?,amount(checked_add(ow,oh)?,8)?]
             .into_iter().try_fold(0usize,checked_add)
     }
-    pub(super) fn new(source:[usize;2],orientation:u16,window:[usize;4],output:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Self>{
+    pub(super) fn new(source:[usize;2],orientation:u16,window:[usize;4],output:[usize;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let[x,y,w,h]=window;let[ow,oh]=output;
         let[dw,dh]=if orientation>=5{[source[1],source[0]]}else{source};
         if !(1..=8).contains(&orientation)||w==0||h==0||ow==0||oh==0||
             checked_add(x,w)?>dw||checked_add(y,h)?>dh{return Err("E_TYPE: actual oriented conditioning window".into());}
-        Ok(Self{ax:Axis::new(x,w,ow,b,c)?,ay:Axis::new(y,h,oh,b,c)?,
-            accum:filled(amount(ow,oh)?,[0.;4])?,mixed:filled(ow.max(oh),[0.;4])?,
-            output,source,orientation})
+        let(canvas,origin)=if let Some(grid)=grid{
+            if [x,y,w,h]!=[0,0,dw,dh]{return Err("E_TYPE: global reference grid requires the complete oriented source frame".into());}
+            (grid.canvas.map(|n|n as usize),grid.origin.map(|n|n as usize))
+        }else{(output,[0,0])};
+        if canvas.contains(&0)||origin[0]>=canvas[0]||origin[1]>=canvas[1]{return Err("E_SCOPE: global reference tile origin".into());}
+        let valid=[ow.min(canvas[0]-origin[0]),oh.min(canvas[1]-origin[1])];
+        Ok(Self{ax:Axis::new(x,w,canvas[0],origin[0],valid[0],b,c)?,ay:Axis::new(y,h,canvas[1],origin[1],valid[1],b,c)?,
+            accum:filled(amount(valid[0],valid[1])?,[0.;4])?,mixed:filled(valid[0].max(valid[1]),[0.;4])?,
+            output,valid,source,orientation})
     }
     pub(super) fn row(&mut self,raw_y:usize,sx:usize,dx:usize,pw:usize,
         mut pixel:impl FnMut(usize)->Result<[u8;4]>,b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -411,7 +419,7 @@ impl ScanlineProjection{
             for dest in fixed_dest{
                 let weight=fixed.weight(fixed_coord,dest);
                 for i in 0..along.output{
-                    let index=if transposed{i*self.output[0]+dest}else{dest*self.output[0]+i};
+                    let index=if transposed{i*self.valid[0]+dest}else{dest*self.valid[0]+i};
                     for k in 0..4{self.accum[index][k]+=weight*self.mixed[i][k];}
                 }
             }
@@ -422,15 +430,18 @@ impl ScanlineProjection{
         let[ow,oh]=self.output;let count=amount(ow,oh)?;
         let mut bytes=Vec::new();bytes.try_reserve_exact(amount(count,4)?)?;
         b.charge(u64::try_from(count)?.checked_mul(8).ok_or("E_LIMIT: output quantization work")?,c)?;
-        for pixel in self.accum{for value in pixel{
-            if !value.is_finite(){return Err("E_INTEGRITY: nonfinite conditioning sample".into());}
-            bytes.push(value.round().clamp(0.,255.)as u8);
+        for y in 0..oh{for x in 0..ow{
+            let pixel=self.accum[y.min(self.valid[1]-1)*self.valid[0]+x.min(self.valid[0]-1)];
+            for value in pixel{
+                if !value.is_finite(){return Err("E_INTEGRITY: nonfinite conditioning sample".into());}
+                bytes.push(value.round().clamp(0.,255.)as u8);
+            }
         }}
         RgbaImage::from_raw(u32::try_from(ow)?,u32::try_from(oh)?,bytes).ok_or_else(||"E_INTEGRITY: actual conditioned extent".into())
     }
 }
-fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],output:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
-    let mut projection=ScanlineProjection::new([header.width,header.height],header.orientation,window,output,b,c)?;
+fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],output:[usize;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
+    let mut projection=ScanlineProjection::new([header.width,header.height],header.orientation,window,output,grid,b,c)?;
     let max_row=row_bytes(header.width,header.samples,header.depth)?;
     let mut current=filled(max_row,0u8)?;let mut previous=filled(max_row,0u8)?;
     let bpp=checked_add(amount(header.samples,header.depth)?,7)?/8;
@@ -530,6 +541,9 @@ pub(crate) fn decode_png_conditioning(raw:&[u8],maximum:usize,window:Option<[u32
 /// Same native implementation for memory slices and capability-mediated
 /// range reads. The SHA-256 covers the complete original byte sequence.
 pub(crate) fn decode_png_conditioning_source(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
+    decode_png_projection(source,maximum,window,output,None,b,c)
+}
+pub(crate) fn decode_png_projection(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     const PARSE_MEMORY:u64=128<<10;
     b.reserve(PARSE_MEMORY)?;
     let result=(||->Result<_>{
@@ -550,7 +564,7 @@ pub(crate) fn decode_png_conditioning_source(source:&mut impl ImageByteSource,ma
         let reservation=u64::try_from(checked_add(retained,scratch)?)?;
         b.charge(header.compressed.checked_mul(16).ok_or("E_LIMIT: PNG compressed decoding work")?,c)?;
         b.reserve(reservation)?;
-        let image=construct(source,&header,[x,y,w,h],[ow,oh],b,c);
+        let image=construct(source,&header,[x,y,w,h],[ow,oh],grid,b,c);
         b.release(if image.is_ok(){u64::try_from(scratch)?}else{reservation});
         Ok((image?,(u32::try_from(dw)?,u32::try_from(dh)?),selected,header.digest))
     })();
