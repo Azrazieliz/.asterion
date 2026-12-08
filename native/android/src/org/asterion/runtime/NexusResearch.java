@@ -72,6 +72,36 @@ public final class NexusResearch {
         return open(file,ownerOptions,null,null,publicKey,signingKey,pageSize,maximumReceiptBytes);
     }
 
+    /** Ephemeral owner-provided opening capability. Neither an Intent nor an
+     * Android persisted work ID supplies credentials or source authority. */
+    public static final class WorkspaceGrant {
+        private final File exactFile;
+        private final JSONObject options;
+        private final NexusCorpusClient client;
+        private final NexusCorpusStore store;
+        private final String publicKey;
+        private final PrivateKey key;
+        private final int pageSize;
+        private final long receiptBytes;
+        private final NexusCanonicalActions canonical;
+        public WorkspaceGrant(File file,JSONObject options,NexusCorpusClient client,NexusCorpusStore store,
+                String publicKey,PrivateKey key,int pageSize,long receiptBytes,NexusCanonicalActions canonical)throws Exception{
+            this.exactFile=file.getCanonicalFile();
+            this.options=NexusCorpusClient.copy(options);
+            NexusCorpusClient.require(exactFile.isFile()&&!this.options.has("create"),"E_PERMISSION: existing exact native research file required");
+            this.client=client;this.store=store;this.publicKey=publicKey;this.key=key;
+            this.pageSize=pageSize;this.receiptBytes=receiptBytes;this.canonical=canonical;
+        }
+        public NativePackage open(File file,boolean componentAllowed)throws Exception{
+            NexusCorpusClient.require(exactFile.equals(file.getCanonicalFile()),"E_AUTHORITY: research opening cannot retarget another file");
+            JSONObject actual=NexusCorpusClient.copy(options);
+            if(!componentAllowed)actual.remove("wasm");
+            NativePackage result=NexusResearch.open(file,actual,client,store,publicKey,key,pageSize,receiptBytes);
+            try{if(canonical!=null)result.bindCanonicalAuthority(canonical);return result;}
+            catch(RuntimeException failure){result.close();throw failure;}
+        }
+    }
+
     private void validateSnapshot(JSONObject approved,JSONObject actual,JSONObject capabilities)throws Exception{
         for(String key:new String[]{"id","revision","taxonomyRevision","queryDigest"})
             NexusCorpusClient.require(approved.getString(key).equals(actual.getString(key)),"E_STALE: immutable research snapshot "+key+" changed");
