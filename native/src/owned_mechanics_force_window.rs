@@ -4,6 +4,7 @@
 use super::{bytes,clock_projection,interval::{evaluate_with_rate,Range,State},real,size,Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
+#[path="owned_mechanics_force_cubic.rs"]mod cubic;
 
 fn operands<'a>(tree:&'a Value,op:&str,n:usize)->Result<&'a [Value]>{
     tree["args"].as_array().filter(|v|tree["op"]==op&&v.len()==n)
@@ -98,8 +99,8 @@ fn source_matches(source:&Value,actuated:&Value,shift:Option<f64>,depth:usize,no
         if !constant(actuated,real(&source["value"])?)?{return Err("E_INTEGRITY: external force constant changed".into());}
         return Ok(true);
     }
-    // A generic min/max tree cannot claim C1. The existing cyclic-cubic law
-    // remains operational, but requires a separate proof of its basis joins.
+    // A generic min/max tree cannot claim C1. Only a separate, authenticated
+    // cyclic basis proof can override this negative smoothness result.
     let mut smooth=match op{"add"|"sub"|"mul"|"div"|"neg"|"sin"|"cos"=>true,"min"|"max"=>false,
         _=>return Err("E_TYPE: only the authorized time-only external force alphabet".into())};
     let children=source["args"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: external force operands")?;
@@ -157,10 +158,12 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         }else{Some(real(&law["shift"])?) };
         let source=law["source"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: original continuous force components")?;
         let mapped=law["indices"].as_array().filter(|v|v.len()==source.len()).ok_or("E_TYPE: actual retargeted force incidence")?;
+        let cubic=if law["cubic"].is_null(){None}else{
+            Some(cubic::Cubic::bind(&law["cubic"],clock,&cells,shift.unwrap_or(0.),source.len(),b,c)?)};
         let mut verified=true;
         let mut exterior=0usize;
         for &t in &cells{b.charge(1,c)?;if policy.is_some_and(|w|w.exterior(t)){exterior+=1;}}
-        for (original,target) in source.iter().zip(mapped){
+        for (component,(original,target)) in source.iter().zip(mapped).enumerate(){
             b.charge(12,c)?;
             let index=size(target)?;
             let next=written.get_mut(index).ok_or("E_INTEGRITY: placed force outside native coordinates")?;
@@ -183,13 +186,15 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
             let mut nodes=0;
             let smooth=source_matches(original,source_body,shift,0,&mut nodes,limits,b,c)?;
             let mut channel=None;
-            if smooth{
+            if let Some(field)=&cubic{field.match_program(original,component,b,c)?;}
+            if smooth||cubic.as_ref().is_some_and(|field|field.complete_support){
                 for &t in &cells{
                     b.charge(10,c)?;
                     // Verify the source is nonsingular even outside the
                     // taper support: native multiplication is not lazy.
-                    let (force,rate)=evaluate_with_rate(source_body,&State{coordinate:&no_shape,velocity:&no_shape,time:Some(t)},
-                        &no_shape,program,b,c)?;
+                    let (force,rate)=if let Some(field)=&cubic{field.bounds(t,component,b,c)?}
+                        else{evaluate_with_rate(source_body,&State{coordinate:&no_shape,velocity:&no_shape,time:Some(t)},
+                            &no_shape,program,b,c)?};
                     let (gain,gain_rate)=policy.map_or((Range::exact(1.),Range::exact(0.)),|w|w.independent_bounds(t));
                     let bounded=(gain.mul(force),gain.mul(rate).add(gain_rate.mul(force)));
                     if !bounded.0.defined||!bounded.1.defined{channel=None;break;}
@@ -206,7 +211,12 @@ pub(super) fn observe(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         source_certificates.push(json!({"state":if verified{"proved"}else{"unresolved"},
             "sourceWindowIndex":source_certificates.len(),
             "provedExteriorZeroSteps":if verified{exterior}else{0},
-            "taperJetsAgreeByIndependentBernsteinIdentity":verified&&policy.is_some()}));
+            "taperJetsAgreeByIndependentBernsteinIdentity":verified&&policy.is_some(),
+            "cyclicControlJets":if let Some(field)=&cubic{json!({
+                "sameValueAndOneSidedTimeDerivative":true,
+                "completeControlSupportOverActualClock":field.complete_support,
+                "exactProjectedAuthoredEndpointPhaseCloses":field.complete_support&&field.exact_periodic_endpoint_phase,
+                "untaperedSourceOnly":true})}else{Value::Null}}));
     }
     for (index,(sum,last)) in coupled.iter().zip(written).enumerate(){
         b.charge(8,c)?;

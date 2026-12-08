@@ -33,6 +33,28 @@ def _harmonic(driver,time):
     return value,slope
 
 
+def _catmull_rom(driver,time):
+    """Independent adjacent-control segment form, not the native radial tree."""
+    controls = driver["controls"]
+    phase = (float(time/Fraction(*driver["period"]))+driver.get("phase",0.0))*len(controls)
+    segment = math.floor(phase)
+    u = phase-segment
+    du = len(controls)/float(Fraction(*driver["period"]))
+    values, rates = [], []
+    for a,b,c,d in zip(*(controls[(segment+i)%len(controls)] for i in (-1,0,1,2)),strict=True):
+        first, second, third = (c-a)/2, a-2.5*b+2*c-d/2, (-a+3*b-3*c+d)/2
+        values.append(b+u*(first+u*(second+u*third)))
+        rates.append(du*(first+u*(2*second+3*u*third)))
+    return values, rates
+
+
+def _field_value(driver,time):
+    if driver["basis"] == "periodic-cubic":
+        return _catmull_rom(driver,time)
+    assert driver["basis"] == "harmonic"
+    return _harmonic(driver,time)
+
+
 def _gate(index, row, delay):
     start,stop = row["firstFrame"],row["lastFrameExclusive"]
     a,z = row["fadeInFrames"],row["fadeOutFrames"]
@@ -119,7 +141,7 @@ def test_frozen_two_clipped_motions_use_native_shifted_phase_and_actual_product_
     assert 2 in candidates  # real simultaneous contribution at the same actual native point
 
 
-def _read_frozen_external_forces(variable, windowed):
+def _read_frozen_external_forces(variable, windowed, cubic_expected=False):
     filename = os.environ.get(variable)
     if not filename:
         raise OwnedFault("unacquired_acceptance_case","Freeze the actual signed independently retimed native external-force composition")
@@ -177,7 +199,7 @@ def _read_frozen_external_forces(variable, windowed):
             for placed in call["fields"]:
                 raw = original[placed["id"]]
                 source_time = time+(_time(call["placement"]["sourceTimeShift"]) if call["placement"] is not None else 0)
-                expected_force,expected_derivative = _harmonic(raw["nativeDriver"],source_time)
+                expected_force,expected_derivative = _field_value(raw["nativeDriver"],source_time)
                 _same(raw["samples"][step]["value"],expected_force)
                 if call["placement"] is not None:
                     placement = call["placement"]
@@ -212,6 +234,11 @@ def _read_frozen_external_forces(variable, windowed):
     assert continuous["continuousPhysicalIntegrationProved"] is False
     assert continuous["checkedStepCount"] == len(times)-1
     assert [row["coordinate"] for row in continuous["channels"]] == list(range(n))
+    cubic_rows = [row for row in continuous["sources"] if row["cyclicControlJets"] is not None]
+    if cubic_expected:
+        assert cubic_rows and any(row["taperJetsAgreeByIndependentBernsteinIdentity"] for row in cubic_rows)
+        assert all(row["cyclicControlJets"]["sameValueAndOneSidedTimeDerivative"]
+                   and row["cyclicControlJets"]["completeControlSupportOverActualClock"] for row in cubic_rows)
     if windowed:
         assert any(row["taperJetsAgreeByIndependentBernsteinIdentity"] for row in continuous["sources"])
     # Independent rational probes between actual solved frames. The native
@@ -229,7 +256,7 @@ def _read_frozen_external_forces(variable, windowed):
                 gain, gain_rate = _gate(phase,placement,delay) if placement.get("windowedForce") else (1.,0.)
                 shift = _time(placement["sourceTimeShift"]) if placement else 0
                 for field in call["invocation"]["result"]["fields"]:
-                    values, rates = _harmonic(field["nativeDriver"],time+shift)
+                    values, rates = _field_value(field["nativeDriver"],time+shift)
                     for k,f,df in zip(field["coordinateBinding"]["indices"],values,rates,strict=True):
                         force[k].append(gain*f)
                         rate[k].append(gain*df+gain_rate*f)
@@ -249,6 +276,10 @@ def test_frozen_independent_external_forces_reach_the_actual_coupled_native_solv
 
 def test_frozen_owner_enrolled_trimmed_forces_keep_zero_exterior_and_actual_C1_fades():
     _read_frozen_external_forces("ASTERION_WP04_TRIMMED_FORCE_PLACEMENT_QUALIFICATION_CASE",True)
+
+
+def test_frozen_cubic_force_uses_real_periodic_control_joins_and_taper():
+    _read_frozen_external_forces("ASTERION_WP04_TRIMMED_CUBIC_FORCE_QUALIFICATION_CASE",True,cubic_expected=True)
 
 
 def test_force_fade_enrollment_requires_opened_evidence_and_never_grants_hidden_state():
