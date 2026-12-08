@@ -107,6 +107,9 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
     if not frames or frames[0]["sample"] != 0 or frames[-1]["sample"] != count - 1:
         raise OwnedFault("invalid_vocal_state", "Character trajectories must cover the complete sample interval")
     previous = -1
+    topology = [(route["id"],route["kind"]) for route in frames[0].get("noiseSources", ())]
+    if len({name for name,_ in topology}) != len(topology):
+        raise OwnedFault("invalid_vocal_state", "Vocal excitation source IDs must stay distinct")
     for frame in frames:
         if type(frame["sample"]) is not int or not previous < frame["sample"] < count:
             raise OwnedFault("invalid_vocal_state", "Character frame clock is not strictly ordered")
@@ -126,6 +129,14 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
             raise OwnedFault("invalid_vocal_state", "Character nasal termination must be scoped and passive")
         if type(frame["noise"]["location"]) is not int or not 0 <= frame["noise"]["location"] < sections:
             raise OwnedFault("invalid_vocal_state", "Character turbulence location is outside the actual tract")
+        route_states = frame.get("noiseSources", ())
+        if [(route["id"],route["kind"]) for route in route_states] != topology:
+            raise OwnedFault("invalid_vocal_state", "Vocal noise source topology changed within the same clock")
+        for route in route_states:
+            k, site, gain = route["kind"], route["location"], route["amplitude"]
+            if (not route["id"] or k not in ("frication","release","aspiration") or type(site) is not int or
+                not 0 <= site < sections or (k == "aspiration" and site != 0) or not math.isfinite(gain) or gain < 0):
+                raise OwnedFault("invalid_vocal_state", "Vocal excitation route is outside its real domain")
         pulse_shape = frame["glottal"]["pulseShape"]
         if not isinstance(pulse_shape, list) and pulse_shape not in ("rosenberg", "harmonic"):
             raise OwnedFault("unavailable_native_operator", "Actual declared glottal source has no bound realization")
@@ -152,7 +163,8 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
     previous_lip = 0.0
     if state.get("continuation") is not None:
         retained = state["continuation"]
-        if retained.get("nasalBranch") != branch or (("sectionLengths" in retained or branch is not None) and (
+        if (retained.get("noiseRouteIds",[]) != [name for name,_ in topology] or retained.get("noiseRouteKinds",[]) != [kind for _,kind in topology]
+                or retained.get("nasalBranch") != branch) or (("sectionLengths" in retained or branch is not None) and (
                 retained.get("sectionLengths") != state["sectionLengths"] or retained.get("sampleRate") != rate or
                 retained.get("propagationSpeed") != speed_of_sound)):
             raise OwnedFault("invalid_continuation", "Retained vocal tract topology or propagation changed")
@@ -237,6 +249,17 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
             turbulence = float(noise_amplitude) * generator.uniform(-math.sqrt(3), math.sqrt(3))
             injection[location] += turbulence
             injection[sections + location] -= turbulence
+            if topology:
+                right_frame = frames[min(left+1,len(frames)-1)]
+                interval = right_frame["sample"]-native["sample"]
+                weight = (sample-native["sample"])/interval if interval else 0
+                for old,new in zip(native["noiseSources"],right_frame["noiseSources"]):
+                    noise = generator.uniform(-math.sqrt(3),math.sqrt(3))
+                    for route,fraction in ((old,1-weight),(new,weight)):
+                        gain = noise*fraction*route["amplitude"]
+                        injection[route["location"]] += gain
+                        if route["kind"] != "aspiration":
+                            injection[sections+route["location"]] -= gain
             retention = np.tile(np.broadcast_to(loss, (sections,)), 2)
             right_hand = (scattering @ known.ravel() + injection) * retention
             if instantaneous:
@@ -272,6 +295,7 @@ def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
                 "continuation": {"phase": phase, "buffers": [[row.tolist() for row in direction] for direction in buffers],
                     "positions": positions.tolist(), "allpass_input": previous_input.tolist(), "allpass_output": previous_output.tolist(),
                     "radiation": previous_lip, "random_state": generator.bit_generator.state, "nasalBranch": branch,
+                    "noiseRouteIds": [name for name,_ in topology], "noiseRouteKinds": [kind for _,kind in topology],
                     "sectionLengths": state["sectionLengths"], "sampleRate": rate, "propagationSpeed": speed_of_sound},
                 "identity": state["identity"], "coverage": state["coverage"], "uncertainty": state["uncertainty"]}
     finally:

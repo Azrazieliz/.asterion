@@ -249,12 +249,13 @@ def identity_functions(namespace, plan, entries):
         reflection=array(get(frame, "/glottalReflection"), get(frame, "/lipReflection")), frequency=get(frame, "/frequencyHz"),
         gain=arithmetic("mul", get(frame, "/glottal/amplitude"), get(frame, "/voiced")), harmonics=get(frame, "/glottal/pulseShape"),
         spectralExponent=get(frame, "/glottal/spectralTilt"), noiseGain=get(frame, "/noise/amplitude"), noiseIndex=get(frame, "/noise/location"),
-        nasalReflection=get(frame, "/nasalReflection", None))
+        nasalReflection=get(frame, "/nasalReflection", None),noiseSources=get(frame,"/noiseSources",[]))
     functions["voice.character-filter"] = function(["vocal", "seed"], bind([
         ("units", require(and_(compare("eq", get(state, "/sectionLengthUnit"), const("m")),
             compare("in", get(state, "/areaUnit"), const(["m2", "cm2"])), compare("gt", get(state, "/propagationSpeed"), const(0))), const(True), "explicit-Character-physical-units")),
-        ("uniform", {"op": "random", "seed": var("seed"), "stream": "owned-Character-turbulence", "shape": array(const(1), const(1), samples), "distribution": "uniform"}),
-        ("noise", record(shape=array(const(1), const(1), samples), values=map_(get(var("uniform"), "/values"), "sample",
+        ("noiseClock",array(const(1),integer("add",const(1),length(get(at(get(state,"/frames"),const(0)),"/noiseSources",[]))),samples)),
+        ("uniform", {"op": "random", "seed": var("seed"), "stream": "owned-Character-turbulence", "shape": var("noiseClock"), "distribution": "uniform"}),
+        ("noise", record(shape=var("noiseClock"), values=map_(get(var("uniform"), "/values"), "sample",
             arithmetic("mul", arithmetic("sub", arithmetic("mul", var("sample"), const(2.0)), const(1.0)), const(math.sqrt(3.0)))))),
     ], get(native_invocation(namespace, entries["waveguide"], record(sampleRate=rate, samples=samples,
         delaysSamples=map_(get(state, "/sectionLengths"), "length", arithmetic("div", arithmetic("mul", var("length"), rate), get(state, "/propagationSpeed"))),

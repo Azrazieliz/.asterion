@@ -87,6 +87,24 @@ def acquisition_policy(value):
                 fail("invalid_vocal_basis", "A voice coefficient has no actual acquired spline basis function")
     if not isinstance(p.get("calibration"), dict) or p["calibration"].get("independent") is not True or not p["calibration"].get("evidence") or not p["calibration"].get("revision"):
         fail("unavailable_vocal_calibration", "Vocal confidence/fit admission requires its actual independent calibration lineage")
+    routes = p.get("noiseRoutes", [])
+    if not isinstance(routes, list):
+        fail("invalid_vocal_acquisition_policy", "Vocal excitation routes need their actual source-specific declarations")
+    ids = set()
+    for route in routes:
+        if not isinstance(route, dict):
+            fail("invalid_vocal_acquisition_policy", "Each routed acoustic source needs a typed record")
+        identity, kind = route.get("id"), route.get("kind")
+        pre, post = finite(route.get("startPhase")), finite(route.get("endPhase"))
+        features, evidence = route.get("requiredFeatures"), route.get("evidence")
+        location = route.get("location")
+        if (not isinstance(identity, str) or not identity or identity in ids or kind not in ("aspiration", "frication", "release") or
+                not 0 <= pre < post <= 1 or not 0 < finite(route.get("powerShare")) <= 1 or
+                not isinstance(features,list) or not features or any(not isinstance(f,str) or not f for f in features) or
+                not isinstance(evidence,list) or not evidence or not set(evidence) <= set(p["calibration"]["evidence"]) or
+                type(location) is not int or not 0 <= location <= p["predictionOrder"] or (kind=="aspiration" and location!=0)):
+            fail("unavailable_vocal_calibration", "Vocal source routing needs physical support, distinct semantics and pinned calibrated evidence")
+        ids.add(identity)
     return p
 
 
@@ -451,13 +469,32 @@ def compile_vocal_identity(model, *, fallback_operation=None, fitted_reference=N
     amplitude = A("exp", At(V("prediction"), C(sections+harmonics)))
     noise = A("exp", At(V("prediction"), C(sections+harmonics+1)))
     voiced = A("div", C(1.0), A("add", C(1.0), A("exp", A("neg", A("min", C(700.0), A("max", C(-700.0), At(V("prediction"), C(sections+harmonics+2))))))))
+    # Pinned role windows route the acquired broadband power rather than
+    # manufacturing separately identified energy from unmeasured anatomy.
+    # Where multiple routes apply, normalize their combined power to the
+    # actual fitted source envelope. Preserve any unallocated broad residual.
+    routing = policy.get("noiseRoutes", [])
+    control_features=G(V("control"),"/features")
+    phase=G(V("control"),"/phase")
+    def route_weight(route):
+        a,b = route["startPhase"],route["endPhase"]
+        z=A("div",A("sub",phase,C(a)),C(b-a))
+        window=A("pow",A("sub",C(1.0),z),C(2.0)) if route["kind"]=="release" else A("mul",C(4.0),z,A("sub",C(1.0),z))
+        applicable=Both(V("active"),Q("ge",phase,C(a)),Q("lt",phase,C(b)),*[Q("in",C(feature),control_features) for feature in route["requiredFeatures"]])
+        return T(applicable,A("mul",C(route["powerShare"]),window),C(0.0))
+    excitation_total = total(V("noiseWeights"))
+    noise_sources = List(*[R(id=C(route["id"]),kind=C(route["kind"]),location=C(route["location"]),
+        amplitude=A("mul",V("noise"),A("sqrt",A("div",At(V("noiseWeights"),C(i)),A("max",C(1.0),V("noiseTotal"))))))
+        for i,route in enumerate(routing)])
+    legacy_noise = T(V("active"),A("mul",V("noise"),A("sqrt",A("max",C(0.0),A("sub",C(1.0),V("noiseTotal"))))),C(0.0))
     physical = R(sample=V("sample"), areas=V("areas"), frequencyHz=G(V("control"), "/frequencyHz"), voiced=T(V("active"), V("voiced"), C(0.0)),
         glottal=R(amplitude=T(V("active"), V("amplitude"), C(0.0)), openQuotient=C(policy["openQuotient"]), pulseShape=V("pulse"), spectralTilt=C(0.0)),
-        noise=R(amplitude=T(V("active"), V("noise"), C(0.0)), location=C(sections-1)), loss=C([policy["retention"]]*sections),
+        noise=R(amplitude=legacy_noise, location=C(sections-1)), noiseSources=noise_sources, loss=C([policy["retention"]]*sections),
         lipReflection=C(policy["lipReflection"]), glottalReflection=C(policy["glottalReflection"]),
         nativeScope=R(register=V("register"), nearestAcquiredControl=V("closest"), inferredPhoneticGeneralization=C(True), canonicalMutation=C(False)))
     measured_state = L([("coordinates", call("coordinates", V("control"))), ("closest", closest), ("prediction", prediction),
-        ("areas", areas), ("pulse", pulse), ("amplitude", amplitude), ("noise", noise), ("voiced", voiced)],
+        ("areas", areas), ("pulse", pulse), ("amplitude", amplitude), ("noise", noise), ("voiced", voiced),
+        ("noiseWeights", List(*[route_weight(r) for r in routing])), ("noiseTotal", excitation_total if routing else C(0.0))],
         Require(Both(Q("le", G(V("closest"), "/distance"), C(policy["maximumControlDistance"])),
             Q("eq", Len(Filter(V("areas"), Both(Q("ge", V("item"), C(policy["minimumArea"])), Q("le", V("item"), C(policy["maximumArea"]))))), C(sections)),
             Q("eq", Len(Filter(V("pulse"), Q("le", A("abs", V("item")), C(policy["maximumHarmonicCoefficient"])))), C(harmonics)),
