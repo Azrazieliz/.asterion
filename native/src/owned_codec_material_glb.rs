@@ -10,15 +10,15 @@ fn unsupported(reason:&'static str)->Box<dyn std::error::Error>{Box::new(mechani
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_EXPORT: conventional material animation index")?)?)}
 fn rows(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_EXPORT: conventional material animation extent".into())}
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Factor{Metallic,Roughness,Color,Opacity,Emissive,UvOffset}
+enum Factor{Metallic,Roughness,Color,Opacity,Visibility,Emissive,UvOffset}
 impl Factor{
     fn suffix(self)->&'static str{match self{
         Self::Metallic=>"/pbrMetallicRoughness/metallicFactor",Self::Roughness=>"/pbrMetallicRoughness/roughnessFactor",
-        Self::Color|Self::Opacity=>"/pbrMetallicRoughness/baseColorFactor",
+        Self::Color|Self::Opacity|Self::Visibility=>"/pbrMetallicRoughness/baseColorFactor",
         Self::Emissive=>"/emissiveFactor",
         Self::UvOffset=>"/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
     }}
-    fn width(self)->usize{match self{Self::Color|Self::Opacity=>4,Self::Emissive=>3,Self::UvOffset=>2,_=>1}}
+    fn width(self)->usize{match self{Self::Color|Self::Opacity|Self::Visibility=>4,Self::Emissive=>3,Self::UvOffset=>2,_=>1}}
     fn ty(self)->&'static str{match self.width(){4=>"VEC4",3=>"VEC3",2=>"VEC2",_=>"SCALAR"}}
 }
 fn output_shape(row:&Value)->Result<(usize,Factor,&str)>{
@@ -28,12 +28,14 @@ fn output_shape(row:&Value)->Result<(usize,Factor,&str)>{
     }
     let factor=match row["property"].as_str(){
         Some("metallic-factor")=>Factor::Metallic,Some("roughness-factor")=>Factor::Roughness,
-        Some("base-color-linear-rgb")=>Factor::Color,Some("blend-opacity")=>Factor::Opacity,
+        Some("base-color-linear-rgb")=>Factor::Color,Some("blend-opacity")=>Factor::Opacity,Some("surface-visibility")=>Factor::Visibility,
         Some("emissive-linear-rgb")=>Factor::Emissive,Some("base-color-uv-offset")=>Factor::UvOffset,
         _=>return Err(unsupported("the conventional alternate has no matching material property")),
     };
-    let interpolation=match row["interpolation"].as_str(){
-        Some("linear")=>"LINEAR",Some("smooth-c1")=>"CUBICSPLINE",
+    let interpolation=match (factor,row["interpolation"].as_str()){
+        (Factor::Visibility,Some("step"))=>"STEP",
+        (Factor::Visibility,_)=>return Err("E_TYPE: exact discrete native surface visibility".into()),
+        (_,Some("linear"))=>"LINEAR",(_,Some("smooth-c1"))=>"CUBICSPLINE",
         _=>return Err("E_TYPE: actual linear or smooth native factor interpolation".into()),
     };
     Ok((index(&row["material"])?,factor,interpolation))
@@ -49,12 +51,18 @@ fn material_factor(factor:Factor,material:&Value)->Result<(f64,[f64;4])>{
     if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Emissive)&&unlit{
         return Err(unsupported("the material curve needs an actual lit renderer path"));
     }
-    if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Color|Factor::Opacity)
+    if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Color|Factor::Opacity|Factor::Visibility)
         &&!material["pbrMetallicRoughness"].is_object(){
         return Err(unsupported("the material curve needs an actual conventional PBR factor object"));
     }
     if factor==Factor::Opacity&&material["alphaMode"]!="BLEND"{
         return Err(unsupported("native varying opacity needs actual conventional alpha blending"));
+    }
+    if factor==Factor::Visibility{
+        let cut=material.get("alphaCutoff").map(number).transpose()?.unwrap_or(0.5);
+        if material["alphaMode"]!="MASK"||cut<=0.||cut>1.{
+            return Err(unsupported("exact native surface visibility needs the original positive conventional alpha mask"));
+        }
     }
     if factor==Factor::UvOffset&&(!material.pointer("/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform")
         .is_some_and(Value::is_object)){
@@ -67,7 +75,7 @@ fn material_factor(factor:Factor,material:&Value)->Result<(f64,[f64;4])>{
         return Err(unsupported("the actual emissive-strength response is not a finite positive scale"));
     }
     let mut base=[1.;4];
-    if matches!(factor,Factor::Color|Factor::Opacity){
+    if matches!(factor,Factor::Color|Factor::Opacity|Factor::Visibility){
         if let Some(value)=material.pointer("/pbrMetallicRoughness/baseColorFactor"){
             let rgba=rows(value)?;
             if rgba.len()!=4{return Err("E_SHAPE: actual conventional base color factor".into());}
@@ -90,6 +98,9 @@ fn targets<'a>(track:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Target<'
         if let Some(&known)=keys.get(&key){
             let existing:&mut Target<'a>=result.get_mut(known).ok_or("E_INVARIANT: actual material group index")?;
             let (_,earlier,_)=output_shape(existing.first)?;
+            if matches!(factor,Factor::Visibility)||matches!(earlier,Factor::Visibility){
+                return Err(unsupported("independent STEP visibility and another native RGBA law share one portable accessor"));
+            }
             if existing.combined.is_some()||factor==earlier||!matches!(factor,Factor::Color|Factor::Opacity){
                 return Err("E_CONFLICT: more than one native law on the actual material property".into());
             }
@@ -117,7 +128,7 @@ impl Target<'_>{
     fn interpolation(&self)->Result<&'static str>{
         let (_,_,first)=output_shape(self.first)?;
         let second=self.combined.map(output_shape).transpose()?.map(|(_,_,mode)|mode);
-        Ok(if first=="CUBICSPLINE"||second==Some("CUBICSPLINE"){"CUBICSPLINE"}else{"LINEAR"})
+        Ok(if first=="CUBICSPLINE"||second==Some("CUBICSPLINE"){"CUBICSPLINE"}else{first})
     }
     fn moving_linear_axis(&self,k:usize)->Result<bool>{
         if self.combined.is_none()||self.interpolation()?=="LINEAR"{return Ok(false);}
@@ -160,12 +171,15 @@ fn extension_list(base:&Value,track:&Value,field:&str)->Result<Value>{
 }
 fn key_values(factor:Factor,row:&Value,strength:f64,base:[f64;4])->Result<[f64;4]>{
     let values=rows(row)?;
-    let (begin,width)=match factor{Factor::Color=>(0,3),Factor::Opacity=>(3,1),_ =>(0,factor.width())};
+    let (begin,width)=match factor{Factor::Color=>(0,3),Factor::Opacity|Factor::Visibility=>(3,1),_ =>(0,factor.width())};
     if values.len()!=width{return Err("E_SHAPE: actual typed material key".into());}
     let mut result=base;
     for (i,key) in values.iter().enumerate(){
         let value=number(key)?;
-        let projected=value/strength;
+        let projected=if factor==Factor::Visibility{
+            if value!=0.&&value!=1.{return Err("E_TYPE: designated visible state must be exactly zero or one".into());}
+            base[3]*value
+        }else{value/strength};
         if factor==Factor::UvOffset{
             if projected.abs()>f64::from(f32::MAX){return Err("E_RANGE: actual portable UV offset".into());}
         }else if !(0.0..=1.0).contains(&projected){
@@ -332,7 +346,7 @@ fn verify(source:&Value,base:&Value,original_bin:&[u8],finished:&[u8],b:&mut Bud
         let sampler=&samplers[base_samplers+i];
         if sampler["interpolation"]!=mode{return Err("E_EXPORT: actual material interpolation changed".into());}
         let clock=samples(&doc,raw,&sampler["input"],key.len(),"SCALAR",1,original_bin.len(),b,c)?;
-        let slots=if mode=="LINEAR"{1}else{3};
+        let slots=if mode=="CUBICSPLINE"{3}else{1};
         let width=field.width();
         let output=samples(&doc,raw,&sampler["output"],key.len().checked_mul(slots).ok_or("E_LIMIT: material curve count")?,
             field.ty(),width,original_bin.len(),b,c)?;
@@ -486,14 +500,14 @@ pub(super) fn extend(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Resu
             let material=&base["materials"][original];
             let width=field.width();
             group.check_keys(times.len())?;
-            let sample_count=times.len().checked_mul(width).and_then(|v|v.checked_mul(if mode=="LINEAR"{1}else{3}))
+            let sample_count=times.len().checked_mul(width).and_then(|v|v.checked_mul(if mode=="CUBICSPLINE"{3}else{1}))
                 .ok_or("E_LIMIT: conventional factor sample extent")?;
             let mut projected=Vec::new();projected.try_reserve_exact(sample_count)?;
             for n in 0..times.len(){
                 b.charge(32,c)?;
                 let range=group.read_key(material,n)?.map(|v|v as f32);
                 let mut incoming=[0.;4];let mut outgoing=[0.;4];
-                if mode!="LINEAR"&&group.combined.is_some(){
+                if mode=="CUBICSPLINE"&&group.combined.is_some(){
                     for k in 0..width{
                         if !group.moving_linear_axis(k)?{continue;}
                         let slope=|a:f32,z:f32,start:f32,end:f32|->Result<f32>{
@@ -509,9 +523,9 @@ pub(super) fn extend(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Resu
                         }
                     }
                 }
-                if mode!="LINEAR"{projected.extend_from_slice(&incoming[..width]);}
+                if mode=="CUBICSPLINE"{projected.extend_from_slice(&incoming[..width]);}
                 projected.extend_from_slice(&range[..width]);
-                if mode!="LINEAR"{projected.extend_from_slice(&outgoing[..width]);}
+                if mode=="CUBICSPLINE"{projected.extend_from_slice(&outgoing[..width]);}
             }
             let output=append(&mut doc,&mut tail,&projected,field.ty(),width,false)?;
             let pointer=format!("/materials/{slot}{}",field.suffix());
@@ -540,6 +554,45 @@ pub(super) fn extend(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Resu
 #[cfg(test)]
 mod fixtures{
     use super::*;
+    #[test]
+    fn actual_step_mask_visibility_keeps_the_native_visible_alpha_without_interpolating_hidden_state()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let mut mesh=json!({"joints":[{"id":"wheel","translation":[0.,0.,0.],
+            "rotationAxisLift":{"schema":"asterion.native-joint-axis-lift/1","axis":2,"maximumAbsRadians":7.}}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
+            "components":[{"id":"surface","material":0,"vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}],
+            "materials":[{"id":"paint","base_color":[1.,0.5,0.25,0.75],
+                "gltf":{"name":"paint","alphaMode":"MASK","alphaCutoff":0.5}}],
+            "inverse_bind_matrices":[[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]],
+            "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,
+                "materialChannels":{"schema":"asterion.native-material-timeline/1","times":[a,z],"channels":[
+                    {"component":"surface","material":0,"property":"surface-visibility","interpolation":"step","values":[[0.],[1.]]}]},
+                "coordinatePath":{
+                    "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"linear",
+                    "states":[{"coordinates":[0.],"velocity":[0.]},{"coordinates":[0.5],"velocity":[0.5]}],
+                    "bindings":[{"kind":"joint","id":"wheel","path":"rotation-axis-lift","axis":2,"frame":"local","unit":"rad","maximumAbsRadians":7.}],
+                    "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]}}});
+        let (encoded,receipt)=super::super::glb(&mesh,&mut b,&c)?;
+        assert_eq!(receipt["materialFactorCurveObservation"]["actualChannels"],1);
+        let actual=parsed(&encoded)?;
+        let mut doc:Value=serde_json::from_slice(&actual.json)?;
+        let i=rows(&doc["animations"][0]["samplers"])?.len()-1;
+        assert_eq!(doc["animations"][0]["samplers"][i]["interpolation"],"STEP");
+        let binary=actual.bin.as_deref().ok_or("fixture actual standard visibility buffers")?;
+        let output=samples(&doc,binary,&doc["animations"][0]["samplers"][i]["output"],2,"VEC4",4,0,&mut b,&c)?;
+        assert_eq!([f32_at(output,3),f32_at(output,7)],[0.,0.75]);
+        let mut base=mesh.clone();base["timeline"]["materialChannels"]=Value::Null;
+        let (base_bytes,_)=super::super::glb(&base,&mut b,&c)?;let base=parsed(&base_bytes)?;
+        let base_doc:Value=serde_json::from_slice(&base.json)?;
+        doc["animations"][0]["samplers"][i]["interpolation"]=json!("LINEAR");
+        let altered=serialize(&doc,binary,&[],&mut b,&c)?;
+        assert!(verify(&mesh,&base_doc,base.bin.as_deref().ok_or("fixture original buffer")?,&altered,&mut b,&c).is_err());
+        mesh["timeline"]["materialChannels"]["channels"][0]["values"][1]=json!([0.5]);
+        assert!(super::super::glb(&mesh,&mut b,&c).is_err());
+        Ok(())
+    }
+
     #[test]
     fn mechanically_verified_glb_keeps_actual_independent_roughness_keys_and_tangents()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);

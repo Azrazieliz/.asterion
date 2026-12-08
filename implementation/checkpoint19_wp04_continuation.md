@@ -2119,6 +2119,15 @@ continuation. No other branch is merged or changed.
   orientation. This covers the actual enrolled pose samples, not
   unobserved between-pose deformation.
 
+- Authored E04 surface visibility on an existing positive alpha mask is
+  now a real discrete material operation. Hidden state gates original
+  alpha to zero; reopening restores the actual original factor and
+  texture. The scoped conventional sampler uses standard STEP at the
+  exact native clock and independently checks the active material and
+  decoded alpha state. Native playback permits concurrent color changes;
+  where another RGBA law shares one portable accessor, the conventional
+  alternate defers rather than blending a hard visibility event.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

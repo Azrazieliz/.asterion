@@ -3,12 +3,12 @@
 use super::*;
 
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
-enum Property{Color,Emissive,Opacity,Metallic,Roughness,BaseUvOffset}
+enum Property{Color,Emissive,Opacity,Visibility,Metallic,Roughness,BaseUvOffset}
 impl Property{
-    const ALL:[Self;6]=[Self::Color,Self::Emissive,Self::Opacity,Self::Metallic,Self::Roughness,Self::BaseUvOffset];
+    const ALL:[Self;7]=[Self::Color,Self::Emissive,Self::Opacity,Self::Visibility,Self::Metallic,Self::Roughness,Self::BaseUvOffset];
     fn parse(value:&Value)->Result<Self>{match value.as_str(){
         Some("base-color-linear-rgb")=>Ok(Self::Color),Some("emissive-linear-rgb")=>Ok(Self::Emissive),
-        Some("blend-opacity")=>Ok(Self::Opacity),Some("metallic-factor")=>Ok(Self::Metallic),
+        Some("blend-opacity")=>Ok(Self::Opacity),Some("surface-visibility")=>Ok(Self::Visibility),Some("metallic-factor")=>Ok(Self::Metallic),
         Some("roughness-factor")=>Ok(Self::Roughness),Some("base-color-uv-offset")=>Ok(Self::BaseUvOffset),
         _=>Err("E_UNSUPPORTED: typed native material property".into()),
     }}
@@ -17,16 +17,18 @@ impl Property{
     }}
     fn admitted(self,material:&Material)->bool{match self{
         Self::Opacity=>material.blend&&material.mask.is_none(),
+        Self::Visibility=>!material.blend&&material.mask.is_some_and(|cut|cut>0.&&cut<=1.),
         Self::Emissive|Self::Metallic|Self::Roughness=>!material.unlit,
         Self::Color=>true,Self::BaseUvOffset=>material.base_texture.is_some(),
     }}
     fn value(self,material:&Material,k:usize)->Option<f32>{Some(match self{
-        Self::Color=>material.base[k],Self::Emissive=>material.emissive[k],Self::Opacity=>material.base[3],
+        Self::Color=>material.base[k],Self::Emissive=>material.emissive[k],Self::Opacity|Self::Visibility=>material.base[3],
         Self::Metallic=>material.metallic,Self::Roughness=>material.roughness,
         Self::BaseUvOffset=>material.base_texture.as_ref()?.transform[k][2],
     })}
     fn write(self,material:&mut Material,k:usize,value:f32)->Result<()>{match self{
         Self::Color=>material.base[k]=value,Self::Emissive=>material.emissive[k]=value,Self::Opacity=>material.base[3]=value,
+        Self::Visibility=>material.base[3]*=value,
         Self::Metallic=>material.metallic=value,Self::Roughness=>material.roughness=value,
         Self::BaseUvOffset=>material.base_texture.as_mut().ok_or("E_BINDING: sampled base texture absent")?.transform[k][2]=value,
     }Ok(())}
@@ -34,6 +36,7 @@ impl Property{
         Self::Color=>"base-linear-factor-before-texture-and-lighting",
         Self::Emissive=>"lit-emissive-radiance-before-texture-and-exposure",
         Self::Opacity=>"base-alpha-factor-in-blend-path",
+        Self::Visibility=>"exact-step-mask-gate-preserving-authored-visible-alpha",
         Self::Metallic=>"GGX-metallic-factor-before-blue-texture-channel",
         Self::Roughness=>"GGX-roughness-factor-before-green-texture-channel-and-renderer-floor",
         Self::BaseUvOffset=>"base-sampler-absolute-UV-offset-before-wrap-and-filter",
@@ -70,8 +73,10 @@ fn channel(row:&Value)->Result<(Property,bool,&[Value])>{
         return Err("E_TYPE: exact native material channel fields".into());
     }
     let kind=Property::parse(&row["property"])?;
-    let smooth=match row["interpolation"].as_str(){
-        Some("linear")=>false,Some("smooth-c1")=>true,_=>return Err("E_UNSUPPORTED: continuous native material interpolation".into()),
+    let smooth=match (kind,row["interpolation"].as_str()){
+        (Property::Visibility,Some("step"))=>false,
+        (Property::Visibility,_)=>return Err("E_TYPE: authored visibility uses exact discrete steps".into()),
+        (_,Some("linear"))=>false,(_,Some("smooth-c1"))=>true,_=>return Err("E_UNSUPPORTED: native material interpolation".into()),
     };
     Ok((kind,smooth,row["values"].as_array().map(Vec::as_slice).ok_or("E_TYPE: explicit material keys")?))
 }
@@ -83,7 +88,9 @@ fn real(value:&Value,property:Property)->Result<f64>{
 }
 fn parsed(value:&Value,property:Property)->Result<[f64;3]>{
     let values=value.as_array().filter(|v|v.len()==property.width()).ok_or("E_SHAPE: typed material key extent")?;
-    let mut result=[0.;3];for (i,v) in values.iter().enumerate(){result[i]=real(v,property)?;}Ok(result)
+    let mut result=[0.;3];for (i,v) in values.iter().enumerate(){result[i]=real(v,property)?;}
+    if property==Property::Visibility&&result[0]!=0.&&result[0]!=1.{return Err("E_TYPE: authored visibility state must be binary".into());}
+    Ok(result)
 }
 
 fn source_instance<'a>(row:&Value,parts:&[&'a Value],admit:&dyn Fn(u64)->Result<()>)->Result<(usize,&'a Value,usize)>{
@@ -164,7 +171,7 @@ impl Track{
             let from=if ch.smooth{v*v*(3.-2.*v)}else{v};
             for k in 0..ch.property.width(){
                 let a=ch.values[index][k];let z=ch.values[later][k];
-                let value=if u==0.{a}else if u==1.{z}else{(from*a+to*z).clamp(a.min(z),a.max(z))};
+                let value=if ch.property==Property::Visibility||u==0.{a}else if u==1.{z}else{(from*a+to*z).clamp(a.min(z),a.max(z))};
                 ch.property.write(slot,k,value as f32)?;
             }
         }
@@ -232,12 +239,14 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
         let (initial,terminal)=(parsed(&values[0],property)?,parsed(&values[last],property)?);
         // Cubics have repeated endpoint controls. For linear clips this
         // narrow independent C1 proof requires actual zero edge tangents.
-        let closed=initial==terminal&&(smooth||(parsed(&values[1],property)?==initial&&parsed(&values[last-1],property)?==terminal));
+        let closed=initial==terminal&&(
+            if property==Property::Visibility{parsed(&values[last-1],property)?==terminal}
+            else{smooth||(parsed(&values[1],property)?==initial&&parsed(&values[last-1],property)?==terminal)});
         seam&=closed;
         let v=1.-u;
         let before=if smooth{v*v*v+3.*u*v*v}else{v};
         let after=if smooth{u*u*u+3.*v*u*u}else{u};
-        let expected:[f64;3]=std::array::from_fn(|k|if cell==end||u==0.{a[k]}else{before*a[k]+after*z[k]});
+        let expected:[f64;3]=std::array::from_fn(|k|if property==Property::Visibility||cell==end||u==0.{a[k]}else{before*a[k]+after*z[k]});
         let mut actual=[0.;3];let mut matched=0usize;let mut target=None;
         let faces=part.get("faceMaterials").and_then(Value::as_array);
         for face in 0..old.geometry.triangles.len(){
@@ -250,12 +259,15 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
             let material=posed.materials.get(used).filter(|x|property.admitted(x)).ok_or("E_BINDING: actual shaded material slot")?;
             for k in 0..property.width(){
                 let factor=property.value(material,k).ok_or("E_BINDING: no actual sampled renderer factor")?;actual[k]=factor;
+                let visible_alpha=if property==Property::Visibility{
+                    base.materials.get(used).ok_or("E_BINDING: original scoped MASK factor")?.base[3]
+                }else{1.};
                 // Independent Bernstein and sampled smoothstep have different
                 // arithmetic order. Signed UV offsets can cancel near zero.
                 let tolerance=expected[k].abs()*f64::from(f32::EPSILON)*2.+f64::from(f32::from_bits(1))
                     +a[k].abs().max(z[k].abs())*f64::EPSILON*8.;
-                if !factor.is_finite()||(f64::from(factor)-expected[k]).abs()>tolerance
-                    ||(u==0.&&factor.to_bits()!=(a[k] as f32).to_bits()){
+                if !factor.is_finite()||(f64::from(factor)-expected[k]*f64::from(visible_alpha)).abs()>tolerance
+                    ||((u==0.||property==Property::Visibility)&&factor.to_bits()!=((a[k] as f32)*visible_alpha).to_bits()){
                     return Err("E_BINDING: actual renderer material factor differs from independent authored curve".into());
                 }
             }
@@ -266,12 +278,17 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
         b.reserve((name.len()as u64).saturating_mul(2))?;
         result.push(json!({"component":name,"sourceMaterial":source,"property":raw["property"],"rendererPath":property.renderer_path(),
             "sampledActual":&actual[..property.width()],
+            "discreteMaskVisibility":(property==Property::Visibility).then_some(a[0]==1.),
             "posedFaces":matched,"closedValueAndDerivative":closed}));
     }
     for (i,(old,new)) in base.materials.iter().zip(&posed.materials).enumerate(){
         for property in Property::ALL{
             b.charge(32,c)?;
-            if !slots.contains_key(&(i,property))&&(0..property.width()).any(|k|property.value(old,k).map(f32::to_bits)!=property.value(new,k).map(f32::to_bits)){
+            let aliases_alpha=match property{
+                Property::Opacity=>slots.contains_key(&(i,Property::Visibility)),
+                Property::Visibility=>slots.contains_key(&(i,Property::Opacity)),_=>false,
+            };
+            if !aliases_alpha&&!slots.contains_key(&(i,property))&&(0..property.width()).any(|k|property.value(old,k).map(f32::to_bits)!=property.value(new,k).map(f32::to_bits)){
                 return Err("E_BINDING: unaffected renderer material factor drifted".into());
             }
         }
