@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from ..knowledge_motion import _rational
 from ..knowledge_providers import (
-    A, At, Both, C, Call, Filter, G, L, Len, Map, Merge, Q, R, Require, T, V, Z,
+    A, At, Both, C, Call, Filter, G, L, Len, List, Map, Merge, Obj, Q, R, Require, T, V, Z,
 )
+from ..knowledge_motion_force_envelope import PORT as FORCE_ENVELOPE, SCHEMA as FORCE_ENVELOPE_SCHEMA, METHOD as FORCE_ENVELOPE_METHOD, KEYS as FORCE_ENVELOPE_KEYS
 from .artwork_motion_force_placement_native import DISPLACEMENT, EXTERNAL, external_force, force_placement_functions
 
 
@@ -49,6 +50,27 @@ def placement_functions(policy):
     fade_in=G(row,"/fadeInFrames");fade_out=G(row,"/fadeOutFrames")
     phase=G(row,"/phaseOffset");speed=G(row,"/speed");gain=G(row,"/strength")
     normalized=lambda value:Require(_exact(value),_rational(value),"exact-positive-denominator-planar-placement-clock")
+    plain=Both(Q("eq",first,C(0)),Q("eq",last,count),Q("eq",fade_in,C(0)),Q("eq",fade_out,C(0)),
+        Q("ge",gain,C(1)),Q("le",gain,C(1)))
+    taper=Both(Q("gt",fade_in,C(0)),Q("gt",fade_out,C(0)),Q("le",Z("add",fade_in,fade_out),Z("sub",last,first)))
+    signed_drivers=G(At(sources,source_index),"/profile/payload/data/motion/drivers")
+    sampled_field=V("sampledField")
+    driver_id=G(sampled_field,"/id")
+    grant=V("forceEnvelope")
+    grant_roots=G(grant,"/evidence")
+    min_in=G(grant,"/minimumFadeIn")
+    min_out=G(grant,"/minimumFadeOut")
+    enrolled=Map(source_fields,L([
+        ("forceEnvelope",G(At(signed_drivers,driver_id),"/"+FORCE_ENVELOPE,C(None))),
+    ],Require(Both(Q("ne",grant,C(None)),_keys(grant,FORCE_ENVELOPE_KEYS),
+        Q("eq",G(grant,"/schema"),C(FORCE_ENVELOPE_SCHEMA)),Q("eq",G(grant,"/method"),C(FORCE_ENVELOPE_METHOD)),
+        Q("eq",grant,G(sampled_field,"/nativeDriver/"+FORCE_ENVELOPE,C(None))),
+        Q("gt",Len(grant_roots),C(0)),Q("eq",Len({"op":"unique","value":grant_roots}),Len(grant_roots)),
+        _each(grant_roots,Both(_kind(V("item"),"string"),Q("gt",Len(V("item")),C(0)))),
+        _exact(min_in),_exact(min_out),Q("gt",G(min_in,"/numerator"),C(0)),Q("gt",G(min_out,"/numerator"),C(0)),
+        Q("ge",V("fadeInSeconds"),_rational(min_in)),Q("ge",V("fadeOutSeconds"),_rational(min_out)),
+        _kind(G(grant,"/maximumGain"),"number"),Q("le",G(grant,"/maximumGain"),C(1)),Q("le",gain,G(grant,"/maximumGain"))),
+        List(driver_id,grant),"every-trimmed-force-driver-needs-the-same-pinned-canonical-and-sampled-source-envelope")),"sampledField")
     define("admit-row",["row","sources","duration","count","delay"],L([
         ("shape",Require(Both(_keys(row,_PLACEMENT_KEYS),Q("eq",G(row,"/schema"),C(SCHEMA)),_keys(owner,_SOURCE_KEYS),
             *[_kind(v,"integer") for v in (source_index,first,last,fade_in,fade_out)],
@@ -59,20 +81,21 @@ def placement_functions(policy):
         ("source",Require(Both(*(Q("eq",G(owner,"/"+key),G(source_handle,"/"+key)) for key in _SOURCE_KEYS),
             Q("ne",G(owner,"/revision"),C("self"))),owner,"planar-placement-binds-the-exact-selected-independent-Motion")),
         ("force",Both(Q("gt",Len(source_fields),C(0)),_each(source_fields,external_force(V("item"))))),
-        ("envelope",Require(T(V("force"),
-            Both(Q("eq",first,C(0)),Q("eq",last,count),Q("eq",fade_in,C(0)),Q("eq",fade_out,C(0)),
-                Q("ge",gain,C(1)),Q("le",gain,C(1))),
-            Both(Q("gt",fade_in,C(0)),Q("gt",fade_out,C(0)),Q("le",Z("add",fade_in,fade_out),Z("sub",last,first)))),
-            C(True),"external-force-phase-transport-requires-a-full-cycle-without-attenuation-or-trimming")),
+        ("windowedForce",Both(V("force"),Q("eq",plain,C(False)))),
+        ("envelope",Require(T(Both(V("force"),plain),C(True),taper),C(True),
+            "actual-trimmed-clip-needs-nonoverlapping-positive-C1-fades")),
+        ("fadeInSeconds",_rational(delay,scale=fade_in)),("fadeOutSeconds",_rational(delay,scale=fade_out)),
+        ("sourceEnvelopes",T(V("windowedForce"),Obj(enrolled),C({}))),
         ("phase",normalized(phase)),("speed",normalized(speed)),
         ("valid",Require(Both(Q("ge",G(V("phase"),"/numerator"),C(0)),Q("lt",V("phase"),duration),
             Q("gt",G(V("speed"),"/numerator"),C(0))),C(True),"positive-exact-receiver-speed-and-in-period-phase-origin")),
         ("offset",_rational(duration,offset=_rational(delay,scale=Z("sub",C(0),first)))),
     ],Merge(row,R(source=V("source"),sourcePin=G(At(sources,source_index),"/pin"),phaseOffset=V("phase"),speed=V("speed"),
         effectScope=T(V("force"),C(EXTERNAL),C(DISPLACEMENT)),
-        sourceTimeShift=_rational(V("offset"),offset=V("phase")),fadeInSeconds=_rational(delay,scale=fade_in),
-        fadeOutSeconds=_rational(delay,scale=fade_out),phaseOriginConvention=C("shifted-effective-source-seconds-at-activation-plus-one-complete-global-cycle"),
-        receiverAuthorityChanged=C(False)))))
+        sourceTimeShift=_rational(V("offset"),offset=V("phase")),fadeInSeconds=V("fadeInSeconds"),fadeOutSeconds=V("fadeOutSeconds"),
+        phaseOriginConvention=C("shifted-effective-source-seconds-at-activation-plus-one-complete-global-cycle"),
+        receiverAuthorityChanged=C(False)),T(V("windowedForce"),R(windowedForce=C(True),sourceForceEnvelopes=V("sourceEnvelopes"),
+            startSeconds=_rational(delay,scale=first),stopSeconds=_rational(delay,scale=last)),R()))))
     placements=V("placements")
     sources_have_no_physics=_each(sources,_each(G(V("source"),"/observation/result/fields"),Both(
         Q("eq",Q("in",G(V("driver"),"/effect"),C(["force","soft-trajectory","hard-contact"])),C(False)),

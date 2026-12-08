@@ -119,8 +119,8 @@ def test_frozen_two_clipped_motions_use_native_shifted_phase_and_actual_product_
     assert 2 in candidates  # real simultaneous contribution at the same actual native point
 
 
-def test_frozen_independent_external_forces_reach_the_actual_coupled_native_solver():
-    filename = os.environ.get("ASTERION_WP04_EXTERNAL_FORCE_PLACEMENT_QUALIFICATION_CASE")
+def _read_frozen_external_forces(variable, windowed):
+    filename = os.environ.get(variable)
     if not filename:
         raise OwnedFault("unacquired_acceptance_case","Freeze the actual signed independently retimed native external-force composition")
     case = json.loads(Path(filename).read_text("utf-8"))
@@ -137,9 +137,19 @@ def test_frozen_independent_external_forces_reach_the_actual_coupled_native_solv
     times = list(map(_time,inputs["times"]))
     periods = [call["placement"] for call in inputs["calls"] if call["placement"] is not None]
     assert len(periods) >= 2 and any(_time(p["speed"]) != 1 for p in periods)
-    assert all(p["strength"]==1 and p["effectScope"]=="time-only-external-force" and
-               p["firstFrame"]==p["fadeInFrames"]==p["fadeOutFrames"]==0 and
-               p["lastFrameExclusive"]==len(times)-1 for p in periods)
+    assert all(p["effectScope"]=="time-only-external-force" for p in periods)
+    source_policies = {}
+    if windowed:
+        assert any(p.get("windowedForce") and p["firstFrame"]>0 and p["lastFrameExclusive"]<len(times)-1
+                   and p["fadeInFrames"]>=2 and p["fadeOutFrames"]>=2 and p["strength"]<1 for p in periods)
+        for owner in case["forceSources"]:
+            with library.open(owner["package"],**owner["openOptions"]) as session:
+                drivers = _value(session,owner,"/payload/data/motion/drivers")
+            source_policies[owner["namespace"],owner["revision"]] = {
+                name:record.get("forcePlacementEnvelope") for name,record in drivers.items()}
+    else:
+        assert all(p["strength"]==1 and p["firstFrame"]==p["fadeInFrames"]==p["fadeOutFrames"]==0
+                   and p["lastFrameExclusive"]==len(times)-1 and not p.get("windowedForce") for p in periods)
     solved = motion["solved"]
     assert solved["converged"] is True
     cycle = solved["nativeMechanicalCycle"]
@@ -147,6 +157,7 @@ def test_frozen_independent_external_forces_reach_the_actual_coupled_native_solv
     assert cycle["forceVerification"]["integrationTruncationErrorBounded"] is False
     witness = solved["externalForcePlacementObservation"]
     assert witness["state"] == "checked-native-force-at-every-solved-step"
+    assert witness["forceEnvelopeVerification"] == "raw-pinned-owner-samples-and-independent-ordinal-Bernstein-taper"
     assert witness["continuousDiscretizationErrorProved"] is False
     n = 2*motion["artwork"]["pointCount"]
     actual_scales = motion["artwork"]["dynamics"]["forceScale"]
@@ -154,6 +165,7 @@ def test_frozen_independent_external_forces_reach_the_actual_coupled_native_solv
     local_loads = (solved.get("physicalCorrection") or {}).get("loads")
     assert witness["actuatorLoadsRetained"] == (local_loads is not None)
     delivered = []
+    gate_seen = {"interior":False,"exterior":False,"ramp":False}
     for step,(frame,time) in enumerate(zip(cycle["frames"],times[1:],strict=True),start=1):
         baseline = [0.0]*n
         if local_loads is not None and local_loads["firstStep"] <= step <= local_loads["lastStep"]:
@@ -168,10 +180,24 @@ def test_frozen_independent_external_forces_reach_the_actual_coupled_native_solv
                 expected_force,expected_derivative = _harmonic(raw["nativeDriver"],source_time)
                 _same(raw["samples"][step]["value"],expected_force)
                 if call["placement"] is not None:
+                    placement = call["placement"]
                     assert placed["physicalTimeLawAvailable"] is True and placed["phaseExpressions"] != raw["phaseExpressions"]
                     assert _time(placed["samples"][step]["sourceTime"]) == source_time
-                    assert placed["samples"][step]["gain"] == 1 and placed["samples"][step]["gainDerivative"] == 0
-                    _same(placed["samples"][step]["derivative"],expected_derivative)
+                    if placement.get("windowedForce"):
+                        pin = call["pin"]
+                        policy = source_policies[pin["namespace"],pin["revision"]][placed["id"]]
+                        assert policy == raw["nativeDriver"]["forcePlacementEnvelope"] == placement["sourceForceEnvelopes"][placed["id"]]
+                        a,da = _gate(step,placement,times[1]-times[0])
+                        gate_seen["interior"] |= a==placement["strength"]
+                        gate_seen["exterior"] |= a==0
+                        gate_seen["ramp"] |= 0<a<placement["strength"] and da!=0
+                    else:
+                        a,da = 1.,0.
+                    _same([placed["samples"][step]["gain"],placed["samples"][step]["gainDerivative"]],[a,da])
+                    rate = [a*v+da*f for v,f in zip(expected_derivative,expected_force,strict=True)]
+                    expected_force = [a*f for f in expected_force]
+                    _same(placed["samples"][step]["value"],expected_force)
+                    _same(placed["samples"][step]["derivative"],rate)
                 for k,force in zip(placed["coordinateBinding"]["indices"],expected_force,strict=True):
                     terms[k].append(force)
         assert frame["step"] == step-1 and frame["forceVerification"]["state"] == "converged"
@@ -181,3 +207,30 @@ def test_frozen_independent_external_forces_reach_the_actual_coupled_native_solv
         delivered.append(max(abs(value) for value in expected))
         assert witness["perStepMaximumScaledDifference"][step-1] <= 2e-10
     assert len(delivered) == len(times)-1 and max(delivered)-min(delivered) > 1e-6
+    if windowed:
+        assert all(gate_seen.values())
+
+
+def test_frozen_independent_external_forces_reach_the_actual_coupled_native_solver():
+    _read_frozen_external_forces("ASTERION_WP04_EXTERNAL_FORCE_PLACEMENT_QUALIFICATION_CASE",False)
+
+
+def test_frozen_owner_enrolled_trimmed_forces_keep_zero_exterior_and_actual_C1_fades():
+    _read_frozen_external_forces("ASTERION_WP04_TRIMMED_FORCE_PLACEMENT_QUALIFICATION_CASE",True)
+
+
+def test_force_fade_enrollment_requires_opened_evidence_and_never_grants_hidden_state():
+    import pytest
+    from asterion.knowledge_motion_force_envelope import owned_force_envelope
+    driver = {"representation":"native-2d","effect":"force","composition":"additive","basis":"harmonic","periodInterval":[[1,2],[2,1]],
+        "forcePlacementEnvelope":{"schema":"asterion.motion-force-placement-envelope/1","method":"C1-smoothstep-fade",
+            "minimumFadeIn":{"numerator":2,"denominator":6},"minimumFadeOut":{"numerator":1,"denominator":4},
+            "maximumGain":0.8,"evidence":["owner-pinned-root"]}}
+    evidence = [{"root":"owner-pinned-root"}]
+    assert owned_force_envelope(driver,evidence)["minimumFadeIn"] == {"numerator":1,"denominator":3}
+    with pytest.raises(OwnedFault):
+        owned_force_envelope(driver,[{"root":"unrelated"}])
+    with pytest.raises(OwnedFault):
+        owned_force_envelope({**driver,"stateLaw":[{"op":"coordinate","index":0}]},evidence)
+    with pytest.raises(OwnedFault):
+        owned_force_envelope({**driver,"forcePlacementEnvelope":{**driver["forcePlacementEnvelope"],"maximumGain":1.1}},evidence)

@@ -1,7 +1,8 @@
-"""Time-only, full-cycle external-force transport and independent readback."""
+"""Time-only external-force transport, signed C1 taper and independent readback."""
 from __future__ import annotations
 
 from ..knowledge_motion import _rational
+from ..knowledge_motion_force_envelope import PORT as FORCE_ENVELOPE
 from ..knowledge_providers import (
     A, At, Both, C, Call, Filter, Fold, G, L, Len, List, Map, Merge, Q, R, Range, Require, T, V, Z,
 )
@@ -40,30 +41,59 @@ def force_placement_functions():
                 Merge(e,R(args=Map(G(e,"/args"),call("shift",V("item"),shift)))),
                 "external-force-tree-must-be-time-only-and-use-owned-continuous-basis")))))
     field,placement,times=map(V,("field","placement","times"))
+    windowed=G(placement,"/windowedForce",C(False))
     phase=G(field,"/phaseExpressions")
     definition=V("part")
-    translated=Map(phase,Merge(definition,R(value=call("shift",G(definition,"/value"),shift),
-        derivative=call("shift",G(definition,"/derivative"),shift),
-        domain=R(start=C(0.0),end=_rational(At(times,Z("sub",Len(times),C(1))),floating=True)))),"part")
+    multiply=lambda *xs:R(op=C("mul"),args=List(*xs))
+    subtract=lambda a,z:R(op=C("sub"),args=List(a,z))
+    divide=lambda a,z:R(op=C("div"),args=List(a,z))
+    bound=lambda op,a,z:R(op=C(op),args=List(a,z),tieDerivative=C("left"))
+    clamp=lambda x:bound("min",number(C(1.0)),bound("max",number(C(0.0)),x))
+    seconds=lambda key:number(_rational(G(placement,"/"+key),floating=True))
+    smooth=lambda u:multiply(u,u,subtract(number(C(3.0)),multiply(number(C(2.0)),u)))
+    rate=lambda u:multiply(number(C(6.0)),u,subtract(number(C(1.0)),u))
+    time_leaf=R(op=C("time"))
+    gain=number(G(placement,"/strength"))
+    define("window-tree",["placement"],L([
+        ("in",clamp(divide(subtract(time_leaf,seconds("startSeconds")),seconds("fadeInSeconds")))),
+        ("out",clamp(divide(subtract(seconds("stopSeconds"),time_leaf),seconds("fadeOutSeconds")))),
+        ("a",smooth(V("in"))),("z",smooth(V("out"))),
+        ("ad",divide(rate(V("in")),seconds("fadeInSeconds"))),
+        ("zd",divide(rate(V("out")),seconds("fadeOutSeconds"))),
+    ],R(value=multiply(gain,V("a"),V("z")),derivative=multiply(gain,
+        subtract(multiply(V("ad"),V("z")),multiply(V("a"),V("zd")))))))
+    envelope=V("envelope")
+    translated=Map(phase,L([
+        ("f",call("shift",G(definition,"/value"),shift)),
+        ("fd",call("shift",G(definition,"/derivative"),shift)),
+    ],Merge(definition,R(value=T(windowed,multiply(G(envelope,"/value"),V("f")),V("f")),
+        derivative=T(windowed,add(multiply(G(envelope,"/value"),V("fd")),multiply(G(envelope,"/derivative"),V("f"))),V("fd")),
+        domain=R(start=C(0.0),end=_rational(At(times,Z("sub",Len(times),C(1))),floating=True))))),"part")
     index=V("sampleIndex")
     raw=At(G(field,"/samples"),index)
+    owner_window=G(placement,"/sourceForceEnvelopes")
+    identity=G(field,"/id")
     define("project",["field","placement","times"],L([
         ("authority",Require(Both(external_force(field),Q("eq",G(field,"/coordinateBinding/scope"),C("receiver-native")),
             Q("gt",Len(phase),C(0)),Q("eq",Len(phase),Len(G(field,"/coordinateBinding/indices"))),
             Q("eq",G(field,"/forceExpressions"),Map(phase,G(V("item"),"/value"))),
-            Q("eq",Len(G(field,"/samples")),Len(times))),C(True),
+            Q("eq",Len(G(field,"/samples")),Len(times)),
+            T(windowed,Both(Q("in",identity,{"op":"keys","value":owner_window}),
+                Q("eq",At(owner_window,identity),G(field,"/nativeDriver/"+FORCE_ENVELOPE,C(None)))),C(True))),C(True),
             "exact-receiver-native-exogenous-force-tree-and-owned-sample-clock")),
         ("shift",_rational(G(placement,"/sourceTimeShift"),floating=True)),
+        ("envelope",T(windowed,call("window-tree",placement),C(None))),
         ("translated",translated),
     ],Merge(field,R(placement=placement,phaseExpressions=V("translated"),
         nativeDriver=Merge(G(field,"/nativeDriver"),R(phaseExpressions=V("translated"))),
         forceExpressions=Map(V("translated"),G(V("item"),"/value")),physicalTimeLawAvailable=C(True),
-        sampleProjection=C("owner-enrolled-external-force-with-affine-phase-clock-and-unchanged-amplitude"),
-        samples=Map(Range(C(0),Len(times)),L([
+        sampleProjection=T(windowed,C("owner-enrolled-external-force-with-affine-phase-clock-and-C1-trim"),
+            C("owner-enrolled-external-force-with-affine-phase-clock-and-unchanged-amplitude")),
+        samples=Map(Range(C(0),Len(times)),T(windowed,Call("artwork.place.project-sample",raw,At(times,index),placement,index),L([
             ("sample",raw),("time",At(times,index)),
         ],Require(Q("eq",G(V("sample"),"/time"),_rational(V("time"),offset=G(placement,"/sourceTimeShift"))),
             Merge(V("sample"),R(time=V("time"),sourceTime=G(V("sample"),"/time"),gain=C(1.0),gainDerivative=C(0.0))),
-            "externally-retimed-force-sample-must-keep-its-actual-source-phase")),"sampleIndex")))))
+            "externally-retimed-force-sample-must-keep-its-actual-source-phase"))),"sampleIndex")))))
 
     cycle=V("cycle")
     sampled=V("sampled")
@@ -71,6 +101,33 @@ def force_placement_functions():
     times=G(sampled,"/times")
     count_=V("coordinates")
     k=V("coordinate")
+    given=G(V("chosenField"),"/placement",C(None))
+    sample_step=V("step")
+    into=Z("sub",sample_step,G(given,"/firstFrame"))
+    until=Z("sub",G(given,"/lastFrameExclusive"),sample_step)
+    ramp_in=G(given,"/fadeInFrames")
+    ramp_out=G(given,"/fadeOutFrames")
+    # Independent ordinal-space Bernstein basis. This does not evaluate the
+    # generated mechanical expression or trust its published tapered samples.
+    def bernstein(progress):
+        return L([("u",progress),("v",A("sub",C(1.0),V("u")))],
+            A("add",A("mul",C(3.0),V("v"),V("u"),V("u")),A("mul",V("u"),V("u"),V("u"))))
+    independently_expected_gain=T(G(given,"/windowedForce",C(False)),
+        T(Both(Q("gt",into,C(0)),Q("gt",until,C(0))),A("mul",G(given,"/strength"),
+            T(Q("lt",into,ramp_in),bernstein(A("div",into,ramp_in)),
+                T(Q("lt",until,ramp_out),bernstein(A("div",until,ramp_out)),C(1.0)))),C(0.0)),C(1.0))
+    call_row=At(G(sampled,"/calls"),G(V("field"),"/sourceIndex"))
+    owners=Map(fields,L([
+        ("receipt",call_row),
+        ("sourceFields",G(V("receipt"),"/invocation/result/fields")),
+        ("selected",Filter(V("sourceFields"),Q("eq",G(V("item"),"/id"),G(V("field"),"/id")))),
+        ("sourceField",At(Require(Both(Q("eq",Len(V("selected")),C(1)),
+            Q("eq",G(V("receipt"),"/invocation/result/source"),G(V("receipt"),"/pin")),
+            Q("eq",G(V("field"),"/source"),G(V("receipt"),"/pin"))),V("selected"),
+            "exact-independently-sampled-owner-force-field-receipt"),C(0))),
+    ],Require(Both(external_force(V("sourceField")),Q("eq",Len(G(V("sourceField"),"/samples")),Len(times)),
+        Q("eq",G(V("sourceField"),"/coordinateBinding"),G(V("field"),"/coordinateBinding"))),
+        G(V("sourceField"),"/samples"),"unchanged-native-force-incidence-and-owner-clock")),"field")
     driver_channels=G(At(fields,V("fieldIndex")),"/coordinateBinding/indices")
     bindings=Fold(Range(C(0),Len(fields)),C([]),L([
         ("own",driver_channels),
@@ -79,10 +136,23 @@ def force_placement_functions():
         all_(V("own"),Both(Q("ge",V("item"),C(0)),Q("lt",V("item"),count_)))),
         {"op":"concat","args":[V("acc"),V("entries")]},"unique-independent-external-force-coordinate-incidence")),"fieldIndex")
     by_coordinate=Map(Range(C(0),count_),Filter(V("bindings"),Q("eq",G(V("item"),"/coordinate"),k)),"coordinate")
-    placed_sample=At(G(At(fields,G(V("contribution"),"/field")),"/samples"),V("step"))
-    contribution=L([("sample",placed_sample)],Require(Q("eq",G(V("sample"),"/time"),At(times,V("step"))),
-        At(G(V("sample"),"/value"),G(V("contribution"),"/local")),
-        "owner-force-sample-must-share-the-actual-step-clock"))
+    contribution=L([
+        ("chosenField",At(fields,G(V("contribution"),"/field"))),
+        ("sample",At(G(V("chosenField"),"/samples"),sample_step)),
+        ("sourceSample",At(At(V("owners"),G(V("contribution"),"/field")),sample_step)),
+        ("time",At(times,sample_step)),
+        ("sourceTime",T(Q("eq",given,C(None)),V("time"),
+            _rational(V("time"),offset=G(given,"/sourceTimeShift")))),
+        ("sameClock",Require(Both(Q("eq",G(V("sample"),"/time"),V("time")),
+            Q("eq",G(V("sourceSample"),"/time"),V("sourceTime"))),C(True),
+            "owner-force-sample-must-share-the-actual-step-clock")),
+        ("expectedGain",independently_expected_gain),
+        ("original",At(G(V("sourceSample"),"/value"),G(V("contribution"),"/local"))),
+        ("shown",At(G(V("sample"),"/value"),G(V("contribution"),"/local"))),
+        ("expected",A("mul",V("original"),V("expectedGain"))),
+    ],Require(Both(Q("le",A("abs",A("sub",G(V("sample"),"/gain",C(1.0)),V("expectedGain"))),C(1e-12)),
+        Q("le",A("abs",A("sub",V("shown"),V("expected"))),A("mul",C(1e-12),A("max",C(1e-12),A("abs",V("original")))))),
+        V("expected"),"retained-force-sample-agrees-with-its-raw-owner-value-and-independent-Bernstein-gate"))
     expected=Map(Range(C(0),count_),L([
         ("summands",Map(At(V("byCoordinate"),k),contribution,"contribution")),
         ("base",At(V("signedActuation"),k)),
@@ -105,7 +175,7 @@ def force_placement_functions():
         ("shape",Require(Both(Q("eq",Len(G(cycle,"/frames")),Z("sub",Len(times),C(1))),
             Q("eq",Len(V("forceScales")),count_),Q("gt",Len(fields),C(0)),all_(fields,external_force(V("item")))),C(True),
             "actual-physical-retimed-source-fields-full-cycle-and-positive-force-grant")),
-        ("bindings",bindings),("byCoordinate",by_coordinate),
+        ("owners",owners),("bindings",bindings),("byCoordinate",by_coordinate),
         ("errors",Map(Range(C(1),Len(times)),step,"step")),
         ("largest",Fold(V("errors"),C(0.0),A("max",V("acc"),V("item")))),
         # Relative arithmetic allowance for mechanically evaluated trig and
@@ -115,5 +185,6 @@ def force_placement_functions():
             "coupled-forces-must-match-independently-source-sampled-external-forces")),
     ],R(state=C("checked-native-force-at-every-solved-step"),sourcePins=Map(G(sampled,"/calls"),G(V("item"),"/pin")),
         maximumScaledDifference=V("largest"),perStepMaximumScaledDifference=V("errors"),
+        forceEnvelopeVerification=C("raw-pinned-owner-samples-and-independent-ordinal-Bernstein-taper"),
         actuatorLoadsRetained=Q("ne",V("loads"),C(None)),continuousDiscretizationErrorProved=C(False))))
     return f
