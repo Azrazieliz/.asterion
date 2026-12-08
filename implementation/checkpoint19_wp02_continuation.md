@@ -151,3 +151,7 @@ Native illustration validators and viewers retain admitted per-layer paint, conv
 ## ASRC-010: scene raster work on failure
 
 The native scene kernel settles admitted geometry, texture/decoder work and actually visited fragments even if a dependency or later triangle fails. No partial scene is promoted. Deferred fixtures cover a canceled texture source and triangle work denied after previously visited pixels.
+
+## ASRC-010: actual Android cache-transfer workspace
+
+The connected Android cache path serializes actual transfers and separately bounds Java/Rust/backend overlap, existing cache files and pending replacements. It preflights independent JNI qualification input conversion rather than allocating all three strings before admission. This is host-only disposable cache accounting, separate from vendor-private workspace and empirical acceptance. No device or fixture ran.

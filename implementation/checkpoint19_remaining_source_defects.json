@@ -321,7 +321,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "cdada02494779f59f010012b6c03ca98774f8bbb",
+    "sourceCheckpointParent": "908f0a907c56f36f59e9bdd60b8324a01cfb03ff",
+    "acceleratorHostCache": "Optional compiled caches account for simultaneous Java, Rust, backend and replacement-file bytes.",
     "sceneFailureWork": "A stopped native scene keeps its admitted geometry and actual visited-fragment debit.",
     "illustrationFailureWork": "Illustration raster and bounded decoder work survive failure without image publication.",
     "nativeVisualReadTariffs": "Connected resource slices charge actual physical I/O and codec work.",

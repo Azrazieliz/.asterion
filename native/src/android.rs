@@ -22,7 +22,7 @@ fn boundary<T: Default>(mut env: JNIEnv, f: impl FnOnce(&mut JNIEnv) -> Result<T
 /// JNI string conversion can hold the Java UTF-16 input, a distinct
 /// modified UTF-8 view and a Rust UTF-8 String at the same time. Query sizes
 /// without copying first; the host admits this aggregate before conversion.
-fn string_extent(env:&JNIEnv<'_>,value:&JString<'_>,maximum:u64)->Result<(u64,u64)>{
+pub(crate) fn string_extent(env:&JNIEnv<'_>,value:&JString<'_>,maximum:u64)->Result<(u64,u64)>{
     if value.is_null(){return Err("E_TYPE: null JNI string".into());}
     let raw=env.get_native_interface();
     // The JNIEnv and JString are live references supplied by this JNI call.
