@@ -29,7 +29,7 @@ impl Point {
     }
 }
 #[derive(Clone, Copy)]
-struct Face { points: [Point; 3], normal: Point, reflection: f64, scattering: f64 }
+struct Face { points: [Point; 3], normal: Point, specular: f64, diffuse_energy: f64 }
 impl Face {
     fn read(value: &Value, tolerance: f64) -> Result<Self> {
         let v = value["vertices"].as_array().filter(|v| v.len() == 3).ok_or("E_SHAPE: acoustic triangular facet")?;
@@ -42,7 +42,14 @@ impl Face {
         if reflection.abs() > 1. || !(0. ..=1.).contains(&scattering) {
             return Err("E_RANGE: passive acoustic facet pressure/energy coefficients".into());
         }
-        Ok(Self { points, normal, reflection, scattering })
+        let specular=if value["effectiveSpecularPressureReflection"].is_null(){
+            reflection*(1.-scattering).sqrt()
+        }else{number(&value["effectiveSpecularPressureReflection"])?};
+        let diffuse_energy=reflection.powi(2)*scattering;
+        if specular.abs()>1.||specular.powi(2)+diffuse_energy>1.+16.*f64::EPSILON{
+            return Err("E_STABILITY: fitted specular response plus retained diffuse energy must remain passive".into());
+        }
+        Ok(Self { points, normal, specular, diffuse_energy })
     }
     fn contains(self, point: Point, tolerance: f64) -> bool {
         (0..3).all(|i| {
@@ -63,6 +70,71 @@ impl Face {
     }
 }
 struct Mesh { faces: Vec<Face>, tolerance: f64 }
+/// Enumerate individual, unit-reflectance geometric path clocks for an
+/// independent measured-response inverse. Ignore unknown pressure/scatter
+/// values when constructing its basis, not when rendering a production room.
+pub(crate) fn calibration_paths(v:&Value, rate:usize, maximum_faces:usize, maximum_order:usize, maximum_paths:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<Vec<(usize, usize, f64, f64)>>> {
+    let rows=v["facets"].as_array().filter(|x|!x.is_empty()&&x.len()<=maximum_faces).ok_or("E_SCOPE: admitted acoustic calibration facets")?;
+    let receivers=v["receivers"].as_array().filter(|x|!x.is_empty()).ok_or("E_SHAPE: acoustic calibration receiver geometry")?;
+    let tolerance=number(&v["geometricToleranceM"])?;
+    let speed=number(&v["soundSpeed"])?;
+    let air=number(&v["airAbsorption"])?;
+    let order=size(&v["reflectionOrder"])?;
+    if speed<=0.||air<0.||tolerance<=0.||order==0||order>maximum_order{
+        return Err("E_SCOPE: complete finite acoustic calibration geometry and order".into());
+    }
+    let scratch=[amount(rows.len(),std::mem::size_of::<Face>())?,amount(receivers.len(),std::mem::size_of::<Point>())?,
+        amount(order,std::mem::size_of::<usize>()+std::mem::size_of::<Point>())?]
+        .into_iter().try_fold(0u64,|sum,n|sum.checked_add(n).ok_or("E_LIMIT: acoustic calibration geometry scratch"))?;
+    type Event=(usize,usize,f64,f64);
+    b.reserve(scratch)?;
+    b.reserve(amount(receivers.len(),std::mem::size_of::<Vec<Event>>())?)?;
+    let source=Point::read(&v["source"])?;
+    let faces=rows.iter().map(|f| {
+        b.charge(80,c)?;
+        let mut face=Face::read(f,tolerance)?;
+        face.specular=1.;face.diffuse_energy=0.;
+        Ok(face)
+    }).collect::<Result<Vec<_>>>()?;
+    let mesh=Mesh{faces,tolerance};
+    let points=receivers.iter().map(Point::read).collect::<Result<Vec<_>>>()?;
+    let mut result=vec![Vec::<Event>::new();points.len()];
+    let mut sequence=Vec::with_capacity(order);
+    let mut images=Vec::with_capacity(order);
+    let mut cursor=0;
+    let mut retained=0usize;
+    loop{
+        if cursor==0{
+            for (out,&receiver) in result.iter_mut().zip(&points){
+                if let Some((distance,_))=mesh.image_path(source,receiver,&sequence,&images,b,c)?{
+                    let clock=distance*rate as f64/speed;
+                    let gain=libm::exp(-air*distance)/(4.*PI*distance);
+                    if !clock.is_finite()||!gain.is_finite()||gain<=0.{return Err("E_NUMERIC: room calibration path clock/gain".into());}
+                    retained=retained.checked_add(1).ok_or("E_LIMIT: calibration path provenance")?;
+                    if retained>maximum_paths{return Err("E_BUDGET: complete acoustic calibration path frontier".into());}
+                    b.reserve(amount(1,2*std::mem::size_of::<Event>())?)?;
+                    out.push((sequence.len(),sequence.first().copied().unwrap_or(usize::MAX),clock,gain));
+                }
+            }
+        }
+        if sequence.len()<order&&cursor<mesh.faces.len(){
+            b.charge(22,c)?;
+            let face=cursor;
+            cursor+=1;
+            if sequence.last()==Some(&face){continue;}
+            images.push(mesh.faces[face].reflect(*images.last().unwrap_or(&source)));
+            sequence.push(face);
+            cursor=0;
+        }else if let Some(done)=sequence.pop(){
+            images.pop();
+            cursor=done+1;
+        }else{break;}
+    }
+    drop((mesh,points,sequence,images));
+    b.release(scratch);
+    Ok(result)
+}
 impl Mesh {
     fn hit(&self, origin: Point, direction: Point, max: f64, b: &mut Budget, c: &AtomicBool)
         -> Result<Option<(usize, f64, Point)>> {
@@ -116,7 +188,7 @@ impl Mesh {
             if distance <= self.tolerance || distance >= image_distance - self.tolerance
                 || !self.owns(surface, bounce, b, c)? || !self.visible(bounce, next, b, c)? { return Ok(None); }
             length += distance;
-            reflection *= face.reflection * (1. - face.scattering).sqrt();
+            reflection *= face.specular;
             if reflection == 0. { return Ok(None); }
             next = bounce;
         }
@@ -253,7 +325,7 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
             let i = cursor;
             cursor += 1;
             let face = mesh.faces[i];
-            if sequence.last() == Some(&i) || face.reflection == 0. || face.scattering == 1. { continue; }
+            if sequence.last() == Some(&i) || face.specular == 0. { continue; }
             let image = face.reflect(*images.last().unwrap_or(&source));
             images.push(image);
             sequence.push(i);
@@ -282,9 +354,12 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
             let normal = face.normal.scale(if direction.dot(face.normal) < 0. { 1. } else { -1. });
             distance += leg;
             if distance*rate as f64/speed >= samples as f64 { break; }
-            energy *= face.reflection.powi(2) * libm::exp(-2.*air*leg);
+            let retained=(face.specular.powi(2)+face.diffuse_energy).min(1.);
+            if retained==0. {break;}
+            let scattering=face.diffuse_energy/retained;
+            energy *= retained * libm::exp(-2.*air*leg);
             if energy == 0. { break; }
-            let scattered = energy*face.scattering;
+            let scattered = energy*scattering;
             if scattered > 0. {
                 let sign = if rng.unit() < 0.5 { -1. } else { 1. };
                 for (channel, &receiver) in receivers.iter().enumerate() {
@@ -301,7 +376,7 @@ pub(super) fn room(program: &Value, inputs: &Value, b: &mut Budget, c: &AtomicBo
                     painter.add(channel, (distance+d)*rate as f64/speed, gain, diffuse_output.as_mut().unwrap_or(&mut output), b, c)?;
                     diffuse_paths = diffuse_paths.checked_add(1).ok_or("E_LIMIT: retained acoustic scattering count")?;
                 }
-                if rng.unit() < face.scattering { direction = rng.hemisphere(normal)?; }
+                if rng.unit() < scattering { direction = rng.hemisphere(normal)?; }
                 else { direction = direction.sub(normal.scale(2.*direction.dot(normal))).unit(1e-12)?; }
             } else { direction = direction.sub(normal.scale(2.*direction.dot(normal))).unit(1e-12)?; }
             point = hit;

@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 use std::sync::atomic::AtomicBool;
+#[path="native_specular_fit.rs"]mod specular;
 
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: exact room decay extent")?)?)}
 fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_TYPE: finite room decay value".into())}
@@ -223,9 +224,12 @@ fn fit_scoped(model:&Value, observations:&Value, policy:&Value, b:&mut Budget,c:
             "maximumBandEnergyRatio":energy_ratio,"minimumRegressionR2":worst_r2,"minimumRegressionPoints":points,
             "withinSelectionTolerances":agrees}));
     }
+    let reflection=if model["specularCalibration"].is_null(){Value::Null}else{
+        specular::fit(&model["specularCalibration"],rows_observations,rate,channels,policy,b,c)?
+    };
     Ok(json!({"schema":"asterion.room-decay-fit-result/1","state":if accepted{"fitted"}else{"selection-unresolved"},
         "roomRevision":room,"sampleRate":rate,"analysisStartSample":start,"analysisEndSample":stop,"splitHz":split,
-        "decaySeconds":times,"receiverBandEnergy":energy,"comparisons":comparisons,
+        "decaySeconds":times,"receiverBandEnergy":energy,"comparisons":comparisons,"specularCalibration":reflection,
         "method":"noise-gated-schroeder-integration-and-independent-lineage-selection",
         "independentAcousticAcceptance":"required"}))
 }

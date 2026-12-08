@@ -13,7 +13,8 @@ def room_decay_policy(value,physical,rate):
     counts=("maximumCaptures","maximumSourceBytes","maximumSamples","maximumChannels","maximumBands",
         "minimumRegressionPoints","minimumFitWorks","minimumSelectionWorks")
     numbers=("minimumR2","maximumSelectionDecayRatio","maximumSelectionEnergyRatio")
-    if not isinstance(value,dict) or set(value)!=set(counts)|set(numbers) or any(type(value[k]) is not int or value[k]<=0 for k in counts):
+    fields=set(counts)|set(numbers)
+    if not isinstance(value,dict) or set(value) not in (fields,fields|{"specularCalibration"}) or any(type(value[k]) is not int or value[k]<=0 for k in counts):
         raise OwnedFault("invalid_room_decay_policy","Original room decay capture and estimation extents must be explicit")
     if any(type(value[k]) not in (int,float) or not isfinite(value[k]) for k in numbers) or not 0<value["minimumR2"]<=1 or any(value[k]<1 for k in numbers[1:]):
         raise OwnedFault("invalid_room_decay_policy","Actual room decay independent selection needs finite relative limits")
@@ -22,7 +23,19 @@ def room_decay_policy(value,physical,rate):
         or value["maximumChannels"]>physical["maximumChannels"] or type(rate) is not int or rate<=0
         or value["minimumFitWorks"]+value["minimumSelectionWorks"]>value["maximumCaptures"]):
         raise OwnedFault("invalid_room_decay_policy","Measured bands and receiver layout must have a compatible E05 production operation")
-    return deepcopy(value)
+    result=deepcopy(value)
+    if "specularCalibration" in result:
+        reflection=result["specularCalibration"]
+        counts=("maximumCaptureSupport",)
+        numbers=("maximumResidualFraction","maximumHeldOutAbsolutePressureError","minimumDirectPressure")
+        if (not isinstance(reflection,dict) or set(reflection)!=set(counts)|set(numbers)
+            or type(reflection["maximumCaptureSupport"]) is not int or not 1<=reflection["maximumCaptureSupport"]<=physical["fractionalSupport"]
+            or any(type(reflection[k]) not in (int,float) or not isfinite(reflection[k]) or reflection[k]<=0 for k in numbers)
+            or any(reflection[k]>1 for k in numbers[:2])):
+            raise OwnedFault("invalid_room_decay_policy","Fitting measured early reflection needs bounded clock, pressure and residual policy")
+        reflection.update(maximumFacets=physical["generalRoom"]["maximumFacets"],maximumReflectionOrder=physical["maximumReflectionOrder"],
+            maximumPaths=physical["maximumPaths"])
+    return result
 
 
 def compile_room_decay(namespace,plan,operations):
@@ -31,6 +44,7 @@ def compile_room_decay(namespace,plan,operations):
     functions=resource_functions()
     source=V("source")
     calibration=I("/calibration")
+    specular=G(calibration,"/specularCalibration",C(None))
     def define(name,parameters,body): functions[name]={"parameters":parameters,"body":body}
     define("room-decay.capture",["source"],L([
         ("measurement",G(source,"/native/roomImpulse")),
@@ -57,7 +71,11 @@ def compile_room_decay(namespace,plan,operations):
             sampleRate=G(V("decoded"),"/sampleRate"),signal=G(V("decoded"),"/audio"))))
     model=R(schema=C("asterion.room-decay-fit/1"),sampleRate=C(plan["sample_rate"]),roomRevision=G(calibration,"/roomRevision"),
         startSample=G(calibration,"/startSample"),endSample=G(calibration,"/endSample"),noiseStartSample=G(calibration,"/noiseStartSample"),
-        splitHz=G(calibration,"/splitHz"),dropDb=G(calibration,"/dropDb"))
+        splitHz=G(calibration,"/splitHz"),dropDb=G(calibration,"/dropDb"),specularCalibration=T(Q("eq",specular,C(None)),C(None),
+            Require(Both(C("specularCalibration" in p),
+                Q("eq",G(specular,"/room/roomRevision"),G(calibration,"/roomRevision")),
+                Q("eq",G(specular,"/room/receiverLayout"),G(calibration,"/receiverLayout"))),
+                specular,"admitted-measured-specular-calibration-on-exact-room-and-ordered-receiver-geometry")))
     fit={"op":"signal.fit-room-decay","model":model,"observations":V("captures"),"policy":C(p)}
     body=L([
         ("frontier",Require(Both(Q("gt",Len(I("/evidence")),C(0)),Q("le",Len(I("/evidence")),C(p["maximumCaptures"])),

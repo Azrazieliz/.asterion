@@ -49,6 +49,7 @@ def acoustic_schema(policy,text_bytes):
         mesh=p["generalRoom"]
         facet=object_schema({"vertices":arr(vector,3,3),"pressureReflection":{**real,"minimum":-1,"maximum":1},
             "scatteringEnergy":{**positive,"maximum":1}})
+        facet["properties"]["effectiveSpecularPressureReflection"]={**real,"minimum":-1,"maximum":1}
         fields={**clock,"schema":{"const":"asterion.acoustic-room-facets/1"},
             "facets":arr(facet,mesh["maximumFacets"],1),"geometricToleranceM":strict,
             "diffuseRays":{**count,"maximum":mesh["maximumDiffuseRays"]},
