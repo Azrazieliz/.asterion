@@ -637,7 +637,13 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
             if let Some(value)=material.get("base_color"){result["pbrMetallicRoughness"]["baseColorFactor"]=value.clone();}
             if let Some(value)=material.get("metallic"){result["pbrMetallicRoughness"]["metallicFactor"]=value.clone();}
             if let Some(value)=material.get("roughness"){result["pbrMetallicRoughness"]["roughnessFactor"]=value.clone();}
-            if let Some(texture)=material.get("texture_rgba"){result["nativeTexture"]=texture.clone();}result
+            if let Some(texture)=material.get("texture_rgba"){result["nativeTexture"]=texture.clone();}
+            if material.get("gltf").is_none(){
+                for name in ["normalTexture","occlusionTexture"]{
+                    if let Some(texture)=material.get(name){result[name]=texture.clone();}
+                }
+            }
+            result
         }).collect::<Vec<_>>());
     }
     if let Some(cloth)=normalized.pointer_mut("/timeline/cloth").and_then(|value|match value.take(){
@@ -934,6 +940,8 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     drop(append);
     let mut materials=mesh.get("materials").cloned().unwrap_or(json!([]));let mut images=Vec::new();
     let mut textures=mesh.pointer("/sourceGltf/document/textures").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut conventional_samplers=mesh.pointer("/sourceGltf/document/samplers").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut authored_texture_transform=false;
     if let Some(source_images)=mesh.pointer("/sourceGltf/images").and_then(Value::as_array){
         for(index,image)in source_images.iter().enumerate(){
             if image["index"].as_u64()!=Some(index as u64)||image["state"]!="materialized"{return Err("E_UNAVAILABLE: original material image is not independently materialized".into());}
@@ -948,6 +956,60 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
         }
     }
     for material in materials.as_array_mut().ok_or("E_TYPE: actual material array")?{
+        for (name,strength_key) in [("normalTexture","scale"),("occlusionTexture","strength")]{
+            let record=material.as_object_mut().ok_or("E_TYPE: actual material record")?;
+            let Some(texture)=record.get(name).filter(|v|v["index"].is_null())else{continue;};
+            if !texture["shape"].is_array()||!texture["values"].is_array(){
+                return Err(mechanical_glb::Unavailable("authored runtime normal or occlusion resources are not materialized in the portable asset").into());
+            }
+            let (mut info,sampler)=crate::scene_asset::portable_native_texture_parameters(texture)?;
+            authored_texture_transform|=info.get("extensions").is_some();
+            let strength=if let Some(strength)=texture.get("strength"){number(strength)?}
+                else if name=="normalTexture"&&texture["scale"].is_number(){number(&texture["scale"])?}else{1.};
+            if strength.abs()>f64::from(f32::MAX)||name=="occlusionTexture"&&!(0.0..=1.0).contains(&strength){
+                return Err("E_TYPE: actual portable signed normal gain or bounded occlusion strength".into());
+            }
+            info[strength_key]=json!(strength);
+            let sampler_index=conventional_samplers.len();
+            conventional_samplers.push(sampler);
+            let baseline=b.live_bytes;
+            let encoded=b.with_live_scope(|b|->Result<_>{
+                let (mut frames,width,height)=pixels(&json!({"layout":"HWC","sampleDomain":"byte"}),texture,b,c)?;
+                if frames.len()!=1{return Err("E_TYPE: actual static authored material map frame count".into());}
+                let rgba=frames.pop().ok_or("E_TYPE: actual owned material map pixels")?;
+                let count=u64::try_from(rgba.len())?;
+                let estimate=count.checked_mul(8).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: actual authored PNG codec workspace")?;
+                b.reserve(estimate)?;b.charge(count.checked_mul(12).ok_or("E_LIMIT: native portable map encoding work")?,c)?;
+                let encoded=png(&rgba,width,height)?;
+                let observation=image::load_from_memory_with_format(&encoded,image::ImageFormat::Png)?.to_rgba8();
+                if observation.dimensions()!=(u32::try_from(width)?,u32::try_from(height)?)||observation.as_raw()!=&rgba{
+                    return Err("E_EXPORT: independently reopened native map pixels changed".into());
+                }
+                Ok(encoded)
+            })?;
+            let capacity_before=binary.capacity();
+            let append=encoded.len().checked_add(3).ok_or("E_LIMIT: authored embedded map extent")?;
+            let possible_reallocation=if capacity_before.saturating_sub(binary.len())<append{
+                binary.len().checked_add(append).ok_or("E_LIMIT: actual appended GLB buffer capacity")?
+            }else{0};
+            let amount=u64::try_from(encoded.capacity().checked_add(possible_reallocation).ok_or("E_LIMIT: authored embedded map encoded owners")?)?
+                .checked_add(8192).ok_or("E_LIMIT: actual portable material map retention")?;
+            b.reserve(amount)?;
+            binary.try_reserve_exact(append)?;padded(&mut binary,0);let view=views.len();
+            let offset=binary.len();
+            views.push(json!({"buffer":0,"byteOffset":offset,"byteLength":encoded.len()}));
+            binary.extend_from_slice(&encoded);
+            if binary.get(offset..)!=Some(encoded.as_slice()){
+                return Err("E_EXPORT: independently inspected encoded texture range changed".into());
+            }
+            let image=images.len();images.push(json!({"bufferView":view,"mimeType":"image/png"}));
+            let index=textures.len();textures.push(json!({"source":image,"sampler":sampler_index}));
+            info["index"]=json!(index);
+            record.insert(name.to_string(),info);
+            let retained=u64::try_from(binary.capacity().saturating_sub(capacity_before))?.checked_add(8192)
+                .ok_or("E_LIMIT: appended authored map extent")?;
+            drop(encoded);b.live_bytes=baseline.checked_add(retained).ok_or("E_LIMIT: appended authored map accounting")?;
+        }
         if let Some(texture)=material.as_object_mut().ok_or("E_TYPE: material record")?.remove("nativeTexture"){
             let(frames,width,height)=pixels(&json!({"layout":"HWC","sampleDomain":"byte"}),&texture,b,c)?;
             if frames.len()!=1{return Err("E_TYPE: static material texture frame count".into());}let encoded=png(&frames[0],width,height)?;
@@ -964,7 +1026,9 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     for key in ["samplers","extensionsUsed","extensionsRequired"]{
         if let Some(value)=mesh.pointer(&format!("/sourceGltf/document/{key}")){document[key]=value.clone();}
     }
+    if !conventional_samplers.is_empty(){document["samplers"]=Value::Array(conventional_samplers);}
     let mut extensions=document["extensionsUsed"].as_array().cloned().unwrap_or_default();
+    if authored_texture_transform&&!extensions.iter().any(|v|v=="KHR_texture_transform"){extensions.push(json!("KHR_texture_transform"));}
     for material in document["materials"].as_array().into_iter().flatten(){
         if let Some(map)=material["extensions"].as_object(){
             for name in map.keys(){if !extensions.iter().any(|v|v.as_str()==Some(name.as_str())){extensions.push(json!(name));}}

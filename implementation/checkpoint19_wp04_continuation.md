@@ -2279,8 +2279,10 @@ continuation. No other branch is merged or changed.
   reopening compare the same animated properties and continuous source
   keys; portable playback uses the standard
   [glTF material pointers](https://github.com/KhronosGroup/glTF/blob/main/specification/2.0/ObjectModel.adoc#4-core-pointers)
-  on the actual retained source maps. Unlit or missing-target maps cannot
-  stand in for these effects.
+  on the actual retained source maps. Inline native authoring carries the
+  actual data-map pixels into independently decoded lossless resources,
+  preserving UV set, transforms, wrapping and filters under admission.
+  Unlit or missing-target maps cannot stand in for these effects.
 
 ## Open entry points
 

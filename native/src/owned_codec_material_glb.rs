@@ -703,6 +703,21 @@ mod fixtures{
         }
         mesh["materials"][0]["gltf"].as_object_mut().unwrap().remove("normalTexture");
         assert!(super::super::glb(&mesh,&mut b,&c).is_err());
+        mesh.as_object_mut().unwrap().remove("sourceGltf");
+        mesh["materials"][0].as_object_mut().unwrap().remove("gltf");
+        mesh["materials"][0]["normalTexture"]=json!({"shape":[1,1,4],"values":[220,118,230,255],"strength":1.,
+            "offset":[0.125,-0.25],"scale":[0.5,2.0],"rotation":0.0,"sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"mirror"}});
+        mesh["materials"][0]["occlusionTexture"]=json!({"shape":[1,1,1],"values":[15],"strength":0.25});
+        let (inline,inline_proof)=super::super::glb(&mesh,&mut b,&c)?;
+        assert_eq!(inline_proof["materialFactorCurveObservation"]["actualChannels"],2);
+        let reopened=parsed(&inline)?;
+        let doc:Value=serde_json::from_slice(&reopened.json)?;
+        let gain=&doc["materials"][0]["normalTexture"];
+        assert_eq!(gain["extensions"]["KHR_texture_transform"]["offset"],json!([0.125,-0.25]));
+        assert_eq!(gain["extensions"]["KHR_texture_transform"]["scale"],json!([0.5,2.0]));
+        let sampler=index(&doc["textures"][index(&gain["index"])?]["sampler"])?;
+        assert_eq!(doc["samplers"][sampler]["wrapS"],33071);assert_eq!(doc["samplers"][sampler]["wrapT"],33648);
+        assert!(doc["extensionsUsed"].as_array().unwrap().iter().any(|v|v=="KHR_texture_transform"));
         Ok(())
     }
 }

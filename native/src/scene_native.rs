@@ -24,6 +24,23 @@ pub(super) struct Textures<'a>{
     resolve:&'a dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,budget:&'a RenderBudget,scene_work:&'a Cell<u64>,
 }
 impl<'a> Textures<'a>{
+    pub(super) fn portable_texture_parameters(value:&Value)->Result<(Value,Value)>{
+        use gltf::texture::{MagFilter,MinFilter,WrappingMode};
+        let native=Self::parameters(0,value)?;
+        let wrapping=|mode|match mode{WrappingMode::Repeat=>10497,WrappingMode::ClampToEdge=>33071,WrappingMode::MirroredRepeat=>33648};
+        let min=match native.min{MinFilter::Nearest=>9728,MinFilter::Linear=>9729,MinFilter::NearestMipmapNearest=>9984,
+            MinFilter::LinearMipmapNearest=>9985,MinFilter::NearestMipmapLinear=>9986,MinFilter::LinearMipmapLinear=>9987};
+        let mag=match native.mag{MagFilter::Nearest=>9728,MagFilter::Linear=>9729};
+        let sampler=json!({"minFilter":min,"magFilter":mag,"wrapS":wrapping(native.wrap_s),"wrapT":wrapping(native.wrap_t)});
+        let mut info=json!({"texCoord":native.texcoord});
+        let scale=value.get("scale").filter(|v|v.is_array()).cloned();
+        if value.get("offset").is_some()||value.get("rotation").is_some()||scale.is_some(){
+            info["extensions"]=json!({"KHR_texture_transform":{"offset":value.get("offset").cloned().unwrap_or(json!([0.,0.])),
+                "scale":scale.unwrap_or(json!([1.,1.])),"rotation":optional_number(value,"rotation",0.)?}});
+        }
+        Ok((info,sampler))
+    }
+
     pub fn new(resolve:&'a dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,budget:&'a RenderBudget,scene_work:&'a Cell<u64>)->Self{
         Self{images:Vec::new(),bytes:0,sources:Vec::new(),work:0,pixels:0,cache:BTreeMap::new(),resolve,budget,scene_work}
     }

@@ -7,6 +7,10 @@ use serde_json::{json,Value};
 use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::{Arc,atomic::AtomicBool}};
 #[path="scene_dynamic.rs"]mod dynamic;
 #[path="scene_native.rs"]mod native;
+pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Value)>{
+    native::Textures::portable_texture_parameters(value)
+}
+
 #[path="scene_material_timeline.rs"]mod material_timeline;
 #[path="scene_gltf_material_pointer.rs"]mod portable_material;
 
