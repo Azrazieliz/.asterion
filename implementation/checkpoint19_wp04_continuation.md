@@ -1016,6 +1016,14 @@ continuation. No other branch is merged or changed.
   This is not a general convergence or load-transfer certificate, and short
   corrections keep the existing path. Future fixtures were not executed.
 
+- E04 now independently checks persistent point-only contact between
+  separate zero-thickness surfaces. Both real trajectories must meet at
+  the same vertex position over the cell and directed halfspaces must
+  exclude an edge or area intersection. Admitting the contact specifically
+  requires a verified unilateral law whose exact barycentric anchors are
+  these two vertices. No continuous load transfer claimed; positive and
+  wrong-anchor future fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

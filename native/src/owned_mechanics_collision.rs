@@ -371,6 +371,51 @@ fn separating_axis(a:[Point;3],z:[Point;3],first_mid:[[f64;3];3],second_mid:[[f6
     }Ok(None)
 }
 
+// Distinct authoring vertices may meet at an isolated, persistent point.
+// Neither identity equality nor agreement at the endpoints is assumed.
+// For each signed cell the exact point must be present in both triangles,
+// and at least one open triangle must be strictly on its side of a plane
+// through that point. This rules out a hidden shared edge or area.
+fn isolated_point_contact(a:[Point;3],z:[Point;3],first:&Triangle,second:&Triangle,sources:&[Value],
+    b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,usize,[f64;3])>>{
+    if !all_defined(&a)||!all_defined(&z){return Ok(None);}
+    let nondegenerate=|t:[Point;3]|cross(subtract(t[1],t[0]),subtract(t[2],t[0]))
+        .iter().any(|v|v.defined&&(v.low>0.||v.high<0.));
+    if !nondegenerate(a)||!nondegenerate(z){return Ok(None);}
+    let (Some(am),Some(zm))=(midpoint(a),midpoint(z))else{return Ok(None);};
+    for ai in 0..3{for zi in 0..3{
+        b.charge(96,c)?;
+        let av=first.vertices[ai];let zv=second.vertices[zi];
+        if av==zv{continue;} // Existing same-topology adjacency is separate.
+        let mut same=true;
+        for axis in 0..3{
+            let x=a[ai][axis];let y=z[zi][axis];
+            if x.low==x.high&&y.low==y.high&&x.low==y.low{continue;}
+            let x=&sources[av]["position"][axis];let y=&sources[zv]["position"][axis];
+            let work=crate::native_program::value_bytes(x,b.max_bytes,0)?
+                .checked_add(crate::native_program::value_bytes(y,b.max_bytes,0)?)
+                .ok_or("E_LIMIT: exact point-contact source comparison")?;
+            b.charge(work,c)?;
+            if x!=y{same=false;break;}
+        }
+        if !same{continue;}
+        // Coordinate axes avoid dependence on a sampled construction. The
+        // witness axes nominated from midpoints are only candidates; the
+        // actual directed cell calculation decides the predicate.
+        for axis in [[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]]{
+            b.charge(96,c)?;
+            let exact=axis.map(Range::exact);
+            let one=std::array::from_fn(|i|dot(subtract(a[(ai+i+1)%3],a[ai]),exact));
+            let two=std::array::from_fn(|i|dot(subtract(z[(zi+i+1)%3],z[zi]),exact));
+            if shared_vertex_only(one,two){return Ok(Some((ai,zi,axis)));}
+        }
+        if let Some((axis,true))=separating_axis(a,z,am,zm,0.,Some((ai,zi)),b,c)?{
+            return Ok(Some((ai,zi,axis)));
+        }
+    }}
+    Ok(None)
+}
+
 struct MovingAxis{index:usize,direction:Point,signed_lower:f64,thickness_upper:f64}
 fn moving_axis(a:[Point;3],z:[Point;3],radius:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingAxis>>{
     if !all_defined(&a)||!all_defined(&z){return Ok(None);}
@@ -617,7 +662,7 @@ fn primitive(index:usize,triangle:&Triangle,sources:&[Value],path:&Path<'_>,time
     let limit=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
     if limit==0||depth==0||depth>53||width<=0.||width>1.{return Err("E_TYPE: actual primitive interval policy".into());}
     let extent=limit.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: actual primitive partition extent")?;
-    b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: primitive proof admission")?)?;
+    b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,3072)?).ok_or("E_LIMIT: primitive proof admission")?)?;
     let local=translated_local(triangle.vertices,sources,b,c)?;
     let affine=if local.is_none(){common_affine(triangle.vertices,sources,b,c)?}else{None};
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut visited=0;let mut valid=true;
@@ -662,8 +707,16 @@ fn shared_plane_expression(a:&Triangle,z:&Triangle,sources:&[Value],b:&mut Budge
     }
     Ok(matched)
 }
+#[derive(Clone,Copy)]
+struct BoundaryLaw<'a>{id:&'a str,vertex_anchors:Option<(usize,usize)>}
+fn exact_vertex_anchor(value:&Value)->Option<usize>{
+    let row=value.as_array().filter(|v|v.len()==3)?;
+    let index=row.iter().position(|v|v.as_f64()==Some(1.))?;
+    row.iter().enumerate().all(|(i,value)|value.as_f64()==Some(if i==index{1.}else{0.})).then_some(index)
+}
 fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
-    admitted_constraint:Option<&str>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    law:Option<BoundaryLaw<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let admitted_constraint=law.map(|law|law.id);
     let contact=contact_gap(policy)?;
     let limit=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
     if limit==0||depth==0||depth>53||width<=0.||width>1.{return Err("E_TYPE: actual continuous collision partition policy".into());}
@@ -676,7 +729,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut isolated_point=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -736,12 +789,15 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                         admitted_patch=opposed.defined&&opposed.high<0.;
                     }
                     if planar_contact.is_none(){
-                        fixed_contact=singleton_contact(a,triangles[first].vertices,z,triangles[second].vertices,b,c)?;
+                        if zero_thickness{
+                            isolated_point=isolated_point_contact(a,z,&triangles[first],&triangles[second],sources,b,c)?;
+                        }
+                        if isolated_point.is_none(){fixed_contact=singleton_contact(a,triangles[first].vertices,z,triangles[second].vertices,b,c)?;}
                     }
                 }
             }
             if zero_thickness&&axis.is_none()&&moving.is_none()&&topological.is_none()&&crossing.is_none()&&
-                planar_contact.is_none()&&fixed_contact.is_none()&&all_defined(&a)&&all_defined(&z){
+                planar_contact.is_none()&&fixed_contact.is_none()&&isolated_point.is_none()&&all_defined(&a)&&all_defined(&z){
                 'edges:for i in 0..3{for j in 0..3{
                     b.charge(16,c)?;
                     let reference=match &mut edge_axes[i][j]{
@@ -805,6 +861,8 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                     near=Some(json!({"state":"within-distance","cause":"proved-coplanar-area-contact","distanceUpperSquaredSquareMetres":0.}));
                 }else if fixed_contact.is_some(){
                     near=Some(json!({"state":"within-distance","cause":"exact-singleton-boundary-contact","distanceUpperSquaredSquareMetres":0.}));
+                }else if isolated_point.is_some(){
+                    near=Some(json!({"state":"within-distance","cause":"proved-isolated-point-contact","distanceUpperSquaredSquareMetres":0.}));
                 }else if moving_edge.is_some(){
                     near=Some(json!({"state":"within-distance","cause":"proved-moving-collinear-boundary-contact","distanceUpperSquaredSquareMetres":0.}));
                 }else if let Some(relation)=thick.as_ref().and_then(|proof|proof.metric_threshold){
@@ -822,13 +880,15 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
         let band_settled=thick_separated||admitted_thick||thick_overlap
             ||thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area);
         let admitted_edge=moving_edge.is_some()&&admitted_constraint.is_some();
-        if ((!band_settled&&moving_edge.is_none()&&crossing.is_none()&&((planar_contact.is_none()&&fixed_contact.is_none())||
+        let admitted_point=isolated_point.is_some_and(|(i,j,_)|
+            law.and_then(|law|law.vertex_anchors)==Some((i,j)));
+        if ((!band_settled&&isolated_point.is_none()&&moving_edge.is_none()&&crossing.is_none()&&((planar_contact.is_none()&&fixed_contact.is_none())||
             admitted_constraint.is_some()&&planar_contact.is_some()&&!admitted_patch)&&axis.is_none()&&moving.is_none()&&topological.is_none())
             ||(contact.is_some()&&near.is_none()))&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{
             let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
         let separated=axis.is_some()||moving.is_some()||topological.is_some()||thick_separated;
-        proved&=separated||admitted_patch||admitted_thick||admitted_edge;
+        proved&=separated||admitted_patch||admitted_thick||admitted_edge||admitted_point;
         penetration|=crossing.is_some()||thick_overlap;
         let witness=crossing.map(|(side,edge,bounds)|json!({
             "edgeOfTriangle":if side==0{first}else{second},"faceTriangle":if side==0{second}else{first},
@@ -847,6 +907,8 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                 else if admitted_thick{"proved-admitted-thickness-boundary-contact"}
                 else if admitted_edge{"proved-admitted-moving-edge-contact"}
                 else if moving_edge.is_some(){"proved-unadmitted-moving-edge-contact"}
+                else if admitted_point{"proved-admitted-isolated-point-contact"}
+                else if isolated_point.is_some(){"proved-unadmitted-isolated-point-contact"}
                 else if thick_overlap{"proved-thickness-envelope-overlap"}
                 else if thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area){"proved-unadmitted-thickness-boundary-contact"}
                 else if contact_patch.is_some(){"proved-coplanar-area-contact"}else if fixed_contact.is_some(){
@@ -864,6 +926,12 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                 "scope":if common_frame.is_some(){"exact-reference-incidence-throughout-common-invertible-affine-motion"}
                     else if common_translation{"exact-relative-coordinates-throughout-common-translation"}else{"exact-coordinates-throughout-cell"},
                 "authorization":"unresolved","penetrationInferred":false})),
+            "isolatedPointContact":isolated_point.map(|(i,j,axis)|json!({
+                "firstVertex":triangles[first].vertices[i],"secondVertex":triangles[second].vertices[j],
+                "direction":axis,"directionFrame":if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},
+                "admittedConstraint":if admitted_point{admitted_constraint}else{None},
+                "scope":"zero-thickness exact persistent vertex coincidence and directed open-surface halfspaces",
+                "continuousLoadTransferProved":false})),
             "movingBoundaryContact":moving_edge.map(|(i,j,axis,overlap)|json!({
                 "firstEdge":[i,(i+1)%3],"secondEdge":[j,(j+1)%3],"lineProjectionAxis":axis,
                 "projectionFrame":if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},
@@ -880,7 +948,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
     b.reserve(4096)?;Ok(json!({"triangles":[first,second],"intervals":records,"coverageComplete":true,"state":if proved{"proved"}else if penetration{"violating"}else{"unresolved"}}))
 }
 
-fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeMap<(usize,usize),&'a str>>{
+fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeMap<(usize,usize),BoundaryLaw<'a>>>{
     let mut admitted=std::collections::BTreeMap::new();
     if policy["allowBoundSurfaceContact"]!=true{return Ok(admitted);}
     let constraints=inputs["constraints"].as_array().ok_or("E_TYPE: actual owned contact constraints")?;
@@ -897,8 +965,12 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
         }
         let (Some(first),Some(second))=(first,second)else{return Err("E_BINDING: verified contact-pair lookup failed".into());};
         let identity=constraint["id"].as_str().ok_or("E_TYPE: actual permitted contact identity")?;
+        let anchors=&binding["anchors"];
+        let vertex_anchors=exact_vertex_anchor(&anchors["first"]["barycentric"])
+            .zip(exact_vertex_anchor(&anchors["second"]["barycentric"]))
+            .map(|(i,j)|if first<second{(i,j)}else{(j,i)});
         b.reserve(256)?;
-        if admitted.insert((first.min(second),first.max(second)),identity).is_some(){
+        if admitted.insert((first.min(second),first.max(second)),BoundaryLaw{id:identity,vertex_anchors}).is_some(){
             return Err("E_SCOPE: multiple authored laws claim the same admitted contact pair".into());
         }
     }
@@ -1112,7 +1184,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.35],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some("existing-normal-law"),&mut b,&c).unwrap();
+        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{id:"existing-normal-law",vertex_anchors:None}),&mut b,&c).unwrap();
         assert_eq!(result["state"],"proved");
         let proof=&result["intervals"][0];
         assert_eq!(proof["parameter"],json!([0.,1.]));
@@ -1171,7 +1243,7 @@ mod translated_contact_tests{
             current_velocity:&[0.,0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some("existing-normal-law"),&mut b,&c).unwrap();
+        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{id:"existing-normal-law",vertex_anchors:None}),&mut b,&c).unwrap();
         assert_eq!(result["state"],"proved");
         assert_eq!(result["intervals"][0]["parameter"],json!([0.,1.]));
         assert_eq!(result["intervals"][0]["coplanarContactWitness"]["exactCommonAffinePlane"],true);
@@ -1194,7 +1266,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.25],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let allowed=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some("signed-bound-edge"),&mut b,&c).unwrap();
+        let allowed=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{id:"signed-bound-edge",vertex_anchors:None}),&mut b,&c).unwrap();
         assert_eq!(allowed["state"],"proved");
         assert_eq!(allowed["intervals"][0]["classification"],"proved-admitted-moving-edge-contact");
         assert_eq!(allowed["intervals"][0]["parameter"],json!([0.,1.]));
@@ -1203,6 +1275,35 @@ mod translated_contact_tests{
         assert_eq!(denied["state"],"unresolved");
         sources[3]["position"][1]=json!({"op":"coordinate","index":0});
         assert!(invariant_line([0,1,3,4],&sources,12,&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn exact_persistent_point_requires_two_surfaces_and_an_admitted_law(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let point=|[x,y,z]:[f64;3]|json!({"position":[x,y,z]});
+        let moving=json!({"position":[{"op":"coordinate","index":0},0.,0.]});
+        let mut sources=[moving.clone(),point([2.,1.,0.]),point([2.,-1.,0.]),
+            moving,point([-2.,0.,1.]),point([-2.,0.,-1.])];
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.25],current_velocity:&[0.],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let allowed=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{id:"signed-bound-point",vertex_anchors:Some((0,0))}),&mut b,&c).unwrap();
+        assert_eq!(allowed["state"],"proved");
+        assert_eq!(allowed["intervals"][0]["classification"],"proved-admitted-isolated-point-contact");
+        assert_eq!(allowed["intervals"][0]["parameter"],json!([0.,1.]));
+        assert_eq!(allowed["intervals"][0]["isolatedPointContact"]["continuousLoadTransferProved"],false);
+        let denied=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
+        assert_eq!(denied["state"],"unresolved");
+        let wrong=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,
+            Some(BoundaryLaw{id:"law-on-other-anchors",vertex_anchors:Some((1,1))}),&mut b,&c).unwrap();
+        assert_eq!(wrong["state"],"unresolved");
+        assert_eq!(exact_vertex_anchor(&json!([0.,1.,0.])),Some(1));
+        assert_eq!(exact_vertex_anchor(&json!([0.,1.,1e-14])),None);
+        sources[3]["position"][0]=json!({"op":"mul","args":[2.,{"op":"coordinate","index":0}]});
+        let different=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{id:"signed-bound-point",vertex_anchors:Some((0,0))}),&mut b,&c).unwrap();
+        assert!(different["intervals"].as_array().unwrap().iter().all(|cell|cell["isolatedPointContact"].is_null()));
     }
 
     #[test]
@@ -1219,7 +1320,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.03125],current_velocity:&[0.],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
-        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some("signed-normal-law"),&mut b,&c).unwrap();
+        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{id:"signed-normal-law",vertex_anchors:None}),&mut b,&c).unwrap();
         assert_eq!(result["state"],"proved");
         assert_eq!(result["intervals"][0]["parameter"],json!([0.,1.]));
         assert_eq!(result["intervals"][0]["parallelThicknessEnvelope"]["scope"],
@@ -1241,7 +1342,7 @@ mod translated_contact_tests{
         let unresolved=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
         assert_eq!(unresolved["state"],"unresolved");
         assert_eq!(unresolved["intervals"][0]["classification"],"proved-unadmitted-thickness-boundary-contact");
-        let supported=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some("signed-normal-law"),&mut b,&c).unwrap();
+        let supported=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{id:"signed-normal-law",vertex_anchors:None}),&mut b,&c).unwrap();
         assert_eq!(supported["state"],"proved");
         let proof=&supported["intervals"][0];
         assert_eq!(proof["parameter"],json!([0.,1.]));
@@ -1249,7 +1350,7 @@ mod translated_contact_tests{
         assert_eq!(proof["surfaceProximity"]["state"],"far"); // zero centre-sheet threshold
         assert_eq!(proof["parallelThicknessEnvelope"]["continuousLoadTransferProved"],false);
         for vertex in &mut sources[3..]{vertex["position"][2]=json!(0.1875);}
-        let overlap=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some("signed-normal-law"),&mut b,&c).unwrap();
+        let overlap=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{id:"signed-normal-law",vertex_anchors:None}),&mut b,&c).unwrap();
         assert_eq!(overlap["state"],"violating");
         assert_eq!(overlap["intervals"][0]["classification"],"proved-thickness-envelope-overlap");
     }
@@ -1266,12 +1367,12 @@ mod translated_contact_tests{
         let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
         let denied=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
         assert_eq!(denied["state"],"unresolved");
-        let admitted=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some("authorized-cloth-contact"),&mut b,&c).unwrap();
+        let admitted=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{id:"authorized-cloth-contact",vertex_anchors:None}),&mut b,&c).unwrap();
         assert_eq!(admitted["state"],"proved");
         assert_eq!(admitted["intervals"][0]["classification"],"proved-admitted-opposed-zero-thickness-contact");
         assert_eq!(admitted["intervals"][0]["coplanarContactWitness"]["continuousLoadTransferProved"],false);
         triangles[1].vertices=[3,5,4];
-        let same_orientation=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some("authorized-cloth-contact"),&mut b,&c).unwrap();
+        let same_orientation=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(BoundaryLaw{id:"authorized-cloth-contact",vertex_anchors:None}),&mut b,&c).unwrap();
         assert_eq!(same_orientation["state"],"unresolved");
     }
 
