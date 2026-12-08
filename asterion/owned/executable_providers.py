@@ -364,6 +364,15 @@ class ExecutableNativeConstructor:
                                 "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation","nativeWindow","correctionObservation"],
                                     nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])}
                             codecs.append(window_codec)
+                            window_project=prefix+"project-retained-animation-window-frame"
+                            native_entries["project_animation_window_frame"]=window_project
+                            codecs.append({"operation":window_project,"program":{"schema":"asterion.codec/1","format":"png",
+                                "layout":"animation-window-frame","windowFrames":extent[0],"height":extent[1],"width":extent[2],
+                                "channels":spec.input_channels,"maximumFrames":window_policy["maximumFrames"],
+                                "maximumEncodedFrameBytes":window_policy["maximumEncodedFrameBytes"]},
+                                "kernel":"media.encode","max_input_bytes":maximum_input,
+                                "contract":contract(window_project,["index","window","locator","retained"],
+                                    ["index","windowSha256","verifiedBlocks","bytes","sha256","mime"])})
                             native_entries["animation_latent_decode"]=codec(prefix+"reopen-planar-window-latent","json",kernel="media.decode",
                                 maximumBytes=math.prod(profile["latent_shape"])*32+512)
                             planar_blocks=spec.input_channels*extent[0]*((extent[1]*extent[2]+4095)//4096)
@@ -379,7 +388,7 @@ class ExecutableNativeConstructor:
                                 maximumFrames=min(window_policy["maximumFrames"],65533),maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
                                 maximumFramePixels=extent[1]*extent[2])
                             long_operation="produce/planar-animation-task/"+label
-                            long_defaults={**defaults,"frameCount":extent[0],"outputFormat":"apng"}
+                            long_defaults={**defaults,"frameCount":extent[0],"outputFormat":"apng","checkpointFrameProjection":False}
                             request_contract=contract(long_operation+"/request",["instruction","seed","revision",*long_defaults],
                                 ["artifacts","objects","outputs","construction","state"],nullable=long_defaults)
                             long_plan={**plan,"operation":long_operation,"kind":"native-planar-animation-task","animation_windows":window_policy,

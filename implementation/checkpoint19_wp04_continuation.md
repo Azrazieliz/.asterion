@@ -1597,6 +1597,13 @@ continuation. No other branch is merged or changed.
   switching and exact conventional quaternion interchange remain open.
   Future source fixtures were not executed.
 
+- Long E04 planar and learned-phase tasks now optionally persist an
+  accepted native window once and independently reconstruct one PNG
+  per authenticated stage from bounded verified sample ranges. Export
+  requires every frame proof. Authenticated task context is also passed
+  explicitly to the dependent journals and finish paths. Inner network
+  rendering remains separate. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -268,7 +268,8 @@ fn verify_correction(input:&Value,proposal:&[Value],exact:Option<&[Value]>,chann
 }
 
 fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usize,height:usize,
-    offset:usize,skip:usize,append:usize,latent:Option<&Latent<'_>>,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
+    offset:usize,skip:usize,append:usize,latent:Option<&Latent<'_>>,defer_projection:bool,
+    binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     use std::io::Write;
     let plane=product(&[width,height])?;
     let mut buffer=Vec::new();buffer.try_reserve_exact(65536+256)?;
@@ -339,11 +340,25 @@ fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usi
     writer.write(&buffer,b)?;
     buffer.clear();
     let index_start=writer.written_extent();
+    let blocks_per_frame=plane.div_ceil(SAMPLE_BLOCK);
+    // Sample index stays physically identical. The compact working locator
+    // records one row span per frame/channel, not one row per sample block.
+    let mut projection=Vec::new();
+    if defer_projection{projection.try_reserve_exact(append)?;projection.resize(append,[[0u64;2];4]);}
     write!(&mut buffer,"{{\"schema\":\"asterion.animation-native-sample-index/1\",\"width\":{width},\"height\":{height},\"channels\":{channels},\"firstFrame\":{offset},\"frameCount\":{append},\"blockSize\":{SAMPLE_BLOCK},\"blocks\":[")?;
     for (i,row) in blocks.iter().enumerate(){
         b.charge(64,0)?;
         if i!=0{buffer.push(b',');}
+        let frame=i/blocks_per_frame;
+        if defer_projection&&i%blocks_per_frame==0{
+            projection[frame%append][frame/append][0]=writer.written_extent().checked_add(u64::try_from(buffer.len())?)
+                .ok_or("E_LIMIT: retained frame index span start")?;
+        }
         serde_json::to_writer(&mut buffer,row)?;
+        if defer_projection&&i%blocks_per_frame+1==blocks_per_frame{
+            projection[frame%append][frame/append][1]=writer.written_extent().checked_add(u64::try_from(buffer.len())?)
+                .ok_or("E_LIMIT: retained frame index span end")?;
+        }
         if buffer.len()>=65536{writer.write(&buffer,b)?;buffer.clear();}
     }
     buffer.extend_from_slice(b"]}");
@@ -354,6 +369,7 @@ fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usi
     Ok(json!({"firstFrame":offset,"frameCount":append,"bytes":reference,"sha256":reference["sha256"],
        "mime":"application/json","role":"native-animation-window","sampleDigest":format!("{:x}",evidence.finalize()),
        "sampleClock":{"byteRange":[index_start,index_end],"blockCount":block_count,"blockSize":SAMPLE_BLOCK,"samplesStart":samples_start,"samplesEnd":samples_end},
+       "frameProjection":if defer_projection{json!(projection)}else{Value::Null},
        "latentClock":latent.map(|state|json!({"originFrame":state.origin_frame,"codecFactor":state.factor,
             "shape":state.shape,"nativeLatentRetained":true,"byteRange":latent_range}))}))
 }
@@ -368,6 +384,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         return Err("E_TYPE: animation window does not bind the actual enrolled model extent".into());
     }
     let offset=count(&input["offset"])?;let total=count(&input["totalFrames"])?;
+    let deferred=match input.get("deferFrameProjection"){None=>false,Some(value)=>value.as_bool().ok_or("E_TYPE: explicit durable frame projection switch")?};
     let phase=program["cyclicFirstWindow"]==true;
     if total==0||total>count(&program["maximumFrames"])?||offset>=total||!phase&&offset!=0&&offset<overlap
         ||phase&&!input["correction"].is_null(){
@@ -388,7 +405,8 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let origin=i64::try_from(offset)?.checked_sub(i64::try_from(skip)?).ok_or("E_LIMIT: actual signed temporal latent origin")?;
     let latent=owned_latent(program,input,origin,frames,b)?;
     let retain_count=if next==total{0}else{product(&[channels,overlap,plane])?};
-    let per_frame=product(&[plane,16])?.checked_add(1<<20).ok_or("E_LIMIT: live temporal frame codec space")?;
+    let per_frame=if deferred{append.checked_mul(1024).ok_or("E_LIMIT: compact retained projection locator")?}
+        else{product(&[plane,16])?.checked_add(1<<20).ok_or("E_LIMIT: live temporal frame codec space")?};
     let anchor_count=if retain_count==0{0}else{product(&[channels,plane])?};
     let appearance_scratch=if input["correction"]["mode"]=="standalone-appearance-splice"{
         value_count.checked_mul(64).ok_or("E_LIMIT: standalone appearance composite tensor")?
@@ -429,9 +447,9 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     // Keep editable native samples independently of playable quantized PNG.
     // The host writer meters aggregate durable output while this routine
     // writes only small serialized ranges from the already live proposal.
-    let native_window=retain_native_samples(proposal,channels,frames,width,height,offset,skip,append,latent.as_ref(),binding,namespace,revision,b)?;
-    let mut retained=Vec::new();retained.try_reserve_exact(append)?;
-    for (out,frame) in (skip..skip+append).enumerate(){
+    let native_window=retain_native_samples(proposal,channels,frames,width,height,offset,skip,append,latent.as_ref(),deferred,binding,namespace,revision,b)?;
+    let mut retained=Vec::new();if !deferred{retained.try_reserve_exact(append)?;}
+    for (out,frame) in (skip..if deferred{skip}else{skip+append}).enumerate(){
         let mut rgba=vec![0u8;product(&[plane,4])?];
         for px in 0..plane{
             if px%4096==0{b.charge(u64::try_from((plane-px).min(4096))?*32,0)?;}
@@ -476,6 +494,142 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let mut output=json!({"nextIndex":next,"nativeTail":null,"anchor":null,"retained":null,"overlapObservation":checked,"nativeWindow":native_window,"correctionObservation":correction});
     output["nativeTail"]=tail;output["anchor"]=anchor;output["retained"]=Value::Array(retained);
     Ok(output)
+    })();
+    b.limits.memory_bytes+=reserved;
+    result
+}
+
+fn byte_pair(value:&Value)->Result<(u64,u64)>{
+    let rows=value.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: captured window byte span pair")?;
+    let start=rows[0].as_u64().ok_or("E_TYPE: captured window byte span start")?;
+    let end=rows[1].as_u64().filter(|n|*n>start).ok_or("E_TYPE: captured window byte span end")?;
+    Ok((start,end))
+}
+fn array_span(mut raw:Vec<u8>,maximum:usize)->Result<Vec<Value>>{
+    if raw.is_empty()||raw.len()>maximum{return Err("E_LIMIT: exact captured window subarray extent".into());}
+    raw.try_reserve_exact(2)?;raw.insert(0,b'[');raw.push(b']');
+    Ok(serde_json::from_slice::<Vec<Value>>(&raw)?)
+}
+
+/// Project one actual immutable frame from the already accepted native
+/// window. The kernel streams only authenticated index and sample blocks
+/// through the task journal and never reruns inference, warp or overlap.
+pub(crate) fn project_retained_frame(program:&Value,request:&Value,binding:&TaskReadBinding,
+    namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
+    b.charge(0,0)?;
+    let frame=count(&request["index"])?;
+    let window=&request["window"];
+    let handle=&request["retained"];
+    let actual=binding.actual_handle(handle)?;
+    let total=count(&window["frameCount"])?;
+    let first=count(&window["firstFrame"])?;
+    let channels=count(&program["channels"])?;
+    let width=count(&program["width"])?;let height=count(&program["height"])?;
+    let maximum_frames=count(&program["maximumFrames"])?;
+    if !binding.owned_by(namespace,revision)||actual.media_type!="application/json"||window["sha256"]!=actual.sha256
+        ||actual.name!=window["taskArtifactName"].as_str().ok_or("E_TYPE: exact retained native window name")?
+        ||!matches!(channels,1|3|4)||width==0||height==0||total==0||total>count(&program["windowFrames"])?
+        ||frame<first||frame.checked_sub(first).is_none_or(|n|n>=total)
+        ||first.checked_add(total).is_none_or(|n|n>maximum_frames){
+        return Err("E_BINDING: captured native window and selected frame incidence".into());
+    }
+    let artifact=handle["artifact"].as_str().ok_or("E_TYPE: captured native window artifact identity")?;
+    let clock=&window["sampleClock"];
+    let min=clock["samplesStart"].as_u64().filter(|n|*n>0&&*n<=512).ok_or("E_FORMAT: captured binary64 window header")?;
+    let max=clock["samplesEnd"].as_u64().filter(|n|*n>min).ok_or("E_FORMAT: captured binary64 window sample extent")?;
+    let (begin,end)=byte_pair(&clock["byteRange"])?;
+    let pixels=product(&[width,height])?;let blocks=pixels.div_ceil(SAMPLE_BLOCK);
+    if !(max<begin&&end<actual.bytes)||count(&clock["blockSize"])?!=SAMPLE_BLOCK
+        ||count(&clock["blockCount"])?!=product(&[total,channels,blocks])?{
+        return Err("E_INTEGRITY: captured native window sample and index ranges".into());
+    }
+    let index_spans=request["locator"].as_array().filter(|r|r.len()==4).ok_or("E_TYPE: aligned frame/channel index locators")?;
+    if index_spans.iter().skip(channels).any(|v|*v!=json!([0,0])){return Err("E_BINDING: unowned frame channel locator".into());}
+    let maximum_index_span=blocks.checked_mul(320).ok_or("E_LIMIT: frame index span extent")?;
+    let maximum_block_span=SAMPLE_BLOCK.checked_mul(32).ok_or("E_LIMIT: frame sample block span")?;
+    let read_slab=512u64<<10;
+    // Account simultaneously live RGBA, PNG scratch, this channel's index
+    // tree, and one decoded binary64 block. Journal reads have only the
+    // remaining grant, not the original memory before those objects.
+    let scratch=product(&[pixels,24])?.checked_add(1<<20)
+        .and_then(|n|n.checked_add(blocks.checked_mul(1536)?))
+        .and_then(|n|n.checked_add(maximum_block_span.checked_mul(5)?))
+        .and_then(|n|n.checked_add(usize::try_from(read_slab).ok()?.checked_mul(2)?))
+        .ok_or("E_LIMIT: retained planar frame projection workspace")?;
+    let reserved=u64::try_from(scratch)?;
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(reserved)
+        .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous frame projection and authenticated journal")?;
+    let result=(||->Result<Value>{
+        let expected=format!("{{\"schema\":\"asterion.native-animation-window-state/1\",\"firstFrame\":{first},\"shape\":[1,{channels},{total},{height},{width}],\"values\":[");
+        let header=binding.read(artifact,0,min,b)?;
+        if header.as_slice()!=expected.as_bytes(){return Err("E_INTEGRITY: actual window header differs from the captured projection descriptor".into());}
+        let mut rgba=vec![255u8;product(&[pixels,4])?];
+        let mut previous_index_end=begin;
+        let mut previous_channel_sample_end=min;
+        for (channel,index_span) in index_spans.iter().take(channels).enumerate(){
+            let (index_begin,index_end)=byte_pair(index_span)?;
+            if index_begin<previous_index_end||index_end>end||index_end-index_begin>u64::try_from(maximum_index_span)?{
+                return Err("E_SCOPE: independently reopened frame index subspan".into());
+            }
+            previous_index_end=index_end;
+            b.charge((index_end-index_begin).checked_mul(6).ok_or("E_LIMIT: retained frame index parser work")?,0)?;
+            let rows=array_span(binding.read(artifact,index_begin,index_end,b)?,maximum_index_span)?;
+            if rows.len()!=blocks{return Err("E_INTEGRITY: missing or duplicate frame sample blocks".into());}
+            let mut last=None;
+            for (slot,block) in rows.iter().enumerate(){
+                b.charge(32,0)?;
+                let first_pixel=slot.checked_mul(SAMPLE_BLOCK).ok_or("E_LIMIT: checked frame block pixel locator")?;
+                let size=(pixels-first_pixel).min(SAMPLE_BLOCK);
+                let start=block["start"].as_u64().ok_or("E_TYPE: captured sample block start")?;
+                let stop=block["end"].as_u64().ok_or("E_TYPE: captured sample block end")?;
+                if count(&block["channel"])?!=channel||count(&block["frame"])?!=frame||count(&block["firstPixel"])?!=first_pixel
+                    ||count(&block["count"])?!=size||start<previous_channel_sample_end||stop>max||start>=stop
+                    ||stop-start>u64::try_from(maximum_block_span)?||last.is_some_and(|n:u64|n.checked_add(1)!=Some(start)){
+                    return Err("E_INTEGRITY: retained sample block does not match exact frame/channel coverage".into());
+                }
+                last=Some(stop);
+            }
+            previous_channel_sample_end=last.ok_or("E_INTEGRITY: no exact frame samples")?;
+            let mut slab=Vec::new();
+            let (mut slab_start,mut slab_end)=(0u64,0u64);
+            for (slot,block) in rows.iter().enumerate(){
+                let first_pixel=slot*SAMPLE_BLOCK;
+                let size=(pixels-first_pixel).min(SAMPLE_BLOCK);
+                let start=block["start"].as_u64().ok_or("E_TYPE: verified sample block start")?;
+                let stop=block["end"].as_u64().ok_or("E_TYPE: verified sample block end")?;
+                if stop>slab_end{
+                    slab_start=start;slab_end=stop;
+                    for adjacent in rows.iter().skip(slot+1){
+                        let end=adjacent["end"].as_u64().ok_or("E_TYPE: verified adjacent block end")?;
+                        if end-start>read_slab{break;}slab_end=end;
+                    }
+                    slab=binding.read(artifact,slab_start,slab_end,b)?;
+                    if u64::try_from(slab.len())?!=slab_end-slab_start{return Err("E_INTEGRITY: exact captured frame read slab".into());}
+                }
+                b.charge((stop-start).checked_mul(6).and_then(|n|n.checked_add(u64::try_from(size).ok()?.checked_mul(24)?))
+                    .ok_or("E_LIMIT: exact frame sample reparse and projection work")?,0)?;
+                let values=array_span(slab[usize::try_from(start-slab_start)?..usize::try_from(stop-slab_start)?].to_vec(),maximum_block_span)?;
+                if values.len()!=size{return Err("E_INTEGRITY: captured frame block count differs from actual values".into());}
+                let mut witness=sample_block_hash(channel,frame,first_pixel,size)?;
+                for (i,sample) in values.iter().enumerate(){
+                    let value=finite(sample)?;
+                    witness.update(value.to_bits().to_le_bytes());
+                    let at=(first_pixel+i)*4;
+                    let byte=encoded_sample(value);
+                    if channels==1{rgba[at..at+3].fill(byte);}else{rgba[at+channel]=byte;}
+                }
+                if block["digest"].as_str()!=Some(format!("{:x}",witness.finalize()).as_str()){
+                    return Err("E_INTEGRITY: retained projection binary64 sample block changed".into());
+                }
+            }
+        }
+        b.charge(u64::try_from(pixels)?.checked_mul(512).ok_or("E_LIMIT: native retained frame PNG work")?,0)?;
+        let png=crate::owned_codec::png(&rgba,width,height)?;
+        if png.len()>count(&program["maximumEncodedFrameBytes"])?{return Err("E_LIMIT: projected frame exceeds enrolled PNG limit".into());}
+        let mut output=binding.output_writer(namespace,revision,b)?;
+        output.write(&png,b)?;let reference=output.finish(b)?;
+        Ok(json!({"index":frame,"windowSha256":actual.sha256,"verifiedBlocks":product(&[channels,blocks])?,
+            "bytes":reference,"sha256":reference["sha256"],"mime":"image/png"}))
     })();
     b.limits.memory_bytes+=reserved;
     result

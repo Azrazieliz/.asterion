@@ -25,7 +25,9 @@ def animation_window_policy(value, extent, factor):
 def window_program(namespace, plan, entries, functions):
     from .animation_exports import exact_ugoira_clock
     phased=plan.get("phase_candidate") is not None
-    required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window","export_animation_windows","export_animation_windows_mov","export_animation_windows_ugoira","artwork_cycle_stage","animation_latent_decode","animation_sample_decode"}
+    required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window",
+        "project_animation_window_frame","export_animation_windows","export_animation_windows_mov","export_animation_windows_ugoira",
+        "artwork_cycle_stage","animation_latent_decode","animation_sample_decode"}
     if phased:
         required.update(("phase_window","phase_bands"))
     if not required<=entries.keys():
@@ -69,6 +71,8 @@ def window_program(namespace, plan, entries, functions):
         context=G(ctx,"/context"),pins=G(ctx,"/pins"),dependencies=G(ctx,"/dependencyFingerprints"),
         numericPolicy=G(ctx,"/numericPolicy"),policy=C(policy))}
     defer=V("captured")
+    progressive=G(state,"/checkpointFrameProjection",C(False))
+    pending_projection=G(state,"/pendingProjection",C(None))
     subframe=phase_plan.get("subframe")
     subframe_construction={}
     if subframe is not None:
@@ -311,6 +315,9 @@ def window_program(namespace, plan, entries, functions):
         ("time",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),
             T(ugoira,exact_ugoira_clock(V("delay")),Both(Q("le",G(V("delay"),"/numerator"),clock_max),
                 Q("le",G(V("delay"),"/denominator"),clock_max)))),V("delay"),"exact-admitted-animation-frame-interval")),
+        ("checkpointProjection",Require(G({"op":"match","value":G(defer,"/checkpointFrameProjection",C(False)),
+            "pattern":{"$var":"mode","$type":"boolean"}},"/matched"),G(defer,"/checkpointFrameProjection",C(False)),
+            "explicit-durable-projection-mode")),
         ("encoded",T(C(phased),C(None),invoke("context",R(text=G(defer,"/instruction"))))),
         ("sources",G(defer,"/nativeInputs/source",C([]))),
         ("artwork",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
@@ -360,7 +367,8 @@ def window_program(namespace, plan, entries, functions):
         solveFrames=C([]),mechanicalFailure=C(None),
         initialCompletion=C(None),initialInspection=C(None),phaseAuthority=C(None),phaseFirstResidues=C(None),
         phaseEntry=C(None),phaseExit=C(None),phaseSeam=C(None),phaseWitnessLead=V("phaseWitnessLead"),
-        anchor=C(None),nativeTail=C(None),journal=C([]),nativeWindows=C([]),overlaps=C([]),corrections=C([]))))
+        anchor=C(None),nativeTail=C(None),journal=C([]),nativeWindows=C([]),overlaps=C([]),corrections=C([]),
+        checkpointFrameProjection=V("checkpointProjection"),pendingProjection=C(None))))
     def commit_planar_solve(solved):
         pending=G(state,"/pendingMotion")
         return T(G(solved,"/converged"),L([
@@ -456,6 +464,17 @@ def window_program(namespace, plan, entries, functions):
     has_motion=Q("ne",motion,C(None))
     first_completion=R(shape=C([1,channels,1,height,width]),values=Map(Range(C(0),C(channels*area)),
         At(G(V("covered"),"/values"),Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames*area)),Z("rem",V("item"),C(area))))))
+    projected=V("projected")
+    define("frame-artifact",["projected","captured","scope","construction"],L([
+        ("name",Concat(C("planar-frame-"),{"op":"digest","domain":"owned-planar-frame-journal-key/v1",
+            "value":R(scope=V("scope"),index=G(projected,"/index"))})),
+        ("artifact",Call("identity",C(namespace),G(defer,"/seed"),R(scope=V("scope"),name=V("name")))),
+        ("journalName",Concat(C(namespace),C("@"),G(defer,"/revision"),C("/"),V("artifact")))],
+        R(index=G(projected,"/index"),name=V("journalName"),id=V("artifact"),bytes=G(projected,"/bytes"),construction=V("construction"),
+            mime=G(projected,"/mime"),sha256=G(projected,"/sha256"),filename=Concat(V("name"),C(".png")),taskArtifactName=V("journalName"))))
+    def journal_row(artifact,proof=C(None)):
+        return R(index=G(artifact,"/index"),name=G(artifact,"/name"),sha256=G(artifact,"/sha256"),duration=G(state,"/delay"),
+            projection=proof,**({"resource":G(artifact,"/id")} if phased else {}))
     define("step",["state","captured","scope"],L([
         ("first",Q("eq",G(state,"/offset"),C(0))),
         ("origin",T(Both(V("first"),C(not phased)),C(0),Z("sub",G(state,"/offset"),C(overlap)))),
@@ -520,45 +539,67 @@ def window_program(namespace, plan, entries, functions):
             windowFirstFrame=G(V("parentWindow"),"/firstFrame"),windowFrameCount=G(V("parentWindow"),"/frameCount"),
             priorSampleDigest=G(V("parentWindow"),"/sampleDigest")),C(None))),
         ("retained",invoke("retain_animation_window",R(media=R(proposal=T(has_motion,G(V("rendered"),"/media"),V("covered")),priorTail=G(state,"/nativeTail"),
-            offset=G(state,"/offset"),totalFrames=G(state,"/total"),latent=V("latent"),correction=V("correction"))))),
+            offset=G(state,"/offset"),totalFrames=G(state,"/total"),latent=V("latent"),correction=V("correction"),
+            deferFrameProjection=progressive)))),
         ("phaseExit",T(Both(C(phased),Q("eq",G(V("retained"),"/nextIndex"),G(state,"/total"))),
             Require(Q("ge",G(V("retained"),"/nativeWindow/frameCount"),C(factor)),
                 call("phase-band",V("covered"),Z("sub",Z("sub",G(state,"/total"),V("origin")),C(factor))),
                 "last-real-native-window-covers-the-exact-emitted-preterminal-band"),G(state,"/phaseExit"))),
         ("construction",Call("identity",C(namespace),G(defer,"/seed"),R(role=C("construction"),
             scope=R(operation=C(plan["operation"]),revision=G(defer,"/revision"),input=defer)))),
-        ("outputs",Map(G(V("retained"),"/retained"),L([
-            ("name",Concat(C("planar-frame-"),{"op":"digest","domain":"owned-planar-frame-journal-key/v1",
-                "value":R(scope=V("scope"),index=G(V("item"),"/index"))})),
-            ("artifact",Call("identity",C(namespace),G(defer,"/seed"),R(scope=V("scope"),name=V("name")))),
-            ("journalName",Concat(C(namespace),C("@"),G(ctx,"/entry/revision"),C("/"),V("artifact")))],
-            R(index=G(V("item"),"/index"),name=V("journalName"),id=V("artifact"),bytes=G(V("item"),"/bytes"),construction=V("construction"),
-                mime=G(V("item"),"/mime"),sha256=G(V("item"),"/sha256"),filename=Concat(V("name"),C(".png")),taskArtifactName=V("journalName"))))),
+        ("outputs",Map(G(V("retained"),"/retained"),call("frame-artifact",V("item"),defer,V("scope"),V("construction")))),
         ("native",G(V("retained"),"/nativeWindow")),
         ("nativeName",Concat(C("planar-native-window-"),{"op":"digest","domain":"owned-planar-native-window-key/v1",
             "value":R(scope=V("scope"),first=G(V("native"),"/firstFrame"))})),
         ("nativeId",Call("identity",C(namespace),G(defer,"/seed"),R(scope=V("scope"),name=V("nativeName")))),
-        ("nativeJournalName",Concat(C(namespace),C("@"),G(ctx,"/entry/revision"),C("/"),V("nativeId"))),
+        ("nativeJournalName",Concat(C(namespace),C("@"),G(defer,"/revision"),C("/"),V("nativeId"))),
         ("nativeArtifact",R(id=V("nativeId"),construction=V("construction"),filename=Concat(V("nativeName"),C(".json")),
             taskArtifactName=V("nativeJournalName"),bytes=G(V("native"),"/bytes"),mime=G(V("native"),"/mime"),sha256=G(V("native"),"/sha256"))),
-    ],R(state=Merge(state,R(offset=G(V("retained"),"/nextIndex"),nativeTail=G(V("retained"),"/nativeTail"),
+        ("windowRecord",R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
+            firstFrame=G(V("native"),"/firstFrame"),frameCount=G(V("native"),"/frameCount"),sha256=G(V("native"),"/sha256"),
+            sampleDigest=G(V("native"),"/sampleDigest"),latentClock=G(V("native"),"/latentClock"),sampleClock=G(V("native"),"/sampleClock"))),
+        ("projection",T(progressive,Require(Both(Q("eq",Len(V("outputs")),C(0)),
+            Q("eq",G(V("windowRecord"),"/firstFrame"),G(state,"/offset")),
+            Q("gt",G(V("windowRecord"),"/frameCount"),C(0)),
+            Q("eq",G(V("retained"),"/nextIndex"),Z("add",G(state,"/offset"),G(V("windowRecord"),"/frameCount"))),
+            Q("eq",Len(G(V("native"),"/frameProjection")),G(V("windowRecord"),"/frameCount"))),
+            R(window=V("windowRecord"),construction=V("construction"),locators=G(V("native"),"/frameProjection"),
+                stop=G(V("retained"),"/nextIndex")),"accepted-native-window-checkpointed-before-any-conventional-frames"),C(None))),
+    ],R(state=Merge(state,R(offset=T(progressive,G(state,"/offset"),G(V("retained"),"/nextIndex")),
+        pendingProjection=V("projection"),nativeTail=G(V("retained"),"/nativeTail"),
         initialCompletion=T(Both(has_motion,V("first")),first_completion,G(state,"/initialCompletion")),
         initialInspection=T(Both(has_motion,V("first")),G(V("rendered"),"/inspection"),G(state,"/initialInspection")),
         phaseAuthority=V("phaseAuthority"),phaseExit=V("phaseExit"),
         phaseEntry=T(Both(C(phased),V("first")),call("phase-band",V("covered"),C(overlap)),G(state,"/phaseEntry")),
         phaseFirstResidues=T(Both(C(phased),V("first")),G(V("phaseCandidate"),"/phase/frameResidues"),G(state,"/phaseFirstResidues")),
-        anchor=G(V("retained"),"/anchor"),journal=Concat(G(state,"/journal"),Map(V("outputs"),
-            R(index=G(V("item"),"/index"),name=G(V("item"),"/name"),sha256=G(V("item"),"/sha256"),duration=G(state,"/delay"),
-                **({"resource":G(V("item"),"/id")} if phased else {})))),
-        nativeWindows=Concat(G(state,"/nativeWindows"),List(R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
-            firstFrame=G(V("native"),"/firstFrame"),frameCount=G(V("native"),"/frameCount"),sha256=G(V("native"),"/sha256"),
-            sampleDigest=G(V("native"),"/sampleDigest"),latentClock=G(V("native"),"/latentClock"),
-            sampleClock=G(V("native"),"/sampleClock")))),
+        anchor=G(V("retained"),"/anchor"),journal=Concat(G(state,"/journal"),Map(V("outputs"),journal_row(V("item")))),
+        nativeWindows=Concat(G(state,"/nativeWindows"),List(V("windowRecord"))),
         overlaps=Concat(G(state,"/overlaps"),List(G(V("retained"),"/overlapObservation"))),
         corrections=T(V("correcting"),Concat(G(state,"/corrections"),List(G(V("retained"),"/correctionObservation"))),G(state,"/corrections")))),
         artifacts=Concat(V("outputs"),List(V("nativeArtifact"))))))
     handles=G(ctx,"/artifacts/artifacts")
     prior_artifacts=G(ctx,"/nativeState/artifacts",C([]))
+    define("project-frame",["state","captured","scope","taskContext"],L([
+        ("pending",pending_projection),
+        ("window",G(V("pending"),"/window")),
+        ("index",G(state,"/offset")),
+        ("local",Z("sub",V("index"),G(V("window"),"/firstFrame"))),
+        ("inputs",Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(V("window"),"/taskArtifactName")),
+            Q("eq",G(V("item"),"/sha256"),G(V("window"),"/sha256"))))),
+        ("handle",At(Require(Both(Q("eq",Len(V("inputs")),C(1)),Q("ge",V("local"),C(0)),
+            Q("lt",V("local"),G(V("window"),"/frameCount")),
+            Q("eq",Len(G(V("pending"),"/locators")),G(V("window"),"/frameCount"))),V("inputs"),
+            "one-actual-authenticated-native-window-for-the-next-projected-frame"),C(0))),
+        ("projected",invoke("project_animation_window_frame",R(index=V("index"),window=V("window"),retained=V("handle"),
+            locator=At(G(V("pending"),"/locators"),V("local"))))),
+        ("checked",Require(Both(Q("eq",G(projected,"/index"),V("index")),Q("eq",G(projected,"/windowSha256"),G(V("window"),"/sha256")),
+            Q("eq",G(projected,"/verifiedBlocks"),C(blocks_per_frame))),C(True),"complete-actual-native-window-binary64-frame-projection")),
+        ("artifact",call("frame-artifact",projected,defer,V("scope"),G(V("pending"),"/construction"))),
+        ("journal",Concat(G(state,"/journal"),List(journal_row(V("artifact"),R(windowSha256=G(V("window"),"/sha256"),
+            verifiedBlocks=G(projected,"/verifiedBlocks")))))),
+        ("next",Z("add",V("index"),C(1))),
+    ],R(state=Merge(state,R(offset=V("next"),pendingProjection=T(Q("eq",V("next"),G(V("pending"),"/stop")),C(None),V("pending")),
+        journal=V("journal"))),artifacts=List(V("artifact")))))
     bound=L([("matches",Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(V("frame"),"/name")),
         Q("eq",G(V("item"),"/sha256"),G(V("frame"),"/sha256")))))],
         R(index=G(V("frame"),"/index"),duration=G(V("frame"),"/duration"),retained=At(Require(Q("eq",Len(V("matches")),C(1)),
@@ -590,9 +631,12 @@ def window_program(namespace, plan, entries, functions):
                     priorAppearanceAuthority=T(Q("eq",G(state,"/predecessor/replayableFromLatent",C(True)),C(False)),
                         C("signed-native-sample-blocks-with-exact-overlap"),C("prior-latent-rerender")),
                     mode=T(composed,C("standalone-appearance-splice"),C("native-Motion-retarget"))))),
-            bounds=C(policy),temporalAcceptance=C("pending"),playback=V("loop")),
+            bounds=C(policy),temporalAcceptance=C("pending"),playback=V("loop"),checkpointedFrameProjection=progressive),
         encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation")
-    define("finish",["state","captured"],L([
+    define("finish",["state","captured","taskContext"],L([
+        ("projectionCoverage",T(progressive,Require(Both(Q("eq",pending_projection,C(None)),
+            Q("eq",Len(Filter(G(state,"/journal"),Q("eq",G(V("item"),"/projection/verifiedBlocks",C(None)),C(blocks_per_frame)))),
+                G(state,"/total"))),C(True),"exact-verified-projection-for-every-output-frame"),C(True))),
         ("correctionCoverage",T(Q("eq",G(state,"/predecessor"),C(None)),C(True),
             Require(Q("eq",Len(G(state,"/corrections")),Len(G(state,"/nativeWindows"))),C(True),
                 "every-published-native-window-is-checked-against-its-signed-parent"))),
@@ -630,15 +674,28 @@ def window_program(namespace, plan, entries, functions):
         ("final",_request(result,defer)),
     ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
     next_state=G(V("step"),"/state")
+    saved=G(prior,"/planar")
+    saved_projection=G(saved,"/pendingProjection",C(None))
+    saved_windows=G(saved,"/nativeWindows")
     stage=L([("scope",scope),("captured",request),
         ("state",T(first,call("initialize",defer),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.planar-animation-continuation/1")),
             Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),state_schema),
             Q("eq",G(prior,"/planar/offset"),Len(G(prior,"/planar/journal"))),
+            Q("eq",G(saved,"/checkpointFrameProjection",C(False)),G(defer,"/checkpointFrameProjection",C(False))),
+            T(Q("eq",saved_projection,C(None)),C(True),
+                Both(G(saved,"/checkpointFrameProjection"),Q("eq",G(saved,"/pendingMotion"),C(None)),
+                    Q("gt",Len(saved_windows),C(0)),
+                    Q("eq",G(saved_projection,"/window"),At(saved_windows,Z("sub",Len(saved_windows),C(1)))),
+                    Q("eq",G(saved_projection,"/stop"),Z("add",G(saved_projection,"/window/firstFrame"),G(saved_projection,"/window/frameCount"))),
+                    Q("le",G(saved_projection,"/stop"),G(saved,"/total")),
+                    Q("ge",G(saved,"/offset"),G(saved_projection,"/window/firstFrame")),
+                    Q("lt",G(saved,"/offset"),G(saved_projection,"/stop")))),
             T(Q("eq",G(prior,"/planar/pendingMotion"),C(None)),Q("eq",Len(G(prior,"/planar/solveFrames")),C(0)),
                 Both(Q("eq",G(prior,"/planar/offset"),C(0)),
                     Q("le",Len(G(prior,"/planar/solveFrames")),Len(G(prior,"/planar/pendingMotion/sampled/times")))))),
             G(prior,"/planar"),"actual-authenticated-planar-animation-lineage"))),
-        ("done",Q("eq",G(state,"/offset"),G(state,"/total"))),
+        ("pendingProjection",Q("ne",pending_projection,C(None))),
+        ("done",Both(Q("eq",G(state,"/offset"),G(state,"/total")),Q("eq",V("pendingProjection"),C(False)))),
         ("phaseCutPending",Both(C(phased),V("done"),Q("eq",G(state,"/phaseSeam"),C(None)))),
         ("publishReady",Both(V("done"),Q("eq",V("phaseCutPending"),C(False)))),
         ("preflight",Q("ne",G(state,"/pendingMotion"),C(None))),
@@ -647,9 +704,10 @@ def window_program(namespace, plan, entries, functions):
             R(state=call("observe-phase-cut",state,defer),artifacts=C([])),T(V("publishReady"),R(state=state,artifacts=C([])),
             T(V("preflight"),R(state=T(V("physical"),call("prepare-next-physical-stage",state,defer),
                 call("prepare-next-motion-frame",state,defer)),artifacts=C([])),
-                call("step",state,defer,V("scope"))))))),
+                T(V("pendingProjection"),call("project-frame",state,defer,V("scope"),ctx),
+                    call("step",state,defer,V("scope")))))))),
         ("failure",G(next_state,"/mechanicalFailure")),
-        ("result",T(V("publishReady"),call("finish",state,defer),R(
+        ("result",T(V("publishReady"),call("finish",state,defer,ctx),R(
             state=T(Q("eq",V("failure"),C(None)),C("planar-animation-in-progress"),
                 T(C(phased),C("planar-phase-candidate-unresolved"),C("planar-motion-unresolved"))),
             mechanicalFailure=V("failure"),completedFrames=G(next_state,"/offset"),totalFrames=G(state,"/total"),
@@ -658,6 +716,7 @@ def window_program(namespace, plan, entries, functions):
                 Len(G(next_state,"/shooting/replay/frames",G(next_state,"/solveFrames")))),
             completedShootingIterations=Len(G(next_state,"/shooting/trace",G(next_state,"/motion/solved/nativeMechanicalCycle/trace",C([])))),
             completedInverseTrials=Len(G(next_state,"/inverse/history",G(next_state,"/motion/solved/physicalCorrection/inverseSearch/completedTrials",C([])))),
+            stagedWindowProjection=G(next_state,"/pendingProjection/window",C(None)),
             artifacts=Concat(prior_artifacts,G(V("step"),"/artifacts")),outputs=C([]),objects=C([]))))],
         R(protocol=C("asterion.continuation/1"),status=T(Q("ne",V("failure"),C(None)),C("failed"),T(V("publishReady"),C("completed"),C("yielded"))),
             phase=T(V("publishReady"),T(mov,C("assembled-planar-MOV"),T(ugoira,C("assembled-planar-Ugoira"),C("assembled-planar-APNG"))),T(first,C("retained-source-artwork-and-clock"),
@@ -666,7 +725,8 @@ def window_program(namespace, plan, entries, functions):
                     T(V("physical"),T(Q("eq",G(next_state,"/physicalPlan"),C(None)),C("retained-native-planar-inverse-decision"),
                         T(Q("eq",G(next_state,"/shooting/replay",C(None)),C(None)),C("retained-native-planar-shooting-iterate"),
                             C("retained-native-planar-verified-interval"))),C("retained-native-planar-motion-frame"))),
-                    C("retained-native-temporal-window"))))),
+                    T(V("pendingProjection"),C("retained-one-projective-frame-from-native-window"),
+                        T(progressive,C("checkpointed-native-window-before-frame-projection"),C("retained-native-temporal-window"))))))),
             nativeState=V("result"),continuation=T(Both(Q("eq",V("failure"),C(None)),Q("eq",V("publishReady"),C(False))),
                 R(schema=C("asterion.planar-animation-continuation/1"),scope=V("scope"),planar=next_state),C(None)),
             retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))

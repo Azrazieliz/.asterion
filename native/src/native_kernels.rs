@@ -141,6 +141,13 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         budget.limits.memory_bytes=memory;
         return result;
     }
+    if q["kernel"]=="media.encode"&&program["layout"]=="animation-window-frame"{
+        let task=task.ok_or("E_PERMISSION: projected frames require the captured authenticated native window")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_animation_windows::project_retained_frame(program,&q["inputs"],task,source.namespace(),source.revision(),budget);
+        budget.limits.memory_bytes=memory;
+        return result;
+    }
     if q["kernel"]=="media.encode"&&program["layout"]=="animation-phase-bands"{
         task.ok_or("E_PERMISSION: phase cut comparison requires the captured authenticated animation task")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
