@@ -322,6 +322,8 @@ def visual_program(profile, namespace, plan, operations):
     from .construction_native import native_functions, condition_bindings
     functions.update(native_functions(namespace, plan, entries))
     if profile in ("E01","E02"):
+        if "exact_edit_export" not in entries:
+            raise OwnedFault("incomplete_plan","Actual image-native correction requires an exact original-code exporter")
         from .visual_knowledge_native import visual_knowledge_functions
         functions.update(visual_knowledge_functions())
     if profile == "E04":
@@ -387,14 +389,22 @@ def visual_program(profile, namespace, plan, operations):
         ("initial", initial),
         ("source_state", branch(compare("gt", {"op": "length", "value": var("source")}, const(0)), bind([
             ("selected", require(compare("eq", {"op": "length", "value": var("source")}, const(1)), at(var("source"), const(0)), "select-exact-native-image")),
-            *(([("decoded",bounded_image_projection(var("selected"),plan))] if profile in ("E01","E02") else [
+            *(([("decoded",branch(var("selective"),
+                    bounded_image_projection(var("selected"),plan,exact_origin=const([0,0])),
+                    bounded_image_projection(var("selected"),plan))),
+                ("source_admission",require(or_({"op":"not","value":var("selective")},
+                    and_(compare("eq",get(var("decoded"),"/native/width"),const(width)),
+                        compare("eq",get(var("decoded"),"/native/height"),const(height)),
+                        compare("eq",get(var("decoded"),"/native/otherColorMetadata"),const(False)))),
+                    const(True),"exact-correction-needs-original-oriented-extent-use-high-resolution-task-for-other-extents"))] if profile in ("E01","E02") else [
                 ("resource", call("read_resource", var("selected"))),
                 ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
             ])),
             ("localization",branch(var("selective"),get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs"),const(None))),
             ("locality",branch(var("selective"),call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None)),const(None))),
             ("source_latent", get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
-        ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"),sourceMetadata=get(var("decoded"),"/native"))), const(None))),
+        ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"),sourceMetadata=get(var("decoded"),"/native"),
+            **({"sourcePixels":get(var("decoded"),"/sourcePixels",None)} if profile in ("E01","E02") else {}))), const(None))),
         *([("artwork_motion", branch(compare("gt", length(get(inputs, "/motionSources", [])), const(0)),
                 prepare_artwork(namespace, plan, entries, inputs), const(None))),
            ("context", branch(compare("eq", var("artwork_motion"), const(None)), var("context"), get(var("artwork_motion"), "/context"))),
@@ -405,7 +415,7 @@ def visual_program(profile, namespace, plan, operations):
             get(native_invocation(namespace, entries["flow"], var("flow_inputs")), "/result/outputs/state"),
             get(native_invocation(namespace, entries["flow_source"], merge(var("flow_inputs"), record(source=get(var("source_state"), "/latent")))), "/result/outputs/state"))),
         ("media", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
-        ("media",branch(var("selective"),call("visual.preserve",var("media"),var("source_state")),var("media"))),
+        *([("media",branch(var("selective"),call("visual.preserve",var("media"),var("source_state")),var("media")))] if profile=="E04" else []),
         *([("artwork_render", branch(compare("eq", var("artwork_motion"), const(None)), const(None),
                 call("artwork.render", get(var("artwork_motion"), "/artwork"), get(var("artwork_motion"), "/sampled"),
                     get(var("artwork_motion"), "/solved"), var("source_state"), var("media")))),
@@ -426,6 +436,10 @@ def visual_program(profile, namespace, plan, operations):
     else:
         export_inputs = record(media=var("media"))
         encoded_output = get(native_invocation(namespace, entries["export"], export_inputs), "/result")
+        if profile in ("E01","E02"):
+            encoded_output=branch(var("selective"),get(native_invocation(namespace,entries["exact_edit_export"],record(media=record(
+                pixels=var("media"),sourcePixels=get(var("source_state"),"/sourcePixels"),sourceMetadata=get(var("source_state"),"/sourceMetadata"),
+                sourceSha256=get(var("source_state"),"/sourceSha256"),editable=get(var("source_state"),"/locality/editable")))),"/result"),encoded_output)
     values.extend([
         ("encoded_output", encoded_output),
         ("identity_scope", record(operation=const(plan["operation"]), revision=get(inputs, "/revision"),
@@ -439,7 +453,8 @@ def visual_program(profile, namespace, plan, operations):
         nativeConstruction=get(var("construction_context"), "/retained"),referenceMode=var("reference_mode"),
         numericPolicy=const("strict-reference-v1"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
     if profile in ("E01","E02"):
-        metadata=merge(metadata,record(knowledgeCooperation=get(var("visual_knowledge"),"/retained")))
+        metadata=merge(metadata,record(knowledgeCooperation=get(var("visual_knowledge"),"/retained"),
+            exactCorrection=branch(var("selective"),get(var("encoded_output"),"/metadata"),const(None))))
     if profile == "E04":
         metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0]),
             motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render"),motionVerification=var("motion_verification"),
