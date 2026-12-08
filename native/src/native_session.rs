@@ -1856,6 +1856,9 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     caller:self.caller.clone(),purpose:"native typed query".into(),operations:["query"].into_iter().map(str::to_owned).collect(),
                     selectors:vec![operative::leases::Selector{object:"*".into(),path:String::new()}],effects:BTreeSet::new(),
                     not_before:self.now,expires:u64::MAX,cost:maximum_work,retention:BTreeSet::new(),delegate:false,epoch:0,parent:None,issuer:self.root.clone()});
+                if foreign.is_some()&&q["retention"]=="export"&&!lease.retention.contains("export"){
+                    return Err("E_PERMISSION: exported native source data requires actual export retention".into());
+                }
                 if q["operation"]=="embeddedLibraryRead"{
                     if foreign.is_some(){return Err("E_PERMISSION: the caller cannot borrow another file's embedded Library authority".into());}
                     let library=self.embedded_library.as_ref().ok_or("E_UNAVAILABLE: no local Nexus Library read capability")?;
@@ -1888,9 +1891,6 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 }
                 else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo")){
                     lease.check(snapshot.namespace(),snapshot.revision(),"query",self.now)?;
-                    if foreign.is_some()&&q["retention"]=="export"&&!lease.retention.contains("export"){
-                        return Err("E_PERMISSION: portable resource transfer requires actual export retention".into());
-                    }
                     let id=operative::field(&q,"id")?;lease.select(id,"")?;
                     let transient=self.transients.get(&(namespace.clone(),revision.clone()));
                     let runtime=RuntimeSnapshot{source:&snapshot,transient};
