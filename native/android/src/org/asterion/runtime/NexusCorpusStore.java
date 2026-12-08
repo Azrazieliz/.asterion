@@ -478,6 +478,25 @@ public final class NexusCorpusStore implements Closeable {
             NexusCorpusClient.require(cursor.moveToFirst(),"E_UNAVAILABLE: actual retained corpus snapshot");return new JSONObject(cursor.getString(0));
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_STORAGE: corpus snapshot read",error);}
     }
+    /** Resume an existing exact provider snapshot after process death. The
+     * cached grant must match the opening host query, purposes, authority
+     * epoch and the transaction's exact committed taxonomy revision.
+     * An unrelated or newer snapshot is never substituted. */
+    public synchronized JSONObject canonicalSnapshot(String queryDigest,JSONArray purposes,String authority,String epoch,
+            String taxonomyRevision)throws IOException {
+        try(Cursor cursor=db.rawQuery("SELECT pin FROM snapshots WHERE query_digest=? ORDER BY taxonomy_complete DESC,taxonomy_count DESC,id ASC",
+                new String[]{queryDigest})){
+            String scope=NexusCorpusClient.canonical(purposes);
+            while(cursor.moveToNext()){
+                JSONObject pin=new JSONObject(cursor.getString(0));
+                if(authority.equals(pin.optString("canonicalAuthority"))&&epoch.equals(pin.optString("authorityEpoch"))&&
+                    taxonomyRevision.equals(pin.optString("taxonomyRevision"))&&scope.equals(NexusCorpusClient.canonical(pin.getJSONArray("purposes")))){
+                    return pin;
+                }
+            }
+            return null;
+        }catch(Exception error){throw new IOException("E_STORAGE: exact retained canonical snapshot lookup",error);}
+    }
     public synchronized JSONObject progress(String id)throws IOException {
         try(Cursor cursor=db.rawQuery("SELECT asset_cursor,asset_count,asset_complete,taxonomy_cursor,taxonomy_count,taxonomy_complete FROM snapshots WHERE id=?",new String[]{id})){
             NexusCorpusClient.require(cursor.moveToFirst(),"E_UNAVAILABLE: retained corpus cursor");
