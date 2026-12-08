@@ -331,7 +331,7 @@ impl NativeSession{
             "targetFile":actual,
             "independentlyAdmitted":true,"populationComplete":false});b.output(&response)?;response["budget"]=b.receipt();Ok(response)
     }
-    pub(super) fn collection_sweep(&self,configuration:&Value,_authority:&Value,journal:&mut Journal,run:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    pub(super) fn collection_sweep(&self,configuration:&Value,authority:&Value,journal:&mut Journal,run:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let id=operative::field(run,"id")?;let(current,_memory)=self.collection_taxonomy(configuration,None,false,b)?;
         let revision=current.source.revision().to_owned();drop(current);drop(_memory);
         let mut run=journal.collection_sweep_start(id,&revision,b)?;
@@ -362,7 +362,7 @@ impl NativeSession{
         let verified=journal.collection_swept(id,&revision,b)?;
         let latest=self.collection_taxonomy(configuration,None,false,b)?;
         let current=latest.0.source.revision()==revision;let complete=traversed&&current&&verified==entries&&run["enumerated"]==true;
-        b.check()?;let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"status":if complete{"complete"}else{"incomplete"},"populationComplete":complete,
+        b.check()?;let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"status":if complete{"complete"}else{"incomplete"},"populationComplete":complete&&authority["approvedResearch"].is_null(),"approvedSubsetComplete":complete&&!authority["approvedResearch"].is_null(),
             "sweep":{"revision":revision,"after":run["sweepAfter"],"traversed":traversed,"current":current,"verified":verified,"expected":entries},"counts":journal.collection_counts(id,b)?,
             "scope":"actual current canonical associations and independently admitted mandatory Character completeness witnesses","empiricalReleaseVerified":false});
         let _=cancel;b.output(&result)?;result["budget"]=b.receipt();Ok(result)
