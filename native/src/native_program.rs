@@ -184,7 +184,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
-                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.latentTile"|"image.pairedStatistics"|
+                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|
                     
                     "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
@@ -754,6 +754,50 @@ impl Machine<'_,'_,'_>{
                     }
                 }}
                 json!({"shape":[1,channels,th,tw],"values":out})
+            }
+            "image.compositionSignature"=>{
+                // Cheap bounded screening of actual decoded overview paint.
+                // Coarse spatial luminance, edge energy and visible coverage
+                // are measurements, not semantic or artistic acceptance.
+                let tensor=self.eval(&e["tensor"],scope,depth+1)?;
+                let shape=list(&tensor["shape"])?;
+                let integer=|v:&Value|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual overview dimensions")?)?)};
+                if shape.len()!=4||shape[0]!=1{return Err("E_TYPE: actual NCHW overview".into());}
+                let channels=integer(&shape[1])?;let h=integer(&shape[2])?;let w=integer(&shape[3])?;
+                const SIDE:usize=8;
+                if !matches!(channels,3|4)||w<SIDE||h<SIDE{return Err("E_TYPE: actual composition overview has at least eight pixels in each axis".into());}
+                let plane=w.checked_mul(h).ok_or("E_LIMIT: overview composition plane")?;
+                let count=plane.checked_mul(channels).ok_or("E_LIMIT: overview composition tensor")?;
+                let values=list(&tensor["values"])?;if values.len()!=count{return Err("E_INTEGRITY: complete decoded composition paint".into());}
+                self.memory.reserve((SIDE*SIDE*3) as u64*VALUE_BYTES+4096)?;
+                self.account_memory_work()?;self.budget.charge(u64::try_from(plane)?.checked_mul(96).ok_or("E_LIMIT: overview composition work")?,0)?;
+                let mut sums=[[0.;3];SIDE*SIDE];let mut mass=[0usize;SIDE*SIDE];
+                let sample=|k:usize,i:usize|->Result<f64>{let v=numeric(&values[k*plane+i])?;
+                    if !(-1.0..=1.0).contains(&v){return Err("E_RANGE: actual normalized decoded paint".into());}Ok((v+1.)*0.5)};
+                let luminance=|i:usize|->Result<(f64,f64)>{
+                    let alpha=if channels==4{sample(3,i)?}else{1.};
+                    // White-neutral background for structural comparison;
+                    // retain alpha separately so an empty canvas cannot hide.
+                    let l=0.2126*sample(0,i)?+0.7152*sample(1,i)?+0.0722*sample(2,i)?;
+                    Ok((l*alpha+(1.-alpha),alpha))
+                };
+                for y in 0..h{
+                    self.budget.check()?;
+                    for x in 0..w{
+                        let p=y*w+x;let(l,a)=luminance(p)?;
+                        let dx=if x+1<w{(luminance(p+1)?.0-l).abs()}else{0.};
+                        let dy=if y+1<h{(luminance(p+w)?.0-l).abs()}else{0.};
+                        let cell=(y*SIDE/h)*SIDE+x*SIDE/w;
+                        sums[cell][0]+=l;sums[cell][1]+=(dx+dy)*0.5;sums[cell][2]+=a;mass[cell]+=1;
+                    }
+                }
+                let mut global=0.;
+                for i in 0..SIDE*SIDE{for k in 0..3{sums[i][k]/=mass[i] as f64;}global+=sums[i][0];}
+                global/=(SIDE*SIDE)as f64;
+                let mut signature=Vec::with_capacity(SIDE*SIDE*3);
+                for i in 0..SIDE*SIDE{signature.push(finite(sums[i][0]-global)?);signature.push(finite(sums[i][1])?);signature.push(finite(sums[i][2])?);}
+                json!({"schema":"asterion.composition-overview-signature/1","grid":[SIDE,SIDE],"values":signature,
+                    "scope":"actual-decoded-native-overview-spatial-contrast-edge-coverage","independentArtisticAcceptance":"pending"})
             }
             "image.pairedStatistics"=>{
                 // Registered repeated capture differences, not spatial texture
