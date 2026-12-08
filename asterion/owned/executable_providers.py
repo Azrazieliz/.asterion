@@ -583,6 +583,14 @@ class ExecutableNativeConstructor:
                     native_entries["convolve"]=signal(prefix+"convolve","convolve",["signal","sampleRate","impulse"],block=profile["convolution_block"])
                     native_entries["resample"]=signal(prefix+"resample","resample",["signal","sourceRate","sampleRate"],support=profile["reconstruction_support"])
                     native_entries["impulse_decode"]=codec(prefix+"impulse-audio","audio",kernel="media.decode",**profile["source_audio"])
+                    if profile.get("room_decay_acquisition") is not None:
+                        from .room_decay_native import room_decay_policy
+                        fit_operation="acquire/native/E05-room-decay/"+label
+                        fit=room_decay_policy(profile["room_decay_acquisition"],physical_acoustics,spec.sample_rate)
+                        plans.append({**plan,"operation":fit_operation,"kind":"native-room-decay-acquisition","room_decay_policy":fit,
+                            "entries":{"audio_decode":native_entries["impulse_decode"]},"mode":"deterministic","input_defaults":{},
+                            "contract":contract(fit_operation,["calibration","evidence"],
+                                ["state","measurement","sourceScope","independentlyAccepted","lateFieldFit"])})
                     native_entries["export_flac"]=codec(prefix+"flac","flac",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,
                         bitDepth=24,blockSize=profile["flac_block_size"],predictorOrder=profile["flac_predictor_order"])
                     if profile.get("long_form") is not None:
@@ -993,6 +1001,8 @@ class ExecutableNativeConstructor:
             "improvements":[],"regressions":[],"boundaries":configuration["declared_boundaries"]},role="executable.evolution")
         assembly.data={"domain":item.derivative,"architecture":spec.record(),"resourceProfiles":capacities,
                        "nativeStructures":configuration["native_structures"],"acquisitionState":"trained_candidate"}
+        if item.derivative=="E05":
+            assembly.data["roomDecayAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-room-decay-acquisition"]
         if item.derivative in ("E07","E09"):
             assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]
         if item.derivative in ("E08","E09"):

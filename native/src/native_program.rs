@@ -13,6 +13,7 @@ use sha2::{Digest,Sha256};
 #[path="native_camera_fit.rs"]mod camera_fit;
 #[path="native_grammar.rs"]mod grammar;
 #[path="native_acoustic_fit.rs"]mod acoustic_fit;
+#[path="native_room_decay_fit.rs"]mod room_decay_fit;
 #[path="native_gesture.rs"]mod gesture;
 #[path="native_recognition_calibration.rs"]mod recognition_calibration;
 #[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
@@ -187,7 +188,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
+                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -815,14 +816,15 @@ impl Machine<'_,'_,'_>{
                     else{gesture::trajectory(&model,&data,&policy,&mut numerical,self.budget.cancellation())};
                 self.finish_numerical(&numerical,result)?
             }
-            "signal.fit-acoustics"=>{
+            "signal.fit-acoustics"|"signal.fit-room-decay"=>{
                 let model=self.eval(&e["model"],scope,depth+1)?;
                 let observations=self.eval(&e["observations"],scope,depth+1)?;
                 let policy=self.eval(&e["policy"],scope,depth+1)?;
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: acoustic fit live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
-                let result=acoustic_fit::fit(&model,&observations,&policy,&mut numerical,self.budget.cancellation());
+                let result=if e["op"]=="signal.fit-room-decay"{room_decay_fit::fit(&model,&observations,&policy,&mut numerical,self.budget.cancellation())}
+                    else{acoustic_fit::fit(&model,&observations,&policy,&mut numerical,self.budget.cancellation())};
                 self.finish_numerical(&numerical,result)?
             }
             "statistics.fit-recognition-calibration"=>{
