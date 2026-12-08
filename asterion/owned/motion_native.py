@@ -201,6 +201,8 @@ def realization_functions(namespace,plan,entries):
         ("controls",call("motion.controls",motion,var("sources"),var("receiver"),var("previous_time"),time)),
         ("lowered",call("motion.lower",motion,time,var("controls"))),
         ("constraints",call("motion.constraints",motion,var("lowered"))),
+        ("action_constraints",call("spatial.action.step-constraints",get(motion,"/collisionGeometry"),
+            get(motion,"/spatialActionPrograms",[]),var("previous_time"),time)),
         ("force_expressions",branch(compare("ne",get(step,"/forceExpressions",None),const(None)),get(step,"/forceExpressions"),
             branch(compare("eq",get(step,"/forceRoots",None),const(None)),const(None),map_(get(step,"/forceRoots"),"root",at(var("lowered"),var("root")))))),
         ("potential",branch(compare("ne",get(motion,"/potentialExpression",None),const(None)),get(motion,"/potentialExpression"),
@@ -215,7 +217,11 @@ def realization_functions(namespace,plan,entries):
         forceExpressions=get(var("fields"),"/forceExpressions"),potentialExpression=var("potential"),coordinateUnits=map_(get(motion,"/bindings"),"binding",get(binding,"/unit")),
         inverseMass=get(motion,"/inverseMass"),massMatrix=var("metric"),stateScale=get(motion,"/stateScale"),forceScale=get(motion,"/forceScale"),
         forceUnits=get(motion,"/forceUnits"),
-        constraints=concat(var("constraints"),get(var("fields"),"/constraints")),controlReceipts=var("controls"),trajectory=get(motion,"/trajectory"),collisionGeometry=get(motion,"/collisionGeometry"),
+        constraints=bind([("all",concat(concat(var("constraints"),get(var("fields"),"/constraints")),var("action_constraints")))],
+            require(branch(compare("eq",length(var("action_constraints")),const(0)),const(True),
+                compare("le",length(var("all")),const(plan["spatial_profile"]["mechanical_limits"]["constraints"]))),
+                var("all"),"actual-native-mechanical-and-action-constraint-grant")),
+        controlReceipts=var("controls"),trajectory=get(motion,"/trajectory"),collisionGeometry=get(motion,"/collisionGeometry"),
         clock=record(start=var("previous_time"),end=time,units=const("s")))))
     schedule=fold(get(motion,"/steps"),"step",record(time=const({"numerator":0,"denominator":1}),steps=const([])),bind([
         ("definition",call("motion.step-definition",motion,step,get(var("acc"),"/time"),var("sources"),var("receiver"))),
@@ -293,6 +299,8 @@ def spatial_motion_program(namespace,plan,operations):
     functions.update(spatial_correction_functions(namespace,plan["operation"]))
     from .spatial_events_native import event_functions
     functions.update(event_functions(namespace,entries["spatial_events"]))
+    from .spatial_action_constraints_native import constraint_functions as action_constraint_functions
+    functions.update(action_constraint_functions())
     authored_materials=branch(compare("eq",var("prior"),const(None)),get(var("scene"),"/timeline/materialChannels",None),
         get(var("prior"),"/scene/timeline/materialChannels",None))
     functions["spatial.materials.select"]=function(["requested","prior","scene"],bind([("preserved",authored_materials)],
@@ -327,7 +335,8 @@ def spatial_motion_program(namespace,plan,operations):
         record(motion=var("motion"),solved=var("solved"),converged=and_(get(var("solved"),"/converged"),get(var("events"),"/complete",True)),
             eventAssessment=var("events"),admission=var("admission")))
     functions["motion.assess"] = function(["scene","motion","sources","eventRequirements","viewOverride"],bind([
-        ("admission",{"op":"attempt","value":call("motion.validate",var("scene"),var("motion"))}),
+        ("admission",{"op":"attempt","value":call("motion.validate",var("scene"),
+            call("spatial.action.bind-plan",var("motion"),var("eventRequirements")))}),
     ],branch(get(var("admission"),"/accepted"),assessed,
         record(motion=var("motion"),solved=const(None),converged=const(False),eventAssessment=const(None),admission=var("admission")))))
     inputs={"op":"input","path":""}

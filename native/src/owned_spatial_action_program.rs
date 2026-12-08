@@ -18,9 +18,16 @@ fn plan(value:&Value,maximum:usize)->Result<Plan<'_>>{
     Ok(Plan{actions,precedence})
 }
 fn window(action:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(usize,usize)>{
-    if !shape(action,&["id","kind","actor","target","window","distance"])||action["id"].as_str().is_none_or(str::is_empty)
+    if !(shape(action,&["id","kind","actor","target","window","distance"])||
+        shape(action,&["id","kind","actor","target","window","distance","solverConstraint"]))||action["id"].as_str().is_none_or(str::is_empty)
         ||!shape(&action["window"],&["start","end"])||!shape(&action["distance"],&["nearMetres","farMetres"]){
         return Err("E_TYPE: actual typed spatial action, bound material anchors and exact window".into());
+    }
+    if let Some(solver)=action.get("solverConstraint").filter(|v|!v.is_null()){
+        if !shape(solver,&["schema","marginMetres","residualScale"])||solver["schema"]!="asterion.spatial-distance-solver-authority/1"||
+            !matches!(action["kind"].as_str(),Some("hold"|"clear"))||super::real(&solver["marginMetres"])?<=0.||super::real(&solver["residualScale"])?<=0.{
+            return Err("E_TYPE: actual authorized hold or clear solver control".into());
+        }
     }
     let start=boundary(times,&action["window"]["start"],b,c)?;
     let end=boundary(times,&action["window"]["end"],b,c)?;

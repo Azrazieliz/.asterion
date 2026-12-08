@@ -26,6 +26,7 @@ class GeneratedSpatialFrontier(unittest.TestCase):
                     "collisionGeometry":{"scope":"fixture"},"receiverState":{"scope":"fixture"}}
         definitions = {
             "motion.validate":fn(["scene","motion"],V("motion")),
+            "spatial.action.bind-plan":fn(["motion","requirements"],V("motion")),
             "motion.prepare-receiver":fn(["scene","motion","sources"],C(prepared)),
             "motion.prepare-solve":fn(["scene","motion","sources"],C(None)),
              "motion.correction-proposal":fn(["scene","base","sources","search","iteration","eventRequirements"],C(None)),

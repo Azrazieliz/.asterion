@@ -1684,6 +1684,14 @@ continuation. No other branch is merged or changed.
   candidates back into the real correction search. Future source
   fixtures were not executed.
 
+- Signed native spatial action programs can now actually constrain
+  authorized hold/clear windows in the coupled E04 solver. Constraints
+  use the actual owned material face anchors, exact windows and a
+  positive geometric margin; independent action observation still
+  determines acceptance. These controls do not fabricate contact,
+  grips, forces or inferred motion in unsupported windows. Future
+  source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -1,0 +1,53 @@
+"""Future native action-equation qualification; strictly not executed code-only."""
+import unittest
+
+from asterion.knowledge_providers import Call, I, Program, R
+from asterion.owned.mechanical_contact_binding import binding_functions
+from asterion.owned.spatial_action_constraints_native import constraint_functions
+from test_knowledge_portable import PortableKnowledgeTests
+
+
+class SpatialActionConstraintSource(unittest.TestCase):
+    _seed = PortableKnowledgeTests._seed
+    _public = PortableKnowledgeTests._public
+    setUp = PortableKnowledgeTests.setUp
+    invoke = PortableKnowledgeTests.invoke
+    write_fixture = PortableKnowledgeTests.write_fixture
+
+    def test_exact_owned_window_drives_real_metric_constraint_with_signed_margin(self):
+        time = lambda n: {"numerator": n, "denominator": 1}
+        geometry = {"triangles": [{"source": {"component": name, "triangle": 0},
+                                    "vertices": [3*i+j for j in range(3)], "thickness":0}
+                                   for i,name in enumerate(("arm", "target"))], "vertices": [
+            {"position": [({"op":"coordinate","index":0} if i == 0 else {"op":"constant","value":0.}),
+                          {"op":"constant","value":float(j == 1)},{"op":"constant","value":float(j == 2)}]}
+            for i in range(2) for j in range(3)]}
+        anchor = lambda name: {"component":name,"triangle":0,"weights":[2,1,1],"denominator":4}
+        action={"id":"hold-within","kind":"hold","actor":anchor("arm"),"target":anchor("target"),
+                "distance":{"nearMetres":0.75,"farMetres":2.},
+                "window":{"start":time(1),"end":time(2)},
+                "solverConstraint":{"schema":"asterion.spatial-distance-solver-authority/1","marginMetres":0.25,"residualScale":1.}}
+        programs=[{"id":"pose-action-graph","schema":"asterion.spatial-anchor-action-program/1","actions":[action],"precedence":[]}]
+        program=Program(R(result=Call("spatial.action.step-constraints",I("/geometry"),I("/programs"),I("/left"),I("/right"))),
+                        {**binding_functions(),**constraint_functions()})
+        args={"geometry":geometry,"programs":programs,"left":time(1),"right":time(2)}
+        [constraint]=self.invoke(program,args,["result"])["result"]
+        assert constraint["kind"]=="nonnegative" and constraint["friction"] is None
+        def direct(node,position):
+            op=node["op"]
+            if op=="coordinate":
+                assert node["index"]==0
+                return position
+            if op=="constant":
+                return node["value"]
+            values=[direct(value,position) for value in node["args"]]
+            if op=="add":
+                return sum(values)
+            if op=="sub":
+                return values[0]-values[1]
+            assert op=="mul"
+            return values[0]*values[1]
+        assert direct(constraint["expression"],0.5)==0.
+        assert direct(constraint["expression"],0.25)>0.
+        assert direct(constraint["expression"],0.75)<0.
+        assert self.invoke(program,{**args,"left":time(0),"right":time(1)},["result"])["result"]==[]
