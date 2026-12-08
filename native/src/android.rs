@@ -64,7 +64,7 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_open0(
         let memory=path_memory.checked_add(opts_memory).ok_or("E_LIMIT: JNI open inputs")?;
         let work=path_work.checked_add(opts_work).ok_or("E_LIMIT: JNI open input conversion")?;
         let opening=crate::operative::Limits::default();
-        let admission=host::begin_abi_open()?;
+        let admission=host::begin_abi_admission()?;
         if memory>opening.memory_bytes.min(admission.memory_limit())||work>opening.work{
             return Err("E_RESOURCE_EXHAUSTED: JNI open conversion".into());
         }

@@ -183,3 +183,13 @@ The existing native scene stages now meter hierarchy and influences, rational cl
 ## ASRC-010: explicit shared C/JNI process memory grant
 
 The C ABI and NativePackage host may configure a real process memory grant before the first open. Admission covers ingress scratch, each live NativeSession ceiling, in-flight Host references after close, JNI copies and C results through exact ast_free. Configured mode rejects legacy packages that cannot participate. Unconfigured and direct Rust APIs do not claim a shared process budget. Future fixtures were authored only.
+
+## ASRC-010: stateless calls use the same configured host ledger
+
+The six actual standalone C entrypoints for construction, staging, publication, transactions, evolution and tasks now reserve from the same optional explicit process grant as live handles. Denied explicit ceilings fail before effect; implicit defaults use admitted remaining space. Successful or admitted diagnostic results retain their actual buffer allowance until ast_free. Registered calls are not double-charged. Direct Rust and unconfigured legacy paths remain separate.
+
+## Current closure boundary
+
+ASRC-011 is addressed in the authorized source scope: the existing owner-bound journal implements exact prepare retention, independent authenticated participant votes and addressed common decision delivery, replay after interruption, explicit current versus historical resolution, revocation checks before first commit, guarded rollback from the exact current revision, and independent future cross-owner fault fixtures. No signed transaction was actually executed in this code-only phase. Independent process-crash/restart and on-device qualification remain deferred.
+
+ASRC-010 is not marked closed. The C/JNI entry can take a trusted process grant before first open; live handles and the standalone C operations then share it. The direct Rust interface still uses its own admission, and unconfigured legacy handles have no common process ceiling. Vendor-private Vulkan/HTP heap and actual cycles are not exposed by the vendor APIs being used; Android SQLite VFS physical block usage and opaque decoder scratch must not be presented as measured by an estimate. Dedicated source fixtures remain unexecuted. The owner directed a hard stop before WP03; it has not started.

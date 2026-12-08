@@ -83,7 +83,7 @@ struct ProcessGate{capacity:Option<Arc<ProcessCapacity>>,started:bool}
 impl ProcessGate{
     fn configure(&mut self,maximum:u64)->Result<()>{
         if maximum==0{return Err("E_TYPE: positive native host process memory grant required".into());}
-        if self.started||self.capacity.is_some(){return Err("E_CONFLICT: host process grant must be configured once before the first ABI open".into());}
+        if self.started||self.capacity.is_some(){return Err("E_CONFLICT: host process grant must be configured once before the first ABI open or standalone call".into());}
         self.capacity=Some(Arc::new(ProcessCapacity{maximum,held:AtomicU64::new(0)}));Ok(())
     }
     fn start(&mut self)->Option<Arc<ProcessCapacity>>{self.started=true;self.capacity.clone()}
@@ -93,14 +93,14 @@ fn process_gate()->&'static Mutex<ProcessGate>{PROCESS_GATE.get_or_init(Default:
 pub(crate) fn configure_process_memory(maximum:u64)->Result<()>{
     process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.configure(maximum)
 }
-pub(crate) struct OpeningAdmission(Option<ProcessReservation>);
-impl OpeningAdmission{
+pub(crate) struct AbiAdmission(Option<ProcessReservation>);
+impl AbiAdmission{
     pub(crate) fn memory_limit(&self)->u64{self.0.as_ref().map_or(u64::MAX,|lease|lease.bytes)}
 }
-pub(crate) fn begin_abi_open()->Result<OpeningAdmission>{
+pub(crate) fn begin_abi_admission()->Result<AbiAdmission>{
     let capacity=process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.start();
     let allowance=crate::operative::Limits::default().memory_bytes;
-    Ok(OpeningAdmission(capacity.map(|capacity|ProcessReservation::begin(capacity,allowance)).transpose()?))
+    Ok(AbiAdmission(capacity.map(|capacity|ProcessReservation::begin(capacity,allowance)).transpose()?))
 }
 pub(crate) struct WireHandle{id:u64,process_memory:Option<Arc<ProcessReservation>>,delivered:bool}
 impl WireHandle{
@@ -175,7 +175,7 @@ fn open_scoped(path:&str,options:&Value,mut opening:Option<(&mut crate::operativ
 /// trusted neutral open. This leaves the legacy package reader contractual
 /// behavior unchanged and does not treat it as native metered I/O.
 pub(crate) fn open_wire(explicit_path:Option<&str>,bytes:&[u8],source_memory:u64,transfer_work:u64,
-    mut admission:OpeningAdmission)->Result<WireHandle>{
+    mut admission:AbiAdmission)->Result<WireHandle>{
     let cancel=AtomicBool::new(false);
     let mut parse=crate::operative::Limits::default();
     parse.memory_bytes=parse.memory_bytes.min(admission.memory_limit()).checked_sub(source_memory)
@@ -603,12 +603,49 @@ fn guard_reply(f:impl FnOnce()->Result<EncodedReply>)->AstBuffer{
         Err(_)=>buffer(b"E_INTERNAL: panic".to_vec(),1),
     }
 }
-fn guard(f:impl FnOnce()->Result<Vec<u8>>)->AstBuffer {
-    match catch_unwind(AssertUnwindSafe(f)) {
-        Ok(Ok(b)) => buffer(b, 0),
-        Ok(Err(e)) => buffer(e.to_string().into_bytes(), 1),
-        Err(_) => buffer(b"E_INTERNAL: panic".to_vec(), 1),
+fn no_error_buffer()->AstBuffer{AstBuffer{data:std::ptr::null_mut(),len:0,status:1}}
+fn bounded_wire_error(message:&dyn std::fmt::Display,limit:usize)->Result<Vec<u8>>{
+    use std::fmt::Write;
+    struct Text{bytes:Vec<u8>,limit:usize}
+    impl Write for Text{
+        fn write_str(&mut self,text:&str)->std::fmt::Result{
+            let mut size=text.len().min(self.limit-self.bytes.len());
+            while !text.is_char_boundary(size){size-=1;}
+            self.bytes.extend_from_slice(&text.as_bytes()[..size]);
+            if size==text.len(){Ok(())}else{Err(std::fmt::Error)}
+        }
     }
+    let mut bytes=Vec::new();bytes.try_reserve_exact(limit)?;
+    if bytes.capacity()>limit{return Err("E_RESOURCE_EXHAUSTED: actual host error buffer capacity".into());}
+    let mut text=Text{bytes,limit};let _=write!(&mut text,"{message}");Ok(text.bytes)
+}
+fn finish_standalone_reply(bytes:Vec<u8>,status:i32,admission:AbiAdmission)->AstBuffer{
+    if bytes.is_empty()&&status!=0{return no_error_buffer();}
+    let held=if let Some(mut lease)=admission.0{
+        let Some(retained)=(bytes.capacity()as u64).checked_add(PROCESS_CONTROL_BYTES) else{return no_error_buffer();};
+        if retained>lease.bytes||lease.resize(retained).is_err(){return no_error_buffer();}
+        Some(Box::new(lease) as Box<dyn Send>)
+    }else{None};
+    buffer_reply(EncodedReply{bytes,held},status)
+}
+fn guard_standalone(f:impl FnOnce(&mut AbiAdmission)->Result<Vec<u8>>)->AstBuffer{
+    let result=catch_unwind(AssertUnwindSafe(||{
+        let mut admission=match begin_abi_admission(){Ok(grant)=>grant,Err(_)=>return no_error_buffer()};
+        let error=match catch_unwind(AssertUnwindSafe(||f(&mut admission))){
+            Ok(Ok(bytes))=>return finish_standalone_reply(bytes,0,admission),
+            Ok(Err(error))=>Some(error),Err(_)=>None,
+        };
+        let standard="E_INTERNAL: panic";
+        let message:&dyn std::fmt::Display=match &error{Some(error)=>error,None=>&standard};
+        let bytes=if admission.0.is_none(){message.to_string().into_bytes()}else{
+            let bound=admission.memory_limit().saturating_sub(PROCESS_CONTROL_BYTES).min(PROCESS_CONTROL_BYTES);
+            let Ok(bytes)=bounded_wire_error(message,bound as usize) else{return no_error_buffer()};
+            bytes
+        };
+        drop(error);
+        finish_standalone_reply(bytes,1,admission)
+    }));
+    match result{Ok(reply)=>reply,Err(_)=>no_error_buffer()}
 }
 unsafe fn input<'a>(data: *const u8, len: usize) -> Result<&'a str> {
     if len > 4 << 20 || data.is_null() {
@@ -631,7 +668,7 @@ pub extern "C" fn ast_configure_process_memory(maximum_bytes:u64)->i32{
 #[no_mangle]
 pub unsafe extern "C" fn ast_open(data: *const u8, len: usize) -> AstBuffer {
     let result=catch_unwind(AssertUnwindSafe(||->Result<AstBuffer>{
-        let admission=begin_abi_open()?;
+        let admission=begin_abi_admission()?;
         let opened=open_wire(None,input(data,len)?.as_bytes(),0,0,admission)?;
         let bytes=serde_json::to_vec(&json!({"handle":opened.id}))?;
         let held=hold_process_reply(&opened.process_memory,None);
@@ -814,29 +851,35 @@ fn completed_wire(q:&Value,result:&Value,effect:Option<WireEffect>,output_worksp
         }
     }
 }
-fn standalone_reply(bytes:&[u8],classify:impl FnOnce(&Value)->Option<WireEffect>,
+fn standalone_reply(bytes:&[u8],admission:&mut AbiAdmission,classify:impl FnOnce(&Value)->Option<WireEffect>,
     invoke:impl FnOnce(&mut Value,&AtomicBool,&mut crate::operative::Budget<'_>)->Result<Value>,
 )->Result<Vec<u8>>{
     use serde::Deserialize;
     let cancel=AtomicBool::new(false);
-    let(mut q,parser_work)=parse_json_metered(bytes,crate::operative::Limits::default(),&cancel)?;
+    let mut parser_limits=crate::operative::Limits::default();
+    parser_limits.memory_bytes=parser_limits.memory_bytes.min(admission.memory_limit());
+    let(mut q,parser_work)=parse_json_metered(bytes,parser_limits,&cancel)?;
     q.as_object().ok_or("E_TYPE: standalone host operation envelope")?;
     let effect=classify(&q);
-    let limits=q.get("budget").map(crate::operative::Limits::deserialize).transpose()?.unwrap_or_default();
+    let mut limits=q.get("budget").map(crate::operative::Limits::deserialize).transpose()?.unwrap_or_default();
+    // With no explicit operation budget, fit the existing default to the
+    // currently free shared space. Explicit declarations remain exact caps.
+    if q.get("budget").is_none(){limits.memory_bytes=limits.memory_bytes.min(admission.memory_limit());}
     let input=crate::native_program::value_bytes(&q,limits.memory_bytes,0)?;
     let wire=bytes.len()as u64;
     let mut budget=crate::operative::Budget::new(limits.clone(),&cancel);
     let(reply_work,output)=reply_work_grant(limits.work,parser_work,limits.output_bytes)?;
     let reserved=completion_room(output,limits.memory_bytes,effect)?;
-    let mut reserve=Vec::new();
-    if reserved!=0{reserve.try_reserve_exact(COMPLETION_WIRE as usize)?;}
     budget.charge(parser_work.checked_add(reply_work).ok_or("E_LIMIT: standalone host wire work")?,0)?;
     // Input stays live until even the fallback is assembled from the real
     // effect's returned identity; the fixed wire buffer is also still live.
     let output_workspace=limits.memory_bytes.checked_sub(wire).and_then(|n|n.checked_sub(input))
-        .and_then(|n|n.checked_sub(4096)).ok_or("E_RESOURCE_EXHAUSTED: standalone input and response scratch")?;
+        .and_then(|n|n.checked_sub(PROCESS_CONTROL_BYTES)).ok_or("E_RESOURCE_EXHAUSTED: standalone input and response scratch")?;
+    if let Some(lease)=&mut admission.0{lease.resize(limits.memory_bytes)?;}
     let available=output_workspace.checked_sub(reserved).filter(|n|*n>=65536)
         .ok_or("E_RESOURCE_EXHAUSTED: standalone input and native workspace")?;
+    let mut reserve=Vec::new();
+    if reserved!=0{reserve.try_reserve_exact(COMPLETION_WIRE as usize)?;}
     let result=budget.with_memory_cap(available,|b|invoke(&mut q,&cancel,b))?;
     completed_wire(&q,&result,effect,output_workspace,output,&cancel,reserve)
 }
@@ -862,20 +905,20 @@ unsafe fn standalone_bytes<'a>(data:*const u8,len:usize)->Result<&'a[u8]>{
 /// import or an operation available through a foreign native clip.
 #[no_mangle]
 pub unsafe extern "C" fn ast_construct(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::Construct),|q,cancel,b|crate::native_construct::construct_standalone_metered(q,cancel,b)))
+    guard_standalone(|admission|standalone_reply(standalone_bytes(data,len)?,admission,|_|Some(WireEffect::Construct),|q,cancel,b|crate::native_construct::construct_standalone_metered(q,cancel,b)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_stage_candidate(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::StageCandidate),|q,cancel,b|crate::native_construct::stage_candidate_standalone_metered(q,cancel,b)))
+    guard_standalone(|admission|standalone_reply(standalone_bytes(data,len)?,admission,|_|Some(WireEffect::StageCandidate),|q,cancel,b|crate::native_construct::stage_candidate_standalone_metered(q,cancel,b)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_publish_candidate(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::PublishCandidate),|q,cancel,b|crate::native_construct::publish_candidate_standalone_metered(q,cancel,b)))
+    guard_standalone(|admission|standalone_reply(standalone_bytes(data,len)?,admission,|_|Some(WireEffect::PublishCandidate),|q,cancel,b|crate::native_construct::publish_candidate_standalone_metered(q,cancel,b)))
 }
 /// A host-authorized publication journal is separate from all file mechanisms.
 #[no_mangle]
 pub unsafe extern "C" fn ast_transaction(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,WireEffect::journal,|q,cancel,b|run_standalone(q,cancel,b,crate::native_transactions::request)))
+    guard_standalone(|admission|standalone_reply(standalone_bytes(data,len)?,admission,WireEffect::journal,|q,cancel,b|run_standalone(q,cancel,b,crate::native_transactions::request)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,h:u32)->AstBuffer{
@@ -883,13 +926,13 @@ pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_evolution(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,WireEffect::evolution,|q,cancel,b|run_standalone(q,cancel,b,crate::native_evolution::request_standalone)))
+    guard_standalone(|admission|standalone_reply(standalone_bytes(data,len)?,admission,WireEffect::evolution,|q,cancel,b|run_standalone(q,cancel,b,crate::native_evolution::request_standalone)))
 }
 /// Durable task control is a host capability. A task's file-owned stages run
 /// only through an explicitly authorized live session, never this entry point.
 #[no_mangle]
 pub unsafe extern "C" fn ast_task(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,WireEffect::task,|q,cancel,b|run_standalone(q,cancel,b,crate::native_tasks::request_standalone)))
+    guard_standalone(|admission|standalone_reply(standalone_bytes(data,len)?,admission,WireEffect::task,|q,cancel,b|run_standalone(q,cancel,b,crate::native_tasks::request_standalone)))
 }
 #[no_mangle]
 pub extern "C" fn ast_frame(id: u64, w: u32, h: u32) -> AstBuffer {
@@ -985,7 +1028,7 @@ mod deferred_control_admission_tests{
         use serde::Deserialize;
         let request=serde_json::to_vec(&json!({"budget":{"work":10000,"read_bytes":10000,
             "output_bytes":80,"memory_bytes":1000000,"depth":64,"branches":10}}))?;
-        let reply=standalone_reply(&request,|_|None,|q,cancel,b|{
+        let reply=standalone_reply(&request,&mut AbiAdmission(None),|_|None,|q,cancel,b|{
             let used=b.work;assert!(used>0);
             b.charge(0,11)?;
             run_standalone(q,cancel,b,|q,_|{
@@ -996,7 +1039,7 @@ mod deferred_control_admission_tests{
             })
         })?;
         assert_eq!(serde_json::from_slice::<Value>(&reply)?["complete"],true);
-        let oversized=standalone_reply(&request,|_|None,|_,_,_|Ok(json!({"text":".".repeat(80)})));
+        let oversized=standalone_reply(&request,&mut AbiAdmission(None),|_|None,|_,_,_|Ok(json!({"text":".".repeat(80)})));
         assert!(oversized.is_err());
         Ok(())
     }
@@ -1070,6 +1113,38 @@ mod deferred_control_admission_tests{
     }
 
     #[test]
+    fn stateless_c_reply_turns_peak_reservation_into_exact_retained_reservation()->Result<()>{
+        let mut gate=ProcessGate::default();gate.configure(2<<20)?;
+        let capacity=gate.start().ok_or("admitted capacity")?;
+        let existing=ProcessReservation::begin(capacity.clone(),1<<20)?;
+        let mut admission=AbiAdmission(Some(ProcessReservation::begin(capacity.clone(),2<<20)?));
+        assert_eq!(admission.memory_limit(),1<<20);
+        let mut excessive=crate::operative::Limits::default();excessive.memory_bytes=(1<<20)+1;
+        let explicit=serde_json::to_vec(&json!({"budget":excessive}))?;
+        let denied=standalone_reply(&explicit,&mut admission,|_|None,|_,_,_|panic!("dispatch without process room"));
+        assert!(denied.is_err());
+        let reply=standalone_reply(b"{\"operation\":\"inspect\"}",&mut admission,|_|None,|_,_,budget|{
+            assert!(budget.limits.memory_bytes < 1<<20);
+            Ok(json!({"ok":true}))
+        })?;
+        let retained=reply.capacity()as u64+PROCESS_CONTROL_BYTES;
+        let wire=finish_standalone_reply(reply,0,admission);
+        assert_eq!(wire.status,0);assert_eq!(capacity.held.load(Ordering::Acquire),(1<<20)+retained);
+        unsafe{ast_free(wire.data.cast(),wire.len)};
+        assert_eq!(capacity.held.load(Ordering::Acquire),1<<20);
+        drop(existing);assert_eq!(capacity.held.load(Ordering::Acquire),0);
+        Ok(())
+    }
+
+    #[test]
+    fn stateless_error_buffer_is_bounded_and_utf8()->Result<()>{
+        let bytes=bounded_wire_error(&"éééé",5)?;
+        assert_eq!(std::str::from_utf8(&bytes)?,"éé");
+        assert!(bytes.capacity()<=5);
+        Ok(())
+    }
+
+    #[test]
     fn process_open_failure_releases_transient_without_authorizing_legacy_creation()->Result<()>{
         let mut gate=ProcessGate::default();gate.configure(2<<20)?;
         let capacity=gate.start().ok_or("admitted capacity")?;
@@ -1080,7 +1155,7 @@ mod deferred_control_admission_tests{
         let directory=tempfile::tempdir()?;
         let path=directory.path().join("not-created.astk");
         let target=path.to_str().ok_or("fixture UTF-8 path")?;
-        let result=open_wire(Some(target),&serde_json::to_vec(&options)?,0,0,OpeningAdmission(Some(initial)));
+        let result=open_wire(Some(target),&serde_json::to_vec(&options)?,0,0,AbiAdmission(Some(initial)));
         assert!(result.err().ok_or("expected trusted legacy boundary refusal")?.to_string().contains("legacy creation"));
         assert!(!path.exists());assert_eq!(capacity.held.load(Ordering::Acquire),0);
         let mut unconfigured=ProcessGate::default();assert!(unconfigured.start().is_none());
@@ -1092,7 +1167,7 @@ mod deferred_control_admission_tests{
     fn native_wire_open_cannot_reuse_the_ingress_work_grant()->Result<()>{
         let bad=serde_json::to_vec(&json!({"budget":{"work":1,"read_bytes":10000,
             "output_bytes":1024,"memory_bytes":1000000,"depth":64,"branches":10}}))?;
-        let refused=open_wire(Some("unopened-fixture-path"),&bad,4096,7,OpeningAdmission(None)).err().ok_or("expected opening refusal")?;
+        let refused=open_wire(Some("unopened-fixture-path"),&bad,4096,7,AbiAdmission(None)).err().ok_or("expected opening refusal")?;
         assert!(refused.to_string().contains("E_RESOURCE_EXHAUSTED"));
         Ok(())
     }

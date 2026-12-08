@@ -14,9 +14,9 @@ public final class NativePackage implements Closeable {
     private volatile NexusCorpusClient nexusLibrary;
     private volatile NexusLibraryPort nexusPort;
     /** Trusted embedding application only: set one positive shared native
-     * session grant before the first ABI open attempt. Existing per-package
-     * budgets still apply. Legacy opens/creation are unavailable in this
-     * mode; stateless tools and other host allocations are outside the grant. */
+     * grant before the first ABI package open or standalone C invocation.
+     * Existing per-package budgets still apply. Legacy opens/creation are
+     * unavailable in this mode; unrelated host allocations are not covered. */
     public static void configureProcessMemory(long maximumBytes)throws IOException{
         if(maximumBytes<=0)throw new IOException("E_TYPE: positive native host process memory grant required");
         configureProcessMemory0(maximumBytes);

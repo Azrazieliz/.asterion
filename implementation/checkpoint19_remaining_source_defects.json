@@ -75,19 +75,6 @@
       "runtime_verified": false
     },
     {
-      "id": "ASRC-011",
-      "scope": "shared",
-      "defect": "Complete all applicable multi-authority staged-edit/coordinator/common-vector/revocation/rollback recovery paths and independent fault fixtures, without equating a source-only static route with executed consistency.",
-      "paths": [
-        "native/src/native_edit.rs",
-        "native/src/native_transactions.rs",
-        "native/src/operative/transactions.rs"
-      ],
-      "state": "open",
-      "source_complete": false,
-      "runtime_verified": false
-    },
-    {
       "id": "ASRC-012",
       "scope": "K01/K02/E06/E07/E09",
       "defect": "Complete outstanding mechanism induction, decomposition and general semantic/artistic/linguistic acquisition mechanisms identified in individual requirement and Annex source_audit records. Do not equate existing provider declarations or learned topology with acquired competence. Explicit independently operational K01 body extraction/actual region paint and acquired E03 joint-envelope/cross-component deformation checks are being completed next.",
@@ -241,6 +228,21 @@
       "source_complete": true,
       "runtime_verified": false,
       "connected_source_change": "C19-FINAL-21"
+    },
+    {
+      "id": "ASRC-011",
+      "scope": "shared",
+      "defect": "Complete all applicable multi-authority staged-edit/coordinator/common-vector/revocation/rollback recovery paths and independent fault fixtures, without equating a source-only static route with executed consistency.",
+      "paths": [
+        "native/src/native_edit.rs",
+        "native/src/native_transactions.rs",
+        "native/src/operative/transactions.rs",
+        "native/tests/checkpoint19_transactions.rs"
+      ],
+      "state": "bounded-source-defect-addressed-unexecuted",
+      "source_complete": true,
+      "runtime_verified": false,
+      "repair": "Durable common decisions require exact independently attested prepares and addressed signed delivery. Existing journals preserve retained preparation before voting, actual interruption/completion state and exact historical vectors. First commit revalidates live authority; rollback is a newly signed child, not a head rewind. Added independent two-owner future fixtures covering forged recipient/owner, partial visibility, offline replay, revoked authority and retained common history."
     }
   ],
   "wp01": {
@@ -321,8 +323,9 @@
     "boundedOriginalZipDirectory": "The exact retained descriptor is checked for its single-disk ZIP/ZIP64 directory extent and admitted directory scratch before Java constructs an index; original file bytes, member and directory grants are distinct."
   },
   "wp02": {
-    "state": "source-in-progress",
-    "sourceCheckpointParent": "4462df3833a41b0fd47132a470280a260030ccb4",
+    "state": "asrc011-source-complete-asrc010-open",
+    "sourceCheckpointParent": "befead809474f3d6805c678720f1f5880762df9b",
+    "standaloneProcessGrant": "Configured process mode includes standalone C dispatch and escaped bytes.",
     "processHostMemoryGrant": "Trusted host opts into one aggregate ledger spanning live native handles and escaped outputs.",
     "authoredTimelineWork": "Authored timelines, cloth and coordinate paths meter admitted stages before work.",
     "androidRollbackBudget": "Metadata transactions admit main database and rollback extents before writes.",
@@ -366,6 +369,8 @@
     "registrationOverlap": "Independent file registration admits request options, the actual target and retained closure concurrently; trust-union allocation and policy/reply workspace use the remaining task and live host grant. Cancellation releases scoped memory, not already charged work, reads or signing. This is a bounded ASRC-010 source slice.",
     "editPublicationRecovery": "Native edits now distinguish a durable local candidate awaiting exact common-vector confirmation from an authoritative commit that merely needs a fresh session. Retain the exact candidate and deterministic transaction ID when common outcome is unknown, without claiming rollback or retrying the write. ASRC-011 remains open.",
     "stagedEditMemory": "Private validation and authoritative publication now reserve held snapshots and writer workspaces before nested verification, indexing, structural decoding, signing and closure work. Scoped ceilings unwind on success or error without refunding resource counters. ASRC-010 and ASRC-011 remain open; no qualification ran.",
-    "continuation": "implementation/checkpoint19_wp02_continuation.md"
+    "continuation": "implementation/checkpoint19_wp02_continuation.md",
+    "transactionSourceClosure": "ASRC-011 Asterion source is closed after authenticated cross-owner prepare/delivery/replay, exact current and historical common vectors, revocation before first commit, newly signed rollback, and future independent cross-owner fault fixtures. No transport/device/transaction execution qualification ran.",
+    "remainingASRC010": "Configured C/JNI handles and six stateless C operations now share an explicit process grant. The direct Rust API still does not participate in that process-wide ledger; unconfigured legacy openings are only per-handle. Vendor-private Vulkan/QNN heaps/cycles, SQLite VFS physical/block allocation and decoder-internal scratch are not directly measured. Do not equate admitted conservative workspace with physical acceptance."
   }
 }

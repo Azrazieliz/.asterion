@@ -7,11 +7,12 @@ extern "C" {
 #endif
 typedef struct { uint8_t *data; size_t len; int32_t status; } AstBuffer;
 uint32_t ast_abi_version(void);
-/* Optional trusted host grant shared by native C/JNI package handles and
- * their ABI transfers. Call once before the first ABI open attempt. Zero
- * means success. Existing per-handle limits still apply. Configured mode
- * rejects legacy opens/creation; stateless calls and other host memory
- * are outside this grant. */
+/* Optional trusted host grant shared by native C/JNI package handles, C
+ * standalone operations, and their ABI transfers. Call once before either
+ * first use. Zero means success. Existing scoped limits still apply.
+ * Configured mode rejects legacy opens/creation. On exhausted capacity a
+ * rejected standalone call may return nonzero status and no error buffer.
+ * Direct Rust APIs and other host memory are outside this grant. */
 int32_t ast_configure_process_memory(uint64_t maximum_bytes);
 AstBuffer ast_open(const uint8_t *options_json, size_t length);
 AstBuffer ast_request(uint64_t handle, const uint8_t *request_json, size_t length);
