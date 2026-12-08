@@ -93,6 +93,18 @@ fn retain_original_methodology_root(native:&mut Value,work:&Work,evidence:&Value
 /// The actual staged law, not its producer declaration, is bound to the
 /// independently frozen observation plan before materialization. A missing
 /// independent task cannot be bypassed by claiming successful induction.
+fn induced_field<'a>(body:&'a Value,path:&str)->Result<&'a Value>{
+    let mut node=body;
+    for segment in path.strip_prefix('/').ok_or("E_INTEGRITY: discovered output pointer")?.split('/'){
+        let key=segment.replace("~1","/").replace("~0","~");
+        node=match node["op"].as_str(){
+            Some("record")=>node["fields"].get(&key),
+            Some("array")=>node["items"].get(key.parse::<usize>()?),
+            _=>None,
+        }.ok_or("E_INTEGRITY: assembled candidate omitted a discovered field")?;
+    }
+    Ok(node)
+}
 fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let derivative=&state["request"]["derivative"];
     let mut expected=BTreeMap::<String,BTreeSet<String>>::new();
@@ -123,6 +135,26 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
             witness["constructionReplays"].as_array().is_none_or(Vec::is_empty){
             return Err("E_INTEGRITY: induced law does not bind actual portable program, evidence and construction replay".into());
         }
+        let retained=&state["mechanismSearch"]["entries"][identity]["checkpoint"];
+        if !retained.is_null(){
+            if retained["state"]!="ready"||retained["sourceRoots"]!=json!(roots)||
+                witness["searchCheckpointDigest"]!=operative::digest("native-mechanism-search-checkpoint/1",retained)?||
+                witness["searchScope"]!=retained["scope"]{
+                return Err("E_INTEGRITY: assembled mechanism does not bind the actual signed search frontier".into());
+            }
+            let rows=retained["completed"].as_array().ok_or("E_INTEGRITY: retained discovered fields")?;
+            if witness["measurements"]!=json!(rows.iter().map(|row|&row["witness"]).collect::<Vec<_>>()){
+                return Err("E_INTEGRITY: assembled law changed the retained search observations".into());
+            }
+            for row in rows{
+                b.branch()?;
+                if induced_field(&payload["body"],operative::field(row,"path")?)?!=&row["body"]{
+                    return Err("E_INTEGRITY: actual emitted mechanism changed a discovered native term".into());
+                }
+            }
+        }else if !witness["searchCheckpointDigest"].is_null(){
+            return Err("E_INTEGRITY: constructed program names an unretained discovery checkpoint".into());
+        }
         let exports=native["exports"].as_object().ok_or("E_INCOMPLETE: actual native exports")?;
         let tasks=state["plan"]["tasks"].as_array().ok_or("E_EVALUATION: actual frozen independent tasks")?;
         let exercise=tasks.iter().find(|task|task["operation"].as_str().and_then(|op|exports.get(op)).is_some_and(|export|export["object"]==mechanism))
@@ -134,6 +166,121 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
 }
 
 impl NativeSession{
+    // One output field of one observed mechanism per ordinary signed Creator
+    // activation. Only actual enrolled E09 computation proposes a law.
+    // The host binds the immutable evidence and retains the returned prefix;
+    // neither the RPC caller nor the construction decoder supplies a resume
+    // program. Completed prefixes are not fitted again after interruption.
+    fn creator_discover(&self,profile:&Value,constructor:&str,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Option<Value>>{
+        let derivative=operative::field(&state["request"],"derivative")?.to_owned();
+        let mut scopes=BTreeMap::<String,Value>::new();
+        for row in state["sourceEvidence"].as_array().ok_or("E_EVIDENCE: exact Creator discovery sources")?{
+            b.charge(1,0)?;
+            let package=&row["native"]["payload"]["mechanismEvidence"];
+            if row["epistemic"]!="retained-signed-native-source"||package["schema"]!="asterion.mechanism-observation/1"||package["derivative"]!=derivative{continue;}
+            let identity=operative::field(package,"mechanism")?;
+            let scope=json!({"contract":package["contract"],"inputs":package["inputs"],"outputs":package["outputs"]});
+            if scopes.get(identity).is_some_and(|prior|prior!=&scope){return Err("E_EVIDENCE: conflicting mechanism observation declarations".into());}
+            scopes.insert(identity.to_owned(),scope);
+        }
+        if scopes.is_empty(){return Ok(Some(Value::Null));}
+        if state["plan"]["obligations"].as_array().is_none_or(|rows|!rows.iter().any(|r|r=="induced_mechanism_operativity")){
+            return Err("E_PENDING: discovered operative Knowledge requires a frozen independent review obligation".into());
+        }
+        let Some(operation)=profile["payload"]["data"]["mechanismDiscoveryOperation"].as_str()else{
+            // Historical E09 packages retain their existing atomic behavior.
+            // They do not gain resumability merely from a newer runtime.
+            state["mechanismSearch"]=json!({"state":"legacy-atomic","sourceRevision":self.source.revision(),"entries":{}});
+            return Ok(Some(Value::Null));
+        };
+        let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual E09 discovery export")?;
+        if export.object.namespace.to_string()!=self.source.namespace(){return Err("E_AUTHORITY: discovery export must belong to this E09".into());}
+        let mechanism=self.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual E09 discovery body")?;
+        let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+        if !contract.effects.is_empty()||!contract.inputs.contains_key("request")||!contract.outputs.contains_key("discovery"){
+            return Err("E_PERMISSION: actual pure owned discovery contract required".into());
+        }
+        let constructor_export=self.source.reader.manifest().manifest.exports.get(constructor).ok_or("E_INCOMPLETE: actual full-file constructor")?;
+        let constructor_record=self.source.record("mechanisms",&constructor_export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual full-file constructor body")?;
+        if constructor_record["payload"]["contract"]["inputs"].get("inductionCheckpoints").is_none(){
+            return Err("E_INCOMPLETE: actual full-file compiler does not consume its owned durable discovery continuation".into());
+        }
+        if state["mechanismSearch"].is_null()||state["mechanismSearch"]["state"]=="legacy-atomic"{
+            state["mechanismSearch"]=json!({"schema":"asterion.creator-mechanism-search/1","operation":operation,
+                "sourceRevision":self.source.revision(),"state":"searching","entries":{},"mechanismCount":scopes.len()});
+        }
+        if state["mechanismSearch"]["sourceRevision"]!=self.source.revision()||state["mechanismSearch"]["operation"]!=operation||
+            state["mechanismSearch"]["mechanismCount"]!=scopes.len(){
+            return Err("E_REBASE_REQUIRED: actual E09 discovery producer or scope changed".into());
+        }
+        for (identity,scope) in &scopes{
+            b.branch()?;
+            let previous=state["mechanismSearch"]["entries"][identity]["checkpoint"].clone();
+            if previous["state"]=="ready"{continue;}
+            let evidence=state["sourceEvidence"].as_array().ok_or("E_EVIDENCE: mechanism discovery originals")?.iter().filter(|row|{
+                let p=&row["native"]["payload"]["mechanismEvidence"];
+                row["epistemic"]=="retained-signed-native-source"&&p["schema"]=="asterion.mechanism-observation/1"&&p["derivative"]==derivative&&p["mechanism"]==identity.as_str()
+            }).cloned().collect::<Vec<_>>();
+            let roots=evidence.iter().map(|row|operative::field(row,"root").map(str::to_owned)).collect::<Result<BTreeSet<_>>>()?;
+            let input=json!({"evidence":evidence,"mechanism":identity,"derivative":derivative,"contract":scope["contract"],
+                "search":{"operation":"advance","checkpoint":previous}});
+            let reserve=crate::native_program::value_bytes(&input,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual discovery input retention")?;
+            let _input=self.reserve_external(reserve)?;
+            let result=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),
+                "seed":state["request"]["seed"],"inputs":{"request":input}}),b,cancel.clone())?;
+            self.check_output_retention(&result["dependencies"],"export",cancel)?;
+            let discovery=&result["result"]["discovery"];let checkpoint=&discovery["checkpoint"];
+            let count=scope["outputs"].as_array().ok_or("E_EVIDENCE: measured output fields")?.len();
+            if discovery["schema"]!="asterion.mechanism-discovery-result/1"||discovery["canonicalWrite"]!=false||
+                discovery["independentlyAccepted"]!=false||checkpoint["schema"]!="asterion.mechanism-search/1"||
+                checkpoint["mechanism"]!=identity.as_str()||checkpoint["derivative"]!=derivative||checkpoint["sourceRoots"]!=json!(roots)||
+                checkpoint["fieldCount"]!=count||checkpoint["independentlyAccepted"]!=false||checkpoint["canonicalWrite"]!=false||
+                !result["receipt"].is_object(){
+                return Err("E_INTEGRITY: actual E09 discovery result changed its observed scope".into());
+            }
+            Digest::from_str(operative::field(checkpoint,"scope")?)?;
+            let old=previous["completed"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let new=checkpoint["completed"].as_array().ok_or("E_INTEGRITY: actual discovery frontier")?;
+            let failed=discovery["state"]=="unidentified";
+            if (!previous.is_null()&&previous["scope"]!=checkpoint["scope"])||new.get(..old.len())!=Some(old)||
+                new.len()!=old.len()+usize::from(!failed)||new.len()>count||checkpoint["nextField"]!=new.len()||
+                checkpoint["state"]!=if new.len()==count{"ready"}else{"searching"}||
+                (!failed&&discovery["state"]!=checkpoint["state"]){
+                return Err("E_INTEGRITY: actual discovery activation changed or skipped a retained field".into());
+            }
+            let prior_digest=if previous.is_null(){Value::Null}else{json!(operative::digest("native-mechanism-search-checkpoint/1",&previous)?)};
+            let checkpoint_digest=operative::digest("native-mechanism-search-checkpoint/1",checkpoint)?;
+            let receipt=json!({"mechanism":identity,"previousCheckpoint":prior_digest,"checkpoint":checkpoint_digest,
+                "completedFields":new.len(),"outcome":discovery["state"],"invocation":result["receipt"],
+                "resultDigest":operative::digest("native-creator-discovery-result",discovery)?});
+            let entries=state["mechanismSearch"]["entries"].as_object_mut().ok_or("E_INTEGRITY: durable discovery catalog")?;
+            let entry=entries.entry(identity.clone()).or_insert_with(||json!({"receipts":[]}));
+            entry["checkpoint"]=checkpoint.clone();
+            entry["failure"]=discovery["failure"].clone();
+            entry["receipts"].as_array_mut().ok_or("E_INTEGRITY: durable discovery receipts")?.push(receipt.clone());
+            state["discoveryOperation"]=json!(operation);state["discoveryReceipt"]=receipt;
+            if failed{
+                state["mechanismSearch"]["state"]=json!("unidentified");
+                state["phase"]=json!("rejected");
+                state["pending"]=json!({"reason":"actual measured discovery did not identify this field; retain the completed frontier for evidence-guided revision",
+                    "mechanism":identity,"failure":discovery["failure"],"checkpoint":checkpoint_digest,
+                    "independentlyAccepted":false});
+            }else{
+                state["pending"]=json!({"reason":"resumable owned mechanism discovery","mechanism":identity,
+                    "completedFields":new.len(),"fieldCount":count,"checkpoint":checkpoint_digest});
+            }
+            return Ok(None);
+        }
+        let mut checkpoints=serde_json::Map::new();
+        for identity in scopes.keys(){
+            let checkpoint=&state["mechanismSearch"]["entries"][identity]["checkpoint"];
+            if checkpoint["state"]!="ready"{return Err("E_INTEGRITY: incomplete retained discovery frontier".into());}
+            checkpoints.insert(identity.clone(),checkpoint.clone());
+        }
+        state["mechanismSearch"]["state"]=json!("ready");state["pending"]=Value::Null;
+        Ok(Some(Value::Object(checkpoints)))
+    }
+
     /// Original Character construction may be supplied by the actual durable
     /// K02 result, rather than perceived again from its raster export. The
     /// opening host grants the exact source task and its existing journal;
@@ -279,6 +426,7 @@ impl NativeSession{
                 let(observed,media)=self.creator_evidence(configuration,&request,&profile,b,cancel)?;
                 state["sourceEvidence"]=observed;state["mediaAssets"]=media;return Ok(());
             }
+            let Some(induction_checkpoints)=self.creator_discover(&profile,operation,state,b,cancel)?else{return Ok(());};
             let observed=state["sourceEvidence"].clone();let mut media=state["mediaAssets"].clone();
             let mut original_assets=BTreeSet::new();
             for id in request["evidence"].as_array().into_iter().flatten(){
@@ -301,10 +449,11 @@ impl NativeSession{
                     original_assets.insert(name.clone());
                 }
             }
-            let inputs=json!({"evidence":observed,"objective":request["objective"],"seed":request["seed"],"revision":self.source.revision(),"deterministic":true,"mediaAssets":media,
+            let mut inputs=json!({"evidence":observed,"objective":request["objective"],"seed":request["seed"],"revision":self.source.revision(),"deterministic":true,"mediaAssets":media,
                 "acquiredAssets":{},"acquiredGraphs":{},"fittedKnowledge":state["fitting"].get("fittedKnowledge").cloned().unwrap_or(json!({})),
                 "reconstruction":state.get("fitting").filter(|value|value.is_object()).cloned().unwrap_or(json!({})),
                 "retainedVocalKnowledge":state["retainedVocalKnowledge"]});
+            if !induction_checkpoints.is_null(){inputs["inductionCheckpoints"]=induction_checkpoints;}
             let retained=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual full-file constructor input retention")?;
             let _inputs=self.reserve_external(retained)?;let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),b,cancel.clone())?;
             self.check_output_retention(&output["dependencies"],"export",cancel)?;
