@@ -14,7 +14,7 @@ from .production_native import scoped_request
 TARGETS=("mask","observation","identity","knownness","partition")
 OPTIONAL_TARGETS=("portrait",)
 
-def calibration_policy(value):
+def calibration_policy(value, *, portrait_only=False):
     if not isinstance(value,dict):
         fail("unacquired_calibration_policy","Recognition calibration needs its actual source and numerical acquisition policy")
     policy=deepcopy(value)
@@ -22,7 +22,9 @@ def calibration_policy(value):
         if type(policy.get(key)) is not int or policy[key]<=0:
             fail("invalid_calibration_policy","Calibration needs a positive bounded source activation",field=key)
     banks=policy.get("banks")
-    if not isinstance(banks,dict) or not banks or any(not isinstance(bank,dict) for bank in banks.values()) or not set(TARGETS)<={bank.get("target") for bank in banks.values()}<=set(TARGETS+OPTIONAL_TARGETS):
+    required = {"portrait"} if portrait_only else set(TARGETS)
+    allowed = {"portrait"} if portrait_only else set(TARGETS+OPTIONAL_TARGETS)
+    if not isinstance(banks,dict) or not banks or any(not isinstance(bank,dict) for bank in banks.values()) or not required<={bank.get("target") for bank in banks.values()}<=allowed:
         fail("incomplete_calibration_policy","Mask, canonical observations, identity, knownness and partition calibration require actual acquisition banks")
     for name,bank in banks.items():
         if not isinstance(name,str) or not name or not isinstance(bank,dict) or bank.get("target") not in TARGETS+OPTIONAL_TARGETS:
@@ -79,7 +81,10 @@ def calibration_policy(value):
     return policy
 
 def compile_recognition_calibration(namespace,plan,operations):
-    policy=calibration_policy(plan["calibration_policy"]);functions={}
+    derivative=plan["derivative"]
+    if derivative not in ("E08","E09"):
+        fail("invalid_calibration_derivative","Native recognition calibration is owned by recognition or File Creator research")
+    policy=calibration_policy(plan["calibration_policy"],portrait_only=derivative=="E09");functions={}
     def define(name,args,body):functions[name]={"parameters":args,"body":body}
     def read(handle):
         return L([("queried",{"op":"native.query","request":scoped_request(handle,operation=C("get"),kind=C("objects"),id=G(handle,"/object"),pointer=C(""),retention=C("export"))})],
@@ -161,8 +166,8 @@ def compile_recognition_calibration(namespace,plan,operations):
         ("complete",All(V("results"),Q("eq",G(G(V("item"),"/fit"),"/state"),C("fitted"))))],
         R(fittedKnowledge={"op":"object","entries":Map(Filter(V("results"),Q("eq",G(G(V("item"),"/fit"),"/state"),C("fitted"))),List(
             Concat(C("recognition.calibration/"),G(V("item"),"/name")),
-            R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C("E08"),kind=C("recognition-calibration"),value=Call("calibration.consumer",At(C(policy["banks"]),G(V("item"),"/name")),G(V("item"),"/fit")),
+            R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C(derivative),kind=C("recognition-calibration"),value=Call("calibration.consumer",At(C(policy["banks"]),G(V("item"),"/name")),G(V("item"),"/fit")),
                 target=G(V("item"),"/target"),family=G(V("item"),"/family"),sourceScope=R(sourceRoots=G(V("item"),"/sourceRoots")),independentlyAccepted=C(False))))},
-            derivative=C("E08"),evidence=Map(I("/evidence"),G(V("item"),"/root")),uncertainty=R(calibration=V("results"),generalQualityAcceptance=C("pending")),
-            state=T(V("complete"),C("fitted-unaccepted-native-knowledge"),C("missing-independent-native-evidence")),sourceRevision=I("/revision"),canonicalWrite=C(False),acquisitionPerformed=C(False),numericalFitPerformed=C(True)))
+            derivative=C(derivative),evidence=Map(I("/evidence"),G(V("item"),"/root")),uncertainty=R(calibration=V("results"),generalQualityAcceptance=C("pending"),numericalFitPerformed=C(True)),
+            state=T(V("complete"),C("fitted-unaccepted-native-knowledge"),C("missing-independent-native-evidence")),sourceRevision=I("/revision"),canonicalWrite=C(False),acquisitionPerformed=C(False)))
     return Program(body,functions)
