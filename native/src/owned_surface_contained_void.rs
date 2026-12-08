@@ -64,11 +64,11 @@ fn atlas(scope:&Value)->Result<([f64;2],[f64;2])>{
     }
     Ok((lo,hi))
 }
-fn prove_closed(faces:&[[u64;3]],b:&mut Budget,c:&AtomicBool)->Result<[usize;3]>{
+fn prove_closed_count(faces:&[[u64;3]],required_components:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<[usize;3]>{
     b.reserve(u64::try_from(faces.len())?.checked_mul(1536).ok_or("E_LIMIT: exact closed shell links")?)?;
     let edges=boundary_weld::incidence(faces,b,c)?;
     let (observed,_)=boundary_weld::topology_numbers(&edges,faces.len(),b,c)?;
-    if observed[0]!=1||observed[1]!=0||edges.values().any(|uses|uses.len()!=2){
+    if observed[0]==0||required_components.is_some_and(|count|observed[0]!=count)||observed[1]!=0||edges.values().any(|uses|uses.len()!=2){
         return Err("E_TOPOLOGY: contained difference needs a simple connected closed oriented shell".into());
     }
     let mut links=BTreeMap::<u64,BTreeMap<u64,Vec<u64>>>::new();
@@ -125,7 +125,7 @@ fn proof(outer:&Domain,inner:&Domain,cavity:bool,max_pairs:usize,b:&mut Budget,c
     result
 }
 fn observe_domains(outer:&Domain,inner:&Domain,cavity:bool,max_pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let a=prove_closed(&outer.topology,b,c)?;let z=prove_closed(&inner.topology,b,c)?;
+    let a=prove_closed_count(&outer.topology,Some(1),b,c)?;let z=prove_closed_count(&inner.topology,Some(1),b,c)?;
     let n=outer.triangles.len();
     let m=inner.triangles.len();
     let total=n.checked_add(m).ok_or("E_LIMIT: combined actual solid triangle count")?;
@@ -456,6 +456,8 @@ pub(crate) fn verify_reopened(witness:&Value,component:&Value,positions:&[Value]
     Ok(json!({"state":"independently-reopened-closed-solid-difference","actualDecodedBoundaryParityAndWinding":actual,
         "originalSourceDigests":[witness["outerSourceDigest"],witness["sourceCutterDigest"]]}))
 }
+
+#[path="owned_surface_rectilinear_boolean.rs"]pub(super) mod rectilinear;
 
 #[cfg(test)]
 mod fixtures{

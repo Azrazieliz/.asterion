@@ -379,6 +379,16 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
              expected.pointer("/extras/asterionSolidDifference")!=Some(trim)){
             return Err("E_EXPORT: conventional solid difference lost its exact source witness".into());
         }
+        if trim["schema"]=="asterion.native-rectilinear-solid-boolean/1"{
+            let retained=expected.pointer("/extras/asterionRectilinearBoolean").ok_or("E_BINDING: original solid Boolean witness")?;
+            if decoded.pointer("/document/extras/asterionRectilinearBoolean")!=Some(retained){
+                return Err("E_EXPORT: conventional solid Boolean omitted its retained source geometry witness".into());
+            }
+            let facts=retained.as_object().ok_or("E_BINDING: actual Boolean geometry witness")?;
+            if trim.as_object().is_none_or(|value|value.len()!=facts.len()+1)||facts.iter().any(|(key,value)|trim.get(key)!=Some(value)){
+                return Err("E_BINDING: solid Boolean verification input does not match the retained source witness".into());
+            }
+        }
         let material_observation=verify_materials(expected,decoded,b,c)?;
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
         let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;

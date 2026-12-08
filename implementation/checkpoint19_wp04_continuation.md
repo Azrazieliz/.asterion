@@ -1851,6 +1851,19 @@ continuation. No other branch is merged or changed.
   fabricated. The unstitched body, rig and texture paths remain
   usable. Future source fixtures were not executed.
 
+- E03 now performs actual regularized union, intersection and
+  difference on enrolled rectilinear solids with intersecting
+  boundaries. It constructs the exact source-plane arrangement,
+  recalculates both original volumes by independent oriented
+  ray tests, and rebuilds the resulting manifold boundary and
+  atlas from cell adjacency. Reopened GLB triangles independently
+  check every actual rectangle, material/role assignment, winding,
+  topology and occupied source cell against both pinned originals.
+  Buried proof details never authorize deleting protected or
+  textured source atoms. Arbitrary oblique/nonrectilinear
+  intersecting input remains open. Future source fixtures were
+  authored, not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

@@ -16898,7 +16898,7 @@
       "source_audit": {
         "method": "static connected source inspection",
         "entrypoint_trace": "ExecutableNativeConstructor -> geometry_native.surface_program -> geometry_reference_native actual originals -> native_camera_fit robust disjoint camera fitting -> geometry fit -> editable component/topology/material/UV/rig state -> owned_codec GLB; native viewport selects/orbits/isolates actual mesh data.",
-        "conclusion": "E03 binds exact oblique trims, hole-preserving and disconnected planar caps, and convex polyhedral intersections to independent decoded boundary and solid checks. Arbitrary nonconvex Boolean solids, general deforming closure, broader inverse reconstruction and unconstrained retopology remain open.",
+        "conclusion": "E03 binds exact oblique trims, hole-preserving and disconnected planar caps, and convex polyhedral intersections to independent decoded boundary and solid checks. Strictly contained arbitrary cavity cuts and intersecting rectilinear unions/intersections/differences are connected; arbitrary nonrectilinear intersecting Booleans, general deforming closure, broader inverse reconstruction and unconstrained retopology remain open.",
         "source_complete": false,
         "runtime_verified": false
       }

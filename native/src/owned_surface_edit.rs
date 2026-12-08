@@ -353,7 +353,9 @@ pub(crate) fn verify_decoded_cut_attachments(cut:&Value,part:&Value,positions:&[
 }
 
 pub(crate) fn verify_reopened_trim(cut:&Value,component:&Value,positions:&[Value],indices:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    if cut["schema"]=="asterion.native-contained-solid-difference/1"{
+    if cut["schema"]==contained_void::rectilinear::SCHEMA{
+        contained_void::rectilinear::verify(cut,component,positions,indices,b,c)
+    }else if cut["schema"]=="asterion.native-contained-solid-difference/1"{
         contained_void::verify_reopened(cut,component,positions,indices,b,c)
     }else if cut["schema"]=="asterion.native-convex-solid-trim/1"{
         halfspace_trim::verify_reopened_convex(cut,component,positions,indices,b,c)
@@ -374,6 +376,10 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if scope["mode"]=="simplify-patch"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: local geometric simplification cannot import replacement geometry".into());}
         return local_collapse::simplify(source,scope,&request["surfaceRequirements"],b,c);
+    }
+    if scope["mode"]=="boolean-rectilinear-solid"{
+        if !request["proposal"].is_null(){return Err("E_SCOPE: exact rectilinear solid difference cannot import replacement geometry".into());}
+        return contained_void::rectilinear::apply(source,scope,&request["surfaceRequirements"],&request["rigRequirements"],b,c);
     }
     if scope["mode"]=="subtract-contained-solid"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: contained solid difference cannot import replacement geometry".into());}
