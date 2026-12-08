@@ -52,7 +52,7 @@ fn validate_research_action(s:&Value,action:&Value)->Result<()>{
     Ok(())
 }
 fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let mut out=json!({"protocol":"asterion.native-research/1","run":s["id"],"phase":s["phase"],"sequence":s["sequence"],
+    let mut out=json!({"protocol":"asterion.native-research/1","run":s["id"],"producer":s["owner"],"producerRevision":s["baseline"],"phase":s["phase"],"sequence":s["sequence"],
         "objective":s["objective"],"pending":s["pending"],"proposal":s["proposal"],"proposalDigest":s["proposalDigest"],
         "decisions":s["decisions"],"decisionBindings":s["decisionBindings"],"staleSelections":s["staleSelections"],"withdrawnSelections":s["withdrawnSelections"],"identityChoices":s["identityChoices"],"placementDecision":s["placementDecision"],"submission":s["submission"],"admission":s["admission"],
         "sourceRecovery":s["sourceRecovery"],"constructionQueueRenewalRequired":s["constructionQueueRenewalRequired"].as_bool().unwrap_or(false),"recoveryRequiresReplan":s["recoveryRequiresReplan"].as_bool().unwrap_or(false),
