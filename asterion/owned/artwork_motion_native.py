@@ -200,11 +200,25 @@ def artwork_functions(namespace, plan, entries):
     _raster_functions(functions, define, call, plan, numerical)
     from .artwork_motion_dynamics import functions as dynamic_functions
     functions.update(dynamic_functions(namespace, entries["artwork_cycle"], numerical))
+    define("finish-setup",["prepared","solved","nativeConstruction","encoded"],L([
+        ("construction",Call("construction.context",R(nativeConstruction=V("nativeConstruction"),
+            artwork=G(V("prepared"),"/artwork"),sampledMotionFields=G(V("prepared"),"/sampled/fields"),
+            solvedPlanarTrajectory=V("solved")),G(V("encoded"),"/context"),G(V("encoded"),"/mask")))],
+        R(artwork=G(V("prepared"),"/artwork"),receiver=G(V("prepared"),"/receiver"),sources=G(V("prepared"),"/sources"),
+            sampled=G(V("prepared"),"/sampled"),solved=V("solved"),context=G(V("construction"),"/context"),mask=G(V("construction"),"/mask"),
+            nativeState=G(V("construction"),"/retained"),kinematicControls=G(V("solved"),"/kinematicControls",C([])),
+            sourceAuthorityUnchanged=C(True),receiverTrainingRequired=C(False))))
+    define("solve-prepared",["prepared"],T(G(V("prepared"),"/physical"),
+        Require(Both(Q("eq",Len(G(V("prepared"),"/controls")),C(0)),Q("eq",Len(G(V("prepared"),"/priorControls")),C(0))),
+            call("dynamic-solve",G(V("prepared"),"/artwork"),G(V("prepared"),"/sampled"),G(V("prepared"),"/receiver")),
+            "localized-kinematic-constraints-cannot-bypass-source-owned-dynamics"),
+        call("solve-with-targets",G(V("prepared"),"/artwork"),G(V("prepared"),"/sampled"),
+            G(V("prepared"),"/controls"),G(V("prepared"),"/edit"),G(V("prepared"),"/priorControls"))))
     if "artwork_observe" in entries:
         # The QP path has already produced real positions and velocities. Its
         # source-owned flux/event equations are measured on those exact paths,
         # through the same independent interval observer as physical dynamics.
-        retained=functions["artwork.solve-with-targets"]["body"]
+        retained=functions["artwork.finish-frames"]["body"]
         clocks=G(V("sampled"),"/times")
         segment=L([("start",At(clocks,Z("sub",V("index"),C(1)))),("end",At(clocks,V("index")))],
             R(integration=R(observations=G(native_invocation(namespace,entries["artwork_observe"],R(
@@ -212,13 +226,13 @@ def artwork_functions(namespace, plan, entries):
                 time=_rational(V("start"),floating=True),dt=_rational(V("end"),offset=_rational(V("start"),scale=C(-1)),floating=True),
                 clock=R(start=V("start"),end=V("end"),units=C("s")),trajectory=R(interpolation=C("cubic-hermite")),
                 controlReceipts=G(V("sampled"),"/calls"))),"/result/observations"))))
-        functions["artwork.solve-with-targets"]["body"]=L([("computed",retained)],Merge(V("computed"),
+        functions["artwork.finish-frames"]["body"]=L([("computed",retained)],Merge(V("computed"),
             R(observationFrames=Map(Range(C(1),Len(clocks)),segment,"index"))))
     return functions
 
 
-def prepare_artwork(namespace, plan, entries, inputs, prior_controls=None):
-    """Expression wired before temporal inference in ordinary E04 production."""
+def artwork_plan(namespace, plan, entries, inputs, prior_controls=None):
+    """Resolve actual scope and global source fields before choosing a solver."""
     prior_controls = C([]) if prior_controls is None else prior_controls
     native_count = plan["context_shape"][1] + plan["construction_profile"]["nodes"]
     source_count = plan["artwork_context_count"]
@@ -243,18 +257,15 @@ def prepare_artwork(namespace, plan, entries, inputs, prior_controls=None):
         ("physical", Either(Q("ne", G(V("artwork"), "/dynamics", C(None)), C(None)),
             Q("gt", Len(Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
                 Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))), C(0)))),
-        ("solved", T(V("physical"),
-            Require(Both(Q("eq", Len(V("controls")), C(0)),Q("eq",Len(prior_controls),C(0))),
-                Call("artwork.dynamic-solve", V("artwork"), V("sampled"), V("receiver")),
-                "localized-kinematic-constraints-cannot-bypass-source-owned-dynamics"),
-            Call("artwork.solve-with-targets", V("artwork"), V("sampled"), V("controls"), V("edit"), prior_controls))),
-        ("completionContext", Call("construction.context", R(nativeConstruction=G(inputs, "/nativeConstruction", C(None)),
-            artwork=V("artwork"), sampledMotionFields=G(V("sampled"), "/fields"), solvedPlanarTrajectory=V("solved")),
-            G(V("original_encoded"), "/context"), G(V("original_encoded"), "/mask")))],
-        R(artwork=V("artwork"), receiver=V("receiver"), sources=V("sources"), sampled=V("sampled"), solved=V("solved"),
-            context=G(V("completionContext"), "/context"), mask=G(V("completionContext"), "/mask"),
-            nativeState=G(V("completionContext"), "/retained"),kinematicControls=G(V("solved"),"/kinematicControls",C([])),
-            sourceAuthorityUnchanged=C(True), receiverTrainingRequired=C(False)))
+    ],R(artwork=V("artwork"),receiver=V("receiver"),sources=V("sources"),sampled=V("sampled"),physical=V("physical"),
+        controls=V("controls"),edit=V("edit"),priorControls=prior_controls))
+
+
+def prepare_artwork(namespace, plan, entries, inputs, prior_controls=None):
+    """Ordinary E04 uses the same admitted plan and solver as its task path."""
+    return L([("prepared",artwork_plan(namespace,plan,entries,inputs,prior_controls)),
+        ("solved",Call("artwork.solve-prepared",V("prepared")))],
+        Call("artwork.finish-setup",V("prepared"),V("solved"),G(inputs,"/nativeConstruction",C(None)),V("original_encoded")))
 
 
 def _schedule_functions(functions, define, call, policy):
@@ -447,6 +458,10 @@ def _coupled_functions(functions, define, call, policy):
         ("targets",call("merge-targets",V("priorTargets"),V("newTargets"))),
         ("frames", Map(Range(C(0), Len(G(V("sampled"), "/times"))), call("frame-with-targets", V("artwork"), G(V("sampled"), "/fields"),
             V("sampleIndex"), V("targets")), "sampleIndex")),
+    ],call("finish-frames",V("sampled"),V("frames"),V("targets"))))
+    define("finish-frames",["sampled","frames","targets"],L([
+        ("extent",Require(Both(Q("gt",Len(V("frames")),C(1)),Q("eq",Len(V("frames")),Len(G(V("sampled"),"/times")))),
+            C(True),"actual-global-planar-solved-frame-and-clock-coverage")),
         ("continuous", call("continuous-contacts", V("frames"), G(V("sampled"), "/times"))),
         ("first", At(V("frames"), C(0))), ("last", At(V("frames"), Z("sub", Len(V("frames")), C(1)))),
         ("positionError", norm(Call("style.sub", G(V("first"), "/coordinates"), G(V("last"), "/coordinates")))),

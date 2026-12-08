@@ -428,16 +428,18 @@ continuation. No other branch is merged or changed.
 
 - Long native planar E04 may now bind selected Motion files with the same K06
   sampling/verification contracts as the short path. It prepares the actual
-  original artwork and the full exact global Motion clock, retains that solve,
-  applies global poses/laws to each local completion window, preserves protected
+  original artwork and exact global Motion clock, journals the non-force solve
+  one global constraint sample at a time, verifies the full contact/flux path
+  before raster work, applies poses/laws to each local window, preserves protected
   raster samples, and checks all selected sources before APNG publication.
   Terminal inspection is not an output frame; inferred endpoint pixels retain
   their uncertainty. Added a deferred global-pose/local-completion regression.
   Selected Motion can repeat across windows only if all source obligations
   pass and actual exact end positions, velocities and known unaffected raster
   samples match the initial state. APNG encoding receives the actual observed
-  play count. Standalone inferred loops, incremental planar mechanics and
-  temporal correction across long windows remain open.
+  play count. Standalone inferred loops, incremental force-based planar
+  shooting or within-stage trajectory verification, and temporal correction
+  across long windows remain open.
 
 - K01 plate fitting can now observe actual internal opaque pigment boundaries:
   opt-in registered sRGB probes derive their own linear-light endmembers,
@@ -502,7 +504,7 @@ continuation. No other branch is merged or changed.
   completion beyond isolated charts/patches; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
 - E03/E04: scoped topology/material changes, dynamic and long Motion-bound
-  planar kinematic correction, independent standalone long-loop synthesis, incremental global planar
+  planar kinematic correction, independent standalone long-loop synthesis, incremental force-based planar
   solve, and checkpointing during generated spatial recovery or within the
   periodic verification replay remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04

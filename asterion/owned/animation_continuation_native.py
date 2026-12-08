@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 from ..knowledge_providers import (At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R, Range, Require, T, V, Z)
-from .artwork_motion_native import prepare_artwork
+from .artwork_motion_native import artwork_plan
 from .contracts import OwnedFault
 from .production_native import native_invocation, native_result
 from .visual_tiling_native import _request
@@ -63,14 +63,33 @@ def window_program(namespace, plan, entries, functions):
             ("locality",Call("visual.locality",V("local"),G(defer,"/nativeProtection",C(None))))],
             R(pixels=G(V("decoded"),"/pixels"),sha256=G(V("decoded"),"/sourceSha256"),locality=V("locality"),source=V("handle"),
                 handle=V("handle"), sourceSha256=G(V("decoded"),"/sourceSha256"))))),
-        ("motion",T(Q("eq",Len(G(defer,"/motionSources",C([]))),C(0)),C(None),L([
+        ("pendingMotion",T(Q("eq",Len(G(defer,"/motionSources",C([]))),C(0)),C(None),L([
             ("source_state",Require(Q("ne",V("artwork"),C(None)),V("artwork"),"actual-source-artwork-for-long-Motion-consumption")),
-            ("original_encoded",V("encoded")),
-            ("prepared",prepare_artwork(namespace,plan,entries,defer))],
-            Require(G(V("prepared"),"/solved/converged"),V("prepared"),"actual-long-planar-Motion-solve-converged")))),
-    ],R(schema=C("asterion.planar-window-state/2"),total=V("total"),offset=C(0),delay=V("time"),
-        encoded=V("encoded"),artwork=V("artwork"),motion=V("motion"),initialCompletion=C(None),initialInspection=C(None),
+            ("original_encoded",V("encoded"))],artwork_plan(namespace,plan,entries,defer)))),
+        ("physical",G(V("pendingMotion"),"/physical",C(False))),
+        ("motion",T(V("physical"),L([
+            ("solved",Call("artwork.solve-prepared",V("pendingMotion"))),
+            ("ready",Require(G(V("solved"),"/converged"),V("solved"),"actual-long-planar-physical-Motion-solve-converged"))],
+            Call("artwork.finish-setup",V("pendingMotion"),V("ready"),G(defer,"/nativeConstruction",C(None)),V("encoded"))),C(None))),
+    ],R(schema=C("asterion.planar-window-state/3"),total=V("total"),offset=C(0),delay=V("time"),
+        encoded=V("encoded"),artwork=V("artwork"),motion=V("motion"),
+        pendingMotion=T(V("physical"),C(None),V("pendingMotion")),solveFrames=C([]),mechanicalFailure=C(None),
+        initialCompletion=C(None),initialInspection=C(None),
         anchor=C(None),nativeTail=C(None),journal=C([]),nativeWindows=C([]),overlaps=C([]))))
+    define("prepare-next-motion-frame",["state","captured"],L([
+        ("pending",G(state,"/pendingMotion")),
+        ("frontier",G(state,"/solveFrames")),
+        ("index",Len(V("frontier"))),
+        ("clocks",G(V("pending"),"/sampled/times"))],
+        T(Q("eq",V("index"),Len(V("clocks"))),L([
+            ("solved",Call("artwork.finish-frames",G(V("pending"),"/sampled"),V("frontier"),C([])))],
+            T(G(V("solved"),"/converged"),Merge(state,R(pendingMotion=C(None),solveFrames=C([]),
+                motion=Call("artwork.finish-setup",V("pending"),V("solved"),G(defer,"/nativeConstruction",C(None)),G(state,"/encoded")))),
+                Merge(state,R(mechanicalFailure=R(state=C("unclosed-planar-trajectory"),result=V("solved")))))),
+            L([("frame",Call("artwork.frame-with-targets",G(V("pending"),"/artwork"),G(V("pending"),"/sampled/fields"),V("index"),C([])))],
+                Merge(state,R(solveFrames=Concat(V("frontier"),List(V("frame"))),
+                    mechanicalFailure=T(G(V("frame"),"/converged"),C(None),
+                        R(state=C("unresolved-planar-motion-frame"),index=V("index"),result=V("frame")))))))))
     motion=G(state,"/motion")
     has_motion=Q("ne",motion,C(None))
     first_completion=R(shape=C([1,channels,1,height,width]),values=Map(Range(C(0),C(channels*area)),
@@ -164,20 +183,34 @@ def window_program(namespace, plan, entries, functions):
             frames=Map(G(state,"/journal"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1)))))),
         ("final",_request(result,defer)),
     ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
+    next_state=G(V("step"),"/state")
     stage=L([("scope",scope),("captured",request),
         ("state",T(first,call("initialize",defer),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.planar-animation-continuation/1")),
-            Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),C("asterion.planar-window-state/2")),
-            Q("eq",G(prior,"/planar/offset"),Len(G(prior,"/planar/journal")))),G(prior,"/planar"),"actual-authenticated-planar-animation-lineage"))),
+            Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),C("asterion.planar-window-state/3")),
+            Q("eq",G(prior,"/planar/offset"),Len(G(prior,"/planar/journal"))),
+            T(Q("eq",G(prior,"/planar/pendingMotion"),C(None)),Q("eq",Len(G(prior,"/planar/solveFrames")),C(0)),
+                Both(Q("eq",G(prior,"/planar/offset"),C(0)),
+                    Q("le",Len(G(prior,"/planar/solveFrames")),Len(G(prior,"/planar/pendingMotion/sampled/times")))))),
+            G(prior,"/planar"),"actual-authenticated-planar-animation-lineage"))),
         ("done",Q("eq",G(state,"/offset"),G(state,"/total"))),
+        ("preflight",Q("ne",G(state,"/pendingMotion"),C(None))),
         ("step",T(first,R(state=state,artifacts=C([])),T(V("done"),R(state=state,artifacts=C([])),
-            call("step",state,defer,V("scope"))))),
-        ("result",T(V("done"),call("finish",state,defer),R(state=C("planar-animation-in-progress"),
-            completedFrames=G(V("step"),"/state/offset"),totalFrames=G(state,"/total"),
+            T(V("preflight"),R(state=call("prepare-next-motion-frame",state,defer),artifacts=C([])),
+                call("step",state,defer,V("scope")))))),
+        ("failure",G(next_state,"/mechanicalFailure")),
+        ("result",T(V("done"),call("finish",state,defer),R(
+            state=T(Q("eq",V("failure"),C(None)),C("planar-animation-in-progress"),C("planar-motion-unresolved")),
+            mechanicalFailure=V("failure"),completedFrames=G(next_state,"/offset"),totalFrames=G(state,"/total"),
+            completedMotionFrames=T(Q("eq",G(next_state,"/pendingMotion"),C(None)),Len(G(next_state,"/motion/solved/frames",C([]))),
+                Len(G(next_state,"/solveFrames"))),
             artifacts=Concat(prior_artifacts,G(V("step"),"/artifacts")),outputs=C([]),objects=C([]))))],
-        R(protocol=C("asterion.continuation/1"),status=T(V("done"),C("completed"),C("yielded")),
-            phase=T(V("done"),C("assembled-planar-APNG"),T(first,C("retained-source-artwork-and-clock"),C("retained-native-temporal-window"))),
-            nativeState=V("result"),continuation=T(V("done"),C(None),R(schema=C("asterion.planar-animation-continuation/1"),
-                scope=V("scope"),planar=G(V("step"),"/state"))),retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))
+        R(protocol=C("asterion.continuation/1"),status=T(Q("ne",V("failure"),C(None)),C("failed"),T(V("done"),C("completed"),C("yielded"))),
+            phase=T(V("done"),C("assembled-planar-APNG"),T(first,C("retained-source-artwork-and-clock"),
+                T(V("preflight"),T(Q("eq",G(next_state,"/pendingMotion"),C(None)),C("retained-planar-Motion-trajectory"),
+                    C("retained-native-planar-motion-frame")),C("retained-native-temporal-window")))),
+            nativeState=V("result"),continuation=T(Both(Q("eq",V("failure"),C(None)),Q("eq",V("done"),C(False))),
+                R(schema=C("asterion.planar-animation-continuation/1"),scope=V("scope"),planar=next_state),C(None)),
+            retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))
     authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),Q("eq",G(ctx,"/protocol"),C("asterion.task-context/1")),
         Q("eq",G(ctx,"/authenticated"),C(True)),Q("eq",G(ctx,"/entry/mechanism"),C(plan["mechanism_identity"])),
         Q("eq",G(ctx,"/entry/namespace"),C(namespace)),Q("eq",G(ctx,"/entry/revision"),G(captured,"/revision")),
