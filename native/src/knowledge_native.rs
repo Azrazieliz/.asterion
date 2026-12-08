@@ -1127,7 +1127,7 @@ pub(crate) fn taxonomy_order(taxonomy:&Value,scenery:bool)->Result<Vec<String>>{
         let scope=family["scope"].as_str().ok_or("E_SCOPE: canonical family scope")?;
         if !matches!(scope,"subject"|"image")||
             ((SUBJECT_ORDER.contains(&id.as_str())||id=="EA")&&scope!="subject")||
-            ((IMAGE_ORDER.contains(&id.as_str())||SCENERY_ORDER.contains(&id.as_str()))&&scope!="image"){
+            ((IMAGE_ORDER.contains(&id.as_str())||SCENERY_ORDER.contains(&id.as_str())||matches!(id.as_str(),"EY"|"MO"|"EX"))&&scope!="image"){
             return Err("E_SCOPE: family contradicts canonical scope".into());
         }
         if family.get("order").is_some()&&family["order"].as_u64().is_none(){return Err("E_TYPE: canonical family order".into());}

@@ -217,7 +217,8 @@ fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value
                 else{catalog.namespace(code,false)?.definition.clone()};
             legacy_projection::reconcile(&entry,&definition,&state["taxonomy"],&mut payload,&store.budget)?;
         }
-        payload["sourceRecord"]=entry.clone();payload["sourceProvenance"]=json!({"source":state["source"],"sha256":digest,"ordinal":ordinal+source_ordinal as u64});
+        let source_record=if is_legacy(&state["source"])&&code=="CH"{legacy_projection::roster_origin(&entry,&payload)?}else{entry.clone()};
+        payload["sourceRecord"]=source_record.clone();payload["sourceProvenance"]=json!({"source":state["source"],"sha256":digest,"ordinal":ordinal+source_ordinal as u64});
         let(row,old)=if code=="SE"{
             if payload["series_code"]!=id{return Err("E_IDENTITY: canonical SE payload disagreement".into());}
             let(index,row,old)=canonical_series::external::append(store,&state["taxonomy"]["seriesIndex"],&prior_taxonomy["seriesIndex"],namespace,payload)?;
@@ -232,7 +233,7 @@ fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value
                 }else{prior.entry(store,&reference)?}
             }else{prior_native(store,baseline,root,&def,id)?};
             if catalog.entry(store,&reference)?.is_some(){return Err("E_IDENTITY: duplicate canonical source identity across pages".into());}
-            if let Some((_,old))=&previous{preserve_source_revision(old,&entry)?;}
+            if let Some((_,old))=&previous{preserve_source_revision(old,&source_record)?;}
             // External canonical metadata cannot replace or manufacture an
             // independently acquired operational Character capability. Its
             // exact supplied fields remain evidence in sourceRecord.

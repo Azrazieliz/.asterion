@@ -8,18 +8,17 @@ const TAG_FIELDS:&[&str]=&["attribute","category","parent_tag","parent_tag_id","
     "parent_action","parent_outfit","parent_weapon","related_species","primary_eye_state","primary_mouth_state","verified",
     "species_rules","species_trait_requirements","species_trait_requirement","trait_requirement","tag_scope","scope","applies_to",
     "definition","description","recognition_rule","recognition_rules","recognition_profile","recognition_profile_json"];
+// The owner rejected the abandoned workbook's manual classifications.
+// Only witnessed roster fields cross into the native Character registry.
 const CH_FIELDS:&[&str]=&["primary_series_code","series_code","parent_character_id","identity_group_id","entry_type",
-    "canonical_outfit_ids","outfit_ids","canonical_weapon_ids","weapon_ids","sheet_asset_id","metadata",
-    "workbook_relationship_target","workbook_relationship_type","recognition_profile_json","authorized_selection","selection_status","verified"];
+    "base_character_id","transformation","transformation_id","transformation_of","workbook_relationship_target",
+    "workbook_relationship_type","authorized_selection","selection_status","roster_decision"];
+const CH_PAYLOAD_FIELDS:&[&str]=&["canonicalId","identity","canonicalName","locale","scope","aliases","relationships","lifecycle"];
 
 // These fallback pairs come from the historical ReferenceKnowledgeImporter,
 // not inferred namespace rules. A correction that names one side updates
 // that logical relation; the older alternative cannot defeat the correction.
-const CHARACTER_FALLBACKS:&[(&str,&str,&str)]=&[
-    ("primary_series_code","series_code","primary-series"),
-    ("canonical_outfit_ids","outfit_ids","character-outfit"),
-    ("canonical_weapon_ids","weapon_ids","character-weapon"),
-];
+const CHARACTER_FALLBACKS:&[(&str,&str,&str)]=&[("primary_series_code","series_code","primary-series")];
 
 const TAG_PARENT_FIELDS:&[&str]=&["parent_tag","parent_tag_id","parent_id","parent_species_id",
     "species_parent_id","parent_action","parent_outfit","parent_weapon"];
@@ -184,44 +183,36 @@ fn merge_tag(source:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,id
     exact.apply(payload)
 }
 
-fn merge_character(source:&Value,entry:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,id:&str)->Result<()>{
-    if payload.get("attributes").is_none(){payload["attributes"]=json!({});}
+fn merge_character(source:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,id:&str)->Result<()>{
+    let object=payload.as_object_mut().ok_or("E_SCHEMA: legacy Character roster projection")?;
+    object.retain(|key,_|CH_PAYLOAD_FIELDS.contains(&key.as_str()));
+    // Keep established CH and SE relationships, not manually inferred links to
+    // appearance tags or media. Canonical tag references come only from K01.
+    let mut roster_links=Vec::new();
+    for link in links(payload)?{
+        if matches!(link.target.canonical_namespace.as_str(),"CH"|"SE"){
+            roster_links.push(serde_json::to_value(link)?);
+        }
+    }
+    payload["relationships"]=json!(roster_links);
+    payload["attributes"]=json!({});payload["evidence"]=json!([]);
     for field in CH_FIELDS{if let Some(value)=source.get(*field){write_exact(payload,field,value)?;}}
-    let mut groups=BTreeMap::<String,BTreeSet<String>>::new();
-    let mut add=|value:&str|->Result<()>{
-        if missing(value){return Ok(());}
-        let family=namespace_for(taxonomy,value)?;
-        if taxonomy["families"][&family]["scope"]!="subject"{
-            return Err("E_SCOPE: original canonical Character attribute is not in an admitted subject family".into());
-        }
-        groups.entry(family).or_default().insert(value.to_owned());Ok(())
-    };
-    for value in ids(&source["attribute_ids"])?{add(&value)?;}
-    if let Some(attributes)=source["attributes"].as_object(){
-        for(family,value)in attributes{
-            if value.is_object()&&value.get("status").is_some(){
-                // An explicitly recorded epistemic state is authoritative;
-                // do not reconstruct it as an invented known observation.
-                write_exact(&mut payload["attributes"],family,value)?;
-            }else{
-                for id in ids(value)?{add(&id)?;}
-            }
-        }
-    }
-    let proof=operative::digest("legacy-character-canonical-attributes/v1",&json!({"identity":id,"origins":entry["legacyOrigins"]}))?;
-    for(family,values)in groups{
-        if let Some(existing)=payload["attributes"].get(&family){
-            let current=ids(&existing["values"])?.into_iter().collect::<BTreeSet<_>>();
-            if existing["status"]!="known"||current!=values{return Err("E_INTEGRITY: projected canonical Character attributes differ from actual authoritative JSON".into());}
-            if existing["evidence"].as_array().is_none_or(Vec::is_empty){return Err("E_EVIDENCE: exact canonical Character values lack evidence".into());}
-        }else{
-            // A canonical source assertion is not image-specific visibility.
-            payload["attributes"][family]=json!({"status":"known","values":values,"evidence":[proof]});
-        }
-    }
-    reconcile_character_links(source,def,taxonomy,payload,id)?;
-    Ok(())
+    reconcile_character_links(source,def,taxonomy,payload,id)
 }
+
+/// The original raw rows stay in the immutable evidence chunks and the pinned
+/// source page. Keep exact locators/digests in the active roster instead of
+/// embedding the abandoned spreadsheet's classifications a second time.
+pub(super) fn roster_origin(entry:&Value,payload:&Value)->Result<Value>{
+    let origins=entry["legacyOrigins"].as_array().ok_or("E_EVIDENCE: Character roster source locators")?;
+    let locators=origins.iter().map(|origin|->Result<Value>{
+        Ok(json!({"member":operative::field(origin,"member")?,"pointer":operative::field(origin,"pointer")?,
+            "recordDigest":operative::digest("legacy-character-roster-source-row/v1",&origin["record"])?}))
+    }).collect::<Result<Vec<_>>>()?;
+    Ok(json!({"canonicalNamespace":entry["canonicalNamespace"],"canonicalId":entry["canonicalId"],
+        "revision":entry["revision"],"payload":payload,"legacyOrigins":locators,"authority":"owner-roster-identity-only"}))
+}
+
 fn reconcile_character_links(source:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,id:&str)->Result<()>{
     let mut exact=ExactLinks::default();
     for &(preferred,fallback,role) in CHARACTER_FALLBACKS{
@@ -288,12 +279,13 @@ pub(super) fn reconcile(entry:&Value,def:&Definition,taxonomy:&Value,payload:&mu
             if let Some(verified)=source.get("verified"){write_exact(payload,"verified",&json!(bool_value(verified)?))?;}
         },
         "tag"=>merge_tag(&source,def,taxonomy,payload,id)?,
-        "character"=>merge_character(&source,entry,def,taxonomy,payload,id)?,
+        "character"=>return merge_character(&source,def,taxonomy,payload,id),
         _=>{},
     }
     field_bindings(&source,def,payload)?;
-    // All original fields, including historical sentinel/unknown values,
-    // remain in sourceRecord. Do not invent missing definitions, counters,
+    // Exact tag and series fields remain in sourceRecord. The Character roster
+    // returns above and cannot consume generic legacy attribute bindings.
+    // Do not invent missing definitions, counters,
     // family scopes, applicability, or recognition rules.
     Ok(())
 }
@@ -336,7 +328,7 @@ mod future_projection_fixtures{
         assert_eq!(row["series_code"],"SE0002");
         assert!(row.get("primary_series_code").is_none());
         assert_eq!(row["outfit_ids"],json!([]));
-        assert!(row.get("canonical_outfit_ids").is_none());
+        assert_eq!(row["canonical_outfit_ids"],json!(["OF001"]));
         assert!(row["parent_character_id"].is_null());
         let bad=json!({"legacyOrigins":[{"record":{"metadata_json":"{\"series_code\":\"SE0001\",\"series_code\":\"SE0002\"}"}}]});
         assert!(latest(&bad,"character",&budget).is_err());
@@ -400,5 +392,30 @@ mod future_projection_fixtures{
         assert_eq!(payload["relationships"][1]["target"]["canonicalId"],"MO001");
     }
 
+
+    #[test]fn manual_workbook_values_cannot_become_operative_character_claims(){
+        let def:Definition=serde_json::from_value(json!({"code":"CH","kind":"character","minimumDigits":6,"allocationDigits":6,
+            "maxDepth":0,"names":["Character"],"authorityContract":{},"relationships":{
+                "primary-series":{"targetKinds":["series"],"minimum":0,"maximum":1,"acyclic":false}
+            }})).unwrap();
+        let source=json!({"canonical_name":"Fixture","series_code":"SE0001","entry_type":"transformation",
+            "authorized_selection":"selected","verified":"OK","attributes":{"HC":["HC001"]},"attribute_ids":["RT001"]});
+        let mut payload=json!({"canonicalId":"CH000001","canonicalName":"Fixture","aliases":["Alias"],"relationships":[
+            {"role":"appearance","target":{"canonicalNamespace":"HC","canonicalId":"HC001"}}],
+            "attributes":{"HC":{"status":"known","values":["HC001"]}},"evidence":["manual"],"status":"OK"});
+        merge_character(&source,&def,&json!({}),&mut payload,"CH000001").unwrap();
+        assert_eq!(payload["series_code"],"SE0001");
+        assert_eq!(payload["entry_type"],"transformation");
+        assert_eq!(payload["authorized_selection"],"selected");
+        assert_eq!(payload["aliases"],json!(["Alias"]));
+        assert_eq!(payload["relationships"][0]["target"]["canonicalId"],"SE0001");
+        assert_eq!(payload["attributes"],json!({}));assert_eq!(payload["evidence"],json!([]));
+        assert!(payload.get("verified").is_none());assert!(payload.get("status").is_none());
+        let entry=json!({"canonicalNamespace":"CH","canonicalId":"CH000001","revision":"source-v1",
+            "legacyOrigins":[{"member":"roster.json","pointer":"/0","record":source}]});
+        let origin=roster_origin(&entry,&payload).unwrap();
+        assert_eq!(origin["legacyOrigins"][0]["pointer"],"/0");
+        assert!(origin["legacyOrigins"][0].get("record").is_none());
+    }
 
 }
