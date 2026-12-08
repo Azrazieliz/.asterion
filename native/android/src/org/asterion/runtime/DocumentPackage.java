@@ -72,7 +72,8 @@ public final class DocumentPackage implements Closeable {
             NativePackage runtime=null;boolean opened=false;
             try {
                 long total=0;
-                try(InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(fd);OutputStream out=new FileOutputStream(tmp)){
+                try(ForeignMemory.Lease transfer=ForeignMemory.reserve(128L<<10);
+                    InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(fd);OutputStream out=new FileOutputStream(tmp)){
                     byte[] buf=new byte[65536];int n;
                     while((n=in.read(buf))!=-1) {
                         if(cancelled!=null)cancelled.throwIfCanceled();

@@ -55,6 +55,14 @@ fn bounded_string(env:&mut JNIEnv<'_>,value:&JString<'_>,maximum:u64)->Result<St
     Ok(value)
 }
 #[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_ForeignMemory_retain0(env:JNIEnv,_:JClass,bytes:jlong)->jlong{
+    boundary(env,|_|Ok(jlong::try_from(host::retain_foreign_memory(u64::try_from(bytes)?)?)?))
+}
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_ForeignMemory_release0(_:JNIEnv,_:JClass,id:jlong){
+    if id>0{host::release_foreign_memory(id as u64);}
+}
+#[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_NativePackage_configureProcessMemory0(
     env:JNIEnv,_:JClass,maximum_bytes:jlong,
 ){

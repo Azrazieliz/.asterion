@@ -230,6 +230,24 @@ fn admit_foreign_scope(capacity:Option<Arc<ProcessCapacity>>,bytes:u64)->Result<
     }
     Ok(AbiAdmission(lease))
 }
+#[cfg(target_os="android")]
+static FOREIGN_MEMORY:OnceLock<Mutex<BTreeMap<u64,AbiAdmission>>>=OnceLock::new();
+#[cfg(target_os="android")]
+static NEXT_FOREIGN:AtomicU64=AtomicU64::new(1);
+#[cfg(target_os="android")]
+pub(crate) fn retain_foreign_memory(bytes:u64)->Result<u64>{
+    let lease=admit_foreign_memory(bytes.checked_add(PROCESS_CONTROL_BYTES).ok_or("E_LIMIT: retained foreign memory extent")?)?;
+    let id=NEXT_FOREIGN.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|n.checked_add(1).filter(|n|*n<=i64::MAX as u64))
+        .map_err(|_|"E_LIMIT: retained native foreign memory identities")?;
+    FOREIGN_MEMORY.get_or_init(Default::default).lock().map_err(|_|"E_INTERNAL: retained foreign memory")?.insert(id,lease);
+    Ok(id)
+}
+#[cfg(target_os="android")]
+pub(crate) fn release_foreign_memory(id:u64){
+    if let Some(registry)=FOREIGN_MEMORY.get(){
+        if let Ok(mut active)=registry.lock(){active.remove(&id);}
+    }
+}
 pub(crate) struct WireHandle{id:u64,process_memory:Option<Arc<ProcessReservation>>,delivered:bool}
 impl WireHandle{
     pub(crate) fn deliver(mut self)->u64{self.delivered=true;self.id}

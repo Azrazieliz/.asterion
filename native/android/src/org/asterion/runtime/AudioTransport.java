@@ -12,6 +12,7 @@ import org.json.JSONObject;
 final class AudioTransport implements AutoCloseable {
     private final NativePackage file;
     private AudioTrack output;
+    private ForeignMemory.Lease outputMemory,pendingMemory,loopMemory;
     private int rate, channels;
     private long length, origin, submitted, playbackEpoch, previousHead;
     private long rangeStart,rangeEnd;
@@ -31,6 +32,44 @@ final class AudioTransport implements AutoCloseable {
             throw new IOException("E_INTEGRITY: exact native audio window changed");
         JSONArray values=packet.getJSONArray("samples");if(values.length()!=Math.multiplyExact(frames,channels))throw new IOException("E_INTEGRITY: native audio window extent");
         short[] result=new short[values.length()];for(int i=0;i<result.length;i++){int sample=values.getInt(i);if(sample<Short.MIN_VALUE||sample>Short.MAX_VALUE)throw new IOException("E_INTEGRITY: PCM transport sample range");result[i]=(short)sample;}return result;
+    }
+    private static long pcmBytes(int frames,int channels){
+        return Math.addExact(4096,Math.multiplyExact(Math.multiplyExact((long)frames,channels),2));
+    }
+    private short[] readWindow(long start,int frames)throws Exception{
+        long samples=Math.multiplyExact((long)frames,channels);
+        // Array references, boxed numeric tokens, UTF-16 wire and parser
+        // scratch can coexist with the retained short[] granted by the caller.
+        long workspace=Math.addExact(64L<<10,Math.multiplyExact(samples,96));
+        try(ForeignMemory.Lease parse=ForeignMemory.reserve(workspace)){
+            String encoded=window(start,frames);
+            if(encoded.length()>Math.addExact(16384,Math.multiplyExact(samples,8)))
+                throw new IOException("E_INTEGRITY: native PCM packet exceeds its bounded envelope");
+            return decode(new JSONObject(encoded),start,frames);
+        }
+    }
+    private void poolLoop(int frames)throws Exception{
+        ForeignMemory.Lease reservation=ForeignMemory.reserve(pcmBytes(frames,channels));
+        try{loopSamples=readWindow(rangeStart,frames);loopMemory=reservation;reservation=null;}
+        finally{if(reservation!=null)reservation.close();}
+    }
+    private void poolPending(long start,int frames)throws Exception{
+        ForeignMemory.Lease reservation=ForeignMemory.reserve(pcmBytes(frames,channels));
+        try {
+            if(loopSamples!=null){
+                short[] working=new short[Math.multiplyExact(frames,channels)];long frame=start-rangeStart;
+                for(int at=0;at<frames;at++){
+                    int offset=Math.toIntExact((frame+at)%(rangeEnd-rangeStart))*channels;
+                    System.arraycopy(loopSamples,offset,working,at*channels,channels);
+                }
+                pendingSamples=working;
+            }else pendingSamples=readWindow(start,frames);
+            pendingMemory=reservation;reservation=null;pendingOffset=0;
+        } finally {if(reservation!=null)reservation.close();}
+    }
+    private void releasePending(){
+        pendingSamples=null;pendingOffset=0;
+        if(pendingMemory!=null){pendingMemory.close();pendingMemory=null;}
     }
     int advance(int tick,boolean playing) throws Exception {return advance(tick,playing,true);}
     boolean finished(){return finished;}
@@ -56,14 +95,15 @@ final class AudioTransport implements AutoCloseable {
     private long position(long frame,boolean loop){return loop?rangeStart+Math.floorMod(frame-rangeStart,rangeEnd-rangeStart):frame;}
     int advance(int tick,boolean playing,boolean loop,long timeMs,JSONObject range) throws Exception {
         if(!playing){close();return tick;}
-        if(!checked){
+        if(!checked)try(ForeignMemory.Lease metadata=ForeignMemory.reserve(128L<<10)){
             checked=true;
             String descriptor=window(0,0);
+            if(descriptor.length()>16384)throw new IOException("E_INTEGRITY: bounded native PCM metadata");
             if(!"null".equals(descriptor)){
                 JSONObject m=new JSONObject(descriptor);
                 rate=m.getInt("sampleRate");channels=m.getInt("channels");length=m.getLong("lengthFrames");
                 sourceObject=m.getString("object");sourceRevision=m.getString("revision");
-                if(length<=0||channels<1||channels>8)throw new IOException("E_CAPABILITY: Android conventional PCM playback");
+                if(length<=0||rate<=0||channels<1||channels>8)throw new IOException("E_CAPABILITY: Android conventional PCM playback");
                 rangeStart=0;rangeEnd=length;
                 if(range!=null&&m.getString("object").equals(range.optString("object"))){
                     if(range.getInt("sampleRate")!=rate||!m.getString("revision").equals(range.getString("revision")))throw new IOException("E_STALE: exact phrase loop source clock");
@@ -73,7 +113,7 @@ final class AudioTransport implements AutoCloseable {
                 // A short exact phrase repeats from one verified bounded
                 // PCM window. Requerying a one-sample loop once per UI frame
                 // would otherwise create gaps unrelated to the source.
-                if(loop&&rangeEnd-rangeStart<=32768){int frames=Math.toIntExact(rangeEnd-rangeStart);loopSamples=decode(new JSONObject(window(rangeStart,frames)),rangeStart,frames);}
+                if(loop&&rangeEnd-rangeStart<=32768)poolLoop(Math.toIntExact(rangeEnd-rangeStart));
                 int[] masks={0x4,0x3,0x7,0x33,0x37,0x3f,0x70f,0x63f};
                 int mask=m.getInt("channelMask");
                 if(mask!=masks[channels-1])throw new IOException("E_INTEGRITY: unsupported or ambiguous speaker layout");
@@ -84,14 +124,19 @@ final class AudioTransport implements AutoCloseable {
                 if(minimum<=0)throw new IOException("E_CAPABILITY: device does not support the declared "+channels+"-channel PCM layout");
                 AudioFormat format=new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(layout).build();
                 AudioAttributes attributes=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
-                output=new AudioTrack(attributes,format,Math.max(minimum,rate*channels/2),AudioTrack.MODE_STREAM,AudioManager.AUDIO_SESSION_ID_GENERATE);
-                if(output.getState()!=AudioTrack.STATE_INITIALIZED){close();throw new IOException("E_CAPABILITY: audio device");}
+                int request=Math.max(minimum,Math.multiplyExact(rate,channels)/2);
+                long workspace=Math.addExact(64L<<10,Math.multiplyExact((long)request,2));
+                outputMemory=ForeignMemory.reserve(workspace);
+                output=new AudioTrack(attributes,format,request,AudioTrack.MODE_STREAM,AudioManager.AUDIO_SESSION_ID_GENERATE);
+                if(output.getState()!=AudioTrack.STATE_INITIALIZED)throw new IOException("E_CAPABILITY: audio device");
+                long actual=pcmBytes(output.getBufferCapacityInFrames(),channels);
+                if(actual>workspace)throw new IOException("E_RESOURCE_EXHAUSTED: Android audio track exceeds its admitted client capacity");
                 long requested=Math.multiplyExact(timeMs,rate)/1000;
                 // A phrase request names an exact first sample; converting
                 // it through milliseconds may round immediately before it.
                 origin=requested<rangeStart||requested>=rangeEnd?rangeStart:requested;submitted=origin;output.play();
             }
-        }
+        } catch(Exception failure){close();throw failure;}
         if(output==null)return tick;
         long head=Integer.toUnsignedLong(output.getPlaybackHeadPosition());
         if(head<previousHead)playbackEpoch+=1L<<32;
@@ -103,9 +148,8 @@ final class AudioTransport implements AutoCloseable {
             long start=position(submitted,loop);
             if(start>=rangeEnd)return (int)(position(played,loop)*20/rate);
             int n=(int)Math.min(32768,Math.max(1,rate/5));
-            if(loopSamples!=null){pendingSamples=new short[Math.multiplyExact(n,channels)];long frame=start-rangeStart;
-                for(int at=0;at<n;at++){int offset=Math.toIntExact((frame+at)%(rangeEnd-rangeStart))*channels;System.arraycopy(loopSamples,offset,pendingSamples,at*channels,channels);}
-            }else{n=(int)Math.min(n,rangeEnd-start);pendingSamples=decode(new JSONObject(window(start,n)),start,n);}pendingOffset=0;
+            if(loopSamples==null)n=(int)Math.min(n,rangeEnd-start);
+            poolPending(start,n);
         }
         if(pendingSamples!=null){
             int accepted=output.write(pendingSamples,pendingOffset,pendingSamples.length-pendingOffset,AudioTrack.WRITE_NON_BLOCKING);
@@ -114,10 +158,16 @@ final class AudioTransport implements AutoCloseable {
             int completeBefore=pendingOffset/channels;
             pendingOffset+=accepted;
             submitted+=pendingOffset/channels-completeBefore;
-            if(pendingOffset==pendingSamples.length){pendingSamples=null;pendingOffset=0;}
+            if(pendingOffset==pendingSamples.length)releasePending();
         }
         }
         return (int)(position(played,loop)*20/rate);
     }
-    @Override public void close(){checked=false;finished=false;pendingSamples=null;loopSamples=null;pendingOffset=0;playbackEpoch=0;previousHead=0;if(output!=null){output.release();output=null;}}
+    @Override public void close(){
+        checked=false;finished=false;releasePending();
+        loopSamples=null;if(loopMemory!=null){loopMemory.close();loopMemory=null;}
+        playbackEpoch=0;previousHead=0;
+        try{if(output!=null)output.release();}
+        finally{output=null;if(outputMemory!=null){outputMemory.close();outputMemory=null;}}
+    }
 }

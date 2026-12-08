@@ -75,6 +75,7 @@ public final class NativePackage implements Closeable {
         return requestDirect(json);
     }
     String requestDirect(String json) throws IOException {
+        ForeignMemory.collect();
         NativeAcceleration.enterWorker();
         String result=request0(handle.get(), json);
         NexusCanonicalActions actions=canonicalActions;
@@ -141,7 +142,8 @@ public final class NativePackage implements Closeable {
         File temporary=File.createTempFile("asterion-selected-",".input",context.getCacheDir());
         try{
             long total=0;
-            try(java.io.InputStream input=context.getContentResolver().openInputStream(uri);
+            try(ForeignMemory.Lease transfer=ForeignMemory.reserve(128L<<10);
+                    java.io.InputStream input=context.getContentResolver().openInputStream(uri);
                     java.io.FileOutputStream output=new java.io.FileOutputStream(temporary)){
                 if(input==null)throw new IOException("E_UNAVAILABLE: the selected original cannot be read");
                 byte[] block=new byte[65536];int count;

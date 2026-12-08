@@ -237,3 +237,7 @@ The actual QNN graph, key, backend wrapper and asynchronous callback/control blo
 ### Failed FFI outcomes retain the same ownership discipline
 
 Failed opens and stateful C calls now admit a bounded UTF-8 diagnostic before allocating a returned buffer and retain its shared process charge through exact `ast_free`. If no grant remains, the C caller gets a nonzero status with null data rather than a new unadmitted error allocation. JNI error conversion is bounded and does not implicitly consume the first configurable grant; an exhausted boundary reports a fixed emergency diagnostic. No boundary fixture ran.
+
+### Live Android presentation buffers and URI transfer
+
+The shared Android viewer now reserves the Java frame array and later retained Bitmap separately, before either is allocated. A queued frame cannot drop its credit when the JNI call returns; replaced/rendered Bitmaps are not recycled while a drawing reference can still use them. Audio independently retains loop/partial PCM and the admitted AudioTrack client buffer, and admits the actual PCM transfer/projection scratch before decoding. Already-held data remains reserved when the next frame/window is refused. URI spools hold their shared transfer workspace across the actual copy. Android compositor/private mixer memory is outside these observed client allocations. No view, audio or URI operation was executed.

@@ -127,8 +127,22 @@ public final class PackageView extends View implements AutoCloseable {
                     state.put("tick",clock);
                 }
                 if(closed)return;
-                int[] pixels = file.frame(w,h);
-                Bitmap next = Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
+                final Bitmap next;
+                long bitmapBytes=ForeignMemory.frameBitmapBytes(w,h);
+                try(ForeignMemory.Lease transfer=ForeignMemory.reserve(ForeignMemory.frameArrayBytes(w,h))){
+                    ForeignMemory.Lease retained=ForeignMemory.reserve(bitmapBytes);
+                    try {
+                        int[] pixels=file.frame(w,h);
+                        Bitmap candidate=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
+                        if((long)candidate.getAllocationByteCount()>bitmapBytes){
+                            // Never submitted to a Canvas: safe to discard immediately.
+                            candidate.recycle();
+                            throw new IOException("E_RESOURCE_EXHAUSTED: Android bitmap exceeds its admitted extent");
+                        }
+                        ForeignMemory.track(candidate,retained);retained=null;
+                        next=candidate;
+                    } finally {if(retained!=null)retained.close();}
+                }
                 JSONObject tree=new JSONObject(file.request("{\"method\":\"accessibilityTree\"}"));
                 String actualState=state.toString(),actualTree=tree.toString(),actualAudio=audio.observation().toString();
                 post(() -> {
@@ -767,6 +781,9 @@ public final class PackageView extends View implements AutoCloseable {
     }
     @Override public boolean performClick() { super.performClick(); return true; }
     @Override public void close() {
-        closed=true;frameObserver=null;textPane.close();collectionPane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
+        closed=true;
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())bitmap=null;
+        else post(()->bitmap=null);
+        ForeignMemory.collect();frameObserver=null;textPane.close();collectionPane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
     }
 }
