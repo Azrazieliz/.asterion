@@ -24,8 +24,8 @@ fn profile()->Value{json!({"schema":"asterion.codec/1","format":"png","layout":"
     "cacheBlocks":2,"bitDepth":16,"maximumOverlapRms":1e-12,"maximumOverlapAbsolute":1e-12,"compressionLevel":6})}
 fn authored_tile(origin:usize,altered:bool)->Vec<u8>{
     let mut bytes=b"ASTILE02".to_vec();for value in [3u64,3,origin as u64,0,4,3*3*4*8,0]{bytes.extend_from_slice(&value.to_le_bytes());}
-    for y in 0..3{for x in 0..3{let global=origin+x;let red=if altered{.25}else{global as f64/4.};
-        for value in [2.*red-1.,y as f64-1.,.5,1.]{bytes.extend_from_slice(&value.to_le_bytes());}}}bytes
+    for y in 0..3{for x in 0..3{let global=origin+x;let red=if altered{0.25}else{global as f64/4.};
+        for value in [2.*red-1.,y as f64-1.,0.5,1.]{bytes.extend_from_slice(&value.to_le_bytes());}}}bytes
 }
 fn retained_fixture(directory:&std::path::Path,originals:&std::path::Path,id:&str,altered:bool,b:&mut Budget<'_>)->Result<(Journal,RunLease,TaskReadBinding,Value,String,String)>{
     retained_fixture_with(directory,originals,id,b,|i|authored_tile(i*2,altered&&i==1))
@@ -74,8 +74,8 @@ fn changed_overlap_missing_tile_and_forged_artifact_never_publish()->Result<()>{
 fn exact_float64_display_samples_are_retained_without_forced_float32_conversion()->Result<()>{
     let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
     journal.submit(spec("retained-double"),&Boundary,&mut b)?;let lease=journal.claim_task("unit","retained-double",&Boundary,&mut b)?.lease.ok_or("actual image task")?;
-    let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&lease.call);let value=.123456789012345f64;
-    let input=json!({"media":{"pixels":{"shape":[1,3,1,1],"values":[value,-value,.5]},"origin":[0,0]}});
+    let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&lease.call);let value=0.123456789012345f64;
+    let input=json!({"media":{"pixels":{"shape":[1,3,1,1],"values":[value,-value,0.5]},"origin":[0,0]}});
     let profile=json!({"maximumTilePixels":4,"sampleFormat":"float64"});let result=retain(&profile,&input,&binding,&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b)?;
     assert!(retain(&json!({"maximumTilePixels":4,"sampleFormat":"float32"}),&input,&binding,&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b).is_err());
     let bytes=persist(&mut journal,&lease,&binding,&result,&mut b)?;
