@@ -27,6 +27,21 @@ public final class NexusResearch {
     private final long maximumOriginalBytes, maximumReceiptBytes;
     private final AtomicLong cancellations=new AtomicLong();
     private volatile CancellationSignal active;
+    private CalibrationGrant calibration;
+    /** Separately supplied, trusted original-use authorization and two
+     * independent idempotent sinks. The blind-review sink receives neither
+     * the prediction package nor a proposed label. These are owner host
+     * capabilities, not capabilities supplied by a native intelligence. */
+    public interface CalibrationGrant{
+        JSONObject authorize(JSONObject exactRequirements)throws Exception;
+        void retainPrediction(JSONObject prediction)throws Exception;
+        void retainBlindReview(JSONObject blindReview)throws Exception;
+    }
+    boolean hasCalibrationGrant(){return calibration!=null;}
+    synchronized void bindCalibrationGrant(CalibrationGrant grant)throws IOException{
+        NexusCorpusClient.require(calibration==null&&grant!=null,"E_PERMISSION: one separate calibration transfer grant");
+        calibration=grant;
+    }
 
     private NexusResearch(JSONObject options,NexusCorpusClient client,NexusCorpusStore store,
             String publicKey,PrivateKey signingKey,int pageSize,long maximumReceiptBytes)throws Exception {
@@ -84,21 +99,28 @@ public final class NexusResearch {
         private final int pageSize;
         private final long receiptBytes;
         private final NexusCanonicalActions canonical;
+        private final CalibrationGrant calibration;
         public WorkspaceGrant(File file,JSONObject options,NexusCorpusClient client,NexusCorpusStore store,
                 String publicKey,PrivateKey key,int pageSize,long receiptBytes,NexusCanonicalActions canonical)throws Exception{
+            this(file,options,client,store,publicKey,key,pageSize,receiptBytes,canonical,null);
+        }
+        public WorkspaceGrant(File file,JSONObject options,NexusCorpusClient client,NexusCorpusStore store,
+                String publicKey,PrivateKey key,int pageSize,long receiptBytes,NexusCanonicalActions canonical,CalibrationGrant calibration)throws Exception{
             this.exactFile=file.getCanonicalFile();
             this.options=NexusCorpusClient.copy(options);
             NexusCorpusClient.require(exactFile.isFile()&&!this.options.has("create"),"E_PERMISSION: existing exact native research file required");
             this.client=client;this.store=store;this.publicKey=publicKey;this.key=key;
-            this.pageSize=pageSize;this.receiptBytes=receiptBytes;this.canonical=canonical;
+            this.pageSize=pageSize;this.receiptBytes=receiptBytes;this.canonical=canonical;this.calibration=calibration;
+            if(calibration!=null)NexusCorpusClient.require(this.options.getJSONObject("taskRuntime").getJSONObject("research")
+                .getJSONObject("portraitCalibrationCapture").getBoolean("enabled"),"E_PERMISSION: native calibration transfer must be separately authorized");
         }
         public NativePackage open(File file,boolean componentAllowed)throws Exception{
             NexusCorpusClient.require(exactFile.equals(file.getCanonicalFile()),"E_AUTHORITY: research opening cannot retarget another file");
             JSONObject actual=NexusCorpusClient.copy(options);
             if(!componentAllowed)actual.remove("wasm");
             NativePackage result=NexusResearch.open(file,actual,client,store,publicKey,key,pageSize,receiptBytes);
-            try{if(canonical!=null)result.bindCanonicalAuthority(canonical);return result;}
-            catch(RuntimeException failure){result.close();throw failure;}
+            try{if(canonical!=null)result.bindCanonicalAuthority(canonical);if(calibration!=null)result.bindResearchCalibration(calibration);return result;}
+            catch(Exception failure){result.close();throw failure;}
         }
     }
 
@@ -314,6 +336,50 @@ public final class NexusResearch {
             networkScope.equals(body.getString("scope")),"E_SCOPE: exact pending transport receipt changed");
         JSONObject receipt=new JSONObject().put("body",body).put("proof",proof(challenge));
         check(token,signal);return runtime.requestDirect(request("handoff",run,sequence).put("method","nativeResearch").put("receipt",receipt).toString());
+    }
+
+    synchronized JSONObject calibrationCases(NativePackage runtime,JSONObject selected)throws Exception{
+        NexusCorpusClient.require(calibration!=null,"E_PERMISSION: separate calibration transfer capability");
+        JSONObject q=NexusCorpusClient.copy(selected).put("operation","portraitCalibrationCases");
+        JSONObject result=invoke(runtime,q);
+        NexusCorpusClient.require("asterion.research-portrait-calibration-cases/1".equals(result.getString("protocol"))&&
+            selected.getString("run").equals(result.getString("run"))&&selected.getLong("expectedSequence")==result.getLong("sequence")&&
+            !result.getBoolean("predictionScoresSupplied")&&!result.getBoolean("canonicalWrite"),"E_INTEGRITY: exact retained comparison case list");
+        return result;
+    }
+    synchronized JSONObject transferCalibration(NativePackage runtime,JSONObject selected)throws Exception{
+        CalibrationGrant grant=calibration;
+        NexusCorpusClient.require(grant!=null,"E_PERMISSION: separate calibration transfer capability");
+        long token=cancellations.get();CancellationSignal signal=new CancellationSignal();active=signal;
+        try{
+            check(token,signal);
+            JSONObject requirements=invoke(runtime,NexusCorpusClient.copy(selected).put("operation","portraitCalibrationRequirements"));
+            NexusCorpusClient.require("asterion.research-portrait-calibration-requirements/1".equals(requirements.getString("protocol"))&&
+                selected.getString("run").equals(requirements.getString("run"))&&selected.getLong("expectedSequence")==requirements.getLong("sequence")&&
+                issuer.equals(requirements.getString("issuer"))&&requirements.getBoolean("requiresSeparateSourceRights")&&
+                !requirements.getBoolean("predictionScoresSupplied")&&!requirements.getBoolean("labelSupplied")&&!requirements.getBoolean("canonicalWrite"),
+                "E_INTEGRITY: exact score-free original-use requirements");
+            JSONObject rights=grant.authorize(NexusCorpusClient.copy(requirements));
+            NexusCorpusClient.require(rights!=null,"E_PERMISSION: owner did not authorize independent calibration source use");
+            check(token,signal);
+            JSONObject captured=invoke(runtime,NexusCorpusClient.copy(selected).put("operation","capturePortraitPrediction").put("rights",rights));
+            NexusCorpusClient.require("asterion.research-portrait-calibration-prediction/1".equals(captured.getString("protocol"))&&
+                selected.getString("run").equals(captured.getString("run"))&&captured.getBoolean("independentReferenceRequired")&&
+                !captured.getBoolean("labelSupplied")&&!captured.getBoolean("calibrationAccepted")&&!captured.getBoolean("canonicalWrite"),
+                "E_INTEGRITY: actual unadjudicated retained prediction");
+            JSONObject blind=captured.getJSONObject("blindReviewMaterial");
+            NexusCorpusClient.require(!blind.getBoolean("predictionScoresSupplied"),"E_AUTHORITY: no prediction in independent reference material");
+            JSONObject prediction=NexusCorpusClient.copy(captured);prediction.remove("blindReviewMaterial");
+            check(token,signal);
+            // The producer and independent reviewer have distinct sinks.
+            // Repeating after interruption retains the same native package
+            // and requires the sink to deduplicate exact original pair.
+            grant.retainPrediction(prediction);
+            check(token,signal);
+            grant.retainBlindReview(NexusCorpusClient.copy(blind));
+            return new JSONObject().put("capture",captured.getString("capture")).put("independentReferenceRequired",true)
+                .put("calibrationAccepted",false).put("canonicalWrite",false);
+        }finally{active=null;}
     }
 
     /** No unbounded background work: one native step and at most one source
