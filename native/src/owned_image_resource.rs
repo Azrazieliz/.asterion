@@ -1,7 +1,7 @@
 //! Generic media projection over an already authorized immutable resource.
 //! The caller supplies the existing native resource reader and grant. This
 //! module cannot resolve a package, source, selector, lease, or host path.
-use crate::{owned_inference,owned_video::{ImageByteSource,decode_png_conditioning_source},operative::Budget,Result};
+use crate::{owned_inference,owned_video::{ImageByteSource,decode_png_conditioning_source,decode_png_exact_tile},operative::Budget,Result};
 use serde_json::{json,Value};
 
 const MAX_BLOCK:usize=1<<20;
@@ -65,11 +65,16 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let output=extent::<2>(&q["conditioningExtent"],"conditioned image [width,height]")?;
     if output.contains(&0){return Err("E_TYPE: positive conditioned image extent".into());}
     let window=if q["window"].is_null(){None}else{Some(extent::<4>(&q["window"],"oriented source window [x,y,width,height]")?)};
+    let exact=match q.get("mode").and_then(Value::as_str){None|Some("conditioning")=>false,Some("exact-source-tile")=>true,
+        _=>return Err("E_TYPE: actual image source projection mode".into())};
+    let origin=if exact{Some(extent::<2>(&q["origin"],"oriented exact source tile origin")?)}else{None};
+    if exact&&window.is_some(){return Err("E_TYPE: exact source tiles do not resample a window".into());}
     let channels=positive(q,"conditioningChannels")?;
     if !matches!(channels,3|4){return Err("E_TYPE: native image conditioning channels".into());}
     let elements=u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|n|n.checked_mul(channels))
         .ok_or("E_LIMIT: source conditioning tensor extent")?;
-    let retained=elements.checked_mul(64).ok_or("E_LIMIT: source conditioning result memory")?;
+    let result_elements=if exact{elements.checked_add(u64::from(output[0])*u64::from(output[1])*4).ok_or("E_LIMIT: exact source tile result extent")?}else{elements};
+    let retained=result_elements.checked_mul(64).ok_or("E_LIMIT: source conditioning result memory")?;
     // Disjoint ceilings for the actual source reader (including its cache)
     // and the live decoder/result. The caller has already accounted the
     // enclosing resource descriptor and query envelope.
@@ -90,6 +95,29 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let outcome=(||->Result<Value>{
         let mut source=CachedResource{length:usize::try_from(size)?,block,cache_start:0,cache:Vec::new(),
             read_cap,budget:b,read};
+        if let Some(origin)=origin{
+            let tile=decode_png_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?;
+            let retained_bytes=u64::from(output[0])*u64::from(output[1])*8;
+            let result=(||->Result<Value>{
+                if !tile.digest.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: exact source tile digest mismatch".into());}
+                numeric.charge(result_elements,cancel)?;
+                let mut values=Vec::new();values.try_reserve_exact(usize::try_from(elements)?)?;
+                let mut codes=Vec::new();codes.try_reserve_exact(usize::try_from(result_elements-elements)?)?;
+                for channel in 0..4{for pixel in &tile.pixels{
+                    let code=pixel[channel];codes.push(code);
+                    if channel<channels as usize{values.push(f32::from(((u32::from(code)+128)/257)as u8)/127.5-1.0);}
+                }}
+                Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
+                    "sourcePixels":{"shape":[1,4,output[1],output[0]],"values":codes,"sampleFormat":"uint16-expanded-rgba"},
+                    "sourceSha256":tile.digest,"native":{"mime":"image/png","width":tile.extent[0],"height":tile.extent[1],
+                        "sourceBitDepth":tile.depth,"srgbIntent":tile.srgb_intent,"otherColorMetadata":tile.other_color_metadata,
+                        "originalResourcePreserved":true,"presentationOrientationApplied":true,
+                        "conditioning":{"origin":origin,"extent":output,"padding":"replicated-edge-outside-canvas",
+                            "implementation":"authenticated-range-png-exact-tile","fullOriginalDecodedCanvasRetained":false,
+                            "fullOriginalCompressedProjectionRetained":false}}}))
+            })();
+            drop(tile);numeric.release(retained_bytes);return result;
+        }
         let(image,(width,height),selected,digest)=decode_png_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?;
         let rgba_bytes=u64::from(output[0])*u64::from(output[1])*4;
         if !digest.eq_ignore_ascii_case(expected){
