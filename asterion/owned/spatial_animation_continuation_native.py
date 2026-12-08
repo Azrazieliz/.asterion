@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..knowledge_providers import (At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R,
-    Require, T, V)
+    Require, T, V, Z)
 from .contracts import OwnedFault
 from .production_native import native_invocation, native_result
 from .visual_tiling_native import _request
@@ -75,10 +75,21 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         verifiedEdit=G(V("prepared"),"/verifiedEdit"),correctionSearch=G(V("prepared"),"/correctionSearch",C([])),frameCount=V("count"),
         spatialEvents=C(None),eventRequirements=V("eventRequirements"),eventProofs=C([]),
         eventsReady=Q("eq",V("eventRequirements"),C(None)),failed=C(None),
-        delay=V("exactClock"),frames=C([]))))
+        retryProposal=G(V("prepared"),"/retryProposal",C(None)),delay=V("exactClock"),frames=C([]))))
     exact_event_requirements=G(state,"/eventRequirements",C(None))
     exact_event_proofs=G(state,"/eventProofs",C([]))
     candidate_events=V("closedEvents")
+    define("reject-provisional-event-candidate",["proposalState","eventFailure","sequenceIndex"],L([
+        ("history",G(V("proposalState"),"/search/trace")),
+        ("last",Z("sub",Len(V("history")),C(1))),
+        ("current",G(V("proposalState"),"/search/current")),
+        ("record",Map(V("history"),T(Q("eq",G(V("item"),"/iteration"),V("last")),
+            Merge(V("item"),R(converged=C(False),mechanicalConverged=C(True),eventRejected=C(True),
+                independentEventSequence=V("sequenceIndex"))),V("item")))),
+        ("rejected",Merge(V("current"),R(converged=C(False),mechanicalConverged=C(True),eventAssessment=V("eventFailure")))),
+    ],Merge(V("proposalState"),R(candidate=C(None),search=R(current=V("rejected"),trace=V("record")),
+        failed=T(Q("ge",Len(V("history")),C(correction_steps)),R(state=C("unclosed-generated-spatial-event-frontier"),
+            assessment=V("rejected"),trace=V("record"),published=C(False)),C(None))))))
     # Each outer task step observes one authored sequence over the exact
     # already solved world trajectory. Do not retry all previously accepted
     # sequences in the frame-assembly stage or publish an unresolved frame.
@@ -86,7 +97,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("index",Len(exact_event_proofs)),
         ("required",At(Require(Q("lt",V("index"),Len(exact_event_requirements)),
             exact_event_requirements,"actual-next-spatial-event-sequence-is-within-enrollment"),V("index"))),
-        ("observed",Call("spatial.events.observe",List(V("required")),G(state,"/animated"),G(state,"/solved"),G(state,"/view"),C([width,height]))),
+        ("observed",Call("spatial.events.observe",List(V("required")),G(state,"/animated"),G(state,"/solved"),G(state,"/view",C(None)),C([width,height]))),
         ("one",Require(Both(Q("eq",Len(G(V("observed"),"/requirements")),C(1)),
             Q("eq",Len(G(V("observed"),"/observation/sequences")),C(1))),
             At(G(V("observed"),"/observation/sequences"),C(0)),"actual-spatial-event-return-must-observe-one-authored-sequence")),
@@ -101,9 +112,12 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             bindingDigest={"op":"digest","domain":"owned-E04-spatial-typed-events-staged/v1","value":R(
                 coordinateProof=G(state,"/animated/timeline/coordinateProofBinding"),requirements=exact_event_requirements,
                 orderedIndependentBindings=Map(candidate_events,G(V("item"),"/bindingDigest")))}),C(None)))],
-        T(V("valid"),Merge(state,R(eventProofs=candidate_events,eventsReady=V("complete"),spatialEvents=V("receipt"))),
-            Merge(state,R(failed=R(state=C("spatial-event-obligations-unresolved"),sequenceIndex=V("index"),
-                spatialEvents=V("observed"),published=C(False)))))))
+        T(V("valid"),Merge(state,R(eventProofs=candidate_events,eventsReady=V("complete"),spatialEvents=V("receipt"),
+            retryProposal=T(V("complete"),C(None),G(state,"/retryProposal",C(None))))),
+            T(Q("ne",G(state,"/retryProposal",C(None)),C(None)),
+                call("reject-provisional-event-candidate",G(state,"/retryProposal"),V("observed"),V("index")),
+                Merge(state,R(failed=R(state=C("spatial-event-obligations-unresolved"),sequenceIndex=V("index"),
+                    spatialEvents=V("observed"),published=C(False))))))))
     define("native-setup",["captured"],_request(setup,V("captured")))
     base=V("setup")
     setup_fields=R(scene=G(base,"/scene"),observations=G(base,"/observations"),prior=G(base,"/prior"),edit=G(base,"/edit"),
@@ -149,7 +163,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("setup",G(state,"/setup")),
         ("choice",T(Q("eq",search,C(None)),R(motion=G(base,"/motion"),seed=C(None)),
             Call("motion.correction-proposal",G(base,"/scene"),G(base,"/baseEncoded"),G(base,"/observations"),
-                search,Len(G(search,"/trace"))))),
+                search,Len(G(search,"/trace")),G(base,"/eventRequirements",C(None))))),
         ("admission",{"op":"attempt","value":Call("motion.validate",G(base,"/scene"),G(chosen,"/motion"))}),
     ],T(G(V("admission"),"/accepted"),L([
         ("motion",G(V("admission"),"/value")),
@@ -240,8 +254,12 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             Merge(state,R(candidate=Merge(nested,R(work=T(nested_periodic,call("advance-cycle",work),call("advance-solve",work)))))))))
     define("prepared-after-proposals",["state","captured"],L([
         ("candidate",G(state,"/search/current")),
-        ("prepared",call("prepared-spatial",Merge(state,R(planned=R(motion=G(V("candidate"),"/motion")))),V("captured"),G(V("candidate"),"/solved")))],
-        Merge(V("prepared"),R(correctionSearch=G(state,"/search/trace")))))
+        ("prepared",call("prepared-spatial",Merge(state,R(planned=R(motion=G(V("candidate"),"/motion")))),V("captured"),G(V("candidate"),"/solved"))),
+        ("retry",T(Q("eq",G(V("prepared"),"/eventRequirements",C(None)),C(None)),C(None),
+            R(schema=proposal_schema,setup=G(state,"/setup"),candidate=C(None),failed=C(None),
+                search=R(trace=G(state,"/search/trace"),current=Merge(V("candidate"),
+                    R(solved=C(None),mechanicalConverged=C(True)))))))],
+        Merge(V("prepared"),R(correctionSearch=G(state,"/search/trace"),retryProposal=V("retry")))))
     define("render",["state","time"],invoke("spatial_render",R(scene=G(state,"/animated"),extent=C([width,height]),
         collisionGeometry=G(state,"/solved/collisionGeometry"),view=Merge(G(state,"/view"),R(animation=C(0),
             time={"op":"rational","value":V("time"),"float":True},loopAnimation=C(False))))))
@@ -341,7 +359,10 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                 T(periodic,R(state=T(Q("eq",G(state,"/solved"),C(None)),call("advance-cycle",state),
                         call("render-state",V("captured"),call("prepared-after-cycle",state,V("captured")))),artifact=C(None)),
                     T(generated,R(state=T(G(state,"/search/current/converged",C(False)),
-                            call("render-state",V("captured"),call("prepared-after-proposals",state,V("captured"))),
+                            T(Call("motion.event-schedule",G(state,"/search/current/motion"),G(state,"/setup/eventRequirements",C(None))),
+                                call("render-state",V("captured"),call("prepared-after-proposals",state,V("captured"))),
+                                call("reject-provisional-event-candidate",state,
+                                    R(complete=C(False),state=C("candidate-missing-exact-enrolled-event-clock")),C(None))),
                             call("advance-proposal",state)),artifact=C(None)),
                         T(G(state,"/eventsReady"),call("step",state,V("scope"),V("captured"),context),
                             R(state=call("advance-event-verification",state),artifact=C(None))))))))),

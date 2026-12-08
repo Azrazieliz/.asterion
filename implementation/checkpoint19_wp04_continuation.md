@@ -1667,6 +1667,15 @@ continuation. No other branch is merged or changed.
   Unsupported parts remain usable static; no arbitrary rig or hidden
   texture is inferred. Future source fixtures were not executed.
 
+- Spatial event obligations now affect actual generated trajectory
+  selection, not just post-render rejection. Both finite and staged
+  generated paths check real solved event states; a failed generated
+  candidate feeds its measured event result back into the bounded owned
+  correction search. The staged path checks each event separately and
+  does not render a frame before its events pass. Explicit authored
+  dynamics are not silently replaced. Future source fixtures were
+  authored, not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

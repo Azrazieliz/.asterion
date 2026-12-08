@@ -1,5 +1,5 @@
 """Typed E04 anchor event gate shared by finite and journaled production."""
-from .construction_native import and_, or_
+from .construction_native import all_, and_, or_
 from .production_native import length, native_invocation
 from .resolver_native import bind, branch, call, compare, const, function, get, record, require, var
 
@@ -10,7 +10,12 @@ def event_functions(namespace, entry):
     certificate = get(native_invocation(namespace, entry, record(
         requirements=requirements, timeline=get(animated, "/timeline"),
         geometry=get(solved, "/collisionGeometry"), certified=get(solved, "/frames"), view=var("view"), viewport=var("viewport"))), "/result")
+    ratio=lambda value:{"op":"rational","value":value}
+    complete_window=lambda endpoint:{"op":"not","value":all_(var("times"),"clock",compare("ne",
+        ratio(var("clock")),ratio(get(var("window"),"/"+endpoint))))}
     return {
+        "spatial.events.schedule": function(["requirements", "times"],branch(compare("eq", requirements, const(None)),const(True),
+            all_(requirements,"event",all_(get(var("event"),"/windows"),"window",and_(complete_window("start"),complete_window("end")))))),
         "spatial.events.requirements": function(["requested", "prior"],
             branch(compare("eq", prior, const(None)), requested, bind([
                 ("old", get(prior, "/spatialEvents/requirements", None)),

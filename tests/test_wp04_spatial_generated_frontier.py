@@ -28,7 +28,7 @@ class GeneratedSpatialFrontier(unittest.TestCase):
             "motion.validate":fn(["scene","motion"],V("motion")),
             "motion.prepare-receiver":fn(["scene","motion","sources"],C(prepared)),
             "motion.prepare-solve":fn(["scene","motion","sources"],C(None)),
-            "motion.correction-proposal":fn(["scene","base","sources","search","iteration"],C(None)),
+             "motion.correction-proposal":fn(["scene","base","sources","search","iteration","eventRequirements"],C(None)),
         }
         stages = spatial_continuation("fixture",plan,entries,definitions,C(None),2)["functions"]
         prefix = "spatialTask."
@@ -55,13 +55,13 @@ class GeneratedSpatialFrontier(unittest.TestCase):
         observation=R(requirements=V("requirements"),bindingDigest=G(current,"/id"),observation=
             R(complete=G(current,"/fixtureComplete"),sequences=List(R(id=G(current,"/id")))))
         functions={
-            "spatial.events.observe":fn(["requirements","animated","solved"],observation),
+             "spatial.events.observe":fn(["requirements","animated","solved","view","viewport"],observation),
             "spatial.events.complete":fn(["events"],G(V("events"),"/observation/complete")),
         }
         stages=spatial_continuation("fixture",plan,entries,functions,C(None),2)["functions"]
         prefix="spatialTask.advance-event-verification"
         program=Program(R(state=Call(prefix,I("/state"))),{name:stages[name] for name in (
-            prefix,"spatial.events.observe","spatial.events.complete")})
+            prefix,"spatialTask.reject-provisional-event-candidate","spatial.events.observe","spatial.events.complete")})
         initial={"eventRequirements":[{"id":"one","fixtureComplete":True},{"id":"two","fixtureComplete":True}],
                  "eventProofs":[],"eventsReady":False,"spatialEvents":None,"frames":[],"animated":{"timeline":{"coordinateProofBinding":{"complete":True}}},"solved":{}}
         first=self.invoke(program,{"state":initial},["state"])["state"]
@@ -76,3 +76,16 @@ class GeneratedSpatialFrontier(unittest.TestCase):
         self.assertFalse(failed["eventsReady"])
         self.assertFalse(failed["failed"]["published"])
         self.assertEqual(failed["frames"],[])
+
+        first["retryProposal"]={"schema":"asterion.spatial-generated-proposal-state/2",
+            "setup":{"eventRequirements":first["eventRequirements"]},"search":{
+                "trace":[{"iteration":0,"converged":True}],
+                "current":{"motion":{"periodic":False},"converged":True,"admission":{"accepted":True}}}}
+        retry=self.invoke(program,{"state":first},["state"])["state"]
+        self.assertEqual(retry["schema"],"asterion.spatial-generated-proposal-state/2")
+        self.assertIsNone(retry["failed"])
+        self.assertFalse(retry["search"]["current"]["converged"])
+        self.assertTrue(retry["search"]["current"]["mechanicalConverged"])
+        self.assertEqual(len(retry["search"]["trace"]),1)
+        self.assertTrue(retry["search"]["trace"][0]["eventRejected"])
+        self.assertEqual(retry["search"]["trace"][0]["independentEventSequence"],1)
