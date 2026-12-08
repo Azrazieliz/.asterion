@@ -41,7 +41,7 @@ fn parameter_digest(parameter:&Value)->Result<String>{operative::digest("native-
 // alone is never evidence of semantic identity. The canonical coordinate
 // is an authored parameter domain, not an artistic score or taxonomy.
 fn real(value:&Value)->Result<f64>{
-    if value.as_i64().is_some_and(|n|n.unsigned_abs()>1u64<<53)||value.as_u64().is_some_and(|n|n>1u64<<53){
+    if value.as_i64().is_some_and(|n|n.unsigned_abs()>(1u64<<53))||value.as_u64().is_some_and(|n|n>(1u64<<53)){
         return Err("E_NUMERIC: parameter cannot lose exact integral precision".into());
     }
     value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: finite scalar parameter required".into())
@@ -419,6 +419,28 @@ mod tests{
                 "groups":[group],"taskSpecification":{"entry":{"namespace":"owner","operation":"methodology.produce-task"},
                     "context":{"learning":{"assignedBeforeExecution":true}},"request":{"seed":seed},"pins":[]},
                 "after":{"native_state":{"population":[candidate]}}}}}})
+    }
+    #[test]fn aligned_parameter_updates_two_actual_representations_and_refuses_disagreement(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let canonical=json!({"role":"joint","semanticType":"length","semanticAnchor":"joint-1","unit":"m","frame":"body"});
+        let mut metric=canonical.clone();metric["representation"]=json!("metric");
+        let mut centimetre=canonical.clone();centimetre["unit"]=json!("cm");centimetre["representation"]=json!("centimetre");
+        let parameter=json!({"path":"/metric/value","role":"joint","minimum":0.0,"maximum":2.0,"mode":"resample",
+            "semanticAlignment":{"canonicalScope":canonical,"tolerance":1e-8,"evidence":["a".repeat(64)],
+            "variants":[{"path":"/metric/value","scope":metric,"scale":1.0,"offset":0.0},
+                {"path":"/centimetre/value","scope":centimetre,"scale":0.01,"offset":0.0}]}});
+        metric["value"]=json!(1.0);centimetre["value"]=json!(100.0);
+        let native=json!({"metric":metric,"centimetre":centimetre});
+        let params=json!([parameter]);
+        assert_eq!(focused(&native,&params,&json!(["/centimetre/value"]),&mut b).unwrap(),json!([0]));
+        let result=mutate_aligned(&native,&params[0],&json!(0.75),&mut b).unwrap();
+        assert_eq!(result["trace"]["applied"],true);
+        assert_eq!(result["native"]["metric"]["value"],1.5);
+        assert_eq!(result["native"]["centimetre"]["value"],150.0);
+        let mut conflicting=native.clone();conflicting["centimetre"]["value"]=json!(50.0);
+        let refused=mutate_aligned(&conflicting,&params[0],&json!(0.75),&mut b).unwrap();
+        assert_eq!(refused["trace"]["applied"],false);assert_eq!(refused["native"],conflicting);
     }
     #[test]fn repeated_native_response_becomes_reusable_but_scope_and_conflict_do_not(){
         let cancel=std::sync::atomic::AtomicBool::new(false);
