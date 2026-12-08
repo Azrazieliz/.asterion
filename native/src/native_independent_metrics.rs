@@ -106,7 +106,7 @@ fn protected(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
     // high-precision instrument must explicitly freeze the decoded sample
     // domain. No implicit downconversion or alpha premultiplication is legal.
     let format=match spec.get("sampleFormat"){None=> "rgba8",Some(v)=>v.as_str().ok_or("E_TYPE: independent sample format")?};
-    let (ceiling,depth)=match format{"rgba8"=>(255.,8),"rgba16"=>(65535.,16),_=>return Err("E_TYPE: frozen independent RGBA sample format".into())};
+    let (ceiling,depth)=match format{"rgba8"=>(255.,8),"rgba16"|"rgba16-expanded"=>(65535.,16),_=>return Err("E_TYPE: frozen independent RGBA sample format".into())};
     if actual_frames.len()!=truth_frames.len()||masks.len()!=truth_frames.len(){return measured(1.,1,json!({"frameCountMismatch":true}));}
     let mut compared=0usize;let mut errors=0usize;let mut all=0usize;
     for((a,t),mask)in actual_frames.iter().zip(truth_frames).zip(masks){
@@ -115,9 +115,10 @@ fn protected(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
         // 16-bit observations must attest the actual independent decoder's
         // bit depth, not merely contain numeric values within 16-bit range.
         if depth==16&&(a["bitDepth"].as_u64()!=Some(16)||t["bitDepth"].as_u64()!=Some(16)){return Ok(None);}
+        if format=="rgba16-expanded"&&[a,t].iter().any(|frame|frame["sampleFormat"]!="rgba16-expanded"||!matches!(frame["decodedSourceBitDepth"].as_u64(),Some(8|16))){return Ok(None);}
         if depth==8&&[a,t].iter().any(|frame|frame.get("bitDepth").is_some_and(|v|v.as_u64()!=Some(8))){return Ok(None);}
         if spec.get("requireColorAuthority").is_some_and(|v|v.as_bool()!=Some(true)&&v.as_bool()!=Some(false)){return Err("E_TYPE: frozen color-authority policy".into());}
-        if spec["requireColorAuthority"]==true{
+        if spec["requireColorAuthority"]==true||format=="rgba16-expanded"{
             let(Some(ac),Some(tc))=(a.get("colorAuthority"),t.get("colorAuthority"))else{return Ok(None)};
             if ac.is_null()||tc.is_null(){return Ok(None);}
             let mut extent=0;
@@ -132,6 +133,7 @@ fn protected(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
         for pixel in 0..pixels{b.charge(10,0)?;
             if mv[pixel]!=0.&&mv[pixel]!=1.{return Err("E_TYPE: exact independently protected edit mask".into());}
             if av[pixel*4..pixel*4+4].iter().chain(&tv[pixel*4..pixel*4+4]).any(|v|*v<0.||*v>ceiling||v.fract()!=0.){return Err("E_TYPE: actual integer RGBA channels in frozen domain".into());}
+            if format=="rgba16-expanded"{for(frame,values)in [(a,&av),(t,&tv)]{if frame["decodedSourceBitDepth"]==8&&values[pixel*4..pixel*4+4].iter().any(|v|*v%257.!=0.){return Err("E_TYPE: eight-bit samples must be losslessly expanded into the frozen common code domain".into());}}}
             if mv[pixel]==0.{compared+=1;if av[pixel*4..pixel*4+4]!=tv[pixel*4..pixel*4+4]{errors+=1;}}
         }
     }
