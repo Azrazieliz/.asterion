@@ -208,3 +208,14 @@ impl NativeSession{
         b.output(&result)?;Ok(result)
     }
 }
+
+#[cfg(test)]mod future_reference_mask{
+    use super::*;
+    #[test]fn mask_digest_and_exact_binary_extent_cannot_be_substituted(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:1_000_000,memory_bytes:8<<20,..Default::default()},&cancel);
+        let values=json!([true,false,false,true]);let digest=operative::digest("research-original-subject-mask",&values).unwrap();
+        let region=json!({"maskDigest":digest});let mut mask=json!({"frame":"E08-perception-grid","shape":[2,2],"values":values,"digest":digest});
+        assert!(validate_review_mask(&mask,&region,&mut b).is_ok());
+        mask["values"][0]=json!(false);assert!(validate_review_mask(&mask,&region,&mut b).is_err());
+    }
+}
