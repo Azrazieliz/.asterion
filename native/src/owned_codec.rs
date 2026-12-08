@@ -656,13 +656,16 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     }else{program["plays"].as_u64().unwrap_or(0)};
     if format=="gif"{
         let(frames,width,height)=pixels(program,input,b,c)?;
-        let (bytes,metadata)=if program.get("playCountInput").is_some(){
+        let (bytes,mut metadata)=if program.get("playCountInput").is_some(){
             let temporary=crate::native_program::value_bytes(program,b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.reserve(temporary)?;
             let mut effective=program.clone();effective["plays"]=json!(plays);
             let result=crate::owned_gif::encode(&frames,width,height,&inputs["durations"],&effective,b,c);
             drop(effective);b.release(temporary);result?
         }else{crate::owned_gif::encode(&frames,width,height,&inputs["durations"],program,b,c)?};
+        metadata["independentObservation"]=crate::owned_video::verify_gif_export(&bytes,&frames,width,height,
+            &inputs["durations"],&program["gifPolicy"],plays,b,c)?;
+        metadata["independentAppearanceAndClockAcceptance"]=json!("decoded-policy-bounds-observed; artistic-acceptance-deferred");
         b.release(u64::try_from(byte_extent(&[frames.len(),width,height,4])?)?);
         b.charge(u64::try_from(bytes.len())?,c)?;
         let hash=format!("{:x}",Sha256::digest(&bytes));

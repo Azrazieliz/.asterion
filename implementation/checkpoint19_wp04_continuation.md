@@ -166,6 +166,14 @@ continuation. No other branch is merged or changed.
   Automatic discovery/acquisition of general contour and paint observations
   remains to be connected; no other E09 derivative is changed.
 
+- The conventional GIF operation now streams actual decoded canvases through an
+  independent observer over the emitted bytes. It checks ordered alpha after
+  the owned conversion, bounded visible RGB error, loop behavior, positive exact
+  presentation deltas, and permitted nearest-centisecond boundary error with
+  even ties. Encoder counters are not proof. Future hand-authored GIF byte
+  fixtures cover recoloring, retiming, wrong play count, and wrong tie handling.
+  This does not close recoverable production or renderer/artist qualification.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

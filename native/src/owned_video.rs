@@ -816,7 +816,7 @@ fn gif_lzw(compressed:&[u8],minimum:u8,pixels:usize,b:&mut Budget,c:&AtomicBool)
     if !ended||output.len()!=pixels{return Err("E_TRUNCATED: complete GIF LZW raster/end code".into());}
     b.release(scratch as u64);Ok(output)
 }
-fn gif(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<RgbaImage>,Vec<(Time,Option<Time>)>,Value,usize)>{
+fn gif(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool,mut observer:Option<FrameObserver<'_>>)->Result<(Vec<RgbaImage>,Vec<(Time,Option<Time>)>,Value,usize)>{
     let maximum=required(program,"maximumFrames")?;let maximum_pixels=required(program,"maximumPixels")?;
     let maximum_frame=required(program,"maximumFramePixels")?;let metadata_limit=required(program,"maximumMetadataBytes")?;
     let encoded_limit=required(program,"maximumEncodedFrameBytes")?;
@@ -871,7 +871,8 @@ fn gif(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Rgba
                 }
             }
             0x2c=>{
-                if images.len()>=maximum||images.len().checked_add(1).and_then(|n|n.checked_mul(pixels)).is_none_or(|n|n>maximum_pixels){
+                let index=clocks.len();
+                if index>=maximum||index.checked_add(1).and_then(|n|n.checked_mul(pixels)).is_none_or(|n|n>maximum_pixels){
                     return Err("E_BUDGET: complete GIF canvas frames".into());
                 }
                 let image=source.take(9)?;
@@ -887,7 +888,7 @@ fn gif(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Rgba
                 let raster_pixels=usize::try_from(u64::from(w)*u64::from(h))?;
                 let indices=gif_lzw(&compressed,minimum,raster_pixels,b,c)?;
                 let allocation=compressed.capacity();drop(compressed);b.release(allocation as u64);
-                if images.is_empty(){
+                if index==0{
                     let fill=if control.transparent.is_some(){transparent}else{opaque_background.unwrap_or(transparent)};
                     b.charge(pixels as u64,c)?;for pixel in canvas.pixels_mut(){*pixel=fill;}
                 }
@@ -906,9 +907,15 @@ fn gif(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Rgba
                 }
                 if position!=raster_pixels{return Err("E_INTEGRITY: GIF interlace coverage".into());}
                 let capacity=indices.capacity();drop(indices);b.release(capacity as u64);
-                reserve_items(&mut images,1,b)?;reserve_items(&mut clocks,1,b)?;reserve_items(&mut controls,1,b)?;
+                reserve_items(&mut clocks,1,b)?;reserve_items(&mut controls,1,b)?;
                 metadata_used=metadata_used.checked_add(1024).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: GIF frame metadata")?;
-                b.reserve(canvas_bytes as u64+1024)?;images.push(canvas.clone());
+                b.reserve(1024)?;
+                if let Some(observe)=observer.as_mut(){observe(index,&canvas,b)?;}
+                else{
+                    reserve_items(&mut images,1,b)?;
+                    b.reserve(canvas_bytes as u64)?;
+                    images.push(canvas.clone());
+                }
                 let delay=Time::new(i128::from(control.delay),100)?;
                 clocks.push((time,Some(delay)));time=time.add(delay)?;
                 controls.push(json!({"rectangle":[x,y,w,h],"delayCentiseconds":control.delay,"disposal":control.disposal,
@@ -921,10 +928,10 @@ fn gif(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Rgba
             _=>return Err("E_MEDIA: invalid GIF block introducer".into()),
         }
     }
-    if !ended||source.at!=bytes.len()||pending.is_some()||images.is_empty(){
+    if !ended||source.at!=bytes.len()||pending.is_some()||clocks.is_empty(){
         return Err("E_TRUNCATED: complete GIF rendering blocks and trailer".into());
     }
-    let total=pixels.checked_mul(images.len()).ok_or("E_LIMIT: complete GIF pixel extent")?;
+    let total=pixels.checked_mul(clocks.len()).ok_or("E_LIMIT: complete GIF pixel extent")?;
     drop(canvas);b.release(canvas_bytes as u64);
     Ok((images,clocks,json!({"container":"gif","codec":"gif-lzw","sourceVersion":std::str::from_utf8(signature)?,
         "sourceCanvas":[width,height],"backgroundIndex":background,"pixelAspectByte":descriptor[6],
@@ -1000,7 +1007,7 @@ fn packet_index(bytes:&[u8],inputs:&Value,program:&Value,maximum:usize,b:&mut Bu
 
 fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if bytes.starts_with(b"GIF87a")||bytes.starts_with(b"GIF89a"){
-        let(images,clocks,metadata,total)=gif(bytes,program,b,c)?;
+        let(images,clocks,metadata,total)=gif(bytes,program,b,c,None)?;
         return finish(images,clocks,metadata,total,bytes,b,c);
     }
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n"){
@@ -1196,12 +1203,12 @@ mod gif_source_tests {
         let bytes=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff\x21\xf9\x04\x00\x07\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
         let program=json!({"maximumFrames":4,"maximumPixels":16,"maximumFramePixels":4,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1024});
         let cancel=AtomicBool::new(false);let mut budget=Budget::new(1<<20,1<<20);
-        let(images,clocks,metadata,total)=gif(bytes,&program,&mut budget,&cancel).unwrap();
+        let(images,clocks,metadata,total)=gif(bytes,&program,&mut budget,&cancel,None).unwrap();
         assert_eq!(total,1);assert_eq!(images[0].get_pixel(0,0).0,[255,0,0,255]);
         assert_eq!(clocks[0].1.unwrap().value().unwrap(),json!({"numerator":7,"denominator":100}));
         assert_eq!(metadata["container"],"gif");
         let mut budget=Budget::new(1<<20,1<<20);
-        assert!(gif(&bytes[..bytes.len()-1],&program,&mut budget,&cancel).is_err());
+        assert!(gif(&bytes[..bytes.len()-1],&program,&mut budget,&cancel,None).is_err());
     }
     #[test]
     fn lzw_rejects_missing_end_or_wrong_pixel_extent(){
@@ -1289,4 +1296,167 @@ pub(crate) fn verify_lossless_export(format:&str,bytes:&[u8],frames:&[Vec<u8>],w
         b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
     }
     result
+}
+
+/// Check what a normal GIF reader actually presents, without consulting the
+/// encoder's palette, selected indices, frame-change counters or clock receipt.
+pub(crate) fn verify_gif_export(bytes:&[u8],frames:&[Vec<u8>],width:usize,height:usize,
+    requested:&Value,policy:&Value,plays:u64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let schedule=requested.as_array().filter(|v|!v.is_empty()&&v.len()==frames.len())
+        .ok_or("E_CLOCK: native GIF observation schedule")?;
+    let pixels=amount(width,height)?;
+    // Source GIF bounds are independent of pixel work. Small, highly
+    // compressible movies may carry more observer metadata than encoded bytes.
+    let metadata_bytes=amount(frames.len(),1024)?.checked_add(8192).ok_or("E_LIMIT: GIF observed metadata")?;
+    let limits=json!({"maximumFrames":frames.len(),"maximumFramePixels":pixels,"maximumPixels":amount(pixels,frames.len())?,
+        "maximumMetadataBytes":metadata_bytes,"maximumEncodedFrameBytes":bytes.len()});
+    // Bytes and source frames are already reserved by the encoder. Keep only a
+    // single presented canvas plus the parser's scratch and clock table.
+    let before=b.live_bytes;
+    let result=(||->Result<Value>{
+        let mode=policy["alpha"]["mode"].as_str().ok_or("E_TYPE: observed GIF alpha policy")?;
+        let matte=if mode=="matte"{
+            let channels=policy["alpha"]["color"].as_array().filter(|x|x.len()==3).ok_or("E_TYPE: observed GIF matte")?;
+            let component=|index:usize|->Result<u32>{
+                Ok(u32::from(u8::try_from(channels[index].as_u64().ok_or("E_TYPE: observed GIF matte sample")?)?))
+            };
+            [component(0)?,component(1)?,component(2)?]
+        }else{[0;3]};
+        let threshold=if mode=="threshold"{
+            u8::try_from(policy["alpha"]["threshold"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: observed GIF alpha threshold")?)?
+        }else{0};
+        let limit=match policy["palette"].as_str(){
+            Some("exact")=>0,
+            Some("median-cut")=>policy["maximumSquaredColorError"].as_u64().filter(|v|*v<=195075).ok_or("E_TYPE: observed GIF error bound")?,
+            _=>return Err("E_TYPE: observed GIF palette policy".into()),
+        };
+        let mut maximum=0u64;
+        let mut alpha_changes=0u64;
+        let mut rgb_changes=0u64;
+        let mut check_frame=|index:usize,image:&RgbaImage,b:&mut Budget|->Result<()>{
+            let original=frames.get(index).ok_or("E_EXPORT: extra decoded GIF frame")?;
+            if (usize::try_from(image.width())?,usize::try_from(image.height())?)!=(width,height)
+                ||image.as_raw().len()!=original.len(){return Err("E_EXPORT: decoded GIF frame extent".into());}
+            for (decoded,source) in image.as_raw().chunks(16384).zip(original.chunks(16384)){
+                b.charge(u64::try_from(decoded.len())?.checked_mul(8).ok_or("E_LIMIT: GIF observed pixel work")?,c)?;
+                for (out,src) in decoded.chunks_exact(4).zip(source.chunks_exact(4)){
+                    let a=src[3];
+                    let opaque=match mode{
+                        "matte"=>true,
+                        "threshold"=>a>=threshold,
+                        "binary" if a==0||a==255=>a==255,
+                        _=>return Err("E_EXPORT: decoded GIF cannot satisfy the source alpha contract".into()),
+                    };
+                    if out[3]!=(if opaque{255}else{0}){return Err("E_EXPORT: decoded GIF alpha differs from owned conversion".into());}
+                    alpha_changes+=u64::from(a!=out[3]);
+                    if !opaque{continue;}
+                    let error=(0..3).map(|k|{
+                        let target=if mode=="matte"{
+                            (u32::from(src[k])*u32::from(a)+matte[k]*u32::from(255-a)+127)/255
+                        }else{u32::from(src[k])};
+                        let delta=i64::from(target)-i64::from(out[k]);
+                        (delta*delta)as u64
+                    }).sum::<u64>();
+                    if error>limit{return Err("E_EXPORT: decoded GIF exceeds the RGB approximation bound".into());}
+                    maximum=maximum.max(error);rgb_changes+=u64::from(error!=0);
+                }
+            }
+            Ok(())
+        };
+        let(images,clocks,observed,_)=gif(bytes,&limits,b,c,Some(&mut check_frame))?;
+        if !images.is_empty()||clocks.len()!=frames.len(){return Err("E_EXPORT: decoded GIF frame coverage".into());}
+        let decoded_plays=match observed["loopRepeatCount"].as_u64(){None=>1,Some(0)=>0,Some(n)=>n+1};
+        if decoded_plays!=plays{return Err("E_EXPORT: decoded GIF playback count differs".into());}
+        let read_time=|value:&Value|->Result<Time>{
+            Time::new(i128::from(value["numerator"].as_u64().ok_or("E_CLOCK: GIF observation numerator")?),
+                u128::from(value["denominator"].as_u64().ok_or("E_CLOCK: GIF observation denominator")?))
+        };
+        let allowance=match policy["timing"]["mode"].as_str(){
+            Some("exact")=>Time::new(0,1)?,
+            Some("cumulative-round")=>read_time(&policy["timing"]["maximumBoundaryError"])?,
+            _=>return Err("E_TYPE: GIF observation clock policy".into()),
+        };
+        let mut source=Time::new(0,1)?;
+        let mut expected_start=source;
+        let mut maximum_error=0.0f64;
+        for ((start,delta),row) in clocks.into_iter().zip(schedule){
+            b.charge(256,c)?;
+            let requested=read_time(row)?;
+            let elapsed=delta.filter(|v|v.n>0).ok_or("E_EXPORT: decoded GIF nonpositive duration")?;
+            if requested.n<=0||start.n!=expected_start.n||start.d!=expected_start.d{
+                return Err("E_EXPORT: decoded GIF presentation clock is not contiguous".into());
+            }
+            source=source.add(requested)?;
+            expected_start=start.add(elapsed)?;
+            let gap=expected_start.sub(source)?;
+            let distance=Time::new(i128::try_from(gap.n.unsigned_abs())?,gap.d)?;
+            if distance.sub(allowance)?.n>0{return Err("E_EXPORT: decoded GIF clock exceeds the owned error bound".into());}
+            // Independently certify the nearest centisecond (ties to even),
+            // not merely any timing that happens to lie inside the allowance.
+            match distance.sub(Time::new(1,200)?)?.n.cmp(&0){
+                std::cmp::Ordering::Greater=>return Err("E_EXPORT: decoded GIF is not the nearest clock boundary".into()),
+                std::cmp::Ordering::Equal=>{
+                    let ticks=expected_start.n.checked_mul(100).ok_or("E_CLOCK: decoded GIF centiseconds")?/i128::try_from(expected_start.d)?;
+                    if ticks%2!=0{return Err("E_EXPORT: decoded GIF did not round its boundary to even".into());}
+                }
+                std::cmp::Ordering::Less=>{}
+            }
+            maximum_error=maximum_error.max((distance.n as f64)/(distance.d as f64));
+        }
+        Ok(json!({"container":"gif","decodedFrames":frames.len(),"extent":[width,height],"decodedPlayCount":decoded_plays,
+            "decodedDuration":expected_start.value()?,"maximumBoundaryErrorSeconds":maximum_error,
+            "maximumSquaredColorError":maximum,"colorChangedPixels":rgb_changes,"alphaChangedPixels":alpha_changes,
+            "colorErrorScope":"visible RGB after the owned alpha policy; no colorimetric or artistic acceptance asserted"}))
+    })();
+    b.live_bytes=before;
+    if let Ok(value)=&result{
+        b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+    }
+    result
+}
+
+#[cfg(test)]
+mod gif_export_observation_tests {
+    use super::*;
+    // Independent one-pixel GIF with no loop extension, one 7 cs frame
+    // and a one-bit red/blue palette. Not generated by the publisher.
+    const SINGLE:&[u8]=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff\x21\xf9\x04\x00\x07\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+
+    #[test]
+    fn gif_export_checks_the_decoded_pixels_clock_and_loop_not_encoder_claims(){
+        let cancel=AtomicBool::new(false);
+        let source=[vec![255,0,0,255]];
+        let durations=json!([{"numerator":7,"denominator":100}]);
+        let policy=json!({"palette":"exact","alpha":{"mode":"binary"},"timing":{"mode":"exact"}});
+        let observe=|bytes:&[u8],plays|verify_gif_export(bytes,&source,1,1,&durations,&policy,plays,&mut Budget::new(1<<20,1<<20),&cancel);
+        let result=observe(SINGLE,1).unwrap();
+        assert_eq!(result["decodedPlayCount"],1);
+        assert_eq!(result["maximumSquaredColorError"],0);
+        let mut recolored=SINGLE.to_vec();
+        recolored[13]=254;
+        assert!(observe(&recolored,1).is_err());
+        let mut retimed=SINGLE.to_vec();
+        retimed[23]=8;
+        assert!(observe(&retimed,1).is_err());
+        assert!(observe(SINGLE,0).is_err());
+    }
+
+    #[test]
+    fn gif_export_uses_the_admitted_alpha_policy_and_certifies_half_tick_ties(){
+        let cancel=AtomicBool::new(false);
+        let source=[vec![255,0,0,173]];
+        let durations=json!([{"numerator":3,"denominator":40}]); // 7.5 cs
+        let policy=json!({"palette":"median-cut","maximumSquaredColorError":1,"alpha":{"mode":"threshold","threshold":128},
+            "timing":{"mode":"cumulative-round","maximumBoundaryError":{"numerator":1,"denominator":100}}});
+        let observe=|bytes:&[u8]|verify_gif_export(bytes,&source,1,1,&durations,&policy,1,&mut Budget::new(1<<20,1<<20),&cancel);
+        assert!(observe(SINGLE).is_err()); // 7 is odd, even though within tolerance
+        let mut bytes=SINGLE.to_vec();
+        bytes[23]=8; bytes[13]=254;
+        let result=observe(&bytes).unwrap();
+        assert_eq!(result["alphaChangedPixels"],1);
+        assert_eq!(result["maximumSquaredColorError"],1);
+        bytes[13]=253;
+        assert!(observe(&bytes).is_err());
+    }
 }
