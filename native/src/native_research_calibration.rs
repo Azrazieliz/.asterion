@@ -83,7 +83,7 @@ fn review_region(s:&Value,candidate:&str,root:&Value,region:&Value,digest:&Value
             b.branch()?;
             if local["region"]!=*region||local["maskDigest"]!=*digest{continue;}
             let mask=&local["reviewMask"];
-            if mask["digest"]!=*digest||mask["frame"]!="E08-perception-grid"||operative::digest("research-original-subject-mask",&mask["values"])?!=*digest{
+            if mask["digest"]!=*digest||mask["frame"]!="E08-perception-grid"||super::super::portrait_reference::review_mask_digest(mask)?!=*digest{
                 return Err("E_PENDING: renew exact visual observation with retained review mask".into());
             }
             if matched.replace(mask.clone()).is_some(){return Err("E_AMBIGUOUS: exact grounded review region repeated".into());}
