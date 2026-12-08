@@ -118,6 +118,7 @@ def annex_clause_registry():
         if profile in {"K01","K03","K04","K05","K06"} or profile.startswith("E"):
             out[clause(profile,"output","conventional")]=(profile,"conventional_exports")
             out[clause(profile,"output","independent-roundtrip")]=(profile,"independent_edit_playback")
+    out[clause("K01","coverage","all-derivatives")]=("K01","all_derivatives")
     return out
 
 ACTION_PARAMETERS={
@@ -136,7 +137,7 @@ def action_matches(action,call,methods):
         return False
     if action in ACTION_PARAMETERS:
         method,key,values=ACTION_PARAMETERS[action]
-        if call.get("method")!=method or call.get(key) not in values:
+        if call.get("method")!=method or not isinstance(call.get(key),str) or call.get(key) not in values:
             return False
     if action=="face-material":
         return call.get("mode")=="material"
@@ -330,12 +331,17 @@ def bind_g17_trial(*, trial, profile, task_identity, evidence, independent_group
     coverage=dict(trial.get("annexCoverage",{}))
     known={"fixed_layouts":"D29/fixed-layout/"+profile,"machine_only_k07":"D29/fixed-layout/K07",
         "conventional_exports":"D29/conventional/"+profile,"independent_edit_playback":"D29/conventional/"+profile,
+        "all_derivatives":"D29/actual-all-profile-selection",
         "contextual_changes":"D29/actual-conversational-edit" if profile=="K01" else "G17/"+profile+"/actual_effects"}
     for key,metric in known.items():
         if observables.get(key)==metric and metric in descriptors:
             for name,(owner,dimension) in registry.items():
                 if owner==profile and dimension==key:
                     coverage[name]=metric
+    contextual_metric="D29/contextual-identity-and-version-selection"
+    if observables.get("all_annex_actions")==contextual_metric and contextual_metric in descriptors:
+        for action in ({"K01":("isolated-equipment","palette-correspondence","voice"),"K03":("version","system")}.get(profile,())):
+            coverage[clause(profile,"action",action)]=contextual_metric
     for target in ("SM-S948B-native","browser-companion"):
         for category,key in (("device","target_devices"),("owner-review","owner_ux_review")):
             metric="D29/owner-review/"+profile+"/"+target

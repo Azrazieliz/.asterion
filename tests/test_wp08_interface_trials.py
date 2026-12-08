@@ -63,3 +63,23 @@ class NativeInterfaceAllocation(unittest.TestCase):
         self.assertFalse(ExperimentCapability("nativeResearch","inspect",{},1).mutates)
         self.assertNotIn("admit",OPERATIONS["nativeResearch"])
         self.assertNotIn("submit",OPERATIONS["nativeResearch"])
+
+    def test_annex_registry_requires_each_actual_profile_action_and_target(self):
+        from asterion.owned.wp08_g17_allocation import annex_clause_registry,clause,action_matches
+        registry=annex_clause_registry()
+        for profile in PROFILES:
+            self.assertIn(clause(profile,"layout","fixed"),registry)
+        self.assertIn(clause("E03","action","diagonal-replacement"),registry)
+        self.assertIn(clause("E04","effect","long-planar-correction"),registry)
+        self.assertIn(clause("E08","effect","scoped-reinspection"),registry)
+        self.assertIn(clause("K01","coverage","all-derivatives"),registry)
+        self.assertNotIn(clause("K07","device","SM-S948B-native"),registry)
+        self.assertFalse(action_matches("diagonal-replacement",{"method":"nativeRetainedSurfaceCorrection","operation":"invoke","mode":"material"},{"nativeRetainedSurfaceCorrection"}))
+        self.assertTrue(action_matches("diagonal-replacement",{"method":"nativeRetainedSurfaceCorrection","operation":"invoke","mode":"retriangulate"},{"nativeRetainedSurfaceCorrection"}))
+        self.assertFalse(action_matches("scoped-reinspection",{"method":"derivativeTask","operation":"reinspect"},{"derivativeTask"}))
+
+    def test_review_requires_actual_capture_binding(self):
+        from asterion.owned.wp08_g17_allocation import attach_native_device_review
+        args=dict(profile="K01",target="SM-S948B-native",reviewer_namespace="e5ae8a98-6c8c-498d-ac7b-8cfb09eaf187",reviewer_keys=["a"*64],export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+        with self.assertRaises(OwnedFault):
+            attach_native_device_review({"reviewArtifactIds":["invented"],"experiment":{"steps":[]},"instruments":[]},**args)

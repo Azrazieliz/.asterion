@@ -542,7 +542,7 @@ class NativeExperimentSession:
         if (observation.get("operation")!="nativeCreator" or observation.get("nativeOperation") not in {"inspect","advance"}
                 or result.get("protocol")!="asterion.native-creator/1" or result.get("phase")!="complete"
                 or result.get("published") is not True or result.get("inspection")!="registered"
-                or result.get("producerNamespace")!=file.namespace or result.get("producerRevision")!=self.revisions[role]
+                or result.get("producerNamespace")!=file.namespace or result.get("producerRevision")!=file.revision
                 or result.get("namespace")!=target.namespace or result.get("derivative")!=target.profile
                 or not isinstance(revision,str) or len(revision)!=64 or any(c not in "0123456789abcdef" for c in revision)
                 or not isinstance(handle,dict) or handle.get("hostView") is not True
