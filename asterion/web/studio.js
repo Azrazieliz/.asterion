@@ -298,7 +298,10 @@ async function rasterCorrection(card,item,capability,box,expanded){
       point,radius:Math.max(1,Math.min(capability.width,capability.height)*Number(radius.value)/100),instruction:instruction.value.trim()});
       if(!result.correction)throw new Error("No actual native correction result was returned.");
       close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected candidate"));
-      await operationOutputs(result,comparison,card,expanded);box.append(comparison);
+      box.append(comparison);
+      if(result.protocol==="asterion.action-task/1"&&result.task?.id)await durableTask(result,comparison,card,expanded,true);
+      else if(choice.execution==="task")throw new Error("No actual durable correction task was admitted.");
+      else await operationOutputs(result,comparison,card,expanded);
     }catch(problem){busy=false;node.disabled=false;error(problem);}
   },"primary");
   const controls=el("div",null,"actions");controls.append(apply,button("Close",()=>{if(!busy)close();}));
