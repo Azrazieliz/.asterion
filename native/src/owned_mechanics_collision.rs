@@ -116,6 +116,34 @@ fn separating_axis(a:[Point;3],z:[Point;3],first_mid:[[f64;3];3],second_mid:[[f6
             if gap>padding||radius>0.&&gap>=padding{return Ok(Some((axis,false)));}}
     }Ok(None)
 }
+// A strict edge/triangle interior crossing is a sufficient independent
+// intersection witness. Directed ranges make this valid at every parameter
+// in the cell; grazing, coplanarity and undecidable very small cells remain
+// unresolved rather than being classified from an asserted contact.
+fn edge_crossing(start:Point,end:Point,face:[Point;3])->Option<[Range;4]>{
+    let direction=subtract(end,start);
+    let ab=subtract(face[1],face[0]);let ac=subtract(face[2],face[0]);
+    let h=cross(direction,ac);let determinant=dot(ab,h);
+    if !determinant.defined||determinant.low<=0.&&determinant.high>=0.{return None;}
+    let offset=subtract(start,face[0]);let q=cross(offset,ab);
+    let t=dot(ac,q).div(determinant);
+    let u=dot(offset,h).div(determinant);let v=dot(direction,q).div(determinant);
+    let w=Range::exact(1.).sub(u).sub(v);
+    let values=[t,u,v,w];
+    (t.high<1.&&values.iter().all(|value|value.defined&&value.low>0.)).then_some(values)
+}
+
+fn transverse_crossing(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,usize,[Range;4])>>{
+    for (side,(edges,face)) in [(a,z),(z,a)].into_iter().enumerate(){
+        for edge in 0..3{
+            b.charge(384,c)?;
+            if let Some(bounds)=edge_crossing(edges[edge],edges[(edge+1)%3],face){
+                return Ok(Some((side,edge,bounds)));
+            }
+        }
+    }
+    Ok(None)
+}
 #[derive(Clone,Copy)]struct Segment{low:f64,high:f64,depth:usize}
 fn primitive(index:usize,triangle:&Triangle,sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let limit=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
@@ -137,8 +165,8 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
     if limit==0||depth==0||depth>53||width<=0.||width>1.{return Err("E_TYPE: actual continuous collision partition policy".into());}
     let extent=limit.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: collision interval extent")?;
     b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: collision interval/output admission")?)?;
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;
             if topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;let am=midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?);
@@ -150,14 +178,22 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                         if vertex_only{topological=Some("shared-vertex-separating-halfspaces");}
                     }}
             }
+            if axis.is_none()&&topological.is_none(){crossing=transverse_crossing(a,z,b,c)?;}
         }
-        if axis.is_none()&&topological.is_none()&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
+        if crossing.is_none()&&axis.is_none()&&topological.is_none()&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
         let separated=axis.is_some()||topological.is_some();proved&=separated;
-        records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,"classification":if separated{"proved-separated"}else{"unresolved-overlap"},
-            "axis":axis,"topologyPredicate":topological,"paddingRule":"sum-of-actual-triangle-thicknesses-times-axis-L1-upper-bound"}));
+        penetration|=crossing.is_some();
+        let witness=crossing.map(|(side,edge,bounds)|json!({
+            "edgeOfTriangle":if side==0{first}else{second},"faceTriangle":if side==0{second}else{first},
+            "localEdge":[edge,(edge+1)%3],"edgeParameter":[bounds[0].low,bounds[0].high],
+            "faceBarycentric":bounds[1..].iter().map(|value|[value.low,value.high]).collect::<Vec<_>>(),
+            "barycentricCornerOrder":[1,2,0]}));
+        records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,
+            "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}else{"unresolved-overlap"},
+            "axis":axis,"topologyPredicate":topological,"transverseWitness":witness,"paddingRule":"sum-of-actual-triangle-thicknesses-times-axis-L1-upper-bound"}));
     }
-    b.reserve(4096)?;Ok(json!({"triangles":[first,second],"intervals":records,"coverageComplete":true,"state":if proved{"proved"}else{"unresolved"}}))
+    b.reserve(4096)?;Ok(json!({"triangles":[first,second],"intervals":records,"coverageComplete":true,"state":if proved{"proved"}else if penetration{"violating"}else{"unresolved"}}))
 }
 
 pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
@@ -191,6 +227,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     let possible_pairs=triangles.len().checked_mul(triangles.len().saturating_sub(1)).ok_or("E_LIMIT: actual unordered primitive pair extent")?/2;
     let admitted_pairs=pairs.min(possible_pairs);b.reserve(bytes(admitted_pairs,std::mem::size_of::<Value>())?)?;
     let mut cells=Vec::new();cells.try_reserve_exact(maximum_cells)?;let mut pair_results=Vec::new();pair_results.try_reserve_exact(admitted_pairs)?;let mut tested=0usize;let mut pruned=0usize;let mut complete=primitives_complete&&solid["state"]=="proved-initially-outside";
+    let mut violating=solid["state"]=="interpenetrating";
     while let Some((first,second))=pending.pop(){b.charge(1,c)?;let a=&hierarchy.nodes[first];let z=&hierarchy.nodes[second];
         if first!=second{if let Some(axis)=a.bounds.separated(z.bounds){if cells.len()>=maximum_cells{return Err("E_BUDGET: complete swept collision coverage record extent".into());}let represented=(a.end-a.start).checked_mul(z.end-z.start).ok_or("E_LIMIT: separated pair cell extent")?;
             pruned=pruned.checked_add(represented).ok_or("E_LIMIT: separated pair coverage")?;
@@ -202,7 +239,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
             (None,None)=>{let before=tested;for ia in a.start..a.end{for iz in z.start..z.end{let left=hierarchy.order[ia];let right=hierarchy.order[iz];if first==second&&left>=right{continue;}tested=tested.checked_add(1).ok_or("E_LIMIT: actual collision pair counter")?;
                 if tested>pairs{return Err("E_BUDGET: full collision pair coverage exceeds declared work; no complete certificate emitted".into());}
                 let baseline=b.live_bytes;let result=pair(left.min(right),left.max(right),&triangles,vertices_source,path,time,program,policy,b,c)?;
-                complete&=result["state"]=="proved";b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;pair_results.push(result);
+                complete&=result["state"]=="proved";violating|=result["state"]=="violating";b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;pair_results.push(result);
             }}if cells.len()>=maximum_cells{return Err("E_BUDGET: collision coverage terminal extent".into());}cells.push(json!({"nodes":[first,second],"classification":"explicit-primitive-pairs","primitivePairCount":tested-before}));},
         }
     }
@@ -211,7 +248,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     }
     b.reserve(bytes(hierarchy.nodes.len(),2048)?.checked_add(bytes(hierarchy.order.len(),128)?).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: actual swept hierarchy certificate")?)?;
     let original=copy(source,b,c)?;
-    let mut result=json!({"schema":"asterion.mechanical-collision-verification/1","state":if complete{"proved"}else{"unresolved"},"coverageComplete":true,
+    let mut result=json!({"schema":"asterion.mechanical-collision-verification/1","state":if complete{"proved"}else if violating{"violating"}else{"unresolved"},"coverageComplete":true,
         "scope":"every-unordered-pair-of-the-bound-native-triangle-set-and-declared-solid-domains","sourceBinding":"requires-independent-complete-native-surface-enumeration-check",
         "hierarchy":{"order":hierarchy.order,"nodes":hierarchy.nodes.iter().map(|node|json!({"bounds":node.bounds.value(),"range":[node.start,node.end],"children":node.children})).collect::<Vec<_>>()},
         "testedPrimitivePairs":tested,"sweptBoxSeparatedPrimitivePairs":pruned,"totalUnorderedPrimitivePairs":possible_pairs,"excludedPairs":[],
@@ -224,6 +261,15 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn transverse_interior_crossing_is_not_a_grazing_contact(){
+        let point=|p:[f64;3]|p.map(Range::exact);
+        let face=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(point);
+        let hit=edge_crossing(point([0.5,0.5,-1.]),point([0.5,0.5,1.]),face).unwrap();
+        assert!(hit[0].low<=0.5&&hit[0].high>=0.5);
+        assert!(edge_crossing(point([0.5,0.5,0.]),point([0.5,0.5,1.]),face).is_none());
+        assert!(edge_crossing(point([2.,2.,-1.]),point([2.,2.,1.]),face).is_none());
+    }
     #[test]
     fn coplanar_edges_at_a_shared_vertex_are_not_dismissed(){
         let a=[Range::exact(0.),Range::exact(1.)];

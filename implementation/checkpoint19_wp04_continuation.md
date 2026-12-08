@@ -106,6 +106,13 @@ continuation. No other branch is merged or changed.
   Normal/appearance evolution and extreme long basis budgets remain distinct
   from position-curve equivalence.
 
+- E04 now derives a strict transverse intersection directly from swept
+  triangle coordinates: a finite edge segment meets a face interior over the
+  whole directed interval. That witness, and independently proved initial
+  solid interpenetration, are marked as physical violations rather than generic
+  uncertainty. Grazing and coplanar contact, complete contact manifolds and
+  independent joint envelopes remain open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
