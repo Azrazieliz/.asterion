@@ -122,6 +122,16 @@ def mechanics_program(policy):
     if trial_step_grant is not None and (type(trial_step_grant) is not int or trial_step_grant <= 0):
         fail("invalid_motion_dynamics", "A journaled trial stage needs a positive solver-step grant",
              field="shooting.maximumTrialStepsPerStage")
+    boundary = result["shooting"].get("multipleShooting")
+    if boundary is not None:
+        if (not isinstance(boundary, dict) or set(boundary) != {
+                "schema", "maximumBlocks", "maximumVariables", "maximumIterations", "maximumLineSearch", "regularization"}
+                or boundary["schema"] != "asterion.native-multiple-shooting-policy/1"
+                or any(type(boundary[key]) is not int or boundary[key] < threshold
+                       for key, threshold in (("maximumBlocks", 2), ("maximumVariables", 2),
+                                              ("maximumIterations", 1), ("maximumLineSearch", 1)))
+                or finite(boundary["regularization"]) <= 0):
+            fail("invalid_motion_dynamics", "A native periodic boundary fallback requires its own signed block, variable and iteration profile")
     if result["shooting"]["pivotTolerance"] >= 1 or result["forceSolve"]["relaxation"] > 1:
         fail("invalid_motion_dynamics", "Owned mechanical pivot/relaxation policy is outside its domain")
     if result.get("continuous") is not None:

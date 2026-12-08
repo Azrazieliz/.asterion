@@ -1924,6 +1924,16 @@ continuation. No other branch is merged or changed.
   violation. No grasp, force or optical claim is inferred. Future
   source fixtures were not executed.
 
+- Native longer or sensitive periodic problems now have an explicit
+  bounded multi-knot boundary fallback. It solves every actual
+  coupled block-link residual, keeps phase gauges and signed
+  rotation winding distinct, and only supplies a seed if one full
+  uninterrupted coupled replay closes. Existing independent
+  verification and journaled final frame replay remain mandatory.
+  This fallback's finite optimization is one bounded source phase,
+  not a claim of resumable interruption inside its dense solve.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

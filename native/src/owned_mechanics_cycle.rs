@@ -53,6 +53,7 @@ fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budge
 
 #[path="owned_mechanics_shooting_journal.rs"]mod newton_journal;
 #[path="owned_mechanics_rotation_seam.rs"]mod rotation_seam;
+#[path="owned_mechanics_multiple_shooting.rs"]mod multiple_shooting;
 
 struct Schedule<'a>{program:&'a Value,steps:&'a[Value],inputs:&'a Value,n:usize,scale:&'a[f64],fixed:Vec<(usize,f64)>,start_time:f64,clocks:Option<Vec<(f64,f64)>>,windings:rotation_seam::Windings<'a>}
 impl Schedule<'_>{
@@ -152,6 +153,7 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
     }else{None};
     let windings=rotation_seam::read(steps,n,program,b,c)?;
     let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time,clocks,windings};
+    let allow_boundary=multiple_shooting::allowed(settings)?;
     let trial_steps=super::optional(settings,"maximumTrialStepsPerStage").map(size).transpose()?;
     if trial_steps==Some(0){return Err("E_TYPE: positive native trial step checkpoint budget".into());}
     b.reserve(bytes(iterations,std::mem::size_of::<(usize,f64)>())?)?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
@@ -199,7 +201,11 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
                 })()?;
                 for(row,value)in derivative.iter().copied().enumerate(){jacobian[row*variables+column]=value;}drop(derivative);b.live_bytes=temporary;
             }
-            b.reserve(bytes(variables,8)?)?;let mut change=error.iter().map(|value|-value).collect::<Vec<_>>();eliminate(&mut jacobian,&mut change,variables,pivot,b,c)?;
+            b.reserve(bytes(variables,8)?)?;let mut change=error.iter().map(|value|-value).collect::<Vec<_>>();
+            if let Err(error)=eliminate(&mut jacobian,&mut change,variables,pivot,b,c){
+                if allow_boundary&&error.to_string().starts_with("E_NUMERIC: periodic Jacobian is singular"){return Ok(None);}
+                return Err(error);
+            }
             b.charge(variables as u64,c)?;let previous=dot(&error,&error)?;let mut fraction=1.;
             for _ in 0..searches{b.charge(1,c)?;let temporary=b.live_bytes;
                 let proposal=(||->Result<_>{b.reserve(bytes(variables,8)?)?;let proposal=initial.iter().zip(&change).map(|(value,change)|value+fraction*change).collect::<Vec<_>>();if proposal.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: periodic candidate state overflow".into());}
@@ -219,6 +225,14 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
             "candidateBits":initial.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
             "trace":trace.iter().map(|(iteration,maximum)|json!({"iteration":iteration,"residualBits":format!("{:016x}",maximum.to_bits())}))
                 .collect::<Vec<_>>(),"finalize":finalize||trace.len()==iterations,"replay":null},"solution":null}));
+    }
+    let restored_boundary=if staged{&inputs["frontier"]["multipleShooting"]}else{&Value::Null};
+    let mut boundary_receipt=if restored_boundary.is_null(){Value::Null}else{copy(restored_boundary,b,c)?};
+    if allow_boundary&&boundary_receipt.is_null()&&(!staged||inputs["frontier"]["replay"].is_null()){
+        if let Some((candidate,receipt))=multiple_shooting::try_close(&schedule,settings,&initial,b,c)?{
+            let retained=bytes(initial.capacity(),8)?;drop(initial);b.release(retained);
+            initial=candidate;boundary_receipt=receipt;
+        }
     }
     let(final_state,history,steps_converged,error)=if staged{
         let restored=&inputs["frontier"]["replay"];
@@ -250,7 +264,8 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
                 .and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: actual retained periodic replay state")?)?;
             verified["step"]=json!(count);frames.push(verified);
             let mut output=json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
-                "candidateBits":inputs["frontier"]["candidateBits"],"trace":inputs["frontier"]["trace"],"finalize":true,
+                "candidateBits":initial.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
+                "trace":inputs["frontier"]["trace"],"finalize":true,"multipleShooting":boundary_receipt,
                 "replay":{"currentBits":current.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
                     "timeBits":format!("{:016x}",next_time.to_bits()),"frames":null}},"solution":null});
             output["frontier"]["replay"]["frames"]=Value::Array(frames);
@@ -287,10 +302,12 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
         "converged":converged,"maximumScaledClosureResidual":maximum,"scaledClosureResidual":closure,
         "maximumScaledShootingResidual":shooting_maximum,"scaledShootingResidual":error,
         "trace":trace.iter().map(|(iteration,maximum)|json!({"iteration":iteration,"maximumScaledShootingResidual":maximum})).collect::<Vec<_>>(),"frames":history,
-        "method":"nonlinear-periodic-shooting","endpointBlending":false,"empiricalAcceptance":"pending",
+        "method":if boundary_receipt.is_null(){"nonlinear-periodic-shooting"}else{"bounded-multiple-shooting-then-actual-coupled-replay"},
+        "endpointBlending":false,"empiricalAcceptance":"pending",
         "forceVerification":{"state":if force_complete{"converged"}else{"unresolved"},"scope":"every-retained-actual-substep","integrationTruncationErrorBounded":false},
         "continuousVerification":{"schema":"asterion.mechanical-cycle-continuous-verification/1","state":continuous_state,
             "scope":"every-retained-actual-substep","certificateLocation":"frames/*/continuousVerification","empiricalAcceptance":"pending"}});
     if let Some((_,witness))=winding{output["continuousVerification"]["liftedRotationSeam"]=witness;}
+    if !boundary_receipt.is_null(){output["continuousVerification"]["multipleShooting"]=boundary_receipt;}
     if staged{Ok(json!({"state":"completed","frontier":null,"solution":output}))}else{Ok(output)}
 }

@@ -171,7 +171,14 @@ pub(super) fn stage(schedule:&Schedule<'_>,base:&[f64],trace:&mut Vec<(usize,f64
                     }
                     let mut change=read_bits(&state["base"],n,b,c)?;
                     for value in &mut change{*value= -*value;}
-                    eliminate(&mut matrix,&mut change,n,pivot,b,c)?;
+                    if let Err(error)=eliminate(&mut matrix,&mut change,n,pivot,b,c){
+                        if super::multiple_shooting::allowed(policy)?&&error.to_string().starts_with("E_NUMERIC: periodic Jacobian is singular"){
+                            let residual=read_bits(&state["base"],n,b,c)?;
+                            trace.push((trace.len(),maximum(&residual)));
+                            return response(base,trace,true,Value::Null,b,c);
+                        }
+                        return Err(error);
+                    }
                     b.reserve(bytes(n,96)?)?;
                     state["columns"]=json!([]);state["direction"]=json!(bits(&change));state["phase"]=json!("line");
                 }else{state["phase"]=json!("positive");}
