@@ -79,3 +79,7 @@ The common selected Reader API meters attempted physical bytes and codec/hash wo
 ## ASRC-010/011: interrupted durable task usage
 
 Ordinary durable task execution retains observed work, read, produced bytes and timing if cancellation or journal promotion interrupts a step. Exact known reservation, not invented usage, survives orphan recovery. Source restoration and mechanism invocation share a single read grant; failed prefixes remain charged. Deferred reopen/resume fixture source was authored only.
+
+## ASRC-010/011: bounded roll-forward reporting
+
+Recovery counts retained paths, the accumulating response and raw-to-typed transition representations against one workspace. If full reporting no longer fits after a durable finish, retain exact historical completion and emit a small deferred-report notice instead of retrying or claiming rollback. The future fixture exercises exact finite reporting budget and replay.

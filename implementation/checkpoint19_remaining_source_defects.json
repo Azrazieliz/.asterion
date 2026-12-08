@@ -317,7 +317,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "6e6970b823ede3a8fcd3a458e50878a6d83a1836",
+    "sourceCheckpointParent": "54ec81c278bc9882b910794926582e24ae8b6222",
+    "boundedRecoveryReporting": "Journal recovery meters overlapping envelopes and returns compact deferred-report notices.",
     "taskFailureReceipts": "Durable task failure retains observed usage without promoting outputs.",
     "selectedCodecBudgets": "Selected closure, materialization and transaction reads debit physical attempts and codec work.",
     "standaloneFfi": "Standalone C operations share parser, operation and encoding allowance.",

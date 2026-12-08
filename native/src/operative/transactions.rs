@@ -203,6 +203,35 @@ fn durable_new(path:&Path,value:&Value,b:&mut Budget<'_>)->Result<()> {
         Err(error)=>Err(error.error.into()),
     }
 }
+enum RecoveryStep { Report(Value), ReportDeferred{durable_completion:bool} }
+
+fn recovery_free(b:&Budget<'_>,retained:u64)->Result<u64>{
+    b.limits.memory_bytes.checked_sub(retained).filter(|n|*n>=8192)
+        .ok_or_else(||"E_RESOURCE_EXHAUSTED: simultaneous journal recovery state".into())
+}
+fn recovery_value_bytes(value:&Value,b:&Budget<'_>)->Result<u64>{
+    crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?
+        .checked_add(512).ok_or_else(||"E_LIMIT: recovery representation extent".into())
+}
+fn vector_memory(vector:&HeadVector)->Result<u64>{
+    vector.heads.iter().try_fold(1024u64+vector.transaction.as_ref().map_or(0,|t|t.capacity() as u64),
+        |total,(key,value)|total.checked_add(256+key.capacity() as u64+value.capacity() as u64)
+            .ok_or_else(||"E_LIMIT: recovery vector extent".into()))
+}
+fn admit_recovery_report(value:Value,durable_completion:bool,b:&mut Budget<'_>)->Result<RecoveryStep>{
+    let defer=||Ok(RecoveryStep::ReportDeferred{durable_completion});
+    let size=match recovery_value_bytes(&value,b){
+        Ok(bytes)=>bytes,
+        Err(error) if error.to_string().starts_with("E_RESOURCE_EXHAUSTED:")=>return defer(),
+        Err(error)=>return Err(error),
+    };
+    if size.checked_mul(2).is_none_or(|bytes|bytes>b.limits.memory_bytes){return defer();}
+    match b.output(&value){
+        Ok(())=>Ok(RecoveryStep::Report(value)),
+        Err(error) if error.to_string().starts_with("E_RESOURCE_EXHAUSTED:")=>defer(),
+        Err(error)=>Err(error),
+    }
+}
 pub struct Journal {root:PathBuf,lock:File}
 impl Journal {
     pub fn open(root:impl AsRef<Path>)->Result<Self> {
@@ -450,52 +479,132 @@ impl Journal {
     }
     pub fn recover_bounded(&self,a:&dyn Admission,b:&mut Budget<'_>)->Result<Vec<Value>>{
         self.exclusive(||{
-            let mut paths=Vec::new();let mut path_bytes=0u64;for entry in std::fs::read_dir(&self.root)?{b.charge(1,0)?;let path=entry?.path();
-                path_bytes=path_bytes.checked_add(path.as_os_str().len()as u64+64).filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: recovery path inventory")?;paths.push(path);}paths.sort();
-            let mut result=Vec::new();
-            for path in paths {
-                b.charge(1,0)?;
-                let Some(id)=path.file_name().and_then(|x|x.to_str()).and_then(|x|x.strip_prefix("prepare-")).and_then(|x|x.strip_suffix(".json")) else{continue;};
-                if self.root.join(format!("done-{id}.json")).exists(){continue;}
+            let mut paths=Vec::new();let mut path_bytes=0u64;
+            for entry in std::fs::read_dir(&self.root)?{
+                b.charge(1,0)?;let path=entry?.path();
+                if path.file_name().and_then(|x|x.to_str()).and_then(Self::prepare_id).is_none(){continue;}
+                let bytes=path.as_os_str().len() as u64;
+                // Include vector growth and the path backing allocation.
+                path_bytes=path_bytes.checked_add(bytes.checked_mul(2).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: recovery path extent")?)
+                    .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: recovery path inventory")?;
+                paths.try_reserve(1)?;paths.push(path);
+            }
+            paths.sort();
+            let mut reports=Vec::new();let mut report_bytes=0u64;
+            for path in paths{
+                let id=path.file_name().and_then(|x|x.to_str()).and_then(Self::prepare_id).ok_or("E_INTEGRITY: recovery path")?;
                 identifier(id)?;
-                let raw=read_json_bounded(&path,64<<20,b)?;
-                if raw["id"]!=id{return Err("E_INTEGRITY: retained prepare transaction ID".into());}
-                let decision=self.root.join(format!("decision-{id}.json"));
-                let retained_delivery=self.root.join(format!("delivery-{id}.json"));
-                let common=self.root.join(format!("coordinator-{id}.json"));
-                let r:DecisionReceipt=if decision.try_exists()?{
-                    let receipt=serde_json::from_value(read_json_bounded(&decision,64<<20,b)?)?;
-                    a.verify_decision(&receipt,b)?;
-                    Self::require_decision_matches(&raw,id,&receipt)?;
-                    if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
-                    receipt
-                }else if common.try_exists()?&&retained_delivery.try_exists()?{
-                    let raw_receipt=read_json_bounded(&retained_delivery,64<<20,b)?;
-                    let receipt=serde_json::from_value(raw_receipt.clone())?;
-                    Self::require_decision_matches(&raw,id,&receipt)?;
-                    if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
-                    let recorded=read_json_bounded(&common,64<<20,b)?;
-                    a.verify_common_delivery(&recorded,&receipt,b)?;
-                    if receipt.decision==Decision::Commit{
-                        let proposal:Proposal=serde_json::from_value(raw.clone())?;
-                        Self::admit_first_commit(&proposal,a,b)?;
+                if self.root.join(format!("done-{id}.json")).try_exists()?{continue;}
+                let free=recovery_free(b,path_bytes.checked_add(report_bytes).ok_or("E_LIMIT: recovery retained state")?)?;
+                // Reserve one small deferred-report notice across the attempt;
+                // a full observational response cannot consume this margin.
+                let saved_work=b.limits.work;let saved_output=b.limits.output_bytes;
+                let minimum_work=b.work.checked_add(16).ok_or("E_LIMIT: recovery notice work")?;
+                let minimum_output=b.output_bytes.checked_add(512).ok_or("E_LIMIT: recovery notice output")?;
+                if saved_work<minimum_work||saved_output<minimum_output{
+                    return Err("E_RESOURCE_EXHAUSTED: recovery report reservation".into());
+                }
+                let attempt=free.checked_sub(4096).filter(|bytes|*bytes>=8192)
+                    .ok_or("E_RESOURCE_EXHAUSTED: recovery notice and live transaction state")?;
+                reports.try_reserve(1)?;
+                b.limits.work=saved_work-16;b.limits.output_bytes=saved_output-512;
+                let step=b.with_memory_cap(attempt,|b|{
+                    b.charge(1,0)?;
+                    self.recover_one_unlocked(&path,id,a,b)
+                });
+                b.limits.work=saved_work;b.limits.output_bytes=saved_output;
+                match step?{
+                    RecoveryStep::Report(report)=>{
+                        let extent=recovery_value_bytes(&report,b)?;
+                        report_bytes=report_bytes.checked_add(extent).ok_or("E_LIMIT: recovery retained reports")?;
+                        reports.push(report);
+                    },
+                    RecoveryStep::ReportDeferred{durable_completion}=>{
+                        let notice=json!({"transaction":id,"status":"recovery_report_deferred",
+                            "durableCompletion":durable_completion,"resumable":true});
+                        b.with_memory_cap(free,|b|b.output(&notice))?;
+                        reports.push(notice);break;
                     }
-                    b.check()?;
-                    durable_new(&decision,&raw_receipt,b)?;
-                    receipt
-                }else{
-                    let retained=self.root.join(format!("retain-{id}.json")).try_exists()?;
-                    if retained{self.require_retention(&raw,id,b)?;}
-                    let state=if !retained{"prepare_retention_pending"}else if common.try_exists()?{
-                        "coordinator_decision_awaiting_participant_delivery"
-                    }else{"prepared_pending_decision"};
-                    let value=json!({"transaction":id,"status":state,"historical":raw["parent"]});
-                    b.output(&value)?;result.push(value);continue;
-                };
-                let p:Proposal=serde_json::from_value(raw)?;
-                let vector=self.finish_unlocked(&p,&r,b)?;let value=json!({"transaction":id,"decision":r.decision,"vector":vector});b.output(&value)?;result.push(value);
-            }Ok(result)
+                }
+            }
+            Ok(reports)
         })
+    }
+    fn prepare_id(name:&str)->Option<&str>{
+        name.strip_prefix("prepare-").and_then(|id|id.strip_suffix(".json"))
+    }
+    fn recover_one_unlocked(&self,path:&Path,id:&str,a:&dyn Admission,b:&mut Budget<'_>)->Result<RecoveryStep>{
+        let raw=read_json_bounded(path,64<<20,b)?;
+        if raw["id"]!=id{return Err("E_INTEGRITY: retained prepare transaction ID".into());}
+        let raw_bytes=recovery_value_bytes(&raw,b)?;
+        let decision=self.root.join(format!("decision-{id}.json"));
+        let retained_delivery=self.root.join(format!("delivery-{id}.json"));
+        let common=self.root.join(format!("coordinator-{id}.json"));
+        let pending_delivery=!decision.try_exists()?;
+        let source=if !pending_delivery{&decision}else if common.try_exists()?&&retained_delivery.try_exists()?{&retained_delivery}else{
+            let free=recovery_free(b,raw_bytes)?;
+            let retained=self.root.join(format!("retain-{id}.json")).try_exists()?;
+            if retained{b.with_memory_cap(free,|b|self.require_retention(&raw,id,b))?;}
+            let status=if !retained{"prepare_retention_pending"}else if common.try_exists()?{
+                "coordinator_decision_awaiting_participant_delivery"
+            }else{"prepared_pending_decision"};
+            let historical=recovery_value_bytes(&raw["parent"],b)?;
+            if historical.checked_mul(2).is_none_or(|bytes|bytes>free){
+                return Ok(RecoveryStep::ReportDeferred{durable_completion:false});
+            }
+            return b.with_memory_cap(free,|b|admit_recovery_report(
+                json!({"transaction":id,"status":status,"historical":raw["parent"]}),false,b));
+        };
+        let free=recovery_free(b,raw_bytes)?;
+        // Decode the decision with the prepare shape reserved, then consume
+        // that JSON tree into its typed receipt exactly once.
+        let (receipt,receipt_bytes)=b.with_memory_cap(free,|b|->Result<(DecisionReceipt,u64)>{
+            let stored=read_json_bounded(source,64<<20,b)?;
+            let bytes=recovery_value_bytes(&stored,b)?.checked_mul(2).ok_or("E_LIMIT: typed recovery receipt")?;
+            recovery_free(b,bytes.checked_mul(2).ok_or("E_LIMIT: raw and typed recovery receipt")?)?;
+            Ok((serde_json::from_value(stored)?,bytes))
+        })?;
+        let phase=recovery_free(b,raw_bytes.checked_add(receipt_bytes).ok_or("E_LIMIT: retained decision and prepare")?)?;
+        b.with_memory_cap(phase,|b|{
+            Self::require_decision_matches(&raw,id,&receipt)?;
+            if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
+            if pending_delivery{
+                let recorded=read_json_bounded(&common,64<<20,b)?;
+                let free=recovery_free(b,recovery_value_bytes(&recorded,b)?)?;
+                b.with_memory_cap(free,|b|a.verify_common_delivery(&recorded,&receipt,b))
+            }else{
+                a.verify_decision(&receipt,b)
+            }
+        })?;
+        let proposal_bytes=raw_bytes.checked_mul(2).ok_or("E_LIMIT: typed recovery proposal")?;
+        recovery_free(b,raw_bytes.checked_add(proposal_bytes).and_then(|bytes|bytes.checked_add(receipt_bytes))
+            .ok_or("E_LIMIT: raw and typed recovery proposal")?)?;
+        let proposal:Proposal=serde_json::from_value(raw)?;
+        let phase=recovery_free(b,proposal_bytes.checked_add(receipt_bytes).ok_or("E_LIMIT: recovery commit representations")?)?;
+        let vector=b.with_memory_cap(phase,|b|{
+            if pending_delivery{
+                if receipt.decision==Decision::Commit{Self::admit_first_commit(&proposal,a,b)?;}
+                // Regenerate the already verified typed receipt under the
+                // scoped writer budget; no cloned raw envelope is retained.
+                b.check()?;
+                durable_new(&decision,&serde_json::to_value(&receipt)?,b)?;
+            }
+            self.finish_unlocked(&proposal,&receipt,b)
+        })?;
+        drop(proposal);
+        let decision=receipt.decision.clone();drop(receipt);
+        let vector_bytes=vector_memory(&vector)?;
+        let free=match recovery_free(b,vector_bytes){
+            Ok(free)=>free,
+            Err(_)=>return Ok(RecoveryStep::ReportDeferred{durable_completion:true}),
+        };
+        if vector_bytes.checked_mul(2).is_none_or(|bytes|bytes>free){
+            return Ok(RecoveryStep::ReportDeferred{durable_completion:true});
+        }
+        // This is observation of an already durable outcome. A report that
+        // cannot fit never retries, rolls back, or mislabels that outcome.
+        b.with_memory_cap(free,|b|admit_recovery_report(
+            json!({"transaction":id,"decision":decision,"vector":vector}),true,b))
     }
     /// The coordinator's signed common decision precedes every delivery. A
     /// retry may replay these exact bytes but cannot change a COMMIT to ABORT.

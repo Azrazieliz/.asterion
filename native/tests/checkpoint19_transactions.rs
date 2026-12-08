@@ -381,3 +381,32 @@ fn journal_storage_denial_leaves_no_visible_vote_and_retry_counts_only_new_bytes
     assert_eq!(journal.decide(&decision(&p,&digest,&file,Decision::Commit)?,&authority)?.transaction.as_deref(),Some(p.id.as_str()));
     Ok(())
 }
+
+#[test]
+fn report_exhaustion_after_roll_forward_preserves_exact_durable_completion()->Result<()>{
+    let root=tempfile::tempdir()?;let file=fixture(&root.path().join("recover-report.asterion"),111)?;
+    let path=root.path().join("journal");let journal=Journal::open(&path)?;
+    let authority=admission(&[&file],&file);
+    journal.initialize(BTreeMap::from([(file.namespace.to_string(),file.old.to_string())]),|_|Ok(()))?;
+    let parent=journal.current()?;
+    let p=proposal("recover-report-budget",parent.clone(),&file,&[&file],&file)?;
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+    let digest=journal.prepare(&p,&authority,&mut b)?;
+    let r=decision(&p,&digest,&file,Decision::Commit)?;
+    std::fs::write(path.join("decision-recover-report-budget.json"),operative::canonical(&serde_json::to_value(&r)?)?)?;
+    let mut next=parent.clone();next.epoch+=1;next.transaction=Some(p.id.clone());next.heads.extend(p.heads.clone());
+    let vector=serde_json::to_value(&next)?;
+    let hash=operative::digest("head-vector",&vector)?;
+    let needed=operative::canonical(&vector)?.len()
+        +operative::canonical(&json!({"vector":hash}))?.len()
+        +operative::canonical(&json!({"decision":"commit","proposal":digest,"vector":hash}))?.len();
+    // Exactly the write bytes plus the reserved short notice; full report is denied.
+    let mut limits=Limits::default();limits.output_bytes=needed as u64+512;
+    let reports=journal.recover_bounded(&authority,&mut Budget::new(limits,&cancel))?;
+    assert_eq!(reports[0]["status"],"recovery_report_deferred");
+    assert_eq!(reports[0]["durableCompletion"],true);
+    assert_eq!(journal.current()?,next);
+    assert_eq!(journal.completion_vector_bounded(&r,&authority,&mut b)?,Some(next));
+    assert!(journal.recover(&authority)?.is_empty());
+    Ok(())
+}
