@@ -151,6 +151,42 @@ pub(super) fn compare(representative:&ExactPatch<'_>,representative_value:&Value
     Ok(result)
 }
 
+/// Independently compare actual accepted correspondence maps in a clique.
+/// Chaining individually close alternatives without this check could shift
+/// a material point through a succession of ambiguous joins.
+pub(super) fn consistent_clique(group:&[usize],proofs:&BTreeMap<(usize,usize),Value>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let root=group[0];
+    fn vertices(p:&Value)->Option<&[Value]>{p["sourceVertexToRepresentativeVertex"].as_array().map(Vec::as_slice)}
+    fn faces(p:&Value)->Option<&[Value]>{p["sourceFaceToRepresentativeFace"].as_array().map(Vec::as_slice)}
+    for (i,&first) in group[1..].iter().enumerate(){
+        let Some(one)=proofs.get(&(root,first))else{return Ok(false)};
+        for &second in &group[i+2..]{
+            b.charge(32,c)?;
+            let (Some(two),Some(edge))=(proofs.get(&(root,second)),proofs.get(&(first,second)))else{return Ok(false)};
+            let (Some(a),Some(z),Some(pair))=(vertices(one),vertices(two),vertices(edge))else{return Ok(false)};
+            if z.len()!=pair.len()||a.len()!=z.len(){return Ok(false);}
+            for (direct,through) in z.iter().zip(pair){
+                b.charge(16,c)?;
+                if a.get(count(through)?)!=Some(direct){return Ok(false);}
+            }
+            let (Some(a),Some(z),Some(pair))=(faces(one),faces(two),faces(edge))else{return Ok(false)};
+            if z.len()!=pair.len()||a.len()!=z.len(){return Ok(false);}
+            for (direct,through) in z.iter().zip(pair){
+                b.charge(32,c)?;
+                let Some(representative)=a.get(count(&through["representativeFace"])?)else{return Ok(false)};
+                let first=count(&through["representativeCornerRotation"])?;
+                let second=count(&representative["representativeCornerRotation"])?;
+                let actual=count(&direct["representativeCornerRotation"])?;
+                if first>=3||second>=3||actual!=(first+second)%3||
+                    direct["representativeFace"]!=representative["representativeFace"]{
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -219,4 +255,20 @@ mod tests{
         let mut work=0;
         assert!(matches!(matching(&a,&z,&limits,&mut work,&mut Budget::new(1<<20,1<<20),&AtomicBool::new(false)).unwrap(),Map::Absent));
     }
+    #[test]
+    fn reciprocal_groups_require_complete_pair_proofs_and_commuting_material_maps(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let witness=|vertices:[usize;3],rotation:usize|json!({"sourceVertexToRepresentativeVertex":vertices,
+            "sourceFaceToRepresentativeFace":[{"representativeFace":0,"representativeCornerRotation":rotation}]});
+        let group=[0,1,2];
+        let mut edges=BTreeMap::from([((0,1),witness([1,2,0],1)),((1,2),witness([1,2,0],1))]);
+        assert!(!consistent_clique(&group,&edges,&mut b,&c).unwrap());
+        edges.insert((0,2),witness([2,0,1],2));
+        assert!(consistent_clique(&group,&edges,&mut b,&c).unwrap());
+        edges.insert((0,2),witness([2,0,1],1));
+        assert!(!consistent_clique(&group,&edges,&mut b,&c).unwrap());
+        edges.insert((0,2),witness([1,2,0],2));
+        assert!(!consistent_clique(&group,&edges,&mut b,&c).unwrap());
+    }
+
 }

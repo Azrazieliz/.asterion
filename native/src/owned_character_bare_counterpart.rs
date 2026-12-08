@@ -640,8 +640,8 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
         let mut near_reconciliations=Vec::new();let mut near_patch_checks=0usize;let mut near_vertex_checks=0usize;
         let mut near_exhausted=false;
         if let Some(context)=cross{
-            let mut candidates_near=Vec::new();
-            let mut matched=BTreeMap::<usize,usize>::new();
+            let mut candidates_near=BTreeMap::new();
+            let mut matched=BTreeMap::<usize,Vec<usize>>::new();
             'near_groups:for a in 0..envelope.len(){
                 b.charge(16,c)?;
                 if representative[a]!=a||aliases.contains_key(&a){continue;}
@@ -657,21 +657,52 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                         near_support::Proof::Exhausted=>{near_exhausted=true;break 'near_groups;},
                         near_support::Proof::Verified(proof)=>{
                             b.reserve(1024)?;
-                            *matched.entry(a).or_default()+=1;*matched.entry(z).or_default()+=1;
-                            candidates_near.push((a,z,proof));
+                            matched.entry(a).or_default().push(z);matched.entry(z).or_default().push(a);
+                            candidates_near.insert((a,z),proof);
                         }
                     }
                 }
             }
             if !near_exhausted{
-                for (a,z,proof) in candidates_near{
-                    b.charge(24,c)?;
-                    if matched[&a]!=1||matched[&z]!=1{continue;}
-                    representative[z]=a;
-                    aliases.insert(a,vec![a,z]);
+                let mut seen=BTreeSet::new();
+                for &start in matched.keys(){
+                    b.charge(16,c)?;
+                    if seen.contains(&start){continue;}
+                    let mut todo=vec![start];let mut members=Vec::new();
+                    while let Some(at)=todo.pop(){
+                        b.charge(24,c)?;
+                        if !seen.insert(at){continue;}
+                        b.reserve(192)?;
+                        members.push(at);
+                        for &neighbor in &matched[&at]{b.charge(8,c)?;if !seen.contains(&neighbor){
+                            b.reserve(24)?;todo.push(neighbor);
+                        }}
+                    }
+                    if !(2..=5).contains(&members.len()){continue;}
+                    members.sort_unstable();
+                    if !near_support::consistent_clique(&members,&candidates_near,b,c)?{continue;}
+                    let root=members[0];
+                    let mut direct=Vec::new();
+                    for &source in &members[1..]{
+                        let proof=&candidates_near[&(root,source)];
+                        let bytes=crate::native_program::value_bytes(proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                        b.reserve(bytes.checked_mul(2).and_then(|v|v.checked_add(2048)).ok_or("E_LIMIT: retained mutually verified near patch evidence")?)?;
+                        representative[source]=root;
+                        direct.push(json!({"source":locator(source),"evidence":proof}));
+                    }
+                    let mut pair_checks=Vec::new();
+                    for (i,&a) in members[1..].iter().enumerate(){for &z in &members[i+2..]{
+                        b.charge(32,c)?;
+                        let proof=&candidates_near[&(a,z)];
+                        let bytes=crate::native_program::value_bytes(proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                        b.reserve(bytes.checked_add(2048).ok_or("E_LIMIT: retained nonrepresentative reciprocal evidence")?)?;
+                        pair_checks.push(json!({"representative":locator(a),"source":locator(z),"evidence":proof}));
+                    }}
                     near_reconciliations.push(json!({"scope":"nonidentical-complete-oriented-regional-support-reciprocally-observed",
-                        "representative":locator(a),"source":locator(z),"evidence":proof,
+                        "representative":locator(root),"source":direct[0]["source"],"evidence":direct[0]["evidence"],
+                        "allVerifiedDirectAliases":direct,"otherIndependentlyCheckedPairs":pair_checks,"pairwiseConsistentMaterialCorrespondence":true,
                         "allFittingAndHeldoutOriginalObservationsRetained":true,"geometryAveragedOrWelded":false,"actualMetricPositionsChanged":false}));
+                    aliases.insert(root,members);
                 }
             }
         }

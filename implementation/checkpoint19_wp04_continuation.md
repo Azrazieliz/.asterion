@@ -2372,6 +2372,13 @@ continuation. No other branch is merged or changed.
   are checked per original with directed affine and distance bounds,
   including registration uncertainty, before the distinct held-out gate.
 
+- K01 now admits bounded groups of nonidentical but completely coextensive
+  measured charts when every original pair independently passes reciprocal
+  first-hit coverage and their complete vertex, oriented-face and corner
+  correspondences agree through every intermediate chart. All pair
+  evidence stays inspectable; one original geometry is used without
+  averaging or drift. Incomplete or ambiguous groups remain alternatives.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
