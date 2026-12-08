@@ -851,6 +851,16 @@ continuation. No other branch is merged or changed.
   registered depth can veto geometry or conflicting appearance capture.
   See `native/src/owned_character_depth.rs`; fixture source not executed.
 
+- E03 now includes bounded nonplanar scoped simplification. A typed stable
+  topology-ID collapse requires complete semantic/atlas one-rings, the
+  actual interior link condition, original and current feature protection,
+  matching skin/tangent/color authority and bounds for geometry, UV and
+  normal field changes. It compacts only the removed atom, retains
+  untouched stable topology/face correspondence, and publishes before/after
+  lineage and a cumulative two-sided displacement bound only through the
+  existing independent GLB topology/rig/intersection reopener. Arbitrary
+  replacement and animated pose error remain separate. Fixture source not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -47,11 +47,11 @@ def surface_program(namespace,plan,operations):
     edited=compare("ne",prior,const(None))
     scope=var("edit_scope")
     scope_operation=lambda proposal, point_support=None: {"op":"geometry.scope-surface-edit","request":record(source=get(prior,"/asset"),
-        scope=scope,proposal=proposal,surfaceRequirements=get(prior,"/surfaceRequirements",None),pointSupport=const([]) if point_support is None else point_support)}
+        scope=scope,proposal=proposal,surfaceRequirements=branch(compare("in",get(scope,"/mode",None),const(["retriangulate","simplify-patch"])),get(prior,"/surfaceRequirements",None),const(None)),pointSupport=const([]) if point_support is None else point_support)}
     values=[
         ("edit_scope",get(inputs,"/nativeSurfaceCorrection",None)),
         ("prior_surface",branch(compare("eq",scope,const(None)),const(None),call("surface.edit.source",scope))),
-        ("non_position_edit",and_(edited,compare("in",get(scope,"/mode",None),const(["material","refine","retriangulate"])))),
+        ("non_position_edit",and_(edited,compare("in",get(scope,"/mode",None),const(["material","refine","retriangulate","simplify-patch"])))),
         ("geometric_edit",and_(edited,compare("eq",var("non_position_edit"),const(False)))),
         ("non_position_source_scope",require(branch(var("non_position_edit"),
             and_(compare("eq",length(get(inputs,"/nativeInputs/source",[])),const(0)),compare("eq",get(inputs,"/surfaceFit",None),const(None)),
@@ -146,7 +146,8 @@ def surface_program(namespace,plan,operations):
         surfaceProducer=const(plan["operation"]),surfaceCorrection=branch(edited,record(source=get(scope,"/source"),
             regions=get(scope,"/regions"),changedVertices=get(var("native_edit"),"/changedVertices"),
             materialChanges=get(var("native_edit"),"/materialChanges",[]),topologyChanges=get(var("native_edit"),"/topologyChanges",[]),
-            insertedVertices=get(var("native_edit"),"/insertedVertices",0),untargetedState=get(var("native_edit"),"/untargetedState")),const(None)),
+            insertedVertices=get(var("native_edit"),"/insertedVertices",0),
+            maximumCumulativeSurfaceDisplacementMetres=get(var("native_edit"),"/maximumCumulativeSurfaceDisplacementMetres",None),untargetedState=get(var("native_edit"),"/untargetedState")),const(None)),
         referenceObservations=map_(var("references"),"reference",get(var("reference"),"/reference")),referenceCameras=var("cameras"),referenceAcquisition=var("reference_acquisition"),
         epistemic=branch(and_(compare("eq",var("view_count"),const(0)),compare("eq",var("solid_reconstruction"),const(None))),const("original-construction"),const("derived-reconstruction-with-unobserved-inference")),
         surfaceFit=record(state=get(var("surface_fit"),"/state"),fitRmsSigma=get(var("surface_fit"),"/fitRmsSigma",None),
