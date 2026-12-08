@@ -135,6 +135,11 @@ public final class NexusAcquisition {
                 String inventory=binding.getString("inventoryId"),snapshot=binding.getString("snapshotId");
                 JSONObject admitted=store.requireObservedAdmission(client,inventory,snapshot);
                 requirePreparedSelection(binding,admitted);
+                // Refresh the existing read lease before opening computation,
+                // never by beginning a replacement or wider snapshot. The
+                // client checks exact immutable revision/query/owner/purpose.
+                JSONObject retained=store.snapshot(snapshot);
+                if(needsReadLeaseRenewal(retained,System.currentTimeMillis()))store.retain(client.renew(retained));
                 snapshots.put(corpus,snapshot);selections.put(corpus,admitted);
             }
             JSONObject options=openingOptions(ownerOptions,store,snapshots,providerPackage,providerSigner,pageSize,sourceChunkBytes,maximumCacheBytes,maximumSourceWork,true);
@@ -152,6 +157,12 @@ public final class NexusAcquisition {
             }catch(IOException failure){runtime.close();throw failure;}
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: admitted observed acquisition opening",e);}
     }
+    static boolean needsReadLeaseRenewal(JSONObject pin,long now)throws Exception{
+        long expiry=pin.getLong("expiresAtEpochMs");
+        NexusCorpusClient.require(now>=0&&expiry>0,"E_SCHEMA: exact embedded read lease time");
+        return expiry<=now||expiry-now<=30000;
+    }
+
     private static void validateEmbeddedWork(NexusCorpusClient client,NexusCorpusStore store,String collection,String inventoryKey,
             int pageSize,int maximumPages,int maximumVerifications)throws IOException{
         NexusCorpusClient.require(client!=null&&client.isEmbedded()&&store!=null&&collection!=null&&!collection.isEmpty()&&
@@ -238,7 +249,7 @@ public final class NexusAcquisition {
             NexusCorpusClient client=runtime.nexusLibrary();
             JSONObject match=store.reconcileObservedOriginal(inventory,assetId,snapshotId);
             JSONObject pin=store.snapshot(snapshotId),asset=match.getJSONObject("verifiedAsset");
-            if(pin.getLong("expiresAtEpochMs")<=System.currentTimeMillis()+30000){pin=client.renew(pin);store.retain(pin);}
+            if(needsReadLeaseRenewal(pin,System.currentTimeMillis())){pin=client.renew(pin);store.retain(pin);}
             if(signal!=null)signal.throwIfCanceled();
             synchronized(runtime){
                 try(NexusCorpusClient.Original source=client.original(pin,asset,"library_read",signal)){
@@ -265,7 +276,7 @@ public final class NexusAcquisition {
     private void check(long token)throws IOException{NexusCorpusClient.require(token==cancellations.get()&&!Thread.currentThread().isInterrupted(),"E_CANCELLED: native Nexus acquisition stopped at its durable source frontier");}
     void cancel(){cancellations.incrementAndGet();CancellationSignal signal=active;if(signal!=null)signal.cancel();}
     private JSONObject invoke(NativePackage file,JSONObject request)throws Exception{return new JSONObject(file.requestDirect(request.put("method","nativeAcquisition").toString()));}
-    private JSONObject renewed(String id)throws Exception{JSONObject pin=store.snapshot(id);if(pin.getLong("expiresAtEpochMs")<=System.currentTimeMillis()+30000){pin=client.renew(pin);store.retain(pin);}return pin;}
+    private JSONObject renewed(String id)throws Exception{JSONObject pin=store.snapshot(id);if(needsReadLeaseRenewal(pin,System.currentTimeMillis())){pin=client.renew(pin);store.retain(pin);}return pin;}
 
     /** One bounded metadata activation; caller can also schedule this before
      * training. Native index status is authoritative after process death. */

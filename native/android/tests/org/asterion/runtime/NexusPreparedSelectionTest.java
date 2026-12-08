@@ -61,4 +61,11 @@ public final class NexusPreparedSelectionTest extends AndroidTestCase {
         try{NexusCorpusClient.validateOwnerMetadata(asset,"asset","source-a",false);fail("Unwitnessed rating accepted");}
         catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_EVIDENCE:"));}
     }
+    public void testPreparedOpeningRenewsOnlyItsExistingNearExpiryReadLease()throws Exception{
+        JSONObject pin=new JSONObject().put("expiresAtEpochMs",60001);
+        assertFalse(NexusAcquisition.needsReadLeaseRenewal(pin,30000));
+        assertTrue(NexusAcquisition.needsReadLeaseRenewal(pin,30001));
+        assertTrue(NexusAcquisition.needsReadLeaseRenewal(pin,70000));
+        assertTrue(NexusAcquisition.needsReadLeaseRenewal(pin,Long.MAX_VALUE));
+    }
 }

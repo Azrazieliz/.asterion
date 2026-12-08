@@ -21063,6 +21063,7 @@
     "pipeReadTermination": "Live Nexus Android FIFO and socket reads poll in short bounded slices so cancellation, expiry and interrupt can stop stalled reads. Reliable pipe producer errors cannot become clean EOF or complete content observations. Deferred provider/device qualification.",
     "source_complete": true,
     "runtime_verified": false,
+    "observedReadLease": "Prepared opening renews the exact existing read grant without widening the verified collection, query or immutable revision.",
     "boundedOriginalZipDirectory": "The exact retained descriptor is checked for its single-disk ZIP/ZIP64 directory extent and admitted directory scratch before Java constructs an index; original file bytes, member and directory grants are distinct."
   },
   "wp02": {

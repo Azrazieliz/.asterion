@@ -165,3 +165,7 @@ The retained original descriptor now bounds conventional single-disk ZIP and ZIP
 WP01 is closed **for the authorized Asterion repository source scope**. Connected source covers the pinned original JSON layouts, separately authorized owner corrections and roster lineage, identity-only CH registry and signed K01-derived subject postings, native K07 authority and guarded hold/rollback, ordinary embedded read-only Library with exact metadata/ratings and original descriptors, and independently verified, exact-scope source-only selection and admission. No real population has been imported and no external authority is treated as an ongoing writer.
 
 External prerequisites are deliberately not marked complete: the exact authorized identity-only roster revision and any true corrections/counter and family evidence, and the owner's Nexus update/adoption. The Nexus handoff is the embedded workspace lifecycle and normal operation wiring against the current Files pin and native Android contract. No build, test, actual migration, or device/acceptance work ran. Issue #2 was not closed publicly.
+
+### Exact lease renewal
+
+Prepared embedded opening now renews its existing near-expiry provider grant while preserving the exact observed collection and immutable snapshot revision. No wider source or per-asset approval is introduced. This is source only.

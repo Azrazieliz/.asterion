@@ -317,6 +317,7 @@
       "native/src/canonical_legacy_projection.rs",
       "native/src/native_registration.rs"
     ],
+    "observedReadLease": "Prepared opening renews the exact existing read grant without widening the verified collection, query or immutable revision.",
     "boundedOriginalZipDirectory": "The exact retained descriptor is checked for its single-disk ZIP/ZIP64 directory extent and admitted directory scratch before Java constructs an index; original file bytes, member and directory grants are distinct."
   },
   "wp02": {
