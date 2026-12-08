@@ -61,7 +61,10 @@ def retain_visual_study_function(profile,namespace):
 
 
 def visual_study_program(profile,namespace,plan,operations):
-    producer=operations[plan["production_operation"]]
+    # Typed calls select the declared exported name, not the internal mechanism UUID.
+    producer=plan["production_operation"]
+    if producer not in operations:
+        raise ValueError("Matched study requires the actual materialized production export")
     contract_id=plan["production_contract"]
     functions=uuid_functions()
     base=I("/baselineInputs")
@@ -81,11 +84,11 @@ def visual_study_program(profile,namespace,plan,operations):
         T(Q("eq",historical,C(None)),Q("gt",Len(changes),C(0)),Q("eq",Len(changes),C(0))))
     invoke=lambda inputs:{"op":"native.invoke","request":R(namespace=C(namespace),revision=C("self"),
         operation=C(producer),expectedContract=C(contract_id),inputs=inputs)}
-    current_candidate=invoke(Merge(candidate,R(namespace=C(namespace),revision=I("/revision"))))
-    current_base=invoke(Merge(base,R(namespace=C(namespace),revision=I("/revision"))))
+    current_candidate=invoke(Merge(stripped(candidate,C(["namespace","revision"])),R(revision=I("/revision"))))
+    current_base=invoke(Merge(stripped(base,C(["namespace","revision"])),R(revision=I("/revision"))))
     prior_base={"op":"native.invoke","request":scoped_request(historical,
         operation=G(historical,"/operation"),expectedContract=C(contract_id),
-        inputs=Merge(base,R(namespace=G(historical,"/namespace"),revision=G(historical,"/revision"))))}
+        inputs=Merge(stripped(base,C(["namespace","revision"])),R(revision=G(historical,"/revision"))))}
     functions["visual.study.retain"]=retain_visual_study_function(profile,namespace)
     own_source=R(namespace=C(namespace),revision=I("/revision"),operation=C(producer))
     left=V("left")
@@ -93,7 +96,7 @@ def visual_study_program(profile,namespace,plan,operations):
     study=L([
         ("controlAdmission",Require(matched,C(True),"actual-matched-visual-study-controls; historical-revision-studies-keep-identical-inputs")),
         ("baselineSource",T(Q("eq",historical,C(None)),own_source,
-            Require(Both(Q("eq",G(historical,"/namespace"),C(namespace)),Q("ne",G(historical,"/revision"),I("/revision"))),
+            Require(Both(Q("eq",G(historical,"/namespace"),C(namespace)),Q("ne",G(historical,"/revision"),I("/revision")),Q("eq",G(historical,"/operation"),C(producer))),
                 historical,"actual-pinned-historical-revision-of-the-same-producer"))),
         ("scope",{"op":"digest","domain":"actual-matched-visual-production-study/v1","value":R(profile=C(profile),
             producer=own_source,baseline=V("baselineSource"),inputs=both_inputs,changedRoles=changes,seed=I("/seed"))}),
