@@ -53,5 +53,6 @@ def report_functions(namespace, comparison_operation, sample_rate):
         require(all_(var("reports"), "report", compare("eq", get(var("report"), "/veto"), const(False))),
             record(state=state, observations=var("reports"),
                 unhandledFingerprintKinds=map_(var("unhandled"), "row", get(var("row"), "/kind")),
-                perceptualOriginality=const("unverified"), tempoAndPitchInvariance=const(False)),
+                perceptualOriginality=const("unverified"), tempoAndPitchInvariance=const(False),
+                transformedScope=const("only-independently-enrolled-uniform-replay-ratios")),
             "actual-Sound-component-matches-a-calibrated-source-sample")))}

@@ -1,5 +1,6 @@
-//! Metered fixed-clock sample similarity. This compares actual signal shapes,
-//! not Artist identity, genre, pitch transposition or perceptual originality.
+//! Metered original-clock and calibrated uniform replay-speed sample similarity.
+//! This compares actual signal shapes, not Artist identity, independent pitch
+//! transposition, nonlinear time stretching, or perceptual originality.
 use super::{amount, number, size, AtomicBool, Budget, Result, Signal, Value, json};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -40,6 +41,68 @@ pub(super) trait FingerprintTrace {
     fn charge(&mut self, work: u64) -> Result<()>;
     fn reserve(&mut self, bytes: u64) -> Result<()>;
     fn release(&mut self, bytes: u64);
+}
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+struct Replay { numerator: u64, denominator: u64 }
+impl Replay {
+    const EXACT: Self = Self { numerator:1, denominator:1 };
+    fn parse(value:&Value)->Result<Self> {
+        let numerator=value["numerator"].as_u64().ok_or("E_TYPE: exact replay ratio numerator")?;
+        let denominator=value["denominator"].as_u64().ok_or("E_TYPE: exact replay ratio denominator")?;
+        if !(1..=64).contains(&numerator)||!(1..=64).contains(&denominator)||
+            numerator>2*denominator||denominator>2*numerator{
+            return Err("E_RANGE: bounded calibrated uniform replay ratio".into());
+        }
+        let (mut a,mut b)=(numerator,denominator);
+        while b!=0 { (a,b)=(b,a%b); }
+        if a!=1 { return Err("E_TYPE: reduced replay ratio required".into()); }
+        Ok(Self{numerator,denominator})
+    }
+    fn coordinate(self, index:usize)->Result<(usize,u64)> {
+        let exact=(index as u128)*u128::from(self.numerator);
+        let denominator=u128::from(self.denominator);
+        Ok((usize::try_from(exact/denominator)?,(exact%denominator)as u64))
+    }
+    fn virtual_samples(self, actual:usize)->Result<usize>{
+        let n=(actual-1)as u128*u128::from(self.denominator)/u128::from(self.numerator)+1;
+        Ok(usize::try_from(n)?)
+    }
+}
+
+struct ReplayTrace<'a,T>{source:&'a mut T,replay:Replay}
+impl<T:FingerprintTrace> FingerprintTrace for ReplayTrace<'_,T>{
+    fn sample(&mut self, channel:usize,index:usize)->Result<f64>{
+        if self.replay==Replay::EXACT{return self.source.sample(channel,index);}
+        self.source.charge(14)?;
+        let(i,residue)=self.replay.coordinate(index)?;
+        let a=self.source.sample(channel,i)?;
+        if residue==0{return Ok(a);}
+        let b=self.source.sample(channel,i.checked_add(1).ok_or("E_LIMIT: interpolated replay sample")?)?;
+        let part=residue as f64/self.replay.denominator as f64;
+        let value=a*(1.-part)+b*part;
+        if !value.is_finite(){return Err("E_NUMERIC: finite interpolated replay sample".into());}
+        Ok(value)
+    }
+    fn charge(&mut self,work:u64)->Result<()>{self.source.charge(work)}
+    fn reserve(&mut self,bytes:u64)->Result<()>{self.source.reserve(bytes)}
+    fn release(&mut self,bytes:u64){self.source.release(bytes)}
+}
+
+fn replay_options(row:&Value)->Result<([Replay;9],usize)>{
+    let mut options=[Replay::EXACT;9];
+    let mut count=1;
+    if let Some(configured)=row.get("calibratedReplayRatios"){
+        let rows=configured.as_array().filter(|v|!v.is_empty()&&v.len()<=8)
+            .ok_or("E_TYPE: bounded calibrated replay alternatives")?;
+        for value in rows {
+            let replay=Replay::parse(value)?;
+            if options[..count].contains(&replay){return Err("E_TYPE: duplicate replay scope".into());}
+            options[count]=replay;
+            count+=1;
+        }
+    }
+    Ok((options,count))
 }
 
 struct DenseTrace<'a> { signal: &'a Signal, budget: &'a mut Budget, cancel: &'a AtomicBool }
@@ -188,6 +251,7 @@ pub(super) fn verify_trace(plan: &Value, references: &Value, rate: usize, candid
     let mut compared = 0usize;
     let mut unmatched_clock = 0usize;
     let mut unobservable = 0usize;
+    let mut transformed_comparisons = 0usize;
     let mut matches = Vec::new();
     for row in evidence {
         candidate.charge(1)?;
@@ -207,7 +271,8 @@ pub(super) fn verify_trace(plan: &Value, references: &Value, rate: usize, candid
         if threshold <= 0.0 || threshold > 1.0 || salient < 2 || salient > bound {
             return Err("E_TYPE: actual calibrated near-reuse duration and correlation".into());
         }
-        let frames = proposed_extent(geometry, candidate_samples, plan)?;
+        candidate.charge(256)?;
+        let (options, count)=replay_options(row)?;
         let floor = floor(&trace["amplitudeFloor"])?;
         let tracks = trace["channels"].as_array().filter(|rows| !rows.is_empty() && rows.len() <= maximum_channels)
             .ok_or("E_TYPE: sample fingerprint channels")?;
@@ -230,29 +295,46 @@ pub(super) fn verify_trace(plan: &Value, references: &Value, rate: usize, candid
                 has_salient_source |= active >= salient;
             }
         }
-        if !has_salient_source || frames < salient { unobservable += 1; continue; }
+        let mut tested=[0usize;9];
+        for (index,replay) in options[..count].iter().enumerate(){
+            let samples=replay.virtual_samples(candidate_samples)?;
+            tested[index]=proposed_extent(geometry,samples,plan)?;
+        }
+        if !has_salient_source || tested[..count].iter().all(|frames|*frames<salient) { unobservable += 1; continue; }
         compared += 1;
         for (original_channel, track) in tracks.iter().enumerate() {
             let features = track.as_array().ok_or("E_TYPE: original fingerprint track")?;
             for candidate_channel in 0..candidate_channels {
+                for (&replay,&frames) in options[..count].iter().zip(&tested[..count]){
+                if frames<salient{continue;}
+                transformed_comparisons+=usize::from(replay!=Replay::EXACT);
                 let (length, generated_start, original_start, inverted) =
-                    compare_track(candidate, candidate_channel, features, frames, geometry, floor, threshold)?;
+                    compare_track(&mut ReplayTrace{source:candidate,replay}, candidate_channel, features, frames, geometry, floor, threshold)?;
                 if length >= salient {
                     let metadata_len = identity.len().checked_add(calibration.len()).and_then(|n| n.checked_add(source_root.len()))
                         .ok_or("E_LIMIT: native fingerprint match description")?;
                     candidate.reserve(4096u64.checked_add(amount(metadata_len, 4)?)
                         .ok_or("E_LIMIT: native fingerprint match description")?)?;
+                    let original_span=(length-1)*geometry.hop+geometry.window;
+                    let first=generated_start*geometry.hop;
+                    let (first_candidate,fraction)=replay.coordinate(first)?;
+                    let (last_candidate,last_fraction)=replay.coordinate(first+original_span-1)?;
                     matches.push(json!({"fingerprint":identity,"source":source_root,"calibration":calibration,
                         "originalChannel":original_channel,"candidateChannel":candidate_channel,"firstSourceSample":original_start * geometry.hop,
-                        "firstCandidateSample":generated_start * geometry.hop,"consecutiveWindows":length,
-                        "sampleSpan":(length - 1) * geometry.hop + geometry.window,"sampleRate":rate,"inverted":inverted,
+                        "firstCandidateSample":first_candidate,"firstCandidateFractionNumerator":fraction,
+                        "consecutiveWindows":length,"sampleSpan":original_span,
+                        "candidateReadSpanSamples":last_candidate-first_candidate+1+usize::from(last_fraction!=0),
+                        "replayRatio":{"numerator":replay.numerator,"denominator":replay.denominator},
+                        "sampleRate":rate,"inverted":inverted,
                         "minimumCorrelation":threshold}));
+                }
                 }
             }
         }
     }
     Ok(json!({"measurement":{"matches":matches,"veto":!matches.is_empty(),"compared":compared,
-        "differentSampleClock":unmatched_clock,"noObservableSpan":unobservable,"scope":"bounded-calibrated-original-clock-sample-shape",
+        "differentSampleClock":unmatched_clock,"noObservableSpan":unobservable,"transformedComparisons":transformed_comparisons,
+        "scope":"bounded-calibrated-uniform-replay-sample-shape",
         "acceptedPerceptualOriginality":false}}))
 }
 
@@ -294,6 +376,27 @@ mod tests {
         assert_eq!(incompatible["measurement"]["differentSampleClock"], 1);
         assert_eq!(incompatible["measurement"]["compared"], 0);
         assert_eq!(incompatible["measurement"]["acceptedPerceptualOriginality"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn calibrated_uniform_replay_reuses_the_same_rolling_witness() -> Result<()> {
+        let (plan, source, original)=fixture();
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,1_000_000);
+        let trace=observe(&plan,&source,&mut budget,&cancel)?["fingerprint"].clone();
+        let mut slowed=Vec::new();
+        for pair in original.windows(2){slowed.push(pair[0]);slowed.push((pair[0]+pair[1])*0.5);}
+        slowed.push(*original.last().unwrap());
+        let reference=json!({"kind":"sample-fingerprint","fingerprint":trace,"source":"known-fixture-original",
+            "id":"fixture","calibration":"independent-threshold-fixture","minimumCorrelation":0.995,
+            "minimumConsecutiveWindows":3,"calibratedReplayRatios":[{"numerator":2,"denominator":1}]});
+        let result=verify(&plan,&json!({"sampleRate":1000,"signal":signal(&slowed),"references":[reference]}),&mut budget,&cancel)?;
+        let measurement=&result["measurement"];
+        assert_eq!(measurement["transformedComparisons"],1);
+        assert!(measurement["matches"].as_array().unwrap().iter().any(|m|
+            m["replayRatio"]["numerator"]==2&&m["candidateReadSpanSamples"]==23&&m["sampleSpan"]==12));
+        assert_eq!(measurement["acceptedPerceptualOriginality"],false);
         Ok(())
     }
 
