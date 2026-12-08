@@ -95,7 +95,7 @@ class ExecutableNativeConstructor:
                     ["rows", "canonicalFactsAssertedVisible", "subject", "state"], nullable=["subject"]), dependencies=[default_object])
             assembly.data["ownedDefaultTaxonomy"] = {"object": default_object, "revision": default_taxonomy["revision"], "operation": assembly.operation(default_operation)}
         entries, codecs, plans, studies = [], [], [], []
-        audio_study_operations={};audio_observation_operations={}
+        audio_study_operations={};audio_observation_operations={};audio_alignment_operations={}
         policy = item.objective["export_policy"]
         maximum_input = item.objective["maximum_input_bytes"]
         capacities = configuration["resource_profiles"]
@@ -616,10 +616,12 @@ class ExecutableNativeConstructor:
                             "contract":contract(fit_operation,["calibration","evidence"],
                                 ["state","measurement","sourceScope","independentlyAccepted","lateFieldFit"])})
                     from .music_acquisition_native import acquire_contract as music_observation_contract, observation_policy as music_observation_policy
+                    from .music_alignment_native import alignment_contract as music_alignment_contract, alignment_policy as music_alignment_policy
                     measurement=prefix+"observe-native-musical-structure"
+                    observed_policy=music_observation_policy(profile,profile["source_audio"],spec.sample_rate)
                     codecs.append({"operation":measurement,"kernel":"signal.program","max_input_bytes":maximum_input,
                         "program":{"schema":"asterion.signal/1","operation":"music-observe-original","numericPolicy":"strict-reference-v1",
-                            **music_observation_policy(profile,profile["source_audio"],spec.sample_rate)},
+                            **observed_policy},
                         "contract":contract(measurement,["signal","sampleRate"],["observation"])})
                     music_observation="observe/original-music/"+label
                     plans.append({**plan,"operation":music_observation,"kind":"native-original-music-observation",
@@ -650,6 +652,20 @@ class ExecutableNativeConstructor:
                                 "extensions":[],"required":True,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
                             "parameterControls":[{"id":"rank","label":"Components","type":"integer","minimum":1,"maximum":split["maximumRank"],
                                 "default":split_defaults["rank"]}],"inputDefaults":split_defaults,"nativeStateRetained":True},role="executable.production")
+                    alignment=prefix+"align-native-musical-anchors"
+                    sidecar_limit=min(maximum_input,profile["maximum_source_bytes"])
+                    sidecar=codec(prefix+"source-musical-anchor-json","json",kernel="media.decode",maximumBytes=sidecar_limit)
+                    codecs.append({"operation":alignment,"kernel":"signal.program","max_input_bytes":maximum_input,
+                        "program":{"schema":"asterion.signal/1","operation":"music-align-anchors","numericPolicy":"strict-reference-v1",
+                            **music_alignment_policy(profile,observed_policy)},
+                        "contract":contract(alignment,["observation","annotations","audioSha256","audioTrack","annotationSha256",
+                            "audioRoot","annotationRoot","observationRevision"],["alignment"])})
+                    alignment_operation="observe/anchored-music/"+label
+                    plans.append({**plan,"operation":alignment_operation,"kind":"native-musical-anchor-alignment",
+                        "entries":{"annotations":sidecar,"observer":music_observation,"align":alignment},
+                        "maximum_annotation_bytes":sidecar_limit,"mode":"deterministic","input_defaults":{"track":None},
+                        "contract":music_alignment_contract(alignment_operation)})
+                    audio_alignment_operations[label]=alignment_operation
                     native_entries["export_flac"]=codec(prefix+"flac","flac",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,
                         bitDepth=24,blockSize=profile["flac_block_size"],predictorOrder=profile["flac_predictor_order"])
                     if profile.get("long_form") is not None:
@@ -1207,6 +1223,7 @@ class ExecutableNativeConstructor:
             assembly.data["roomDecayAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-room-decay-acquisition"]
             assembly.data["artistStudyOperations"]=audio_study_operations
             assembly.data["musicObservationOperations"]=audio_observation_operations
+            assembly.data["musicAlignmentOperations"]=audio_alignment_operations
         if item.derivative in ("E07","E09"):
             assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]
         if item.derivative in ("E08","E09"):

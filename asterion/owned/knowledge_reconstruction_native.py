@@ -129,7 +129,8 @@ def common_functions(policy, derivative):
         Require(Both(Q("le",Len(V("rows")),C(policy["maximumObservations"])),
             Q("eq",Len(Unique(Map(V("rows"),G(V("item"),"/id")))),Len(V("rows"))),
             All(Call("fit.works",V("rows")),Q("eq",Len(Unique(Map(Filter(V("rows"),Q("eq",G(V("row"),"/sourceWork"),V("work")),"row"),
-                G(V("item"),"/partition")))),C(1)),"work")),V("rows"),"source-work-separated-native-measurements")))
+                G(V("item"),"/partition")))),C(1)),"work"),
+            Call("music.source-splits",V("rows")) if derivative=="K05" else C(True)),V("rows"),"source-work-separated-native-measurements")))
     define("fit.envelope",["rows","kind","value","uncertainty"],R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C(derivative),
         kind=V("kind"),value=V("value"),sourceScope=Call("fit.scope",V("rows")),uncertainty=V("uncertainty"),independentlyAccepted=C(False)))
     define("fit.missing",["system","reason"],R(scope=V("system"),status=C("incomplete"),missingObligations=List(V("reason")),

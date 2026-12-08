@@ -57,6 +57,15 @@ def music_source_functions(namespace, plan, operations):
 def music_functions(policy):
     f={}
     def define(name,args,body): f[name]={"parameters":args,"body":body}
+    # A renamed/transcribed recording or a second contribution from the same
+    # declared recording session cannot become independent held-out evidence.
+    # Check all admitted K05 systems together, not just one fitted grammar.
+    def split_field(path):
+        tagged=Filter(V("rows"),Q("ne",G(V("item"),path,""),C("")))
+        keys=Unique(Map(tagged,G(V("item"),path)))
+        return All(keys,Q("eq",Len(Unique(Map(Filter(tagged,Q("eq",G(V("item"),path),V("group"))),
+            G(V("item"),"/partition")))),C(1)),"group")
+    define("music.source-splits",["rows"],Both(split_field("/sourceAudioSha256"),split_field("/sourceSession")))
     define("music.histogram",["values"],Map(Unique(V("values")),R(value=V("value"),weight=Len(Filter(V("values"),Q("eq",V("item"),V("value"))))),"value"))
     define("music.weights",["rows","value"],Fold(Filter(V("rows"),Q("eq",G(V("item"),"/value"),V("value"))),C(0),Z("add",V("acc"),G(V("item"),"/weight"))))
     define("music.weighted",["rows"],Map(Unique(Map(V("rows"),G(V("item"),"/value"))),R(value=V("value"),weight=Call("music.weights",V("rows"),V("value"))),"value"))

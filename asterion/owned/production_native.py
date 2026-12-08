@@ -485,6 +485,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-original-sound-decomposition":
         from .music_decompose_native import decompose_program
         return decompose_program(namespace,plan,operations)
+    if plan.get("kind") == "native-musical-anchor-alignment":
+        from .music_alignment_native import bridge_program
+        return bridge_program(namespace, plan, operations)
     if plan.get("kind") == "native-discourse-document":
         from .discourse_native import discourse_program
         return discourse_program(namespace, plan, operations)
