@@ -243,3 +243,42 @@ fn video_decode_checks_source_crc_cancellation_and_complete_coverage_bounds(){
     let mut damaged=encoded["bytes"].clone();damaged["nativeBytes"][20]=json!(damaged["nativeBytes"][20].as_u64().unwrap()^1);
     assert!(asterion_store::owned_codec::decode(&admitted,&json!({"bytes":damaged}),&mut Budget::new(1<<26,1<<28),&cancel).is_err());
 }
+
+#[test]
+fn periodic_newton_probes_reopen_inside_the_base_jacobian_and_line_schedule(){
+    let mut program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"periodic-cycle",
+        "maximumExpressionNodes":128,"maximumExpressionDepth":32,"maximumIterations":16,"residualTolerance":1e-10,"warmStart":false,
+        "shooting":{"maximumIterations":16,"maximumLineSearch":16,"residualTolerance":1e-8,"differenceStep":1e-5,"pivotTolerance":1e-12}});
+    let step=json!({"dt":0.1,"damping":1.,"inverseMass":{"diagonal":[1.]},"forces":[1.],"coordinateUnits":["m"],
+        "constraints":[{"id":"actual-restoring-law","kind":"equal","compliance":1.,"residualScale":1.,"expression":{"op":"coordinate","index":0}}]});
+    let mut input=json!({"initial":{"coordinates":[0.],"velocity":[0.]},"stateScale":[1.,1.],"fixed":[],"steps":vec![step;10]});
+    let c=AtomicBool::new(false);
+    let execute=|program:&serde_json::Value,input:&serde_json::Value|
+        asterion_store::owned_mechanics::execute(program,input,&mut Budget::new(1<<26,1<<28),&c);
+    let ordinary=execute(&program,&input).unwrap();
+    program["operation"]=json!("periodic-cycle-stage");
+    program["shooting"]["maximumTrialStepsPerStage"]=json!(3);
+    let mut phases=std::collections::BTreeSet::new();
+    for _ in 0..140{
+        let result=execute(&program,&input).unwrap();
+        if result["state"]=="completed"{
+            for phase in ["base","positive","negative","line"]{assert!(phases.contains(phase));}
+            assert_eq!(result["solution"],ordinary);return;
+        }
+        assert!(result["solution"].is_null());
+        let next=&result["frontier"];
+        if let Some(phase)=next["newton"]["phase"].as_str(){
+            if let Some(step)=next["newton"]["trial"]["nextStep"].as_u64(){
+                assert!([3,6,9].contains(&step));
+                if phases.is_empty(){
+                    let mut bad=input.clone();bad["frontier"]=next.clone();
+                    bad["frontier"]["newton"]["trial"]["timeBits"]=json!("0000000000000000");
+                    assert!(execute(&program,&bad).err().unwrap().to_string().contains("E_CLOCK"));
+                }
+                phases.insert(phase.to_owned());
+            }
+        }
+        input["frontier"]=serde_json::from_slice(&serde_json::to_vec(next).unwrap()).unwrap();
+    }
+    panic!("native trial checkpoints did not reach independent final replay");
+}

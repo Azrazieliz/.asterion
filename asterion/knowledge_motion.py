@@ -118,6 +118,10 @@ def mechanics_program(policy):
         for field in positive:
             if finite(values[field]) <= 0:
                 fail("invalid_motion_dynamics", "Coupled mechanics needs its explicit numerical scale", field=section + "." + field)
+    trial_step_grant = result["shooting"].get("maximumTrialStepsPerStage")
+    if trial_step_grant is not None and (type(trial_step_grant) is not int or trial_step_grant <= 0):
+        fail("invalid_motion_dynamics", "A journaled trial stage needs a positive solver-step grant",
+             field="shooting.maximumTrialStepsPerStage")
     if result["shooting"]["pivotTolerance"] >= 1 or result["forceSolve"]["relaxation"] > 1:
         fail("invalid_motion_dynamics", "Owned mechanical pivot/relaxation policy is outside its domain")
     if result.get("continuous") is not None:

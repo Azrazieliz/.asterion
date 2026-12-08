@@ -1374,6 +1374,15 @@ continuation. No other branch is merged or changed.
   between paired windows. Recovery inside one arm remains separate.
   Future resume fixtures were not executed.
 
+- E04's native periodic solver can now authenticate and reopen work
+  between actual mechanical steps of a Newton base, finite-difference
+  perturbation, or line-search probe under the signed
+  `shooting.maximumTrialStepsPerStage` policy. Staged artwork and spatial
+  providers retain the same native frontier, and final independent replay
+  remains mandatory. The dense Newton elimination and each individual
+  mechanical step are still atomic. Future ordinary-versus-journaled and
+  malformed-clock fixtures were authored, not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

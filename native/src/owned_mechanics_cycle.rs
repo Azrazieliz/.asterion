@@ -51,6 +51,8 @@ fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budge
         if !right[row].is_finite(){return Err("E_NUMERIC: periodic Newton solution overflow".into());}}Ok(())
 }
 
+#[path="owned_mechanics_shooting_journal.rs"]mod newton_journal;
+
 struct Schedule<'a>{program:&'a Value,steps:&'a[Value],inputs:&'a Value,n:usize,scale:&'a[f64],fixed:Vec<(usize,f64)>,start_time:f64,clocks:Option<Vec<(f64,f64)>>}
 impl Schedule<'_>{
     fn single(&self,sample:usize,current:&[f64],time:f64,retain:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,f64)>{
@@ -147,14 +149,20 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
         }Some(result)
     }else{None};
     let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time,clocks};
+    let trial_steps=super::optional(settings,"maximumTrialStepsPerStage").map(size).transpose()?;
+    if trial_steps==Some(0){return Err("E_TYPE: positive native trial step checkpoint budget".into());}
     b.reserve(bytes(iterations,std::mem::size_of::<(usize,f64)>())?)?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
     let mut finalize=false;
     if staged&&!inputs["frontier"].is_null(){
         let frontier=&inputs["frontier"];
         if frontier["schema"]!="asterion.native-periodic-shooting-frontier/1"{return Err("E_TYPE: actual periodic frontier".into());}
         finalize=frontier["finalize"].as_bool().ok_or("E_TYPE: explicit periodic final replay decision")?;
-        let rows=frontier["trace"].as_array().filter(|v|!v.is_empty()&&v.len()<=iterations)
+        let rows=frontier["trace"].as_array().filter(|v|v.len()<=iterations&&(!v.is_empty()||
+            trial_steps.is_some()&&!frontier["newton"].is_null()&&!finalize))
             .ok_or("E_TYPE: bounded periodic iteration history")?;
+        if !frontier["newton"].is_null()&&(finalize||trial_steps.is_none()||!frontier["replay"].is_null()){
+            return Err("E_SCOPE: unfinished native Newton checkpoint cannot masquerade as final replay".into());
+        }
         if rows.len()==iterations&&!finalize{return Err("E_SCOPE: periodic iteration grant exhausted".into());}
         for (index,row) in rows.iter().enumerate(){
             b.charge(4,c)?;
@@ -165,6 +173,11 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
         }
         let candidate=frontier["candidateBits"].as_array().filter(|v|v.len()==variables).ok_or("E_SHAPE: exact retained periodic phase space")?;
         for (i,value) in candidate.iter().enumerate(){b.charge(16,c)?;initial[i]=exact_float(value)?;}
+    }
+    if staged&&!finalize{
+        if let Some(step_limit)=trial_steps{
+            return newton_journal::stage(&schedule,&initial,&mut trace,settings,step_limit,&inputs["frontier"]["newton"],b,c);
+        }
     }
     let from=trace.len();
     let until=if !staged{iterations}else if finalize{from}else{(from+1).min(iterations)};
