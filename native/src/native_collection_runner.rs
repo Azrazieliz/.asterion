@@ -106,7 +106,9 @@ impl Admission for CollectionAdmission{
     }
 }
 fn stopped(error:&dyn std::error::Error)->bool{["E_CANCELLED","E_RESOURCE_EXHAUSTED","E_LIMIT","E_PENDING"].iter().any(|prefix|error.to_string().starts_with(prefix))}
-fn outcome_status(state:&Value)->StageStatus{match state["phase"].as_str(){Some("complete")=>StageStatus::Completed,Some("rejected"|"conflict")=>StageStatus::Failed,_=>StageStatus::Yielded}}
+fn outcome_status(state:&Value)->StageStatus{match state["phase"].as_str(){
+    Some("complete")=>StageStatus::Completed,Some("rejected"|"conflict")=>StageStatus::Failed,
+    Some("association")if state["associationRebaseRequired"]==true=>StageStatus::Paused,_=>StageStatus::Yielded}}
 pub(super) fn task_body(spec:&TaskSpec)->&Value{&spec.context["collection"]}
 
 impl NativeSession{
@@ -205,6 +207,11 @@ impl NativeSession{
         if !checkpoint.native_state["externalAssociation"].is_null(){
             result["externalAssociation"]=checkpoint.native_state["externalAssociation"].clone();
             result["externalReceipt"]=checkpoint.native_state["externalReceipt"].clone();
+            result["associationAttempt"]=checkpoint.native_state["associationAttempt"].clone();
+            if checkpoint.native_state["associationRebaseRequired"]==true{
+                result["associationRebaseRequired"]=json!(true);result["reason"]=checkpoint.native_state["reason"].clone();
+                result["counts"]=journal.collection_counts(run_id,b)?;
+            }
         }b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }
 
@@ -226,7 +233,9 @@ impl NativeSession{
             if actual["published"]!=true||actual["phase"]!="complete"{return Err("E_INCOMPLETE: actual collection file is not independently admitted and published".into());}
             let state=worker.collection_creator_state(&call.spec,b)?;
             let result=self.collection_associate(configuration,journal,call,&mut worker,&state,b,cancel)?;
-            if result["state"]=="pending"{return Ok(json!({"phase":"association","creator":actual,"externalAssociation":result["externalAssociation"],"externalReceipt":result["externalReceipt"]}));}
+            if result["state"]=="pending"||result["state"]=="rebase-required"{return Ok(json!({
+                "phase":"association","creator":actual,"externalAssociation":result["externalAssociation"],"externalReceipt":result["externalReceipt"],
+                "associationAttempt":result["associationAttempt"],"associationRebaseRequired":result["state"]=="rebase-required","reason":result["reason"]}));}
             if result["state"]=="conflict"{return Ok(json!({"phase":"conflict","creator":actual,"externalAssociation":result["externalAssociation"],"externalReceipt":result["externalReceipt"],"reason":result["reason"]}));}
             return Ok(json!({"phase":"cleanup","creator":actual,"association":result}));
         }
@@ -328,7 +337,7 @@ impl NativeSession{
         operative::durable::sync_directory(root.parent().ok_or("E_PATH: collection work root")?)?;Ok(())
     }
     fn collection_finish_entry(&self,configuration:&Value,journal:&mut Journal,task:&str,b:&mut Budget<'_>)->Result<()>{
-        let spec=journal.specification(task,b)?;let context=task_body(&spec);let(_,checkpoint)=journal.historical_checkpoint(task,None,b)?;
+        let spec=journal.specification(task,b)?;let context=task_body(&spec);let(checkpoint_digest,checkpoint)=journal.historical_checkpoint(task,None,b)?;
         let current=journal.collection_entry(operative::field(context,"run")?,operative::field(context,"identity")?,b)?;
         if current["task"]!=task{return Err("E_STALE: superseded collection task cannot replace the current association result".into());}
         if checkpoint.phase=="complete"{
@@ -336,6 +345,12 @@ impl NativeSession{
             if result["run"]!=context["run"]||result["identity"]!=context["identity"]||result["requestDigest"]!=context["requestDigest"]{return Err("E_INTEGRITY: task completion and actual canonical association witness differ".into());}
             journal.collection_result(operative::field(context,"run")?,operative::field(context,"identity")?,operative::field(&result,"status")?,signed,true,
                 Some((operative::field(&configuration["taxonomy"],"namespace")?,result["candidateBytes"].as_u64().ok_or("E_EVIDENCE: actual retained canonical file bytes")?.checked_add(80).ok_or("E_LIMIT: retained target key extent")?)),b)?;
+        }else if checkpoint.phase=="association"&&checkpoint.native_state["associationRebaseRequired"]==true{
+            let reason=json!({"run":context["run"],"identity":context["identity"],"sourceDigest":context["sourceDigest"],
+                "phase":"conflict","reason":checkpoint.native_state["reason"],"associationRebaseRequired":true,
+                "associationAttempt":checkpoint.native_state["associationAttempt"],"publishedCharacterRetained":true,"populationComplete":false});
+            let signed=sign(self.signing.as_ref().ok_or("E_AUTHORITY: actual collection result owner")?,"native-collection-result",&reason,b)?;
+            journal.collection_hold_association(operative::field(context,"run")?,operative::field(context,"identity")?,task,&checkpoint_digest,&signed,b)?;
         }else if checkpoint.phase=="rejected"||checkpoint.phase=="conflict"{
             let item=journal.collection_entry(operative::field(context,"run")?,operative::field(context,"identity")?,b)?;
             self.collection_record_problem(journal,&json!({"id":context["run"]}),&item,operative::field(&checkpoint.native_state,"phase")?,
@@ -447,6 +462,13 @@ impl NativeSession{
                     self.collection_record_problem(journal,run,item,if current["task"]["status"]=="cancelled"{"cancelled"}else{"unavailable"},
                         "The exact task or original-source authority was withdrawn. Its retained private work requires a new independently scoped admission.",false,b)?;
                     results.push(json!({"identity":item["identity"],"task":task,"status":current["task"]["status"],"newScopeRequired":true}));continue;
+                }
+                if current["task"]["status"]=="paused"{
+                    let (_,checkpoint)=journal.historical_checkpoint(task,None,b)?;
+                    if checkpoint.phase=="association"&&checkpoint.native_state["associationRebaseRequired"]==true{
+                        self.collection_finish_entry(configuration,journal,task,b)?;
+                        results.push(json!({"identity":item["identity"],"task":task,"status":"association-rebase-required","ownerApprovalRequired":true}));continue;
+                    }
                 }
                 if q["operation"]=="retry"&&current["task"]["status"]=="paused"{
                     if !journal.collection_retry_task(id,operative::field(item,"identity")?,integer(configuration,"maximumRetries")?,b)?{
