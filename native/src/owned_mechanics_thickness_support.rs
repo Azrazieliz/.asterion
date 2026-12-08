@@ -309,3 +309,70 @@ mod finite_feature_tests{
         assert!(edge_edge(0,0,left,right,Range::exact(1.),Some(0.5),&mut b,&c).unwrap().is_none());
     }
 }
+
+#[derive(Clone,Copy)]
+pub(super) struct HarmonicAnchor{
+    pub anchors:[usize;2],pub reference:Plain,pub relation:Ordering,pub metric_threshold:Option<Ordering>,
+}
+fn exact_dot(a:Plain,z:Plain,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{exact_affine_enclosure(&a,&z,0.,b,c)}
+pub(super) fn harmonic(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources:&[Value],maximum_depth:usize,
+    observation:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Option<HarmonicAnchor>>{
+    let one_hot=|row:[f64;3]|row.iter().position(|v|*v==1.).filter(|i|row.iter().enumerate().all(|(j,v)|i==&j||*v==0.));
+    let (Some(first),Some(second))=(one_hot(weights[0]),one_hot(weights[1]))else{return Ok(None);};
+    let baseline=b.live_bytes;
+    let result=(||->Result<Option<HarmonicAnchor>>{
+        let mut bases=[[0.;3];6];let mut basis=Vec::new();
+        for (row,id) in a.vertices.into_iter().chain(z.vertices).enumerate(){
+            for axis in 0..3{
+                if !plane_terms(&sources[id]["position"][axis],1.,row,axis,0,maximum_depth,&mut bases,&mut basis,b,c)?{
+                    return Ok(None);
+                }
+            }
+        }
+        let Some(fixed)=anchor_difference(bases,weights,b,c)?else{return Ok(None);};
+        let(mut radial,mut tangential)=(None,None);
+        for (expr,coefficients,extent) in basis{
+            b.charge(extent,c)?;
+            let Some(vector)=anchor_difference(coefficients,weights,b,c)?else{return Ok(None);};
+            if vector==[0.;3]{continue;}
+            let Some(phase)=expr["args"].as_array().filter(|v|v.len()==1).map(|v|&v[0])else{return Ok(None);};
+            match expr["op"].as_str(){
+                Some("cos") if radial.is_none()=>radial=Some((phase,vector)),
+                Some("sin") if tangential.is_none()=>tangential=Some((phase,vector)),
+                _=>return Ok(None),
+            }
+        }
+        let (Some((cos,u)),Some((sin,v)))=(radial,tangential)else{return Ok(None);};
+        let left=crate::native_program::value_bytes(cos,b.max_bytes,0)?;
+        let right=crate::native_program::value_bytes(sin,b.max_bytes,0)?;
+        b.charge(left.checked_add(right).ok_or("E_LIMIT: actual common harmonic phase proof")?,c)?;
+        if cos!=sin||exact_dot(u,v,b,c)?!=[0.,0.]||
+            exact_dot(fixed,u,b,c)?!=[0.,0.]||exact_dot(fixed,v,b,c)?!=[0.,0.]{
+            return Ok(None);
+        }
+        let [low,high]=exact_affine_enclosure(&[u[0],u[1],u[2],-v[0],-v[1],-v[2]],
+            &[u[0],u[1],u[2],v[0],v[1],v[2]],0.,b,c)?;
+        if low!=0.||high!=0.{return Ok(None);}
+        let mut reference=[0.;3];
+        for i in 0..3{
+            let Some(sum)=super::exact_sum(fixed[i],u[i])else{return Ok(None);};
+            reference[i]=sum;
+        }
+        if reference==[0.;3]{return Ok(None);}
+        let relation=exact_radius_distance_order(reference,[a.radius,z.radius],b,c)?;
+        let metric_threshold=observation.map(|threshold|exact_radius_distance_order(reference,[threshold,0.],b,c)).transpose()?;
+        Ok(Some(HarmonicAnchor{anchors:[first,second],reference,relation,metric_threshold}))
+    })();
+    b.live_bytes=baseline;result
+}
+pub(super) fn harmonic_support(proof:HarmonicAnchor,a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<Option<Point>>{
+    b.charge(192,c)?;
+    if !all_defined(&a)||!all_defined(&z){return Ok(None);}
+    let [i,j]=proof.anchors;
+    let direction=subtract(z[j],a[i]);
+    if !supports(direction,a[i],a.into_iter().enumerate().filter(|(k,_)|*k!=i).map(|(_,x)|x),true)
+        ||!supports(direction,z[j],z.into_iter().enumerate().filter(|(k,_)|*k!=j).map(|(_,x)|x),false){
+        return Ok(None);
+    }
+    Ok(Some(direction))
+}

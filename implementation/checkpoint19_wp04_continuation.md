@@ -1760,6 +1760,15 @@ continuation. No other branch is merged or changed.
   contact and load verification stay separately governed. Future
   source fixtures were not executed.
 
+- Signed one-corner thick boundary contact now also supports a genuinely
+  rotating world-space gap. Independent symbolic comparison proves that
+  both exact orthogonal harmonic components use the same actual phase
+  and preserve the signed metric thickness. Directed bounds then prove
+  the two finite supporting regions throughout each accepted cell, even
+  when their other vertices move independently. Alternate phase laws,
+  unequal axes, missing authority and continuous load remain separate.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
