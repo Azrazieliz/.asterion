@@ -51,6 +51,13 @@ def source_functions(policy):
         ("selected",selected),
         ("text",require(and_(compare("gt",length(get(var("passage"),"/text")),const(0)),
             compare("le",{"op":"text.byte-length","value":get(var("passage"),"/text")},const(policy["maximum_text_bytes"]))),get(var("passage"),"/text"),"complete-literal-vocal-passage")),
+        ("locale",get(var("passage"),"/locale",None)),
+        ("pronunciation_context",get(var("passage"),"/pronunciationContext",[])),
+        ("linguistic_scope",require(and_(branch(compare("eq",var("locale"),const(None)),const(True),
+            and_(kind_is(var("locale"),"string"),compare("gt",length(var("locale")),const(0)),
+                compare("le",{"op":"text.byte-length","value":var("locale")},const(128)))),
+            kind_is(var("pronunciation_context"),"array"),compare("le",length(var("pronunciation_context")),const(policy["maximum_events"]))),
+            const(True),"bounded-explicit-vocal-passage-locale-and-context")),
         ("start",fold(var("selected"),"event",record(numerator=var("samples"),denominator=var("rate")),
             branch(compare("lt",clock(get(var("event"),"/start")),var("acc")),clock(get(var("event"),"/start")),var("acc")))),
         ("end",fold(var("selected"),"event",const({"numerator":0,"denominator":1}),bind([
@@ -83,6 +90,7 @@ def source_functions(policy):
             frequency_hz=get(var("event"),"/frequency_hz"),text_start=get(var("lyric"),"/text_start"),text_end=get(var("lyric"),"/text_end"),
             effort=get(var("lyric"),"/effort"),register=get(var("lyric"),"/register"),dynamics=get(var("lyric"),"/dynamics")))),const([]))),
     ],record(id=get(var("passage"),"/id"),text=var("text"),instruction=get(var("passage"),"/instruction"),
+        locale=var("locale"),pronunciationContext=var("pronunciation_context"),
         score=record(kind=get(var("passage"),"/mode"),notes=var("notes")),startSample=var("start_sample"),endSample=var("end_sample"),sourceEvents=var("ids"))))
     functions["source.passages"]=function(["performance"],bind([
         ("source",get(var("performance"),"/source")),("score",get(var("performance"),"/realization")),
@@ -118,7 +126,7 @@ def voice_source_program(namespace,plan,operations):
         ("inputs",record(instruction=get(passage,"/instruction"),transcript=get(passage,"/text"),score=get(passage,"/score"),
             namespace=const(namespace),revision=get(performance,"/receiverRevision"),seed=var("seed"),deterministic=get(performance,"/deterministic",False),
             task=record(source=get(performance,"/source/id"),passage=get(passage,"/id")),selection=const(None),nativeInputs=const({}),preserveTiming=const(True),
-            deliveryMode=get(passage,"/score/kind"),locale=const(None),pronunciationContext=const([]),
+            deliveryMode=get(passage,"/score/kind"),locale=get(passage,"/locale"),pronunciationContext=get(passage,"/pronunciationContext"),
             voiceIdentity=get(performance,"/voiceIdentity",None))),
         ("response",native_invocation(namespace,producer,var("inputs"))),
         ("same_revision",require(compare("eq",get(var("response"),"/revision"),get(performance,"/receiverRevision")),const(True),"actual-pinned-Voice-production-revision")),

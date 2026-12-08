@@ -121,7 +121,8 @@ def artist_study_program(namespace, profile_id, render_operation, production_def
         lyric_inputs = T(Q("eq", shared_lyrics, C(None)), C({}), R(
             voiceProvider=G(shared_lyrics, "/voiceProvider"),
             voiceLyrics=List(R(role=vocal_role(side), id=G(shared_lyrics, "/id"),
-                text=G(shared_lyrics, "/text"), syllables=G(shared_lyrics, "/syllables")))))
+                text=G(shared_lyrics, "/text"), syllables=G(shared_lyrics, "/syllables"),
+                locale=G(shared_lyrics,"/locale",C(None)),pronunciationContext=G(shared_lyrics,"/pronunciationContext",C([]))))))
         return {"op": "native.invoke", "request": R(namespace=C(namespace), revision=C("self"), operation=C(render_operation),
             inputs=Merge(Merge(C(production_defaults), R(revision=revision, instruction=C("Matched Artist study"),
                 seed=seed, nativeScore=V(side + "Score"))), lyric_inputs))}

@@ -38,12 +38,12 @@ pub(super) fn observe(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         previous_high=high;
         filters.push([0.1,0.3,0.5,0.7,0.9].map(|fraction|{
             let frequency=low+(high-low)*fraction;
-            2.*(std::f64::consts::TAU*frequency/rate as f64).cos()
+            2.*libm::cos(std::f64::consts::TAU*frequency/rate as f64)
         }));
         b.charge(32,c)?;
     }
     let mut taper=Vec::with_capacity(width);
-    for n in 0..width{b.charge(12,c)?;taper.push(0.5-0.5*(std::f64::consts::TAU*n as f64/(width-1)as f64).cos());}
+    for n in 0..width{b.charge(12,c)?;taper.push(0.5-0.5*libm::cos(std::f64::consts::TAU*n as f64/(width-1)as f64));}
     let mut observed=Vec::with_capacity(spans.len());let mut previous_end=0;
     for span in spans{
         let start=integer(&span["startSample"])?;let end=integer(&span["endSample"])?;
@@ -82,7 +82,7 @@ pub(super) fn observe(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             let sum=powers.iter().sum::<f64>();
             if !sum.is_finite()||sum<=0.{continue;}
             for (output,power) in accum.iter_mut().zip(powers){
-                b.charge(12,c)?;*output+=(power/sum).max(1e-10).ln();
+                b.charge(12,c)?;*output+=libm::log((power/sum).max(1e-10));
             }
             admitted+=1;
         }
@@ -177,7 +177,7 @@ pub(super) fn compare(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
             let (sum,n)=local.entry(key).or_insert((0.,0));*sum+=square/band_count as f64;*n+=1;
         }
         if local.len()!=required.len(){return Ok(None);}
-        Ok(Some((local.values().map(|(sum,n)|sum/ *n as f64).sum::<f64>()/required.len() as f64).sqrt()))
+        Ok(Some(libm::sqrt(local.values().map(|(sum,n)|sum/ *n as f64).sum::<f64>()/required.len() as f64)))
     };
     let mut pos=Vec::new();let mut neg=Vec::new();
     for capture in evidence{

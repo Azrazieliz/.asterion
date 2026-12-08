@@ -24,7 +24,8 @@ def artist_vocal_functions():
         ("fit", {"op":"text.scan-artist-lyrics", "request":record(style=at(var("treatments"), role),
             text=get(request, "/text"), syllables=get(request, "/syllables"), notes=notes)}),
     ], record(passages=array(record(id=get(request, "/id"), mode=const("singing"), text=get(request, "/text"),
-        instruction=const(""), events=map_(var("events"), "event", get(event, "/id")), lyrics=get(var("fit"), "/lyrics"))),
+        instruction=const(""), locale=get(request,"/locale",None),pronunciationContext=get(request,"/pronunciationContext",[]),
+        events=map_(var("events"), "event", get(event, "/id")), lyrics=get(var("fit"), "/lyrics"))),
         artistScansion=var("fit"))))
     source = var("source")
     source_id = get(source, "/id")
