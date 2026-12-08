@@ -12,7 +12,7 @@ use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::BTreeMap,sync::atomic::AtomicBool};
 #[path="native_geometry_predicates.rs"]mod predicates;
 pub use predicates::{orientation_2d,orientation_3d,midpoint_with_error,distance_upper_add};
-pub(crate) use predicates::{affine_common_plane,common_line_axis,common_plane_shift,exact_barycentric_point,parallel_envelope,singleton_boundary_contact};
+pub(crate) use predicates::{affine_common_plane,common_line_axis,common_plane_shift,exact_barycentric_point,exact_metric_plane_crossing,metric_plane_side,parallel_envelope,singleton_boundary_contact};
 
 pub type Point=[f64;3];
 pub type Triangle=[Point;3];

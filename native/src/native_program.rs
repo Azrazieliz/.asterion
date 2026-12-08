@@ -871,11 +871,12 @@ impl Machine<'_,'_,'_>{
                 let policy=self.eval(&e["policy"],scope,depth+1)?;
                 let decoded=if e["op"]=="geometry.verify-export"{self.eval(&e["decoded"],scope,depth+1)?}else{Value::Null};
                 let open_depth=if let Some(witness)=e.get("openDepthEvidence"){self.eval(witness,scope,depth+1)?}else{Value::Null};
+                let trim=if let Some(cut)=e.get("trimPlane"){self.eval(cut,scope,depth+1)?}else{Value::Null};
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: editable surface live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=if e["op"]=="geometry.prepare-surface"{crate::owned_surface::prepare(&asset,&requirements,&policy,&mut numerical,self.budget.cancellation())}
-                    else{crate::owned_surface::verify_export_with_depth(&asset,&decoded,&requirements,&policy,&open_depth,&mut numerical,self.budget.cancellation())};
+                    else{crate::owned_surface::verify_export_with_evidence(&asset,&decoded,&requirements,&policy,&open_depth,&trim,&mut numerical,self.budget.cancellation())};
                 self.finish_numerical(&numerical,result)?
             }
             "geometry.ray-query"=>{

@@ -161,7 +161,8 @@ def surface_program(namespace,plan,operations):
         ("encoded_output",get(native_invocation(namespace,entries["export"],record(media=var("asset"))),"/result")),
         ("decoded_output",get(native_invocation(namespace,entries["export_decode"],record(bytes=get(var("encoded_output"),"/bytes"))),"/result")),
         ("output_binding",require(compare("eq",get(var("decoded_output"),"/sourceSha256"),get(var("encoded_output"),"/sha256")),const(True),"actual-conventional-byte-digest-required")),
-        ("export_verification",{"op":"geometry.verify-export","asset":var("asset"),"decoded":var("decoded_output"),"requirements":var("surface_requirements"),"policy":const(preparation),"openDepthEvidence":var("open_depth_evidence")}),
+        ("export_verification",{"op":"geometry.verify-export","asset":var("asset"),"decoded":var("decoded_output"),"requirements":var("surface_requirements"),"policy":const(preparation),"openDepthEvidence":var("open_depth_evidence"),
+            "trimPlane":branch(compare("eq",get(scope,"/mode",None),const("trim-halfspace")),get(scope,"/halfspace"),const(None))}),
         ("actual_export",require(compare("eq",get(var("export_verification"),"/state"),const("verified-structure")),const(True),"actual-conventional-geometry-reimport-and-local-edit-required")),
     ]
     # Prior observations remain tied to their originating immutable surface.

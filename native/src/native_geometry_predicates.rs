@@ -101,6 +101,51 @@ pub(crate) fn common_plane_shift(base:[Point;6],slope:[Point;6],b:&mut Budget,c:
     b.release(EXACT_SCRATCH);result
 }
 
+fn plane_fields(normal:Point,offset:f64,points:&[Point],band:f64,a:&mut Arithmetic<'_>)->Result<([BigInt;3],BigInt,i32)>{
+    if normal.iter().all(|v|*v==0.)||normal.iter().chain([&offset,&band]).chain(points.iter().flatten()).any(|v|!v.is_finite())||band<0.{
+        return Err("E_TYPE: finite nonzero metric plane and nonnegative distance band".into());
+    }
+    let ne=exponent(normal.into_iter().chain([1.]));
+    let pe=exponent(points.iter().flatten().copied().chain([offset,band]));
+    let n=a.vector(normal,ne)?;let one=a.scaled(1.,ne)?;let offset=a.scaled(offset,pe)?;
+    Ok((n,a.mul(&one,&offset)?,pe))
+}
+
+/// Classify actual finite metric points against an exact authored oblique
+/// plane, including a Euclidean distance ambiguity band without a sqrt.
+pub(crate) fn metric_plane_side(normal:Point,offset:f64,p:Point,band:f64,b:&mut Budget,c:&AtomicBool)->Result<(Ordering,bool)>{
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<_>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let (n,o,e)=plane_fields(normal,offset,&[p],band,&mut a)?;
+        let p=a.vector(p,e)?;let d=a.dot(&n,&p)?;let d=a.sub(&d,&o)?;
+        if band==0. {return Ok((sign_order(d.sign()),d.sign()==Sign::NoSign));}
+        let band=a.scaled(band,e)?;let band2=a.mul(&band,&band)?;let norm2=a.dot(&n,&n)?;
+        let lhs=a.mul(&d,&d)?;let rhs=a.mul(&band2,&norm2)?;
+        Ok((sign_order(d.sign()),a.compare(&lhs,&rhs)?!=Ordering::Greater))
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
+/// Solve the source edge-plane crossing in exact arithmetic. Only a
+/// binary64-exact fraction is returned; the caller checks each actual
+/// retained attribute and both conventional edge and plane incidence.
+pub(crate) fn exact_metric_plane_crossing(normal:Point,offset:f64,edge:[Point;2],b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<_>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let (n,o,e)=plane_fields(normal,offset,&edge,0.,&mut a)?;
+        let p=a.vector(edge[0],e)?;let z=a.vector(edge[1],e)?;
+        let pd=a.dot(&n,&p)?;let zd=a.dot(&n,&z)?;
+        let pd=a.sub(&pd,&o)?;let zd=a.sub(&zd,&o)?;
+        if !opposite(pd.sign(),zd.sign()){return Ok(None);}
+        let (numerator,denominator)=if pd.sign()==Sign::Plus{(pd.clone(),a.sub(&pd,&zd)?)}else{(-&pd,a.sub(&zd,&pd)?)};
+        let result=a.display(&numerator,&denominator)?;
+        Ok((result.lower==result.upper&&result.value>0.&&result.value<1.).then_some(result.value))
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 /// Exact affine incidence for the admitted nonnegative binary64 barycentric
 /// law. A near-one weight sum, or a rounded point sum, is not exact incidence.
 pub(crate) fn exact_barycentric_point(actual:Point,targets:Triangle,weights:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<bool>{

@@ -1391,6 +1391,14 @@ continuation. No other branch is merged or changed.
   positions are from the same original, not independent camera evidence.
   Future source fixtures were not executed.
 
+- E03 trim now accepts explicitly scoped oblique metric planes, using
+  exact signed distance-band and edge-intersection arithmetic. Native and
+  conventional coordinates must agree on the retained side and cut
+  incidence, and the independent GLB observer reconstructs ordered
+  exposed edges from decoded triangles. The path does not approximate
+  unrepresentable intersections, cap the cut, or implement arbitrary
+  multi-surface Boolean solids. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

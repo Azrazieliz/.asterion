@@ -342,9 +342,9 @@ fn decoded_containment(rows:&[SceneTriangle],domains:&[DecodedDomain],boundary:&
 }
 
 pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    verify_export_with_depth(expected,decoded,requirements,policy,&Value::Null,b,c)
+    verify_export_with_evidence(expected,decoded,requirements,policy,&Value::Null,&Value::Null,b,c)
 }
-pub(super) fn verify_export_with_depth(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,open_depth:&Value,
+pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,open_depth:&Value,trim:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;let p=Policy::read(policy)?;let coordinate_error=tolerance(policy,"maximumExportCoordinateError")?;
     let normal_error=tolerance(policy,"maximumExportNormalError")?;let uv_error=tolerance(policy,"maximumExportUVError")?;let weight_error=tolerance(policy,"maximumExportWeightError")?;
@@ -372,6 +372,8 @@ pub(super) fn verify_export_with_depth(expected:&Value,decoded:&Value,requiremen
                 if depth_rows.insert(id,row).is_some(){return Err("E_BINDING: repeated final open-depth component".into());}
             }
         }
+        let mut trim_pending=!trim.is_null();
+        if trim_pending&&expected["lengthUnit"]!="m"{return Err("E_BINDING: final trim verification needs a metric native asset".into());}
         let material_observation=verify_materials(expected,decoded,b,c)?;
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
         let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;
@@ -437,11 +439,16 @@ pub(super) fn verify_export_with_depth(expected:&Value,decoded:&Value,requiremen
                 let result=crate::owned_poisson::observe_reopened_open_depth(row,&vertices,&faces,b,c);
                 drop((vertices,faces));b.release(extra);result?
             }else{Value::Null};
+            let trim_observation=if trim_pending&&component["id"]==trim["component"]{
+                let proof=crate::owned_surface_edit::verify_reopened_trim(trim,component,positions,&indices,b,c)?;
+                trim_pending=false;proof
+            }else{Value::Null};
             let edit=actual_edit(&mesh,&check,policy,b,c)?;
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                "uvPairChecks":tested,"baseSelfIntersection":baseline,"openDepthSurfaceVerification":observed_depth,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
+                "uvPairChecks":tested,"baseSelfIntersection":baseline,"openDepthSurfaceVerification":observed_depth,"trimSurfaceVerification":trim_observation,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
         }
         if !depth_rows.is_empty(){return Err("E_BINDING: actual decoded scene omitted an open-depth witness component".into());}
+        if trim_pending{return Err("E_BINDING: actual decoded scene omitted the authorized trim component".into());}
         // Skeleton hierarchy and bind matrices remain actual conventional
         // data; they are not satisfied by a native metadata copy alone.
         let skins=array(&decoded["skins"])?;if joints.is_empty(){if !skins.is_empty(){return Err("E_EXPORT: unexpected skin hierarchy".into());}}

@@ -1,8 +1,8 @@
-//! E03 explicit local-frame axis-plane clipping. A candidate is admitted only
+//! E03 explicit local-frame metric plane clipping. A candidate is admitted only
 //! if its edge intersection is exact both before and after conventional
 //! binary32 encoding. A declared ambiguity band never snaps a measurement.
 use super::{boundary_weld,id,rows,topology_edit,vertex};
-use crate::{native_geometry::{exact_barycentric_point,orientation_2d},owned_inference::Budget,Result};
+use crate::{native_geometry::{exact_barycentric_point,exact_metric_plane_crossing,metric_plane_side,orientation_2d},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 type Point=[f64;3];
@@ -17,6 +17,51 @@ fn vector<const N:usize>(v:&Value)->Result<[f64;N]>{
 fn nonempty(v:&Value)->bool{!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty())}
 fn edge(a:u64,z:u64)->Edge{[a.min(z),a.max(z)]}
 fn f32d(p:Point)->Point{p.map(|x|f64::from(x as f32))}
+#[derive(Clone,Copy)]
+enum Plane{Axis{axis:usize,bound:f64},Oblique{normal:Point,offset:f64}}
+impl Plane{
+    fn parse(cut:&Value)->Result<Self>{
+        if let Some(axis)=cut["axis"].as_str(){
+            if !cut["normal"].is_null()||!cut["offsetMetres"].is_null(){return Err("E_TYPE: one exact native trim plane definition".into());}
+            let axis=match axis{"x"=>0,"y"=>1,"z"=>2,_=>return Err("E_TYPE: exact metric trim axis".into())};
+            let bound=finite(&cut["planeMetres"])?;
+            if f64::from(bound as f32)!=bound{return Err("E_UNIDENTIFIED: axis trim needs a conventionally exact plane".into());}
+            Ok(Self::Axis{axis,bound})
+        }else{
+            if !cut["axis"].is_null()||!cut["planeMetres"].is_null(){return Err("E_TYPE: unambiguous exact metric trim plane".into());}
+            let normal=vector::<3>(&cut["normal"])?;
+            if normal.iter().all(|v|*v==0.){return Err("E_TYPE: nonzero dimensionless oblique plane normal".into());}
+            Ok(Self::Oblique{normal,offset:finite(&cut["offsetMetres"])?})
+        }
+    }
+    fn side(self,p:Point,band:f64,b:&mut Budget,c:&AtomicBool)->Result<(Ordering,bool)>{
+        match self{
+            Self::Axis{axis,bound}=>{let d=p[axis]-bound;let uncertainty=(p[axis].abs()+bound.abs()+1.)*16.*f64::EPSILON;
+                Ok((p[axis].partial_cmp(&bound).ok_or("E_NUMERIC: finite metric axis position")?,d.abs()<=band+uncertainty))},
+            Self::Oblique{normal,offset}=>metric_plane_side(normal,offset,p,band,b,c),
+        }
+    }
+    fn crossing(self,p:Point,q:Point,b:&mut Budget,c:&AtomicBool)->Result<(Point,[f64;3])>{
+        let (t,forced)=match self{
+            Self::Axis{axis,bound}=>((bound-p[axis])/(q[axis]-p[axis]),Some((axis,bound))),
+            Self::Oblique{normal,offset}=>(exact_metric_plane_crossing(normal,offset,[p,q],b,c)?
+                .ok_or("E_UNIDENTIFIED: exact oblique trim crossing fraction not representable")?,None),
+        };
+        if !t.is_finite()||t<=0.||t>=1.{return Err("E_UNIDENTIFIED: actual affine crossing fraction not representable".into());}
+        let w=[1.-t,t,0.];let point=interpolation(p,q,w,forced,b,c)?;
+        if self.side(point,0.,b,c)?.0!=Ordering::Equal||self.side(f32d(point),0.,b,c)?.0!=Ordering::Equal{
+            return Err("E_UNIDENTIFIED: new point does not lie on both exact output plane cuts".into());
+        }
+        Ok((point,w))
+    }
+    fn frame(self)->Value{
+        match self{
+            Self::Axis{axis,bound}=>json!({"axis":["x","y","z"][axis],"planeMetres":bound}),
+            Self::Oblique{normal,offset}=>json!({"normal":normal,"offsetMetres":offset,"equation":"dot(componentLocalPositionMetres,normal)=offsetMetres"}),
+        }
+    }
+    fn operation(self)->&'static str{match self{Self::Axis{..}=>"exact-metric-axis-halfspace-trim",Self::Oblique{..}=>"exact-metric-oblique-halfspace-trim"}}
+}
 fn interpolation(a:Point,z:Point,w:[f64;3],forced:Option<(usize,f64)>,b:&mut Budget,c:&AtomicBool)->Result<Point>{
     let mut p=std::array::from_fn(|k|a[k]*w[0]+z[k]*w[1]);
     if let Some((axis,value))=forced{p[axis]=value;}
@@ -110,10 +155,11 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
     if source["lengthUnit"]!="m"||cut["coordinateFrame"]!="component-local-metric"||regions.len()!=1||regions[0]["component"]!=name{
         return Err("E_SCOPE: exact trim needs one explicitly selected metric native component".into());
     }
-    let axis=match cut["axis"].as_str(){Some("x")=>0,Some("y")=>1,Some("z")=>2,_=>return Err("E_TYPE: exact axis-plane trim".into())};
-    let side=match cut["keep"].as_str(){Some("below")=>1.,Some("above")=>-1.,_=>return Err("E_TYPE: exact chosen half-space side".into())};
-    let bound=finite(&cut["planeMetres"])?;let band=finite(&cut["ambiguityBandMetres"])?;
-    if band<0.||f64::from(bound as f32)!=bound{return Err("E_UNIDENTIFIED: trim needs a nonnegative ambiguity band and a conventionally exact plane".into());}
+    let plane=Plane::parse(cut)?;
+    let retained_side=match cut["keep"].as_str(){Some("below")=>Ordering::Less,Some("above")=>Ordering::Greater,
+        _=>return Err("E_TYPE: exact chosen half-space side".into())};
+    let band=finite(&cut["ambiguityBandMetres"])?;
+    if band<0.{return Err("E_UNIDENTIFIED: trim needs a nonnegative metric ambiguity band".into());}
     let max_new=count(&scope["maximumInsertedVertices"])?;
     let mut faces_authorized=BTreeSet::new();
     for index in rows(cut,"affectedFaces")?{
@@ -183,13 +229,13 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
     for i in 0..n{
         b.charge(64,c)?;
         let p=vector::<3>(&positions[i])?;
-        let native=(p[axis]-bound)*side;let encoded=(f64::from(p[axis]as f32)-bound)*side;
-        let uncertainty=(p[axis].abs()+bound.abs()+1.)*16.*f64::EPSILON;
-        if native.abs()<=band+uncertainty||encoded.abs()<=band+uncertainty||(native<0.)!=(encoded<0.){
-            return Err("E_UNIDENTIFIED: a native or encoded endpoint lies within the authorized trim ambiguity band".into());
+        let (native,ambiguous)=plane.side(p,band,b,c)?;
+        let (encoded,encoded_ambiguous)=plane.side(f32d(p),band,b,c)?;
+        if ambiguous||encoded_ambiguous||native!=encoded{
+            return Err("E_UNIDENTIFIED: a native or encoded endpoint lies within or disagrees across the authorized trim ambiguity band".into());
         }
         points.push(p);decoded_uv.push(vector::<2>(&uvs[i])?);
-        keep.push(native<0.);topology_ids.push(uid(&topology[i])?);native_uv.push(uid(&uv_ids[i])?);
+        keep.push(native==retained_side);topology_ids.push(uid(&topology[i])?);native_uv.push(uid(&uv_ids[i])?);
     }
     let mut new_top=topology_ids.iter().copied().max().and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: fresh native cut topology identity")?;
     let mut new_uv=native_uv.iter().copied().max().and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: fresh native cut texture identity")?;
@@ -268,9 +314,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
                         if cut_vertices.len()>=max_new{return Err("E_LIMIT: exact trim exceeds admitted render seam vertices".into());}
                         let [a,z]=pair;
                         let p=points[a];let q=points[z];
-                        let t=(bound-p[axis])/(q[axis]-p[axis]);let w=[1.-t,t,0.];
-                        if !t.is_finite()||t<=0.||t>=1.{return Err("E_UNIDENTIFIED: actual affine crossing fraction not representable".into());}
-                        let x=interpolation(p,q,w,Some((axis,bound)),b,c)?;
+                        let (x,w)=plane.crossing(p,q,b,c)?;
                         let source_ancestry=ancestry(&origins[a],&origins[z],w,b,c)?;
                         let e=edge(topology_ids[a],topology_ids[z]);
                         let skin=if skinned{
@@ -386,8 +430,11 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
     let mut new_index=BTreeMap::new();
     for (index,&v) in used.iter().enumerate(){
         b.charge(24,c)?;
-        if !keep[v]||side*(points[v][axis]-bound)>0.||side*(f32d(points[v])[axis]-bound)>0.{
-            return Err("E_INVARIANT: a retained triangle crossed the actual trim plane".into());
+        let native=plane.side(points[v],0.,b,c)?.0;
+        let conventional=plane.side(f32d(points[v]),0.,b,c)?.0;
+        if !keep[v]||[native,conventional].into_iter().any(|side|side!=retained_side&&side!=Ordering::Equal)
+            ||v>=n&&(native!=Ordering::Equal||conventional!=Ordering::Equal){
+            return Err("E_INVARIANT: a retained triangle crossed or did not close at its actual trim plane".into());
         }
         new_index.insert(v,index);if v<n{prior_to_output.push([v,index]);}
     }
@@ -417,10 +464,67 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:
         rows(&result,"components")?.iter().map(|p|json!({"id":p["id"],"topologyVertices":p["topologyVertices"],"uvVertices":p["uvVertices"],
             "sourceVertexWeights":p["sourceVertexWeights"],"sourceFaces":p["sourceFaces"],"charts":p["uvCharts"]})).collect::<Vec<_>>()});
     Ok(json!({"asset":result,"surfaceRequirements":updated_requirement,"rigRequirements":revised_rig,"changedVertices":0,"insertedVertices":cut_vertices.len(),
-        "topologyChanges":[{"component":name,"operation":"exact-metric-axis-halfspace-trim","axis":cut["axis"],"keep":cut["keep"],"planeMetres":bound,
+        "topologyChanges":[{"component":name,"operation":plane.operation(),"axis":cut["axis"],"keep":cut["keep"],"planeMetres":cut["planeMetres"],"nativePlane":plane.frame(),
             "ambiguousVerticesAdmitted":0,"retainedFacesBeforeAfter":retained_receipts,"retiredSourceFaces":removed,"clippedFaces":child_receipts,
             "retainedRenderIndicesBeforeAfter":prior_to_output,"cutPaths":paths,"originalTopology":before,"revisedTopology":after,"capCreated":false}],
         "untargetedState":"extant render coordinates, topology/UV identities and covering source evidence preserved","authority":"pinned-prior-native-surface"}))
+}
+
+/// Re-enumerate the cut from independently decoded positions and indices.
+/// Native topology IDs identify duplicated render vertices across UV seams,
+/// but no proposed path or solver receipt serves as an observation.
+pub(super) fn verify_reopened(cut:&Value,component:&Value,positions:&[Value],indices:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let plane=Plane::parse(cut)?;
+    let inside=match cut["keep"].as_str(){Some("below")=>Ordering::Less,Some("above")=>Ordering::Greater,
+        _=>return Err("E_TYPE: exact final retained half-space".into())};
+    if cut["coordinateFrame"]!="component-local-metric"||component["id"]!=cut["component"]||indices.len()%3!=0{
+        return Err("E_BINDING: exact final decoded cut component and triangles".into());
+    }
+    let topology=rows(component,"topologyVertices")?;let native=rows(component,"vertices")?;
+    if topology.len()!=positions.len()||topology.len()!=native.len(){return Err("E_BINDING: final cut vertex correspondence".into());}
+    let baseline=b.live_bytes;
+    let result=(||->Result<Value>{
+        b.reserve(u64::try_from(positions.len())?.checked_mul(64).and_then(|v|v.checked_add(u64::try_from(indices.len()).ok()?.checked_mul(144)?))
+            .and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: decoded trim boundary workspace")?)?;
+        let mut seam=Vec::new();seam.try_reserve_exact(positions.len())?;
+        let mut on_plane=0usize;
+        for (i,p) in positions.iter().enumerate(){
+            b.charge(6,c)?;
+            let side=plane.side(vector::<3>(p)?,0.,b,c)?.0;
+            let source_side=plane.side(vector::<3>(&native[i])?,0.,b,c)?.0;
+            if side!=source_side||side!=inside&&side!=Ordering::Equal{
+                return Err("E_EXPORT: independent decoded cut vertex left its exact retained half-space or boundary".into());
+            }
+            if side==Ordering::Equal{on_plane+=1;}
+            seam.push(side==Ordering::Equal);
+        }
+        let mut edges=BTreeMap::<Edge,[u64;2]>::new();
+        for row in indices.chunks_exact(3){
+            b.charge(12,c)?;
+            let face=[vertex(&row[0],seam.len())?,vertex(&row[1],seam.len())?,vertex(&row[2],seam.len())?];
+            if face.iter().all(|&id|seam[id]){return Err("E_EXPORT: unexpected side or cap filling an independently decoded cut boundary".into());}
+            for i in 0..3{
+                let [a,z]=[face[i],face[(i+1)%3]];
+                if seam[a]&&seam[z]{
+                    let [a,z]=[uid(&topology[a])?,uid(&topology[z])?];
+                    if a==z||edges.insert(edge(a,z),[a,z]).is_some(){
+                        return Err("E_EXPORT: decoded cut has duplicate, interior or collapsed seam edges".into());
+                    }
+                }
+            }
+        }
+        if edges.is_empty(){return Err("E_EXPORT: actual decoded cut has no exposed boundary".into());}
+        let ordered=edges.values().copied().collect::<Vec<_>>();
+        let paths=ordered_paths(&ordered,b,c)?;
+        Ok(json!({"state":"observed-exact-retained-plane-boundary","nativePlane":plane.frame(),"observedCutVertices":on_plane,
+            "exposedEdges":edges.len(),"cutPaths":paths,"capCreated":false,"actualDecodedIndicesCompared":true}))
+    })();
+    b.live_bytes=baseline;
+    if let Ok(value)=&result{
+        let extent=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(extent.div_ceil(16)+1,c)?;b.reserve(extent)?;
+    }
+    result
 }
 
 #[cfg(test)]
@@ -459,6 +563,34 @@ mod tests{
         assert_eq!(mesh["sourceFaces"],json!([[50],[51],[51]]));
         assert_eq!(mesh["sourceVertexWeights"][2],json!([[20,0.5],[21,0.5]]));
         assert_eq!(mesh["uv"][2],json!([0.5,0.0]));assert_eq!(mesh["joint_indices"][2],json!([0]));
+    }
+    #[test]
+    fn exact_oblique_cut_survives_binary32_reopening_and_rejects_moved_seam(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);let mut request=request();
+        let cut=&mut request["scope"]["halfspace"];
+        cut.as_object_mut().unwrap().remove("axis");cut.as_object_mut().unwrap().remove("planeMetres");
+        cut["normal"]=json!([1.,0.5,0.]);cut["offsetMetres"]=json!(0.);
+        let reply=super::super::apply(&request,&mut b,&c).unwrap();
+        let mesh=&reply["asset"]["components"][0];
+        let cut=&request["scope"]["halfspace"];
+        assert_eq!(reply["topologyChanges"][0]["operation"],"exact-metric-oblique-halfspace-trim");
+        let mut decoded=rows(mesh,"vertices").unwrap().iter().map(|p|json!(f32d(vector::<3>(p).unwrap()))).collect::<Vec<_>>();
+        let indices=rows(mesh,"triangles").unwrap().iter().flat_map(|v|v.as_array().unwrap().iter().cloned()).collect::<Vec<_>>();
+        let proof=verify_reopened(cut,mesh,&decoded,&indices,&mut b,&c).unwrap();
+        assert_eq!(proof["exposedEdges"],2);
+        assert_eq!(proof["cutPaths"],reply["topologyChanges"][0]["cutPaths"]);
+        let shifted=decoded.iter_mut().find(|p|p[0].as_f64()==Some(0.)&&p[1].as_f64()==Some(0.)).unwrap();
+        shifted[0]=json!(-0.00001);
+        assert!(verify_reopened(cut,mesh,&decoded,&indices,&mut b,&c).is_err());
+    }
+    #[test]
+    fn oblique_predicate_uses_normalized_metric_band_and_exact_fraction(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        for normal in [[1.,1.,0.],[8.,8.,0.]]{
+            assert_eq!(metric_plane_side(normal,0.,[0.5,0.,0.],0.4,&mut b,&c).unwrap(),(Ordering::Greater,true));
+            assert_eq!(metric_plane_side(normal,0.,[0.5,0.,0.],0.25,&mut b,&c).unwrap(),(Ordering::Greater,false));
+        }
+        assert_eq!(exact_metric_plane_crossing([1.,0.5,0.],0.,[[-1.,0.,0.],[2.,0.,0.]],&mut b,&c).unwrap(),None);
     }
     #[test]
     fn halfspace_never_guesses_exact_intersections_or_ignores_signed_scopes(){
