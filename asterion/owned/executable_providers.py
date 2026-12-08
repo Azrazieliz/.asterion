@@ -131,7 +131,7 @@ class ExecutableNativeConstructor:
             outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
                 "audio":["audio","sampleRate","sourceSha256","native"],
                 "video":["frames","positions","durations","sourceSha256","native"],
-                "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_=="gif" or settings.get("layout")=="image-tiles" else [])]
+                "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_=="gif" or settings.get("layout") in ("image-tiles","native-exact-correction") else [])]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
                 "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","gif","ugoira","mov") else [input_],
@@ -275,6 +275,7 @@ class ExecutableNativeConstructor:
                         factor=2**len(spec.codec_widths)
                         high=tiling_policy(profile["high_resolution"],extent,factor)
                         plan.update(maximum_source_bytes=profile["maximum_source_bytes"],maximum_source_pixels=high["maximumPixels"],source_conditioning_channels=spec.input_channels)
+                        native_entries["exact_edit_export"]=codec(prefix+"native-exact-correction","png",layout="native-exact-correction",maximumPixels=math.prod(extent))
                         provenance=assets["high_resolution_acquisition"]
                         if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
                             raise OwnedFault("unacquired_high_resolution","Global overview, absolute-position detail and seam fidelity require actual owned multiscale acquisition evidence")
