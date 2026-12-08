@@ -603,8 +603,9 @@ impl Triangle<'_>{
         if let Some(colors)=&self.geometry.colors{std::array::from_fn(|c|(0..3).map(|i|colors[self.indices[i]][c]*weights[i]).sum())}else{[1.;4]}
     }
 }
-fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,lighting:&NativeLighting,
-    mut visibility:impl FnMut(V3,V3)->Result<f32>)->Result<Option<[u8;4]>>{
+enum LightingSample{Direct(V3),DiffuseEnvironment{shading:V3,geometric:V3}}
+fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,lighting:&NativeLighting,environment:bool,
+    mut light_sample:impl FnMut(V3,LightingSample)->Result<V3>)->Result<Option<[u8;4]>>{
     let original=std::array::from_fn(|i|(0..3).map(|k|triangle.basis[k][i]*weights[k]).sum());
     let material=&asset.materials[triangle.material];let vertex=triangle.color(original);
     let mut base=std::array::from_fn::<_,4,_>(|c|material.base[c]*vertex[c]);
@@ -614,6 +615,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
     if material.blend&&base[3]<=0.{return Ok(None);}
     let mut normal=norm(std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].normal[c]*weights[i]).sum()));
     if !triangle.front{normal=mul(normal,-1.);}
+    let pre_bump=normal;
     if let Some((texture,scale))=&material.normal_texture{
         let sampled=tex(texture,false);
         // Pre-scale before the Euclidean norm so a finite authored
@@ -649,10 +651,17 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         let f0=std::array::from_fn::<_,3,_>(|c|0.04*(1.-metallic)+rgb[c]*metallic);
         let occlusion=material.occlusion_texture.as_ref().map_or(1.,|(texture,strength)|1.+strength*(tex(texture,false)[0]-1.));
         let mut light=std::array::from_fn::<_,3,_>(|c|(rgb[c]*(1.-metallic)+f0[c]*0.2)*(lighting.ambient[c]+lighting.hemisphere[c]*(normal[1]*0.5+0.5))*occlusion);
+        if environment{
+            let [a,z,q]=triangle.screen.map(|v|v.world);
+            let mut outward=norm(cross(sub(z,a),sub(q,a)));
+            if dot(outward,pre_bump)<0.{outward=mul(outward,-1.);}
+            let diffuse=light_sample(world,LightingSample::DiffuseEnvironment{shading:normal,geometric:outward})?;
+            for k in 0..3{light[k]+=diffuse[k]*rgb[k]*(1.-f0[k])*(1.-metallic);}
+        }
         for (direction,radiance) in &lighting.directional{
             let l=*direction;let ndl=dot(normal,l).max(0.);
             if ndl==0.||*radiance==[0.;3]{continue;}
-            let transmission=visibility(world,l)?;if transmission==0.{continue;}
+            let transmission=light_sample(world,LightingSample::Direct(l))?[0];if transmission==0.{continue;}
             let half=norm(add(view,l));let ndh=dot(normal,half).max(0.);let vdh=dot(view,half).max(0.);
             let a=roughness*roughness;let a2=a*a;let d=a2/(std::f32::consts::PI*(ndh*ndh*(a2-1.)+1.).powi(2)).max(1e-8);
             let k=(roughness+1.).powi(2)/8.;let g=(ndl/(ndl*(1.-k)+k))*(ndv/(ndv*(1.-k)+k));
@@ -1037,9 +1046,16 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                     let cut=asset.bounds[0][view.section_axis]+view.section_position*(asset.bounds[1][view.section_axis]-asset.bounds[0][view.section_axis]);
                     if world[view.section_axis]>cut{continue;}
                 }
-                if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye,&view.lighting,|point,direction|{
-                    if let Some(shadow)=&mut shadow{shadow.visibility(asset,current,point,direction,work,budget.fragment_work,c)}
-                    else{Ok(1.)}
+                if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye,&view.lighting,
+                    active_shadow.is_some_and(directional_shadow::Policy::has_environment),|point,kind|{
+                    match kind{
+                        LightingSample::Direct(direction)=>if let Some(shadow)=&mut shadow{
+                            Ok([shadow.visibility(asset,current,point,direction,work,budget.fragment_work,c)?;3])
+                        }else{Ok([1.;3])},
+                        LightingSample::DiffuseEnvironment{shading,geometric}=>shadow.as_mut()
+                            .ok_or("E_INVARIANT: actual admitted diffuse environment scene")?
+                            .diffuse_environment(asset,current,point,shading,geometric,work,budget.fragment_work,c),
+                    }
                 })?{
                     if color[3]==0{continue;}
                     let wire=(0..3).any(|i|lambda[i]/derivative_x[i].hypot(derivative_y[i]).max(1e-12)<0.8);
@@ -1579,7 +1595,9 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height, "view":view.value(),"cameraDollyObservation":camera_observation,"timedDirectLightingObservation":light_observation,"faces":faces,
         "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"sampledMaterialObservation":sampled_material,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
         "faceIdUncovered":u32::MAX,
-        "renderer":if view.directional_shadow.is_some(){"direct GGX, explicit ambient and bounded posed directional visibility"}
+        "renderer":if view.directional_shadow.is_some_and(directional_shadow::Policy::has_environment){
+            "direct GGX, explicit ambient, posed shadows and sampled diffuse environment without light bounces"
+        }else if view.directional_shadow.is_some(){"direct GGX, explicit ambient and bounded posed directional visibility"}
             else{"direct GGX and explicit ambient; no shadows or global illumination"},
         "directionalShadowObservation":view.directional_shadow.map(directional_shadow::Policy::describe),
         "work":work,

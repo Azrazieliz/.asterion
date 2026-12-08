@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:24 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `15d87e07ffdb6a4081804be5f94542f66b153d69`.
+this update: `55e9b05404624420da79c351ce8b83f5a679bb67`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3075,3 +3075,19 @@ a superseded parent as an active edge. Future source covers the authorized
 and denied paths, missing decoded sheet, displaced aliases and substituted
 feature identity. Protected Boolean edge chains and arbitrary changing
 rig or locator remaps remain distinct source obligations.
+
+### Sampled native diffuse environmental light
+
+The posed native E04 raster can now directly integrate signed world-frame
+sky and ground radiance with cosine-weighted diffuse samples against the
+actual posed obstruction hierarchy. Receiver normals remain distinct
+from geometric hemisphere support. Original mask and explicitly admitted
+scalar transmission response are preserved. Direct light and independently
+authored ambient controls still operate; the geometric environment
+integral does not reapply a baked ambient-occlusion multiplier. Sampling,
+intersections, cancellation and resident geometry share the same real
+shadow grant. Future source checks calibrated clear and obstructed
+radiance plus the exact consumed ray bound. This is direct sampled
+diffuse environmental light, not indirect or continuous transport and
+not conventional viewer parity. Native-only appearance is not advertised
+as an equivalent portable lighting profile.

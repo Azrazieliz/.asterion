@@ -1,19 +1,40 @@
 //! Native directional visibility on actual posed renderer triangles.
-//! This is one bounded hard-shadow instrument. It does not act as evidence
-//! for an unrelated conventional renderer, environmental fill or penumbra.
-use super::{cross,norm,position,sample,Asset,Coord,NativeMode,NativeView,V3};
+//! The same admitted posed geometry also supports sampled environmental
+//! diffuse irradiance without claiming viewer equivalence or light bounces.
+use super::{cross,dot,norm,position,sample,vector3,Asset,Coord,NativeMode,NativeView,V3};
 use crate::{native_geometry::{Bvh,Interval,Ray},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
 #[derive(Clone,Copy,Debug)]
-pub(super) struct Policy{maximum_rays:u64,maximum_hits:usize,bias:f64,angular_radius:f64,angular_samples:usize,alpha_transmission:bool}
+struct Environment{up:V3,sky:V3,ground:V3,samples:usize}
+impl Environment{
+    fn read(v:&Value)->Result<Self>{
+        if v["schema"]!="asterion.native-cosine-sampled-diffuse-environment/1"||
+            v.as_object().is_none_or(|m|m.len()!=5){
+            return Err("E_SCOPE: typed native diffuse environment radiance and sample authority".into());
+        }
+        let up=vector3(&v["worldUp"])?;
+        let sky=vector3(&v["skyRadiance"])?;let ground=vector3(&v["groundRadiance"])?;
+        let samples=usize::try_from(v["samples"].as_u64().filter(|v|(4..=128).contains(v)).ok_or("E_LIMIT: explicit native environment sample grant")?)?;
+        if (dot(up,up)-1.).abs()>2e-6||sky.iter().chain(&ground).any(|v|*v<0.||*v>1e6){
+            return Err("E_RANGE: unit world environment orientation and nonnegative finite linear radiance".into());
+        }
+        Ok(Self{up,sky,ground,samples})
+    }
+    fn value(self)->Value{json!({"schema":"asterion.native-cosine-sampled-diffuse-environment/1","worldUp":self.up,
+        "skyRadiance":self.sky,"groundRadiance":self.ground,"samples":self.samples})}
+}
+
+#[derive(Clone,Copy,Debug)]
+pub(super) struct Policy{maximum_rays:u64,maximum_hits:usize,bias:f64,angular_radius:f64,angular_samples:usize,alpha_transmission:bool,
+    environment:Option<Environment>}
 impl Policy{
     pub(super) fn read(v:&Value)->Result<Self>{
         if v["schema"]!="asterion.native-directional-hard-shadow/1"
             ||v.as_object().is_none_or(|fields|fields.keys().any(|k|!matches!(k.as_str(),
                 "schema"|"maximumRays"|"maximumIntersectionsPerRay"|"surfaceBiasMetres"|"angularRadiusDegrees"|"angularSamples"|
-                "allowScalarAlphaTransmission"))){
+                "allowScalarAlphaTransmission"|"diffuseEnvironment"))){
             return Err("E_TYPE: exact signed directional shadow sampling profile".into());
         }
         let maximum_rays=v["maximumRays"].as_u64().filter(|n|(1..=8_000_000).contains(n)).ok_or("E_LIMIT: native shadow ray grant")?;
@@ -28,7 +49,8 @@ impl Policy{
         if (angular_radius==0.)!=(angular_samples==1){return Err("E_SCOPE: a nonzero angular emitter needs independently sampled directions".into());}
         let alpha_transmission=v.get("allowScalarAlphaTransmission").map(|value|value.as_bool()
             .ok_or("E_TYPE: explicit native surface alpha transmission policy")).transpose()?.unwrap_or(false);
-        Ok(Self{maximum_rays,maximum_hits,bias,angular_radius,angular_samples,alpha_transmission})
+        let environment=v.get("diffuseEnvironment").map(Environment::read).transpose()?;
+        Ok(Self{maximum_rays,maximum_hits,bias,angular_radius,angular_samples,alpha_transmission,environment})
     }
     pub(super) fn value(self)->Value{
         let mut value=json!({"schema":"asterion.native-directional-hard-shadow/1","maximumRays":self.maximum_rays,
@@ -37,12 +59,17 @@ impl Policy{
             value["angularRadiusDegrees"]=json!(self.angular_radius);value["angularSamples"]=json!(self.angular_samples);
         }
         if self.alpha_transmission{value["allowScalarAlphaTransmission"]=json!(true);}
+        if let Some(environment)=self.environment{value["diffuseEnvironment"]=environment.value();}
         value
     }
     pub(super) fn describe(self)->Value{json!({"source":self.value(),"actualPosedScene":true,
         "maskSampling":"actual level-zero transformed UV and vertex alpha",
         "angularVisibility":if self.angular_samples>1{"deterministic solid-angle emitter samples"}else{"point direction"},
-        "scalarPerSurfaceAlphaTransmission":self.alpha_transmission,"globalIllumination":false})}
+        "scalarPerSurfaceAlphaTransmission":self.alpha_transmission,
+        "diffuseEnvironment":self.environment.map(|env|json!({"worldFrame":true,"samples":env.samples,
+            "scope":"native cosine quadrature against actual posed obstruction; no indirect bounce or specular environment integration"})),
+        "globalIllumination":false})}
+    pub(super) fn has_environment(self)->bool{self.environment.is_some()}
     fn directions(self,direction:V3)->([V3;16],usize){
         let mut values=[direction;16];
         if self.angular_samples==1{return (values,1);}
@@ -62,10 +89,11 @@ impl Policy{
 struct Face{
     instance:usize, triangle:usize,
 }
-pub(super) struct Shadow{faces:Vec<Face>,tree:Bvh,meter:Budget,policy:Policy,rays:u64}
+pub(super) struct Shadow{faces:Vec<Face>,tree:Bvh,meter:Budget,policy:Policy,rays:u64,
+    local_environment:Vec<[f64;3]>}
 impl Shadow{
     pub(super) fn new(asset:&Asset,view:&NativeView,policy:Policy,available_bytes:usize,work:&mut u64,limit:u64,c:&AtomicBool)->Result<Self>{
-        if view.mode!=NativeMode::Surface||view.lighting.directional.is_empty(){
+        if view.mode!=NativeMode::Surface||(view.lighting.directional.is_empty()&&!policy.has_environment()){
             return Err("E_SCOPE: directional shadows require an actual lit native surface view".into());
         }
         let allowance=limit.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: shadow preparation outer work extent")?;
@@ -90,11 +118,23 @@ impl Shadow{
             let g=&instance.geometry;
             Ok(g.triangles[face.triangle].map(|index|position(instance.world,g.positions[index as usize]).map(f64::from)))
         },&mut meter,c)?;
-        Ok((faces,tree))
+        let mut local_environment=Vec::new();
+        if let Some(env)=policy.environment.filter(|env|env.sky!=[0.;3]||env.ground!=[0.;3]){
+            meter.reserve(u64::try_from(env.samples)?.checked_mul(32).ok_or("E_LIMIT: actual native cosine direction storage")?)?;
+            local_environment.try_reserve_exact(env.samples)?;
+            for i in 0..env.samples{
+                meter.charge(256,c)?;
+                let r2=(i as f64+0.5)/env.samples as f64;
+                let angle=i as f64*2.399_963_229_728_653;
+                let r=libm::sqrt(r2);
+                local_environment.push([r*libm::cos(angle),r*libm::sin(angle),libm::sqrt(1.-r2)]);
+            }
+        }
+        Ok((faces,tree,local_environment))
         })();
         *work=work.checked_add(meter.work).filter(|n|*n<=limit).ok_or("E_LIMIT: consumed directional shadow preparation work")?;
-        let(faces,tree)=prepared?;
-        Ok(Self{faces,tree,meter,policy,rays:0})
+        let(faces,tree,local_environment)=prepared?;
+        Ok(Self{faces,tree,meter,policy,rays:0,local_environment})
     }
     pub(super) fn visibility(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,work:&mut u64,limit:u64,c:&AtomicBool)->Result<f32>{
         let policy=self.policy;
@@ -106,6 +146,34 @@ impl Shadow{
             transmitted+=self.ray(asset,face,point,sample,work,limit,c)?;
         }
         Ok(transmitted/count as f32)
+    }
+    /// E[incident radiance * visibility] under cosine importance
+    /// sampling. The Lambertian π cancels in the consuming diffuse BRDF.
+    /// We do not claim a continuous integral from finitely many samples.
+    pub(super) fn diffuse_environment(&mut self,asset:&Asset,face:u32,point:V3,shading:V3,geometric:V3,
+        work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
+        let Some(env)=self.policy.environment else{return Ok([0.;3]);};
+        if env.sky==[0.;3]&&env.ground==[0.;3]{return Ok([0.;3]);}
+        if shading.iter().chain(&geometric).any(|v|!v.is_finite())||dot(shading,shading)<0.5||dot(geometric,geometric)<0.5{
+            return Err("E_SCOPE: actual oriented nondegenerate environment receiving facet".into());
+        }
+        let prep=u64::try_from(self.local_environment.len())?.checked_mul(256).ok_or("E_LIMIT: native cosine diffuse integration work")?;
+        *work=work.checked_add(prep).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual native environmental sampling work")?;
+        let tangent=norm(cross(if shading[1].abs()<0.9{[0.,1.,0.]}else{[1.,0.,0.]},shading));
+        let bitangent=cross(shading,tangent);
+        let mut sum=[0f64;3];
+        for i in 0..self.local_environment.len(){
+            let [u,v,z]=self.local_environment[i];
+            let l=norm(std::array::from_fn(|k|(u*f64::from(tangent[k])+v*f64::from(bitangent[k])+z*f64::from(shading[k]))as f32));
+            // Do not trace through the back of the actual geometric
+            // receiving triangle when a normal map tilts the lobe.
+            if dot(geometric,l)<=0.{continue;}
+            let radiance=if dot(env.up,l)>=0.{env.sky}else{env.ground};
+            if radiance==[0.;3]{continue;}
+            let visible=f64::from(self.ray(asset,face,point,l,work,limit,c)?);
+            for k in 0..3{sum[k]+=f64::from(radiance[k])*visible;}
+        }
+        Ok(sum.map(|accum|(accum/env.samples as f64)as f32))
     }
     fn ray(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,work:&mut u64,limit:u64,c:&AtomicBool)->Result<f32>{
         let origin=point.map(f64::from);
@@ -217,4 +285,31 @@ mod future_directional_shadow_source{
         let mut shadow=Shadow::new(&open.asset,&view,view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
         assert_eq!(shadow.visibility(&open.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap(),1.);
     }
+    #[test]
+    fn native_environment_quadrature_reflects_original_world_blockers_and_spectral_radiance(){
+        let c=AtomicBool::new(false);let mut work=0;
+        let receiver=json!({"id":"receiver","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],"material":0});
+        let blocker=json!({"id":"roof","vertices":[[-8.,-8.,0.125],[8.,-8.,0.125],[0.,8.,0.125]],"triangles":[[0,1,2]],"material":0});
+        let view=NativeView::from_value(&json!({"lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear","directional":[],
+            "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":16,
+                "maximumIntersectionsPerRay":4,"surfaceBiasMetres":0.00001,
+                "diffuseEnvironment":{"schema":"asterion.native-cosine-sampled-diffuse-environment/1","worldUp":[0.,0.,1.],
+                    "skyRadiance":[0.25,0.5,1.],"groundRadiance":[0.125,0.25,0.5],"samples":16}}}})).unwrap();
+        let reopened=NativeView::from_value(&view.value()).unwrap();
+        let policy=reopened.directional_shadow.unwrap();
+        assert_eq!(view.directional_shadow.unwrap().value(),policy.value());
+        let make=|components|NativeAsset::from_mesh(&json!({"components":components,"materials":[{"id":"opaque"}]}),
+            Value::Null,&RenderBudget::default(),&c).unwrap();
+        let clear=make(vec![receiver.clone()]);
+        let zenith=[0.,0.,1.];let nadir=[0.,0.,-1.];
+        let mut trace=Shadow::new(&clear.asset,&reopened,policy,1<<25,&mut work,1<<30,&c).unwrap();
+        assert_eq!(trace.diffuse_environment(&clear.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).unwrap(),[0.25,0.5,1.]);
+        assert!(trace.diffuse_environment(&clear.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).is_err());
+        let mut trace=Shadow::new(&clear.asset,&reopened,policy,1<<25,&mut work,1<<30,&c).unwrap();
+        assert_eq!(trace.diffuse_environment(&clear.asset,0,[0.;3],nadir,nadir,&mut work,1<<30,&c).unwrap(),[0.125,0.25,0.5]);
+        let roof=make(vec![receiver,blocker]);
+        let mut trace=Shadow::new(&roof.asset,&reopened,policy,1<<25,&mut work,1<<30,&c).unwrap();
+        assert_eq!(trace.diffuse_environment(&roof.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).unwrap(),[0.;3]);
+    }
+
 }
