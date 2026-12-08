@@ -2,6 +2,7 @@
 //! authorize host paths, change the owner, or bypass the independent review.
 use super::*;
 use sha2::{Digest as HashDigest,Sha256};
+use crate::neutral::{closure::Closure,identity::DependencyClass};
 
 fn file_digest(path:&Path,maximum:u64,b:&mut Budget<'_>)->Result<(String,u64)>{
     let metadata=std::fs::symlink_metadata(path)?;
@@ -73,11 +74,44 @@ impl NativeSession{
             }
         }
         let exports=request["exports"].as_object().ok_or("E_TYPE: actual emitted callable exports")?;
+        // Recompute the exact changed operative edges from the baseline's
+        // signed closure, not from claims in the learned candidate.
+        let learned_delta=if let Some(delta)=request.get("refreshLearningProfile").filter(|v|!v.is_null()){
+            let identity=SemanticId::from_str(operative::field(delta,"object")?)?;
+            let old=MerkleMap{root:baseline.semantic_roots.get("objects").copied()};
+            let new=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};
+            let old_hash={let checked=self.source.reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory)},cancel);
+                old.get(&checked,&identity.key())?.ok_or("E_INTEGRITY: original learned profile root")?};
+            let new_hash={let checked=reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory)},cancel);
+                new.get(&checked,&identity.key())?.ok_or("E_INTEGRITY: updated learned profile root")?};
+            if delta["previous"]!=old_hash.to_string()||baseline.exports.get("asterion.profile").is_none_or(|export|export.object!=identity)||
+                old_hash==new_hash||!exports.is_empty(){return Err("E_INTEGRITY: isolated learning profile delta roots".into());}
+            let raw=reader.get_bounded(new_hash,memory,cancel)?;b.charge(raw.bytes.len()as u64/16+1,raw.bytes.len()as u64)?;
+            if raw.kind!=ChunkKind::OBJECT{return Err("E_INTEGRITY: learned profile root kind".into());}
+            Some((old_hash,ChunkRef::from_chunk(&raw)))
+        }else{None};
         for(name,export)in &manifest.exports{
             if let Some(expected)=exports.get(name){
                 let contract=if let Some(hash)=expected["contract"].as_str(){hash.parse()?}else{Digest::chunk(ChunkKind::NATIVE,&cbor::encode(&native_value(&expected["contract"])?,Default::default())?)};
                 if export.object.to_string()!=operative::field(expected,"object")?||export.contract!=contract||projection(&export.policy)?!=expected["policy"]{
                     return Err("E_INTEGRITY: staged operative export differs from the emitted contract or policy".into());
+                }
+            }else if let Some((old,replacement))=&learned_delta{
+                let prior=baseline.exports.get(name).ok_or("E_INTEGRITY: learned profile delta introduced an export")?;
+                let chunk=self.source.reader.get_bounded(prior.closure,memory,cancel)?;
+                b.charge(chunk.bytes.len()as u64/16+1,chunk.bytes.len()as u64)?;
+                if chunk.kind!=ChunkKind::CLOSURE{return Err("E_INTEGRITY: prior native closure kind".into());}
+                let mut closure=Closure::from_bytes(&chunk.bytes)?;
+                let mut changed=false;
+                for edge in &mut closure.roots{
+                    if edge.class==DependencyClass::Operative&&edge.target.digest==*old{
+                        edge.target=*replacement;changed=true;
+                    }
+                }
+                if name=="asterion.profile"&&!changed{return Err("E_INTEGRITY: actual profile export lacks its old root".into());}
+                let expected=if changed{Digest::chunk(ChunkKind::CLOSURE,&closure.bytes()?)}else{prior.closure};
+                if export.object!=prior.object||export.contract!=prior.contract||export.policy!=prior.policy||export.closure!=expected{
+                    return Err("E_INTEGRITY: learned profile delta changed unrelated actual callable closure".into());
                 }
             }else if baseline.exports.get(name)!=Some(export){return Err("E_INTEGRITY: staged candidate introduced an undeclared callable export".into());}
         }
@@ -146,9 +180,30 @@ impl NativeSession{
     }
 
     pub(super) fn learning_materialize(&self,work:&Work,configuration:&Value,plan:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
-        let proposal=&state["proposal"]["result"];let native=&proposal["nativeCandidate"];
+        let proposal=&state["proposal"]["result"];let emitted=&proposal["nativeCandidate"];
         let profile=self.source.reader.manifest().manifest.profile.ok_or("E_TYPE: owned learning derivative")?.to_string();
         let root_id=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: owning profile export")?.object.to_string();
+        let original=self.source.record("objects",&root_id,b)?.ok_or("E_INCOMPLETE: actual source profile")?;
+        let delta=if emitted["schema"]=="asterion.native-learning-profile-delta/1"{
+            if emitted["baseline"]!=state["baseline"]||emitted["previous"]!=original||
+                emitted["independentAcceptance"]!=false||emitted["canonicalMutation"]!=false||
+                emitted.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"schema"|"namespace"|"derivative"|"profile_id"|
+                    "portableClosure"|"baseline"|"previous"|"replacement"|"independentAcceptance"|"canonicalMutation"))){
+                return Err("E_INTEGRITY: actual owned profile learning delta differs from exact baseline".into());
+            }
+            let replacement=&emitted["replacement"];
+            if replacement["id"]!=original["id"]||replacement["type"]!=original["type"]||replacement["authority"]!=original["authority"]||
+                replacement["payload"]["operations"]!=original["payload"]["operations"]||replacement["payload"]["content"]!=original["payload"]["content"]{
+                return Err("E_PERMISSION: learned profile delta cannot change interface or identity".into());
+            }
+            let prior=Digest::chunk(ChunkKind::OBJECT,&cbor::encode(&native_value(&original)?,Default::default())?);
+            Some(json!({"portableClosure":true,"namespace":emitted["namespace"],"derivative":emitted["derivative"],"profile_id":emitted["profile_id"],
+                "content":replacement["payload"]["content"],"data":replacement["payload"]["data"],"operations":replacement["payload"]["operations"],
+                "records":{"objects":{(root_id.clone()):replacement},"assertions":{},"relations":{},"mechanisms":{}},
+                "exports":{},"chunks":[],"ownedRoots":[],"assetTransfers":[],
+                "refreshLearningProfile":{"object":root_id,"previous":prior.to_string()}}))
+        }else{None};
+        let native=delta.as_ref().unwrap_or(emitted);
         if proposal["sourceRevision"]!=state["baseline"]||proposal["canonicalWrite"]!=false||native["portableClosure"]!=true||
             native["namespace"]!=self.source.namespace()||native["derivative"]!=profile||native["profile_id"]!=root_id{
             return Err("E_AUTHORITY: learned closure must extend this exact independent owner, profile and revision".into());
@@ -160,10 +215,9 @@ impl NativeSession{
         if records.as_object().is_none_or(|tables|tables.len()!=4||["objects","assertions","relations","mechanisms"].iter().any(|name|!tables.contains_key(*name))){
             return Err("E_TYPE: actual four native record foundations required".into());
         }
-        let original=self.source.record("objects",&root_id,b)?.ok_or("E_INCOMPLETE: actual source profile")?;
         let root=records["objects"].get_mut(&root_id).ok_or("E_INCOMPLETE: portable candidate omits its real profile")?;
         if root["type"]!="asterion:profile"||root["payload"]!=json!({"content":native["content"],"data":native["data"],"operations":native["operations"]})||
-            native["exports"]["asterion.profile"]["object"]!=root_id{
+            (delta.is_none()&&native["exports"]["asterion.profile"]["object"]!=root_id){
             return Err("E_INTEGRITY: compiled profile and export projection disagree".into());
         }
         // Operational memory and its owner consent are retained exactly. They
@@ -219,6 +273,7 @@ impl NativeSession{
             "baseFile":self.path,"expectedRevision":state["baseline"],"stagingPath":stage,"maximumCandidateBytes":maximum,
             "records":records,"chunks":chunks,"exports":native["exports"],"ownedRoots":native["ownedRoots"],
             "evidenceRoots":[],"validationReceipts":[],"budget":limits});
+        if delta.is_some(){request["refreshLearningProfile"]=native["refreshLearningProfile"].clone();}
         self.learning_trust(&mut request);
         let intent_path=work.root.join(format!("intent-{request_digest}.json"));
         let intent=json!({"namespace":self.source.namespace(),"baseline":state["baseline"],"requestDigest":request_digest,"stagingPath":stage});

@@ -12,8 +12,9 @@ from .knowledge_reconstruction_native import G,All,Unique,Flat
 from .production_native import scoped_request
 
 TARGETS=("mask","observation","identity","knownness","partition")
+OPTIONAL_TARGETS=("portrait",)
 
-def calibration_policy(value):
+def calibration_policy(value, *, portrait_only=False):
     if not isinstance(value,dict):
         fail("unacquired_calibration_policy","Recognition calibration needs its actual source and numerical acquisition policy")
     policy=deepcopy(value)
@@ -21,10 +22,12 @@ def calibration_policy(value):
         if type(policy.get(key)) is not int or policy[key]<=0:
             fail("invalid_calibration_policy","Calibration needs a positive bounded source activation",field=key)
     banks=policy.get("banks")
-    if not isinstance(banks,dict) or not banks or {bank.get("target") for bank in banks.values()}!=set(TARGETS):
+    required = {"portrait"} if portrait_only else set(TARGETS)
+    allowed = {"portrait"} if portrait_only else set(TARGETS+OPTIONAL_TARGETS)
+    if not isinstance(banks,dict) or not banks or any(not isinstance(bank,dict) for bank in banks.values()) or not required<={bank.get("target") for bank in banks.values()}<=allowed:
         fail("incomplete_calibration_policy","Mask, canonical observations, identity, knownness and partition calibration require actual acquisition banks")
     for name,bank in banks.items():
-        if not isinstance(name,str) or not name or not isinstance(bank,dict) or bank.get("target") not in TARGETS:
+        if not isinstance(name,str) or not name or not isinstance(bank,dict) or bank.get("target") not in TARGETS+OPTIONAL_TARGETS:
             fail("invalid_calibration_policy","Calibration bank identity and actual mechanism target required")
         for field in ("producerPointer","sourcePointer","labelPointer","referenceSourcePointer","workPointer","groupsPointer","rootsPointer","referenceKind"):
             if not isinstance(bank.get(field),str) or not bank[field]:
@@ -33,7 +36,7 @@ def calibration_policy(value):
         if not isinstance(features,list) or not features or any(not isinstance(path,str) or not path.startswith("/") for path in features):
             fail("invalid_calibration_policy","Calibration features must select actual retained numeric predictions")
         target=bank["target"]
-        if len(features)!={"mask":1,"observation":1,"knownness":1,"identity":2,"partition":4}[target]:
+        if len(features)!={"mask":1,"observation":1,"knownness":1,"identity":2,"partition":4,"portrait":3}[target]:
             fail("invalid_calibration_policy","Acquired likelihood features must match the existing native consumer",target=target)
         transforms=bank.get("featureTransforms")
         if not isinstance(transforms,list) or len(transforms)!=len(features) or any(t not in ("identity","logit-probability") for t in transforms):
@@ -42,6 +45,22 @@ def calibration_policy(value):
             fail("invalid_calibration_policy","Canonical attribute calibration is bound to the actual family ID")
         if not isinstance(bank.get("consumerPolicy"),dict):
             fail("invalid_calibration_policy","Retain the actual consumer's projection, visibility, support and comparison policy")
+        if target=="portrait":
+            consumer=bank["consumerPolicy"]
+            if (features != ["/payload/features/featureCosine","/payload/features/meanFamilyJaccard","/payload/features/sharedFamilyFraction"]
+                    or transforms != ["identity"]*3
+                    or bank["producerPointer"]!="/payload/producer"
+                    or bank["sourcePointer"]!="/payload/sourcePair"
+                    or bank["referenceSourcePointer"]!="/payload/sourcePair"
+                    or bank["labelPointer"]!="/payload/label"
+                    or bank["workPointer"]!="/payload/sourceWork"
+                    or bank["groupsPointer"]!="/payload/sourceGroups"
+                    or bank["rootsPointer"]!="/payload/sourceRoots"
+                    or bank["referenceKind"]!="recognition:portrait-reference"
+                    or consumer.get("comparisonSchema")!="asterion.portrait-comparison/1"
+                    or not isinstance(consumer.get("taxonomyRevision"),str) or not consumer["taxonomyRevision"]
+                    or any(type(consumer.get(field)) is not int or consumer[field]<=0 for field in ("minimumCommonFamilies","minimumReferenceWorks"))):
+                fail("invalid_calibration_policy","Cross-original identity requires exact separate feature and support calibration")
         numerical=bank.get("numerical",{})
         if numerical.get("dimensions")!=len(features):
             fail("invalid_calibration_policy","Calibration feature shape must match its actual numerical solver")
@@ -62,10 +81,13 @@ def calibration_policy(value):
     return policy
 
 def compile_recognition_calibration(namespace,plan,operations):
-    policy=calibration_policy(plan["calibration_policy"]);functions={}
+    derivative=plan["derivative"]
+    if derivative not in ("E08","E09"):
+        fail("invalid_calibration_derivative","Native recognition calibration is owned by recognition or File Creator research")
+    policy=calibration_policy(plan["calibration_policy"],portrait_only=derivative=="E09");functions={}
     def define(name,args,body):functions[name]={"parameters":args,"body":body}
     def read(handle):
-        return L([("queried",{"op":"native.query","request":scoped_request(handle,operation=C("get"),kind=C("objects"),id=G(handle,"/object"),pointer=C(""))})],
+        return L([("queried",{"op":"native.query","request":scoped_request(handle,operation=C("get"),kind=C("objects"),id=G(handle,"/object"),pointer=C(""),retention=C("export"))})],
             Require(Both(G(V("queried"),"/complete"),Q("eq",Len(G(V("queried"),"/records")),C(1))),At(G(V("queried"),"/records"),C(0)),"actual-pinned-calibration-record"))
     define("calibration.read",["resource"],read(V("resource")))
     define("calibration.feature",["value","transform"],T(Q("eq",V("transform"),C("identity")),V("value"),Require(Both(Q("ge",V("value"),C(0.0)),Q("le",V("value"),C(1.0))),
@@ -82,6 +104,23 @@ def compile_recognition_calibration(namespace,plan,operations):
             Q("eq",V("predictionDigest"),G(V("binding"),"/predictionDigest")),Q("eq",V("referenceDigest"),G(V("binding"),"/referenceDigest")),
             Q("eq",G(V("prediction"),G(V("bank"),"/sourcePointer")),G(V("reference"),G(V("bank"),"/referenceSourcePointer"))),
             T(Q("eq",G(V("bank"),"/target"),C("observation")),Q("eq",G(V("prediction"),G(V("bank"),"/familyPointer")),G(V("bank"),"/family")),C(True)),
+            T(Q("eq",G(V("bank"),"/target"),C("portrait")),Both(
+                Q("eq",G(V("binding"),"/independentReferenceVerified",False),C(True)),
+                Q("eq",G(V("source"),"/native"),V("reference")),
+                Q("eq",G(V("reference"),"/payload/schema"),C("asterion.portrait-reference-adjudication/1")),
+                Q("eq",G(V("reference"),"/payload/predictionScoresSupplied"),C(False)),
+                Q("eq",G(V("reference"),"/payload/partition"),G(V("binding"),"/partition")),
+                Q("eq",G(V("reference"),"/payload/adjudication/body/sourcePair"),G(V("reference"),"/payload/sourcePair")),
+                Q("eq",G(V("reference"),"/payload/adjudication/body/decision"),T(G(V("reference"),"/payload/label"),C("same"),C("distinct"))),
+                Q("eq",G(V("prediction"),"/type"),C("recognition:portrait-prediction")),
+                Q("eq",G(V("prediction"),"/payload/state"),C("measured-not-adjudicated")),
+                Q("eq",G(V("prediction"),"/payload/taxonomyRevision"),G(G(V("bank"),"/consumerPolicy"),"/taxonomyRevision")),
+                Q("eq",G(V("prediction"),"/payload/identityVerified"),C(False)),
+                Q("eq",G(V("prediction"),"/payload/canonicalWrite"),C(False)),
+                Q("eq",Len(G(V("prediction"),"/payload/sourceRoots")),C(2)),
+                Q("ne",At(G(V("prediction"),"/payload/sourceRoots"),C(0)),At(G(V("prediction"),"/payload/sourceRoots"),C(1))),
+                All(G(V("prediction"),"/payload/sourceRoots"),Q("in",V("item"),V("roots"))),
+                All(G(V("prediction"),"/payload/sourceGroups"),Q("in",V("item"),G(V("reference"),G(V("bank"),"/groupsPointer"))))),C(True)),
             Q("gt",Len(V("roots")),C(0)),All(V("roots"),Q("in",V("item"),G(V("source"),"/evidenceRoots",List(G(V("source"),"/root"))))),
             Q("in",G(V("binding"),"/partition"),C(["fit","selection","evaluation"]))),C(True),"independent-actual-prediction-reference-source-binding"))],
         R(id=G(V("binding"),"/id"),features=Map({"op":"range","start":C(0),"end":Len(G(V("bank"),"/featurePointers"))},
@@ -96,20 +135,30 @@ def compile_recognition_calibration(namespace,plan,operations):
         T(Q("eq",V("target"),C("observation")),Merge(scalar,R(minimum_supported_probability=positive,supportedFamilies=List(G(V("bank"),"/family")))),
         T(Q("eq",V("target"),C("knownness")),Merge(scalar,R(minimum_known_probability=positive,maximum_unknown_probability=negative)),
         T(Q("eq",V("target"),C("identity")),R(logistic_coefficients=coefficients,minimum_identity_probability=positive,maximum_unknown_probability=negative),
-            R(logistic_coefficients=coefficients,minimum_duplicate_probability=positive,maximum_distinct_probability=negative)))))
+            T(Q("eq",V("target"),C("portrait")),R(schema=C("asterion.portrait-reference-calibration/1"),logistic_coefficients=coefficients,
+                minimum_same_probability=positive,maximum_distinct_probability=negative),
+                R(logistic_coefficients=coefficients,minimum_duplicate_probability=positive,maximum_distinct_probability=negative))))))
     define("calibration.consumer",["bank","fit"],L([("target",G(V("bank"),"/target"))],Merge(G(V("bank"),"/consumerPolicy"),parameters,
         R(revision=G(V("fit"),"/revision"),evidence=G(G(V("fit"),"/calibration"),"/evidence"),independent=G(G(V("fit"),"/calibration"),"/independent"),
             producer=G(G(V("fit"),"/calibration"),"/producer"),independenceScope=G(G(V("fit"),"/calibration"),"/independenceScope"),
             independentEvaluation=G(G(V("fit"),"/calibration"),"/evaluation"),numericalFit=G(G(V("fit"),"/calibration"),"/fit"),generalQualityAcceptance=C(False)))))
     selected=Filter(G(G(V("source"),"/native",{}),"/observations",[]),Q("eq",G(G(V("item"),"/value",{}),"/kind"),C("recognition-calibration")))
-    define("calibration.sources",["source"],Flat(Map(selected,
-        Map(G(G(V("observation"),"/value"),"/bindings"),R(bank=G(V("binding"),"/bank"),source=V("source"),binding=V("binding")),"binding"),"observation")))
+    # Direct signed native references enter through the host's verified
+    # pair binder; legacy non-portrait observation sources remain usable.
+    define("calibration.sources",["source"],Concat(Flat(Map(selected,
+        Map(G(G(V("observation"),"/value"),"/bindings"),R(bank=G(V("binding"),"/bank"),source=V("source"),binding=V("binding")),"binding"),"observation")),
+        Map(G(V("source"),"/calibrationBindings",[]),R(bank=G(V("binding"),"/bank"),source=V("source"),binding=V("binding")),"binding")))
     define("calibration.bank",["name","bindings"],L([
         ("bank",At(C(policy["banks"]),V("name"))),
-        ("rows",Map(Filter(V("bindings"),Q("eq",G(V("item"),"/bank"),V("name"))),Call("calibration.row",G(V("item"),"/binding"),V("bank"),G(V("item"),"/source")))),
+        ("selected",Filter(V("bindings"),Q("eq",G(V("item"),"/bank"),V("name")))),
+        ("rows",Map(V("selected"),Call("calibration.row",G(V("item"),"/binding"),V("bank"),G(V("item"),"/source")))),
+        ("sourceRoots",Unique(Flat(Map(V("selected"),Concat(List(G(G(V("item"),"/source"),"/root")),
+            T(G(G(V("item"),"/binding"),"/independentReferenceVerified",False),
+                List(G(G(V("item"),"/binding"),"/predictionRoot"),G(G(V("item"),"/binding"),"/referenceRoot")),C([]))))))),
         ("bounded",Require(Q("le",Len(V("rows")),C(policy["maximumObservations"])),C(True),"bounded-actual-calibration-observations")),
-        ("fit",{"op":"statistics.fit-recognition-calibration","observations":V("rows"),"policy":G(V("bank"),"/numerical")})],R(name=V("name"),target=G(V("bank"),"/target"),
-            family=G(V("bank"),"/family",None),fit=V("fit"),rows=Len(V("rows")))))
+        ("fit",T(Q("gt",Len(V("rows")),C(0)),{"op":"statistics.fit-recognition-calibration","observations":V("rows"),"policy":G(V("bank"),"/numerical")},
+            R(state=C("unresolved"),reason=C("no-independent-observations"))))],R(name=V("name"),target=G(V("bank"),"/target"),
+            family=G(V("bank"),"/family",None),fit=V("fit"),rows=Len(V("rows")),sourceRoots=V("sourceRoots"))))
     body=L([("bounded",Require(Q("le",Len(I("/evidence")),C(policy["maximumSources"])),C(True),"bounded-calibration-source-frontier")),
         ("bindings",Flat(Map(I("/evidence"),Call("calibration.sources",V("item"))))),
         ("known",Require(All(V("bindings"),Q("in",G(V("item"),"/bank"),C(list(policy["banks"])))),C(True),"actual-owned-calibration-bank")),
@@ -117,8 +166,8 @@ def compile_recognition_calibration(namespace,plan,operations):
         ("complete",All(V("results"),Q("eq",G(G(V("item"),"/fit"),"/state"),C("fitted"))))],
         R(fittedKnowledge={"op":"object","entries":Map(Filter(V("results"),Q("eq",G(G(V("item"),"/fit"),"/state"),C("fitted"))),List(
             Concat(C("recognition.calibration/"),G(V("item"),"/name")),
-            R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C("E08"),kind=C("recognition-calibration"),value=Call("calibration.consumer",At(C(policy["banks"]),G(V("item"),"/name")),G(V("item"),"/fit")),
-                target=G(V("item"),"/target"),family=G(V("item"),"/family"),independentlyAccepted=C(False))))},
-            derivative=C("E08"),evidence=Map(I("/evidence"),G(V("item"),"/root")),uncertainty=R(calibration=V("results"),generalQualityAcceptance=C("pending")),
-            state=T(V("complete"),C("fitted"),C("unresolved")),sourceRevision=I("/revision"),canonicalWrite=C(False),acquisitionPerformed=C(True)))
+            R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C(derivative),kind=C("recognition-calibration"),value=Call("calibration.consumer",At(C(policy["banks"]),G(V("item"),"/name")),G(V("item"),"/fit")),
+                target=G(V("item"),"/target"),family=G(V("item"),"/family"),sourceScope=R(sourceRoots=G(V("item"),"/sourceRoots")),independentlyAccepted=C(False))))},
+            derivative=C(derivative),evidence=Map(I("/evidence"),G(V("item"),"/root")),uncertainty=R(calibration=V("results"),generalQualityAcceptance=C("pending"),numericalFitPerformed=C(True)),
+            state=T(V("complete"),C("fitted-unaccepted-native-knowledge"),C("missing-independent-native-evidence")),sourceRevision=I("/revision"),canonicalWrite=C(False),acquisitionPerformed=C(False)))
     return Program(body,functions)

@@ -7,11 +7,14 @@ use super::learning_cycle::Work;
 #[path="native_creator_store.rs"]pub(super) mod store;
 #[path="native_creator_source.rs"]mod evidence;
 #[path="native_creator_verify.rs"]mod verify;
+#[path="native_creator_correspondence.rs"]mod correspondence;
 #[path="native_creator_successor.rs"]mod successor;
 #[path="native_creator_action.rs"]mod action;
 #[path="native_creator_retained.rs"]mod retained;
 #[path="native_creator_voice.rs"]mod voice;
 #[path="native_creator_experience.rs"]mod experience;
+#[path="native_creator_specialists.rs"]mod specialists;
+#[path="native_creator_calibration.rs"]mod calibration;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
 fn target<'a>(configuration:&'a Value,request:&Value)->Result<&'a Value>{
@@ -50,8 +53,18 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
             preservation["schema"]!="asterion.original-character-operative-preservation/1"||preservation["complete"]!=true||
             preservation["sourceRoot"]!=original["root"]||preservation["candidateRevision"]!=candidate["revision"]||
             preservation["candidateSha256"]!=candidate["candidateSha256"]||
+            preservation["sourceCoverage"]["schema"]!="asterion.original-character-source-coverage/1"||preservation["sourceCoverage"]["complete"]!=true||
+            preservation["sourceCoverage"]!=state["originalSourceCoverage"]||preservation["sourceCoverage"]["sourceRoot"]!=original["root"]||
+            preservation["resolvedPlanDigest"]!=state["originalResolvedPlanDigest"]||
             preservation["comparisons"].as_array().is_none_or(|rows|rows.is_empty()||rows.iter().any(|row|row["equal"]!=true)){
             return Err("E_INCOMPLETE: original Character construction has no matching independent operative preservation witness".into());
+        }
+    }
+    if state["originalResolvedPlan"].is_object(){
+        let digest=operative::digest("original-character-resolved-review-plan",&state["originalResolvedPlan"])?;
+        if state["originalResolvedPlanDigest"]!=digest||state["originalPlanSelection"]["receipt"].is_null()||
+            state["originalPlanSelection"]["reviewer"]!=evaluator["revision"]||state["originalPlanSelection"]["templateDigest"]!=state["planDigest"]{
+            return Err("E_INTEGRITY: source-selected original review must retain its independent plan and invocation receipt".into());
         }
     }
     if let Some(requirements)=state["inductionRequirements"].as_array(){
@@ -61,15 +74,18 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
             }
             for requirement in requirements{
                 if state["observations"].as_array().is_none_or(|observations|!observations.iter().any(|o|
-                    o["task"]==requirement["task"]&&o["completed"]==true&&o["actualCandidateRevision"]==candidate["revision"])){
+                    o["task"]==requirement["task"]&&o["completed"]==true&&o["actualCandidateRevision"]==candidate["revision"]&&
+                    o["independentMeasurement"]["schema"]=="asterion.independent-mechanism-comparison/1"&&
+                    o["independentMeasurement"]["reference"]==requirement["independentMeasurement"]&&
+                    o["independentMeasurement"]["recordDigest"]==requirement["independentMeasurement"]["digest"]&&
+                    o["independentMeasurement"]["matched"]==true)){
                     return Err("E_INCOMPLETE: an actual induced native operation was not exercised on this candidate revision".into());
                 }
             }
         }
     }
-    if state["request"]["derivative"]=="E09"&&state["successor"]["complete"]!=true{
-        return Err("E_INCOMPLETE: a constructed File Creator has not authored and independently admitted its held-out derivative without its predecessor".into());
-    }Ok(())
+    if state["request"]["derivative"]=="E09"{successor::validate_successor_admission(state)?;}
+    Ok(())
 }
 fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let published=state["publication"]["published"]==true;
@@ -84,8 +100,12 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "namespace":if published{&state["publication"]["namespace"]}else{&state["candidate"]["namespace"]},
         "revision":if published{&state["publication"]["revision"]}else{&state["candidate"]["revision"]},"published":published,
         "targetFile":state["targetFile"],"previewAvailable":!published&&state["candidate"]["state"]=="private_unpublished_candidate"&&state["candidate"]["profile"]!="K07","inspection":if state["targetFile"]["hostView"]==true{"registered"}else{"unregistered"},
-        "completedTasks":state["observations"].as_array().map(Vec::len).unwrap_or(0),"verification":state["reviewSummary"],
+        "completedTasks":state["observations"].as_array().map(Vec::len).unwrap_or(0),
+        "originalSpecialistWork":{"complete":state["originalSpecialistWork"]["complete"],"completedRoutes":state["originalSpecialistWork"]["next"]},"verification":state["reviewSummary"],
         "uncertainty":state["native"]["uncertainty"],"successor":state["successorSummary"],"pending":state["pending"],"operationalMemory":state["experienceStatus"],
+        "mechanismDiscovery":{"state":state["mechanismSearch"]["state"],"mechanismCount":state["mechanismSearch"]["mechanismCount"],
+            "completedMechanisms":state["mechanismSearch"]["entries"].as_object().map(|rows|rows.values().filter(|row|row["checkpoint"]["state"]=="ready").count()).unwrap_or(0),
+            "latestReceipt":state["discoveryReceipt"]},
         "status":if published&&state["retainedCandidate"]==true{"independently_readmitted_unchanged_file"}else if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
     if !draining&&state["phase"]=="complete"&&state["targetFile"]["hostView"]==true{result["outputs"]=json!([state["targetFile"]]);}
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
@@ -293,9 +313,11 @@ impl NativeSession{
         if state["planDigest"]!=digest||state["plan"]!=plan{return Err("E_STALE: actual independent frozen construction plan changed".into());}
         match operative::field(state,"phase")?{
             "retained"=>{self.creator_prepare_retained(configuration,state,b,cancel)?;},
-            "construction"=>{self.creator_source(work,configuration,state,b,cancel)?;state["phase"]=json!(if state["native"].is_object(){"materialization"}else{"fitting"});},
-            "fitting"=>{self.creator_fit(configuration,state,b,cancel)?;},
-            "assembly"=>{self.creator_source(work,configuration,state,b,cancel)?;state["phase"]=json!("materialization");},
+            "construction"=>{self.creator_source(work,configuration,state,b,cancel)?;
+                if state["phase"]!="rejected"{state["phase"]=json!(if state["native"].is_object(){"materialization"}else{"fitting"});}},
+            "fitting"=>{self.creator_fit(work,configuration,state,b,cancel)?;},
+            "assembly"=>{self.creator_source(work,configuration,state,b,cancel)?;
+                if state["native"].is_object()&&state["phase"]!="rejected"{state["phase"]=json!("materialization");}},
             "materialization"=>{self.creator_materialize(work,configuration,state,b,cancel)?;state["phase"]=json!("inspection");},
             "inspection"=>{self.creator_inspect(configuration,state,b,cancel)?;},
             "verification"=>{self.creator_task(configuration,state,b,cancel)?;},
@@ -308,8 +330,8 @@ impl NativeSession{
                     // trusted old status. A failed current obligation starts
                     // actual selective repair with the already observed
                     // originals, retaining the negative independent result.
-                    state["retainedAdmission"]=json!({"candidate":state["candidate"],"review":state["review"],"receipt":state["reviewReceipt"],"accepted":false});
-                    for field in ["native","candidate","candidateDigest","closure","review","reviewSummary","reviewReceipt","inspectionPages","inspectionCursor"]{state[field]=Value::Null;}
+                    state["retainedAdmission"]=json!({"candidate":state["candidate"],"review":state["review"],"receipt":state["reviewReceipt"],"successor":state["successor"],"accepted":false});
+                    for field in ["native","candidate","candidateDigest","closure","review","reviewSummary","reviewReceipt","inspectionPages","inspectionCursor","successor","successorSummary","successorSuite","successorProgress","successorAdvances"]{state[field]=Value::Null;}
                     state["observations"]=json!([]);state["inspection"]=json!([]);state["retainedCandidate"]=json!(false);state["phase"]=json!("fitting");
                 }else{state["phase"]=json!("rejected");state["pending"]=json!("The actual independently reviewed candidate did not satisfy every mandatory obligation.");}
             },
@@ -349,7 +371,7 @@ impl NativeSession{
         let mut state=json!({"request":{"derivative":"E09","obligations":["profile_valid"]},"candidateDigest":"candidate","candidate":{"revision":"revision","candidateSha256":"bytes"},
             "review":{"verifier":"independent","independent":true,"candidateDigest":"candidate","candidateRevision":"revision","candidateSha256":"bytes","witnesses":{"profile_valid":{"verdict":"true"}}}});
         assert!(admitted(&state,&json!({"revision":"independent"})).is_err());
-        state["successor"]=json!({"complete":true});assert!(admitted(&state,&json!({"revision":"independent"})).is_ok());
+        state["successor"]=json!({"complete":true});assert!(admitted(&state,&json!({"revision":"independent"})).is_err());
         state["review"]["candidateSha256"]=json!("another-file");assert!(admitted(&state,&json!({"revision":"independent"})).is_err());
     }
     #[test]fn refreshed_evidence_leases_cannot_retarget_a_durable_creator_authority(){

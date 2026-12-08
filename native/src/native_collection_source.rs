@@ -12,10 +12,30 @@ fn evidence_roots(configuration:&Value,entry:&Value)->Result<Vec<String>>{
     for root in configuration["sharedEvidence"].as_array().into_iter().flatten().chain(entry["evidence"].as_array().into_iter().flatten()){insert(root)?;}
     if roots.is_empty(){return Err("E_EVIDENCE: actual Character has no available canonical reconstruction evidence".into());}Ok(roots.into_iter().collect())
 }
-fn stable_descriptor(value:&Value)->Value{
+pub(super) fn stable_descriptor(value:&Value)->Value{
     let mut result=value.clone();if let Some(resource)=result["resource"].as_object_mut(){resource.retain(|key,_|!matches!(key.as_str(),"lease"|"lease_epoch"|"generation"));}
     if let Some(fields)=result.as_object_mut(){fields.retain(|key,_|!matches!(key.as_str(),"notBefore"|"expires"|"rightsReceipt"));}result
 }
+// An external association constrains target selection; the actual independent
+// file must still pass native identity and signature checks.
+fn target_association<'a>(configuration:&Value,entry:&'a Value)->&'a Value{
+    if configuration["externalAssociationGrant"]==true&&entry["sourceRecord"]["canonicalNamespace"]=="CH"{
+        super::external::associated_target(entry)
+    }else{&entry["character"]}
+}
+fn approved_source_binding(configuration:&Value,root:&str,source:&Value)->Result<()>{
+    let queue=&configuration["approvedResearch"];
+    if queue.is_null(){return Ok(());}
+    if let Some(binding)=queue["body"]["sourceBindings"].get(root){
+        if binding.is_null()||source["kind"]!="original-media"||
+            ["sha256","bytes","mime","modality","groups","researchReceipt"].iter().any(|k|binding[*k]!=source[*k])||
+            ["namespace","revision","object"].iter().any(|k|binding[*k]!=source["resource"][*k]){
+            return Err("E_AUTHORITY: handoff differs from the original frozen by the owner-approved research queue".into());
+        }
+    }
+    Ok(())
+}
+fn live_time(observed:u64)->Result<u64>{Ok(observed.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()))}
 fn safe_private_path(path:&Path)->Result<()>{
     if let Ok(metadata)=std::fs::symlink_metadata(path){if !metadata.file_type().is_file(){return Err("E_PATH: actual collection key must be an ordinary private file".into());}
         #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;if metadata.permissions().mode()&0o077!=0{return Err("E_PERMISSION: private collection signing capability has public permissions".into());}}
@@ -46,15 +66,50 @@ fn allocation(configuration:&Value,taxonomy:&str,identity:&str,b:&mut Budget<'_>
 }
 
 impl NativeSession{
+    fn approved_research_evidence(&self,configuration:&Value,root:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+        let Some(queue)=configuration.get("approvedResearch").filter(|v|!v.is_null())else{return Ok(None);};
+        let body=verify(queue,self.source.namespace(),"native-research-construction-queue",&self.trust,b)?;
+        if body["protocol"]!="asterion.research-approved-construction/1"||body["producer"]!=self.source.namespace()||
+            body["revision"]!=self.source.revision()||body["ownerAuthorized"]!=true||
+            body["taxonomy"]["namespace"]!=configuration["taxonomy"]["namespace"]||body["taxonomy"]["revision"]!=configuration["taxonomy"]["revision"]{
+            return Err("E_PERMISSION: original source grant must bind the exact approved roster queue".into());
+        }
+        let source=if let Some(renewal)=configuration.get("researchConstructionRenewal").filter(|v|!v.is_null()){
+            let renewed=verify(renewal,self.source.namespace(),"native-research-construction-renewal",&self.trust,b)?;
+            let digest=operative::digest("native-research-construction-queue",&body)?;
+            if renewed["protocol"]!="asterion.research-construction-renewal/1"||renewed["queueDigest"]!=digest||
+                renewed["ownerAuthorized"]!=true||["submission","producer","revision","run","taxonomy","identities"].iter().any(|k|renewed[*k]!=body[*k]){
+                return Err("E_PERMISSION: renewed source grants must bind exactly the immutable owner-approved queue".into());
+            }
+            renewed["originalSources"].get(root).cloned()
+        }else{body["originalSources"].get(root).cloned()};
+        if let Some(source)=source.as_ref(){
+            let binding=body["sourceBindings"].get(root).ok_or("E_AUTHORITY: original source has no frozen selection binding")?;
+            if binding.is_null()||["sha256","bytes","mime","modality","groups","researchReceipt"].iter().any(|k|binding[*k]!=source[*k])||
+                ["namespace","revision","object"].iter().any(|k|binding[*k]!=source["resource"][*k]){
+                return Err("E_INTEGRITY: renewed source differs from exact reviewed original".into());
+            }
+        }
+        if source.as_ref().is_some_and(|s|s["kind"]!="original-media"||s["sha256"]!=root){return Err("E_INTEGRITY: research source root does not match the retained original".into());}
+        Ok(source)
+    }
     pub(super) fn collection_handoff(&self,configuration:&Value,journal:&mut Journal,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if configuration["evidenceHandoffGrant"]!=true{return Err("E_PERMISSION: actual original-source handoff is not granted by the opening host".into());}
         let keys=q["keys"].as_array().filter(|keys|!keys.is_empty()&&keys.len()as u64<=integer(configuration,"pageSize").unwrap_or(0)).ok_or("E_RESOURCE: bounded source handoff page")?;
-        let mut retained=Vec::new();let mut seen=BTreeSet::new();
+        let mut retained=Vec::new();let mut seen=BTreeSet::new();let now=live_time(self.now)?;
         for key in keys{
             let root=key.as_str().ok_or("E_TYPE: actual evidence root")?;if !seen.insert(root){return Err("E_EVIDENCE: duplicate handoff root".into());}
-            let source=configuration["evidenceHandoff"].get(root).ok_or("E_PERMISSION: this source root is not in the host's actual handoff")?;
+            let retained=self.approved_research_evidence(configuration,root,b)?;
+            let source=if let Some(source)=configuration["evidenceHandoff"].get(root){
+                if let Some(old)=retained.as_ref(){
+                    let mut a=stable_descriptor(source);let mut z=stable_descriptor(old);
+                    for value in [&mut a,&mut z]{value.as_object_mut().ok_or("E_TYPE: construction source descriptor")?.remove("researchReceipt");}
+                    if a!=z{return Err("E_CONFLICT: renewed construction grant changed the reviewed original source".into());}
+                }source
+            }else{retained.as_ref().ok_or("E_PERMISSION: this source root is not in an actual approved handoff")?};
+            approved_source_binding(configuration,root,source)?;
             if source["purposes"].as_array().is_none_or(|purposes|!purposes.iter().any(|purpose|purpose=="construct_owned_file"))||source["rightsReceipt"].as_str().is_none_or(str::is_empty)||
-                source["groups"].as_array().is_none_or(Vec::is_empty)||source["notBefore"].as_u64().is_none_or(|time|time>self.now)||source["expires"].as_u64().is_none_or(|time|time<=self.now){
+                source["groups"].as_array().is_none_or(Vec::is_empty)||source["notBefore"].as_u64().is_none_or(|time|time>now)||source["expires"].as_u64().is_none_or(|time|time<=now){
                 return Err("E_PERMISSION: collection handoff needs current original rights and independent source grouping".into());
             }
             let handle=&source["resource"];let owner=operative::field(handle,"namespace")?;let revision=operative::field(handle,"revision")?;
@@ -109,12 +164,13 @@ impl NativeSession{
     }
     fn collection_target(&self,configuration:&Value,journal:&mut Journal,entry:&Value,b:&mut Budget<'_>)->Result<Value>{
         let taxonomy=operative::field(&configuration["taxonomy"],"namespace")?;let identity=operative::field(entry,"identity")?;
+        let association=target_association(configuration,entry);
         let _lock=journal.collection_lock(taxonomy,identity)?.ok_or("E_PENDING: independent Character authority is being allocated by another collection worker")?;
         if journal.collection_target(taxonomy,identity,b)?.is_none()&&configuration["targetHandoff"].get(identity).is_some(){
             self.collection_handoff_targets(configuration,journal,&json!({"keys":[identity]}),b)?;
         }
         let signed=if let Some(target)=journal.collection_target(taxonomy,identity,b)?{target}else{
-            if !entry["character"].is_null(){return Err("E_UNAVAILABLE: existing independent Character association needs its actual owner-granted target handoff".into());}
+            if !association.is_null(){return Err("E_UNAVAILABLE: existing independent Character association needs its actual owner-granted target handoff".into());}
             if configuration["allocateNamespaces"]!=true||configuration["createSigningKeys"]!=true{return Err("E_PERMISSION: actual independent file namespace/key creation is not granted".into());}
             let body=allocation(configuration,taxonomy,identity,b)?;
             let signed=sign(self.signing.as_ref().ok_or("E_AUTHORITY: actual collection allocator owner")?,"native-collection-target",&body,b)?;
@@ -122,15 +178,17 @@ impl NativeSession{
         };
         let target=verify(&signed,self.source.namespace(),"native-collection-target",&self.trust,b)?;
         if target["canonicalIdentity"]!=identity||target["taxonomy"]!=taxonomy||target["independentAuthority"]!=true||
-            (!entry["character"].is_null()&&entry["character"]["namespace"]!=target["namespace"]){return Err("E_IDENTITY: retained target authority cannot replace a canonical Character association".into());}
+            (!association.is_null()&&association["namespace"]!=target["namespace"]){return Err("E_IDENTITY: retained target authority cannot replace a canonical Character association".into());}
         let key=decode_hex::<32>(operative::field(&target,"publicKey")?)?;if self.trust.revoked.contains(&key){return Err("E_REVOKED: independent Character signing capability was revoked".into());}Ok(target)
     }
     pub(super) fn collection_prepare(&self,configuration:&Value,journal:&mut Journal,run:&Value,item:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<TaskSpec>{
         let entry=&item["source"];let identity=operative::field(entry,"identity")?;let target=self.collection_target(configuration,journal,entry,b)?;
+        let association=target_association(configuration,entry);let now=live_time(self.now)?;
         let roots=evidence_roots(configuration,entry)?;let mut evidence=serde_json::Map::new();let mut handoffs=Vec::new();let mut pins:Vec<tasks::Pin>=Vec::new();let mut evidence_scope=Vec::new();
         for root in &roots{
             let mut retained=journal.collection_evidence(self.source.namespace(),root,b)?;
-            if let Some(granted)=configuration["evidenceHandoff"].get(root){
+            let approved=self.approved_research_evidence(configuration,root,b)?;
+            if let Some(granted)=configuration["evidenceHandoff"].get(root).or(approved.as_ref()){
                 if retained.as_ref().is_none_or(|old|old["body"]["source"]!=*granted){
                     self.collection_handoff(configuration,journal,&json!({"keys":[root]}),b,cancel)?;
                     retained=journal.collection_evidence(self.source.namespace(),root,b)?;
@@ -139,8 +197,8 @@ impl NativeSession{
             let envelope=retained.ok_or("E_UNAVAILABLE: canonical evidence has no actual authorized original-source handoff; collection access remains pending")?;
             let actual=verify(&envelope,self.source.namespace(),"native-collection-evidence",&self.trust,b)?;
             if actual["owner"]!=self.source.namespace()||actual["root"]!=*root||actual["claimsCanonicalTruth"]!=false{return Err("E_INTEGRITY: exact indexed original evidence source authority".into());}
-            let source=&actual["source"];
-            if source["expires"].as_u64().is_none_or(|time|time<=self.now)||source["notBefore"].as_u64().is_none_or(|time|time>self.now){return Err("E_REVOKED: original source handoff requires current permission renewal".into());}
+            let source=&actual["source"];approved_source_binding(configuration,root,source)?;
+            if source["expires"].as_u64().is_none_or(|time|time<=now)||source["notBefore"].as_u64().is_none_or(|time|time>now){return Err("E_REVOKED: original source handoff requires current permission renewal".into());}
             evidence.insert(root.clone(),source.clone());evidence_scope.push(json!({"root":root,"digest":actual["sourceDigest"],"source":stable_descriptor(source)}));handoffs.push(actual);
         }
         let mut trust=self.trust.as_ref().clone();let namespace=NamespaceId::from_str(operative::field(&target,"namespace")?)?;
@@ -151,16 +209,16 @@ impl NativeSession{
             let snapshot=PackageSnapshot::new(reader.clone());let object=reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: retained Character profile")?.object.to_string();
             let row=snapshot.record("objects",&object,b)?.ok_or("E_INCOMPLETE: actual retained Character content")?;
             let binding=projection(&reader.manifest().manifest.discovery)?["nativeCreatorBinding"].clone();
-            let associated=entry["character"]["namespace"]==namespace.to_string()&&entry["character"]["revision"]==reader.revision().to_string()&&entry["character"]["object"]==object;
-            let own_unassociated=entry["character"].is_null()&&(binding["producer"]==self.source.namespace()||target["ownerHandoff"]==true);
-            let own_unassociated_successor=binding["producer"]==self.source.namespace()&&entry["character"]["namespace"]==namespace.to_string()&&
-                binding["expectedRevision"]==entry["character"]["revision"]&&entry["character"]["revision"].as_str().is_some_and(|revision|reader.manifest().manifest.parents.iter().any(|parent|parent.to_string()==revision));
+            let associated=association["namespace"]==namespace.to_string()&&association["revision"]==reader.revision().to_string()&&association["object"]==object;
+            let own_unassociated=association.is_null()&&(binding["producer"]==self.source.namespace()||target["ownerHandoff"]==true);
+            let own_unassociated_successor=binding["producer"]==self.source.namespace()&&association["namespace"]==namespace.to_string()&&
+                binding["expectedRevision"]==association["revision"]&&association["revision"].as_str().is_some_and(|revision|reader.manifest().manifest.parents.iter().any(|parent|parent.to_string()==revision));
             if row["payload"]["data"]["character"]["identity"]["canonicalForm"]!=identity||!(associated||own_unassociated||own_unassociated_successor){
                 return Err("E_CONFLICT: actual retained Character and its established canonical association disagree; owner content remains preserved".into());
             }
             json!({"namespace":namespace.to_string(),"revision":reader.revision().to_string(),"object":object,"manifestChunk":reader.manifest().chunk_digest()?.to_string(),"profile":row,
                 "identities":row["payload"]["data"]["constructionIdentityMap"],"collectionSource":row["payload"]["data"]["collectionSource"]})
-        }else{if !entry["character"].is_null(){return Err("E_UNAVAILABLE: canonical association's actual independent file is missing".into());}Value::Null};
+        }else{if !association.is_null(){return Err("E_UNAVAILABLE: canonical association's actual independent file is missing".into());}Value::Null};
         let mut construction=configuration["creator"].clone();let mut target_cap=target.clone();
         target_cap["derivatives"]=json!(["K01"]);target_cap["obligations"]=configuration["obligations"].clone();target_cap["preserve"]=json!([]);
         target_cap["expectedRevision"]=existing["revision"].clone();target_cap["publicationGrant"]=json!(true);target_cap["authority"]=json!(namespace.to_string());

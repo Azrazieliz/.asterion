@@ -13,7 +13,7 @@ from copy import deepcopy
 from .knowledge_providers import (
     C, V, I, G, A, Z, Q, R, L, T, At, List, Call, Map, Filter, Fold, Len,
     Merge, Concat, Both, Either, Require, Range, Entries, Obj,
-    fail, finite, keyed, random_functions, compile_dpo,
+    fail, finite, keyed, random_functions, compile_dpo, owned_profile_domain,
 )
 from .knowledge_methodology import matching_functions
 
@@ -72,6 +72,7 @@ def validate_archive_policy(methodology):
     parameters = mutations.get("parameters", ())
     if not parameters:
         fail("unacquired_native_mutations", "Parameter variation needs actual owned native parameter intervals")
+    occupied = set()
     for parameter in parameters:
         if not isinstance(parameter.get("path"), str) or not parameter["path"].startswith("/") or not parameter.get("role"):
             fail("unacquired_native_mutations", "A parameter mutation needs its actual native path and domain role")
@@ -80,6 +81,48 @@ def validate_archive_policy(methodology):
             fail("invalid_native_mutation", "Native variation requires an ordered finite interval and declared law")
         if parameter["mode"] == "offset" and finite(parameter.get("maximumStep", 0)) <= 0:
             fail("invalid_native_mutation", "A bounded parameter offset requires its actual positive step")
+        alignment = parameter.get("semanticAlignment")
+        paths = [parameter["path"]]
+        if alignment is not None:
+            if not isinstance(alignment, dict) or set(alignment) != {"canonicalScope","tolerance","variants","evidence"}:
+                fail("invalid_semantic_alignment", "Semantic parameter correspondence must be explicitly authored and evidence-bound")
+            canonical = alignment["canonicalScope"]
+            if (not isinstance(canonical, dict) or set(canonical) != {"role","semanticType","semanticAnchor","unit","frame"}
+                    or canonical["role"] != parameter["role"] or any(not isinstance(v,str) or not v for v in canonical.values())
+                    or finite(alignment["tolerance"]) < 0):
+                fail("invalid_semantic_alignment", "Actual canonical role, stable anchor, unit, frame and numerical tolerance required")
+            roots = alignment["evidence"]
+            if (not isinstance(roots,list) or not roots or any(not isinstance(v,str) or len(v)!=64 or any(c not in "0123456789abcdef" for c in v) for v in roots)
+                    or len(set(roots)) != len(roots) or not isinstance(policy["evidence"],list) or not set(roots)<=set(policy["evidence"])):
+                fail("invalid_semantic_alignment", "Correspondence requires exact evidence already granted to the owned Methodology")
+            variants = alignment["variants"]
+            if not isinstance(variants,list) or not 1<=len(variants)<=64:
+                fail("invalid_semantic_alignment", "Bounded actual representation alternatives required")
+            paths = []
+            for variant in variants:
+                if not isinstance(variant,dict) or set(variant) not in ({"path","scope","scale","offset"}, {"path","scope","projection","direction","offset"}):
+                    fail("invalid_semantic_alignment", "An actual scalar or vector correspondence requires a native path and typed local scope")
+                if "projection" in variant:
+                    projection, direction = variant["projection"], variant["direction"]
+                    if (not isinstance(projection,list) or not isinstance(direction,list)
+                            or not 1<=len(projection)<=16 or len(direction)!=len(projection)
+                            or abs(sum(finite(a)*finite(z) for a,z in zip(projection,direction))-1.0)>1e-10):
+                        fail("invalid_semantic_alignment", "Vector update direction must be dual to the authored projection")
+                elif finite(variant["scale"])==0:
+                    fail("invalid_semantic_alignment", "Scalar conversion must be nonzero")
+                path, local = variant["path"], variant["scope"]
+                if (not isinstance(path,str) or not path.startswith("/") or len(path)>4096 or not isinstance(local,dict)
+                        or any(local.get(k)!=canonical[k] for k in ("role","semanticType","semanticAnchor"))
+                        or not local.get("representation") or not (local.get("unit") or local.get("units"))
+                        or not (local.get("frame") or local.get("coordinateFrame"))):
+                    fail("invalid_semantic_alignment", "Exact typed local representation and actual affine conversion required")
+                finite(variant["offset"]);paths.append(path)
+            if parameter["path"] not in paths:
+                fail("invalid_semantic_alignment", "The primary authored native parameter must be one actual variant")
+        for path in paths:
+            if len(occupied)>=4096 or any(path==other or path.startswith(other+"/") or other.startswith(path+"/") for other in occupied):
+                fail("overlapping_semantic_alignment", "One actual field cannot be governed by competing parameter laws")
+            occupied.add(path)
     return policy
 
 
@@ -93,7 +136,7 @@ def _inputs(expression, source):
     return {name: _inputs(value, source) for name, value in expression.items()}
 
 
-def archive_functions(methodology, namespace, invoke):
+def archive_functions(methodology, namespace, invoke, *, profile_id=None):
     """Compile actual native archive/graph algorithms into an owned closure."""
     policy = validate_archive_policy(methodology)
     if namespace is None:
@@ -208,7 +251,7 @@ def archive_functions(methodology, namespace, invoke):
 
     # The remaining functions below share this exact archive and graph scope.
     _crossover_functions(functions, methodology, namespace, call, define, policy)
-    _reproduction_functions(functions, methodology, namespace, call, define, policy, invoke)
+    _reproduction_functions(functions, methodology, namespace, call, define, policy, invoke, profile_id)
     _selection_functions(functions, call, define, policy, invoke)
     return functions
 
@@ -297,7 +340,7 @@ def _crossover_functions(functions, methodology, namespace, call, define, policy
             R(available=C(False), native=C(None), state=C("native-crossover-graph-unavailable-or-outside-grant"), attempts=C([]))))
 
 
-def _reproduction_functions(functions, methodology, namespace, call, define, policy, invoke):
+def _reproduction_functions(functions, methodology, namespace, call, define, policy, invoke, profile_id=None):
     """Allocate real attempts, then cross and mutate actual archived parents."""
     digest = lambda domain, value: {"op": "digest", "domain": "Methodology-archive-" + domain + "/1", "value": value}
     cohort = lambda candidate: digest("frozen-cohort", R(bindings=G(candidate, "/bindings"), controls=G(candidate, "/controls")))
@@ -332,24 +375,44 @@ def _reproduction_functions(functions, methodology, namespace, call, define, pol
     parameters = policy["mutations"]["parameters"]
     for index in reversed(range(len(parameters))):
         parameter = parameters[index]
-        lower, upper = finite(parameter["minimum"]), finite(parameter["maximum"])
         random = At(G({"op": "random", "seed": V("seed"), "shape": C([1]), "distribution": "uniform",
             "stream": "methodology-parameter-mutation/" + str(index)}, "/values"), C(0))
-        value = A("add", C(lower), A("mul", C(upper - lower), V("random"))) if parameter["mode"] == "resample" else \
-            A("max", C(lower), A("min", C(upper), A("add", V("old"),
-                A("mul", C(finite(parameter["maximumStep"])), A("sub", A("mul", C(2.0), V("random")), C(1.0))))))
-        patched = {"op": "patch", "value": V("native"), "changes": [
-            {"path": parameter["path"], "expected": V("old"), "replacement": V("new")}]}
-        body = L([("old", G(V("native"), parameter["path"], C(None)))],
-            T(G({"op": "match", "value": V("old"), "pattern": {"$var": "value", "$type": "number"}}, "/matched"), L([
-                ("random", random), ("new", value)], R(native=patched,
-                    trace=R(kind=C("owned-native-parameter-mutation"), parameter=C(parameter["role"]), path=C(parameter["path"]),
-                        before=V("old"), after=V("new"), interval=C([lower, upper]), law=C(parameter["mode"]), applied=C(True)))),
-                R(native=V("native"), trace=R(kind=C("owned-native-parameter-mutation"), parameter=C(parameter["role"]),
-                    path=C(parameter["path"]), applied=C(False), state=C("native-numeric-parameter-unavailable")))))
+        # The retained profile supplies only independently released learning.
+        # Native mutation handles explicit authored alignments, independently
+        # observed nonlinear correspondences, and ordinary scalar fallback.
+        body = L([("random",random)], {"op":"intervention.mutate-aligned","native":V("native"),
+            "parameters":C(parameter),"input":V("random"),"learned":V("learned")})
         parameter_dispatch = T(Q("eq", V("parameter"), C(index)), body, parameter_dispatch)
-    define("mutate-parameter", ["native", "seed"], L([
-        ("parameter", Call("drawIndex", C(len(parameters)), R(seed=V("seed"), purpose=C("parameter-mutation")), C(0)))], parameter_dispatch))
+    # Reuse an observed variable frontier to explore a previously unmeasured
+    # mutable native field. The allowed mutation laws and intervals still
+    # belong to the Methodology; a discovery never creates a new control or
+    # replaces an independent score. Retain ordinary exploration as well.
+    focus_paths = Map(Filter(G(V("discovery"), "/variables", C([])), Both(
+        Q("eq", G(V("item"), "/declaredMeasurement"), C(False)),
+        Q("eq", G(V("item"), "/scopeMetadataConsistent"), C(True)),
+        Q("ne", G(V("item"), "/numericResponse", C(None)), C(None)),
+        Either(Q("ne", G(V("item"), "/numericResponse/strongestMixed", C(None)), C(None)),
+            Q("gt", Len(Filter(G(V("item"), "/contextualResponses", C([])), G(V("item"), "/contextDependent"))), C(0))))),
+        G(V("item"), "/path"))
+    eligible_focus = {"op":"intervention.focused","native":V("native"),"parameters":C(parameters),"input":V("focusPaths")}
+    retained = G(owned_profile_domain(profile_id, "methodology"), "/learnedVariableSearch", C(None)) if profile_id else C(methodology.get("learnedVariableSearch"))
+    learned_indices = {"op": "intervention.eligible", "native": V("native"),
+        "parameters": C(parameters), "learned": V("learned")}
+    define("mutate-parameter", ["native", "seed", "discovery"], L([
+        ("focusPaths", focus_paths), ("focused", eligible_focus),
+        ("learned", retained), ("learnedIndices", learned_indices),
+        ("allocation", Call("drawIndex", C(3), R(seed=V("seed"), purpose=C("owned-variable-search-allocation")), C(0))),
+        ("useLearned", Both(Q("gt", Len(V("learnedIndices")), C(0)), Q("eq", V("allocation"), C(0)))),
+        ("useFocus", Both(Q("gt", Len(V("focused")), C(0)), Q("eq", V("allocation"), C(1)))),
+        ("parameter", T(V("useLearned"),
+            Call("draw", V("learnedIndices"), R(seed=V("seed"), purpose=C("retained-variable-mutation")), C(0)),
+            T(V("useFocus"), Call("draw", V("focused"), R(seed=V("seed"), purpose=C("observed-variable-mutation")), C(0)),
+                Call("drawIndex", C(len(parameters)), R(seed=V("seed"), purpose=C("parameter-mutation")), C(0))))),
+        ("mutation", parameter_dispatch)],
+        Merge(V("mutation"), R(trace=Merge(G(V("mutation"), "/trace"), R(
+            variableFocused=V("useFocus"), retainedLearningFocused=V("useLearned"),
+            retainedLearningEpisodes=G(V("learned"), "/episodes", C([])),
+            observedLattice=G(V("discovery"), "/latticeDigest", C(None)), independentAcceptance=C(False)))))))
 
     eligible = Filter(G(V("archive"), "/cells"), Q("eq", G(V("cell"), "/cohort"), cohort(V("candidate"))), "cell")
     least = Fold(V("cells"), G(At(V("cells"), C(0)), "/allocated"),
@@ -379,7 +442,8 @@ def _reproduction_functions(functions, methodology, namespace, call, define, pol
     realized = L([("cross", crossing),
         ("crossed", T(G(V("cross"), "/available"), replace_graph(V("native"), G(V("cross"), "/native")), V("native"))),
         ("rule", call("mutate-rule", V("crossed"), G(V("parent"), "/bindings"), V("seed"))),
-        ("parameter", call("mutate-parameter", G(V("rule"), "/native"), V("seed"))),
+        ("parameter", call("mutate-parameter", G(V("rule"), "/native"), V("seed"),
+            G(V("parent"), "/integrationEvidence/variableDiscovery", C(None)))),
         ("verification", invoke("methodology.validate", R(native=G(V("parameter"), "/native"), context=Merge(V("context"), R(
             bindings=G(V("parent"), "/bindings"), controls=G(V("parent"), "/controls"), archiveReproduction=C(True))))))],
         R(available=G(V("verification"), "/result/valid"), native=T(G(V("verification"), "/result/valid"), G(V("parameter"), "/native"), C(None)),

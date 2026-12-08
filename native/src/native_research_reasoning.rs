@@ -1,0 +1,464 @@
+//! Generic evidence-directed graph exploration and bounded preference update.
+//! The calling E09 file owns semantic relation mappings, goal vocabulary and
+//! search strategy. This primitive does not parse source language, access the
+//! network, choose canonical IDs or confer owner authority.
+use crate::{operative::{self,Budget},Result};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+use unicode_normalization::UnicodeNormalization;
+
+const ROLES:[&str;15]=["title","alias","franchise","parent","sequel","prequel","adaptation","spinOff","continuity","roster","affiliation","classification","transformation","identity","portraitAttribution"];
+fn label(v:&Value)->Option<&str>{v.as_str().filter(|s|!s.trim().is_empty()&&s.len()<=2048&&!s.chars().any(char::is_control))}
+fn normalize(s:&str)->String{s.nfc().collect::<String>().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")}
+fn bounded(v:&Value,key:&str,max:u64)->Result<usize>{Ok(usize::try_from(v[key].as_u64().filter(|n|*n>0&&*n<=max).ok_or("E_RESOURCE: research policy extent")?)?)}
+fn rows<'a>(v:&'a Value,max:usize)->Result<&'a [Value]>{
+    v.as_array().filter(|r|r.len()<=max).map(Vec::as_slice).ok_or_else(||"E_RESOURCE: bounded research population".into())
+}
+fn digest(domain:&str,v:&Value,b:&mut Budget<'_>)->Result<String>{
+    b.charge(super::value_bytes(v,b.limits.memory_bytes,0)?.div_ceil(8)+1,0)?;operative::digest(domain,v)
+}
+fn endpoint(v:&Value)->Option<&str>{
+    match v["kind"].as_str()?{
+        "pinned-correspondence"|"proposed-correspondence"=>label(&v["id"]),
+        "local-source-mention"=>label(&v["anchor"]["literal"]),
+        "exact-literal"|"pinned-typed-value"=>label(&v["value"]),
+        _=>None,
+    }
+}
+fn source_hash(a:&Value)->Option<&str>{
+    a["source"]["original"]["sha256"].as_str().filter(|h|h.len()==64&&h.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')))
+}
+fn identity(v:&Value)->Option<String>{
+    if v["kind"]=="pinned-correspondence"{
+        Some(format!("{}:{}",label(&v["namespace"])?,label(&v["id"])?))
+    }else{None}
+}
+fn same(a:&Value,c:&Value)->bool{
+    if let (Some(a),Some(c))=(identity(a),identity(c)){return a==c;}
+    // A name match is only a provisional exploration anchor. It never
+    // establishes co-reference or canonical admission.
+    matches!((endpoint(a),endpoint(c)),(Some(a),Some(c)) if normalize(a)==normalize(c))
+}
+fn known_class(policy:&Value,v:&Value)->Option<String>{
+    let s=normalize(endpoint(v)?);policy["classValues"].as_object()?.iter()
+        .find(|(k,_)|normalize(k)==s).and_then(|(_,v)|v.as_str()).filter(|v|matches!(*v,"Major"|"Supporting"|"Minor")).map(str::to_owned)
+}
+
+#[derive(Clone)]
+struct Edge<'a>{role:&'a str,left:&'a Value,right:&'a Value,claim:&'a Value,source:&'a str,contested:bool}
+fn edge_scope<'a>(policy:&'a Value,claims:&'a [Value],comparisons:&[Value],b:&mut Budget<'_>)->Result<Vec<Edge<'a>>>{
+    let properties=policy["relations"].as_object().ok_or("E_TYPE: owned research relation vocabulary")?;
+    let mut contested=BTreeSet::new();
+    for pair in comparisons{
+        b.charge(1,0)?;
+        if matches!(pair["kind"].as_str(),Some("potential-source-contradiction"|"contradictory-source-assertions")){
+            for side in ["left","right"]{contested.insert(digest("research-claim-anchor",&pair[side]["anchor"],b)?);}
+        }
+    }
+    let mut out=Vec::new();
+    for claim in claims{
+        b.branch()?;
+        if claim["origin"]!="parser-observation-not-world-fact"||claim["eligible"]!=true||
+            claim["assertion"]["commitment"]!="asserted"{continue;}
+        let Some(p)=claim["predicate"]["property"].as_str()else{continue;};
+        let Some(rule)=properties.get(p)else{continue;};
+        let role=operative::field(rule,"role")?;
+        if !ROLES.contains(&role){return Err("E_TYPE: unknown owned research semantic role".into());}
+        let (left,right)=match rule["direction"].as_str(){Some("forward")=>(&claim["subject"],&claim["object"]),Some("reverse")=>(&claim["object"],&claim["subject"]),_=>return Err("E_TYPE: owned relation orientation".into())};
+        let Some(source)=source_hash(claim)else{return Err("E_EVIDENCE: attributed assertion has no exact original source pin".into());};
+        if endpoint(left).is_none()||endpoint(right).is_none(){continue;}
+        let anchor=digest("research-claim-anchor",&claim["anchor"],b)?;
+        let conflict=contested.contains(&anchor)||claim["assertion"]["polarity"]!="positive";
+        out.push(Edge{role,left,right,claim,source,contested:conflict});
+    }
+    Ok(out)
+}
+fn graph_evidence(edge:&Edge<'_>)->Value{
+    json!({"role":edge.role,"sourceSha256":edge.source,"anchor":edge.claim["anchor"],"subject":edge.left,"object":edge.right,
+        "contested":edge.contested,"sourceAssertion":edge.claim["assertion"],"lineage":edge.claim["lineageEvidence"]})
+}
+// A portrait association requires an actual E07 asserted relation with
+// a literal content digest or an exact acquired original locator. A title,
+// search snippet, filename or approximate name match cannot supply it.
+fn exact_digest(value:&str)->bool{
+    value.len()==64&&value.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))
+}
+// Independently authored region annotations may pin a native mask digest
+// in the same actual original reference. Never infer the region from the
+// order of names, search thumbnails or the candidate's own comparison.
+fn portrait_reference<'a>(edge:&Edge<'a>)->Option<(&'a str,Option<&'a str>)>{
+    if edge.role!="portraitAttribution"||edge.contested||edge.claim["lineageEvidence"]["status"]!="pinned"{return None;}
+    if !matches!(edge.right["kind"].as_str(),Some("exact-literal"|"pinned-typed-value")){return None;}
+    let value=label(&edge.right["value"])?;
+    let (locator,mask)=if let Some((locator,mask))=value.rsplit_once("#asterion-mask="){
+        if !exact_digest(mask){return None;}(locator,Some(mask))
+    }else{(value,None)};
+    if exact_digest(locator)||locator.starts_with("https://")||locator.starts_with("http://"){Some((locator,mask))}else{None}
+}
+fn same_attributed_identity(member:&Edge<'_>,portrait:&Edge<'_>)->bool{
+    // Cross-source co-reference is established only by an exact pinned
+    // identity. Unpinned references must bind the same original mention.
+    if let (Some(a),Some(b))=(identity(member.right),identity(portrait.left)){return a==b;}
+    member.source==portrait.source&&member.right["kind"]=="local-source-mention"&&
+        portrait.left["kind"]=="local-source-mention"&&member.right["anchor"].is_object()&&member.right["anchor"]==portrait.left["anchor"]
+}
+fn add_goal(goals:&mut Vec<Value>,seen:&mut BTreeSet<String>,subject:&str,role:&str,kind:&str,policy:&Value,b:&mut Budget<'_>)->Result<()>{
+    let phrases=policy["queryPhrases"].as_object().ok_or("E_TYPE: owned research query vocabulary")?;
+    let phrase=label(phrases.get(role).ok_or("E_INCOMPLETE: no owned search strategy for required relation")?).ok_or("E_TYPE: owned search phrase")?;
+    let key=digest("research-goal",&json!({"subject":normalize(subject),"role":role,"kind":kind}),b)?;
+    if seen.insert(key.clone()){goals.push(json!({"key":key,"subject":subject,"role":role,"kind":kind,"query":format!("{subject} {phrase}")}));}
+    Ok(())
+}
+fn features(candidate:&Value)->Vec<String>{
+    let mut keys=BTreeSet::from(["global".to_owned()]);
+    for (field,role) in [("classification","classification"),("continuity","continuity"),("affiliations","affiliation"),("franchise","franchise")]{
+        if let Some(s)=label(&candidate[field]){keys.insert(format!("{role}:{}",normalize(s)));}
+        if let Some(values)=candidate[field].as_array(){for s in values.iter().filter_map(label){keys.insert(format!("{role}:{}",normalize(s)));}}
+    }
+    keys.into_iter().collect()
+}
+fn preference(candidate:&Value,model:&Value)->Value{
+    let mut positive=0.0;let mut negative=0.0;let mut total=0u64;let mut used=Vec::new();
+    for f in features(candidate){
+        if let Some(row)=model["counts"].get(&f){
+            let p=row["include"].as_u64().unwrap_or(0);let n=row["exclude"].as_u64().unwrap_or(0);
+            let weight=if f=="global"{0.25}else{1.0};
+            positive+=weight*p as f64;negative+=weight*n as f64;total=total.max(p.saturating_add(n));used.push(f);
+        }
+    }
+    let score=(1.0+positive)/(2.0+positive+negative);
+    json!({"probability":score,"support":total,"features":used,"suggestion":if total<4{"undecided"}else if score>=0.7{"include"}else if score<=0.3{"exclude"}else{"undecided"},
+        "ownerAuthorized":false,"model":"smoothed-observed-owner-decisions"})
+}
+fn learn(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let max=bounded(policy,"maximumPreferenceFeatures",65536)?;
+    let previous=input["preferences"]["counts"].as_object().ok_or("E_TYPE: actual prior preference counts")?;
+    if previous.len()>max{return Err("E_RESOURCE: preference feature capacity".into());}
+    let mut counts=previous.clone();
+    let submission=&input["submission"];
+    let rows=rows(&submission["decisions"],bounded(policy,"maximumCandidates",4096)?)?;
+    let mut seen=BTreeSet::new();
+    for row in rows{
+        b.branch()?;
+        let key=operative::field(row,"key")?;
+        if !seen.insert(key){return Err("E_EVIDENCE: duplicate decision in owner submission".into());}
+        let decision=match row["decision"].as_str(){Some("include")=>"include",Some("exclude")=>"exclude",Some("undecided")=>continue,_=>return Err("E_TYPE: owner selection state".into())};
+        for feature in features(&row["candidate"]){
+            b.charge(1,0)?;
+            if counts.len()>=max&&!counts.contains_key(&feature){continue;} // existing features keep their historical counts
+            let counter=counts.entry(feature).or_insert_with(||json!({"include":0,"exclude":0}));
+            let n=counter[decision].as_u64().ok_or("E_INTEGRITY: preference count")?;
+            counter[decision]=json!(n.checked_add(1).ok_or("E_LIMIT: owner preference count")?);
+        }
+    }
+    Ok(json!({"schema":"asterion.research-preferences/1","counts":counts,
+        "submission":submission["digest"],"ownerAuthorityChanged":false,"canonicalWrite":false}))
+}
+
+// Cross-original comparison over actual E08 subject-region features and
+// calibrated visible family observations. Same-image duplicate calibration
+// cannot be reused as cross-image identity calibration.
+fn portrait_comparison(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let left=&input["left"];let right=&input["right"];
+    let mut result=json!({"schema":"asterion.portrait-comparison/1","leftSource":left["originalSha256"],"rightSource":right["originalSha256"],
+        "producer":left["producer"],"taxonomyRevision":left["taxonomyRevision"],"leftReceipt":left["receipt"],"rightReceipt":right["receipt"],
+        "leftRegion":left["region"],"rightRegion":right["region"],"leftMaskDigest":left["maskDigest"],"rightMaskDigest":right["maskDigest"],
+        "state":"unresolved","features":null,"probability":null,"calibration":null,"canonicalWrite":false,"identityVerified":false});
+    if left["schema"]!="asterion.research-portrait-observation/1"||right["schema"]!=left["schema"]||
+        left["state"]!="single-grounded-subject"||right["state"]!=left["state"]||left["producer"]!=right["producer"]||
+        left["taxonomyRevision"]!=right["taxonomyRevision"]||left["originalSha256"]==right["originalSha256"]||
+        left["producer"].is_null()||left["taxonomyRevision"].is_null(){return Ok(result);}
+    let a=rows(&left["feature"],65536)?;let c=rows(&right["feature"],65536)?;
+    if a.is_empty()||a.len()!=c.len(){return Ok(result);}
+    let mut dot=0.0;let mut norm_a=0.0;let mut norm_c=0.0;
+    for (x,y) in a.iter().zip(c){
+        b.charge(1,0)?;
+        let x=super::numeric(x)?;let y=super::numeric(y)?;
+        dot+=x*y;norm_a+=x*x;norm_c+=y*y;
+    }
+    if !dot.is_finite()||!norm_a.is_finite()||!norm_c.is_finite()||norm_a<=0.0||norm_c<=0.0{return Ok(result);}
+    let cosine=(dot/(libm::sqrt(norm_a)*libm::sqrt(norm_c))).clamp(-1.0,1.0);
+    if !cosine.is_finite(){return Ok(result);}
+    let a=left["visibleFamilies"].as_object().ok_or("E_EVIDENCE: actual visible family observations")?;
+    let c=right["visibleFamilies"].as_object().ok_or("E_EVIDENCE: actual visible family observations")?;
+    if a.len()>4096||c.len()>4096{return Err("E_RESOURCE: portrait comparable families".into());}
+    let mut common=0usize;let mut agreement=0.0;let mut comparisons=Vec::new();
+    for (family,x) in a{
+        b.charge(1,0)?;
+        let Some(y)=c.get(family)else{continue;};
+        if x["calibration"]!=y["calibration"]||x["calibration"].is_null(){continue;}
+        let terms=|v:&Value|->Result<BTreeSet<String>>{
+            rows(&v["values"],4096)?.iter().map(|value|label(value).map(str::to_owned).ok_or_else(||"E_EVIDENCE: observed canonical family term".into())).collect()
+        };
+        let xs=terms(x)?;let ys=terms(y)?;if xs.is_empty()||ys.is_empty(){continue;}
+        b.charge((xs.len()+ys.len())as u64,0)?;
+        let shared=xs.intersection(&ys).count();let total=xs.union(&ys).count();
+        let similarity=shared as f64/total as f64;
+        common+=1;agreement+=similarity;
+        comparisons.push(json!({"family":family,"left":xs,"right":ys,"jaccard":similarity,"calibration":x["calibration"]}));
+    }
+    if common==0{return Ok(result);}
+    let coverage=common as f64/(a.len()+c.len()-common)as f64;
+    let features=[cosine,agreement/common as f64,coverage];
+    result["features"]=json!({"featureCosine":features[0],"meanFamilyJaccard":features[1],"sharedFamilyFraction":features[2]});
+    result["commonFamilies"]=json!(common);result["familyComparisons"]=json!(comparisons);
+    result["state"]=json!("measured-not-calibrated");
+    let Some(cal)=policy.get("portraitCalibration").filter(|v|!v.is_null())else{return Ok(result);};
+    if cal["schema"]!="asterion.portrait-reference-calibration/1"||cal["comparisonSchema"]!=result["schema"]||
+        cal["independent"]!=true||cal["producer"]!=left["producer"]||cal["taxonomyRevision"]!=left["taxonomyRevision"]||
+        cal["evidence"].as_array().is_none_or(Vec::is_empty){return Ok(result);}
+    let minimum=cal["minimumCommonFamilies"].as_u64().filter(|n|*n>0).ok_or("E_EVIDENCE: acquired portrait common-family support policy")?;
+    if (common as u64)<minimum{return Ok(result);}
+    let coeff=rows(&cal["logistic_coefficients"],4)?;
+    if coeff.len()!=4{return Err("E_TYPE: exact cross-original portrait coefficient shape".into());}
+    let mut logit=super::numeric(&coeff[0])?;
+    for (i,x) in features.iter().enumerate(){logit+=super::numeric(&coeff[i+1])?*x;}
+    let positive=super::numeric(&cal["minimum_same_probability"])?;let negative=super::numeric(&cal["maximum_distinct_probability"])?;
+    if !logit.is_finite()||negative<0.0||positive>1.0||positive<=negative{return Err("E_EVIDENCE: invalid acquired portrait discrimination domain".into());}
+    let probability=1.0/(1.0+libm::exp(-logit.clamp(-700.0,700.0)));
+    result["calibration"]=json!({"revision":cal["revision"],"producer":cal["producer"],"evidence":cal["evidence"],"independentEvaluation":cal["independentEvaluation"],
+        "minimumReferenceWorks":cal["minimumReferenceWorks"]});
+    result["probability"]=json!(probability);result["state"]=json!(if probability>=positive{"same-under-calibrated-scope"}else if probability<=negative{"distinct-under-calibrated-scope"}else{"ambiguous"});
+    Ok(result)
+}
+
+pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if input["operation"]=="comparePortrait"{return portrait_comparison(policy,input,b);}
+    let maximum_claims=bounded(policy,"maximumClaims",32768)?;
+    let maximum_candidates=bounded(policy,"maximumCandidates",4096)?;
+    let maximum_goals=bounded(policy,"maximumGoals",32768)?;
+    let maximum_hits=bounded(policy,"maximumHits",4096)?;
+    let live=super::value_bytes(input,b.limits.memory_bytes,0)?.checked_add(super::value_bytes(policy,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: research evidence extent")?;
+    // The result may retain several role-specific views of each claim; a
+    // conservative working-set admission prevents unbounded graph projection.
+    let workspace=live.checked_mul(12).and_then(|n|n.checked_add((maximum_candidates as u64)*16384)).and_then(|n|n.checked_add(2<<20)).ok_or("E_LIMIT: research workspace")?;
+    if workspace>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: bounded research graph and evidence views".into());}
+    b.charge(live.div_ceil(8)+1,0)?;
+    if input["operation"]=="learn"{return learn(policy,input,b);}
+    if input["operation"]!="plan"{return Err("E_TYPE: research reasoning operation".into());}
+    let objective=&input["objective"];
+    let reference=label(&objective["reference"]).ok_or("E_TYPE: exact series research reference")?;
+    let evidence=&input["reconciliation"];
+    let empty=Vec::new();
+    let (claims,comparisons)=if evidence.is_null(){(empty.as_slice(),empty.as_slice())}else{
+        if evidence["schema"]!="asterion.factual-reconciliation/1"||evidence["authorityChanged"]!=false||evidence["externalTruthAsserted"]!=false{
+            return Err("E_EVIDENCE: only attributed native WP06 source reconciliation is admissible".into());
+        }
+        (rows(&evidence["assertions"],maximum_claims)?,rows(&evidence["compared"],maximum_claims.saturating_mul(16))?)
+    };
+    let edges=edge_scope(policy,claims,comparisons,b)?;
+    let mut roots=Vec::new();
+    for e in &edges{
+        b.charge(1,0)?;
+        if !e.contested&&matches!(e.role,"title"|"alias")&&endpoint(e.right).is_some_and(|s|normalize(s)==normalize(reference)){roots.push(e.left);}
+        if !e.contested&&e.role=="roster"&&endpoint(e.left).is_some_and(|s|normalize(s)==normalize(reference)){roots.push(e.left);}
+    }
+    // A pinned canonical selector is an identity constraint, not a title
+    // resemblance. An explicit source assertion can propose a match only.
+    let matches_root=|v:&Value|endpoint(v).is_some_and(|s|normalize(s)==normalize(reference))||roots.iter().any(|r|same(r,v));
+    let mut series=BTreeMap::<String,Value>::new();let mut names=BTreeSet::from([reference.to_owned()]);
+    let mut related=BTreeMap::<String,Value>::new();let mut roster=BTreeMap::<String,Vec<&Edge<'_>>>::new();
+    let mut unresolved=Vec::new();
+    for e in &edges{
+        b.branch()?;
+        if matches_root(e.left){
+            if e.contested{unresolved.push(graph_evidence(e));continue;}
+            if matches!(e.role,"title"|"alias"){if let Some(s)=endpoint(e.right){names.insert(s.to_owned());}}
+            if e.role=="roster"{
+                let name=endpoint(e.right).ok_or("E_EVIDENCE: roster member name")?;
+                let key=identity(e.right).unwrap_or_else(||format!("provisional:{}",normalize(name)));
+                roster.entry(key).or_default().push(e);
+            }else if matches!(e.role,"franchise"|"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"continuity"){
+                let item=graph_evidence(e);let key=digest("research-series-relation",&item,b)?;related.insert(key,item);
+            }
+            let item=graph_evidence(e);series.insert(digest("research-series-assertion",&item,b)?,item);
+        }else if matches_root(e.right)&&matches!(e.role,"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"franchise"){
+            // Preserve explicit reverse relationships without assuming that
+            // all entries with similar titles are the same series.
+            let item=graph_evidence(e);
+            if e.contested{unresolved.push(item);}else{related.insert(digest("research-series-relation",&item,b)?,item);}
+        }
+    }
+    if roster.len()>maximum_candidates{return Err("E_RESOURCE_EXHAUSTED: roster candidate population exceeds admitted batch".into());}
+    let mut candidates=Vec::new();let mut goals=Vec::new();let mut seen_goals=BTreeSet::new();
+    for role in ["title","alias","franchise","parent","sequel","prequel","adaptation","spinOff","continuity","roster"]{
+        if !series.values().any(|e|e["role"]==role)||unresolved.iter().any(|e|e["role"]==role){
+            add_goal(&mut goals,&mut seen_goals,reference,role,"text",policy,b)?;
+        }
+    }
+    let preferences=&input["preferences"];
+    let catalog=&input["canonicalMatches"];
+    let exclusions=&input["priorExclusions"];
+    for (group,members) in roster{
+        b.branch()?;
+        let name=endpoint(members[0].right).ok_or("E_EVIDENCE: actual roster member")?;
+        let key=digest("research-provisional-character",&json!({"series":objective["seriesScope"],"member":group}),b)?;
+        let mut aliases=BTreeSet::new();let mut affiliations=BTreeSet::new();let mut continuities=BTreeSet::new();let mut classes=BTreeSet::new();
+        let mut portrait_attributions=Vec::new();let mut portrait_conflicts=Vec::new();
+        let mut evidence=members.iter().map(|e|graph_evidence(e)).collect::<Vec<_>>();
+        let mut source_pins=members.iter().map(|e|e.source.to_owned()).collect::<BTreeSet<_>>();
+        let mut lineages=BTreeSet::new();let mut pinned_ids=BTreeSet::new();let mut conflicts=Vec::new();let mut transforms=Vec::new();
+        for m in &members{
+            if let Some(id)=identity(m.right){pinned_ids.insert(id);}
+            if m.claim["lineageEvidence"]["status"]=="pinned"{
+                if let Some(lineage)=label(&m.claim["lineageEvidence"]["evidence"]["lineage"]){lineages.insert(lineage.to_owned());}
+            }
+        }
+        for e in &edges{
+            b.charge(1,0)?;
+            if !members.iter().any(|m|same(m.right,e.left)){continue;}
+            if e.role=="portraitAttribution"{
+                if e.contested{
+                    // Retain even a possible contradictory mention as
+                    // unresolved; never promote an image over a dispute.
+                    portrait_conflicts.push(graph_evidence(e));
+                }else if members.iter().any(|m|same_attributed_identity(m,e)){
+                    if let Some((reference,mask))=portrait_reference(e){
+                        let mut row=graph_evidence(e);row["exactReference"]=json!(reference);row["exactMaskDigest"]=json!(mask);
+                        row["identityBinding"]=json!(if identity(e.left).is_some(){"pinned-correspondence"}else{"exact-original-mention"});
+                        portrait_attributions.push(row);
+                    }
+                }
+                continue;
+            }
+            if !matches!(e.role,"alias"|"affiliation"|"classification"|"continuity"|"transformation"|"identity"){continue;}
+            if e.contested{conflicts.push(graph_evidence(e));continue;}
+            if let Some(value)=endpoint(e.right){match e.role{
+                "alias"=>{aliases.insert(value.to_owned());},"affiliation"=>{affiliations.insert(value.to_owned());},"continuity"=>{continuities.insert(value.to_owned());},
+                "classification"=>{if let Some(class)=known_class(policy,e.right){classes.insert(class);}},
+                "transformation"|"identity"=>transforms.push(graph_evidence(e)),_=>{}
+            }}
+            source_pins.insert(e.source.to_owned());evidence.push(graph_evidence(e));
+        }
+        for (role,missing) in [("alias",aliases.is_empty()),("affiliation",affiliations.is_empty()),("classification",classes.len()!=1),
+            ("continuity",continuities.is_empty()),("transformation",transforms.is_empty()),("identity",pinned_ids.len()!=1)]{
+            if missing||conflicts.iter().any(|r|r["role"]==role){add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),role,"text",policy,b)?;}
+        }
+        if (portrait_attributions.is_empty()||!portrait_conflicts.is_empty())&&policy["queryPhrases"].get("portraitAttribution").is_some(){
+            add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),"portraitAttribution","text",policy,b)?;
+        }
+        add_goal(&mut goals,&mut seen_goals,&format!("{reference} {name}"),"portrait","image",policy,b)?;
+        let existing=catalog.get(&key).cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
+        let identity_confidence=if pinned_ids.len()==1&&conflicts.is_empty()&&lineages.len()>=2{"supported-independent-pins"}else if source_pins.len()>1&&conflicts.is_empty(){"provisional-cross-source"}else{"unresolved"};
+        let portraits=input["portraits"].get(&key).cloned().unwrap_or(json!([]));
+        // Host adds only native observation receipts; visual confidence never
+        // follows from successful transport or a claimed search result label.
+        let visual=if portraits.as_array().is_some_and(|p|p.iter().any(|r|r["identityVerified"]==true&&r["nativeIdentityWitness"].is_object())){"identity-verified-native-observation"}else{"unverified"};
+        let mut previously_excluded=false;let mut possible_exclusion=false;
+        if let Some(history)=exclusions.as_object(){
+            for(old_key,old)in history{
+                b.charge(1,0)?;
+                if old_key==&key{previously_excluded=true;continue;}
+                let prior=old.get("candidate").unwrap_or(old);
+                let same_series=old["seriesScope"]==objective["seriesScope"]||old["seriesReference"].as_str().is_some_and(|r|normalize(r)==normalize(reference));
+                let same_pin=prior["identityAlternatives"].as_array().is_some_and(|ids|ids.iter().any(|id|id.as_str().is_some_and(|id|pinned_ids.contains(id))));
+                let same_anchor=prior["evidence"].as_array().is_some_and(|prior_rows|prior_rows.iter().any(|a|evidence.iter().any(|e|a["role"]=="roster"&&e["role"]=="roster"&&a["sourceSha256"]==e["sourceSha256"]&&a["anchor"]==e["anchor"])));
+                if same_pin||same_anchor{previously_excluded=true;}
+                else if same_series&&(prior["name"].as_str().is_some_and(|n|normalize(n)==normalize(name)||aliases.iter().any(|a|normalize(a)==normalize(n)))||
+                    prior["aliases"].as_array().is_some_and(|rows|rows.iter().any(|a|a.as_str().is_some_and(|n|normalize(n)==normalize(name)||aliases.iter().any(|a|normalize(a)==normalize(n)))))){
+                    possible_exclusion=true;
+                }
+            }
+        }
+        let mut candidate=json!({"key":key,"name":name,"aliases":aliases,"affiliations":affiliations,"classification":if classes.len()==1{json!(classes.first())}else{Value::Null},
+            "classificationAlternatives":classes,"continuity":continuities,"franchise":objective["seriesScope"],"transformations":transforms,"identityConfidence":identity_confidence,
+            "identityAlternatives":pinned_ids,"visualConfidence":visual,"portraits":portraits,"canonicalMatches":existing,
+            "portraitAttributions":portrait_attributions,"portraitAttributionConflicts":portrait_conflicts,
+            "evidence":evidence,"sourcePins":source_pins,"independentLineages":lineages,"unresolved":conflicts,"previouslyExcluded":previously_excluded,"possiblePriorExclusion":possible_exclusion,
+            "decision":"undecided","ownerAuthorized":false});
+        candidate["recommendation"]=if previously_excluded{json!({"suggestion":"exclude","reason":"prior-owner-exclusion","ownerAuthorized":false})}else if possible_exclusion{json!({"suggestion":"undecided","reason":"possible-prior-owner-exclusion-review-required","ownerAuthorized":false})}else{preference(&candidate,preferences)};
+        candidates.push(candidate);
+    }
+    candidates.sort_by(|a,b|{
+        let p=|v:&Value|v["recommendation"]["probability"].as_f64().unwrap_or(0.0);
+        p(b).total_cmp(&p(a)).then(a["key"].as_str().cmp(&b["key"].as_str()))
+    });
+    if goals.len()>maximum_goals{return Err("E_RESOURCE_EXHAUSTED: unresolved research goals exceed admitted frontier".into());}
+    // Goals, search pages and actions are distinct resource frontiers. A
+    // single goal can legitimately span many provider pages. Index retained
+    // state once rather than repeatedly scanning all previous acquisitions.
+    let history=rows(&input["history"],16384)?;
+    let discoveries=rows(&input["discoveries"],16384)?;
+    let acquired=rows(&input["acquired"],4096)?;
+    let mut attempts=BTreeMap::<&str,usize>::new();
+    let mut tried=BTreeSet::<&str>::new();
+    let mut continued=BTreeSet::<(&str,&str)>::new();
+    let mut pages=BTreeMap::<&str,Vec<&Value>>::new();
+    let mut reuse=BTreeMap::<&str,usize>::new();
+    for row in history{
+        b.branch()?;
+        if let Some(goal)=row["goal"].as_str(){
+            *attempts.entry(goal).or_default()+=1;
+            if row["kind"]=="discover"{if let Some(previous)=row["previousDiscoveryPin"].as_str(){continued.insert((goal,previous));}}
+        }
+        if row["kind"]=="acquire"{if let Some(locator)=row["locator"].as_str(){tried.insert(locator);}}
+    }
+    for row in acquired{
+        b.branch()?;
+        if let Some(locator)=row["locator"].as_str(){tried.insert(locator);}
+        if let Some(group)=row["sourceGroup"].as_str(){*reuse.entry(group).or_default()+=1;}
+    }
+    for row in discoveries{
+        b.branch()?;
+        if let Some(goal)=row["goal"].as_str(){pages.entry(goal).or_default().push(row);}
+    }
+    let mut next=Value::Null;
+    // Search metadata only guides retrieval, never contributes a source claim.
+    goals.sort_by_key(|goal|attempts.get(goal["key"].as_str().unwrap_or("")).copied().unwrap_or(0));
+    'goals:for goal in &goals{
+        b.branch()?;
+        let key=goal["key"].as_str().unwrap_or("");
+        if let Some(retained)=pages.get(key){
+            let result=*retained.last().ok_or("E_INTEGRITY: empty indexed discovery frontier")?;
+            let subject=normalize(goal["subject"].as_str().unwrap_or(""));
+            let subject_tokens=subject.split_whitespace().collect::<Vec<_>>();
+            let exact_refs=candidates.iter().filter(|candidate|
+                goal["role"]=="portrait"&&goal["subject"]==format!("{reference} {}",candidate["name"].as_str().unwrap_or("")))
+                .flat_map(|candidate|candidate["portraitAttributions"].as_array().into_iter().flatten())
+                .filter_map(|row|row["exactReference"].as_str()).collect::<BTreeSet<_>>();
+            let mut best:Option<((bool,usize,std::cmp::Reverse<usize>,std::cmp::Reverse<&str>),&Value,&Value)>=None;
+            // Earlier pages remain eligible when subsequent text evidence
+            // identifies an exact portrait, or when all pages have been read.
+            for page in retained{
+                b.branch()?;
+                for hit in rows(&page["hits"],maximum_hits)?{
+                    b.charge(1,0)?;
+                    let Some(locator)=label(&hit["locator"])else{continue;};
+                    if tried.contains(locator){continue;}
+                    let metadata=normalize(&format!("{} {}",hit["title"].as_str().unwrap_or(""),hit["snippet"].as_str().unwrap_or("")));
+                    let relevance=subject_tokens.iter().filter(|token|metadata.contains(**token)).count();
+                    let group=hit["sourceGroup"].as_str().unwrap_or("");
+                    let attributed=exact_refs.contains(locator);
+                    let rank=(attributed,relevance,std::cmp::Reverse(reuse.get(group).copied().unwrap_or(0)),std::cmp::Reverse(locator));
+                    if best.as_ref().is_none_or(|(current,_,_)|rank>*current){best=Some((rank,hit,*page));}
+                }
+            }
+            let can_continue=!result["continuation"].is_null()&&!continued.contains(&(key,result["pin"].as_str().unwrap_or("")));
+            // Do not spend scarce original-byte grants on a metadata-unrelated
+            // hit before inspecting remaining pages. At exhaustion a source
+            // without descriptive metadata remains a legitimate candidate.
+            if let Some((rank,hit,page))=best{
+                if rank.0||rank.1>0||!can_continue{
+                    next=json!({"kind":"acquire","goal":goal["key"],"media":goal["kind"],"locator":hit["locator"],"discoveryPin":page["pin"],"hit":hit["id"]});
+                    break 'goals;
+                }
+            }
+            if can_continue{
+                next=json!({"kind":"discover","goal":goal["key"],"media":goal["kind"],"query":goal["query"],"locale":objective["locale"],
+                    "continuation":result["continuation"],"previousDiscoveryPin":result["pin"]});
+                break 'goals;
+            }
+        }else if attempts.get(key).copied().unwrap_or(0)==0{
+            next=json!({"kind":"discover","goal":goal["key"],"media":goal["kind"],"query":goal["query"],"locale":objective["locale"]});
+            break 'goals;
+        }
+    }
+    let series_matches=catalog.get("series").cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
+    let related_matches=catalog.get("relatedSeries").cloned().unwrap_or(json!({"state":"not-yet-resolved","entries":[]}));
+    let placement=json!({"names":names,"canonicalMatches":series_matches,"relatedCanonicalMatches":related_matches,"relations":related.into_values().collect::<Vec<_>>(),
+        "state":"proposed-not-canonical","requiresOwnerResolution":true});
+    let result=json!({"schema":"asterion.native-research-plan/1","placement":placement,"candidates":candidates,"goals":goals,"next":next,
+        "sourceAssertions":series.into_values().collect::<Vec<_>>(),"unresolved":unresolved,
+        "inferredConclusions":evidence["inferredConclusions"],"canonicalWrite":false,"ownerAuthorized":false});
+    super::value_bytes(&result,b.limits.memory_bytes,0)?;Ok(result)
+}

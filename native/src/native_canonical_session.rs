@@ -164,7 +164,8 @@ impl NativeSession{
         budget.limits.memory_bytes=prior_memory;result
     }
 
-    fn maintain_canonical_inner(&mut self,expected:&str,action:&Value,budget:&mut Budget<'_>)->Result<Value>{
+    // Internal callers must establish the exact captured owner authorization before entering this transaction.
+    pub(super) fn maintain_canonical_inner(&mut self,expected:&str,action:&Value,budget:&mut Budget<'_>)->Result<Value>{
         let cancel=budget.cancellation();let namespace=self.source.reader.manifest().manifest.namespace;
         if let Some(publication)=&self.publication{
             if operative::transactions::Journal::open_readonly(&publication.journal)?.current_bounded(budget)?!=publication.vector{
@@ -363,7 +364,14 @@ impl NativeSession{
         for field in ["allocatedId","expectedHighWater","object","expectedEntryDigest"]{
             arguments.as_object_mut().ok_or("E_TYPE: actual resolved canonical operation")?.remove(field);
         }
-        let operation=match operative::field(action,"operation")?{"add"=>"add-entity","update"=>"update-entity","retire"=>"retire-entity",_=>return Err("E_PERMISSION: external canonical effect".into())};
+        let operation=if action["associationOnly"]==true{
+            if action["operation"]!="update"||action["canonicalNamespace"]!="CH"||
+                action["changes"].as_object().is_none_or(|fields|fields.len()!=3||fields.keys().any(|k|!matches!(k.as_str(),"character"|"associationStatus"|"maintenance")))||
+                action["changes"]["associationStatus"]!="associated"||!action["changes"]["character"].is_object(){
+                return Err("E_PERMISSION: exact association-only authority cannot change canonical facts".into());
+            }
+            "associate-character-knowledge"
+        }else{match operative::field(action,"operation")?{"add"=>"add-entity","update"=>"update-entity","retire"=>"retire-entity",_=>return Err("E_PERMISSION: external canonical effect".into())}};
         let bound=json!({"authority":external,"nativeNamespace":self.source.namespace(),"nativeRevision":expected,"action":arguments});
         let mutation=json!({"idempotencyKey":operative::digest("external-canonical-action/1",&bound)?,
             "canonicalAuthority":external["canonicalAuthority"],"authorityEpoch":external["authorityEpoch"],"expectedRevision":external["revision"],

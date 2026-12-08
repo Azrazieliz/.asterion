@@ -17,7 +17,14 @@ pub(super) fn live(db:&Connection,spec:&TaskSpec)->Result<()>{
     let row:Option<(String,String)>=db.query_row("SELECT scope,status FROM collection_runs WHERE id=?1",[run],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     if row.is_none_or(|(scope,status)|spec.context["collection"]["scope"]!=scope||status!="active"){
         return Err("E_CANCELLED: the exact collection continuation authority is not active".into());
-    }Ok(())
+    }
+    let identity=super::super::field(&spec.context["collection"],"identity")?;
+    let bound:Option<(Option<String>,String,String)>=db.query_row("SELECT task,source,status FROM collection_entries WHERE run=?1 AND identity=?2",
+        params![run,identity],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    if bound.is_none_or(|(task,source,status)|task.as_deref()!=Some(spec.id.as_str())||spec.context["collection"]["sourceDigest"]!=source||status!="active"){
+        return Err("E_PENDING: collection task has no current exact entry binding".into());
+    }
+    Ok(())
 }
 fn entry(db:&Connection,run:&str,identity:&str,policy:&Policy,b:&mut Budget<'_>)->Result<Value>{
     b.charge(1,0)?;
@@ -66,6 +73,11 @@ impl Journal{
              CREATE TABLE IF NOT EXISTS collection_targets(taxonomy TEXT NOT NULL,identity TEXT NOT NULL,namespace TEXT UNIQUE NOT NULL,record TEXT NOT NULL,bytes INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(taxonomy,identity)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS collection_evidence(owner TEXT NOT NULL,root TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(owner,root)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS collection_sweep_census(run TEXT NOT NULL PRIMARY KEY,revision TEXT NOT NULL,record TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS collection_rebases(run TEXT NOT NULL,identity TEXT NOT NULL,previous_task TEXT NOT NULL,next_task TEXT UNIQUE NOT NULL,record TEXT NOT NULL,retained_workspace INTEGER NOT NULL,
+                PRIMARY KEY(run,identity,previous_task)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS collection_association_rebases(task TEXT NOT NULL,checkpoint TEXT NOT NULL,record TEXT NOT NULL,
+                PRIMARY KEY(task,checkpoint)) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS collection_stage_fairness ON tasks(status,stage,ordinal);
              INSERT OR IGNORE INTO statistics(key,value) VALUES('collection_workspace',0),('collection_reserved_publication',0),('collection_target_bytes',0),('collection_active',0);")?;Ok(())})
     }
@@ -153,6 +165,115 @@ impl Journal{
             required_state(db,task)?;counts(db,id,current["status"].as_str(),"active",1,p,b)?;
             db.execute("UPDATE collection_entries SET task=?3,status='active' WHERE run=?1 AND identity=?2",params![id,identity,task])?;entry(db,id,identity,p,b)})
     }
+    /// Atomically change the active immutable task binding only after the
+    /// previous task has lost its promotion authority. Its workspace remains
+    /// counted as retained history; only the new active reservation is later
+    /// released by ordinary collection completion. Reopening the exact same
+    /// signed rebase is idempotent.
+    pub(crate) fn collection_bind_rebase(&mut self,id:&str,identity:&str,previous:&str,next:&str,
+        authorization:&Value,maximum_workspace:u64,maximum_attempts:u64,b:&mut Budget<'_>)->Result<Value>{
+        self.write(b,|db,p,_,b|{
+            let item=entry(db,id,identity,p,b)?;
+            let retained:Option<(String,String)>=db.query_row("SELECT next_task,record FROM collection_rebases WHERE run=?1 AND identity=?2 AND previous_task=?3",
+                params![id,identity,previous],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            if let Some((existing,record))=retained{
+                if existing!=next||item["task"]!=next||read_record(db,&record,p,b)?!=*authorization{
+                    return Err("E_CONFLICT: collection rebase already bound a different immutable continuation".into());
+                }
+                return Ok(item);
+            }
+            if run(db,id,p,b)?["status"]!="active"||item["task"]!=previous||
+                item["attempt"].as_u64().unwrap_or(u64::MAX)>=maximum_attempts||
+                !matches!(item["status"].as_str(),Some("active"|"paused"|"unavailable"|"cancelled")){
+                return Err("E_STATE: exact stopped collection binding and remaining retry grant required".into());
+            }
+            let old=required_state(db,previous)?;let new=required_state(db,next)?;
+            if old.status!="cancelled"||!matches!(new.status.as_str(),"queued"|"paused")||new.stage!=0{return Err("E_STATE: previous task must be fenced and replacement independently admitted".into());}
+            let prior=spec(db,&old,p,b)?;let replacement=spec(db,&new,p,b)?;
+            let rebase=replacement.rebase.as_ref().ok_or("E_REBASE: replacement task requires exact prior checkpoint")?;
+            if rebase.task!=previous||rebase.spec!=old.spec||rebase.checkpoint!=old.checkpoint||rebase.authorization!=*authorization||
+                prior.context["collection"]["identity"]!=identity||replacement.context["collection"]["identity"]!=identity||
+                replacement.context["collection"]["run"]!=id||replacement.context["collection"]["sourceDigest"]!=item["sourceDigest"]{
+                return Err("E_INTEGRITY: rebase binding cannot substitute a task or canonical source".into());
+            }
+            let workspace=item["workspace"].as_u64().filter(|n|*n>0).ok_or("E_RESOURCE: stopped collection work must retain its admitted workspace")?;
+            let held:u64=db.query_row("SELECT value FROM statistics WHERE key='collection_workspace'",[],|r|r.get(0))?;
+            if held.checked_add(workspace).is_none_or(|sum|sum>maximum_workspace){return Err("E_RESOURCE_EXHAUSTED: retain old collection history and reserve a new bounded workspace".into());}
+            let record=put_record(db,authorization,p,b)?;charge_row(db,2048,p,b)?;
+            db.execute("INSERT INTO collection_rebases(run,identity,previous_task,next_task,record,retained_workspace) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![id,identity,previous,next,record,workspace])?;
+            counts(db,id,item["status"].as_str(),"active",1,p,b)?;
+            db.execute("UPDATE statistics SET value=value+?1 WHERE key='collection_workspace'",[workspace])?;
+            // An unbound stage-zero replacement may have been paused by a
+            // concurrent queue scan. Make it runnable atomically with binding.
+            if new.status=="paused"{
+                event(db,next,"collection_rebase_bound",json!({"checkpoint":new.checkpoint,"previous":previous}),p,b)?;
+                db.execute("UPDATE tasks SET status='queued',worker=NULL,claim=NULL,reason=NULL,work=0,memory=0,read_bytes=0,output_bytes=0,wall=0,cpu=0 WHERE id=?1",[next])?;
+            }
+            db.execute("UPDATE collection_entries SET task=?3,status='active',attempt=attempt+1,result=NULL,audit=NULL,swept_revision=NULL WHERE run=?1 AND identity=?2",params![id,identity,next])?;
+            db.execute("UPDATE collection_runs SET sweep_revision=NULL,sweep_after=NULL,sweep_verified=0 WHERE id=?1",[id])?;
+            entry(db,id,identity,p,b)
+        })
+    }
+    /// A signed independently published candidate remains associated with
+    /// its existing task and reservation. A conflict is a stopped association
+    /// phase, not a failed constructor or an invitation to automatic retry.
+    pub(crate) fn collection_hold_association(&mut self,id:&str,identity:&str,task:&str,expected:&str,reason:&Value,b:&mut Budget<'_>)->Result<Value>{
+        self.write(b,|db,p,_,b|{
+            let item=entry(db,id,identity,p,b)?;let current=required_state(db,task)?;
+            if item["task"]!=task||current.checkpoint!=expected{return Err("E_STALE: association checkpoint changed".into());}
+            let prior=checkpoint(db,&current,p,b)?;
+            if prior.phase!="association"||prior.native_state["associationRebaseRequired"]!=true{return Err("E_STATE: actual conflict checkpoint required".into());}
+            if current.status!="paused"||item["status"]=="conflict"{return Ok(item);}
+            if item["status"]!="active"{return Err("E_STATE: current collection entry cannot be stopped for association".into());}
+            counts(db,id,Some("active"),"conflict",1,p,b)?;
+            let record=put_record(db,reason,p,b)?;
+            db.execute("UPDATE collection_entries SET status='conflict',result=?3 WHERE run=?1 AND identity=?2",params![id,identity,record])?;
+            entry(db,id,identity,p,b)
+        })
+    }
+    /// Activate the exact same immutable task only after the owner has
+    /// durably signed the new association attempt. This transaction does not
+    /// advance the computation, modify canonical data or reset task history.
+    pub(crate) fn collection_resume_association(&mut self,id:&str,identity:&str,task:&str,expected:&str,successor:&Value,
+        maximum_attempts:u64,b:&mut Budget<'_>)->Result<Value>{
+        self.write(b,|db,p,_,b|{
+            let item=entry(db,id,identity,p,b)?;let current=required_state(db,task)?;
+            if run(db,id,p,b)?["status"]!="active"||item["task"]!=task||current.checkpoint!=expected{
+                return Err("E_STALE: exact active collection and stopped association required".into());
+            }
+            let prior=checkpoint(db,&current,p,b)?;
+            if prior.phase!="association"||prior.native_state["associationRebaseRequired"]!=true||
+                successor["body"]["task"]!=task||successor["body"]["identity"]!=identity||successor["body"]["run"]!=id||
+                successor["body"]["rebaseCheckpoint"]!=expected{
+                return Err("E_INTEGRITY: successor is not bound to the exact stopped association".into());
+            }
+            let retained:Option<String>=db.query_row("SELECT record FROM collection_association_rebases WHERE task=?1 AND checkpoint=?2",
+                params![task,expected],|r|r.get(0)).optional()?;
+            if let Some(record)=retained.as_ref(){
+                if read_record(db,record,p,b)?!=*successor{return Err("E_CONFLICT: different signed successor already activated".into());}
+                if current.status=="queued"&&item["status"]=="active"{return Ok(item);}
+            }
+            if !matches!(current.status.as_str(),"queued"|"paused")||!matches!(item["status"].as_str(),Some("active"|"conflict"))||
+                (retained.is_none()&&item["attempt"].as_u64().unwrap_or(u64::MAX)>=maximum_attempts)||item["workspace"].as_u64().unwrap_or(0)==0{
+                return Err("E_STATE: stopped association has no remaining authorized attempt or workspace".into());
+            }
+            if dependency_health(db,task,p,b)?.is_some(){return Err("E_REBASE_REQUIRED: invalidated independent publication dependencies".into());}
+            let first=retained.is_none();
+            let record=put_record(db,successor,p,b)?;
+            if first{
+                charge_row(db,1024,p,b)?;
+                db.execute("INSERT INTO collection_association_rebases(task,checkpoint,record) VALUES(?1,?2,?3)",params![task,expected,record])?;
+            }
+            event(db,task,if first{"collection_association_rebased"}else{"collection_association_recovered"},
+                json!({"checkpoint":expected,"successor":record,"independentPublicationRetained":true}),p,b)?;
+            counts(db,id,item["status"].as_str(),"active",1,p,b)?;
+            db.execute("UPDATE tasks SET status='queued',worker=NULL,claim=NULL,reason=NULL,work=0,memory=0,read_bytes=0,output_bytes=0,wall=0,cpu=0 WHERE id=?1",[task])?;
+            db.execute("UPDATE collection_entries SET status='active',attempt=attempt+?3,result=NULL,audit=NULL,swept_revision=NULL WHERE run=?1 AND identity=?2",params![id,identity,if first{1i64}else{0i64}])?;
+            db.execute("UPDATE collection_runs SET sweep_revision=NULL,sweep_after=NULL,sweep_verified=0 WHERE id=?1",[id])?;
+            entry(db,id,identity,p,b)
+        })
+    }
     pub(crate) fn collection_next_task(&self,id:&str,b:&mut Budget<'_>)->Result<Option<String>>{
         let active:u64=self.db.query_row("SELECT value FROM statistics WHERE key='collection_active'",[],|r|r.get(0))?;b.charge(active+1,0)?;
         Ok(self.db.query_row("SELECT e.task FROM collection_entries e INDEXED BY collection_frontier JOIN tasks t ON e.task=t.id WHERE e.run=?1 AND e.status='active' AND t.status='queued' ORDER BY t.stage,t.ordinal LIMIT 1",[id],|r|r.get(0)).optional()?)
@@ -192,7 +313,7 @@ impl Journal{
     }
     pub(crate) fn collection_recovery_frontier(&self,id:&str,after:Option<u64>,limit:u32,b:&mut Budget<'_>)->Result<Value>{
         if limit==0||limit>self.policy.queue_scan{return Err("E_RESOURCE: bounded collection recovery frontier".into());}b.charge(limit as u64+1,0)?;
-        let mut q=self.db.prepare("SELECT e.identity,e.ordinal FROM collection_entries e JOIN tasks t ON t.id=e.task WHERE e.run=?1 AND e.status='active' AND e.ordinal>?2 AND t.status IN ('running','paused','pause_requested','cancel_requested','invalidate_requested','completed','failed','cancelled','invalidated') ORDER BY e.ordinal LIMIT ?3")?;
+        let mut q=self.db.prepare("SELECT e.identity,e.ordinal FROM collection_entries e JOIN tasks t ON t.id=e.task WHERE e.run=?1 AND (e.status='active' OR (e.status='conflict' AND t.status='paused' AND e.workspace>0)) AND e.ordinal>?2 AND t.status IN ('running','paused','pause_requested','cancel_requested','invalidate_requested','completed','failed','cancelled','invalidated') ORDER BY e.ordinal LIMIT ?3")?;
         let rows=q.query_map(params![id,after.map(i64::try_from).transpose()?.unwrap_or(-1),limit+1],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
         let complete=rows.len()<=limit as usize;let mut entries=Vec::new();let mut cursor=after;let mut memory=0u64;
         for(identity,ordinal)in rows.into_iter().take(limit as usize){let value=entry(&self.db,id,&identity,&self.policy,b)?;memory=memory.checked_add(crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?).filter(|bytes|*bytes<=b.limits.memory_bytes/4).ok_or("E_RESOURCE: recovery frontier memory")?;entries.push(value);cursor=Some(ordinal);}
@@ -232,6 +353,30 @@ impl Journal{
         let mut query=self.db.prepare("SELECT status,count FROM collection_counts WHERE run=?1 AND count>0")?;
         let rows=query.query_map([id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?;let mut values=BTreeMap::new();
         for row in rows{b.charge(1,0)?;let(status,count)=row?;values.insert(status,count);}Ok(serde_json::to_value(values)?)
+    }
+    pub(crate) fn collection_census(&self,id:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+        b.charge(1,0)?;
+        let record:Option<String>=self.db.query_row("SELECT record FROM collection_sweep_census WHERE run=?1",[id],|r|r.get(0)).optional()?;
+        record.as_deref().map(|record|read_record(&self.db,record,&self.policy,b)).transpose()
+    }
+    pub(crate) fn collection_bind_census(&mut self,id:&str,revision:&str,census:&Value,b:&mut Budget<'_>)->Result<Value>{
+        hash(revision)?;
+        self.write(b,|db,p,_,b|{
+            let current=run(db,id,p,b)?;
+            if current["enumerated"]!=true||census["body"]["run"]!=id||census["body"]["revision"]!=revision||
+                census["body"]["frozenEntries"]!=current["entries"]||census["body"]["scope"]!=current["scope"]{
+                return Err("E_INTEGRITY: current collection census must bind the exact enumerated scope".into());
+            }
+            let record=put_record(db,census,p,b)?;
+            let previous:Option<(String,String)>=db.query_row("SELECT revision,record FROM collection_sweep_census WHERE run=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            if previous.as_ref().is_some_and(|(pin,old)|pin==revision&&old==&record){return run(db,id,p,b);}
+            if previous.is_none(){charge_row(db,1024,p,b)?;}
+            db.execute("INSERT INTO collection_sweep_census(run,revision,record) VALUES(?1,?2,?3) ON CONFLICT(run) DO UPDATE SET revision=excluded.revision,record=excluded.record",params![id,revision,record])?;
+            // This also invalidates old, pre-census sweeps for the same
+            // revision. Historical signed audit records remain retained.
+            db.execute("UPDATE collection_runs SET sweep_revision=?2,sweep_after=NULL,sweep_verified=0 WHERE id=?1",params![id,revision])?;
+            run(db,id,p,b)
+        })
     }
     pub(crate) fn collection_sweep_start(&mut self,id:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
         hash(revision)?;self.write(b,|db,p,_,b|{let current=run(db,id,p,b)?;if current["enumerated"]!=true{return Err("E_INCOMPLETE: canonical enumeration must finish before final association inspection".into());}

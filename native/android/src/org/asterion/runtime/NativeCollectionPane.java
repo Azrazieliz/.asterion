@@ -104,8 +104,51 @@ final class NativeCollectionPane implements Closeable {
                         text(entries,identity+" · "+item.optString("status")+(item.has("taskStatus")&&!item.isNull("taskStatus")?" · "+item.optString("taskStatus"):""));
                         if(item.has("reason")&&!item.isNull("reason"))text(entries,item.optString("reason"));
                         JSONObject audit=item.optJSONObject("inspection");if(audit!=null&&audit.has("reason")&&!audit.isNull("reason"))text(entries,audit.optString("reason"));
-                        if("unavailable".equals(item.optString("status"))||"paused".equals(item.optString("taskStatus"))){
+                        if(item.optBoolean("associationRebaseRequired")){
+                            if(file.canRefreshCollectionAuthority()){
+                                Button refreshAuthority=button(entries,"Refresh authoritative snapshot · "+identity);
+                                refreshAuthority.setOnClickListener(ignored->{refreshAuthority.setEnabled(false);worker.execute(()->{try{
+                                    JSONObject state=file.refreshCollectionAuthority();
+                                    view.post(()->{if(live())detail.setText(state.optBoolean("complete")?
+                                        "Current authoritative snapshot is complete. Inspect the exact successor before approval.":
+                                        "Snapshot refresh retained at a bounded page. Continue refresh or reopen the mirror as required.");});
+                                }catch(Exception error){postError(error);}finally{view.post(()->{if(live())refreshAuthority.setEnabled(true);});}});});
+                            }
+                            Button rebase=button(entries,"Inspect association successor · "+identity);
+                            rebase.setOnClickListener(ignored->worker.execute(()->{try{
+                                JSONObject requirement=request("externalAssociationRebaseRequirements",new JSONObject().put("identity",identity).put("task",item.getString("task")));
+                                if(!requirement.getBoolean("eligible")||!requirement.getBoolean("requiresOwnerApproval")||requirement.getBoolean("canonicalWrite"))
+                                    throw new java.io.IOException("E_AUTHORITY: exact stopped association preview required");
+                                String task=requirement.getString("task"),expected=requirement.getString("expected");
+                                NexusCorpusClient.digest(expected);
+                                String revision=requirement.getString("authorityRevision"),target=requirement.getJSONObject("target").getString("revision");
+                                view.post(()->{if(!live())return;
+                                    new AlertDialog.Builder(view.getContext()).setTitle("Approve exact association successor")
+                                        .setMessage("Character "+identity+"\nAlready published native revision: "+target+"\nCurrent authority revision: "+revision+
+                                            "\n\nCanonical facts and prior association are unchanged. Retain the refused receipt and authorize only this new revision-bound association. No new identity or reconstruction.")
+                                        .setPositiveButton("Authorize successor",(dialog,which)->worker.execute(()->{try{
+                                            request("externalAssociationRebase",new JSONObject().put("identity",identity).put("task",task).put("expected",expected));refresh();
+                                            view.post(()->{if(live()){after=JSONObject.NULL;page();}});
+                                        }catch(Exception error){postError(error);}})).setNegativeButton("Cancel",null).show();
+                                });
+                            }catch(Exception error){postError(error);}}));
+                        }
+                        if(!item.optBoolean("associationRebaseRequired")&&("unavailable".equals(item.optString("status"))||"paused".equals(item.optString("taskStatus")))){
                             Button retry=button(entries,"Retry "+identity+" with current access");retry.setOnClickListener(ignored->worker.execute(()->{try{request("retry",new JSONObject().put("identity",identity));refresh();}catch(Exception error){postError(error);}}));
+                        }
+                        if(!item.optBoolean("associationRebaseRequired")&&!item.isNull("task")&&("paused".equals(item.optString("taskStatus"))||"cancelled".equals(item.optString("taskStatus")))){
+                            Button renew=button(entries,"Inspect expired original access · "+identity);
+                            renew.setOnClickListener(ignored->worker.execute(()->{try{
+                                JSONObject requirement=request("renewalRequirements",new JSONObject().put("identity",identity));
+                                view.post(()->{if(!live())return;
+                                    if(!requirement.optBoolean("eligible")){detail.setText("This checkpoint is not eligible for expired-source renewal.");return;}
+                                    new AlertDialog.Builder(view.getContext()).setTitle("Renew exact stopped work")
+                                        .setMessage("Current owner-granted originals must be supplied by the opening host. Preserve the old task, its checkpoint and private history; admit a new continuation only for the same sources.")
+                                        .setPositiveButton("Renew",(dialog,which)->worker.execute(()->{try{
+                                            request("renewEntry",new JSONObject().put("identity",identity).put("task",requirement.getString("task")).put("expected",requirement.getString("expected")));refresh();
+                                        }catch(Exception error){postError(error);}})).setNegativeButton("Cancel",null).show();
+                                });
+                            }catch(Exception error){postError(error);}}));
                         }
                         if("associated".equals(item.optString("status"))||"unchanged".equals(item.optString("status"))){
                             Button inspect=button(entries,"Open "+identity);inspect.setOnClickListener(ignored->worker.execute(()->{try{JSONObject actual=request("inspectEntry",new JSONObject().put("identity",identity));view.post(()->{if(live())openFile.accept(actual.optJSONObject("targetFile"));});}catch(Exception error){postError(error);}}));

@@ -19,6 +19,12 @@ public final class NativeCollection {
     private NativeCollection() {}
     public interface Host {
         Plan collectionPlan(String namespace,String revision,String run) throws IOException;
+        /** Reopen exactly the authorized plan, including live original and
+         * canonical handoff adapters where granted by the application.
+         * The default is the native local-only owner configuration. */
+        default NativePackage openCollection(Plan plan,String namespace,String revision,String run)throws Exception{
+            return new NativePackage(plan.file,plan.options);
+        }
         default void collectionProgress(String run,JSONObject actualState) {}
         default void collectionPending(String run,String reason) {}
     }
@@ -62,7 +68,7 @@ public final class NativeCollection {
     public static void schedule(Context context,String namespace,String revision,String run)throws Exception{
         identifier(run);Host owner=host(context);Plan plan=owner.collectionPlan(namespace,revision,run);
         if(plan==null)throw new IOException("E_PERMISSION: no background authority for this exact native collection");
-        try(NativePackage file=new NativePackage(plan.file,plan.options)){
+        try(NativePackage file=owner.openCollection(plan,namespace,revision,run)){
             JSONObject actual=request(file,revision,run,"inspect",null);
             if(!namespace.equals(actual.optString("producer"))||!"active".equals(actual.optString("status")))
                 throw new IOException("E_STATE: only this already active, exact-owner collection can continue in the background");

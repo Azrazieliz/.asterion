@@ -31,8 +31,33 @@ pub(super) fn immutable_nexus_receipt(receipt:&Value)->Result<Value>{
         pin.insert(name.to_owned(),value.clone());
     }}Ok(Value::Object(pin))
 }
+pub(super) fn immutable_web_receipt(receipt:&Value)->Result<Value>{
+    if receipt["contract"]!="asterion.web-original/1"||!matches!(receipt["sourceKind"].as_str(),Some("HTTPS-MEDIAWIKI"|"HTTPS-PINNED"))||receipt["claimsCanonicalTruth"]!=false{return Err("E_AUTHORITY: exact authorized web original receipt".into());}
+    let mut pin=serde_json::Map::new();
+    for field in ["contract","sourceKind","providerId","api","assetId","assetRevision","originalBytes","mime","locator","sourceGroups","metadata","claimsCanonicalTruth","originalSha256"]{
+        pin.insert(field.to_owned(),receipt.get(field).ok_or_else(||format!("E_INTEGRITY: web original provenance missing {field}"))?.clone());
+    }
+    let field=if receipt["sourceKind"]=="HTTPS-PINNED"{
+        decode_hex::<32>(operative::field(receipt,"remoteSha256")?)?;"remoteSha256"
+    }else{
+        decode_hex::<20>(operative::field(receipt,"remoteSha1")?)?;"remoteSha1"
+    };
+    pin.insert(field.to_owned(),receipt[field].clone());
+    decode_hex::<32>(operative::field(receipt,"originalSha256")?)?;
+    Ok(Value::Object(pin))
+}
+/// Exact textual bytes. These representations are consumed as their original
+/// UTF-8 scalar stream, never stripped, normalized or converted into invented
+/// source offsets. More elaborate binary document decoders remain distinct.
+pub(super) fn research_text_mime(mime:&str)->bool{
+    matches!(mime,"text/plain"|"text/markdown"|"text/csv"|"text/tab-separated-values"|"application/json"|"application/x-ndjson"|"text/html"|"application/xhtml+xml"|"application/xml"|"text/xml")
+}
+pub(super) fn immutable_original_receipt(receipt:&Value)->Result<Value>{
+    if receipt["contract"]=="asterion.web-original/1"{immutable_web_receipt(receipt)}else{immutable_nexus_receipt(receipt)}
+}
 pub(super) fn metadata_record(id:SemanticId,receipt:&Value)->Result<Value>{Ok(json!({"id":id.to_string(),"kind":"Object","type":"acquisition:source-metadata",
-    "payload":{"schema":"asterion.nexus-source-metadata/1","source":immutable_nexus_receipt(receipt)?,"epistemic":"observed","claimsCanonicalTruth":false}}))}
+    "payload":{"schema":if receipt["contract"]=="asterion.web-original/1"{"asterion.web-source-metadata/1"}else{"asterion.nexus-source-metadata/1"},
+        "source":immutable_original_receipt(receipt)?,"epistemic":"observed","claimsCanonicalTruth":false}}))}
 
 fn same_source(before:&std::fs::Metadata,after:&std::fs::Metadata)->Result<bool>{
     if before.len()!=after.len()||before.modified()?!=after.modified()?{return Ok(false);}
@@ -45,6 +70,13 @@ fn same_source(before:&std::fs::Metadata,after:&std::fs::Metadata)->Result<bool>
 
 fn original_receipt(q:&Value,bytes:u64,mime:&str)->Result<Option<Value>>{
     let Some(receipt)=q.get("sourceReceipt")else{return Ok(None)};
+    if receipt["contract"]=="asterion.web-original/1"{
+        immutable_web_receipt(receipt)?;
+        if receipt["sourceKind"]=="HTTPS-PINNED"&&receipt["remoteSha256"]!=receipt["originalSha256"]{return Err("E_INTEGRITY: actual independently pinned HTTPS digest differs".into());}
+        if receipt["originalBytes"]!=bytes||receipt["mime"]!=mime||receipt["originalSha256"]!=q["expectedSha256"]||receipt["purpose"]!="research"||
+            receipt["sourceGroups"].as_array().is_none_or(Vec::is_empty)||!receipt["metadata"].is_object(){return Err("E_INTEGRITY: exact acquired web original bytes, provenance and research rights required".into());}
+        original_live(Some(receipt))?;return Ok(Some(receipt.clone()));
+    }
     if receipt["contract"]!="asterion.nexus-corpus/1"||receipt["sourceKind"]!="NEXUS"||
         receipt["claimsCanonicalTruth"]!=false||receipt["originalBytes"]!=bytes||receipt["mime"]!=mime||
         receipt["originalSha256"]!=q["expectedSha256"]{
@@ -258,7 +290,7 @@ impl NativeSession{
         let admitted=["image/png","image/apng","image/jpeg","image/webp","image/gif","image/tiff","model/gltf-binary",
             "audio/wav","audio/flac","audio/ogg","audio/mpeg","video/mp4","video/webm","application/zip","text/plain",
             "application/pdf","application/octet-stream","application/vnd.openxmlformats-officedocument.wordprocessingml.document"];
-        if !admitted.contains(&mime){return Err("E_TYPE: conventional input media type".into());}
+        if !admitted.contains(&mime)&&!research_text_mime(mime){return Err("E_TYPE: conventional input media type".into());}
         budget.charge(1,0)?;
         #[cfg(target_os="android")]
         let mut input=android_original_pipe::open(path)?;
@@ -280,6 +312,7 @@ impl NativeSession{
         if q.get("expectedBytes").is_some_and(|bytes|bytes.as_u64()!=Some(expected)){
             return Err("E_INTEGRITY: selected original descriptor extent differs from its grant".into());
         }
+        if q["sourceReceipt"]["contract"]=="asterion.web-original/1"&&capture.is_none(){return Err("E_PERMISSION: web source capture needs its authenticated native research reservation".into());}
         let original=original_receipt(q,expected,mime)?;
         let maximum=q["maximumBytes"].as_u64().unwrap_or(8u64<<30);
         if ((!before.is_file())&&!(sequential&&original.is_some()))||expected>maximum||expected>budget.limits.read_bytes.saturating_sub(budget.read_bytes){
@@ -293,7 +326,7 @@ impl NativeSession{
             if source.manifest().manifest.namespace!=capture.namespace||source.manifest().manifest.profile.is_some(){return Err("E_INTEGRITY: retained original native identity changed".into());}
             let snapshot=PackageSnapshot::new(source.clone());let observed=snapshot.record("objects",&capture.object.to_string(),budget)?.ok_or("E_INCOMPLETE: retained original resource")?;
             let receipt=original.as_ref().ok_or("E_EVIDENCE: current Nexus receipt required for retained source use")?;
-            if observed["type"]!="native:resource"||observed["payload"]["sha256"]!=q["expectedSha256"]||observed["payload"]["size"]!=expected||observed["payload"]["mime"]!=mime||observed["payload"]["provenance"]["receipt"]!=immutable_nexus_receipt(receipt)?{return Err("E_INTEGRITY: retained native input no longer names the exact actual Nexus original".into());}
+            if observed["type"]!="native:resource"||observed["payload"]["sha256"]!=q["expectedSha256"]||observed["payload"]["size"]!=expected||observed["payload"]["mime"]!=mime||observed["payload"]["provenance"]["receipt"]!=immutable_original_receipt(receipt)?{return Err("E_INTEGRITY: retained native input no longer names the exact actual Nexus original".into());}
             let observed_metadata=snapshot.record("objects",&capture.metadata.to_string(),budget)?.ok_or("E_INCOMPLETE: retained original metadata")?;
             if observed_metadata!=metadata_record(capture.metadata,receipt)?{return Err("E_STALE: retained paired source metadata changed".into());}
             let metadata_digest=json!(operative::digest("native-acquisition-native-record",&observed_metadata)?);original_live(original.as_ref())?;
@@ -354,7 +387,7 @@ impl NativeSession{
         let sha256=format!("{:x}",hash.finalize());
         original_live(original.as_ref())?;
         if q.get("expectedSha256").is_some_and(|expected|expected!=&sha256){return Err("E_INTEGRITY: incoming evidence digest changed".into());}
-        let mut provenance=if let Some(receipt)=&original{let observation=if capture.is_some(){immutable_nexus_receipt(receipt)?}else{receipt.clone()};json!({"kind":"nexus_original","sourceDigest":sha256,"receipt":observation,
+        let mut provenance=if let Some(receipt)=&original{let observation=if capture.is_some(){immutable_original_receipt(receipt)?}else{receipt.clone()};json!({"kind":if receipt["contract"]=="asterion.web-original/1"{"https_web_original"}else{"nexus_original"},"sourceDigest":sha256,"receipt":observation,
             "authorityStatus":"transport-bound observation; canonical claims require the pinned canonical authority","claimsCanonicalTruth":false})}
             else{json!({"kind":"host_selected_input","sourceDigest":sha256,"claimsCanonicalTruth":false})};
         if let Some(supplied)=original.as_ref().and_then(|value|value.get("provenance")){

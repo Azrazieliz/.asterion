@@ -74,10 +74,17 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
     # Only the actual signed evidence context supplies candidate induction
     # scopes. A provider cannot invent a measured mechanism identity.
     source=var("source")
-    observed=get(source,"/native/payload/mechanismEvidence",{})
+    functions["closure.measurement-declaration"]=function(["source"],bind([
+        ("direct",get(source,"/native/payload/mechanismEvidence",None)),
+        ("plan",get(source,"/native/payload/mechanismMeasurementPlan",None)),
+    ],require(or_(compare("eq",var("direct"),const(None)),compare("eq",var("plan"),const(None))),
+        branch(compare("ne",var("direct"),const(None)),var("direct"),
+            branch(compare("ne",var("plan"),const(None)),var("plan"),const({}))),
+        "unambiguous-signed-mechanism-observation")))
+    observed=call("closure.measurement-declaration",source)
     observed_sources={"op":"filter","value":get(invocation_inputs,"/evidence"),"itemName":"source",
         "body":and_(compare("eq",get(source,"/epistemic",None),const("retained-signed-native-source")),
-            compare("eq",get(observed,"/schema",None),const("asterion.mechanism-observation/1")),
+            compare("in",get(observed,"/schema",None),const(["asterion.mechanism-observation/1","asterion.mechanism-measurement-plan/1"])),
             compare("eq",get(observed,"/derivative",None),const(derivative)))}
     functions["closure.induction-catalog"]=function([],{"op":"unique","value":map_(observed_sources,"source",record(
         mechanism=get(observed,"/mechanism"),contract=get(observed,"/contract"),
@@ -186,10 +193,23 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
     # records, not from any generated expression, tolerance or claimed score.
     functions["closure.induce-program"] = function(["row"],require(and_(
         compare("eq",get(var("row"),"/kernel"),const("native.program")),
-        compare("eq",get(var("row"),"/contract/effects"),const([]))),
-        {"op":"mechanism.induce","evidence":get(invocation_inputs,"/evidence"),
-            "mechanism":get(var("row"),"/program/nativeInduction"),"derivative":const(derivative),
-            "contract":get(var("row"),"/contract")}, "pure-owned-observed-mechanism-induction"))
+        compare("eq",get(var("row"),"/contract/effects"),const([]))),bind([
+            ("mechanism",get(var("row"),"/program/nativeInduction")),
+            ("checkpoints",get(invocation_inputs,"/inductionCheckpoints",{})),
+            ("declarations",{"op":"filter","value":observed_sources,"itemName":"source",
+                "body":compare("eq",get(observed,"/mechanism"),var("mechanism"))}),
+            ("measurementRoots",concat(map_(var("declarations"),"source",get(source,"/root")),
+                flat(map_(var("declarations"),"source",branch(
+                    compare("eq",get(observed,"/schema"),const("asterion.mechanism-measurement-plan/1")),
+                    get(observed,"/sourceRoots"),const([])))))),
+            ("measurements",{"op":"filter","value":get(invocation_inputs,"/evidence"),"itemName":"source",
+                "body":compare("in",get(source,"/root"),var("measurementRoots"))}),
+        ],{"op":"mechanism.induce","evidence":var("measurements"),
+            "mechanism":var("mechanism"),"derivative":const(derivative),
+            "contract":get(var("row"),"/contract"),
+            "search":branch(compare("in",var("mechanism"),keys(var("checkpoints"))),
+                record(operation=const("finalize"),checkpoint=at(var("checkpoints"),var("mechanism"))),const(None))}),
+        "pure-owned-observed-mechanism-induction"))
     functions["closure.fit-program"] = function(["row"],bind([("program",get(var("row"),"/program"))],
         branch(compare("eq",keys(var("program")),const(["nativeFitProgram"])),bind([
             ("fit",at(call("closure.fit-catalog"),get(var("program"),"/nativeFitProgram"))),
@@ -303,6 +323,11 @@ def full_file_program(namespace, plan, operations):
         from .character_reconstruction_profile import character_profile_functions
         functions.update(character_profile_functions())
     inputs = {"op": "input", "path": ""}
+    # The durable host continuation is not a new decoder feature or a
+    # candidate-provided law. Only the exact native finalizer consumes it.
+    decoder_task = object_({"op":"filter","value":{"op":"entries","value":inputs},"itemName":"entry",
+        "body":compare("ne",at(var("entry"),const(0)),const("inductionCheckpoints"))},
+        "entry",at(var("entry"),const(0)),at(var("entry"),const(1)))
     proposal = var("proposal")
     groups = ("objects", "assertions", "relations", "mechanisms")
     identity = {"op": "identity", "namespace": var("target_namespace"), "seed": record(seed=get(inputs, "/seed"), key=var("key")), "stream": "E09-owned-record"}
@@ -319,7 +344,7 @@ def full_file_program(namespace, plan, operations):
             compare("eq",get(var("retained_voice"),"/claimsNewAcquisition"),const(False)),
             compare("eq",get(var("retained_voice"),"/currentIndependentAcceptance"),const("required")),
             compare("eq",get(var("retained_voice"),"/closure/complete"),const(True))),const(True)),const(True),"actual-retained-Character-vocal-owner-scope")),
-        ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=inputs,
+        ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=decoder_task,
             availableAssets=call("closure.catalog"), availableResources=call("closure.media-catalog"),
             fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),retainedVocalKnowledge=var("retained_voice"),
             observedMechanisms=call("closure.induction-catalog"),

@@ -1,0 +1,591 @@
+//! Owner-approved roster allocation. The signed work journal holds provisional
+//! proposals and durable intents; K07 alone owns all permanent identities.
+use super::*;
+
+fn entry_id(row:&Value)->Result<String>{label(row,"canonicalId",128)}
+fn canonical_names(row:&Value)->Result<BTreeSet<String>>{
+    let mut names=BTreeSet::from([crate::canonical_series::normalize(&label(row,"canonicalName",2048)?)?]);
+    for alias in array(row,"aliases",4096)?{
+        let text=alias.as_str().or_else(||alias["text"].as_str()).ok_or("E_TYPE: actual canonical alias")?;
+        names.insert(crate::canonical_series::normalize(text)?);
+    }Ok(names)
+}
+fn endpoint_matches(endpoint:&Value,row:&Value,authority:&Value)->Result<bool>{
+    if endpoint["kind"]=="pinned-correspondence"{
+        return Ok(endpoint["namespace"]==authority["namespace"]&&(endpoint["id"]==row["object"]||endpoint["id"]==row["canonicalId"]));
+    }
+    let text=match endpoint["kind"].as_str(){
+        Some("local-source-mention")=>endpoint["anchor"]["literal"].as_str(),
+        Some("exact-literal"|"pinned-typed-value")=>endpoint["value"].as_str(),
+        _=>None};
+    if let Some(text)=text{Ok(canonical_names(row)?.contains(&crate::canonical_series::normalize(text)?))}else{Ok(false)}
+}
+fn series_member(row:&Value,series:&str)->bool{
+    row["series_code"]==series||row["relationships"].as_array().is_some_and(|links|links.iter().any(|link|
+        link["target"]["canonicalNamespace"]=="SE"&&link["target"]["canonicalId"]==series))
+}
+fn actual_entry(session:&NativeSession,code:&str,id:&str,b:&mut Budget<'_>)->Result<Value>{
+    let result=crate::canonical_catalog::query(&session.source.reader,&json!({"revision":session.source.revision(),"canonicalNamespace":code,"mode":"get","canonicalId":id}),&session.lease(),session.now,b)?;
+    let entries=array(&result,"entries",1)?;let row=entries.first().ok_or("E_UNAVAILABLE: actual approved canonical identity")?;
+    if row["lifecycle"]=="retired"||entry_id(row)?!=id{return Err("E_STALE: approved canonical identity retired or changed".into());}Ok(row.clone())
+}
+fn evidence(rows:&Value)->Result<Vec<String>>{
+    let mut pins=BTreeSet::new();
+    for row in rows.as_array().ok_or("E_EVIDENCE: actual source assertions")?{
+        if row["contested"]!=true{pins.insert(pin(row,"sourceSha256")?);}
+    }
+    if pins.is_empty()||pins.len()>256{return Err("E_EVIDENCE: bounded non-contested original source pins required".into());}
+    Ok(pins.into_iter().collect())
+}
+fn approved_entry(row:&Value,choice:&Value)->Result<Value>{
+    let mode=label(choice,"mode",32)?;
+    if mode=="existing"{
+        let id=label(choice,"canonicalId",128)?;
+        let matches=row["canonicalMatches"]["entries"].as_array().ok_or("E_EVIDENCE: actual K07 lookup alternatives")?;
+        let matched=matches.iter().find(|r|r["canonicalId"]==id&&r["lifecycle"]!="retired").ok_or("E_SCOPE: chosen CH not in actual reviewed canonical alternatives")?;
+        Ok(json!({"mode":"existing","canonicalId":id,"entryDigest":matched["entryDigest"],"object":matched["object"]}))
+    }else if mode=="new"{
+        let matches=row["canonicalMatches"]["entries"].as_array().ok_or("E_EVIDENCE: actual K07 lookup alternatives")?;
+        // A same-name distinct identity needs an explicit owner decision, not
+        // an automatic duplicate. K07 remains responsible for allocation.
+        if !matches.is_empty()&&choice["distinctFromMatches"]!=true{return Err("E_AMBIGUOUS: resolve existing CH alternatives or explicitly confirm distinct identity".into());}
+        Ok(json!({"mode":"new","distinctFromMatches":!matches.is_empty()}))
+    }else{Err("E_TYPE: Character identity choice".into())}
+}
+fn reviewed_portrait(row:&Value,choice:&Value,identity:&Value,now:u64)->Result<Value>{
+    let portraits=array(row,"portraits",4096)?;
+    let explicit=choice["portraitSha256"].as_str();
+    if let Some(hash)=explicit{Digest::from_str(hash)?;}
+    let compatible=|p:&Value|{
+        let witness=&p["nativeIdentityWitness"];let source=&p["source"];
+        p["identityVerified"]==true&&witness["identityVerified"]==true&&witness["canonicalWrite"]==false&&
+        witness["originalSha256"]==source["sha256"]&&witness["source"]==source["resource"]&&
+        source["notBefore"].as_u64().is_some_and(|n|n<=now)&&source["expires"].as_u64().is_some_and(|n|n>now)&&
+        source["purposes"].as_array().is_some_and(|v|v.iter().any(|p|p=="research"))&&
+        match identity["mode"].as_str(){
+            Some("existing")=>witness["verificationKind"]=="independent-canonical-Character"&&witness["identity"]==identity["canonicalId"],
+            Some("new")=>witness["verificationKind"]=="provisional-independent-reference"&&witness["provisionalCandidate"]==row["key"]&&
+                witness["canonicalCharacterUsed"]==false&&witness["identity"].is_null(),
+            _=>false
+        }
+    };
+    let selected=if let Some(hash)=explicit{
+        Some(portraits.iter().find(|p|p["source"]["sha256"]==hash).ok_or("E_SCOPE: selected portrait is not in the reviewed proposal")?)
+    }else{None};
+    // Native recognition and owner visual inspection are separate.
+    // Never auto-select a compatible original which the owner did not
+    // explicitly review. The attestation is an owner decision, not a
+    // claim that the runtime can observe a person's visual attention.
+    let inspection=&choice["portraitInspection"];
+    let inspected=selected.is_some_and(|p|
+        inspection["state"]=="owner-attested-original-preview"&&inspection["sha256"]==p["source"]["sha256"]&&
+        inspection["receipt"]==p["receipt"]&&inspection["resource"]==p["source"]["resource"]);
+    if !inspection.is_null()&&!inspected{return Err("E_STALE: owner portrait inspection must bind the exact selected original and retained receipt".into());}
+    if let Some(p)=selected.filter(|p|inspected&&compatible(p)){
+        return Ok(json!({"state":"native-identity-verified","sha256":pin(&p["source"],"sha256")?,
+            "witnessDigest":operative::digest("research-reviewed-portrait-witness",&p["nativeIdentityWitness"])?,
+            "receipt":p["receipt"],"ownerInspection":inspection,"independentlyAdmitted":false}));
+    }
+    // Owner inclusion is distinct from visual verification. Acknowledging a
+    // missing or unresolved portrait never upgrades the portrait's evidence.
+    if choice["acknowledgeUnverifiedPortrait"]!=true{
+        return Err("E_EVIDENCE: reviewed identity has no compatible verified portrait; explicitly acknowledge unresolved or unavailable visual evidence".into());
+    }
+    Ok(json!({"state":if selected.is_some()||!portraits.is_empty(){"unverified"}else{"unavailable"},
+        "sha256":selected.map(|p|p["source"]["sha256"].clone()),"ownerAcknowledged":true,
+        "witnessDigest":null,"ownerInspection":if inspected{inspection.clone()}else{Value::Null},"independentlyAdmitted":false}))
+}
+fn external_receipt_body(s:&Value,receipt:&Value)->Result<Value>{
+    let pending=&s["admission"]["pending"];
+    let request=&pending["externalRequest"];
+    if s["phase"]!="admitting"||request["contract"]!="asterion.nexus-corpus/1"||s["admission"]["submission"].as_str().is_none(){
+        return Err("E_STATE: no exact signed owner external canonical intent".into());
+    }
+    let mutation=&request["mutation"];
+    let state=label(receipt,"state",32)?;
+    if !matches!(state.as_str(),"pending"|"committed"|"unchanged"|"conflict"|"rejected")||
+        receipt["idempotencyKey"]!=mutation["idempotencyKey"]{
+        return Err("E_INTEGRITY: authority receipt does not answer the exact pending mutation".into());
+    }
+    pin(receipt,"mutationDigest")?;
+    if matches!(state.as_str(),"committed"|"unchanged"){
+        if receipt["previousRevision"]!=mutation["expectedRevision"]||receipt["atomic"]!=true||
+            receipt["duplicateDetectionPerformed"]!=true||receipt["relationshipsResolved"]!=true{
+            return Err("E_INTEGRITY: authoritative transaction result incomplete".into());
+        }
+        label(receipt,"revision",4096)?;label(receipt,"receiptId",4096)?;
+        let effects=array(receipt,"effects",1)?;
+        let effect=effects.first().ok_or("E_INTEGRITY: authoritative allocation result missing")?;
+        if effect["canonicalNamespace"]!=pending["action"]["canonicalNamespace"]{
+            return Err("E_INTEGRITY: external authority allocated another canonical namespace".into());
+        }
+        label(effect,"canonicalId",128)?;label(effect,"entryRevision",4096)?;
+    }
+    Ok(json!({"run":s["id"],"scope":s["scope"],"producer":s["owner"],"revision":s["baseline"],
+        "submission":s["admission"]["submission"],"nativeNamespace":pending["externalNamespace"],"requestDigest":operative::digest("research-external-canonical-request",request)?,
+        "providerPackage":request["providerPackage"],"providerSigner":request["providerSigner"],
+        "canonicalAuthority":mutation["canonicalAuthority"],"authorityEpoch":mutation["authorityEpoch"],"receipt":receipt}))
+}
+fn external_entry(taxonomy:&NativeSession,pending:&Value,authority:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let request=&pending["externalRequest"];let mutation=&request["mutation"];
+    let receipt=&pending["externalReceipt"]["body"]["receipt"];
+    if !matches!(receipt["state"].as_str(),Some("committed"|"unchanged")){return Ok(None);}
+    if authority["mode"]!="external-authority"||authority["completeSnapshot"]!=true||
+        authority["revision"]!=receipt["revision"]{return Ok(None);}
+    for field in ["providerPackage","providerSigner"]{
+        if authority[field]!=request[field]{return Err("E_AUTHORITY: refreshed mirror provider changed".into());}
+    }
+    for field in ["canonicalAuthority","authorityEpoch"]{
+        if authority[field]!=mutation[field]{return Err("E_AUTHORITY: refreshed mirror authority changed".into());}
+    }
+    let effect=array(receipt,"effects",1)?.first().ok_or("E_INTEGRITY: exact external effect")?;
+    let code=label(effect,"canonicalNamespace",8)?;let id=label(effect,"canonicalId",128)?;
+    let row=actual_entry(taxonomy,&code,&id,b)?;
+    let source=&row["sourceRecord"];
+    if source["revision"]!=effect["entryRevision"]||source["canonicalNamespace"]!=code||source["canonicalId"]!=id{
+        return Err("E_INTEGRITY: refreshed authoritative entry does not bind transaction effect".into());
+    }
+    let action=&pending["action"];let entry=&action["entry"];
+    let expected=crate::canonical_series::normalize(&label(entry,"canonicalName",2048)?)?;
+    let actual=crate::canonical_series::normalize(&label(&row,"canonicalName",2048)?)?;
+    if expected!=actual{return Err("E_CONFLICT: authority entry name differs from owner-reviewed identity".into());}
+    let names=canonical_names(&row)?;
+    for alias in array(entry,"aliases",4096)?{
+        let text=alias.as_str().or_else(||alias["text"].as_str()).ok_or("E_TYPE: approved alias")?;
+        if !names.contains(&crate::canonical_series::normalize(text)?){return Err("E_CONFLICT: authoritative entry omitted reviewed alias".into());}
+    }
+    if code=="SE"{
+        let parent=action["parentId"].as_str().unwrap_or(&id);
+        if row["franchise"]!=parent{return Err("E_CONFLICT: actual SE placement differs from approved franchise".into());}
+        // An unchanged result can mean that the authority found a duplicate.
+        // Do not turn a reviewed new identity into an unreviewed existing one.
+        if receipt["state"]=="unchanged"&&source["payload"]["researchProvenance"]!=entry["researchProvenance"]{
+            return Err("E_CONFLICT: unchanged SE lacks the exact reviewed creation provenance".into());
+        }
+    }else if code=="CH"{
+        let series=label(entry,"series_code",128)?;
+        if !series_member(&row,&series){return Err("E_CONFLICT: actual CH placement differs from approved SE".into());}
+        let links=array(&row,"relationships",4096)?;
+        for required in array(entry,"relationships",4096)?{
+            if !links.iter().any(|link|link==required){return Err("E_CONFLICT: authoritative CH relationship differs from approval".into());}
+        }
+        if source["payload"]["researchProvenance"]!=entry["researchProvenance"]{
+            return Err("E_CONFLICT: external authority omitted exact research provenance; retain transaction for reconciliation".into());
+        }
+    }else{return Err("E_AUTHORITY: research cannot allocate this namespace".into());}
+    Ok(Some(row))
+}
+// Immutable selection identity is deliberately separate from volatile
+// resource handles, grant expiry and provider authorization receipts.
+fn construction_binding(original:&Value)->Result<Value>{
+    let s=&original["source"];let resource=&s["resource"];
+    for field in ["namespace","revision","object"]{operative::field(resource,field)?;}
+    Ok(json!({"sha256":s["sha256"],"bytes":s["bytes"],"mime":s["mime"],"modality":original["media"],
+        "groups":s["groups"],"researchReceipt":original["receipt"],"namespace":resource["namespace"],
+        "revision":resource["revision"],"object":resource["object"]}))
+}
+fn construction_sources(s:&Value,bindings:&Value,b:&mut Budget<'_>)->Result<(serde_json::Map<String,Value>,BTreeSet<String>)>{
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let mut sources=serde_json::Map::new();let mut missing=BTreeSet::new();
+    for(root,binding)in bindings.as_object().ok_or("E_INTEGRITY: exact approved source bindings required")?{
+        b.branch()?;
+        if !binding.is_null(){
+            if let Some(original)=array(s,"acquired",4096)?.iter().find(|row|row["source"]["sha256"]==*root&&row["receipt"]==binding["researchReceipt"]){
+                if construction_binding(original)?!=*binding{return Err("E_INTEGRITY: original grant renewal substituted frozen source identity".into());}
+                let source=&original["source"];
+                if source["purposes"].as_array().is_some_and(|a|a.iter().any(|p|p=="construct_owned_file"))&&
+                    source["groups"].as_array().is_some_and(|a|!a.is_empty())&&source["notBefore"].as_u64().is_some_and(|n|n<=now)&&
+                    source["expires"].as_u64().is_some_and(|n|n>now){
+                    sources.insert(root.clone(),json!({"kind":"original-media","modality":original["media"],"resource":source["resource"],
+                        "sha256":source["sha256"],"bytes":source["bytes"],"mime":source["mime"],"purposes":source["purposes"],"groups":source["groups"],
+                        "rightsReceipt":source["rightsReceipt"],"notBefore":source["notBefore"],"expires":source["expires"],"researchReceipt":original["receipt"]}));
+                    continue;
+                }
+            }
+        }
+        missing.insert(root.clone());
+    }
+    Ok((sources,missing))
+}
+impl NativeSession{
+    pub(super) fn research_canonical_preflight(&self,c:&Value,s:&Value,proof:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if self.embedded_library.is_some()||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true||
+            s["phase"]!="admitting"{return Err("E_PERMISSION: actual external canonical research host required".into());}
+        let pending=&s["admission"]["pending"];
+        if pending["externalNamespace"]!=c["taxonomy"]["namespace"]||pending["externalRequest"]["contract"]!="asterion.nexus-corpus/1"||
+            pending["externalRequest"]["mutation"]["ownerContext"]!=s["admission"]["submission"]{
+            return Err("E_AUTHORITY: no exact authorized external canonical intent".into());
+        }
+        let body=json!({"run":s["id"],"scope":s["scope"],"sequence":s["sequence"],"submission":s["admission"]["submission"],
+            "nativeNamespace":pending["externalNamespace"],"requestDigest":operative::digest("research-external-canonical-request",&pending["externalRequest"])?});
+        b.charge(6_400_000,0)?;
+        let digest=operative::digest("nexus-research-canonical-preflight",&body)?;
+        let verified=if proof.is_null(){false}else{
+            verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-canonical-preflight",&body,proof)?;
+            true
+        };
+        let result=json!({"body":body,"digest":digest,"issuer":c["hostIssuer"],"verifiedHostKey":verified});
+        b.output(&result)?;Ok(result)
+    }
+    pub(super) fn research_canonical_digest(&self,c:&Value,s:&Value,receipt:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if self.embedded_library.is_some()||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true{
+            return Err("E_PERMISSION: authenticated external canonical host and frozen owner submission required".into());
+        }
+        let body=external_receipt_body(s,receipt)?;
+        if body["nativeNamespace"]!=c["taxonomy"]["namespace"]{return Err("E_AUTHORITY: external canonical receipt belongs to a different K07".into());}
+        b.charge(crate::native_program::value_bytes(&body,b.limits.memory_bytes,0)?.saturating_mul(4),0)?;
+        let result=json!({"body":body,"digest":operative::digest("nexus-research-canonical-receipt",&body)?,
+            "issuer":c["hostIssuer"],"signatureRequired":true});
+        b.output(&result)?;Ok(result)
+    }
+    pub(super) fn research_canonical_handoff(&self,c:&Value,s:&mut Value,handoff:&Value,b:&mut Budget<'_>)->Result<()>{
+        let expected=self.research_canonical_digest(c,s,&handoff["body"]["receipt"],b)?;
+        if expected["body"]!=handoff["body"]{return Err("E_INTEGRITY: external receipt exact intent binding".into());}
+        b.charge(6_400_000,0)?;
+        verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-canonical-receipt",&handoff["body"],&handoff["proof"])?;
+        let pending=&mut s["admission"]["pending"];
+        let previous=&pending["externalReceipt"];
+        if !previous.is_null()&&previous["body"]["receipt"]["state"]!="pending"{
+            if previous!=handoff{return Err("E_CONFLICT: terminal authoritative transaction receipt already retained".into());}
+            return Ok(());
+        }
+        pending["externalReceipt"]=handoff.clone();
+        let state=handoff["body"]["receipt"]["state"].clone();
+        s["admission"]["blocked"]=json!({"state":if matches!(state.as_str(),Some("committed"|"unchanged")){"external-snapshot-reconciliation-required"}else{"external-canonical-unresolved"},
+            "externalState":state,"externalRevision":handoff["body"]["receipt"]["revision"],"localCanonicalWrite":false});
+        Ok(())
+    }
+    pub(super) fn research_choose_placement(&self,c:&Value,s:&mut Value,choice:&Value,b:&mut Budget<'_>)->Result<()>{
+        let mode=label(choice,"mode",32)?;
+        let proposal=&s["proposal"]["placement"];
+        let placement=match mode.as_str(){
+            "existing"=>{
+                let id=label(choice,"canonicalId",128)?;
+                if s["objective"]["mode"]=="update-characters"&&s["objective"]["seriesScope"]!=id{return Err("E_SCOPE: update must preserve the exact selected series".into());}
+                if s["objective"]["mode"]!="update-characters"&&!proposal["canonicalMatches"]["entries"].as_array().is_some_and(|a|a.iter().any(|r|r["canonicalId"]==id)){
+                    return Err("E_SCOPE: exact reviewed SE alternative required".into());
+                }
+                let actual=self.research_catalog(c,"SE","get",&id,b)?;
+                let row=array(&actual,"entries",1)?.first().ok_or("E_UNAVAILABLE: actual SE")?;
+                if row["lifecycle"]=="retired"{return Err("E_PERMISSION: retired SE".into());}
+                json!({"mode":mode,"canonicalId":id,"entryDigest":row["entryDigest"],"object":row["object"],"name":row["canonicalName"]})
+            },
+            "new-root"|"new-child"=>{
+                if s["objective"]["mode"]!="add-series"{return Err("E_PERMISSION: update cannot allocate another SE".into());}
+                let name=label(choice,"name",2048)?;
+                if !proposal["names"].as_array().is_some_and(|a|a.iter().any(|v|v==&name)){return Err("E_SCOPE: owner must select an actual investigated series name".into());}
+                let pins=evidence(&s["proposal"]["sourceAssertions"])?;
+                let mut aliases=BTreeSet::new();
+                // Only owner-selected, source-supported aliases are admitted.
+                // Discovery alternatives are not automatically synonyms.
+                for alias in choice["aliases"].as_array().into_iter().flatten(){
+                    let alias=alias.as_str().ok_or("E_TYPE: selected series alias")?;
+                    if !proposal["names"].as_array().is_some_and(|a|a.iter().any(|v|v==alias)){return Err("E_EVIDENCE: selected alias outside investigated names".into());}
+                    if alias!=name{aliases.insert(alias.to_owned());}
+                }
+                let distinct=choice["distinctFromMatches"]==true;
+                if proposal["canonicalMatches"]["entries"].as_array().is_some_and(|v|!v.is_empty())&&!distinct{return Err("E_AMBIGUOUS: existing SE alternatives require explicit distinct-identity confirmation".into());}
+                let parent=if mode=="new-child"{
+                    let id=label(choice,"parentId",128)?;
+                    let actual=self.research_catalog(c,"SE","get",&id,b)?;
+                    let row=array(&actual,"entries",1)?.first().ok_or("E_UNAVAILABLE: actual franchise root")?;
+                    if row["franchise"]!=id||row["lifecycle"]=="retired"{return Err("E_RELATION: active franchise root required".into());}
+                    // Require a reviewed explicit source relationship. A title
+                    // match alone does not establish a franchise relationship.
+                    let relation=choice["relation"].as_u64().and_then(|i|proposal["relations"].as_array()?.get(i as usize))
+                        .ok_or("E_EVIDENCE: owner must choose an investigated relationship")?;
+                    if relation["contested"]==true||!matches!(relation["role"].as_str(),Some("franchise"|"parent"|"sequel"|"prequel"|"adaptation"|"spinOff")){
+                        return Err("E_EVIDENCE: explicit supported series relation required".into());
+                    }
+                    let mut supported=false;
+                    for side in ["subject","object"]{
+                        if endpoint_matches(&relation[side],row,&c["taxonomy"])?{supported=true;}
+                        // A relationship may identify an existing child of
+                        // this franchise; retain the exact child-to-root link.
+                        for related in proposal["relatedCanonicalMatches"]["entries"].as_array().into_iter().flatten(){
+                            if related["franchise"]==id&&related["lifecycle"]!="retired"&&endpoint_matches(&relation[side],related,&c["taxonomy"])?{
+                                supported=true;
+                            }
+                        }
+                    }
+                    if !supported{return Err("E_EVIDENCE: selected franchise is not grounded by either endpoint of the investigated relation".into());}
+                    json!({"canonicalId":id,"entryDigest":row["entryDigest"],"relation":relation})
+                }else{Value::Null};
+                json!({"mode":mode,"name":name,"aliases":aliases,"parent":parent,"evidence":pins,"distinctFromMatches":distinct})
+            },_=>return Err("E_TYPE: series placement choice".into()),
+        };
+        s["placementDecision"]=placement;Ok(())
+    }
+    pub(super) fn research_frozen_decisions(&self,_c:&Value,s:&Value,b:&mut Budget<'_>)->Result<Vec<Value>>{
+        let mut decisions=Vec::new();let mut chosen=BTreeSet::new();
+        if s["staleSelections"].as_array().is_some_and(|a|!a.is_empty()){
+            return Err("E_STALE: owner must revisit changed roster evidence before submission".into());
+        }
+        let current=array(&s["proposal"],"candidates",4096)?;
+        for (key,decision) in s["decisions"].as_object().ok_or("E_INTEGRITY: owner decisions")?{
+            if matches!(decision.as_str(),Some("include"|"exclude"))&&!current.iter().any(|r|r["key"]==*key){
+                return Err("E_STALE: reviewed candidate absent from current proposal".into());
+            }
+        }
+        for row in current{
+            b.branch()?;
+            let key=label(row,"key",64)?;
+            let decision=s["decisions"].get(&key).and_then(Value::as_str).unwrap_or("undecided");
+            if matches!(decision,"include"|"exclude")&&s["decisionBindings"][&key]!=operative::digest("native-research-reviewed-candidate",row)?{
+                return Err("E_STALE: owner review does not bind current candidate evidence".into());
+            }
+            let mut identity=if decision=="include"{
+                let default=json!({"mode":"new"});
+                let choice=s["identityChoices"].get(&key).unwrap_or(&default);
+                let actual=approved_entry(row,choice)?;
+                if actual["mode"]=="existing"&&!chosen.insert(entry_id(&actual)?){return Err("E_IDENTITY: duplicate approved canonical CH".into());}
+                evidence(&row["evidence"])?;
+                actual
+            }else{Value::Null};
+            if decision=="include"{
+                let default=json!({});
+                let choice=s["identityChoices"].get(&key).unwrap_or(&default);
+                let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+                identity["portraitReview"]=reviewed_portrait(row,choice,&identity,now)?;
+            }
+            decisions.push(json!({"key":key,"candidate":row,"decision":decision,"identityChoice":identity}));
+        }
+        Ok(decisions)
+    }
+    pub(super) fn research_admit(&self,c:&Value,_work:&Work,s:&mut Value,b:&mut Budget<'_>,_cancel:&Arc<AtomicBool>)->Result<()>{
+        if c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true||!matches!(s["phase"].as_str(),Some("approved"|"admitting"|"admitted")){
+            return Err("E_PERMISSION: final owner submission and separate K07 admission grant required".into());
+        }
+        if s["phase"]=="admitted"{return Ok(());}
+        let body=s["submission"]["body"].clone();
+        let submission=verify_statement(&self.trust,self.source.namespace(),"native-research-owner-submission",&body,&s["submission"]["proof"])?;
+        if body["ownerAuthorized"]!=true||body["scope"]!=s["scope"]||body["run"]!=s["id"]||body["revision"]!=s["baseline"]||body["taxonomy"]!=c["taxonomy"]{
+            return Err("E_AUTHORITY: frozen roster submission scope".into());
+        }
+        if s["admission"].is_null(){s["admission"]=json!({"submission":submission,"series":null,"characters":{},"pending":null,"canonicalWrite":false,"constructionQueue":null});}
+        s["phase"]=json!("admitting");
+        let (mut taxonomy,_memory)=self.collection_taxonomy(c,None,true,b)?;
+        let namespace=NamespaceId::from_str(taxonomy.source.namespace())?;
+        if !taxonomy.edit||taxonomy.signing.is_none()||taxonomy.output_only{return Err("E_PERMISSION: actual K07 signing owner required".into());}
+        let current=taxonomy.source.revision().to_owned();
+        let profile=taxonomy.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 profile")?.object;
+        let root=taxonomy.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: actual K07 profile record")?;
+        let authority=&root["payload"]["data"]["taxonomy"]["externalAuthority"];
+        if !authority.is_null()&&self.embedded_library.is_some(){return Err("E_AUTHORITY: embedded mode cannot delegate canonical allocations".into());}
+        if !s["admission"]["pending"].is_null(){
+            let pending=s["admission"]["pending"].clone();
+            let action=&pending["action"];
+            let object_id=label(action,"object",128)?;
+            let code=label(action,"canonicalNamespace",8)?;
+            if !pending["externalRequest"].is_null(){
+                if pending["externalReceipt"].is_null(){return Ok(());}
+                let expected=external_receipt_body(s,&pending["externalReceipt"]["body"]["receipt"])?;
+                if expected!=pending["externalReceipt"]["body"]{return Err("E_INTEGRITY: retained external receipt changed".into());}
+                verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-canonical-receipt",&expected,&pending["externalReceipt"]["proof"])?;
+                let Some(row)=external_entry(&taxonomy,&pending,authority,b)?else{return Ok(());};
+                if code=="SE"{s["admission"]["series"]=row;}
+                else{let key=label(&pending,"candidate",64)?;object(&mut s["admission"],"characters")?.insert(key,row);}
+                if s["admission"]["externalTransactions"].is_null(){s["admission"]["externalTransactions"]=json!([]);}
+                append(&mut s["admission"],"externalTransactions",json!({"request":pending["externalRequest"],"receipt":pending["externalReceipt"],
+                    "reconciledMirrorRevision":current,"externalRevision":authority["revision"],"canonicalNamespace":code,"localCanonicalWrite":false}))?;
+                s["admission"]["externalCanonicalWrite"]=json!(true);
+                s["admission"]["pending"]=Value::Null;s["admission"]["blocked"]=Value::Null;
+                return Ok(());
+            }
+            // The partner alone allocates CH/SE identifiers. Never use a
+            // locally minted prospective object as recovery evidence for it.
+            let recovered=if authority.is_null(){taxonomy.source.record("objects",&object_id,b)?}else{None};
+            let mut wrote=false;
+            let row=if let Some(row)=recovered{
+                // Crash recovery verifies exact staged object and owner
+                // provenance through the actual signed index, never a guess.
+                let id=if code=="SE"{label(&row["payload"],"series_code",128)?}else{label(&row["payload"],"canonicalId",128)?};
+                if row["payload"]["provenance"]["intent"]!=action["intent"]||row["payload"]["provenance"]["evidence"]!=action["evidence"]{
+                    return Err("E_INTEGRITY: staged canonical identity differs from approved effect".into());
+                }
+                let actual=actual_entry(&taxonomy,&code,&id,b)?;
+                if actual["object"]!=object_id{return Err("E_INTEGRITY: recovered canonical index object".into());}
+                wrote=true;actual
+            }else{
+                if pending["expectedRevision"]!=current{return Err("E_REBASE_REQUIRED: K07 changed before approved allocation; no identity allocated".into());}
+                let previous=b.limits.memory_bytes;
+                let result=taxonomy.maintain_canonical_inner(&current,action,b);b.limits.memory_bytes=previous;
+                let result=result?;
+                if result["published"]!=true{
+                    if result["status"]=="external-canonical-required"{
+                        if authority.is_null()||result["namespace"]!=taxonomy.source.namespace()||
+                            result["externalCanonical"]["mutation"]["ownerContext"]!=submission{
+                            return Err("E_INTEGRITY: external authority request differs from signed research owner intent".into());
+                        }
+                        s["admission"]["pending"]["externalNamespace"]=result["namespace"].clone();
+                        s["admission"]["pending"]["externalRequest"]=result["externalCanonical"].clone();
+                        s["admission"]["pending"]["externalReceipt"]=Value::Null;
+                    }
+                    s["admission"]["blocked"]=result;
+                    return Ok(());
+                }
+                if result["canonicalMaintenance"]["object"]!=object_id{return Err("E_INTEGRITY: K07 publication did not create staged object".into());}
+                let id=label(&result["canonicalMaintenance"],"canonicalId",128)?;
+                // The exact committed object is rechecked on the next step
+                // if the canonical session requires reopening.
+                if result["sessionState"]=="reopen-required"{return Ok(());}
+                wrote=true;actual_entry(&taxonomy,&code,&id,b)?
+            };
+            if wrote{s["admission"]["canonicalWrite"]=json!(true);}
+            if code=="SE"{s["admission"]["series"]=row;}
+            else{let key=label(&pending,"candidate",64)?;object(&mut s["admission"],"characters")?.insert(key,row);}
+            s["admission"]["pending"]=Value::Null;
+            s["admission"]["blocked"]=Value::Null;
+            return Ok(());
+        }
+        if s["admission"]["series"].is_null(){
+            let placement=&body["placement"];
+            if placement["mode"]=="existing"{
+                let row=actual_entry(&taxonomy,"SE",&label(placement,"canonicalId",128)?,b)?;
+                if row["entryDigest"]!=placement["entryDigest"]{return Err("E_STALE: reviewed SE changed before admission".into());}
+                s["admission"]["series"]=row;return Ok(());
+            }
+            if placement["mode"]=="new-child"{
+                let p=&placement["parent"];let parent=actual_entry(&taxonomy,"SE",&label(p,"canonicalId",128)?,b)?;
+                if parent["entryDigest"]!=p["entryDigest"]||parent["franchise"]!=parent["canonicalId"]{return Err("E_STALE: reviewed franchise authority changed".into());}
+            }
+            let mut action=json!({"operation":"add","canonicalNamespace":"SE","object":SemanticId::mint(namespace)?.to_string(),
+                "entry":{"canonicalName":placement["name"],"aliases":placement["aliases"],"researchProvenance":{"submission":submission,"placement":placement}},
+                "intent":format!("Owner-approved research submission {submission}: series placement"),
+                "contextId":submission,"evidence":placement["evidence"],"allowAmbiguousAliases":placement["distinctFromMatches"]});
+            if placement["mode"]=="new-child"{action["parentId"]=placement["parent"]["canonicalId"].clone();}
+            s["admission"]["pending"]=json!({"expectedRevision":current,"action":action,"candidate":null});
+            return Ok(());
+        }
+        let series=entry_id(&s["admission"]["series"])?;
+        for decision in array(&body,"decisions",4096)?{
+            b.branch()?;
+            if decision["decision"]!="include"{continue;}
+            let key=label(decision,"key",64)?;
+            if s["admission"]["characters"].get(&key).is_some(){continue;}
+            let choice=&decision["identityChoice"];let candidate=&decision["candidate"];
+            if choice["mode"]=="existing"{
+                let actual=actual_entry(&taxonomy,"CH",&entry_id(choice)?,b)?;
+                if actual["entryDigest"]!=choice["entryDigest"]||!series_member(&actual,&series){
+                    return Err("E_STALE: reviewed CH changed or belongs to a different canonical series; preserve its existing identity".into());
+                }
+                object(&mut s["admission"],"characters")?.insert(key,actual);return Ok(());
+            }
+            if choice["mode"]!="new"{return Err("E_AUTHORITY: frozen Character identity choice absent".into());}
+            let definitions=crate::canonical_catalog::query(&taxonomy.source.reader,&json!({"revision":current,"mode":"namespaces","name":"CH"}),&taxonomy.lease(),taxonomy.now,b)?;
+            let definition=array(&definitions,"entries",1)?.first().ok_or("E_INCOMPLETE: actual CH definition")?;
+            let mut links=Vec::new();
+            if let Some(roles)=definition["definition"]["relationships"].as_object(){
+                for(role,rule)in roles{
+                    if rule["targetKinds"].as_array().is_some_and(|v|v.iter().any(|k|k=="series"))&&rule["minimum"].as_u64().unwrap_or(0)>0&&rule["maximum"].as_u64().unwrap_or(0)>0{
+                        links.push(json!({"role":role,"target":{"canonicalNamespace":"SE","canonicalId":series}}));
+                    }
+                }
+            }
+            let mut pins=evidence(&candidate["evidence"])?;
+            // Only a native verified portrait may be treated as an identity
+            // source, and construction permission is still separate.
+            let visual=&choice["portraitReview"];
+            if visual["state"]=="native-identity-verified"{
+                let hash=pin(visual,"sha256")?;
+                let portrait=array(candidate,"portraits",4096)?.iter().find(|p|p["source"]["sha256"]==hash&&p["receipt"]==visual["receipt"])
+                    .ok_or("E_INTEGRITY: approved portrait missing")?;
+                if portrait["nativeIdentityWitness"]["verificationKind"]!="provisional-independent-reference"||
+                    portrait["nativeIdentityWitness"]["provisionalCandidate"]!=candidate["key"]||
+                    operative::digest("research-reviewed-portrait-witness",&portrait["nativeIdentityWitness"])?!=visual["witnessDigest"]{
+                    return Err("E_INTEGRITY: portrait does not bind the newly approved identity".into());
+                }
+                if !pins.contains(&hash){pins.push(hash);}
+            }else if !matches!(visual["state"].as_str(),Some("unverified"|"unavailable"))||visual["ownerAcknowledged"]!=true{
+                return Err("E_AUTHORITY: frozen visual-evidence review required".into());
+            }
+            if pins.len()>256{return Err("E_RESOURCE: approved original evidence extent".into());}
+            let action=json!({"operation":"add","canonicalNamespace":"CH","object":SemanticId::mint(namespace)?.to_string(),
+                "entry":{"canonicalName":candidate["name"],"aliases":candidate["aliases"],"locale":body["objective"]["locale"],"scope":series,
+                    "series_code":series,"character":null,"associationStatus":"unassociated","attributes":{},"relationships":links,
+                    "status":"owner-approved-identity","researchProvenance":{"submission":submission,"candidate":key,"identityConfidence":candidate["identityConfidence"],
+                        "classification":candidate["classification"],"continuity":candidate["continuity"],"affiliations":candidate["affiliations"],"portraitReview":visual,
+                        "transformations":candidate["transformations"],"unresolved":candidate["unresolved"]}},
+                "intent":format!("Owner-approved research submission {submission}: {key}"),"contextId":submission,"evidence":pins,
+                "allowAmbiguousAliases":choice["distinctFromMatches"]});
+            s["admission"]["pending"]=json!({"expectedRevision":current,"action":action,"candidate":key});
+            return Ok(());
+        }
+        let rows=s["admission"]["characters"].as_object().ok_or("E_INTEGRITY: approved CH allocations")?.values().cloned().collect::<Vec<_>>();
+        let mut identities=BTreeSet::new();for row in &rows{if !identities.insert(entry_id(row)?){return Err("E_IDENTITY: duplicate approved construction identity".into());}}
+        let wanted=rows.iter().flat_map(|row|row["evidence"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect::<BTreeSet<_>>();
+        let mut bindings=serde_json::Map::new();
+        for root in wanted{
+            b.branch()?;
+            if let Some(original)=array(s,"acquired",4096)?.iter().find(|row|row["source"]["sha256"]==root){
+                bindings.insert(root.to_owned(),construction_binding(original)?);
+            }else{bindings.insert(root.to_owned(),Value::Null);}
+        }
+        let bindings=Value::Object(bindings);
+        let(original_sources,missing)=construction_sources(s,&bindings,b)?;
+        let queue=json!({"protocol":"asterion.research-approved-construction/1","producer":s["owner"],"revision":s["baseline"],"run":s["id"],
+            "submission":submission,"taxonomy":{"namespace":taxonomy.source.namespace(),"revision":taxonomy.source.revision()},
+            "series":series,"identities":identities,"sourceBindings":bindings,"originalSources":original_sources,"missingConstructionGrants":missing,"ownerAuthorized":true,"independentlyAdmitted":false});
+        s["admission"]["constructionQueue"]=sign(self.signing.as_ref().ok_or("E_AUTHORITY: research queue owner")?,"native-research-construction-queue",&queue,b)?;
+        s["constructionQueueRenewalRequired"]=json!(false);
+        s["phase"]=json!("admitted");Ok(())
+    }
+    // A grant refresh is not a new identity selection, canonical allocation
+    // or owner submission. Preserve the signed queue byte-for-byte; collection
+    // consumes this separately signed delta only for that exact queue digest.
+    pub(super) fn research_renew_construction_queue(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>)->Result<()>{
+        if s["phase"]!="admitted"||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true{
+            return Err("E_PERMISSION: renewal requires previously admitted owner-approved queue".into());
+        }
+        let queue=&s["admission"]["constructionQueue"];
+        let body=&queue["body"];
+        let digest=verify_statement(&self.trust,self.source.namespace(),"native-research-construction-queue",body,&queue["proof"])?;
+        if body["run"]!=s["id"]||body["producer"]!=s["owner"]||body["revision"]!=s["baseline"]||
+            body["submission"]!=s["admission"]["submission"]||body["ownerAuthorized"]!=true{
+            return Err("E_INTEGRITY: renewal queue does not bind the retained owner submission".into());
+        }
+        let (sources,missing)=construction_sources(s,&body["sourceBindings"],b)?;
+        let renewal=json!({"protocol":"asterion.research-construction-renewal/1","queueDigest":digest,"submission":body["submission"],
+            "producer":body["producer"],"revision":body["revision"],"run":body["run"],"taxonomy":body["taxonomy"],
+            "identities":body["identities"],"originalSources":sources,"missingConstructionGrants":missing,"ownerAuthorized":true});
+        s["admission"]["constructionGrantRenewal"]=sign(self.signing.as_ref().ok_or("E_AUTHORITY: research queue renewal owner")?,
+            "native-research-construction-renewal",&renewal,b)?;
+        s["constructionQueueRenewalRequired"]=json!(false);Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn pending_external()->Value{
+        json!({"phase":"admitting","id":"research-1","scope":"scope","owner":"owner","baseline":"revision",
+            "admission":{"submission":"submission","pending":{"externalNamespace":"K07",
+                "action":{"canonicalNamespace":"CH"},"externalRequest":{"contract":"asterion.nexus-corpus/1",
+                    "providerPackage":"provider","providerSigner":"signer","mutation":{"idempotencyKey":"intent-1",
+                    "expectedRevision":"authority-1","canonicalAuthority":"owner","authorityEpoch":"epoch","ownerContext":"submission"}}}}})
+    }
+    fn committed_receipt()->Value{
+        json!({"state":"committed","idempotencyKey":"intent-1","mutationDigest":"a".repeat(64),
+            "previousRevision":"authority-1","revision":"authority-2","receiptId":"receipt-1",
+            "atomic":true,"duplicateDetectionPerformed":true,"relationshipsResolved":true,
+            "effects":[{"canonicalNamespace":"CH","canonicalId":"CH000001","entryRevision":"entry-2"}]})
+    }
+    #[test]
+    fn external_research_receipt_binds_exact_owner_intent_and_namespace(){
+        let state=pending_external();let receipt=committed_receipt();
+        let body=external_receipt_body(&state,&receipt).unwrap();
+        assert_eq!(body["submission"],"submission");
+        assert_eq!(body["nativeNamespace"],"K07");
+        assert_eq!(body["receipt"],receipt);
+        let mut wrong=receipt.clone();wrong["idempotencyKey"]=json!("another-intent");
+        assert!(external_receipt_body(&state,&wrong).is_err());
+        let mut wrong=receipt.clone();wrong["effects"][0]["canonicalNamespace"]=json!("SE");
+        assert!(external_receipt_body(&state,&wrong).is_err());
+        let mut wrong=receipt.clone();wrong["previousRevision"]=json!("another-revision");
+        assert!(external_receipt_body(&state,&wrong).is_err());
+        let mut wrong=receipt.clone();wrong["relationshipsResolved"]=json!(false);
+        assert!(external_receipt_body(&state,&wrong).is_err());
+        let mut wrong=receipt;wrong["effects"]=json!([]);
+        assert!(external_receipt_body(&state,&wrong).is_err());
+    }
+}
