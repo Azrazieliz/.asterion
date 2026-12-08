@@ -374,7 +374,8 @@ def d06_artwork_trial(action_object, *, knowledge, instruction, seed, extent, re
                             "truthKey": "D06Image"}}}},
             "truth": {"D06Image": {"extent": list(extent), "regions": deepcopy(regions)},
                       "worked": {"D06": numerical_references("D06")},
-                      "D06Pins": deepcopy(independent_pins or {}), "D06Contact": [0], "D06Occlusion": [1, 0]}}
+                      "D06Pins": deepcopy(independent_pins or {}),
+                      "D06Scope": visual_source_scope(independent_pins, require_knowledge=True), "D06Contact": [0], "D06Occlusion": [1, 0]}}
 
 
 def numerical_instruments(identity, *, selectors, tolerances, export_policy,
@@ -391,7 +392,9 @@ def numerical_instruments(identity, *, selectors, tolerances, export_policy,
 
 def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
                     local_patch, shared_patch, failing_patch, failure_code,
-                    initial_a_context, initial_b_context, local_b_context, seed, search):
+                    initial_a_context, initial_b_context, local_b_context, seed, search,
+                    render_producer, render_extent, render_maximum_bytes, render_regions,
+                    controlled_paths, changed_paths, solution_indices, system_objects):
     """Actual local, shared, rejected and historical Theme publication sequence.
 
     All patches are independently authored against the real signed file.
@@ -419,6 +422,39 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
         return step(identity, role, "nativeCommitPatch", hostBinding="publish", patchId=ref(staged, "/patchId"))
     def construct(identity, version, context):
         return theme_construct_step(identity, version, context, seed, search)
+    phases = ("initial", "local", "shared", "historical")
+    if (not isinstance(render_regions, dict) or set(render_regions) != set(phases)
+            or any(not isinstance(regions, dict) or set(regions) != {"a", "b"}
+                   or not all(regions.values()) for regions in render_regions.values())
+            or not isinstance(solution_indices, dict) or set(solution_indices) != set(phases)
+            or any(not isinstance(indices, list) or len(indices) != 2 or any(type(i) is not int or i < 0 for i in indices)
+                   for indices in solution_indices.values())
+            or not isinstance(system_objects, dict) or set(system_objects) != {"a", "b"}
+            or any(not isinstance(v, str) or not v for v in system_objects.values())
+            or not controlled_paths):
+        fail("D27 requires actual complete version studies, independently registered regions and selected systems")
+    truth = {"worked": {"D27": numerical_references("D27")},
+             "D27Versions": {"a": version_a, "b": version_b}, "D27Systems": deepcopy(system_objects)}
+    policies = {}
+    def studies(phase, role, a_context, b_context):
+        sides = [{"version": v, "context": deepcopy(c), "solutionIndex": i}
+                 for v, c, i in zip((version_a, version_b), (a_context, b_context), solution_indices[phase])]
+        outputs = [(phase + "-a", "/artifacts/0"), (phase + "-b", "/artifacts/1")]
+        for side in ("a", "b"):
+            identity = phase + "-" + side
+            key = "D27-" + identity
+            truth[key] = {"extent": list(render_extent), "regions": deepcopy(render_regions[phase][side])}
+            policies[identity] = {"artifact": identity, "reader": reader(render_extent, render_maximum_bytes), "truthKey": key}
+        return [step("study-" + phase, role, "derivativeInvoke", operation="theme.study",
+            inputs={"title": "D27 " + phase + " complete version realization", "sides": sides,
+                "controlledPaths": deepcopy(controlled_paths), "changedPaths": deepcopy(changed_paths),
+                "seed": seed, "maximumBranches": positive(search["maximumBranches"]),
+                "maximumSolutions": positive(search["maximumSolutions"]),
+                "maximumFrontierStates": positive(search["maximumFrontierStates"]),
+                "instruction": "Realize both actual resolved Theme versions", "producer": deepcopy(render_producer)},
+            artifacts=outputs),
+            query("system-" + phase + "-a", role, system_objects["a"]),
+            query("system-" + phase + "-b", role, system_objects["b"])]
     steps = [resolve("initial-a", "theme", version_a), resolve("initial-b", "theme", version_b),
              construct("initial-scene-a", version_a, initial_a_context),
              construct("initial-scene-b", version_b, initial_b_context),
@@ -427,10 +463,12 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
              {"id": "reopen-local", "kind": "reopen", "file": "theme"},
              resolve("local-a", "theme", version_a), resolve("local-b", "theme", version_b),
              construct("local-scene-b", version_b, local_b_context),
+             *studies("local", "theme", initial_a_context, local_b_context),
              stage_patch("stage-shared", "theme", patch(shared_patch, ref("publish-local", "/revision"))),
              commit("publish-shared", "theme", "stage-shared"),
              {"id": "reopen-shared", "kind": "reopen", "file": "theme"},
              resolve("shared-a", "theme", version_a), resolve("shared-b", "theme", version_b),
+             *studies("shared", "theme", initial_a_context, local_b_context),
              step("history", "theme", "history"),
              resolve("failure-initial-a", "theme-failure", version_a),
              resolve("failure-initial-b", "theme-failure", version_b)]
@@ -439,11 +477,12 @@ def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
     steps.extend([rejected, resolve("failure-final-a", "theme-failure", version_a),
                   resolve("failure-final-b", "theme-failure", version_b),
                   {"id": "reopen-old", "kind": "reopen", "file": "historical"},
-                  resolve("historic-a", "historical", version_a), resolve("historic-b", "historical", version_b)])
-    experiment = recipe(steps, ["theme-failure", "historical"])
+                  resolve("historic-a", "historical", version_a), resolve("historic-b", "historical", version_b),
+                  *studies("historical", "historical", initial_a_context, initial_b_context)])
+    experiment = recipe(steps, ["theme-failure", "historical", "visual"])
     experiment["publicationRecovery"] = {"schema": "asterion.theme-publication-recovery/1", "role": "theme"}
-    return {"fixture": "D27", "request": {"experiments": {"candidate": experiment}},
-            "truth": {"worked": {"D27": numerical_references("D27")}}}
+    return {"fixture": "D27", "request": {"experiments": {"candidate": experiment},
+            "visualImageObservations": {"candidate": policies}}, "truth": truth}
 
 
 def theme_publication_capability():
@@ -487,7 +526,7 @@ def relative_different(left, right):
 
 
 def d27_instruments(*, ratio_path, interval_path, focal_path, stable_paths, focal_rule,
-                    export_policy, max_input_bytes, maximum_elements, maximum_checks):
+                    origin_paths, render_extent, render_regions, export_policy, max_input_bytes, maximum_elements, maximum_checks):
     """Compare actual resolved versions across guarded publications and reopen.
 
     Paths are relative to the signed theme.resolve result, with independently
@@ -519,6 +558,34 @@ def d27_instruments(*, ratio_path, interval_path, focal_path, stable_paths, foca
             relative_equal(p("failure-initial-b"), p("failure-final-b"))], **args),
         exact_measure("D27/historical_versions", "/native_state/steps", [
             relative_equal(p("initial-a"), p("historic-a")), relative_equal(p("initial-b"), p("historic-b"))], **args)]
+    phases = ("initial", "local", "shared", "historical")
+    if set(render_regions) != set(phases) or not origin_paths:
+        fail("D27 needs exact actual rendered versions and distinct rule origins")
+    complete, selected_systems, image_checks, origins = [], [], [], []
+    for phase in phases:
+        stem = "historic" if phase == "historical" else phase
+        for side in ("a", "b"):
+            root = p(stem + "-" + side)
+            complete.extend([eq(root + "/state", "resolved"),
+                truth_check(root + "/version", "/D27Versions/" + side)])
+            selected_systems.extend([
+                truth_check("/system-" + phase + "-" + side + "/result/records/0/id", "/D27Systems/" + side),
+                eq("/system-" + phase + "-" + side + "/result/records/0/type", "theme:system")])
+            for path, expected in origin_paths.items():
+                if not isinstance(path, str) or not path.startswith("/origins/"):
+                    fail("D27 must inspect distinct actual shared/local origin records")
+                if side not in expected:
+                    fail("D27 origin truth must separately bind both complete versions")
+                origins.append(eq(root + path, expected[side]))
+            image = "/images/" + phase + "-" + side
+            image_checks.extend([eq(image + "/extent", list(render_extent)), eq(image + "/mediaType", "image/png")])
+            for region in render_regions[phase][side]:
+                image_checks.append(eq(image + "/regions/" + name(region).replace("~", "~0").replace("/", "~1") +
+                    "/paletteCriterionMet", True))
+    result.extend([
+        exact_measure("D27/two_complete_resolved_versions", "/native_state/steps", complete, **args),
+        exact_measure("D27/actual_system_inspection", "/native_state/steps", selected_systems + origins, **args),
+        exact_measure("D27/affected_version_imagery", "/independentVisual", image_checks, **args)])
     worked = compile_worked_fixture("D27",
         selectors={"initial_local_light_ratios": [component("values", result_path("initial-a", "/result"+ratio_path)),
                                                   component("values", result_path("initial-b", "/result"+ratio_path))],
@@ -709,6 +776,9 @@ def d06_instruments(*, contact_components, occlusion_components, extent, selecto
     checks.extend([eq("/receiverTrainingRequired", False), eq("/canonicalMutation", False)])
     return [
         exact_measure("D06/three_native_knowledge_calls", root, checks, **args),
+        exact_measure("D06/no_methodology_grant", result_path("start"), [
+            truth_check("/capturedSourceProfiles", "/D06Scope/sourceProfiles", "exact-set"),
+            truth_check("/capturedEntry", "/D06Scope/entry")], **args),
         numeric_witness("D06/contact_repair", components=contact_components, truth="/D06Contact", tolerance=.003, **n_args),
         numeric_witness("D06/occlusion_repair", components=occlusion_components, truth="/D06Occlusion", tolerance=0, **n_args),
         exact_measure("D06/mark_raster", "/independentVisual/images/flat", [
@@ -966,3 +1036,67 @@ def radiometric_instruments(*, samples, extent, export_policy, max_input_bytes, 
             exact_measure("E02/independent_physical_png", "/independentVisual/images/flat", [
                 eq("/extent", list(extent)), eq("/extentMatches", True), eq("/mediaType", "image/png")], **args),
             exact_measure("E02/immutable_receiver", "/native_state", [eq("/receiverUnchanged", True)], **args)]
+
+
+def visual_source_scope(pins, *, require_knowledge):
+    """Freeze real signed source scopes, including the actual admitted entry.
+
+    This is a fixture-specific scope, not a restriction on general Artwork.
+    The independent owner supplies exact source and entry pins.
+    """
+    if not isinstance(pins, dict) or not isinstance(pins.get("sourceProfiles"), list) or not isinstance(pins.get("entry"), dict):
+        fail("An independent visual authority trial needs its actual captured source and entry pins")
+    rows = pins["sourceProfiles"]
+    if not rows or any(not isinstance(row, dict) or set(row) != {"namespace", "revision", "profile"}
+            or not isinstance(row["namespace"], str) or not isinstance(row["revision"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", row["revision"]) for row in rows):
+        fail("Visual source authority must be an exact pinned manifest allocation")
+    profiles = {row["profile"] for row in rows}
+    required = {"E01", "K01", "K03", "K04"} if require_knowledge else {"E01"}
+    if not required <= profiles or "K02" in profiles:
+        fail("This ordinary visual fixture requires its independent Knowledge scope without a Methodology grant")
+    if len({(row["namespace"], row["revision"]) for row in rows}) != len(rows):
+        fail("Visual source pins cannot repeat")
+    if pins["entry"].get("namespace") is None or pins["entry"].get("revision") is None or pins["entry"].get("operation") is None:
+        fail("Visual fixture must address its actual acquired native entry")
+    return {"sourceProfiles": deepcopy(rows), "entry": deepcopy(pins["entry"])}
+
+
+def d24_scope(trial, pins, *, export_policy, max_input_bytes, maximum_elements, require_knowledge):
+    """Bind the no-compulsory-3D observation to actual native task admission."""
+    if trial.get("fixture") != "D24":
+        fail("The direct flat-art scope belongs to the actual D24 fixture")
+    result = deepcopy(trial)
+    result["truth"]["D24Scope"] = visual_source_scope(pins, require_knowledge=require_knowledge)
+    descriptor = exact_measure("D24/no_3d_dependency", "", [
+        truth_check(result_path("start", "/capturedSourceProfiles"), "/D24Scope/sourceProfiles", "exact-set"),
+        truth_check(result_path("start", "/capturedEntry"), "/D24Scope/entry"),
+        eq(result_path("start", "/capturedInputScope/spatialInputPresent"), False),
+        eq(result_path("output", "/records/0/payload/native2D"), True)],
+        export_policy=export_policy, max_input_bytes=max_input_bytes, maximum_elements=maximum_elements)
+    return result, descriptor
+
+
+def factorial_visual_trials(action_object, *, base_inputs, factor_levels, maximum_cells,
+                            extent, regions_by_cell, limits, maximum_bytes, include_spatial=False,
+                            immutable=("visual", "character", "theme", "style")):
+    """Materialize the complete independent intervention allocation as real recipes.
+
+    No native operation is executed by this constructor; every future cell
+    contains its own recoverable signed action and actual conventional reader.
+    """
+    cells = factorial_visual_cells(base_inputs, factor_levels, maximum_cells=maximum_cells, include_spatial=include_spatial)
+    if not isinstance(regions_by_cell, list) or len(regions_by_cell) != len(cells):
+        fail("Every independently allocated factorial cell needs its actual region evidence policy")
+    trials = []
+    for index, cell in enumerate(cells):
+        if [cell["inputs"].get("width"), cell["inputs"].get("height")] != list(extent):
+            fail("Factorial cell changed the fixed complete canvas")
+        experiment = task_steps(action_object, cell["inputs"], limits)
+        experiment["immutableReceivers"] = list(immutable)
+        trials.append({"fixture": None, "request": {"experiments": {"candidate": experiment},
+            "visualImageObservations": {"candidate": {"flat": {"artifact": "produced",
+                "reader": reader(extent, maximum_bytes), "truthKey": "FactorialImage"}}}},
+            "truth": {"FactorialImage": {"extent": list(extent), "regions": deepcopy(regions_by_cell[index])},
+                "FactorialCell": {"index": index, "levels": cell["levels"], "cellCount": len(cells)}}})
+    return trials

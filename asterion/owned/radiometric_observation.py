@@ -153,7 +153,7 @@ def observe_radiometry(outcome, policies, truth, budget):
                         valid_variances = 0
                         for j, count in enumerate(counts):
                             budget.charge(work=7)
-                            if type(count) is not int or not 1 <= count <= cap:
+                            if type(count) is not int or not 2 <= count <= cap:
                                 fail("Actual sensor count is outside its completed sample extent")
                             minimum, maximum = min(minimum, count), max(maximum, count)
                             for c in range(3):
@@ -172,7 +172,7 @@ def observe_radiometry(outcome, policies, truth, budget):
                         summaries.append({"artifact": key, "sha256": artifact["sha256"],
                             "origin": [x, y], "extent": [w, h], "minimumSamples": minimum,
                             "maximumSamples": maximum, "pixelsWithVariance": valid_variances,
-                            "transportComplete": transport.get("complete") is True,
+                            "transportComplete": transport.get("complete") is True and transport.get("samplingComplete") is True,
                             "depthLimitedPaths": transport.get("depthLimitedPaths"),
                             "finiteDepthBiasPresent": transport.get("finiteDepthBiasPresent")})
                     retained.claim([seen, origins, rectangles, samples, summaries])
