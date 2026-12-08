@@ -53,8 +53,37 @@ fn actual_observation(data:&Value,source:&Value,producer:&Value,receipt:&Value,r
         "state":"unresolved","feature":[],"visibleFamilies":{},"canonicalWrite":false});
     if data["interpretationState"]!="grounded-interpretation"||data["ownedDefault"]["revision"].as_str().is_none_or(str::is_empty){return Ok(out);}
     let subjects=array(data,"subjects",4096)?;let regions=array(data,"regionSubjects",4096)?;
-    if subjects.len()!=1||regions.len()!=1{return Ok(out);}
-    let subject=&regions[0];let group=&subjects[0];let region=subject["region"].as_u64().ok_or("E_EVIDENCE: actual E08 region index")?;
+    if subjects.len()==1&&regions.len()==1{
+        return observe_region(data,source,&subjects[0],&regions[0],out,b);
+    }
+    // Preserve actual local grounded regions from a multi-subject original.
+    // These are comparison candidates, not an attribution of a name to the
+    // whole image. Ambiguous grouping or missing local masks remains explicit.
+    let mut local=Vec::new();let mut seen=BTreeSet::new();let mut bytes=0u64;
+    for subject in regions{
+        b.branch()?;
+        let region=subject["region"].as_u64().ok_or("E_EVIDENCE: actual E08 region index")?;
+        if !seen.insert(region){return Err("E_INTEGRITY: duplicate E08 local region identity".into());}
+        let mut matching=subjects.iter().filter(|group|group["regions"]==json!([region])&&group["members"]==json!([subject]));
+        let Some(group)=matching.next()else{continue;};
+        if matching.next().is_some(){continue;}
+        let observed=observe_region(data,source,group,subject,out.clone(),b)?;
+        if observed["state"]!="single-grounded-subject"{continue;}
+        bytes=bytes.checked_add(crate::native_program::value_bytes(&observed,b.limits.memory_bytes,0)?)
+            .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: exact grounded portrait region frontier")?;
+        local.push(observed);
+    }
+    if !local.is_empty(){
+        out["state"]=json!("multiple-grounded-subjects");
+        out["regionObservations"]=json!(local);
+        out["groundedRegionCount"]=json!(local.len());
+        out["actualRegionCount"]=json!(regions.len());
+        out["regionCoverageComplete"]=json!(local.len()==regions.len());
+    }
+    Ok(out)
+}
+fn observe_region(data:&Value,source:&Value,group:&Value,subject:&Value,mut out:Value,b:&mut Budget<'_>)->Result<Value>{
+    let region=subject["region"].as_u64().ok_or("E_EVIDENCE: actual E08 region index")?;
     if group["regions"]!=json!([region])||group["members"]!=json!([subject])||subject["source"]!=source["resource"]||
         subject["canonical_write"]!=false{return Ok(out);}
     let features=&data["observations"]["features"];let shape=array(features,"shape",4)?;
@@ -84,13 +113,15 @@ fn actual_observation(data:&Value,source:&Value,producer:&Value,receipt:&Value,r
     if visible.is_empty(){return Ok(out);}
     out["state"]=json!("single-grounded-subject");out["feature"]=json!(vector);out["visibleFamilies"]=Value::Object(visible);
     out["region"]=json!(region);out["subject"]=subject["identity"].clone();
+    if group["mask"].is_null(){out["state"]=json!("unresolved");return Ok(out);}
     out["maskDigest"]=json!(operative::digest("research-original-subject-mask",&group["mask"])?);
     Ok(out)
 }
 
 impl NativeSession{
     fn research_observe_provisional(&self,c:&Value,source:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
-        if !current_source(source,self.now){return Err("E_PERMISSION: current original portrait research rights".into());}
+        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+        if !current_source(source,now){return Err("E_PERMISSION: current original portrait research rights".into());}
         let provider=&c["portraitProvider"];
         let hash=pin(source,"sha256")?;let handle=&source["resource"];
         let mut query=handle.clone();query["id"]=handle["object"].clone();query["operation"]=json!("resourceInfo");
@@ -113,7 +144,7 @@ impl NativeSession{
         actual_observation(data,source,&producer,&actual["receipt"],&digest,b)
     }
     pub(super) fn research_provisional_portrait(&self,c:&Value,s:&mut Value,plan:&Value,candidate:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<bool>{
-        let key=label(candidate,"key",64)?;
+        let key=label(candidate,"key",64)?;let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
         let acquired=array(s,"acquired",4096)?;
         let portraits=array(candidate,"portraits",4096)?;
         // One independent perception per durable step. Expired and
@@ -121,7 +152,7 @@ impl NativeSession{
         for portrait in portraits{
             b.branch()?;
             let source=&portrait["source"];
-            if !current_source(source,self.now)||original(acquired,portrait).is_none()||portrait["nativeVisualObservation"].is_object(){continue;}
+            if !current_source(source,now)||original(acquired,portrait).is_none()||portrait["nativeVisualObservation"].is_object(){continue;}
             let observation=self.research_observe_provisional(c,source,b,cancel)?;
             let row=object(s,"portraits")?.get_mut(&key).and_then(Value::as_array_mut).and_then(|v|v.iter_mut().find(|r|r["receipt"]==portrait["receipt"]&&r["source"]==*source)).ok_or("E_STALE: provisional portrait changed")?;
             row["nativeVisualObservation"]=observation;return Ok(true);
@@ -133,48 +164,54 @@ impl NativeSession{
             b.branch()?;
             let target=&portrait["source"];let observation=&portrait["nativeVisualObservation"];
             let mut reference_rows=Vec::new();
-            if current_source(target,self.now)&&observation["state"]=="single-grounded-subject"{
+            let target_regions=if observation["state"]=="single-grounded-subject"{vec![observation]}
+                else if observation["state"]=="multiple-grounded-subjects"{array(observation,"regionObservations",4096)?.iter().collect::<Vec<_>>()}
+                else{Vec::new()};
+            if current_source(target,now)&&!target_regions.is_empty(){
                 for other in array(plan,"candidates",4096)?{
                     for reference in array(other,"portraits",4096)?{
                         b.branch()?;
-                        let Some(assertion)=attribution(other,reference,target,acquired,self.now,b)?else{continue;};
+                        let Some(assertion)=attribution(other,reference,target,acquired,now,b)?else{continue;};
                         if reference["nativeVisualObservation"]["state"]!="single-grounded-subject"{continue;}
                         // Retain references into the bounded existing plan,
                         // not a second copy of every high-dimensional observation.
-                        let digest=operative::digest("research-provisional-reference",&json!({
-                            "candidate":other["key"],"targetResult":observation["resultDigest"],"source":reference["source"],
+                        for local in &target_regions{
+                        b.branch()?;let digest=operative::digest("research-provisional-reference",&json!({
+                            "candidate":other["key"],"targetResult":observation["resultDigest"],"targetRegion":local["region"],"targetMask":local["maskDigest"],"source":reference["source"],
                             "receipt":reference["receipt"],"referenceResult":reference["nativeVisualObservation"]["resultDigest"],
                             "producer":c["portraitProvider"],"attribution":assertion}))?;
-                        if reference_rows.iter().any(|(id,_,_,_)|id==&digest){continue;}
+                        if reference_rows.iter().any(|(id,_,_,_,_)|id==&digest){continue;}
                         if reference_rows.len()>=4096{return Err("E_RESOURCE_EXHAUSTED: portrait comparison reference frontier".into());}
-                        reference_rows.push((digest,other,reference,assertion));
+                        reference_rows.push((digest,other,reference,assertion,*local));
+                        }
                     }
                 }
             }
             reference_rows.sort_by(|a,b|a.0.cmp(&b.0));
             let scope=operative::digest("research-provisional-portrait-scope",&json!({"candidate":key,"target":target,
-                "observationResult":observation["resultDigest"],"references":reference_rows.iter().map(|(id,_,_,_)|id).collect::<Vec<_>>(),
+                "observationResult":observation["resultDigest"],"references":reference_rows.iter().map(|(id,_,_,_,_)|id).collect::<Vec<_>>(),
                 "attributionConflicts":candidate["portraitAttributionConflicts"],"identityConflicts":candidate["unresolved"]}))?;
             if portrait["nativeIdentityWitness"]["scope"]==scope&&portrait["nativeIdentityWitness"]["verificationKind"]=="provisional-independent-reference"{continue;}
             let mut comparisons=portrait["provisionalComparisons"].as_object().cloned().unwrap_or_default();
             // The currently applicable frontier is exact. Old comparison
             // receipts are not used after sources or attribution change.
-            comparisons.retain(|id,row|!row["comparisonReceipt"].is_null()&&reference_rows.iter().any(|(reference,_,_,_)|reference==id));
-            for (id,other,reference,assertion) in &reference_rows{
+            comparisons.retain(|id,row|!row["comparisonReceipt"].is_null()&&reference_rows.iter().any(|(reference,_,_,_,local)|reference==id&&row["targetRegion"]==local["region"]&&row["targetMaskDigest"]==local["maskDigest"]));
+            for (id,other,reference,assertion,local) in &reference_rows{
                 b.branch()?;
                 if comparisons.contains_key(id){continue;}
-                let actual=self.research_invoke_full("reason",json!({"request":{"operation":"comparePortrait","left":observation,
+                let actual=self.research_invoke_full("reason",json!({"request":{"operation":"comparePortrait","left":local,
                     "right":reference["nativeVisualObservation"]}}),b,cancel)?;
                 let comparison=&actual["result"]["plan"];
                 if comparison["schema"]!="asterion.portrait-comparison/1"||comparison["leftSource"]!=target["sha256"]||
-                    comparison["rightSource"]!=reference["source"]["sha256"]||comparison["canonicalWrite"]!=false||comparison["identityVerified"]!=false{
+                    comparison["rightSource"]!=reference["source"]["sha256"]||comparison["leftRegion"]!=local["region"]||comparison["leftMaskDigest"]!=local["maskDigest"]||
+                    comparison["canonicalWrite"]!=false||comparison["identityVerified"]!=false{
                     return Err("E_INTEGRITY: actual independent original comparison scope".into());
                 }
                 if actual["receipt"].is_null(){return Err("E_INTEGRITY: operative portrait comparison receipt missing".into());}
                 let comparison_record=json!({"comparison":comparison,"comparisonReceipt":actual["receipt"],
                     "comparisonDigest":operative::digest("research-portrait-comparison",&actual["result"])?,
                     "referenceCandidate":other["key"],"referenceSha256":reference["source"]["sha256"],
-                    "referenceReceipt":reference["receipt"],"attribution":assertion});
+                    "referenceReceipt":reference["receipt"],"targetRegion":local["region"],"targetMaskDigest":local["maskDigest"],"attribution":assertion});
                 b.charge(crate::native_program::value_bytes(&comparison_record,b.limits.memory_bytes,0)?,0)?;
                 comparisons.insert(id.clone(),comparison_record);
                 let row=object(s,"portraits")?.get_mut(&key).and_then(Value::as_array_mut).and_then(|v|v.iter_mut().find(|r|r["receipt"]==portrait["receipt"]&&r["source"]==*target)).ok_or("E_STALE: provisional portrait changed")?;
@@ -182,11 +219,19 @@ impl NativeSession{
                 row["nativeIdentityWitness"]=Value::Null;
                 return Ok(true);
             }
+            // Compare each actual local subject against the full independent
+            // reference frontier, retaining distinct support and contrary
+            // evidence. A group image can contribute region-scoped evidence
+            // without becoming an independently verified individual portrait.
+            let mut region_witnesses=Vec::new();
+            for local in &target_regions{
+            b.branch()?;
             let mut same_count=0u64;let mut groups=BTreeSet::new();let mut lineages=BTreeSet::new();
             let mut conflicts=Vec::new();let mut unsupported=Vec::new();let mut minimum=None;let mut calibration_revision=None;
             let mut supporting=Vec::new();
-            for (id,other,reference,assertion) in &reference_rows{
+            for (id,other,reference,assertion,compared_region) in &reference_rows{
                 b.branch()?;
+                if compared_region["region"]!=local["region"]||compared_region["maskDigest"]!=local["maskDigest"]{continue;}
                 let row=comparisons.get(id).ok_or("E_INTEGRITY: required portrait comparison missing")?;let compared=&row["comparison"];
                 let same_candidate=other["key"]==key;
                 let state=compared["state"].as_str().unwrap_or("unresolved");
@@ -209,15 +254,28 @@ impl NativeSession{
                     }
                 }else if state!="distinct-under-calibrated-scope"{unsupported.push(json!({"reference":id,"candidate":other["key"],"state":state}));}
             }
+            let supported=minimum.is_some_and(|n|same_count>=n)&&conflicts.is_empty()&&unsupported.is_empty();
+            region_witnesses.push(json!({"region":local["region"],"subject":local["subject"],"maskDigest":local["maskDigest"],
+                "calibrationRevision":calibration_revision,"requiredIndependentWorks":minimum,"supportingReferences":supporting,
+                "independentWorks":same_count,"conflicts":conflicts,"unresolvedComparisons":unsupported,"supported":supported}));
+            }
             let identity_conflict=candidate["unresolved"].as_array().is_some_and(|rows|rows.iter().any(|r|matches!(r["role"].as_str(),Some("identity"|"alias"))));
             let attribution_conflict=candidate["portraitAttributionConflicts"].as_array().is_some_and(|r|!r.is_empty());
-            let verified=minimum.is_some_and(|n|same_count>=n)&&conflicts.is_empty()&&unsupported.is_empty()&&!identity_conflict&&!attribution_conflict;
+            let supported=region_witnesses.iter().filter(|w|w["supported"]==true).collect::<Vec<_>>();
+            let unique_region=supported.len()==1&&!identity_conflict&&!attribution_conflict&&
+                region_witnesses.iter().all(|w|w["supported"]==true||
+                    (w["conflicts"].as_array().is_some_and(|v|!v.is_empty())&&w["unresolvedComparisons"].as_array().is_some_and(Vec::is_empty)));
+            let verified=observation["state"]=="single-grounded-subject"&&unique_region;
+            let single=if region_witnesses.len()==1{region_witnesses[0].clone()}else{Value::Null};
+            let region_conflicts=region_witnesses.iter().any(|w|w["conflicts"].as_array().is_some_and(|v|!v.is_empty()));
+            let selected_region=if unique_region{(*supported[0]).clone()}else{Value::Null};
             let witness=json!({"schema":"asterion.research-portrait-witness/1","verificationKind":"provisional-independent-reference",
                 "scope":scope,"provisionalCandidate":key,"originalSha256":target["sha256"],"source":target["resource"],"provider":c["portraitProvider"],
-                "perception":observation,"calibrationRevision":calibration_revision,"requiredIndependentWorks":minimum,"supportingReferences":supporting,
-                "independentWorks":same_count,"conflicts":conflicts,"unresolvedComparisons":unsupported,"identityConflict":identity_conflict,
+                "perception":observation,"calibrationRevision":single["calibrationRevision"],"requiredIndependentWorks":single["requiredIndependentWorks"],"supportingReferences":single["supportingReferences"],
+                "independentWorks":single["independentWorks"].as_u64().unwrap_or(0),"conflicts":single["conflicts"],"unresolvedComparisons":single["unresolvedComparisons"],"identityConflict":identity_conflict,
+                "regionWitnesses":region_witnesses,"selectedRegionEvidence":selected_region,"wholeOriginalIsIndividualPortrait":observation["state"]=="single-grounded-subject",
                 "attributionConflict":attribution_conflict,"identityVerified":verified,"identity":null,"canonicalWrite":false,
-                "state":if verified{"verified-under-independent-reference-scope"}else if !conflicts.is_empty()||identity_conflict||attribution_conflict{"conflicting-evidence"}else{"unresolved-independent-reference-evidence"},
+                "state":if verified{"verified-under-independent-reference-scope"}else if unique_region{"supported-region-not-individual-portrait"}else if region_conflicts||identity_conflict||attribution_conflict{"conflicting-evidence"}else{"unresolved-independent-reference-evidence"},
                 "generalIdentityAcceptance":false,"canonicalCharacterUsed":false});
             let row=object(s,"portraits")?.get_mut(&key).and_then(Value::as_array_mut).and_then(|v|v.iter_mut().find(|r|r["receipt"]==portrait["receipt"]&&r["source"]==*target)).ok_or("E_STALE: provisional portrait changed")?;
             row["provisionalComparisons"]=Value::Object(comparisons);row["nativeIdentityWitness"]=witness;row["identityVerified"]=json!(verified);
