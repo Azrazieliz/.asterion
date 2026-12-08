@@ -308,7 +308,11 @@ public:
         // Slice submissions to bound cancellation latency. Each output element
         // is independent; a partial result is never published as a full tensor.
         uint64_t deadline=checked_add(nanos(),r.timeout_ns);
-        const uint64_t total=fast?matrix.tiles:r.output.count;
+        const bool fused=r.stage==AST_UPDATE&&r.operation==AST_ADAMW&&r.argument==3;
+        if(fused&&(r.params[19]==0||uint64_t(r.params[19])*3!=r.output.count||r.input_count!=4||
+            r.inputs[0].count!=r.params[19]||r.inputs[1].count!=r.params[19]||r.inputs[2].count!=r.params[19]||r.inputs[3].count!=r.params[19]))
+            throw Failure(AST_INVALID,"fused optimizer extent");
+        const uint64_t total=fast?matrix.tiles:(fused?r.params[19]:r.output.count);
         const uint64_t ordinary_work=matrix.logical_work?matrix.logical_work:r.maximum_work;
         if(!fast&&ordinary_work>r.maximum_work)throw Failure(AST_LIMIT,"ordinary matrix arithmetic exceeds grant");
         uint32_t max_elements=fast?std::min<uint32_t>(props.limits.maxComputeWorkGroupCount[0],32):std::min<uint64_t>(uint64_t(props.limits.maxComputeWorkGroupCount[0])*64,65536);
@@ -328,7 +332,7 @@ public:
             // Allocate declared work across the exact submitted output range.
             // A cancellation before the fence cannot erase a queued slice.
             if(fast)receipt.submitted_work+=matrix.tile_work*tile[1];
-            else {const uint64_t quotient=ordinary_work/r.output.count,remainder=ordinary_work%r.output.count;
+            else {const uint64_t quotient=ordinary_work/total,remainder=ordinary_work%total;
                 receipt.submitted_work+=quotient*tile[1]+(base<remainder?std::min<uint64_t>(tile[1],remainder-base):0);}
             for(;;){auto status=vkWaitForFences(device,1,&fence,VK_TRUE,1000000);if(status==VK_SUCCESS){busy=false;completed(nanos());break;}if(status!=VK_TIMEOUT)vkcheck(status,"vkWaitForFences");cancelled(r);if(nanos()>deadline)throw Failure(AST_LIMIT,"Vulkan submitted slice pending; result withheld");}
             receipt.execute_ns+=nanos()-begin_ns;
@@ -337,7 +341,7 @@ public:
         std::memcpy(r.destination,buffers[6].mapped,size_t(r.output.count*4));receipt.transfer_bytes+=r.output.count*4;receipt.download_ns=nanos()-begin_ns;receipt.allocated_bytes=allocated();
         receipt.device_vendor=props.vendorID;receipt.device_id=props.deviceID;receipt.driver_version=props.driverVersion;
         static const char hex[]="0123456789abcdef";for(uint32_t i=0;i<VK_UUID_SIZE;++i){receipt.backend_build[2*i]=hex[props.pipelineCacheUUID[i]>>4];receipt.backend_build[2*i+1]=hex[props.pipelineCacheUUID[i]&15];}
-        const char*path=fast?(matrix.padded?"|coop-fp32-padded":(matrix.mode==0?"|coop-fp32-nn":matrix.mode==1?"|coop-fp32-nt":"|coop-fp32-tn")):"|ordinary-fp32";
+        const char*path=fast?(matrix.padded?"|coop-fp32-padded":(matrix.mode==0?"|coop-fp32-nn":matrix.mode==1?"|coop-fp32-nt":"|coop-fp32-tn")):(fused?"|fused-adamw-fp32":"|ordinary-fp32");
         std::strncpy(receipt.backend_build+32,path,sizeof(receipt.backend_build)-33);
     }
     int read(void*bytes,uint64_t capacity,uint64_t*written){if(!device||!cache)return AST_UNAVAILABLE;size_t n=0;vkcheck(vkGetPipelineCacheData(device,cache,&n,nullptr),"vkGetPipelineCacheData");*written=n;if(!bytes)return AST_OK;if(n>capacity)return AST_LIMIT;vkcheck(vkGetPipelineCacheData(device,cache,&n,bytes),"vkGetPipelineCacheData");*written=n;return AST_OK;}

@@ -121,7 +121,7 @@ impl State {
         "uploadNanoseconds":v.upload_ns,"executeNanoseconds":v.execute_ns,"downloadNanoseconds":v.download_ns,"referenceNanoseconds":v.reference_ns,
         "observedDriverBuffersPeakBytes":v.peak_bytes,"vendorInternalMemoryIncluded":false,"processRssPeakBytes":v.process_rss_peak,"minimumObservedAvailableMemoryBytes":v.minimum_available,"transferBytes":v.transfer_bytes,"cacheHits":v.cache_hits,
         "actualDevice":v.actual_device,"maximumObservedThermalStatus":v.maximum_thermal,"qualifiedCallsWithoutRepeatedOracle":v.qualified_calls,"lastIndependentQualification":v.last_qualification,"rejectedComparisons":v.rejected,"maximumAbsoluteError":v.maximum_absolute,"maximumRelativeError":v.maximum_relative,"diagnostic":v.diagnostic,"actualKernelVariants":v.kernels})).collect::<Vec<_>>();
-        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":"accepted-explicit-FP16-matrix-adjoints-only","qnnOptimizer":false,"referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,
+        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":"accepted-explicit-FP16-matrix-adjoints-only","qnnOptimizer":false,"optimizerPublication":"exact-f64-moments-and-correctly-rounded-f32-master; FP32-device-proposal-compared","referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,
             "heterogeneousScheduler":{"pairAttempts":self.overlap.attempts,"completedPairs":self.overlap.completed_pairs,
             "observedSubmissionWindowOverlaps":self.overlap.observed_windows,"submissionWindowOverlapNanoseconds":self.overlap.window_ns,
             "pairedHostWallNanoseconds":self.overlap.wall_ns,"shapeCostEntries":self.costs.len(),
@@ -545,48 +545,54 @@ pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value
 /// against independently computed f64 updates. Persist exact native moments and
 /// exactly rounded f32 master weights regardless of the FP32 proposal.
 pub(crate) fn adamw(values:&mut [f32],first:&mut[f64],second:&mut[f64],gradient:&[f64],coefficients:[f64;9],b:&mut Budget,c:&AtomicBool)->Result<bool>{
-    let Some(rule)=b.acceleration.rules.get("adamw/update").cloned()else{return Ok(false)};let n=values.len();if first.len()!=n||second.len()!=n||gradient.len()!=n{return Err("E_MODEL: actual optimizer slot extent".into());}
-    if first.iter().chain(second.iter()).chain(gradient).chain(&coefficients).any(|v|!(*v as f32).is_finite()){if rule.required{return Err("E_NUMERIC: required device optimizer state exceeds selected finite precision".into());}return Ok(false);}
-    let baseline=b.live_bytes;let result=(||{b.reserve((n as u64).checked_mul(64).ok_or("E_LIMIT: independent optimizer comparison buffers")?)?;
+    let Some(rule)=b.acceleration.rules.get("adamw/update").cloned()else{return Ok(false)};
+    let n=values.len();if n==0||first.len()!=n||second.len()!=n||gradient.len()!=n{return Err("E_MODEL: actual optimizer slot extent".into());}
+    if first.iter().chain(second.iter()).chain(gradient).chain(&coefficients).any(|v|!(*v as f32).is_finite()){
+        if rule.required{return Err("E_NUMERIC: required device optimizer state exceeds selected finite precision".into());}return Ok(false);
+    }
+    let baseline=b.live_bytes;
+    let result=(||{
+        b.reserve((n as u64).checked_mul(64).ok_or("E_LIMIT: fused independent optimizer comparison buffers")?)?;
         let input=Tensor::new(vec![n],values.to_vec())?;let grad=Tensor::new(vec![n],gradient.iter().map(|x|finite_cast(*x)).collect::<Result<Vec<_>>>()?)?;
-        let m=Tensor::new(vec![n],first.iter().map(|x|finite_cast(*x)).collect::<Result<Vec<_>>>()?)?;let v=Tensor::new(vec![n],second.iter().map(|x|finite_cast(*x)).collect::<Result<Vec<_>>>()?)?;
+        let m=Tensor::new(vec![n],first.iter().map(|x|finite_cast(*x)).collect::<Result<Vec<_>>>()?)?;
+        let v=Tensor::new(vec![n],second.iter().map(|x|finite_cast(*x)).collect::<Result<Vec<_>>>()?)?;
         let controls=Tensor::new(vec![9],coefficients.iter().map(|x|finite_cast(*x)).collect::<Result<Vec<_>>>()?)?;
         let args=[&input,&grad,&m,&v];let qualified_args=[&input,&grad,&m,&v,&controls];
-        let mut reference:Option<[Vec<f64>;3]>=None;
+        let count=n.checked_mul(3).ok_or("E_LIMIT: fused optimizer extent")?;
         let [rate,decay,beta1,beta2,epsilon,_unused,scale,c1,c2]=coefficients;
-        for route in &rule.routes{if route.backend!=1{continue;}let mut proposed=Vec::new();let mut receipts=Vec::new();let mut qualifications=Vec::new();let mut supported=true;
-            for index in 0..3{let mut target=Tensor{shape:vec![n],values:vec![0.0;n]};let mut r=request("adamw",&args,&target,&json!({}),route,2,index as u32,&rule,b,c)?;
-                for(i,x)in coefficients.iter().enumerate(){r.scalars[i]=finite_cast(*x)?;}r.destination=target.values.as_mut_ptr();r.maximum_work=(n as u64).checked_mul(32).ok_or("E_LIMIT: optimizer kernel work")?;
-                let receipt=dispatch_accounted(&r,"adamw",&args,&mut target,b,c)?;
-                if receipt.status!=0{b.acceleration.record("adamw","update",&receipt,0,None);supported=false;break;}
-                let attrs=json!({"optimizerSlot":index,"sourceStorage":["f32","f64-to-f32-nearest-even","f64-to-f32-nearest-even","f64-to-f32-nearest-even","f64-controls-to-f32-nearest-even"]});
-                qualifications.push(b.acceleration.qualified("adamw","update",&attrs,&qualified_args,&target,&receipt,&rule,&[(1,gradient),(2,first),(3,second),(4,&coefficients)]));
-                proposed.push(target);receipts.push(receipt);
+        let attrs=json!({"optimizerSlots":["parameter","first","second"],"layout":"three-contiguous-planes","sourceStorage":["f32","f64-to-f32-nearest-even","f64-to-f32-nearest-even","f64-to-f32-nearest-even","f64-controls-to-f32-nearest-even"]});
+        for route in &rule.routes{
+            if route.backend!=1{continue;}
+            let mut target=Tensor{shape:vec![3,n],values:vec![0.0;count]};
+            let mut r=request("adamw",&args,&target,&json!({}),route,2,3,&rule,b,c)?;
+            r.params[19]=u32::try_from(n)?;
+            for(i,x)in coefficients.iter().enumerate(){r.scalars[i]=finite_cast(*x)?;}
+            r.destination=target.values.as_mut_ptr();r.maximum_work=(n as u64).checked_mul(32).ok_or("E_LIMIT: fused optimizer kernel work")?;
+            let receipt=dispatch_accounted(&r,"adamw",&args,&mut target,b,c)?;
+            if receipt.status!=0{b.acceleration.record("adamw","update",&receipt,0,None);continue;}
+            // Independently compute the exact mathematical update. Even a
+            // signed qualification for FP32 cannot replace f64 master slots.
+            let started=Instant::now();let mut exact=vec![0.0f64;count];
+            for i in 0..n{if i%1024==0{b.charge(((n-i).min(1024)as u64)*32,c)?;}let g=gradient[i]*scale;
+                let f=beta1*first[i]+(1.0-beta1)*g;let s=beta2*second[i]+(1.0-beta2)*g*g;
+                exact[i]=((values[i]as f64*(1.0-rate*decay)-rate*(f/c1)/(libm::sqrt(s/c2)+epsilon))as f32)as f64;
+                exact[n+i]=f;exact[2*n+i]=s;
             }
-            if !supported{for prior in &receipts{b.acceleration.record("adamw","update",prior,0,None);}continue;}let _qualified=qualifications.iter().all(Option::is_some);let mut good=true;
-            // Even a qualified FP32 kernel cannot replace exact f64 optimizer
-            // state. Always compute the full native update before publication.
-            {
-                let start=Instant::now();if reference.is_none(){let mut refs=[vec![0.0f64;n],vec![0.0;n],vec![0.0;n]];
-                    for i in 0..n{if i%1024==0{b.charge(((n-i).min(1024)as u64)*32,c)?;}let g=gradient[i]*scale;let first=beta1*first[i]+(1.0-beta1)*g;let second=beta2*second[i]+(1.0-beta2)*g*g;
-                        refs[0][i]=((values[i]as f64*(1.0-rate*decay)-rate*(first/c1)/(libm::sqrt(second/c2)+epsilon))as f32)as f64;refs[1][i]=first;refs[2][i]=second;}
-                    reference=Some(refs);}
-                let oracle_ns=nanos(start);
-                for(index,(target,receipt))in proposed.iter().zip(&receipts).enumerate(){b.charge(target.values.len()as u64,c)?;let comparison=compare64(&target.values,&reference.as_ref().ok_or("E_INVARIANT: optimizer reference")?[index],&rule);
-                    let attrs=json!({"optimizerSlot":index,"sourceStorage":["f32","f64-to-f32-nearest-even","f64-to-f32-nearest-even","f64-to-f32-nearest-even","f64-controls-to-f32-nearest-even"]});
-                    observe_probe("adamw","update",&attrs,&qualified_args,target,crate::native_acceleration_qualification::Reference::F64(&reference.as_ref().ok_or("E_INVARIANT: optimizer qualification oracle")?[index]),receipt,&rule,&[(1,gradient),(2,first),(3,second),(4,&coefficients)],b,c)?;
-                    b.acceleration.record("adamw","update",receipt,if index==0{oracle_ns}else{0},Some(comparison));good&=comparison.2;}
-            }
-            cancellation(c)?;if good{
-                let exact=reference.as_ref().ok_or("E_INVARIANT: exact optimizer publication")?;
-                if exact.iter().flatten().any(|v|!v.is_finite())||exact[2].iter().any(|v|*v<0.0){return Err("E_NUMERIC: exact optimizer state".into());}
-                // The device result is only promoted where it is bit-identical.
-                // All f64 slots, and any differing rounded weight, come from the
-                // native mathematical update. This is not a GPU f64 optimizer.
-                for i in 0..n{let expected=exact[0][i]as f32;values[i]=if proposed[0].values[i].to_bits()==expected.to_bits(){proposed[0].values[i]}else{expected};first[i]=exact[1][i];second[i]=exact[2][i];}
+            if exact.iter().any(|v|!v.is_finite())||exact[2*n..].iter().any(|v|*v<0.0){return Err("E_NUMERIC: exact optimizer state".into());}
+            let oracle_ns=nanos(started);b.charge(count as u64,c)?;
+            let comparison=compare64(&target.values,&exact,&rule);
+            observe_probe("adamw","update",&attrs,&qualified_args,&target,crate::native_acceleration_qualification::Reference::F64(&exact),&receipt,&rule,&[(1,gradient),(2,first),(3,second),(4,&coefficients)],b,c)?;
+            b.acceleration.record("adamw","update",&receipt,oracle_ns,Some(comparison));cancellation(c)?;
+            if comparison.2{
+                for i in 0..n{
+                    let expected=exact[i]as f32;
+                    values[i]=if target.values[i].to_bits()==expected.to_bits(){target.values[i]}else{expected};
+                    first[i]=exact[n+i];second[i]=exact[2*n+i];
+                }
                 return Ok(true);
             }
-        }if rule.required{return Err("E_NUMERIC: Vulkan parameter update failed independent fidelity".into());}Ok(false)
+        }
+        if rule.required{return Err("E_NUMERIC: Vulkan parameter update failed independent fidelity".into());}Ok(false)
     })();b.live_bytes=baseline;result
 }
 

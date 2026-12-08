@@ -47,8 +47,7 @@ static const char*operation(uint32_t op){switch(op){
 struct Runtime {
     void*library=nullptr;void*rpc_library=nullptr;QNN_INTERFACE_VER_TYPE api=QNN_INTERFACE_VER_TYPE_INIT;
     Qnn_BackendHandle_t backend=nullptr;Qnn_DeviceHandle_t device=nullptr;
-    void*(*rpc_alloc)(int,unsigned,int)=nullptr;void(*rpc_free)(void*)=nullptr;int(*rpc_fd)(void*)=nullptr;
-    void release(){if(device&&api.deviceFree)api.deviceFree(device);if(backend&&api.backendFree)api.backendFree(backend);if(rpc_library)dlclose(rpc_library);if(library)dlclose(library);device=nullptr;backend=nullptr;rpc_library=nullptr;library=nullptr;}
+    void release(){if(device&&api.deviceFree)api.deviceFree(device);if(backend&&api.backendFree)api.backendFree(backend);if(library)dlclose(library);if(rpc_library)dlclose(rpc_library);device=nullptr;backend=nullptr;rpc_library=nullptr;library=nullptr;}
     Runtime(){try{
         if(!dsp_initialized())throw QFailure(AST_UNAVAILABLE,"initialize the Android host DSP asset directory before HTP use");
         rpc_library=dlopen("libcdsprpc.so",RTLD_NOW|RTLD_LOCAL);if(!rpc_library)throw QFailure(AST_UNAVAILABLE,"public FastRPC libcdsprpc.so unavailable in host namespace; check merged manifest");
@@ -63,16 +62,15 @@ struct Runtime {
         if(!selected)throw QFailure(AST_UNAVAILABLE,"no ABI-compatible HTP provider; CPU/reference providers are refused");
         if(!api.backendCreate||!api.backendFree||!api.deviceCreate||!api.deviceFree||!api.contextCreate||!api.contextFree||!api.graphExecute||!api.graphCreate||!api.graphAddNode||!api.graphFinalize||!api.tensorCreateGraphTensor||!api.backendValidateOpConfig)throw QFailure(AST_UNAVAILABLE,"required actual HTP entrypoints unavailable");
         qcheck(api.backendCreate(nullptr,nullptr,&backend),"QNN HTP backendCreate");qcheck(api.deviceCreate(nullptr,nullptr,&device),"QNN HTP deviceCreate");
-        if(rpc_library){rpc_alloc=reinterpret_cast<decltype(rpc_alloc)>(dlsym(rpc_library,"rpcmem_alloc"));rpc_free=reinterpret_cast<decltype(rpc_free)>(dlsym(rpc_library,"rpcmem_free"));rpc_fd=reinterpret_cast<decltype(rpc_fd)>(dlsym(rpc_library,"rpcmem_to_fd"));}
     }catch(...){release();throw;}}
     ~Runtime(){release();}
 };
 struct Shared {
-    std::shared_ptr<Runtime> runtime;Qnn_MemHandle_t handle=nullptr;void*data=nullptr;uint64_t size=0;std::unique_ptr<uint8_t[]> raw;
+    void*data=nullptr;uint64_t size=0;std::unique_ptr<uint8_t[]> raw;
     Shared()=default;Shared(const Shared&)=delete;Shared&operator=(const Shared&)=delete;
-    ~Shared(){if(handle)runtime->api.memDeRegister(&handle,1);if(data&&!raw)runtime->rpc_free(data);}
+    ~Shared()=default;
     void allocate(std::shared_ptr<Runtime>r,Qnn_ContextHandle_t context,Qnn_Tensor_t&t,uint64_t bytes){
-        runtime=r;size=bytes;
+        (void)r;(void)context;size=bytes;
         // rpcmem/memRegister is not independently qualified on this host. Use the
         // demonstrated RAW client buffers until a separately admitted shared-memory route exists.
         // Raw client buffers are a separately observed path, not zero-copy.
@@ -113,13 +111,23 @@ static uint16_t half(float value){ // IEEE binary16, round-to-nearest/even.
 static float from_half(uint16_t h){uint32_t sign=uint32_t(h&0x8000)<<16,e=(h>>10)&31,m=h&1023,bits;
     if(e==0){if(m==0)bits=sign;else{int shift=0;while(!(m&1024)){m<<=1;++shift;}m&=1023;bits=sign|(uint32_t(127-14-shift)<<23)|(m<<13);}}
     else bits=sign|((e==31?255:e+112)<<23)|(m<<13);float value;std::memcpy(&value,&bits,4);return value;}
-static void pack(const AstTensorV1&t,uint32_t precision,Shared&buffer,uint64_t&transferred){
-    if(precision==AST_I8){auto*bytes=static_cast<int8_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i){double value=std::nearbyint(double(t.data[i])/t.scale)+t.zero_point;if(!std::isfinite(value)||value< -128||value>127){transferred+=i;throw QFailure(AST_UNSUPPORTED,"actual input exceeds independently calibrated INT8 range");}bytes[i]=int8_t(value);}}
-    else{auto*values=static_cast<uint16_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i){if(!std::isfinite(t.data[i])||std::abs(t.data[i])>65504){transferred+=i*2;throw QFailure(AST_UNSUPPORTED,"actual input exceeds FP16 finite range");}values[i]=half(t.data[i]);}}
+static void copy_gate(const AstDispatchV1&r,uint64_t deadline){
+    if(r.cancelled&&r.cancelled(r.cancellation))throw QFailure(AST_CANCELLED,"HTP private transfer cancelled");
+    const auto heat=thermal_status();if(heat<=6&&heat>=4)throw QFailure(AST_THERMAL,"HTP private transfer under critical thermal pressure");
+    if(nanos()>deadline)throw QFailure(AST_LIMIT,"HTP transfer deadline");
+}
+static void pack(const AstDispatchV1&r,const AstTensorV1&t,uint32_t precision,Shared&buffer,uint64_t&transferred,uint64_t deadline){
+    const auto checkpoint=[&](uint64_t i,uint64_t width){if(i%65536==0){try{copy_gate(r,deadline);}catch(...){transferred+=i*width;throw;}}};
+    if(precision==AST_I8){auto*bytes=static_cast<int8_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i){checkpoint(i,1);double value=std::nearbyint(double(t.data[i])/t.scale)+t.zero_point;if(!std::isfinite(value)||value< -128||value>127){transferred+=i;throw QFailure(AST_UNSUPPORTED,"actual input exceeds independently calibrated INT8 range");}bytes[i]=int8_t(value);}}
+    else{auto*values=static_cast<uint16_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i){checkpoint(i,2);if(!std::isfinite(t.data[i])||std::abs(t.data[i])>65504){transferred+=i*2;throw QFailure(AST_UNSUPPORTED,"actual input exceeds FP16 finite range");}values[i]=half(t.data[i]);}}
     transferred+=buffer.size;
 }
-static void unpack(const AstTensorV1&t,uint32_t precision,const Shared&buffer,float*out){if(precision==AST_I8){auto*bytes=static_cast<const int8_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i)out[i]=(int32_t(bytes[i])-t.zero_point)*t.scale;}
-    else{auto*values=static_cast<const uint16_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i)out[i]=from_half(values[i]);}}
+static void unpack(const AstDispatchV1&r,const AstTensorV1&t,uint32_t precision,const Shared&buffer,float*out,uint64_t&transferred,uint64_t deadline){
+    const auto checkpoint=[&](uint64_t i,uint64_t width){if(i%65536==0){try{copy_gate(r,deadline);}catch(...){transferred+=i*width;throw;}}};
+    if(precision==AST_I8){auto*bytes=static_cast<const int8_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i){checkpoint(i,1);out[i]=(int32_t(bytes[i])-t.zero_point)*t.scale;}}
+    else{auto*values=static_cast<const uint16_t*>(buffer.data);for(uint64_t i=0;i<t.count;++i){checkpoint(i,2);out[i]=from_half(values[i]);}}
+    transferred+=buffer.size;
+}
 static void node(Graph&g,const char*name,const char*type,Qnn_Tensor_t*inputs,uint32_t count,Qnn_Tensor_t*output,Qnn_Param_t*params=nullptr,uint32_t param_count=0){
     Qnn_OpConfig_t config=QNN_OPCONFIG_INIT;config.v1.name=name;config.v1.packageName=QNN_OP_PACKAGE_NAME_QTI_AISW;config.v1.typeName=type;config.v1.numOfInputs=count;config.v1.inputTensors=inputs;config.v1.numOfOutputs=1;config.v1.outputTensors=output;config.v1.numOfParams=param_count;config.v1.params=params;
     qcheck(g.runtime->api.backendValidateOpConfig(g.runtime->backend,config),"QNN HTP exact operator validation");qcheck(g.runtime->api.graphAddNode(g.graph,config),"QNN HTP graphAddNode");
@@ -232,8 +240,8 @@ struct Driver {
         if(runtime->api.profileCreate&&runtime->api.profileFree)runtime->api.profileCreate(runtime->backend,QNN_PROFILE_LEVEL_BASIC,&g->profile);
         current=g;return g;
     }
-    int dispatch(const AstDispatchV1&r,AstReceiptV1&receipt){uint64_t start=nanos();auto g=prepare(r,receipt);receipt.allocated_bytes=g->bytes;receipt.prepare_ns=nanos()-start;start=nanos();
-        for(uint32_t i=0;i<g->inputs;++i){pack(r.inputs[i],r.precision,*g->buffers[i],receipt.transfer_bytes);}receipt.upload_ns=nanos()-start;
+    int dispatch(const AstDispatchV1&r,AstReceiptV1&receipt){uint64_t start=nanos();const uint64_t deadline=r.timeout_ns>UINT64_MAX-start?UINT64_MAX:start+r.timeout_ns;copy_gate(r,deadline);auto g=prepare(r,receipt);receipt.allocated_bytes=g->bytes;receipt.prepare_ns=nanos()-start;start=nanos();
+        for(uint32_t i=0;i<g->inputs;++i){pack(r,r.inputs[i],r.precision,*g->buffers[i],receipt.transfer_bytes,deadline);}receipt.upload_ns=nanos()-start;
         // Use the actually demonstrated synchronous graphExecute API.
         // A bounded, detached worker owns only the already copied graph
         // buffers; cancellation can revoke publication without freeing a
@@ -254,15 +262,15 @@ struct Driver {
             {std::lock_guard<std::mutex> lock(run->mutex);run->error=status;run->complete_ns=nanos();run->done=true;}
             run->changed.notify_all();return nullptr;
         };
-        pthread_t worker;auto* raw=holder.release();start=nanos();
+        pthread_t worker;copy_gate(r,deadline);auto* raw=holder.release();start=nanos();
         const int launched=pthread_create(&worker,&attr,execute,raw);pthread_attr_destroy(&attr);
         if(launched){HostDelete<std::shared_ptr<Run>>{}(raw);throw QFailure(AST_UNAVAILABLE,"HTP execution worker could not start");}
         unsettled=run;submitted(start);receipt.submitted_work=r.maximum_work;
-        uint64_t deadline=r.timeout_ns>UINT64_MAX-start?UINT64_MAX:start+r.timeout_ns;std::unique_lock<std::mutex>lock(run->mutex);
-        while(!run->done){if(r.cancelled&&r.cancelled(r.cancellation))throw QFailure(AST_CANCELLED,"HTP result promotion revoked; pending graph retains its private buffers");auto heat=thermal_status();if(heat<=6&&heat>=4)throw QFailure(AST_THERMAL,"HTP result withheld under critical Android thermal pressure");if(nanos()>deadline)throw QFailure(AST_LIMIT,"HTP deadline; private in-flight buffers retained until callback");run->changed.wait_for(lock,std::chrono::milliseconds(1));}
+        std::unique_lock<std::mutex>lock(run->mutex);
+        while(!run->done){if(r.cancelled&&r.cancelled(r.cancellation))throw QFailure(AST_CANCELLED,"HTP result promotion revoked; pending graph retains its private buffers");auto heat=thermal_status();if(heat<=6&&heat>=4)throw QFailure(AST_THERMAL,"HTP result withheld under critical Android thermal pressure");if(nanos()>deadline)throw QFailure(AST_LIMIT,"HTP deadline; private in-flight buffers retained until worker completion");run->changed.wait_for(lock,std::chrono::milliseconds(1));}
         completed(run->complete_ns);receipt.execute_ns=run->complete_ns-start;
         if(run->error!=QNN_SUCCESS){evict();qcheck(run->error,"QNN HTP execution result");}lock.unlock();
-        if(r.cancelled&&r.cancelled(r.cancellation))throw QFailure(AST_CANCELLED,"cancelled before HTP output promotion");start=nanos();unpack(r.output,r.precision,*g->buffers[g->inputs],r.destination);receipt.download_ns=nanos()-start;receipt.transfer_bytes+=g->buffers[g->inputs]->size;
+        if(r.cancelled&&r.cancelled(r.cancellation))throw QFailure(AST_CANCELLED,"cancelled before HTP output promotion");start=nanos();unpack(r,r.output,r.precision,*g->buffers[g->inputs],r.destination,receipt.transfer_bytes,deadline);receipt.download_ns=nanos()-start;
         for(uint64_t i=0;i<r.output.count;++i)if(!std::isfinite(r.destination[i]))throw QFailure(AST_UNSUPPORTED,"HTP output outside finite precision");
         receipt.allocated_bytes=g->bytes;receipt.device_vendor=0x5143;receipt.device_id=QNN_BACKEND_ID_HTP;receipt.driver_version=QNN_API_VERSION_MAJOR*10000+QNN_API_VERSION_MINOR;
         const char*build=nullptr;if(runtime->api.backendGetBuildId&&runtime->api.backendGetBuildId(&build)==QNN_SUCCESS&&build&&std::strlen(build)<sizeof(receipt.backend_build))std::strcpy(receipt.backend_build,build);

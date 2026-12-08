@@ -149,7 +149,9 @@ float bilinear(uint id){uint ih=dim(0,2),iw=dim(0,3),oh=p[19],ow=p[20];
 void main(){uint id=tile.base+gl_GlobalInvocationID.x;if(id>=p[3]||gl_GlobalInvocationID.x>=tile.count)return;
     uint op=p[0];float value=0;
     if(p[1]==2){float grad=b[id]*s[6], first=s[2]*c[id]+(1-s[2])*grad, second=s[3]*d[id]+(1-s[3])*grad*grad;
-        value=p[2]==1?first:(p[2]==2?second:a[id]*(1-s[0]*s[1])-s[0]*(first/s[7])/(sqrt(second/s[8])+s[4]));}
+        float master=a[id]*(1-s[0]*s[1])-s[0]*(first/s[7])/(sqrt(second/s[8])+s[4]);
+        if(p[2]==3){uint n=p[19];if(id>=n)return;z[id]=master;z[n+id]=first;z[2*n+id]=second;return;}
+        value=p[2]==1?first:(p[2]==2?second:master);}
     else if(op<20){if(p[1]==0){uint xi=bindex(id,0);float y=p[4]>1?b[bindex(id,1)]:s[0];value=unary(op,a[xi],y);}
         else{ // Broadcast gradients: only the input's exact preimages contribute.
             uint total=p[31];for(uint j=0;j<total;++j){uint xi=bindex(j,0),yi=p[4]>1?bindex(j,1):0;if((p[2]==0?xi:yi)!=id)continue;
