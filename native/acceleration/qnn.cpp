@@ -16,13 +16,14 @@
 #include <cstring>
 #include <cstdlib>
 #include <memory>
+#include <iterator>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #include <unistd.h>
 namespace ast {
-uint64_t nanos();uint32_t thermal_status();
+uint64_t nanos();uint32_t thermal_status();bool dsp_initialized();
 struct QFailure:std::runtime_error {int code;QFailure(int c,const char*m):runtime_error(m),code(c){}};
 static void qcheck(Qnn_ErrorHandle_t status,const char*where){if(status!=QNN_SUCCESS)throw QFailure(AST_UNSUPPORTED,where);}
 // Forward primitives and explicitly lowered FP16 matrix adjoints only.
@@ -48,7 +49,7 @@ struct Runtime {
     void*(*rpc_alloc)(int,unsigned,int)=nullptr;void(*rpc_free)(void*)=nullptr;int(*rpc_fd)(void*)=nullptr;
     void release(){if(device&&api.deviceFree)api.deviceFree(device);if(backend&&api.backendFree)api.backendFree(backend);if(rpc_library)dlclose(rpc_library);if(library)dlclose(library);device=nullptr;backend=nullptr;rpc_library=nullptr;library=nullptr;}
     Runtime(){try{
-        if(!std::getenv("ADSP_LIBRARY_PATH"))throw QFailure(AST_UNAVAILABLE,"initialize the Android host DSP asset directory before HTP use");
+        if(!dsp_initialized())throw QFailure(AST_UNAVAILABLE,"initialize the Android host DSP asset directory before HTP use");
         rpc_library=dlopen("libcdsprpc.so",RTLD_NOW|RTLD_LOCAL);if(!rpc_library)throw QFailure(AST_UNAVAILABLE,"public FastRPC libcdsprpc.so unavailable in host namespace; check merged manifest");
         library=dlopen("libQnnHtp.so",RTLD_NOW|RTLD_LOCAL);if(!library)throw QFailure(AST_UNAVAILABLE,"libQnnHtp.so is not available in the Android native library namespace");
         using Providers=Qnn_ErrorHandle_t(*)(const QnnInterface_t***,uint32_t*);

@@ -38,9 +38,9 @@ with destination.open("w", encoding="ascii") as output:
 import hashlib
 root = pathlib.Path(__file__).resolve().parents[1]
 digest = hashlib.sha256()
-for relative in ("Cargo.toml", "Cargo.lock", "android/build.sh", "acceleration/asterion_accel.h", "acceleration/visible_memory.h", "acceleration/driver.cpp", "acceleration/qnn.cpp",
+for relative in ("Cargo.toml", "Cargo.lock", "android/build.sh", "android/package_qairt.py", "android/src/org/asterion/runtime/NativeAcceleration.java", "android/AndroidManifest.xml", "acceleration/asterion_accel.h", "acceleration/visible_memory.h", "acceleration/driver.cpp", "acceleration/qnn.cpp",
                  "acceleration/shaders/tensor.comp", "acceleration/shaders/cooperative.comp", "acceleration/embed_spirv.py", "src/native_acceleration.rs", "src/native_acceleration_qualification.rs",
-                 "src/owned_inference.rs", "src/owned_backward.rs", "src/owned_training.rs"):
+                 "src/owned_inference.rs", "src/owned_backward.rs", "src/owned_training.rs", "src/owned_training_streamed.rs", "src/native_acquisition_storage.rs"):
     data = (root / relative).read_bytes()
     digest.update(relative.encode("utf8") + b"\0" + len(data).to_bytes(8,"little") + data)
 digest.update(raw)

@@ -18,6 +18,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,6 +31,9 @@ uint64_t nanos(){return std::chrono::duration_cast<std::chrono::nanoseconds>(Clo
 struct Failure:std::runtime_error{int status;Failure(int s,const char*m):runtime_error(m),status(s){}};
 static void vkcheck(VkResult r,const char*where){if(r!=VK_SUCCESS)throw Failure(r==VK_ERROR_DEVICE_LOST?AST_DEVICE_LOST:(r==VK_ERROR_OUT_OF_HOST_MEMORY||r==VK_ERROR_OUT_OF_DEVICE_MEMORY?AST_LIMIT:AST_UNAVAILABLE),where);}
 std::atomic<uint32_t> thermal{UINT32_MAX};
+static std::mutex dsp_path_mutex;
+static std::string dsp_path;
+bool dsp_initialized(){std::lock_guard<std::mutex> lock(dsp_path_mutex);return !dsp_path.empty();}
 // API 30 thermal functions are dynamically resolved so this SDK still loads
 // on older compatible hosts; unavailable observation is kept distinct.
 struct ThermalMonitor {
@@ -380,7 +384,10 @@ extern "C" int asterion_accel_host_receipt_v1(AstReceiptV1*receipt){
 extern "C" int asterion_accel_library_path_v1(const char*path){if(!path||path[0]!='/'||std::strchr(path,';')||std::strchr(path,'\n'))return AST_INVALID;
     // Android Context supplies this directory before first HTP use. It contains
     // only the SDK libraries packaged by the host; no arbitrary search path.
-    return setenv("ADSP_LIBRARY_PATH",path,1)==0?AST_OK:AST_UNAVAILABLE;
+    std::lock_guard<std::mutex> lock(ast::dsp_path_mutex);
+    if(!ast::dsp_path.empty())return ast::dsp_path==path?AST_OK:AST_INVALID;
+    if(setenv("ADSP_LIBRARY_PATH",path,1)!=0)return AST_UNAVAILABLE;
+    ast::dsp_path=path;return AST_OK;
 }
 
 extern "C" int asterion_accel_bind_process_memory_v1(void* owner,AstAcquireBytesFn acquire,AstReleaseBytesFn release){
