@@ -608,12 +608,7 @@ impl NativeSession{
                 return Err("E_RESOURCE: unique bounded actual candidate inspections required".into());
             }
         }
-        if request["derivative"]=="E09"{
-            if plan["successor"]["derivative"]=="E09"||Profile::parse(operative::field(&plan["successor"],"derivative")?).is_err()||
-                plan["successor"]["request"].is_object()==false||configuration["successor"].is_object()==false{
-                return Err("E_INCOMPLETE: actual E09 acceptance requires a separately granted held-out new derivative construction".into());
-            }
-        }
+        if request["derivative"]=="E09"{super::successor::validate_successor_scope(&plan,configuration)?;}
         let export=session.source.reader.manifest().manifest.exports.get(operative::field(evaluator,"operation")?).ok_or("E_EVALUATION: actual independent review operation absent")?;
         let mechanism=session.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_EVALUATION: actual independent review body absent")?;
         let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
