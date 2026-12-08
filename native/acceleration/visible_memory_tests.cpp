@@ -72,5 +72,13 @@ int main(){
         release(&p,p.maximum-next);
         assert(!ast::reallocate_host_block(expanded,0,64));
         assert(p.held==0);
+        auto held=std::allocate_shared<int>(ast::HostAllocator<int>{},37);
+        auto copy=held;held.reset();
+        assert(*copy==37 && p.held>0);
+        const auto callback=p.held;
+        auto owner=ast::make_host_unique<int>(41);
+        assert(*owner==41 && p.held>callback);
+        owner.reset();assert(p.held==callback);
+        copy.reset();assert(p.held==0);
     }
 }

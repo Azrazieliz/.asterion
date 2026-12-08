@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <limits>
 #include <new>
+#include <utility>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -111,10 +112,35 @@ inline void* reallocate_host_block(void* pointer,size_t size,size_t alignment){
     if(next){std::memcpy(next,pointer,std::min(size,host_block(pointer)->payload));free_host_block(pointer);}
     return next;
 }
+template<class T> struct HostAllocator{
+    using value_type=T;
+    HostAllocator() noexcept=default;
+    template<class U> HostAllocator(const HostAllocator<U>&) noexcept {}
+    T* allocate(size_t count){
+        if(count>SIZE_MAX/sizeof(T))throw std::bad_alloc();
+        if(count==0)count=1;
+        auto* result=static_cast<T*>(allocate_host_block(count*sizeof(T),alignof(T)));
+        if(!result)throw std::bad_alloc();return result;
+    }
+    void deallocate(T* pointer,size_t) noexcept {free_host_block(pointer);}
+    template<class U> bool operator==(const HostAllocator<U>&)const noexcept{return true;}
+    template<class U> bool operator!=(const HostAllocator<U>&)const noexcept{return false;}
+};
+template<class T> struct HostDelete{
+    void operator()(T* object)const noexcept{
+        if(object){object->~T();HostAllocator<T>{}.deallocate(object,1);}
+    }
+};
+template<class T,class... Args> auto make_host_unique(Args&&... args){
+    T* block=HostAllocator<T>{}.allocate(1);
+    try{return std::unique_ptr<T,HostDelete<T>>(new(block) T(std::forward<Args>(args)...));}
+    catch(...){HostAllocator<T>{}.deallocate(block,1);throw;}
+}
 class VisibleAllocation {
     uint64_t held=0;
 public:
     VisibleAllocation()=default;
+    VisibleAllocation(VisibleAllocation&& other) noexcept:held(other.held){other.held=0;}
     VisibleAllocation(const VisibleAllocation&)=delete;
     VisibleAllocation& operator=(const VisibleAllocation&)=delete;
     bool reserve(uint64_t bytes,uint64_t maximum){

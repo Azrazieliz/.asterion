@@ -431,10 +431,10 @@ pub fn trim(){#[cfg(target_os="android")]unsafe{asterion_accel_trim_v1();}}
 /// The trusted host supplies bounded disposable cache bytes. Cache identity is
 /// checked again by the actual vendor/device driver; no semantic state lives here.
 pub fn import_cache(backend_name:&str,bytes:&[u8])->Result<()>{let id=match backend_name{"vulkan"=>1,"qnn-htp"=>2,_=>return Err("E_TYPE: acceleration cache backend".into())};
-    #[cfg(target_os="android")]{let status=unsafe{asterion_accel_cache_write_v1(id,bytes.as_ptr()as*const c_void,bytes.len()as u64)};if status!=0{return Err(format!("E_CACHE: accelerator cache admission {status}").into());}}
+    #[cfg(target_os="android")]{crate::host::ensure_acceleration_process_admission()?;let status=unsafe{asterion_accel_cache_write_v1(id,bytes.as_ptr()as*const c_void,bytes.len()as u64)};if status!=0{return Err(format!("E_CACHE: accelerator cache admission {status}").into());}}
     #[cfg(not(target_os="android"))]{let _=(id,bytes);return Err("E_UNAVAILABLE: Android accelerator cache".into());}#[allow(unreachable_code)]Ok(())}
 pub fn export_cache(backend_name:&str,maximum:u64)->Result<Vec<u8>>{let id=match backend_name{"vulkan"=>1,"qnn-htp"=>2,_=>return Err("E_TYPE: acceleration cache backend".into())};
-    #[cfg(target_os="android")]{let mut length=0;let status=unsafe{asterion_accel_cache_read_v1(id,std::ptr::null_mut(),0,&mut length)};if status!=0{return Err("E_UNAVAILABLE: actual compiled accelerator cache".into());}if length>maximum{return Err("E_RESOURCE_EXHAUSTED: accelerator cache byte grant".into());}
+    #[cfg(target_os="android")]{crate::host::ensure_acceleration_process_admission()?;let mut length=0;let status=unsafe{asterion_accel_cache_read_v1(id,std::ptr::null_mut(),0,&mut length)};if status!=0{return Err("E_UNAVAILABLE: actual compiled accelerator cache".into());}if length>maximum{return Err("E_RESOURCE_EXHAUSTED: accelerator cache byte grant".into());}
         let mut bytes=vec![0u8;usize::try_from(length)?];let status=unsafe{asterion_accel_cache_read_v1(id,bytes.as_mut_ptr()as*mut c_void,length,&mut length)};if status!=0{return Err("E_CACHE: compiled accelerator cache snapshot".into());}bytes.truncate(usize::try_from(length)?);return Ok(bytes);}
     #[cfg(not(target_os="android"))]{let _=(id,maximum);Err("E_UNAVAILABLE: Android accelerator cache".into())}}
 

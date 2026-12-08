@@ -54,15 +54,16 @@ static void hardware_identity(char*destination,size_t capacity){
     if(model&&soc&&identity.size()<capacity)std::memcpy(destination,identity.c_str(),identity.size()+1);
 }
 static uint64_t process_rss(){FILE*file=std::fopen("/proc/self/statm","r");if(!file)return 0;unsigned long pages=0,resident=0;int found=std::fscanf(file,"%lu %lu",&pages,&resident);std::fclose(file);long size=sysconf(_SC_PAGESIZE);if(found!=2||size<=0||resident>UINT64_MAX/uint64_t(size))return 0;return resident*uint64_t(size);}
-static uint64_t available_memory(){struct sysinfo info{};if(sysinfo(&info)!=0)return 0;return (uint64_t(info.freeram)+uint64_t(info.bufferram))*info.mem_unit;}
+static uint64_t available_memory(){uint64_t available=0,total=0;
+    return asterion_accel_system_memory_v1(&available,&total)==AST_OK?available:0;}
 
 static void cancelled(const AstDispatchV1&r){if(r.cancelled&&r.cancelled(r.cancellation))throw Failure(AST_CANCELLED,"cancelled before result promotion");if(hot(thermal_status(),4))throw Failure(AST_THERMAL,"Android reports critical thermal pressure; checkpoint required");}
 static uint64_t checked_add(uint64_t a,uint64_t b){if(a>UINT64_MAX-b)throw Failure(AST_LIMIT,"native allocation overflow");return a+b;}
 static VKAPI_ATTR void* VKAPI_CALL allocate_vulkan(void*,size_t bytes,size_t alignment,VkSystemAllocationScope){
-    return allocate_host_block(bytes,alignment);
+    try{return allocate_host_block(bytes,alignment);}catch(...){return nullptr;}
 }
 static VKAPI_ATTR void* VKAPI_CALL reallocate_vulkan(void*,void* old,size_t bytes,size_t alignment,VkSystemAllocationScope){
-    return reallocate_host_block(old,bytes,alignment);
+    try{return reallocate_host_block(old,bytes,alignment);}catch(...){return nullptr;}
 }
 static VKAPI_ATTR void VKAPI_CALL free_vulkan(void*,void* memory){free_host_block(memory);}
 static const VkAllocationCallbacks host_allocator{nullptr,allocate_vulkan,reallocate_vulkan,free_vulkan,nullptr,nullptr};
@@ -73,10 +74,23 @@ class Vulkan {
     VkDescriptorSetLayout layout=VK_NULL_HANDLE;VkPipelineLayout pipeline_layout=VK_NULL_HANDLE;VkShaderModule shader=VK_NULL_HANDLE;
     VkPipelineCache cache=VK_NULL_HANDLE;VkPipeline pipeline=VK_NULL_HANDLE;VkDescriptorPool descriptor_pool=VK_NULL_HANDLE;VkDescriptorSet descriptors=VK_NULL_HANDLE;
     VkCommandPool command_pool=VK_NULL_HANDLE;VkCommandBuffer commands=VK_NULL_HANDLE;VkFence fence=VK_NULL_HANDLE;std::array<Buffer,8> buffers{};
-    bool busy=false;ImportedCache imported;
+    bool busy=false,memory_budget=false;ImportedCache imported;
+    void heap_admit(uint32_t heap,uint64_t requested){
+#ifdef VK_EXT_memory_budget
+        if(memory_budget){
+            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+            VkPhysicalDeviceMemoryProperties2 view{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,&budget};
+            vkGetPhysicalDeviceMemoryProperties2(physical,&view);
+            const auto maximum=budget.heapBudget[heap],used=budget.heapUsage[heap];
+            if(maximum&&(used>maximum||requested>maximum-used))throw Failure(AST_LIMIT,"Vulkan driver reports insufficient heap headroom");
+        }
+#else
+        (void)heap;(void)requested;
+#endif
+    }
     void destroy(Buffer&b){if(!device)return;if(b.mapped)vkUnmapMemory(device,b.memory);if(b.handle)vkDestroyBuffer(device,b.handle,&host_allocator);if(b.memory)vkFreeMemory(device,b.memory,&host_allocator);release_visible(b.allocation);b=Buffer{};}
     void reset(){if(device){if(busy)vkDeviceWaitIdle(device);for(auto&b:buffers)destroy(b);if(fence)vkDestroyFence(device,fence,&host_allocator);if(command_pool)vkDestroyCommandPool(device,command_pool,&host_allocator);if(descriptor_pool)vkDestroyDescriptorPool(device,descriptor_pool,&host_allocator);if(pipeline)vkDestroyPipeline(device,pipeline,&host_allocator);if(cache)vkDestroyPipelineCache(device,cache,&host_allocator);if(shader)vkDestroyShaderModule(device,shader,&host_allocator);if(pipeline_layout)vkDestroyPipelineLayout(device,pipeline_layout,&host_allocator);if(layout)vkDestroyDescriptorSetLayout(device,layout,&host_allocator);vkDestroyDevice(device,&host_allocator);}if(instance)vkDestroyInstance(instance,&host_allocator);
-        instance=VK_NULL_HANDLE;physical=VK_NULL_HANDLE;device=VK_NULL_HANDLE;queue=VK_NULL_HANDLE;layout=VK_NULL_HANDLE;pipeline_layout=VK_NULL_HANDLE;shader=VK_NULL_HANDLE;cache=VK_NULL_HANDLE;pipeline=VK_NULL_HANDLE;descriptor_pool=VK_NULL_HANDLE;descriptors=VK_NULL_HANDLE;command_pool=VK_NULL_HANDLE;commands=VK_NULL_HANDLE;fence=VK_NULL_HANDLE;busy=false;}
+        instance=VK_NULL_HANDLE;physical=VK_NULL_HANDLE;device=VK_NULL_HANDLE;queue=VK_NULL_HANDLE;layout=VK_NULL_HANDLE;pipeline_layout=VK_NULL_HANDLE;shader=VK_NULL_HANDLE;cache=VK_NULL_HANDLE;pipeline=VK_NULL_HANDLE;descriptor_pool=VK_NULL_HANDLE;descriptors=VK_NULL_HANDLE;command_pool=VK_NULL_HANDLE;commands=VK_NULL_HANDLE;fence=VK_NULL_HANDLE;busy=false;memory_budget=false;}
     uint64_t allocated()const{uint64_t n=0;for(auto&b:buffers)n=checked_add(n,b.allocation);return n;}
     void allocation(Buffer&b,VkDeviceSize bytes,uint64_t maximum){
         bytes=std::max<VkDeviceSize>(bytes,4);if(bytes>props.limits.maxStorageBufferRange)throw Failure(AST_UNSUPPORTED,"tensor requires smaller admitted native tiles than Vulkan storage range");
@@ -89,6 +103,7 @@ class Vulkan {
         uint32_t type=UINT32_MAX;for(uint32_t i=0;i<memories.memoryTypeCount;++i){auto flags=memories.memoryTypes[i].propertyFlags;
             if((need.memoryTypeBits&(1u<<i))&&(flags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)){if(type==UINT32_MAX)type=i;if(flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT){type=i;break;}}}
         if(type==UINT32_MAX)throw Failure(AST_UNSUPPORTED,"no host-visible Vulkan storage memory");
+        heap_admit(memories.memoryTypes[type].heapIndex,need.size);
         VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};alloc.allocationSize=need.size;alloc.memoryTypeIndex=type;
         if(!reserve_visible(need.size,maximum))throw Failure(AST_LIMIT,"combined visible Vulkan/HTP/cache residency exceeds active grant");
         b.allocation=need.size;
@@ -124,6 +139,20 @@ class Vulkan {
         if(!physical)throw Failure(AST_UNAVAILABLE,"no hardware Vulkan compute queue");vkGetPhysicalDeviceMemoryProperties(physical,&memories);
         float priority=1;VkDeviceQueueCreateInfo queues{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};queues.queueFamilyIndex=family;queues.queueCount=1;queues.pQueuePriorities=&priority;
         VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};dc.queueCreateInfoCount=1;dc.pQueueCreateInfos=&queues;
+#ifdef VK_EXT_memory_budget
+        const char* memory_extension=VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+        if(props.apiVersion>=VK_API_VERSION_1_1){
+            uint32_t extensions=0;vkcheck(vkEnumerateDeviceExtensionProperties(physical,nullptr,&extensions,nullptr),"Vulkan device extension inventory");
+            VisibleAllocation registration;
+            if(!registration.reserve(uint64_t(extensions)*sizeof(VkExtensionProperties),ceiling))
+                throw Failure(AST_LIMIT,"Vulkan device extension inventory extent");
+            auto entries=std::make_unique<VkExtensionProperties[]>(extensions);
+            if(extensions)vkcheck(vkEnumerateDeviceExtensionProperties(physical,nullptr,&extensions,entries.get()),"Vulkan actual memory budget support");
+            for(uint32_t i=0;i<extensions;++i)
+                if(std::strcmp(entries[i].extensionName,memory_extension)==0){memory_budget=true;break;}
+            if(memory_budget){dc.enabledExtensionCount=1;dc.ppEnabledExtensionNames=&memory_extension;}
+        }
+#endif
         vkcheck(vkCreateDevice(physical,&dc,&host_allocator,&device),"vkCreateDevice");vkGetDeviceQueue(device,family,0,&queue);
         std::array<VkDescriptorSetLayoutBinding,8> bindings{};for(uint32_t i=0;i<8;++i){bindings[i].binding=i;bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;bindings[i].descriptorCount=1;bindings[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;}
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};dl.bindingCount=8;dl.pBindings=bindings.data();vkcheck(vkCreateDescriptorSetLayout(device,&dl,&host_allocator,&layout),"vkCreateDescriptorSetLayout");
@@ -151,6 +180,9 @@ public:
         if(r.output.count>UINT32_MAX)throw Failure(AST_UNSUPPORTED,"Vulkan tensor index requires admitted partition");
         if(busy){auto status=vkGetFenceStatus(device,fence);if(status==VK_NOT_READY)throw Failure(AST_UNAVAILABLE,"previous cancelled GPU slice still draining");vkcheck(status,"previous GPU fence");busy=false;}
         uint64_t begin_ns=nanos();start(r.maximum_bytes);
+        // Driver-reported heap usage is an extra pressure gate, never a
+        // substitute for explicit host/device byte ownership.
+        if(memory_budget)for(uint32_t heap=0;heap<memories.memoryHeapCount;++heap)heap_admit(heap,0);
         // Explicit grant covers persistent arena plus all actual input/output buffers.
         if(allocated()>r.maximum_bytes)for(auto&b:buffers)destroy(b);
         std::array<uint32_t,144> metadata{};std::copy(r.params,r.params+32,metadata.begin());
@@ -202,7 +234,7 @@ public:
     int write(const void*bytes,uint64_t n){if(device)return AST_INVALID;return imported.replace(bytes,n);}
     void trim(){imported.clear();if(busy){if(vkGetFenceStatus(device,fence)!=VK_SUCCESS)return;busy=false;}for(auto&b:buffers)destroy(b);}
 };
-thread_local std::unique_ptr<Vulkan> vulkan;
+thread_local std::unique_ptr<Vulkan,HostDelete<Vulkan>> vulkan;
 int qnn_dispatch(const AstDispatchV1&,AstReceiptV1&);
 int qnn_cache_read(void*,uint64_t,uint64_t*);
 int qnn_cache_write(const void*,uint64_t);
@@ -220,14 +252,14 @@ extern "C" int asterion_accel_dispatch_v1(const AstDispatchV1*request,AstReceipt
             if(ast::vulkan)ast::vulkan->trim();ast::qnn_trim();
             if(!visible.enter(r.maximum_bytes))throw ast::Failure(AST_LIMIT,"combined live accelerator residency exceeds this grant");
         }
-        if(r.backend==AST_BACKEND_VULKAN){if(!ast::vulkan)ast::vulkan=std::make_unique<ast::Vulkan>();ast::vulkan->dispatch(r,*receipt);}
+        if(r.backend==AST_BACKEND_VULKAN){if(!ast::vulkan)ast::vulkan=ast::make_host_unique<ast::Vulkan>();ast::vulkan->dispatch(r,*receipt);}
         else if(r.backend==AST_BACKEND_QNN_HTP){int status=ast::qnn_dispatch(r,*receipt);if(status!=AST_OK){receipt->process_rss_after=ast::process_rss();receipt->status=status;return status;}}
         else throw ast::Failure(AST_INVALID,"unknown actual accelerator");receipt->process_rss_after=ast::process_rss();receipt->status=AST_OK;return AST_OK;
     }catch(const ast::Failure&e){receipt->process_rss_after=ast::process_rss();receipt->status=e.status;std::strncpy(receipt->diagnostic,e.what(),sizeof(receipt->diagnostic)-1);return e.status;}
     catch(const std::bad_alloc&){receipt->process_rss_after=ast::process_rss();receipt->status=AST_LIMIT;return AST_LIMIT;}catch(const std::exception&e){receipt->process_rss_after=ast::process_rss();receipt->status=AST_UNAVAILABLE;std::strncpy(receipt->diagnostic,e.what(),sizeof(receipt->diagnostic)-1);return AST_UNAVAILABLE;}
 }
 extern "C" int asterion_accel_cache_read_v1(uint32_t backend,void*bytes,uint64_t capacity,uint64_t*written){try{if(!written)return AST_INVALID;if(backend==AST_BACKEND_QNN_HTP)return ast::qnn_cache_read(bytes,capacity,written);if(backend!=AST_BACKEND_VULKAN||!ast::vulkan)return AST_UNAVAILABLE;return ast::vulkan->read(bytes,capacity,written);}catch(...){return AST_UNAVAILABLE;}}
-extern "C" int asterion_accel_cache_write_v1(uint32_t backend,const void*bytes,uint64_t length){try{if(!bytes&&length)return AST_INVALID;if(backend==AST_BACKEND_QNN_HTP)return ast::qnn_cache_write(bytes,length);if(backend!=AST_BACKEND_VULKAN)return AST_INVALID;if(!ast::vulkan)ast::vulkan=std::make_unique<ast::Vulkan>();return ast::vulkan->write(bytes,length);}catch(...){return AST_UNAVAILABLE;}}
+extern "C" int asterion_accel_cache_write_v1(uint32_t backend,const void*bytes,uint64_t length){try{if(!bytes&&length)return AST_INVALID;if(backend==AST_BACKEND_QNN_HTP)return ast::qnn_cache_write(bytes,length);if(backend!=AST_BACKEND_VULKAN)return AST_INVALID;if(!ast::vulkan)ast::vulkan=ast::make_host_unique<ast::Vulkan>();return ast::vulkan->write(bytes,length);}catch(...){return AST_UNAVAILABLE;}}
 extern "C" void asterion_accel_trim_v1(){if(ast::vulkan)ast::vulkan->trim();ast::qnn_trim();}
 extern "C" void asterion_accel_thermal_v1(uint32_t status){if(status<=6)ast::thermal.store(status);}
 extern "C" uint32_t asterion_accel_thermal_status_v1(){return ast::thermal_status();}

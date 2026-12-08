@@ -176,6 +176,11 @@ fn start_process_admission()->Result<Option<Arc<ProcessCapacity>>>{
     }
     Ok(gate.start())
 }
+#[cfg(target_os="android")]
+pub(crate) fn ensure_acceleration_process_admission()->Result<()>{
+    let _=start_process_admission()?;
+    Ok(())
+}
 pub(crate) fn admit_independent_rust_open()->Result<()>{
     if start_process_admission()?.is_some(){
         return Err("E_PERMISSION: aggregate native process memory requires the registered host opening path".into());
