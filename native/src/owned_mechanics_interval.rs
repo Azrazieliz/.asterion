@@ -5,7 +5,7 @@ use super::{bytes,real,size,Budget,Result};
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
 
-#[derive(Clone,Copy,Debug)]pub(super) struct Range{pub low:f64,pub high:f64,pub defined:bool}
+#[derive(Clone,Copy,Debug)]pub(crate) struct Range{pub low:f64,pub high:f64,pub defined:bool}
 fn down(v:f64)->f64{if v.is_nan(){return f64::NEG_INFINITY;}if v==f64::NEG_INFINITY{return v;}if v==0.{return -f64::from_bits(1);}f64::from_bits(if v>0.{v.to_bits()-1}else{v.to_bits()+1})}
 fn up(v:f64)->f64{if v.is_nan(){return f64::INFINITY;}if v==f64::INFINITY{return v;}if v==0.{return f64::from_bits(1);}f64::from_bits(if v>0.{v.to_bits()+1}else{v.to_bits()-1})}
 impl Range{

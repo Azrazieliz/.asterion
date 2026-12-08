@@ -518,6 +518,14 @@ continuation. No other branch is merged or changed.
   selection is not silently expanded; arbitrary face-scoped material
   splitting and topology replacement remain open.
 
+- E04 decoded conventional world-morph normals now have a separate
+  continuous observer. It derives area normals from the actual source
+  position polynomials and oriented face incidence, and compares them
+  against decoded GLB morph-normal polynomials using outward Bernstein
+  dot/cross bounds. Nonvanishing orientation and a tangent error bound are
+  reported only for intervals that can be enclosed. Unresolved intervals,
+  material/lighting behavior and empirical receiver shading remain separate.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

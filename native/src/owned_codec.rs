@@ -367,7 +367,7 @@ fn mesh_normals(vertices:&[f32],faces:&Value)->Result<Vec<f32>>{
         for value in normal{*value/=norm;}}
     Ok(normals.into_iter().map(|value|value as f32).collect())
 }
-fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     b.charge(1,c)?;
     let original=mesh;
     let mechanical_channels=mechanical_glb::lower(mesh,b,c)?;
@@ -639,8 +639,8 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let mut out=b"glTF".to_vec();out.extend_from_slice(&2u32.to_le_bytes());out.extend_from_slice(&u32::try_from(length)?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(text.len())?.to_le_bytes());out.extend_from_slice(&0x4e4f534au32.to_le_bytes());out.extend(text);
     out.extend_from_slice(&u32::try_from(binary.len())?.to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(binary);
-    if mechanical{mechanical_glb::verify_binary(original,&out,b,c)?;}
-    Ok(out)
+    let observation=if mechanical{mechanical_glb::verify_binary(original,&out,b,c)?}else{Value::Null};
+    Ok((out,observation))
 }
 
 /// A codec program is immutable owned content: schema, exact format profile,
@@ -677,12 +677,12 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         }
         let baseline=b.live_bytes;
         return match glb(input,b,c){
-            Ok(bytes)=>{
+            Ok((bytes,shading))=>{
                 b.charge(u64::try_from(bytes.len())?,c)?;
                 let hash=format!("{:x}",Sha256::digest(&bytes));
                 let clock=mechanical_glb::clock_observation(input,b,c)?;
                 Ok(json!({"state":"available","status":{"motion":"decoded-joint-curves-and-world-surface-positions-where-applicable","clock":clock,
-                    "morphShading":"independently observed oriented normals at exported keys where applicable; between-key material/lighting equivalence not asserted"},
+                    "morphShading":shading},
                     "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
             }
             Err(error)=>{
@@ -711,7 +711,7 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             (bytes,if format=="png"{"image/png"}else if format=="apng"{"image/apng"}else if format=="mov"{"video/quicktime"}else{"application/zip"})},
         "wav"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{wav(program,input,b,c)?},"audio/wav"),
         "flac"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{flac(program,input,b,c)?},"audio/flac"),
-        "glb"=>(glb(input,b,c)?,"model/gltf-binary"),
+        "glb"=>(glb(input,b,c)?.0,"model/gltf-binary"),
         "json"=>{
             let maximum=program["maximumBytes"].as_u64().ok_or("E_TYPE: exact owned JSON output byte grant")?;
             let(native,encoded)=crate::native_program::canonical_extent(input,b.max_bytes.saturating_sub(b.live_bytes),0)?;

@@ -16,6 +16,7 @@ impl std::error::Error for Unavailable{}
 fn unsupported(why:&'static str)->Box<dyn std::error::Error>{Box::new(Unavailable(why))}
 
 fn index(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: mechanical GLB index")?)?)}
+#[path="owned_codec_mechanical_normals.rs"]mod normals;
 fn row(value:&Value)->Result<&[Value]>{value.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: mechanical GLB array".into())}
 
 fn quaternion_controls(a:[f64;4],z:[f64;4],outgoing:[f64;4],incoming:[f64;4],width:f64)->[[f64;4];4]{
@@ -301,7 +302,7 @@ mod tests{
         mesh["components"]=json!([{"id":"surface","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}]);
         mesh["materials"]=json!([]);
         mesh["inverse_bind_matrices"]=json!([[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]]);
-        let encoded=super::super::glb(&mesh,&mut b,&c).unwrap();
+        let encoded=super::super::glb(&mesh,&mut b,&c).unwrap().0;
         let mut rotation=mesh.clone();
         let track=&mut rotation["timeline"]["coordinatePath"];
         track["interpolation"]=json!("linear");
@@ -317,19 +318,21 @@ mod tests{
         track["states"]=json!([
             {"coordinates":[0,0,0,1,0,0,0,1,0],"velocity":[0,0,0,0,0,0,0,0,0]},
             {"coordinates":[0,0,0,1,0,1,0,1,0],"velocity":[0,0,0,0,0,0,0,0,0]}]);
-        let surface_bytes=super::super::glb(&surface,&mut b,&c).unwrap();
+        let (surface_bytes,shading)=super::super::glb(&surface,&mut b,&c).unwrap();
+        assert_eq!(shading["componentBounds"][0]["boundedVertexSegments"],3);
+        assert_eq!(shading["componentBounds"][0]["unresolvedVertexSegments"],0);
         assert!(verify_binary(&surface,&surface_bytes,&mut b,&c).is_ok());
         surface["timeline"]["coordinatePath"]["states"][1]["coordinates"][5]=json!(2.);
         assert!(verify_binary(&surface,&surface_bytes,&mut b,&c).is_err());
         surface["timeline"]["coordinatePath"]["interpolation"]=json!("cubic-hermite");
         surface["timeline"]["coordinatePath"]["states"][0]["velocity"][5]=json!(2.);
         surface["timeline"]["coordinatePath"]["states"][1]["velocity"][5]=json!(-2.);
-        let cubic_surface=super::super::glb(&surface,&mut b,&c).unwrap();
+        let cubic_surface=super::super::glb(&surface,&mut b,&c).unwrap().0;
         assert!(verify_binary(&surface,&cubic_surface,&mut b,&c).is_ok());
         surface["timeline"]["coordinatePath"]["states"][0]["velocity"][5]=json!(0.);
         assert!(verify_binary(&surface,&cubic_surface,&mut b,&c).is_err());
 
-        let rot_bytes=super::super::glb(&rotation,&mut b,&c).unwrap();
+        let rot_bytes=super::super::glb(&rotation,&mut b,&c).unwrap().0;
         assert!(verify_binary(&rotation,&rot_bytes,&mut b,&c).is_ok());
         // Exactly opposite endpoint quaternions can describe the same
         // physical orientation, but this source polynomial hits zero.
@@ -348,7 +351,7 @@ mod tests{
         fractional["timeline"]["duration"]=third.clone();
         fractional["timeline"]["coordinatePath"]["segments"][0]["sourceClock"]["end"]=third;
         fractional["timeline"]["coordinatePath"]["segments"][0]["dt"]=json!(1./3.);
-        let fractional_bytes=super::super::glb(&fractional,&mut b,&c).unwrap();
+        let fractional_bytes=super::super::glb(&fractional,&mut b,&c).unwrap().0;
         assert!(verify_binary(&fractional,&fractional_bytes,&mut b,&c).is_ok());
         let clock=clock_observation(&fractional,&mut b,&c).unwrap();
         assert!(clock["maximumKeyDisplacementSecondsFromNativeNumericClock"].as_f64().unwrap()>0.);
@@ -404,7 +407,7 @@ fn verify_key_normal_field(part:&Value,indices:&[[usize;3]],coordinates:&[Value]
 fn verify_world_surface(
     source:&Value,channel:gltf::animation::Channel<'_>,binary:&[u8],
     used:&mut std::collections::BTreeSet<usize>,b:&mut Budget,c:&AtomicBool,
-)->Result<()>{
+)->Result<Value>{
     use gltf::animation::{Interpolation,util::ReadOutputs};
     let node=channel.target().node();
     let id=node.name().ok_or("E_EXPORT: decoded world-surface component identity")?;
@@ -469,9 +472,11 @@ fn verify_world_surface(
     }}
     if faces.next().is_some(){return Err("E_EXPORT: extra driven surface indices".into());}
     let mut targets=reader.read_morph_targets();
-    let normal_scratch=u64::try_from(byte_extent(&[indices.len(),64])?)?;
+    let normal_scratch=u64::try_from(byte_extent(&[indices.len(),256])?)?;
     b.reserve(normal_scratch)?;
-    for state in states{
+    let mut previous_key=Vec::new();
+    let mut maximum=0f64;let mut bounded=0usize;let mut unresolved=0usize;
+    for (frame,state) in states.iter().enumerate(){
         let coordinates=row(&state["coordinates"])?;
         let exact_normals=verify_key_normal_field(part,&indices,coordinates,b,c)?;
         let mut base=reader.read_positions().ok_or("E_EXPORT: driven surface base positions")?;
@@ -480,6 +485,7 @@ fn verify_world_surface(
         if tangent.is_some(){return Err("E_EXPORT: unsupported world-space tangent morph".into());}
         let mut moves=position.ok_or("E_EXPORT: decoded driven surface target positions")?;
         let mut shading=normal.ok_or("E_EXPORT: decoded driven surface target normal array")?;
+        let mut this_key=Vec::new();this_key.try_reserve_exact(indices.len())?;
         for (coordinate,desired_normal) in indices.iter().zip(exact_normals){
             b.charge(24,c)?;
             let p=base.next().ok_or("E_EXPORT: short decoded surface vertex array")?;
@@ -488,6 +494,8 @@ fn verify_world_surface(
             let dn=shading.next().ok_or("E_EXPORT: short displaced shading array")?;
             let vector=std::array::from_fn::<_,3,_>(|k|f64::from(n[k])+f64::from(dn[k]));
             let norm=vector.iter().map(|x|x*x).sum::<f64>().sqrt();
+            this_key.push(std::array::from_fn(|k|crate::owned_mechanics::interval::Range::exact(f64::from(n[k]))
+                .add(crate::owned_mechanics::interval::Range::exact(f64::from(dn[k])))));
             if !norm.is_finite()||norm<0.999||norm>1.001||
                 (0..3).any(|axis|(vector[axis]/norm-desired_normal[axis]).abs()>2e-4){
                 return Err(unsupported("decoded surface shading key differs from independently derived oriented world geometry"));
@@ -502,8 +510,17 @@ fn verify_world_surface(
         }
         if base.next().is_some()||moves.next().is_some()||base_normals.next().is_some()||shading.next().is_some(){
             return Err("E_EXPORT: extra driven surface vertices or normals".into());}
+        if frame>0{
+            let (duration,_,_)=segment_scale(keys,&times,frame-1)?;
+            let (bound,unresolved_vertices)=normals::observe(part,&indices,&states[frame-1],state,
+                &previous_key,&this_key,duration,cubic,b,c)?;
+            if let Some(tangent)=bound{maximum=maximum.max(tangent);}
+            bounded=bounded.checked_add(indices.len()-unresolved_vertices).ok_or("E_LIMIT: decoded normal coverage count")?;
+            unresolved=unresolved.checked_add(unresolved_vertices).ok_or("E_LIMIT: unresolved decoded normal coverage count")?;
+        }
+        previous_key=this_key;
     }
-    b.release(normal_scratch);
+    drop(previous_key);b.release(normal_scratch);
     if cubic{
         for (frame,state) in states.iter().enumerate(){
             let derivatives=row(&state["velocity"])?;
@@ -538,18 +555,20 @@ fn verify_world_surface(
     // Verified weights give the conventional piecewise linear or Hermite
     // basis. Convexity of the equivalent Bernstein segment propagates the
     // decoded endpoint and derivative bounds to all intermediate positions.
-    Ok(())
+    b.reserve(2048)?;
+    Ok(json!({"component":id,"boundedVertexSegments":bounded,"unresolvedVertexSegments":unresolved,
+        "maximumTangentUpperBoundOnBoundedSegments":(bounded>0).then_some(maximum)}))
 }
 
 // Read the actual binary attribute accessors independently of the lowering
 // records. A cubic segment stays within its scalar Bernstein control hull;
 // bounding differences at all four controls checks the complete interval,
 // not merely equality of keys and one handpicked intermediate frame.
-pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
+pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use gltf::animation::{Interpolation,Property,util::ReadOutputs};
     use std::collections::BTreeSet;
     let baseline=b.live_bytes;
-    let result=(||->Result<()>{
+    let result=(||->Result<Value>{
         let extent=u64::try_from(bytes.len())?;
         b.reserve(extent.checked_mul(8).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: decoded GLB animation proof scratch")?)?;
         b.charge(extent.checked_mul(4).ok_or("E_LIMIT: GLB animation byte verification work")?,c)?;
@@ -562,14 +581,14 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         let mut animations=decoded.animations();
         let animation=animations.next().ok_or("E_EXPORT: actual decoded mechanical GLB has no animation")?;
         if animations.next().is_some(){return Err("E_EXPORT: ambiguous mechanical GLB timeline".into());}
-        let mut used=BTreeSet::new();let mut channel_ids=BTreeSet::new();
+        let mut used=BTreeSet::new();let mut channel_ids=BTreeSet::new();let mut normal_bounds=Vec::new();
         for channel in animation.channels(){
             b.charge(32,c)?;
             let target=channel.target();let node=target.node();
             let id=node.name().ok_or("E_EXPORT: decoded joint or surface name")?;
             if target.property()==Property::MorphTargetWeights{
                 if !channel_ids.insert((id,"weights")){return Err("E_EXPORT: duplicate decoded driven surface channel".into());}
-                verify_world_surface(source,channel,binary,&mut used,b,c)?;
+                normal_bounds.push(verify_world_surface(source,channel,binary,&mut used,b,c)?);
                 continue;
             }
             let property=match target.property(){Property::Translation=>"translation",Property::Scale=>"scale",Property::Rotation=>"rotation",
@@ -671,9 +690,13 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             }
         }
         if used.len()!=bindings.len(){return Err("E_EXPORT: decoded animation dropped retained mechanical coordinates".into());}
-        Ok(())
+        Ok(json!({"scope":"decoded morph normals versus independently derived continuous oriented source normals at corresponding segment phase",
+            "method":"outward Bernstein cross/dot bounds; unresolved is not equivalent",
+            "componentBounds":normal_bounds,"betweenKeyMaterialOrLightingEquivalence":false}))
     })();
-    b.live_bytes=baseline;result
+    b.live_bytes=baseline;
+    if let Ok(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
+    result
 }
 
 #[cfg(test)]
