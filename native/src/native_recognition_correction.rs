@@ -25,6 +25,62 @@ fn eq(a:&Value,z:&Value,b:&mut Budget<'_>)->Result<bool>{
 }
 struct Scope<'a>{kind:&'a str,subject:&'a str,family:Option<&'a str>}
 struct Witness{changed:u64,protected:u64,mirrors:u64}
+#[derive(Clone)]
+struct Page<'a>{path:String,descriptor:&'a Value,logical:String}
+type PageMap<'a>=BTreeMap<&'a str,Page<'a>>;
+
+fn page_index<'a>(reading:&'a Value,index:usize,b:&mut Budget<'_>)->Result<PageMap<'a>>{
+    let mut pages=PageMap::new();
+    // Keep references only; resource identifiers are never used as a claim
+    // of equivalence. Logical keys bind the actual subject and page ordinal.
+    fn insert<'a>(pages:&mut PageMap<'a>,descriptor:&'a Value,path:String,logical:String,
+        index:usize,ordinal:usize,kind:&str,b:&mut Budget<'_>)->Result<()>{
+        b.charge(1,0)?;
+        let resource=operative::field(descriptor,"resource")?;
+        if descriptor["kind"]!=kind||descriptor["selection"]["reading"]!=index as u64||
+            descriptor["selection"]["ordinal"]!=ordinal as u64||descriptor["mime"]!="application/json"||
+            !descriptor["scope"].is_string()||!descriptor["sha256"].as_str().is_some_and(|s|s.len()==64)||
+            !descriptor["contentDigest"].as_str().is_some_and(|s|s.len()==64)||pages.contains_key(resource){
+            return Err("E_INTEGRITY: exact unique recognition evidence page index".into());
+        }
+        pages.insert(resource,Page{path,descriptor,logical});Ok(())
+    }
+    for (i,decision) in reading["identifications"].as_array().into_iter().flatten().enumerate(){
+        let subject=operative::field(decision,"subject")?;
+        for(j,descriptor)in decision["candidatePages"].as_array().into_iter().flatten().enumerate(){
+            if descriptor["selection"]["subject"]!=subject{return Err("E_INTEGRITY: candidate page subject".into());}
+            insert(&mut pages,descriptor,format!("/interpretations/{index}/identifications/{i}/candidatePages/{j}"),format!("candidate/{subject}/{j}"),index,j,"candidate-comparisons",b)?;
+        }
+    }
+    for(j,descriptor)in reading["partitions"]["alternativePages"].as_array().into_iter().flatten().enumerate(){
+        insert(&mut pages,descriptor,format!("/interpretations/{index}/partitions/alternativePages/{j}"),format!("partition/{j}"),index,j,"subject-partitions",b)?;
+    }
+    Ok(pages)
+}
+// Strip ONLY transport fields of an exact known page descriptor or its
+// ranked-candidate locator. The contents of every such page are compared
+// separately, from independently hash-checked retained bytes.
+fn normalize_pages(value:&Value,pages:&PageMap<'_>,b:&mut Budget<'_>,depth:u8)->Result<Value>{
+    b.charge(1,0)?;if depth>64{return Err("E_LIMIT: recognition evidence normalization depth".into());}
+    match value{
+        Value::Array(rows)=>Ok(Value::Array(rows.iter().map(|row|normalize_pages(row,pages,b,depth+1)).collect::<Result<Vec<_>>>()?)),
+        Value::Object(fields)=>{
+            if let Some(page)=value["resource"].as_str().and_then(|id|pages.get(id)){
+                if value==page.descriptor{
+                    let mut selection=value["selection"].clone();selection["reading"]=json!(0);
+                    return Ok(json!({"verifiedLogicalPage":page.logical,"kind":value["kind"],"selection":selection,"mime":value["mime"]}));
+                }
+                if fields.len()==3&&value["field"]=="candidates"&&value["row"].as_u64().is_some_and(|row|row<page.descriptor["selection"]["count"].as_u64().unwrap_or(0)){
+                    return Ok(json!({"verifiedLogicalPage":page.logical,"row":value["row"],"field":"candidates"}));
+                }
+            }
+            let mut out=serde_json::Map::new();
+            for(k,v)in fields{out.insert(k.clone(),normalize_pages(v,pages,b,depth+1)?);}Ok(Value::Object(out))
+        }
+        _=>Ok(value.clone())
+    }
+}
+
 fn unchanged(a:&Value,z:&Value,b:&mut Budget<'_>,w:&mut Witness)->Result<()>{
     if !eq(a,z,b)?{return Err("E_SCOPE: a protected native field differs; the retained alternative cannot be admitted as a scoped correction".into());}
     w.protected=w.protected.checked_add(1).ok_or("E_LIMIT: protected comparison count")?;Ok(())
@@ -52,32 +108,67 @@ fn compare_subject(a:&Value,z:&Value,scope:&Scope<'_>,b:&mut Budget<'_>,w:&mut W
                 if name==family{
                     let other=&new[name];
                     if value["family"]!=family||other["family"]!=family{return Err("E_INTEGRITY: selected observation family".into());}
-                    for field in ["family","subject","source","calibration"]{unchanged(&value[field],&other[field],b,w)?;}
-                    unchanged(&value["support"]["mask"],&other["support"]["mask"],b,w)?;
-                    for field in ["values","status","visibility","applicability"]{selected_value(&value[field],&other[field],b,w)?;}
+                    let a=value.as_object().ok_or("E_INTEGRITY: original family fields")?;
+                    let z=other.as_object().ok_or("E_INTEGRITY: corrected family fields")?;
+                    if a.keys().ne(z.keys()){return Err("E_SCOPE: observation family field set changed".into());}
+                    for(field,prior)in a{
+                        if matches!(field.as_str(),"values"|"status"|"visibility"|"applicability"|"probability"|"conflicts"|"resolutionState"){
+                            selected_value(prior,&z[field],b,w)?;
+                        }else if field=="support"{
+                            let a=prior.as_object().ok_or("E_INTEGRITY: actual attribute support")?;
+                            let z=z[field].as_object().ok_or("E_INTEGRITY: corrected attribute support")?;
+                            if a.keys().ne(z.keys()){return Err("E_SCOPE: support field set changed".into());}
+                            for(k,v)in a{if k=="probability"{selected_value(v,&z[k],b,w)?;}else{unchanged(v,&z[k],b,w)?;}}
+                        }else{unchanged(prior,&z[field],b,w)?;}
+                    }
                 }else{unchanged(value,&new[name],b,w)?;}
             }
         }else{unchanged(value,&new[key],b,w)?;}
     }
     w.mirrors+=1;Ok(())
 }
-fn compare_decision(a:&Value,z:&Value,b:&mut Budget<'_>,w:&mut Witness)->Result<()>{
+fn compare_decision(a:&Value,z:&Value,scope:&Scope<'_>,b:&mut Budget<'_>,w:&mut Witness)->Result<()>{
     if a["subject"]!=z["subject"]||a["canonical_write"]!=false||z["canonical_write"]!=false{return Err("E_SCOPE: exact noncanonical observed-subject decision".into());}
-    for key in ["subject","taxonomy","calibration","knownness"]{unchanged(&a[key],&z[key],b,w)?;}
-    for key in ["identity","status"]{selected_value(&a[key],&z[key],b,w)?;}
+    let old=a.as_object().ok_or("E_INTEGRITY: actual original decision")?;
+    let new=z.as_object().ok_or("E_INTEGRITY: actual alternative decision")?;
+    if old.keys().ne(new.keys()){return Err("E_SCOPE: decision field set changed".into());}
+    for(key,value)in old{
+        if scope.kind=="hypothesis"&&matches!(key.as_str(),"identity"|"status"|"complete"){
+            selected_value(value,&new[key],b,w)?;
+        }else if scope.kind=="region"&&matches!(key.as_str(),"identity"|"status"|"complete"|"classificationComplete"|"characterization"){
+            selected_value(value,&new[key],b,w)?;
+        }else{
+            unchanged(value,&new[key],b,w)?;
+        }
+    }
     w.mirrors+=1;Ok(())
 }
-// Traverse only the actual semantic subject/decision projections. The
-// paged partition indices and all other fields remain exact. If a changed
-// partition descriptor requires a producer-level page comparison, fail
-// closed instead of treating changed resource identities as equal.
+// Traverse actual subject/decision projections, including verified page
+// contents. Only the exact selected subject can change semantic fields.
 fn compare_projection(a:&Value,z:&Value,scope:&Scope<'_>,kind:&str,b:&mut Budget<'_>,w:&mut Witness,depth:u8)->Result<()>{
     if depth>16{return Err("E_LIMIT: recognition projection nesting".into());}b.charge(1,0)?;
     if kind=="subjects"&&a["identity"]==scope.subject&&z["identity"]==scope.subject&&matches!(scope.kind,"attribute"|"region"){
         return compare_subject(a,z,scope,b,w);
     }
-    if kind=="identifications"&&a["subject"]==scope.subject&&z["subject"]==scope.subject&&scope.kind=="hypothesis"{
-        return compare_decision(a,z,b,w);
+    if kind=="identifications"&&a["subject"]==scope.subject&&z["subject"]==scope.subject&&matches!(scope.kind,"hypothesis"|"region"){
+        return compare_decision(a,z,scope,b,w);
+    }
+    // A partition group's decision is a derived mirror of its member
+    // decisions. Compare each actual member before accepting any derived
+    // identity/status change; unrelated members are still protected.
+    if kind=="identifications"&&a["members"].is_array()&&z["members"].is_array()&&
+        a["members"].as_array().is_some_and(|rows|rows.iter().any(|row|row["subject"]==scope.subject))&&
+        matches!(scope.kind,"hypothesis"|"region"){
+        let old=a.as_object().ok_or("E_INTEGRITY: partition decision")?;
+        let new=z.as_object().ok_or("E_INTEGRITY: alternative partition decision")?;
+        if old.keys().ne(new.keys())||a["subject"]!=z["subject"]||a["canonical_write"]!=false||z["canonical_write"]!=false{
+            return Err("E_SCOPE: partition authority changed".into());
+        }
+        for(k,v)in old{
+            if k=="members"{compare_projection(v,&new[k],scope,"identifications",b,w,depth+1)?;}
+            else if matches!(k.as_str(),"identity"|"status"){selected_value(v,&new[k],b,w)?;}
+            else{unchanged(v,&new[k],b,w)?;}
+        }return Ok(());
     }
     match (a,z){
         (Value::Array(old),Value::Array(new))=>{
@@ -188,7 +279,42 @@ impl NativeSession{
         if !matches!(kind,"attribute"|"hypothesis"|"region"){return Err("E_TYPE: actual scoped observation, hypothesis or region".into());}
         let family=if kind=="attribute"{Some(operative::field(q,"family")?)}else{None};
         let scope=Scope{kind,subject:operative::field(q,"subject")?,family};
-        let proof=compare_reading(current,selected,&scope,b)?;
+        let left_pages=page_index(current,index,b)?;let right_pages=page_index(selected,other_index,b)?;
+        let left_keys:BTreeSet<_>=left_pages.values().map(|page|page.logical.as_str()).collect();
+        let right_keys:BTreeSet<_>=right_pages.values().map(|page|page.logical.as_str()).collect();
+        if left_keys!=right_keys||left_keys.len()!=left_pages.len()||right_keys.len()!=right_pages.len(){
+            return Err("E_SCOPE: actual recognition page coverage changed".into());
+        }
+        let bytes=crate::native_program::value_bytes(current,b.limits.memory_bytes,0)?
+            .checked_add(crate::native_program::value_bytes(selected,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: recognition comparison working set")?;
+        let _memory=self.reserve_external(bytes.checked_mul(3).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: recognition comparison allocation")?)?;
+        let left=normalize_pages(current,&left_pages,b,0)?;let right=normalize_pages(selected,&right_pages,b,0)?;
+        let mut proof=compare_reading(&left,&right,&scope,b)?;
+        drop(left);drop(right);drop(_memory);
+        let mut checked_pages=0u64;
+        for page in left_pages.values(){
+            b.check()?;
+            let counterpart=right_pages.values().find(|row|row.logical==page.logical).ok_or("E_INTEGRITY: actual corresponding evidence page")?;
+            for descriptor in [page.descriptor,counterpart.descriptor]{
+                let resource=operative::field(descriptor,"resource")?;
+                let info=self.resource_info_bounded(resource,b)?;
+                if !self.artifacts.contains_key(resource)||info["sha256"]!=descriptor["sha256"]||info["mime"]!=descriptor["mime"]{
+                    return Err("E_INTEGRITY: actual retained recognition page artifact".into());
+                }
+                self.retained_output_right(resource,&info,"local")?;self.check_output_retention(&info["consumption"],"local",&cancel)?;
+            }
+            crate::neutral_view::compare_recognition_pages(self,source,&page.path,alternate,&counterpart.path,b,|a,z,b|{
+                let a=normalize_pages(&a["content"],&left_pages,b,0)?;
+                let z=normalize_pages(&z["content"],&right_pages,b,0)?;
+                // Candidate identities and comparison evidence remain
+                // protected. Partition pages may contain the selected
+                // observation/decision as an actual derived mirror.
+                if page.descriptor["kind"]=="subject-partitions"{
+                    compare_projection(&a,&z,&scope,"partitions",b,&mut proof,0)
+                }else{unchanged(&a,&z,b,&mut proof)}
+            })?;
+            checked_pages=checked_pages.checked_add(1).ok_or("E_LIMIT: recognition page verification count")?;
+        }
         let subject=subject_index(selected,scope.subject)?;
         let path=match kind{
             "hypothesis"=>format!("/interpretations/{other_index}/identifications/{}",decision_index(selected,scope.subject)?),
@@ -201,6 +327,7 @@ impl NativeSession{
             "selection":{"namespace":self.source.namespace(),"revision":self.source.revision(),"object":other_id,"nativePath":path},
             "verification":{"actualSemanticChanges":proof.changed,"protectedFieldsCompared":proof.protected,"selectedProjectionsCompared":proof.mirrors,
                 "sourceEvidence":"exact","unselectedSemanticFields":"exact","rawProposals":"separately-retained","canonicalPublication":false,
+                "verifiedActualEvidencePages":checked_pages,"pageTransportIdentityIsNotSemanticEquality":true,
                 "newInference":false,"independentAcceptance":"pending"}});
         b.output(&response)?;Ok(response)
     }

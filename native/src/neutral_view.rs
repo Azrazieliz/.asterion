@@ -11,6 +11,23 @@ use tiny_skia::{Color,Pixmap};
 #[path="neutral_view/knowledge.rs"]mod knowledge;
 #[path="neutral_view/identification.rs"]mod identification;
 #[path="neutral_view/recognition_pages.rs"]mod recognition_pages;
+
+/// Read and compare actual result-owned evidence pages under the originating
+/// request budget. A page's transport identity is not its semantic evidence.
+pub(crate) fn compare_recognition_pages<T>(s:&NativeSession,left:&Value,left_path:&str,right:&Value,right_path:&str,
+    caller:&mut crate::operative::Budget<'_>,compare:impl FnOnce(&Value,&Value,&mut crate::operative::Budget<'_>)->Result<T>)->Result<T>{
+    let grant=media::Grant::from_caller(s,caller,s.available_memory()?.min(caller.limits.memory_bytes))?;
+    let result=(||{
+        let cancel=caller.cancellation();
+        let a=recognition_pages::load(left,left_path,&grant,cancel)?;
+        let _a=grant.hold(value_memory(&[&a])?)?;
+        let z=recognition_pages::load(right,right_path,&grant,cancel)?;
+        let _z=grant.hold(value_memory(&[&z])?)?;
+        grant.with_budget(|b|compare(&a,&z,b))
+    })();
+    grant.finish(caller)?;result
+}
+
 #[path="neutral_view/studies.rs"]mod studies;
 #[path="neutral_view/music.rs"]mod music;
 
