@@ -135,7 +135,118 @@ mod tests{
             }}});
         let actual=lower(&mesh,&mut b,&c).unwrap().unwrap();
         assert_eq!(actual[0]["samples"],json!([[[4.,0.,0.],[2.,3.,4.],[4.,0.,0.]],[[-4.,0.,0.],[2.,3.,4.],[-4.,0.,0.]]]));
+        mesh["components"]=json!([{"id":"surface","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}]);
+        mesh["materials"]=json!([]);
+        mesh["inverse_bind_matrices"]=json!([[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]]);
+        let encoded=super::super::glb(&mesh,&mut b,&c).unwrap();
+        assert!(verify_binary(&mesh,&encoded,&mut b,&c).is_ok());
+        // Same endpoint keys, different interior curve.
+        let mut wrong=mesh.clone();
+        wrong["timeline"]["coordinatePath"]["states"][0]["velocity"][0]=json!(0.);
+        wrong["timeline"]["coordinatePath"]["states"][1]["velocity"][0]=json!(0.);
+        assert!(verify_binary(&wrong,&encoded,&mut b,&c).is_err());
         mesh["timeline"]["coordinatePath"]["bindings"][0]["kind"]=json!("component");
         assert!(lower(&mesh,&mut b,&c).is_err());
     }
+}
+
+// Read the actual binary attribute accessors independently of the lowering
+// records. A cubic segment stays within its scalar Bernstein control hull;
+// bounding differences at all four controls checks the complete interval,
+// not merely equality of keys and one handpicked intermediate frame.
+pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    use gltf::animation::{Interpolation,Property,util::ReadOutputs};
+    use std::collections::BTreeSet;
+    let baseline=b.live_bytes;
+    let result=(||->Result<()>{
+        let extent=u64::try_from(bytes.len())?;
+        b.reserve(extent.checked_mul(8).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: decoded GLB animation proof scratch")?)?;
+        b.charge(extent.checked_mul(4).ok_or("E_LIMIT: GLB animation byte verification work")?,c)?;
+        let decoded=gltf::Gltf::from_slice(bytes)?;
+        let binary=decoded.blob.as_deref().ok_or("E_EXPORT: verified GLB animation has no binary samples")?;
+        let timeline=&source["timeline"];let track=&timeline["coordinatePath"];
+        let bindings=row(&track["bindings"])?;let states=row(&track["states"])?;
+        let keys=row(&timeline["times"])?;let joints=row(&source["joints"])?;
+        let cubic=track["interpolation"]=="cubic-hermite";
+        let span=if cubic{3}else{1};let centre=usize::from(cubic);
+        let mut animations=decoded.animations();
+        let animation=animations.next().ok_or("E_EXPORT: actual decoded mechanical GLB has no animation")?;
+        if animations.next().is_some(){return Err("E_EXPORT: ambiguous mechanical GLB timeline".into());}
+        let mut used=BTreeSet::new();let mut channel_ids=BTreeSet::new();
+        for channel in animation.channels(){
+            b.charge(32,c)?;
+            let target=channel.target();let node=target.node();
+            let id=node.name().ok_or("E_EXPORT: decoded joint name")?;
+            let property=match target.property(){Property::Translation=>"translation",Property::Scale=>"scale",
+                _=>return Err("E_EXPORT: unexpected decoded mechanical animation property".into())};
+            if !channel_ids.insert((id,property))||node.mesh().is_some(){return Err("E_EXPORT: duplicate or non-joint decoded animation target".into());}
+            let mut matching=joints.iter().filter(|joint|joint["id"]==id);
+            let joint=matching.next().ok_or("E_EXPORT: decoded channel does not target a retained joint")?;
+            if matching.next().is_some(){return Err("E_EXPORT: decoded joint identity is ambiguous".into());}
+            let defaults=row(&joint[property])?;
+            if defaults.len()!=3{return Err("E_EXPORT: decoded joint needs its complete source defaults".into());}
+            let mut axes=[None;3];
+            for (coordinate,bind) in bindings.iter().enumerate(){
+                b.charge(8,c)?;
+                if bind["kind"]=="joint"&&bind["id"]==id&&bind["path"]==property{
+                    let axis=index(&bind["axis"])?;
+                    if axis>=3||axes[axis].replace(coordinate).is_some()||!used.insert(coordinate){
+                        return Err("E_EXPORT: decoded mechanical channel changes joint axis authority".into());
+                    }
+                }
+            }
+            if axes.iter().all(Option::is_none){return Err("E_EXPORT: an extra channel has no retained driven axis".into());}
+            if channel.sampler().interpolation()!=(if cubic{Interpolation::CubicSpline}else{Interpolation::Linear}){
+                return Err("E_EXPORT: decoded mechanical interpolation changed".into());
+            }
+            let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+            let times=reader.read_inputs().ok_or("E_EXPORT: decoded clock accessor")?.collect::<Vec<_>>();
+            if times.len()!=keys.len(){return Err("E_EXPORT: decoded animation clock extent changed".into());}
+            for (key,time) in keys.iter().zip(&times){
+                b.charge(8,c)?;
+                let n=key["numerator"].as_u64().ok_or("E_CLOCK: native key numerator")?;
+                let d=key["denominator"].as_u64().filter(|v|*v!=0).ok_or("E_CLOCK: native key denominator")?;
+                if f64::from(*time)!=n as f64/d as f64{return Err("E_EXPORT: decoded mechanical clock changed".into());}
+            }
+            let values=match (property,reader.read_outputs()){
+                ("translation",Some(ReadOutputs::Translations(values)))=>values.collect::<Vec<_>>(),
+                ("scale",Some(ReadOutputs::Scales(values)))=>values.collect::<Vec<_>>(),
+                _=>return Err("E_EXPORT: decoded mechanical accessor type differs".into()),
+            };
+            if values.len()!=byte_extent(&[states.len(),span])?{return Err("E_EXPORT: decoded mechanical key/derivative extent changed".into());}
+            let actual=|key:usize,slot:usize,axis:usize|f64::from(values[key*span+slot][axis]);
+            let expected=|key:usize,axis:usize,field:&str|->Result<f64>{
+                match axes[axis]{
+                    Some(index)=>number(row(&states[key][field])?.get(index).ok_or("E_SHAPE: source mechanical state extent")?),
+                    None if field=="coordinates"=>number(&defaults[axis]),
+                    None=>Ok(0.),
+                }
+            };
+            let compare=|actual:f64,expected:f64|->Result<()>{
+                // Stated conversion bound, not a physical or artistic gate.
+                let allowed=1e-6+8.*f64::from(f32::EPSILON)*expected.abs();
+                if !actual.is_finite()||!expected.is_finite()||(actual-expected).abs()>allowed{
+                    return Err("E_EXPORT: decoded mechanical curve differs from the native track".into());
+                }
+                Ok(())
+            };
+            for i in 0..states.len(){
+                b.charge(48,c)?;
+                for axis in 0..3{
+                    let a=actual(i,centre,axis);
+                    let x=expected(i,axis,"coordinates")?;
+                    compare(a,x)?;
+                    if cubic&&i+1<states.len(){
+                        let width=f64::from(times[i+1])-f64::from(times[i]);
+                        let z=actual(i+1,centre,axis);let y=expected(i+1,axis,"coordinates")?;
+                        compare(a+width*actual(i,2,axis)/3.,x+width*expected(i,axis,"velocity")?/3.)?;
+                        compare(z-width*actual(i+1,0,axis)/3.,y-width*expected(i+1,axis,"velocity")?/3.)?;
+                    }
+                }
+            }
+        }
+        if used.len()!=bindings.len(){return Err("E_EXPORT: decoded animation dropped retained mechanical coordinates".into());}
+        Ok(())
+    })();
+    b.live_bytes=baseline;result
 }

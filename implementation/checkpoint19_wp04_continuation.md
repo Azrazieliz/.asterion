@@ -61,6 +61,12 @@ continuation. No other branch is merged or changed.
   E04 still does not advertise an alternate until decoded-byte equivalence
   is independently checked. See `native/src/owned_codec_mechanical_glb.rs`.
 
+- Representable direct GLB motion is independently reopened from its
+  actual bytes. The decoder compares complete target/clock coverage and
+  bounds the difference across linear/cubic translation and scale segments
+  using Bernstein controls, including non-key differences. E04 packaging
+  still needs a typed optional export outcome for unsupported scenes.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

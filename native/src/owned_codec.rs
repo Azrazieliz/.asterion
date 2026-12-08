@@ -369,7 +369,9 @@ fn mesh_normals(vertices:&[f32],faces:&Value)->Result<Vec<f32>>{
 }
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     b.charge(1,c)?;
+    let original=mesh;
     let mechanical_channels=mechanical_glb::lower(mesh,b,c)?;
+    let mechanical=mechanical_channels.is_some();
     let mut normalized=mesh.clone();
     if let Some(channels)=mechanical_channels{normalized["timeline"]["channels"]=channels;}
     if let Some(components)=mesh["components"].as_array(){
@@ -596,7 +598,9 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let length=12usize.checked_add(8+text.len()).and_then(|n|n.checked_add(8+binary.len())).ok_or("E_LIMIT: GLB extent")?;
     let mut out=b"glTF".to_vec();out.extend_from_slice(&2u32.to_le_bytes());out.extend_from_slice(&u32::try_from(length)?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(text.len())?.to_le_bytes());out.extend_from_slice(&0x4e4f534au32.to_le_bytes());out.extend(text);
-    out.extend_from_slice(&u32::try_from(binary.len())?.to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(binary);Ok(out)
+    out.extend_from_slice(&u32::try_from(binary.len())?.to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(binary);
+    if mechanical{mechanical_glb::verify_binary(original,&out,b,c)?;}
+    Ok(out)
 }
 
 /// A codec program is immutable owned content: schema, exact format profile,
