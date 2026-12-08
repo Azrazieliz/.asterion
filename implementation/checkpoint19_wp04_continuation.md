@@ -2057,6 +2057,15 @@ continuation. No other branch is merged or changed.
   patches requiring retessellation and semantic/contact-region remaps
   still fail closed.
 
+- The E04 independent manifold now also derives sliding traction from
+  a time-prescribed moving material frame with a known compliant normal
+  load. It rebinds the signed gap and tangent equations, checks the
+  actual rotating orthonormal basis, observes material-slip transport
+  along the retained path, and projects the resulting physical load
+  through independently bounded coordinate partials. It grants no
+  geometric exemption. General coordinate-dependent moving friction,
+  indeterminate sticking and feature changes remain open.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

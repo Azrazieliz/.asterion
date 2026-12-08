@@ -3,7 +3,7 @@
 //! kinetic metrics. No solver multiplier
 //! is used, and this result cannot authorize a geometric contact pair.
 use super::{bounds,residual,Status};
-use super::super::{bytes,continuous::{bernstein_cell,Path},interval::{evaluate,evaluate_with_coordinate_partial,sqrt_range,Range,State},optional,real,size,Budget,Result,Value};
+use super::super::{bytes,continuous::{bernstein_cell,Path},interval::{evaluate,evaluate_with_coordinate_partial,evaluate_with_rate,sqrt_range,Range,State},optional,real,size,Budget,Result,Value};
 use crate::native_geometry::exact_affine_enclosure;
 use serde_json::json;
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
@@ -124,8 +124,9 @@ pub(in crate::owned_mechanics) fn predicate(value:&Value,path:&Path<'_>,start:f6
     Ok(Some(move|u|form.range(u)))
 }
 struct Tangent{affine:[Affine;2],path:[AffinePath;2],coefficient:f64,basis_error:f64}
+struct MovingTangent<'a>{frame:super::super::friction::PrescribedFrame<'a>,support:[Vec<usize>;2]}
 enum Normal<'a>{Affine(Affine,AffinePath),Nonlinear{expression:&'a Value,coordinates:Vec<usize>}}
-struct ForceLaw<'a>{id:&'a str,normal:Normal<'a>,compliance:f64,unilateral:bool,tangent:Option<Tangent>}
+struct ForceLaw<'a>{id:&'a str,normal:Normal<'a>,compliance:f64,unilateral:bool,tangent:Option<Tangent>,moving_tangent:Option<MovingTangent<'a>>}
 impl ForceLaw<'_>{
     fn gap(&self,u:Range,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
         match &self.normal{Normal::Affine(_,path)=>Ok(path.range(u)),Normal::Nonlinear{expression,..}=>evaluate(expression,state,program,b,c)}
@@ -304,6 +305,45 @@ fn verify_coulomb(tangent:&Tangent,normal:Range,reaction:[Range;2],u:Range,toler
         Ok((Status::Bound,"slide-opposes-actual-slip"))
     }else{Ok((Status::Unknown,"unresolved"))}
 }
+fn verify_moving_coulomb(model:&MovingTangent<'_>,state:&State<'_>,normal_load:Range,remaining:&mut[Range],
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<([Range;2],&'static str)>>{
+    let cap=normal_load.mul(exact(model.frame.coefficient));
+    if zero(cap){return Ok(Some(([exact(0.);2],"zero-reaction")));}
+    if !cap.defined{return Ok(None);}
+    let mut basis=[[exact(0.);3];3];
+    for (i,row) in model.frame.basis.iter().enumerate(){for (j,e) in row.iter().enumerate(){
+        basis[i][j]=evaluate(e,state,program,b,c)?;
+    }}
+    let dot=|a:[Range;3],z:[Range;3]|a.into_iter().zip(z).fold(exact(0.),|value,(x,y)|value.add(x.mul(y)));
+    for i in 0..3{for j in 0..=i{
+        b.charge(32,c)?;
+        let reference=if i==j{1.}else{0.};
+        if residual(dot(basis[i],basis[j]).sub(exact(reference)),model.frame.basis_tolerance)!=Status::Bound{
+            return Ok(None);
+        }
+    }}
+    let [x,y,z]=basis;
+    let cross=[x[1].mul(y[2]).sub(x[2].mul(y[1])),x[2].mul(y[0]).sub(x[0].mul(y[2])),x[0].mul(y[1]).sub(x[1].mul(y[0]))];
+    if residual(dot(cross,z).sub(exact(1.)),model.frame.basis_tolerance)!=Status::Bound{return Ok(None);}
+    // In a signed time-prescribed frame, d(T.r)/dt is the actual
+    // declared material-slip velocity, including the transport term.
+    // The configuration derivative of T vanishes, but the derivative of
+    // the actual generated displacement need not be affine or sparse-free.
+    let mut velocities=[exact(0.);2];
+    for (i,row) in model.frame.displacement.iter().enumerate(){
+        velocities[i]=evaluate_with_rate(row,state,&|_|Ok(exact(0.)),program,b,c)?.1;
+    }
+    let norm=sqrt_range(velocities[0].square().add(velocities[1].square()),b,c)?;
+    if !norm.defined||norm.low<=0.{return Ok(None);}
+    let traction=velocities.map(|s|cap.mul(s.div(norm)).neg());
+    for (i,support) in model.support.iter().enumerate(){for &slot in support{
+        b.charge(12,c)?;
+        let gradient=evaluate_with_coordinate_partial(model.frame.displacement[i],state,slot,program,b,c)?.1;
+        if !gradient.defined{return Ok(None);}
+        remaining[slot]=remaining[slot].sub(traction[i].mul(gradient));
+    }}
+    Ok(Some((traction,"slide-in-prescribed-moving-material-frame")))
+}
 impl Problem<'_,'_>{
     fn evaluate(&self,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Local>{
         let n=self.path.previous.len();
@@ -357,8 +397,18 @@ impl Problem<'_,'_>{
                 *r=r.sub(load.mul(direction));
             }
         }
-        let mut tangent=self.laws.iter().map(|v|v.tangent.as_ref().map(|_|[exact(0.);2])).collect::<Vec<_>>();
-        let mut friction_state=self.laws.iter().map(|v|v.tangent.as_ref().map(|_|"zero-reaction")).collect::<Vec<_>>();
+        let mut tangent=self.laws.iter().map(|v|(v.tangent.is_some()||v.moving_tangent.is_some()).then_some([exact(0.);2]))
+            .collect::<Vec<_>>();
+        let mut friction_state=self.laws.iter().map(|v|(v.tangent.is_some()||v.moving_tangent.is_some()).then_some("zero-reaction"))
+            .collect::<Vec<_>>();
+        for (i,law) in self.laws.iter().enumerate(){
+            if let Some(moving)=&law.moving_tangent{
+                let Some((reaction,regime))=verify_moving_coulomb(moving,&state,loads[i],&mut remaining,program,b,c)?else{
+                    return Ok(Local::early(Status::Unknown,gaps));
+                };
+                tangent[i]=Some(reaction);friction_state[i]=Some(regime);
+            }
+        }
         if remaining.iter().all(|&v|residual(v,self.tolerance)==Status::Bound){
             let mut admissible=true;
             for (i,law) in self.laws.iter().enumerate(){
@@ -474,23 +524,29 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
                 };
                 Normal::Nonlinear{expression:&source["expression"],coordinates}
             }else{return unresolved("rigid-coordinate-law-not-proved-affine",b);};
-            let tangent=if optional(source,"friction").is_some(){
-                let Some(([first,second],coefficient,basis_error))=super::super::friction::fixed_affine_friction_frame(source,program,b,c)?else{
-                    return unresolved("actual-friction-frame-not-independently-fixed-affine-and-orthonormal",b);
-                };
-                let (Some(a),Some(z))=(Affine::read(first,n,program,b,c)?,Affine::read(second,n,program,b,c)?)else{
-                    return unresolved("actual-friction-displacement-is-not-provably-affine",b);
-                };
-                let curves=[a.path(path,time,b,c)?,z.path(path,time,b,c)?];
-                Some(Tangent{affine:[a,z],path:curves,coefficient,basis_error})
-            }else{None};
+            let (mut tangent,mut moving_tangent)=(None,None);
+            if optional(source,"friction").is_some(){
+                if let Some(([first,second],coefficient,basis_error))=super::super::friction::fixed_affine_friction_frame(source,program,b,c)?{
+                    let (Some(a),Some(z))=(Affine::read(first,n,program,b,c)?,Affine::read(second,n,program,b,c)?)else{
+                        return unresolved("actual-friction-displacement-is-not-provably-affine",b);
+                    };
+                    let curves=[a.path(path,time,b,c)?,z.path(path,time,b,c)?];
+                    tangent=Some(Tangent{affine:[a,z],path:curves,coefficient,basis_error});
+                }else if let Some(frame)=super::super::friction::prescribed_tangent_frame(source,program,b,c)?{
+                    let (Some(a),Some(z))=(compliant_support(frame.displacement[0],n,program,b,c)?,
+                        compliant_support(frame.displacement[1],n,program,b,c)?)else{
+                        return unresolved("actual-moving-friction-displacement-needs-owned-velocity-independent-coordinate-support",b);
+                    };
+                    moving_tangent=Some(MovingTangent{frame,support:[a,z]});
+                }else{return unresolved("actual-friction-frame-not-independently-fixed-or-time-prescribed",b);}
+            }
             let law=laws.len();
             let rigid_active=compliance==0.&&matches!(&normal,Normal::Affine(_,gap) if gap.always_zero());
             if rigid_active{active.push(law);directions.push(Axis{law,tangent:None});}
             if tangent.is_some()&&(rigid_active||compliance>0.){
                 directions.extend([Axis{law,tangent:Some(0)},Axis{law,tangent:Some(1)}]);
             }
-            laws.push(ForceLaw{id,normal,compliance,unilateral,tangent});
+            laws.push(ForceLaw{id,normal,compliance,unilateral,tangent,moving_tangent});
         }
         let dual=if directions.is_empty(){None}else{gram(&laws,&directions,b,c)?};
         let problem=Problem{path,time,metric,laws,active,directions,dual,damping,external,laws_external,tolerance};
@@ -507,6 +563,9 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             .collect::<Vec<_>>();
         let frames=problem.laws.iter().filter_map(|r|r.tangent.as_ref().map(|frame|
             json!({"constraint":r.id,"coefficient":frame.coefficient,"directedBasisErrorUpper":frame.basis_error}))).collect::<Vec<_>>();
+        let prescribed_frames=problem.laws.iter().filter_map(|r|r.moving_tangent.as_ref().map(|model|
+            json!({"constraint":r.id,"coefficient":model.frame.coefficient,"basisTolerance":model.frame.basis_tolerance})))
+            .collect::<Vec<_>>();
         while let Some((left,right,level))=queue.pop(){
             b.charge(12,c)?;
             let live=b.live_bytes;
@@ -539,6 +598,8 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             "method":"directed constant metric with independently recovered rigid duals and gap-derived compliant loads",
             "absoluteToleranceNewtons":tolerance,"solverMultipliersUsed":false,"geometryAuthority":false,
             "frictionFrames":frames,"fixedAffineCoulombProved":overall==Status::Bound&&!frames.is_empty(),
+            "timePrescribedFrictionFrames":prescribed_frames,
+            "timePrescribedCoulombProved":overall==Status::Bound&&!prescribed_frames.is_empty(),
             "compliantLoadProved":overall==Status::Bound&&!compliant_rows.is_empty(),"compliantRows":compliant_rows})))
     })();
     b.live_bytes=baseline;
@@ -638,6 +699,38 @@ mod tests{
         inputs["time"]=json!(1.);
         let shifted=super::super::super::continuous::verify(&program,&inputs,&initial,&v,&final_,&v,&mut b,&c).unwrap();
         assert_eq!(shifted["state"],"violating");
+    }
+
+    #[test]
+    fn actual_time_prescribed_moving_material_frame_observes_compliant_sliding_traction(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);let (mut program,mut inputs)=data();
+        program["frictionSolve"]=json!({"basisTolerance":1e-7});
+        program["continuous"]["forceBalance"]["absoluteToleranceNewtons"]=json!(0.0001);
+        let co=json!({"op":"cos","args":[{"op":"time"}]});
+        let si=json!({"op":"sin","args":[{"op":"time"}]});
+        let basis=[[json!(0.),co.clone(),si.clone()],[json!(0.),json!({"op":"neg","args":[si]}),co]];
+        let normal=[json!(1.),json!(0.),json!(0.)];
+        let displacement=[0,1,2].map(|i|json!({"op":"coordinate","index":i}));
+        let dot=|basis:&[Value;3]|json!({"op":"add","args":(0..3).map(|i|
+            json!({"op":"mul","args":[basis[i],displacement[i]]})).collect::<Vec<_>>()});
+        let offset=json!({"op":"constant","value":0.});
+        inputs["constraints"]=json!([{"id":"time-prescribed-compliant-sliding","kind":"nonnegative","unit":"m","compliance":0.125,
+            "residualScale":1.,"expression":{"op":"add","args":[dot(&normal),offset]},
+            "friction":{"basis":"orthonormal-material-displacement","unit":"m","frame":"signed-time-prescribed-tangent",
+                "basisVectors":basis,"normalVector":normal,"relativeDisplacement":displacement,"normalOffset":offset,
+                "expressions":[dot(&basis[0]),dot(&basis[1])],"coefficient":0.5,"compliance":0.,
+                "residualScale":1.,"multiplierScale":1.}}]);
+        inputs["forces"]=json!([-2.,1.,0.]);inputs["dt"]=json!(1e-5);
+        let start=[-0.25,0.,0.];let end=[-0.25,1e-5,0.];let velocity=[0.,1.,0.];
+        let run=|inputs:&Value,b:&mut Budget|super::super::super::continuous::verify(&program,inputs,&start,&velocity,&end,&velocity,b,&c).unwrap();
+        let proved=run(&inputs,&mut b);
+        assert_eq!(proved["state"],"proved");
+        let fact=&proved["continuousManifoldForceBalance"];
+        assert_eq!(fact["timePrescribedCoulombProved"],true);
+        assert_eq!(fact["geometryAuthority"],false);
+        assert_eq!(fact["intervals"][0]["frictionState"],json!(["slide-in-prescribed-moving-material-frame"]));
+        inputs["forces"][1]=json!(-1.);
+        assert_ne!(run(&inputs,&mut b)["state"],"proved");
     }
 
     #[test]
