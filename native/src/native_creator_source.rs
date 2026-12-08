@@ -54,6 +54,42 @@ fn import_acquired_spans(native:&mut Value,work:&Work,b:&mut Budget<'_>)->Result
     }Ok(())
 }
 
+/// Bind the actual original native construction as immutable file evidence,
+/// not just as a work-journal description. The normal native materializer
+/// verifies the staged span and includes its digest in the signed evidence
+/// roots. This stores provenance, not an independently validated K01 model.
+fn retain_original_methodology_root(native:&mut Value,work:&Work,evidence:&Value,b:&mut Budget<'_>)->Result<()>{
+    let source=&evidence["native"];let root=operative::field(evidence,"root")?;
+    if source["schema"]!="asterion.retained-methodology-candidate/1"||operative::digest("native-retained-methodology-candidate",source)?!=root{
+        return Err("E_INTEGRITY: retained original construction evidence digest differs".into());
+    }
+    let extent=crate::native_program::value_bytes(source,b.limits.memory_bytes,0)?;
+    if extent.checked_mul(4).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: exact original native evidence encoding".into());}
+    b.charge(extent.div_ceil(8)+1,0)?;
+    let bytes=cbor::encode(&native_value(source)?,Default::default())?;
+    let size=bytes.len()as u64;
+    if size==0||size>b.limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: original evidence exceeds the existing bounded native chunk writer".into());}
+    b.charge(size.checked_mul(3).ok_or("E_LIMIT: retained original evidence digest")?,0)?;
+    let hash=Digest::chunk(ChunkKind::NATIVE,&bytes).to_string();let sha=format!("{:x}",Sha256::digest(&bytes));
+    let path=work.root.join(format!("candidate-span-{hash}"));
+    if path.exists(){
+        if !std::fs::symlink_metadata(&path)?.file_type().is_file(){return Err("E_PERMISSION: retained original evidence must be an ordinary native span".into());}
+        let(actual,length)=store::digest_file(&path,size,b)?;
+        if actual!=sha||length!=size{return Err("E_INTEGRITY: retained original evidence span changed".into());}
+    }else{
+        work.admit_growth(size.checked_mul(2).ok_or("E_LIMIT: retained original evidence storage")?,b)?;
+        input_store::retain_output(b,size)?;operative::durable::create_immutable(&path,&bytes)?;
+    }
+    let chunks=native["chunks"].as_array_mut().ok_or("E_TYPE: actual independent Character closure chunks")?;
+    if !chunks.iter().any(|chunk|chunk["acquisitionCandidateSpan"]["nativeDigest"]==hash){
+        chunks.push(json!({"kind":ChunkKind::NATIVE.0,"acquisitionCandidateSpan":{"sha256":sha,"nativeDigest":hash,"bytes":size}}));
+    }
+    if native.get("evidenceRoots").is_none(){native["evidenceRoots"]=json!([]);}
+    let roots=native["evidenceRoots"].as_array_mut().ok_or("E_TYPE: actual independent native evidence roots")?;
+    if !roots.iter().any(|value|value==&hash){roots.push(json!(hash));}
+    Ok(())
+}
+
 impl NativeSession{
     /// Original Character construction may be supplied by the actual durable
     /// K02 result, rather than perceived again from its raster export. The
@@ -246,6 +282,9 @@ impl NativeSession{
                 }
             }
             self.copy_corpus_assets(work,&mut native,&media,b,cancel)?;
+            for row in observed.as_array().into_iter().flatten().filter(|row|row["epistemic"]=="retained-original-native-construction"){
+                retain_original_methodology_root(&mut native,work,row,b)?;
+            }
             state["sourceEvidence"]=observed;state["productionReceipt"]=output["receipt"].clone();state["productionOperation"]=json!(operation);native
         };
         if native["namespace"]!=target["namespace"]||native["derivative"]!=derivative||native["portableClosure"]!=true||native["assetTransfers"].as_array().is_none_or(|rows|!rows.is_empty()){
