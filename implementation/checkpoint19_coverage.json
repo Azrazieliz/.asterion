@@ -4634,6 +4634,7 @@
         "native/src/owned_codec.rs",
         "native/src/owned_codec_mechanical_glb.rs",
         "native/src/owned_gif.rs",
+        "native/src/owned_video.rs",
         "native/src/owned_inference.rs",
         "native/src/owned_mechanics.rs",
         "native/src/owned_mechanics_collision.rs",
@@ -4662,7 +4663,7 @@
         "tests/test_native_gif_output.py"
       ],
       "omissions": [
-        "Native E04 now selects its retained mechanics timeline explicitly and binds all posed indexed primitives to the collision geometry at render samples, including observed world-coordinate agreement within explicit tolerances. Between-sample coordinate agreement and independently decoded export binding are open. Direct GLB has source lowering for representable translation, scale and quaternion tracks; linear/cubic final-world morph tracks are also lowered and position/derivative checked. Animated shading, ill-conditioned rotation and remaining clock cases are open. E04 only packages a representable alternate after independent decoded local-curve agreement; unsupported alternates do not replace the primary result. Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain."
+        "Native E04 now selects its retained mechanics timeline explicitly and binds all posed indexed primitives to the collision geometry at render samples, including observed world-coordinate agreement within explicit tolerances. APNG/Ugoira/PNG-in-MOV reopen the actual bytes and compare displayed frame pixels and clocks. Between-sample geometry agreement and independently decoded export binding are open. Direct GLB has source lowering for representable translation, scale and quaternion tracks; linear/cubic final-world morph tracks are also lowered and position/derivative checked. Animated shading, ill-conditioned rotation and remaining clock cases are open. E04 only packages a representable alternate after independent decoded local-curve agreement; unsupported alternates do not replace the primary result. Scene-complete contact/manifold and integration error coverage, streaming/long independently decoded output checks and GIF fidelity, long-sequence continuation and all native synchronized comparison/study interfaces remain."
       ],
       "key": "E04.1@753",
       "runtime_verified": false,

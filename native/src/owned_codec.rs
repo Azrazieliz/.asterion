@@ -672,12 +672,17 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             }
         };
     }
+    let mut observation=None;
     let(bytes,mime)=match format{
         "png"|"apng"|"ugoira"|"mov"=>{let(frames,w,h)=pixels(program,input,b,c)?;let bytes=match format{
             "png"=>{if frames.len()!=1{return Err("E_TYPE: still image frame count".into());}png(&frames[0],w,h)?},
             "apng"=>animation(&frames,w,h,&inputs["durations"],u32::try_from(program["plays"].as_u64().unwrap_or(0))?)?,
             "ugoira"=>ugoira(&frames,w,h,&inputs["durations"])?,
             _=>movie(&frames,w,h,&inputs["durations"],b,c)?};
+            if matches!(format,"apng"|"ugoira"|"mov"){
+                observation=Some(crate::owned_video::verify_lossless_export(format,&bytes,&frames,w,h,&inputs["durations"],
+                    u32::try_from(program["plays"].as_u64().unwrap_or(0))?,b,c)?);
+            }
             b.release(u64::try_from(byte_extent(&[frames.len(),w,h,4])?)?);
             (bytes,if format=="png"{"image/png"}else if format=="apng"{"image/apng"}else if format=="mov"{"video/quicktime"}else{"application/zip"})},
         "wav"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{wav(program,input,b,c)?},"audio/wav"),
@@ -694,7 +699,10 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         _=>return Err("E_UNSUPPORTED: portable media encoder format".into()),
     };
     b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: encoded media extent".into());}
-    let hash=format!("{:x}",Sha256::digest(&bytes));Ok(json!({"bytes":{"nativeBytes":bytes},"mime":mime,"sha256":hash,"format":format}))
+    let hash=format!("{:x}",Sha256::digest(&bytes));
+    let mut result=json!({"bytes":{"nativeBytes":bytes},"mime":mime,"sha256":hash,"format":format});
+    if let Some(value)=observation{result["metadata"]=value;}
+    Ok(result)
 }
 
 pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -859,6 +867,27 @@ mod wp04_glb_source_tests {
             }}});
             let error=glb(&source,&mut budget,&c).unwrap_err();
             assert!(error.to_string().contains("equivalent GLB encoding"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod wp04_lossless_source_tests{
+    use super::*;
+    #[test]
+    fn decoded_frame_clock_and_pixels_are_checked_for_each_lossless_container(){
+        let c=AtomicBool::new(false);
+        let durations=json!([{"numerator":1,"denominator":20},{"numerator":3,"denominator":100}]);
+        let frames=vec![vec![255,0,0,255],vec![0,255,0,255]];
+        let input=json!({"media":{"width":1,"height":1,"frames":frames},"durations":durations});
+        for format in ["apng","ugoira","mov"]{
+            let mut b=Budget::new(1<<24,1<<24);
+            let output=encode(&json!({"schema":"asterion.codec/1","format":format,"layout":"RGBA8","input":"media","plays":2}),&input,&mut b,&c).unwrap();
+            assert_eq!(output["metadata"]["decodedOrderedRgba"],"exact");
+            assert_eq!(output["metadata"]["decodedOrderedTiming"],"exact-rational");
+            let bytes=output["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|value|value.as_u64().unwrap()as u8).collect::<Vec<_>>();
+            let incorrect=json!([{"numerator":3,"denominator":100},{"numerator":1,"denominator":20}]);
+            assert!(crate::owned_video::verify_lossless_export(format,&bytes,&frames,1,1,&incorrect,2,&mut b,&c).is_err());
         }
     }
 }

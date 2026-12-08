@@ -132,7 +132,7 @@ class ExecutableNativeConstructor:
             outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
                 "audio":["audio","sampleRate","sourceSha256","native"],
                 "video":["frames","positions","durations","sourceSha256","native"],
-                "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_=="gif" or settings.get("layout")=="image-tiles" else [])]
+                "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_ in ("gif","apng","ugoira","mov") or settings.get("layout")=="image-tiles" else [])]
             if settings.get("optionalMechanicalExport"):
                 outputs=["state","status","artifact"]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},

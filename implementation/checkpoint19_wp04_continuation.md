@@ -134,6 +134,12 @@ continuation. No other branch is merged or changed.
   mesh render or raster crop is substituted. Broad contour/material
   acquisition and initial K01 assembly integration remain open.
 
+- APNG, Ugoira and PNG-in-MOV now independently reopen the actual encoded
+  bytes and compare every presented RGBA frame and exact rational clock to
+  the native output. APNG also checks its actual loop count. E04 retains the
+  receipt in conventional metadata. Long-project streaming comparison and
+  independent GIF approximation checks remain separate.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

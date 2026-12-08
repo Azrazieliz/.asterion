@@ -1195,3 +1195,79 @@ mod gif_source_tests {
         assert!(gif_lzw(&[0x44,0x01],2,2,&mut budget,&cancel).is_err());
     }
 }
+
+/// Reopen an actual conventional lossless animation and compare all displayed
+/// pixels AND its ordered rational presentation clock. This is separate
+/// from encoder success and from any acceptance of artistic quality.
+pub(crate) fn verify_lossless_export(format:&str,bytes:&[u8],frames:&[Vec<u8>],width:usize,height:usize,
+    requested:&Value,plays:u32,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let schedule=requested.as_array().filter(|v|!v.is_empty()&&v.len()==frames.len()).ok_or("E_CLOCK: native export proof schedule")?;
+    let pixels=amount(width,height)?;
+    let decoded_limits=json!({"maximumFrames":frames.len(),"maximumFramePixels":pixels,"maximumPixels":amount(pixels,frames.len())?,
+        "maximumMetadataBytes":bytes.len().max(65536),"maximumEncodedFrameBytes":bytes.len()});
+    // The encoder's retained frame planes and final bytes remain live while
+    // the reader parses metadata and decodes independent image buffers.
+    let baseline=b.live_bytes;
+    b.reserve(u64::try_from(bytes.len())?)?;
+    let result=(||->Result<Value>{
+        let compare=|decoded:&RgbaImage,actual:&Vec<u8>,b:&mut Budget|->Result<()>{
+            if (usize::try_from(decoded.width())?,usize::try_from(decoded.height())?)!=(width,height)
+                ||decoded.as_raw().len()!=actual.len(){return Err("E_EXPORT: decoded animation frame extent changed".into());}
+            for (a,z) in decoded.as_raw().chunks(65536).zip(actual.chunks(65536)){
+                b.charge(u64::try_from(a.len())?,c)?;
+                if a!=z{return Err("E_EXPORT: decoded lossless animation pixels differ from the native frame".into());}
+            }Ok(())
+        };
+        let empty=json!({});
+        let(detected,clocks)=match format{
+            "apng"|"ugoira"=>{
+                let (images,clocks,metadata,_)=if format=="apng"{
+                    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("E_EXPORT: encoded APNG signature".into());}
+                    apng(bytes,&decoded_limits,b,c)?
+                }else{ugoira(bytes,&empty,&decoded_limits,b,c)?};
+                if images.len()!=frames.len(){return Err("E_EXPORT: decoded animation frame count changed".into());}
+                if format=="apng"&&metadata["plays"].as_u64()!=Some(u64::from(plays)){
+                    return Err("E_EXPORT: decoded APNG loop count differs".into());
+                }
+                for (decoded,actual) in images.iter().zip(frames){compare(decoded,actual,b)?;}
+                (metadata,clocks)
+            }
+            "mov"=>{
+                let(packets,metadata)=movie_packets(bytes,&empty,frames.len(),b,c)?;
+                if packets.len()!=frames.len(){return Err("E_EXPORT: decoded video sample count changed".into());}
+                let mut clocks=vector(packets.len(),b)?;
+                for (packet,actual) in packets.iter().zip(frames){
+                    let live=b.live_bytes;
+                    let image=decode_image(span(bytes,packet.start,packet.size)?,image::ImageFormat::Png,pixels,pixels,
+                        Some((u32::try_from(width)?,u32::try_from(height)?)),b,c)?;
+                    compare(&image,actual,b)?;
+                    drop(image);b.live_bytes=live;
+                    clocks.push((packet.time,packet.duration));
+                }
+                (metadata,clocks)
+            }
+            _=>return Err("E_TYPE: independent lossless animation observation format".into()),
+        };
+        if clocks.len()!=frames.len(){return Err("E_EXPORT: decoded frame clock coverage changed".into());}
+        let mut start=Time::new(0,1)?;
+        for ((time,elapsed),row) in clocks.into_iter().zip(schedule){
+            b.charge(64,c)?;
+            let requested=Time::new(i128::from(row["numerator"].as_u64().ok_or("E_CLOCK: native duration numerator")?),
+                u128::from(row["denominator"].as_u64().ok_or("E_CLOCK: native duration denominator")?))?;
+            let elapsed=elapsed.ok_or("E_EXPORT: decoded animation frame duration is missing")?;
+            if time.n!=start.n||time.d!=start.d||elapsed.n!=requested.n||elapsed.d!=requested.d{
+                return Err("E_EXPORT: decoded presentation timing differs from the native exact schedule".into());
+            }
+            start=start.add(requested)?;
+        }
+        Ok(json!({"container":detected["container"],"decodedFrames":frames.len(),"extent":[width,height],
+            "duration":start.value()?,"decodedOrderedRgba":"exact","decodedOrderedTiming":"exact-rational",
+            "loopCountChecked":format=="apng","artisticAcceptance":false}))
+    })();
+    b.live_bytes=baseline;
+    if let Ok(value)=&result{
+        b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+    }
+    result
+}
