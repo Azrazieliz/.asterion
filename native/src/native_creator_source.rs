@@ -524,6 +524,7 @@ impl NativeSession{
                 }
             }
             self.copy_corpus_assets(work,&mut native,&media,b,cancel)?;
+            self.creator_install_specialist_resources(state,&mut native,b,cancel)?;
             for row in observed.as_array().into_iter().flatten().filter(|row|row["epistemic"]=="retained-original-native-construction"){
                 retain_original_methodology_root(&mut native,work,row,b)?;
             }
@@ -544,9 +545,9 @@ impl NativeSession{
         state["native"]=native;Ok(())
     }
 
-    pub(in crate::native_session) fn creator_fit(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+    pub(in crate::native_session) fn creator_fit(&self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if !self.creator_select_original_plan(configuration,state,b,cancel)?{return Ok(());}
-        if !self.creator_original_specialists(configuration,state,b,cancel)?{return Ok(());}
+        if !self.creator_original_specialists(work,configuration,state,b,cancel)?{return Ok(());}
         let request=state["request"].clone();let derivative=operative::field(&request,"derivative")?;let profile=self.creator_profile(b)?;
         let enrolled=profile["payload"]["data"]["nativeReconstructionOperations"][derivative].as_array();
         let requested=request["reconstructionOperation"].as_str();
