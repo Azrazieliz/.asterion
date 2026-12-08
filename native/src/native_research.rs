@@ -43,6 +43,22 @@ impl NativeSession{
             return Err("E_AUTHORITY: exact clipped WP06 E07 factual reconciliation export required".into());
         }
         let t=&c["taxonomy"];NamespaceId::from_str(operative::field(t,"namespace")?)?;Digest::from_str(operative::field(t,"revision")?)?;
+        if let Some(p)=c.get("portraitProvider").filter(|p|!p.is_null()){
+            let reader=self.source_at(operative::field(p,"namespace")?,operative::field(p,"revision")?)?;
+            if reader.manifest().manifest.profile!=Some(Profile::Executable(8))||reader.authority()!=AuthorityState::Authorized||
+                !reader.manifest().manifest.exports.contains_key(operative::field(p,"operation")?){
+                return Err("E_AUTHORITY: exact clipped native E08 portrait identification export required".into());
+            }
+            let handle=&c["portraitTaxonomy"];
+            if handle["namespace"]!=t["namespace"]||handle["revision"]!=t["revision"]||handle["object"]!=t["object"]{return Err("E_SCOPE: portrait identification must use the exact researched K07".into());}
+            for h in array(c,"portraitCharacters",4096)?{
+                let reader=self.source_at(operative::field(h,"namespace")?,operative::field(h,"revision")?)?;
+                if reader.manifest().manifest.profile!=Some(Profile::Knowledge(1))||reader.authority()!=AuthorityState::Authorized||
+                    reader.manifest().manifest.exports.get("asterion.profile").is_none_or(|e|h["object"]!=e.object.to_string()){
+                    return Err("E_AUTHORITY: exact independent Character comparison handle required".into());
+                }
+            }
+        }
         Ok(c.clone())
     }
     fn research_invoke(&self,which:&str,inputs:Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
@@ -80,6 +96,65 @@ impl NativeSession{
         let mut q=json!({"revision":session.source.revision(),"canonicalNamespace":code,"mode":mode});
         if mode=="get"{q["canonicalId"]=json!(value);}else{q["name"]=json!(value);q["locale"]=json!("*");q["scope"]=json!("*");}
         crate::canonical_catalog::query(&session.source.reader,&q,&session.lease(),session.now,b)
+    }
+    fn research_portrait(&self,c:&Value,s:&mut Value,plan:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<bool>{
+        let Some(provider)=c.get("portraitProvider").filter(|v|!v.is_null())else{return Ok(false);};
+        let characters=array(c,"portraitCharacters",4096)?;
+        for candidate in array(plan,"candidates",4096)?{
+            b.branch()?;
+            let key=label(candidate,"key",64)?;
+            let matches=array(&candidate["canonicalMatches"],"entries",4096)?;
+            // New provisional identities do not possess an independent
+            // canonical comparison file yet. An image hit is not a match.
+            if matches.is_empty(){continue;}
+            let Some(portrait)=candidate["portraits"].as_array().and_then(|rows|rows.iter().find(|r|r["identityVerified"]!=true&&r["nativeIdentityWitness"].is_null()))else{continue;};
+            let source=&portrait["source"];let hash=pin(source,"sha256")?;
+            if source["expires"].as_u64().is_none_or(|n|n<=self.now)||source["notBefore"].as_u64().is_none_or(|n|n>self.now){continue;}
+            let handle=&source["resource"];
+            let mut query=handle.clone();query["id"]=handle["object"].clone();query["operation"]=json!("resourceInfo");
+            let info=self.query_metered(&query,b,cancel.clone())?["info"].clone();
+            if info["sha256"]!=hash||info["size"]!=source["bytes"]||info["mime"]!=source["mime"]{return Err("E_STALE: portrait original changed".into());}
+            let seed=operative::digest("research-portrait-seed",&json!({"source":hash,"provider":provider["revision"],"taxonomy":c["taxonomy"]["revision"]}))?;
+            // Invoke the actual acquired E08 image-native perception,
+            // segmentation, partition and calibrated comparison mechanism.
+            // Neither search metadata nor the requested name enters the
+            // visual identity decision.
+            let mut q=provider.clone();q["seed"]=json!(seed);q["inputs"]=json!({
+                "instruction":"Identify the individual depicted in this supplied image.","seed":seed,"revision":provider["revision"],
+                "namespace":provider["namespace"],"task":{},"selection":null,"deterministic":true,
+                "nativeInputs":{"source":[handle]},"taxonomy":c["portraitTaxonomy"],"characters":characters});
+            let actual=self.invoke_metered(&q,b,cancel.clone())?;
+            self.check_output_retention(&actual["dependencies"],"local",cancel)?;
+            let result=&actual["result"];
+            let objects=array(result,"objects",64)?;
+            let retained=objects.iter().find(|row|row["id"]==result["construction"]&&row["type"]=="owned:E08-construction").ok_or("E_INTEGRITY: actual identification construction object")?;
+            let data=&retained["payload"];
+            if data["source"]!=*handle||data["taxonomy"]!=c["portraitTaxonomy"]||data["canonical_write"]!=false{return Err("E_INTEGRITY: visual interpretation escaped exact original and taxonomy scope".into());}
+            let subjects=array(data,"subjects",4096)?;let decisions=array(data,"identifications",4096)?;
+            let individual=subjects.len()==1&&decisions.len()==1&&data["interpretationState"]=="grounded-interpretation";
+            let mut verified=false;let mut identity=Value::Null;
+            if individual{
+                let decision=&decisions[0];
+                if decision["status"]=="identified-inferred"&&decision["subject"]==subjects[0]["identity"]&&decision["canonical_write"]==false&&
+                    decision["members"].as_array().is_some_and(|members|!members.is_empty()&&members.iter().all(|member|
+                        member["complete"]==true&&member["pageScanComplete"]==true&&member["status"]=="identified-inferred"&&member["identity"]==decision["identity"]&&
+                        member["calibration"].as_str().is_some_and(|v|!v.is_empty()))){
+                    identity=decision["identity"].clone();
+                    verified=matches.iter().any(|entry|entry["canonicalId"]==identity&&entry["lifecycle"]=="active"&&entry["associationStatus"]=="associated"&&
+                        characters.iter().any(|h|h["namespace"]==entry["character"]["namespace"]&&h["revision"]==entry["character"]["revision"]&&h["object"]==entry["character"]["object"]));
+                }
+            }
+            let witness=json!({"schema":"asterion.research-portrait-witness/1","originalSha256":hash,"source":handle,"provider":provider,
+                "taxonomy":c["portraitTaxonomy"],"resultDigest":operative::digest("native-research-portrait-result",result)?,
+                "receipt":actual["receipt"],"interpretationState":data["interpretationState"],"subjectCount":subjects.len(),
+                "identity":identity,"identityVerified":verified,"decision":if individual{decisions[0].clone()}else{Value::Null},
+                "canonicalWrite":false});
+            let portraits=object(s,"portraits")?.get_mut(&key).and_then(Value::as_array_mut).ok_or("E_INTEGRITY: durable portrait frontier")?;
+            let row=portraits.iter_mut().find(|row|row["source"]["sha256"]==hash&&row["receipt"]==portrait["receipt"]).ok_or("E_STALE: actual portrait selection changed")?;
+            row["nativeIdentityWitness"]=witness;row["identityVerified"]=json!(verified);
+            return Ok(true);
+        }
+        Ok(false)
     }
     fn research_plan(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let preferences=self.research_preferences(c,b)?;
@@ -141,6 +216,7 @@ impl NativeSession{
         if s["canonicalMatches"]!=Value::Object(matches.clone()){
             s["canonicalMatches"]=Value::Object(matches);return Ok(());
         }
+        if self.research_portrait(c,s,&p,b,cancel)?{return Ok(());}
         let digest=operative::digest("native-research-proposal",&p)?;
         if s["proposalDigest"]!=digest{s["placementDecision"]=Value::Null;}
         s["proposalDigest"]=json!(digest);s["proposal"]=p;
