@@ -41,10 +41,40 @@ impl Work{
         }
         if size.checked_add(additional).is_none_or(|n|n>self.storage){return Err("E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant".into());}Ok(())
     }
-    pub(super) fn load(&self,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Option<Value>>{
+    fn current_pin(&self,b:&mut Budget<'_>)->Result<Option<String>>{
         let pointer=self.root.join("CURRENT");if !pointer.exists(){return Ok(None);}
         let pointer=operative::transactions::read_json_bounded(&pointer,4096,b)?;let pin=operative::field(&pointer,"state")?;
-        Ok(Some(self.load_pin(pin,owner,trust,b)?))
+        if Digest::from_str(pin)?.to_string()!=pin{return Err("E_ENCODING: exact learning state pointer".into());}Ok(Some(pin.to_owned()))
+    }
+    pub(super) fn load(&self,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Option<Value>>{
+        self.current_pin(b)?.map(|pin|self.load_pin(&pin,owner,trust,b)).transpose()
+    }
+    /// Host-authorized selection of a previous signed numerical checkpoint.
+    /// This does not publish: CURRENT changes only through save() after all
+    /// historical tensor and optimizer digests have been independently read.
+    fn restore_acquisition(&self,state:&mut Value,configuration:&Value,q:&Value,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<()>{
+        if configuration["acquisitionRollbackAuthorized"]!=true||state["phase"]!="owned-acquisition"||q["expectedSequence"]!=state["sequence"]{
+            return Err("E_PERMISSION: guarded numerical rollback requires an explicit host grant and exact current sequence".into());
+        }
+        let pin=operative::field(q,"stateDigest")?;
+        let historical=self.load_pin(pin,owner,trust,b)?;
+        let previous=historical["sequence"].as_u64().ok_or("E_INTEGRITY: rollback state sequence")?;
+        let current=state["sequence"].as_u64().ok_or("E_INTEGRITY: current state sequence")?;
+        if previous>=current||historical["phase"]!="owned-acquisition"||!historical["acquisitionCheckpoint"].is_object()||
+            historical["owner"]!=state["owner"]||historical["id"]!=state["id"]||historical["baseline"]!=state["baseline"]||
+            historical["requestDigest"]!=state["requestDigest"]||historical["planDigest"]!=state["planDigest"]||
+            historical["acquisitionRollbackGenerations"]!=state["acquisitionRollbackGenerations"]{
+            return Err("E_CONFLICT: target is not an earlier exact signed numerical generation of this cycle".into());
+        }
+        let memory=crate::native_program::value_bytes(&historical,b.limits.memory_bytes,0)?;
+        if memory>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: exact rollback checkpoint workspace".into());}
+        acquisition_storage::verify_retained_checkpoint(&self.root,&historical["acquisitionCheckpoint"],b)?;
+        b.check()?;
+        state["acquisitionCheckpoint"]=historical["acquisitionCheckpoint"].clone();
+        state["acquisitionProgress"]=historical["acquisitionProgress"].clone();
+        state["pending"]=json!("Exact authenticated numerical checkpoint restored; no model executed or canonical revision changed.");
+        state["numericalRollback"]=json!({"stateDigest":pin,"fromSequence":current,"restoredSequence":previous,"restoredStep":state["acquisitionCheckpoint"]["step"]});
+        Ok(())
     }
     fn load_pin(&self,pin:&str,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Value>{
         if Digest::from_str(pin)?.to_string()!=pin{return Err("E_ENCODING: exact learning state digest".into());}
@@ -183,8 +213,13 @@ fn summary(state:&Value)->Value{
         "independentReview":state["review"],"publication":state["publication"],"pending":state["pending"],
         "sealedDetailsExposed":false,"competencePromoted":published})
 }
-fn summary_bounded(state:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let mut result=summary(state);b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+fn summary_bounded(work:&Work,state:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let mut result=summary(state);
+    // The verified CURRENT pin is the exact rollback selector; hosts may
+    // retain it with each observed sequence without accessing the journal.
+    result["stateDigest"]=json!(work.current_pin(b)?.ok_or("E_INVARIANT: missing signed CURRENT")?);
+    if state.get("numericalRollback").is_some(){result["numericalRollback"]=state["numericalRollback"].clone();}
+    b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
 
 /// Bind only exact observed values in a frozen native plan. This is data
@@ -310,7 +345,7 @@ impl NativeSession{
         if !matches!(operation,"start"|"advance"|"inspect"|"cancel"|"rollback-acquisition"){return Err("E_UNSUPPORTED: native learning cycle operation".into());}
         let id=operative::field(q,"cycle")?;let work=Work::open(&configuration,id,operation!="inspect")?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
-        if operation=="inspect"{let state=current.ok_or("E_UNAVAILABLE: actual learning cycle")?;return summary_bounded(&state,b);}
+        if operation=="inspect"{let state=current.ok_or("E_UNAVAILABLE: actual learning cycle")?;return summary_bounded(&work,&state,b);}
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: owner learning signature")?.clone();
         let mut state=if operation=="start"{
             let(plan,plan_digest)=self.cycle_plan(&configuration,b)?;
@@ -318,7 +353,7 @@ impl NativeSession{
             let request=json!({"owner":self.source.namespace(),"baseline":self.source.revision(),"episodes":episodes,"plan":plan_digest});
             if let Some(current)=current{
                 if current["requestDigest"]!=operative::digest("learning-cycle-request",&request)?{return Err("E_CONFLICT: learning cycle identity reused for another trial".into());}
-                return summary_bounded(&current,b);
+                return summary_bounded(&work,&current,b);
             }
             let mut families=BTreeSet::new();let mut groups=BTreeSet::new();
             for episode in episodes{
@@ -347,38 +382,22 @@ impl NativeSession{
             return Err("E_PERMISSION: change of signed numerical history policy requires a new owner-authorized cycle".into());
         }
         if operation=="rollback-acquisition"{
-            if configuration["acquisitionRollbackAuthorized"]!=true||state["phase"]!="owned-acquisition"||q["expectedSequence"]!=state["sequence"]{
-                return Err("E_PERMISSION: guarded numerical rollback requires an explicit host grant and exact current sequence".into());
-            }
-            let pin=operative::field(q,"stateDigest")?;
-            let historical=work.load_pin(pin,self.source.namespace(),&self.trust,b)?;
-            let previous=historical["sequence"].as_u64().ok_or("E_INTEGRITY: rollback state sequence")?;
-            let current=state["sequence"].as_u64().ok_or("E_INTEGRITY: current state sequence")?;
-            if previous>=current||historical["phase"]!="owned-acquisition"||!historical["acquisitionCheckpoint"].is_object()||
-                historical["owner"]!=state["owner"]||historical["id"]!=state["id"]||historical["baseline"]!=state["baseline"]||
-                historical["requestDigest"]!=state["requestDigest"]||historical["planDigest"]!=state["planDigest"]||
-                historical["acquisitionRollbackGenerations"]!=state["acquisitionRollbackGenerations"]{
-                return Err("E_CONFLICT: target is not an earlier exact signed numerical generation of this cycle".into());
-            }
-            let memory=crate::native_program::value_bytes(&historical,b.limits.memory_bytes,0)?;
-            let _historical=self.reserve_external(memory.checked_mul(2).ok_or("E_LIMIT: restored state residency")?)?;
-            if memory>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: exact rollback checkpoint workspace".into());}
-            acquisition_storage::verify_retained_checkpoint(&work.root,&historical["acquisitionCheckpoint"],b)?;
-            state["acquisitionCheckpoint"]=historical["acquisitionCheckpoint"].clone();
-            state["acquisitionProgress"]=historical["acquisitionProgress"].clone();
-            state["pending"]=json!("Exact authenticated numerical checkpoint restored; no model executed or canonical revision changed.");
-            state["numericalRollback"]=json!({"stateDigest":pin,"fromSequence":current,"restoredSequence":previous,"restoredStep":state["acquisitionCheckpoint"]["step"]});
+            // Reserve the entire admitted historical workspace externally;
+            // it cannot compete with another session for unaccounted RAM.
+            let historical_grant=b.limits.memory_bytes/2;
+            let _historical=self.reserve_external(historical_grant)?;
+            work.restore_acquisition(&mut state,&configuration,q,self.source.namespace(),&self.trust,b)?;
         }else if operation=="cancel"{
             if state["phase"]=="published"{return Err("E_STATE: published learning uses explicit guarded rollback, not cancellation".into());}
             state["phase"]=json!("cancelled");state["pending"]=json!("retained previous operational revision");
         }else if operation=="advance"{
-            if matches!(state["phase"].as_str(),Some("published"|"rejected"|"cancelled")){return summary_bounded(&state,b);}
+            if matches!(state["phase"].as_str(),Some("published"|"rejected"|"cancelled")){return summary_bounded(&work,&state,b);}
             if state["baseline"]!=self.source.revision()&&state["candidate"]["revision"]!=self.source.revision(){return Err("E_REBASE_REQUIRED: learning owner revision changed".into());}
             let(plan,pin)=self.cycle_plan(&configuration,b)?;if pin!=state["planDigest"]||plan!=state["plan"]{return Err("E_REBASE_REQUIRED: frozen independent plan changed".into());}
             self.advance_learning(&work,&configuration,&plan,&mut state,b,cancel)?;
         }
         work.save(&mut state,&key,&configuration,b)?;
-        summary_bounded(&state,b)
+        summary_bounded(&work,&state,b)
     }
     fn advance_learning(&mut self,work:&Work,configuration:&Value,plan:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()> {
         state["pending"]=Value::Null;
@@ -462,5 +481,61 @@ impl NativeSession{
             "promotion"=>{self.learning_promote(work,configuration,plan,state,b,&cancel)?;}
             other=>return Err(format!("E_STATE: unknown retained learning phase {other}").into()),
         }Ok(())
+    }
+}
+
+#[cfg(test)]
+mod numerical_rollback_fixture{
+    use super::*;
+    use crate::owned_training::{acquire,tests::{Parents,parse,acquisition_fixture}};
+    use crate::owned_inference::Budget as NumericBudget;
+    #[test]
+    fn signed_current_rollback_restores_actual_optimizer_and_sampler_then_resumes(){
+        let root=tempfile::tempdir().unwrap();
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{memory_bytes:128<<20,read_bytes:128<<20,work:2_000_000_000,output_bytes:128<<20,..Limits::default()},&c);
+        // Fixture authority only; never a production signing identity.
+        let key=ed25519_dalek::SigningKey::from_bytes(&[39u8;32]);
+        let namespace=crate::neutral::identity::NamespaceId([0x42,0x70,0x56,0x99,0x11,0x12,0x43,0x00,0x8a,0x22,0x33,0x45,0x66,0x77,0x88,0x99]);
+        let owner=namespace.to_string();let mut trust=TrustedKeys::default();
+        trust.keys.insert(namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
+        let cfg=json!({"journal":root.path(),"maximumStateBytes":2<<20,"maximumJournalBytes":64<<20,"acquisitionRollbackAuthorized":true});
+        let work=Work::open(&cfg,"actual-rollback",true).unwrap();
+        let (program,graphs,mut input)=acquisition_fixture(1);
+        let run=|checkpoint:Option<&Value>,input:&Value,b:&mut Budget<'_>|->Result<Value>{
+            let storage=acquisition_storage::Storage::open(&work.root,work.storage,checkpoint,b)?;
+            storage.admit_metadata(2<<20)?;storage.grant(Arc::new(operative::ReadMeter::new(32<<20)),32<<20)?;
+            let mut n=NumericBudget::new(32<<20,1<<29);
+            acquire(&program,&graphs,input,&Parents,&mut n,&c,&parse,Some(&storage),None)
+        };
+        let first=run(None,&input,&mut b).unwrap();assert_eq!(first["checkpoint"]["step"],1);
+        let mut state=json!({"id":"actual-rollback","owner":owner,"baseline":"pinned-parent","requestDigest":"fixture-request","planDigest":"fixture-plan",
+            "phase":"owned-acquisition","sequence":0,"acquisitionCheckpoint":first["checkpoint"],"acquisitionProgress":{"step":1},"acquisitionRollbackGenerations":null});
+        work.save(&mut state,&key,&cfg,&mut b).unwrap();let first_pin=work.current_pin(&mut b).unwrap().unwrap();
+        input["checkpoint"]=first["checkpoint"].clone();let second=run(Some(&input["checkpoint"]),&input,&mut b).unwrap();
+        assert_eq!(second["checkpoint"]["step"],2);state["acquisitionCheckpoint"]=second["checkpoint"].clone();state["acquisitionProgress"]=json!({"step":2});
+        work.save(&mut state,&key,&cfg,&mut b).unwrap();let second_pin=work.current_pin(&mut b).unwrap().unwrap();
+        let request=json!({"stateDigest":first_pin,"expectedSequence":2});let unchanged=state.clone();
+        let mut ungranted=cfg.clone();ungranted["acquisitionRollbackAuthorized"]=json!(false);
+        assert!(work.restore_acquisition(&mut state,&ungranted,&request,&owner,&trust,&mut b).is_err());
+        let mut stale=request.clone();stale["expectedSequence"]=json!(1);
+        assert!(work.restore_acquisition(&mut state,&cfg,&stale,&owner,&trust,&mut b).is_err());
+        assert_eq!(state,unchanged);
+        let reference=&first["checkpoint"]["parameters"]["weight"]["tensor"]["nativeSpans"][0];
+        let path=acquisition_storage::span_path(&work.root,reference).unwrap();let original=std::fs::read(&path).unwrap();
+        let mut bad=original.clone();bad[0]^=1;std::fs::write(&path,bad).unwrap();
+        assert!(work.restore_acquisition(&mut state,&cfg,&request,&owner,&trust,&mut b).is_err());
+        assert_eq!(state,unchanged);assert_eq!(work.current_pin(&mut b).unwrap().unwrap(),second_pin);
+        std::fs::write(&path,&original).unwrap();
+        work.restore_acquisition(&mut state,&cfg,&request,&owner,&trust,&mut b).unwrap();
+        assert_eq!(state["acquisitionCheckpoint"],first["checkpoint"]);assert_eq!(state["sequence"],2);
+        work.save(&mut state,&key,&cfg,&mut b).unwrap();
+        let restored=work.load(&owner,&trust,&mut b).unwrap().unwrap();
+        assert_eq!(restored["sequence"],3);assert_eq!(restored["numericalRollback"]["restoredStep"],1);
+        input["checkpoint"]=restored["acquisitionCheckpoint"].clone();
+        let resumed=run(Some(&input["checkpoint"]),&input,&mut b).unwrap();
+        assert_eq!(resumed["checkpoint"]["parameters"],second["checkpoint"]["parameters"]);
+        assert_eq!(resumed["checkpoint"]["cursors"],second["checkpoint"]["cursors"]);
+        assert_eq!(work.load_pin(&second_pin,&owner,&trust,&mut b).unwrap()["acquisitionCheckpoint"],second["checkpoint"]);
     }
 }
