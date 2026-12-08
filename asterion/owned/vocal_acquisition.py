@@ -65,6 +65,24 @@ def acquire_vocal_identity(item, context, request, budget, *, operation=None, ex
             fail("identity_conflict", "Vocal attribution/alignment does not belong to this actual Character")
         if alignment.get("sourceSha256") != sha:
             fail("stale_receipt", "Retained vocal alignment belongs to different original bytes")
+        probe=alignment.get("nasalProbe")
+        if probe is not None:
+            if (not isinstance(probe,dict) or set(probe)!={"sourceRoot","sha256","protocolRevision","resource","size","sourceWork","sourceGroup"}
+                    or attribution.get("status")!="supported" or probe["sourceRoot"]==row["sourceRoot"] or probe["sourceRoot"] not in roots
+                    or probe["sourceRoot"] not in alignment.get("evidence",()) or type(probe["size"]) is not int or probe["size"]<=0):
+                fail("permission_denied","Nasal acquisition needs a separately admitted original probe for this supported speaker")
+            for scope in (probe["sha256"],probe["sourceWork"],probe["sourceGroup"]):
+                if not isinstance(scope,str) or not scope:
+                    fail("invalid_vocal_evidence","Independent nasal probe lacks actual source or work provenance")
+                if source_partitions.setdefault(scope,row["partition"])!=row["partition"]:
+                    fail("evidence_leakage","Independent probe originals cannot supply both fit and held-out vocal evidence")
+            handle=probe["resource"]
+            if not isinstance(handle,dict) or not {"namespace","revision","object","lease","lease_epoch","generation","selector"}<=handle.keys() +                    or any(key in handle for key in ("path","signingKeyFile","hostView","outputView")):
+                fail("permission_denied","Nasal measurements require the actual query-scoped original probe")
+            selected={key:handle[key] for key in ("namespace","revision","lease","lease_epoch","generation","selector")}
+            info=backend._request({"method":"nativeQuery","operation":"resourceInfo","id":handle["object"],**selected},budget).get("info")
+            if not isinstance(info,dict) or info.get("sha256")!=probe["sha256"] or info.get("size")!=probe["size"]:
+                fail("stale_receipt","Nasal measurement sidecar changed before its native fit")
         expected = {row["sourceRoot"]}
         for descriptor in (attribution, alignment):
             evidence = descriptor.get("evidence")

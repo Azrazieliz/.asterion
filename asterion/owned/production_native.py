@@ -446,7 +446,8 @@ def _compile_production(profile, namespace, plan, operations):
         from ..knowledge_vocal_acquisition import compile_vocal_acquisition
         entries = {name:operations[operation] for name,operation in plan["entries"].items()}
         return compile_vocal_acquisition(namespace, plan["profile_object"], plan["vocal_policy"],
-            decode_operation=entries["decode"], resample_operation=entries["resample"], encode_operation=entries["encode"])
+            decode_operation=entries["decode"], resample_operation=entries["resample"], encode_operation=entries["encode"],
+            nasal_decode_operation=entries.get("nasal_decode"))
     if plan.get("kind") == "native-source-observation":
         from .observation_native import observation_program
         return observation_program(namespace, plan, operations)

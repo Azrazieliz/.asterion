@@ -1014,6 +1014,9 @@ class ExecutableNativeConstructor:
                     "resample":signal(prefix+"vocal-resample", "resample", ["signal","sourceRate","sampleRate"], support=vocal["resampleSupport"]),
                     "encode":codec(prefix+"vocal-recording", "wav", layout="NCT", sampleDomain="signed-unit", sampleRate=vocal["sampleRate"], bitDepth=24),
                 }
+                if "nasalBranchAcquisition" in vocal:
+                    vocal_entries["nasal_decode"]=codec(prefix+"original-vocal-probe","json",kernel="media.decode",
+                        maximumBytes=vocal["nasalBranchAcquisition"]["maximumSourceBytes"])
                 plans.append({**plan,"operation":"acquire/vocal-identity/"+label,"kind":"native-vocal-acquisition",
                     "entries":vocal_entries,"vocal_policy":vocal,"profile_object":assembly.identity("asterion.profile"),
                     "mode":"deterministic","input_defaults":{},"contract":vocal_contract()})

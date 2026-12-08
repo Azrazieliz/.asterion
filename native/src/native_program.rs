@@ -18,6 +18,7 @@ use sha2::{Digest,Sha256};
 #[path="native_phonology.rs"]mod phonology;
 #[path="native_vocal_alignment.rs"]mod vocal_alignment;
 #[path="native_singing.rs"]mod singing;
+#[path="native_nasal_fit.rs"]mod nasal_fit;
 #[path="native_recognition_calibration.rs"]mod recognition_calibration;
 #[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
 type Scope=BTreeMap<String,Value>;
@@ -193,7 +194,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
                     "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
-                    "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"signal.align-vocal-phones"=>{},
+                    "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"signal.align-vocal-phones"|"signal.fit-nasal-branch"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
                 }
                 if operation=="call"{
@@ -834,6 +835,16 @@ impl Machine<'_,'_,'_>{
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: sung alignment live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=singing::align(&policy,&request,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "signal.fit-nasal-branch"=>{
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                let data=self.eval(&e["observations"],scope,depth+1)?;
+                let identity=self.eval(&e["canonicalIdentity"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: nasal inverse live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=nasal_fit::fit(&identity,&policy,&data,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
             "signal.gesture-trajectory"|"signal.fit-gesture-targets"=>{

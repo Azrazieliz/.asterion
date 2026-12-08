@@ -14,9 +14,10 @@ from hashlib import sha256
 from .owned.contracts import OwnedFault, digest
 from .knowledge_providers import fail, character_voice_contract
 from .knowledge_vocal_acquisition import compile_vocal_identity
+from .knowledge_vocal_nasal import nasal_resource_descriptor
 
 
-def _observed_recording(record, observation_index, identity, roots, *, name, partition=None, channel=None, interval=None):
+def _observed_recording(record, observation_index, identity, roots, *, name, partition=None, channel=None, interval=None, all_records=None):
     native = record.get("native") or {}
     observations = native.get("observations", ())
     if type(observation_index) is not int or not 0 <= observation_index < len(observations):
@@ -85,6 +86,16 @@ def _observed_recording(record, observation_index, identity, roots, *, name, par
     if partition is not None and partition not in ("fit", "heldout"):
         fail("invalid_vocal_selection", "Actual vocal work partitions must distinguish fit and held-out evidence")
     selected_alignment = {**deepcopy(alignment), "units":deepcopy(selected_units)}
+    selected_alignment.pop("nasalProbe",None)
+    if attribution["status"]=="supported" and all_records is not None and evidence.get("nasalProbe") is not None:
+        try:
+            probe=nasal_resource_descriptor(record,evidence["nasalProbe"],all_records,roots)
+        except OwnedFault as error:
+            if error.code!="unavailable_nasal_probe":
+                raise
+        else:
+            used.add(probe["sourceRoot"])
+            selected_alignment.update(nasalProbe=deepcopy(probe),evidence=sorted(set(alignment["evidence"])|{probe["sourceRoot"]}))
     first, last = units.index(selected_units[0]), units.index(selected_units[-1])
     if first:
         selected_alignment["previousFeatures"] = deepcopy(units[first-1]["features"])
@@ -100,6 +111,8 @@ def _partitions(recordings, seed):
     groups = []
     for recording in recordings:
         keys = {("sha256",recording["sha256"]), ("source",recording["provenance"]["source_group"]), ("work",recording["provenance"]["work_group"])}
+        if probe:=recording["alignment"].get("nasalProbe"):
+            keys.update({("sha256",probe["sha256"]),("source",probe["sourceGroup"]),("work",probe["sourceWork"])})
         connected = [index for index, group in enumerate(groups) if keys & group[0]]
         members = [recording]
         for index in reversed(connected):
@@ -146,7 +159,7 @@ def acquire_character_voice(provider, assembly, voice, descriptors, item, eviden
             fail("permission_denied", "Vocal recording selection is outside admitted original evidence")
         try:
             recording = _observed_recording(records[root], selector.get("observation"), item.identity, roots, name=selector["name"],
-                partition=selector.get("partition"), channel=selector.get("channel"), interval=selector.get("sampleInterval"))
+                partition=selector.get("partition"), channel=selector.get("channel"), interval=selector.get("sampleInterval"),all_records=records)
         except OwnedFault as error:
             if error.code != "unavailable_vocal_observation":
                 raise

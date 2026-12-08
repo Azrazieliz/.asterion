@@ -105,6 +105,9 @@ def acquisition_policy(value):
                 type(location) is not int or not 0 <= location <= p["predictionOrder"] or (kind=="aspiration" and location!=0)):
             fail("unavailable_vocal_calibration", "Vocal source routing needs physical support, distinct semantics and pinned calibrated evidence")
         ids.add(identity)
+    if "nasalBranchAcquisition" in p:
+        from .knowledge_vocal_nasal import nasal_policy
+        p["nasalBranchAcquisition"]=nasal_policy(p["nasalBranchAcquisition"],p["predictionOrder"]+1,p["calibration"]["evidence"])
     return p
 
 
@@ -291,13 +294,22 @@ def fitting_functions(policy, prefix="vocal"):
     return functions
 
 
-def compile_vocal_acquisition(namespace, profile_id, policy, *, decode_operation, resample_operation, encode_operation):
+def compile_vocal_acquisition(namespace, profile_id, policy, *, decode_operation, resample_operation, encode_operation, nasal_decode_operation=None):
     """The constructing E09 reads actual recordings and fits a new owned model."""
     from .owned.production_native import resource_functions
     policy = acquisition_policy(policy)
     functions = {**resource_functions(), **fitting_functions(policy)}
     define, call, total = _math(functions, "vocal")
     invoke = lambda operation, inputs: G({"op":"native.invoke", "request":R(operation=C(operation), revision=C("self"), inputs=inputs)}, "/result")
+    nasal_fit=R(state=C("unavailable-no-authorized-independent-nasal-probe-profile"),branch=C(None))
+    if "nasalBranchAcquisition" in policy:
+        if nasal_decode_operation is None:
+            fail("unavailable_nasal_calibration","An exact original probe decoder must be promoted with the owned calibration profile")
+        from .knowledge_vocal_nasal import nasal_intake
+        functions["vocal.nasal-probe"],nasal_fit=nasal_intake(policy["nasalBranchAcquisition"],nasal_decode_operation,invoke,G)
+        speakers={"op":"unique","value":Map(I("/recordings"),G(V("item"),"/attribution/speaker"))}
+        nasal_fit=T(Q("eq",Len(speakers),C(1)),nasal_fit,
+            R(state=C("unavailable-independent-nasal-fit-for-mixed-performer-oral-identity"),branch=C(None)))
     floor = lambda value: G({"op":"rational", "value":A("floor", value)}, "/numerator")
     n, hop, rate = policy["frameSamples"], policy["hopSamples"], policy["sampleRate"]
     integer_value = lambda value: G({"op":"match", "value":value, "pattern":{"$var":"integer", "$type":"integer"}}, "/matched")
@@ -392,7 +404,7 @@ def compile_vocal_acquisition(namespace, profile_id, policy, *, decode_operation
     measured_rows = Fold(V("processed"), C([]), Concat(V("acc"), G(V("item"), "/frames")))
     supported = Map(Filter(V("measured"), G(V("item"), "/result/accepted")), G(V("item"), "/result/value"))
     regimes = Map(C(policy["registers"]), call("fit-register", Filter(V("supported"), Q("eq", G(V("item"), "/register"), V("register"))), V("register")), "register")
-    model = R(schema=C("asterion.vocal-native-identity/1"), canonicalIdentity=I("/canonicalIdentity"), policy=C(policy),
+    model = R(schema=C("asterion.vocal-native-identity/1"), canonicalIdentity=I("/canonicalIdentity"), policy=C(policy), nasalFit=V("nasalFit"),
         regimes=Filter(V("regimes"), Q("eq", G(V("item"), "/state"), C("fitted-unaccepted-regime"))),
         acquisition=R(sourceRevision=G(V("current"), "/revision"), evidence={"op":"unique", "value":Fold(I("/recordings"), C([]), Concat(V("acc"), G(V("item"), "/evidence")))},
             method=C("actual-acoustic-prediction-and-constrained-native-control-spline-fit"), independentIdentityAccepted=C(False)),
@@ -400,15 +412,17 @@ def compile_vocal_acquisition(namespace, profile_id, policy, *, decode_operation
             sectionLengths=C([policy["propagationSpeed"]/(2*rate)]*(policy["predictionOrder"]+1)), sectionLengthUnit=C("m"), areaUnit=C("cm2"),
             boundaryAndLossState=C("declared-realization-priors-require-independent-acoustic-verification")))
     coverage = R(state=C("measured-scoped-regimes"), regimes=V("regimes"), frames=Len(V("measured")), supportedFrames=Len(V("supported")),
+        nasalBranch=R(state=G(V("nasalFit"),"/state"),analysis=G(V("nasalFit"),"/analysis",C(None)),canonicalAnatomy=C(False)),
         unsupported=Filter(V("measured"), {"op":"not", "value":G(V("item"), "/result/accepted")}),
         phoneAttribution=C("retained-inferred-alignment-not-independent-canonical-truth"), independentVocalAcceptance=C("required"))
     body = L([("current", current)], Require(Both(Q("eq", Len(G(V("current"), "/records")), C(1)),
         Q("le", Len(I("/recordings")), C(policy["maximumRecordings"])), Q("eq", Len(group_conflicts), C(0))), L([
-            ("processed", processed), ("measured", measured_rows), ("supported", supported), ("regimes", regimes),
+            ("processed", processed), ("measured", measured_rows), ("supported", supported), ("regimes", regimes), ("nasalFit",nasal_fit),
             ("model", model), ("coverage", coverage)], R(identityModel=T(Q("gt", Len(G(V("model"), "/regimes")), C(0)), V("model"), C(None)),
                 samples=Map(V("processed"), G(V("item"), "/sample")), measurements=V("measured"), coverage=V("coverage"),
                 uncertainty=List(R(scope=C("vocal-identity-acquisition"), missingRegimes=Map(Filter(V("regimes"), Q("ne", G(V("item"), "/state"), C("fitted-unaccepted-regime"))), G(V("item"), "/register")),
                     alignment=C("inferred-requires-independent-verification"), physicalScale=C("not-identifiable-from-recordings-alone"),
+                    nasalBranch=G(V("nasalFit"),"/state"),
                     independentIdentityAndIntelligibilityAcceptance=C("required"))),
                 state=T(Q("gt", Len(G(V("model"), "/regimes")), C(0)), C("fitted-unaccepted-native-identity"), C("missing-suitable-independent-vocal-evidence")),
                 sourceRevision=G(V("current"), "/revision"), canonicalWrite=C(False), acquisitionPerformed=Q("gt", Len(V("supported")), C(0)))),
@@ -566,6 +580,11 @@ def compile_vocal_identity(model, *, fallback_operation=None, fitted_reference=N
             uncertainty=C([{"scope":"native-vocal-identity","acousticRealization":"equivalent-identified-model","independentVocalAcceptance":"required"}]),
             canonicalMutation=C(False), receiverAdaptation=C(False))),
         "actual-vocal-performance-needs-a-larger-explicit-frame-grant"))
+    if "nasalBranchAcquisition" in policy:
+        from .knowledge_vocal_nasal import nasal_identity_realization
+        nasal_functions,nasal_result=nasal_identity_realization(sections,G,G(V("oral"),"/vocalState"),policy["nasalBranchAcquisition"])
+        functions.update(nasal_functions)
+        result=L([("oral",result),("nasalFit",G(model_value,"/nasalFit",C(None)))],R(vocalState=nasal_result))
     if fallback_operation is not None:
         # A newly acquired register does not erase previously usable native
         # identity. A task wholly outside the new register set is delegated to

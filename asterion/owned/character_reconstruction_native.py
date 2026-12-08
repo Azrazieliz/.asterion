@@ -9,17 +9,19 @@ from __future__ import annotations
 
 from ..knowledge_providers import C,V,I,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Entries,Obj,Program,character_voice_contract
 from ..knowledge_vocal_acquisition import compile_vocal_identity
+from ..knowledge_vocal_nasal import native_nasal_scope_functions
 from .knowledge_reconstruction_native import G,All,Not,Unique,Flat
 from .production_native import native_invocation
 
 
 def compile_character_reconstruction(namespace,plan,operations):
     policy=plan["vocal_policy"]
-    f={}
+    f=native_nasal_scope_functions(G) if "nasalBranchAcquisition" in policy else {}
     def define(name,args,body): f[name]={"parameters":args,"body":body}
     vocal=G(G(V("observation"),"/native",{}),"/vocalEvidence",False)
     define("character.recording",["source","observation","index","roots"],L([
         ("vocal",vocal),("attribution",G(V("vocal"),"/attribution")),("alignment",G(V("vocal"),"/alignment")),
+        ("nasalProbe",Call("character.nasal-probe",V("source"),V("vocal"),V("attribution")) if f else C(None)),
         ("selection",G(V("observation"),"/selection")),("original",G(V("observation"),"/source")),
         ("resource",G(V("source"),"/native/nativeResource/source")),("descriptor",G(V("source"),"/native/nativeResource/descriptor")),
         ("units",G(V("alignment"),"/units")),("start",G(V("selection"),"/start")),("extent",G(V("selection"),"/validExtent")),
@@ -41,12 +43,19 @@ def compile_character_reconstruction(namespace,plan,operations):
             All(Concat(G(V("attribution"),"/evidence"),G(V("alignment"),"/evidence")),Q("in",V("item"),V("roots")))),
             R(name={"op":"digest","domain":"native-character-recording","value":List(G(V("source"),"/root"),V("index"))},
                 sourceRoot=G(V("source"),"/root"),sha256=G(V("source"),"/sha256"),resource=V("resource"),provenance=V("provenance"),
-                attribution=V("attribution"),alignment=V("alignment"),channel=G(V("vocal"),"/channel"),
+                attribution=V("attribution"),alignment=Merge(V("alignment"),R(nasalProbe=V("nasalProbe"),
+                    evidence=Unique(Concat(G(V("alignment"),"/evidence"),T(Q("eq",V("nasalProbe"),C(None)),C([]),
+                        List(G(V("nasalProbe"),"/sourceRoot"))))))),
+                channel=G(V("vocal"),"/channel"),
                 sampleInterval=List(G(At(V("units"),C(0)),"/startSample"),G(At(V("units"),Z("sub",Len(V("units")),C(1))),"/endSample")),
-                evidence=Unique(Concat(List(G(V("source"),"/root")),G(V("attribution"),"/evidence"),G(V("alignment"),"/evidence")))),
+                evidence=Unique(Concat(List(G(V("source"),"/root")),G(V("attribution"),"/evidence"),G(V("alignment"),"/evidence"),
+                    T(Q("eq",V("nasalProbe"),C(None)),C([]),List(G(V("nasalProbe"),"/sourceRoot")))))),
             "actual-CH-recording-attribution-original-sample-scope")))
-    define("character.keys",["recording"],List(List(C("bytes"),G(V("recording"),"/sha256")),
-        List(C("source"),G(V("recording"),"/provenance/source_group")),List(C("work"),G(V("recording"),"/provenance/work_group"))))
+    recording_probe=G(V("recording"),"/alignment/nasalProbe",None)
+    define("character.keys",["recording"],Concat(List(List(C("bytes"),G(V("recording"),"/sha256")),
+        List(C("source"),G(V("recording"),"/provenance/source_group")),List(C("work"),G(V("recording"),"/provenance/work_group"))),
+        T(Q("eq",recording_probe,C(None)),C([]),List(List(C("bytes"),G(recording_probe,"/sha256")),
+            List(C("source"),G(recording_probe,"/sourceGroup")),List(C("work"),G(recording_probe,"/sourceWork"))))))
     intersects=Q("gt",Len(Filter(G(V("group"),"/keys"),Q("in",V("item"),V("keys")))),C(0))
     group_step=L([("keys",Call("character.keys",V("recording"))),
         ("connected",Filter(V("acc"),intersects,"group")),("separate",Filter(V("acc"),Not(intersects),"group"))],
