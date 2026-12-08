@@ -9,7 +9,7 @@ use sha2::{Digest,Sha256};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 
 #[derive(Clone,Copy)]struct Slice{low:f64,high:f64,depth:usize}
-struct Bound{range:Range,partitions:usize,complete:bool}
+struct Bound{range:Range,partitions:usize,complete:bool,method:&'static str}
 fn scope<'a>(value:&'a Value,name:&str)->Result<&'a str>{value[name].as_str().filter(|v|!v.is_empty()).ok_or_else(||format!("E_TYPE: actual observation {name}").into())}
 fn numeric(value:Range)->Value{if value.defined{json!([value.low,value.high])}else{Value::Null}}
 fn center(value:Range)->Option<f64>{if !value.defined{return None;}let middle=value.low*0.5+value.high*0.5;middle.is_finite().then_some(middle)}
@@ -23,9 +23,72 @@ fn evaluate(expr:&Value,path:&Path<'_>,start:f64,u:Range,program:&Value,b:&mut B
     let coordinate=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
     interval::evaluate(expr,&interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(path.dt))))},program,b,c)
 }
+// Integrate source-affine rates from the actual receiving trajectory
+// analytically. Otherwise a wide rate interval used as a Riemann rectangle
+// can make a simple exactly supported conservation check computationally
+// infeasible even with separately verified linear/cubic solver state.
+fn integral_affine(expr:&Value,path:&Path<'_>,start:f64,depth:usize,limits:[usize;2],visited:&mut usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
+    b.charge(1,c)?;
+    *visited=visited.checked_add(1).ok_or("E_LIMIT: analytic flux expression extent")?;
+    if depth>limits[0]||*visited>limits[1]{return Ok(None);}
+    let dt=Range::exact(path.dt);
+    if expr.is_number(){return Ok(Some(Range::exact(real(expr)?).mul(dt)));}
+    match expr["op"].as_str(){
+        Some("constant")=>Ok(Some(Range::exact(real(&expr["value"])?).mul(dt))),
+        Some("time")=>Ok(Some(Range::exact(start).add(dt.mul(Range::exact(0.5))).mul(dt))),
+        Some("coordinate"|"velocity")=>{
+            let index=size(&expr["index"])?;
+            let q0=path.value(index,Range::exact(0.),false)?;
+            let q1=path.value(index,Range::exact(1.),false)?;
+            if expr["op"]=="velocity"{
+                return Ok(Some(if q0.low==q1.low{Range::exact(0.)}else{q1.sub(q0)}));
+            }
+            let mean=q0.mul(Range::exact(0.5)).add(q1.mul(Range::exact(0.5))).mul(dt);
+            if !path.cubic{return Ok(Some(mean));}
+            let v0=path.value(index,Range::exact(0.),true)?;
+            let v1=path.value(index,Range::exact(1.),true)?;
+            let impulse=if v0.low==v1.low{Range::exact(0.)}else{v0.sub(v1)};
+            Ok(Some(mean.add(impulse.mul(dt.square()).div(Range::exact(12.)))))
+        }
+        Some("add"|"sub"|"neg")=>{
+            let op=expr["op"].as_str().unwrap_or_default();
+            let Some(args)=expr["args"].as_array()else{return Ok(None);};
+            if args.is_empty()||op=="sub"&&args.len()!=2||op=="neg"&&args.len()!=1{return Ok(None);}
+            let mut value=Range::exact(0.);
+            for(i,arg) in args.iter().enumerate(){
+                let Some(term)=integral_affine(arg,path,start,depth+1,limits,visited,b,c)?else{return Ok(None);};
+                value=value.add(if op=="neg"||op=="sub"&&i==1{term.neg()}else{term});
+            }
+            Ok(Some(value))
+        }
+        Some("mul")=>{
+            let Some(args)=expr["args"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
+            let constant=|v:&Value|if v.is_number(){v.as_f64()}else if v["op"]=="constant"{v["value"].as_f64()}else{None};
+            for i in 0..2{
+                if let Some(scale)=constant(&args[i]){
+                    b.charge(1,c)?;
+                    *visited=visited.checked_add(1).ok_or("E_LIMIT: analytic flux constant extent")?;
+                    if *visited>limits[1]||depth>=limits[0]{return Ok(None);}
+                    return Ok(integral_affine(&args[1-i],path,start,depth+1,limits,visited,b,c)?
+                        .map(|term|term.mul(Range::exact(scale))));
+                }
+            }
+            Ok(None)
+        }
+        _=>Ok(None),
+    }
+}
 fn integrate(expr:&Value,path:&Path<'_>,start:f64,tolerance:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Bound>{
     let policy=&program["continuous"];let maximum=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
     if maximum==0||depth==0||depth>53||width<=0.||width>1.||tolerance<0.{return Err("E_TYPE: bounded real native flux enclosure policy".into());}
+    let limits=[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?];
+    let mut visited=0;
+    if let Some(range)=integral_affine(expr,path,start,0,limits,&mut visited,b,c)?{
+        if center(range).is_some_and(|middle|radius(range,middle)<=tolerance){
+            return Ok(Bound{range,partitions:1,complete:true,method:"analytic-outward-affine-on-exact-native-coordinate-path"});
+        }
+    }
     let held=bytes(depth+2,std::mem::size_of::<Slice>())?;b.reserve(held)?;let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Slice{low:0.,high:1.,depth:0});
     let mut total=Range::exact(0.);let mut visited=0usize;let mut partitions=0usize;let mut cursor=0.;let mut complete=true;
     while let Some(slice)=pending.pop(){b.charge(1,c)?;let parameter=Range::interval(slice.low,slice.high);
@@ -40,7 +103,7 @@ fn integrate(expr:&Value,path:&Path<'_>,start:f64,tolerance:f64,program:&Value,b
     }
     b.release(held);if cursor!=1.{return Err("E_INVARIANT: actual flux does not cover the whole retained interval".into());}
     complete&=center(total).is_some_and(|middle|radius(total,middle)<=tolerance);
-    Ok(Bound{range:total,partitions,complete})
+    Ok(Bound{range:total,partitions,complete,method:"partitioned-outward-enclosure-of-actual-retained-coordinate-path"})
 }
 fn phase(clock:&Value,period:&Value)->Result<f64>{
     let pair=period.as_array().filter(|v|v.len()==2).ok_or("E_CLOCK: exact owned observable period")?;
@@ -168,11 +231,11 @@ fn ledger(plan:&Value,path:&Path<'_>,start:f64,clock:&Value,program:&Value,b:&mu
         known&=a.is_some()&&z.is_some()&&ae.is_some()&&ze.is_some();before.push(a);after.push(z);before_error.push(ae);after_error.push(ze);}
     let channels=plan["channels"].as_array().ok_or("E_TYPE: complete declared conservation boundary/source channels")?;let mut names=BTreeSet::new();let mut result=Vec::new();b.reserve(bytes(channels.len(),2048)?)?;
     for channel in channels{let id=scope(channel,"id")?;let kind=scope(channel,"kind")?;if !names.insert(id)||!matches!(kind,"inflow"|"outflow"|"source"|"sink"){return Err("E_TYPE: distinct directed actual conserved-flow channels".into());}
-        let rates=channel["rateExpressions"].as_array().filter(|v|v.len()==count).ok_or("E_TYPE: actual flux/storage coordinate correspondence")?;let mut amounts=Vec::new();let mut errors=Vec::new();let mut enclosures=Vec::new();let mut partitions=Vec::new();let mut supported=true;b.reserve(bytes(count,1024)?)?;
-        for expression in rates{let actual=integrate(expression,path,start,tolerance,program,b,c)?;let middle=center(actual.range);supported&=actual.complete&&middle.is_some();amounts.push(middle);errors.push(middle.map(|v|radius(actual.range,v)));enclosures.push(numeric(actual.range));partitions.push(actual.partitions);}
+        let rates=channel["rateExpressions"].as_array().filter(|v|v.len()==count).ok_or("E_TYPE: actual flux/storage coordinate correspondence")?;let mut amounts=Vec::new();let mut errors=Vec::new();let mut enclosures=Vec::new();let mut partitions=Vec::new();let mut methods=Vec::new();let mut supported=true;b.reserve(bytes(count,1024)?)?;
+        for expression in rates{let actual=integrate(expression,path,start,tolerance,program,b,c)?;let middle=center(actual.range);supported&=actual.complete&&middle.is_some();amounts.push(middle);errors.push(middle.map(|v|radius(actual.range,v)));enclosures.push(numeric(actual.range));partitions.push(actual.partitions);methods.push(actual.method);}
         known&=supported;result.push(json!({"id":id,"kind":kind,"intervals":[{"start":clock["start"],"end":clock["end"],"quantity":"integrated","units":plan["units"],"frame":plan["frame"],
             "status":if supported{"known"}else{"unknown"},"amount":amounts,"absoluteError":errors,"integralEnclosure":enclosures,"partitions":partitions,
-            "integration":"outward-real-enclosure-of-actual-retained-coordinate-path","clockProjection":"exact-source-clock-with-declared-binary64-numerical-map"}]}));}
+            "integration":"outward-real-enclosure-of-actual-retained-coordinate-path","componentIntegrationMethods":methods,"clockProjection":"exact-source-clock-with-declared-binary64-numerical-map"}]}));}
     let law=copy(plan,b,c)?;Ok(json!({"value":{"storedStart":before,"storedEnd":after,"storedStartAbsoluteError":before_error,"storedEndAbsoluteError":after_error,"units":plan["units"],"frame":plan["frame"],"channels":result},
         "units":plan["units"],"frame":plan["frame"],"status":if known{"known"}else{"unknown"},"sourceLaw":law,"scope":"actual-retained-trajectory;physical-model-validity-remains-independent"}))
 }
@@ -200,6 +263,20 @@ pub(super) fn step(program:&Value,inputs:&Value,previous:&[f64],previous_velocit
 }
 
 #[cfg(test)]mod source_authored_tests{
+    #[test]fn actual_affine_cubic_flux_is_enclosed_without_sampling_or_rectangle_subdivision(){
+        let q0=[1.];let q1=[3.];let v0=[4.];let v1=[-2.];let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1_000_000);
+        let path=Path{previous:&q0,previous_velocity:&v0,current:&q1,current_velocity:&v1,dt:2.,cubic:true};
+        let rate=json!({"op":"add","args":[{"op":"coordinate","index":0},{"op":"velocity","index":0}]});
+        let mut p=program();p["continuous"]["maximumIntervals"]=json!(1);
+        let actual=integrate(&rate,&path,0.,1e-10,&p,&mut b,&c).unwrap();
+        assert_eq!(actual.partitions,1);
+        assert!(actual.complete&&actual.range.low<=8.&&actual.range.high>=8.);
+        assert_eq!(actual.method,"analytic-outward-affine-on-exact-native-coordinate-path");
+        let nonlinear=json!({"op":"mul","args":[{"op":"coordinate","index":0},{"op":"coordinate","index":0}]});
+        let actual=integrate(&nonlinear,&path,0.,1e-10,&p,&mut b,&c).unwrap();
+        assert!(!actual.complete);
+    }
     #[test]fn a_strict_actual_event_crossing_has_one_certified_time_but_sampled_or_nonmonotone_evidence_does_not(){
         let q0=[0.];let q1=[3.];let v=[3.];let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1_000_000);
         let path=Path{previous:&q0,previous_velocity:&v,current:&q1,current_velocity:&v,dt:1.,cubic:false};

@@ -1101,6 +1101,13 @@ continuation. No other branch is merged or changed.
   stay unresolved. This does not invent an impulse or prove contact.
   Actual source-trajectory fixture authored, not run.
 
+- K06/E04 flux observations integrate admitted affine source rates from
+  actual retained linear/Hermite coefficients, velocity and clock terms
+  with independently directed arithmetic. They avoid unnecessary sampling
+  on supported conservation laws; nonlinear rates keep the bounded
+  partitioned observer and may remain unresolved. The storage difference
+  is still measured independently. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
