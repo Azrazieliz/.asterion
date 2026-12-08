@@ -13,6 +13,14 @@ public final class NativePackage implements Closeable {
     private volatile NexusAcquisition nexusAcquisition;
     private volatile NexusCorpusClient nexusLibrary;
     private volatile NexusLibraryPort nexusPort;
+    /** Trusted embedding application only: set one positive shared native
+     * session grant before the first ABI open attempt. Existing per-package
+     * budgets still apply. Legacy opens/creation are unavailable in this
+     * mode; stateless tools and other host allocations are outside the grant. */
+    public static void configureProcessMemory(long maximumBytes)throws IOException{
+        if(maximumBytes<=0)throw new IOException("E_TYPE: positive native host process memory grant required");
+        configureProcessMemory0(maximumBytes);
+    }
     public NativePackage(File file) throws IOException { this(file, "{}"); }
     public NativePackage(File file, String hostOptionsJson) throws IOException {
         this(file.getCanonicalPath(),hostOptionsJson);
@@ -29,7 +37,8 @@ public final class NativePackage implements Closeable {
             "\",\"profile\":\""+profile+"\"}}");
     }
     private NativePackage(String path,String options) throws IOException {
-        handle=new AtomicLong(open0(path,options));
+        handle=new AtomicLong();
+        handle.set(open0(path,options));
     }
     static NativePackage openDescriptor(int fd) throws IOException {
         return openDescriptor(fd,false);
@@ -161,6 +170,7 @@ public final class NativePackage implements Closeable {
         try{long value=handle.getAndSet(0);if(value!=0)close0(value);}
         finally{NexusLibraryPort port=nexusPort;if(port!=null)port.close();}
     }
+    private static native void configureProcessMemory0(long maximumBytes) throws IOException;
     private static native long open0(String path, String options) throws IOException;
     private static native void bindEmbeddedLibrary0(long handle, NexusLibraryPort library) throws IOException;
     private static native String request0(long handle, String request) throws IOException;

@@ -21068,7 +21068,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "1436e41fbfaa7ac859268a6b74c34345515c9912",
+    "sourceCheckpointParent": "4462df3833a41b0fd47132a470280a260030ccb4",
+    "processHostMemoryGrant": "Trusted host opts into one aggregate ledger spanning live native handles and escaped outputs.",
     "authoredTimelineWork": "Authored timelines, cloth and coordinate paths meter admitted stages before work.",
     "androidRollbackBudget": "Metadata transactions admit main database and rollback extents before writes.",
     "symbolicCopySettlement": "Symbolic copy and allocation work is settled on failed nested scopes.",

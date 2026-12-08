@@ -330,7 +330,7 @@ pub struct NativeSession {
 }
 impl NativeSession {
     pub(super) fn opening_limits(options:&Value)->Result<Limits>{
-        if let Some(value)=options.get("budget"){Ok(serde_json::from_value::<Limits>(value.clone())?)}
+        if let Some(value)=options.get("budget"){Ok(<Limits as serde::Deserialize>::deserialize(value)?)}
         else{let mut limits=Limits::default();limits.work=100_000_000;Ok(limits)}
     }
     pub fn open(path:&Path,options:&Value)->Result<Self>{

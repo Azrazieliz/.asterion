@@ -46,6 +46,12 @@ fn bounded_string(env:&mut JNIEnv<'_>,value:&JString<'_>,maximum:u64)->Result<St
     Ok(value)
 }
 #[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_NativePackage_configureProcessMemory0(
+    env:JNIEnv,_:JClass,maximum_bytes:jlong,
+){
+    boundary(env,|_|host::configure_process_memory(u64::try_from(maximum_bytes)?))
+}
+#[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_NativePackage_open0(
     env: JNIEnv,
     _: JClass,
@@ -58,10 +64,13 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_open0(
         let memory=path_memory.checked_add(opts_memory).ok_or("E_LIMIT: JNI open inputs")?;
         let work=path_work.checked_add(opts_work).ok_or("E_LIMIT: JNI open input conversion")?;
         let opening=crate::operative::Limits::default();
-        if memory>opening.memory_bytes||work>opening.work{return Err("E_RESOURCE_EXHAUSTED: JNI open conversion".into());}
+        let admission=host::begin_abi_open()?;
+        if memory>opening.memory_bytes.min(admission.memory_limit())||work>opening.work{
+            return Err("E_RESOURCE_EXHAUSTED: JNI open conversion".into());
+        }
         let path=bounded_string(e,&path,64<<10)?;
         let opts=bounded_string(e,&opts,4<<20)?;
-        Ok(host::open_wire(Some(&path),opts.as_bytes(),memory,work)? as jlong)
+        Ok(host::open_wire(Some(&path),opts.as_bytes(),memory,work,admission)?.deliver() as jlong)
     })
 }
 #[no_mangle]
@@ -118,9 +127,12 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_range0(
     end: jlong,
 ) -> jbyteArray {
     boundary(env, |e| {
-        let name=bounded_string(e,&name,64<<10)?;
-        host::range_transfer(id as u64,&name,start.try_into()?,end.try_into()?,|bytes|
-            Ok(e.byte_array_from_slice(bytes)?.into_raw()))
+        let(name_memory,_)=string_extent(e,&name,64<<10)?;
+        // Both callbacks need the same JNIEnv on the same thread.
+        let env=std::cell::RefCell::new(e);
+        host::range_transfer(id as u64,name_memory,start.try_into()?,end.try_into()?,
+            ||bounded_string(&mut env.borrow_mut(),&name,64<<10),
+            |bytes|Ok(env.borrow_mut().byte_array_from_slice(bytes)?.into_raw()))
     })
 }
 #[no_mangle]

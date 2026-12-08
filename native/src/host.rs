@@ -26,6 +26,17 @@ struct State {
 struct Host {
     state: Mutex<State>,
     cancel: Arc<AtomicBool>,
+    // Drop after the actual session. Escaped ABI replies may retain this
+    // admission longer than either the registry entry or the live Host.
+    process_memory: Option<Arc<ProcessReservation>>,
+}
+impl Host {
+    fn hold_reply(&self,local:Option<Box<dyn Send>>)->Option<Box<dyn Send>>{
+        hold_process_reply(&self.process_memory,local)
+    }
+}
+fn hold_process_reply(process:&Option<Arc<ProcessReservation>>,local:Option<Box<dyn Send>>)->Option<Box<dyn Send>>{
+    match process {Some(lease)=>Some(Box::new((local,lease.clone()))),None=>local}
 }
 enum HostSession { Legacy(Session), Native(crate::native_session::NativeSession) }
 type Registry = Mutex<BTreeMap<u64, Arc<Host>>>;
@@ -42,14 +53,72 @@ fn get(id: u64) -> Result<Arc<Host>> {
         .cloned()
         .ok_or_else(|| "E_HANDLE: closed".into())
 }
-pub fn open(path: &str, options: &Value) -> Result<u64> {
-    open_scoped(path,options,None)
+const PROCESS_CONTROL_BYTES:u64=4096;
+struct ProcessCapacity{maximum:u64,held:AtomicU64}
+struct ProcessReservation{capacity:Arc<ProcessCapacity>,bytes:u64}
+impl ProcessReservation{
+    fn begin(capacity:Arc<ProcessCapacity>,maximum:u64)->Result<Self>{
+        let prior=capacity.held.fetch_update(Ordering::AcqRel,Ordering::Acquire,|held|{
+            let next=held.checked_add(capacity.maximum.checked_sub(held)?.min(maximum))?;
+            (next>held).then_some(next)
+        }).map_err(|_|"E_RESOURCE_EXHAUSTED: host process opening memory")?;
+        let bytes=(capacity.maximum-prior).min(maximum);
+        Ok(Self{capacity,bytes})
+    }
+    fn resize(&mut self,bytes:u64)->Result<()>{
+        if bytes>self.bytes{
+            let additional=bytes-self.bytes;
+            self.capacity.held.fetch_update(Ordering::AcqRel,Ordering::Acquire,|held|
+                held.checked_add(additional).filter(|sum|*sum<=self.capacity.maximum))
+                .map_err(|_|"E_RESOURCE_EXHAUSTED: aggregate native host handle memory")?;
+        }else{self.capacity.held.fetch_sub(self.bytes-bytes,Ordering::AcqRel);}
+        self.bytes=bytes;Ok(())
+    }
 }
-fn open_scoped(path:&str,options:&Value,mut opening:Option<(&mut crate::operative::Budget<'_>,u64)>)->Result<u64>{
+impl Drop for ProcessReservation{
+    fn drop(&mut self){self.capacity.held.fetch_sub(self.bytes,Ordering::AcqRel);}
+}
+#[derive(Default)]
+struct ProcessGate{capacity:Option<Arc<ProcessCapacity>>,started:bool}
+impl ProcessGate{
+    fn configure(&mut self,maximum:u64)->Result<()>{
+        if maximum==0{return Err("E_TYPE: positive native host process memory grant required".into());}
+        if self.started||self.capacity.is_some(){return Err("E_CONFLICT: host process grant must be configured once before the first ABI open".into());}
+        self.capacity=Some(Arc::new(ProcessCapacity{maximum,held:AtomicU64::new(0)}));Ok(())
+    }
+    fn start(&mut self)->Option<Arc<ProcessCapacity>>{self.started=true;self.capacity.clone()}
+}
+static PROCESS_GATE:OnceLock<Mutex<ProcessGate>>=OnceLock::new();
+fn process_gate()->&'static Mutex<ProcessGate>{PROCESS_GATE.get_or_init(Default::default)}
+pub(crate) fn configure_process_memory(maximum:u64)->Result<()>{
+    process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.configure(maximum)
+}
+pub(crate) struct OpeningAdmission(Option<ProcessReservation>);
+impl OpeningAdmission{
+    pub(crate) fn memory_limit(&self)->u64{self.0.as_ref().map_or(u64::MAX,|lease|lease.bytes)}
+}
+pub(crate) fn begin_abi_open()->Result<OpeningAdmission>{
+    let capacity=process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.start();
+    let allowance=crate::operative::Limits::default().memory_bytes;
+    Ok(OpeningAdmission(capacity.map(|capacity|ProcessReservation::begin(capacity,allowance)).transpose()?))
+}
+pub(crate) struct WireHandle{id:u64,process_memory:Option<Arc<ProcessReservation>>,delivered:bool}
+impl WireHandle{
+    pub(crate) fn deliver(mut self)->u64{self.delivered=true;self.id}
+}
+impl Drop for WireHandle{
+    fn drop(&mut self){if !self.delivered{close(self.id);}}
+}
+pub fn open(path: &str, options: &Value) -> Result<u64> {
+    open_scoped(path,options,None,None)
+}
+fn open_scoped(path:&str,options:&Value,mut opening:Option<(&mut crate::operative::Budget<'_>,u64)>,
+    process_memory:Option<Arc<ProcessReservation>>)->Result<u64>{
     // Format probing reads at most its fixed 32-byte prefix. Admit it before
     // opening (and before the legacy create path could mutate its target).
     if let Some((budget,_))=opening.as_mut(){budget.charge(1,32)?;}
     if let Some(create) = options.get("create") {
+        if process_memory.is_some(){return Err("E_UNSUPPORTED: legacy creation is not admitted under the native host process grant".into());}
         if !create.is_object() || options["edit"] != true {
             return Err("E_PERMISSION: explicit edit grant required for creation".into());
         }
@@ -74,6 +143,7 @@ fn open_scoped(path:&str,options:&Value,mut opening:Option<(&mut crate::operativ
         };
         HostSession::Native(native)
     }else{
+        if process_memory.is_some(){return Err("E_UNSUPPORTED: legacy opening is not admitted under the native host process grant".into());}
         let dependencies = options
             .get("dependencies")
             .map(|v| serde_json::from_value::<Vec<PathBuf>>(v.clone()))
@@ -96,6 +166,7 @@ fn open_scoped(path:&str,options:&Value,mut opening:Option<(&mut crate::operativ
                 viewport:[0,0],
             }),
             cancel: Arc::new(AtomicBool::new(false)),
+            process_memory,
         }),
     );
     Ok(id)
@@ -103,10 +174,12 @@ fn open_scoped(path:&str,options:&Value,mut opening:Option<(&mut crate::operativ
 /// Native FFI open spends one grant from conversion/parse through the actual
 /// trusted neutral open. This leaves the legacy package reader contractual
 /// behavior unchanged and does not treat it as native metered I/O.
-pub(crate) fn open_wire(explicit_path:Option<&str>,bytes:&[u8],source_memory:u64,transfer_work:u64)->Result<u64>{
+pub(crate) fn open_wire(explicit_path:Option<&str>,bytes:&[u8],source_memory:u64,transfer_work:u64,
+    mut admission:OpeningAdmission)->Result<WireHandle>{
     let cancel=AtomicBool::new(false);
     let mut parse=crate::operative::Limits::default();
-    parse.memory_bytes=parse.memory_bytes.checked_sub(source_memory).ok_or("E_RESOURCE_EXHAUSTED: FFI open input and JSON parser")?;
+    parse.memory_bytes=parse.memory_bytes.min(admission.memory_limit()).checked_sub(source_memory)
+        .ok_or("E_RESOURCE_EXHAUSTED: FFI open input and JSON parser")?;
     parse.work=parse.work.checked_sub(transfer_work).ok_or("E_RESOURCE_EXHAUSTED: FFI open conversion and parser work")?;
     let(options,parser_work)=parse_json_metered(bytes,parse,&cancel)?;
     let path=explicit_path.or_else(||options.get("path").and_then(Value::as_str)).ok_or("E_TYPE: host package path")?;
@@ -119,7 +192,15 @@ pub(crate) fn open_wire(explicit_path:Option<&str>,bytes:&[u8],source_memory:u64
     let available=memory.checked_sub(wire_memory).filter(|n|*n>=65536).ok_or("E_RESOURCE_EXHAUSTED: FFI wire and native open workspace")?;
     let mut budget=crate::operative::Budget::new(limits,&cancel);
     budget.charge(parser_work.checked_add(transfer_work).and_then(|n|n.checked_add(8)).ok_or("E_LIMIT: FFI open work")?,0)?;
-    budget.with_memory_cap(available,|b|open_scoped(path,&options,Some((b,memory))))
+    if let Some(lease)=&mut admission.0{
+        // During resizing the decoded options and all ingress copies are
+        // still resident; verify their extent before shrinking the permit.
+        crate::native_program::value_bytes(&options,available,0)?;
+        lease.resize(memory.checked_add(PROCESS_CONTROL_BYTES).ok_or("E_LIMIT: native host process registry and control reply")?)?;
+    }
+    let process_memory=admission.0.map(Arc::new);
+    let id=budget.with_memory_cap(available,|b|open_scoped(path,&options,Some((b,memory)),process_memory.clone()))?;
+    Ok(WireHandle{id,process_memory,delivered:false})
 }
 #[cfg(target_os="android")]
 pub(crate) fn bind_embedded_library(id:u64,port:crate::native_session::library_port::EmbeddedLibrary)->Result<()>{
@@ -318,7 +399,7 @@ fn request_encoded_locked(host:&Host,state:&mut State,bytes:&[u8],transfer_copie
     let held=match (held,input_held){
         (Some(reply),input)=>Some(Box::new((reply,input)) as Box<dyn Send>),_=>None,
     };
-    Ok(EncodedReply{bytes,held})
+    Ok(EncodedReply{bytes,held:host.hold_reply(held)})
 }
 fn count_json(result:&Value,maximum:u64,cancel:&AtomicBool)->Result<usize>{
     struct Count<'a>{bytes:u64,maximum:u64,cancel:&'a AtomicBool}
@@ -384,7 +465,7 @@ fn frame_owned_locked<T>(host:&Host,state:&mut State,w:u32,h:u32,foreign_scratch
     if host.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: viewport promotion".into());}
     // Keep old interactions and their charge until the actual transfer
     // succeeds. No failed JNI copy promotes a new accessibility frame.
-    let returned=consume(EncodedReply{bytes,held:pixels_held.map(|token|Box::new(token) as Box<dyn Send>)},&host.cancel)?;
+    let returned=consume(EncodedReply{bytes,held:host.hold_reply(pixels_held.map(|token|Box::new(token) as Box<dyn Send>))},&host.cancel)?;
     if host.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: viewport promotion".into());}
     state.hits=result.hits;
     state.semantics=result.semantics;
@@ -430,7 +511,7 @@ fn range_owned_locked(host:&Host,state:&State,name:&str,start:u64,end:u64,foreig
         HostSession::Legacy(_)=>None,
     };
     if host.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: resource range transfer".into());}
-    Ok(EncodedReply{bytes,held})
+    Ok(EncodedReply{bytes,held:host.hold_reply(held)})
 }
 fn range_owned(id:u64,name:&str,start:u64,end:u64)->Result<EncodedReply>{
     let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;
@@ -438,13 +519,22 @@ fn range_owned(id:u64,name:&str,start:u64,end:u64)->Result<EncodedReply>{
 }
 pub fn range(id:u64,name:&str,start:u64,end:u64)->Result<Vec<u8>>{Ok(range_owned(id,name,start,end)?.bytes)}
 #[cfg(target_os="android")]
-pub(crate) fn range_transfer<T>(id:u64,name:&str,start:u64,end:u64,transfer:impl FnOnce(&[u8])->Result<T>)->Result<T>{
+pub(crate) fn range_transfer<T>(id:u64,name_memory:u64,start:u64,end:u64,
+    convert:impl FnOnce()->Result<String>,transfer:impl FnOnce(&[u8])->Result<T>)->Result<T>{
     let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;
     host.cancel.store(false,Ordering::Relaxed);
     let size=end.checked_sub(start).ok_or("E_RANGE: reversed JNI resource interval")?;
     let _=i32::try_from(size)?;
-    let additional=size.checked_add(name.len()as u64+4096).ok_or("E_LIMIT: JNI resource array and name")?;
-    let output=range_owned_locked(&host,&state,name,start,end,additional)?;
+    let additional=size.checked_add(4096).ok_or("E_LIMIT: JNI resource byte array")?;
+    let available=parse_limits(&state)?.memory_bytes;
+    if additional.checked_add(name_memory).is_none_or(|peak|peak>available){
+        return Err("E_RESOURCE_EXHAUSTED: JNI range name and response memory".into());
+    }
+    let _name=match &state.session{
+        HostSession::Native(session)=>Some(session.reserve_external(name_memory)?),HostSession::Legacy(_)=>None,
+    };
+    let name=convert()?;
+    let output=range_owned_locked(&host,&state,&name,start,end,additional)?;
     transfer(&output.bytes)
 }
 fn object_frame_owned_locked(host:&Host,state:&State,q:&Value,wire_bytes:u64,w:u32,h:u32)->Result<EncodedReply>{
@@ -462,7 +552,7 @@ fn object_frame_owned_locked(host:&Host,state:&State,q:&Value,wire_bytes:u64,w:u
     let pixels=(bytes.capacity()as u64).checked_add(256).ok_or("E_LIMIT: resident FFI object pixels")?;
     let reply=session.reserve_external(pixels)?;
     if host.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: object viewport transfer".into());}
-    Ok(EncodedReply{bytes,held:Some(Box::new(reply))})
+    Ok(EncodedReply{bytes,held:host.hold_reply(Some(Box::new(reply)))})
 }
 pub fn object_frame(id:u64,q:&Value,w:u32,h:u32)->Result<Vec<u8>>{
     let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;
@@ -530,13 +620,30 @@ unsafe fn input<'a>(data: *const u8, len: usize) -> Result<&'a str> {
 pub extern "C" fn ast_abi_version() -> u32 {
     1
 }
+/// Trusted embedding application only. A nonzero status rejects the grant.
+#[no_mangle]
+pub extern "C" fn ast_configure_process_memory(maximum_bytes:u64)->i32{
+    match catch_unwind(AssertUnwindSafe(||configure_process_memory(maximum_bytes))){
+        Ok(Ok(()))=>0,_=>1,
+    }
+}
 /// On success returns UTF-8 JSON with the handle. All C allocations use ast_free.
 #[no_mangle]
 pub unsafe extern "C" fn ast_open(data: *const u8, len: usize) -> AstBuffer {
-    guard(|| {
-        let id=open_wire(None,input(data,len)?.as_bytes(),0,0)?;
-        Ok(serde_json::to_vec(&json!({"handle":id}))?)
-    })
+    let result=catch_unwind(AssertUnwindSafe(||->Result<AstBuffer>{
+        let admission=begin_abi_open()?;
+        let opened=open_wire(None,input(data,len)?.as_bytes(),0,0,admission)?;
+        let bytes=serde_json::to_vec(&json!({"handle":opened.id}))?;
+        let held=hold_process_reply(&opened.process_memory,None);
+        let wire=buffer_reply(EncodedReply{bytes,held},0);
+        // Keep the handle only after the C ownership table received its reply.
+        if wire.status==0{opened.deliver();}
+        Ok(wire)
+    }));
+    match result{
+        Ok(Ok(wire))=>wire,Ok(Err(error))=>buffer(error.to_string().into_bytes(),1),
+        Err(_)=>buffer(b"E_INTERNAL: panic".to_vec(),1),
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_request(id: u64, data: *const u8, len: usize) -> AstBuffer {
@@ -939,10 +1046,53 @@ mod deferred_control_admission_tests{
     }
 
     #[test]
+    fn process_admission_keeps_escaped_c_reply_charged_until_exact_free()->Result<()>{
+        let mut gate=ProcessGate::default();gate.configure(1000)?;
+        let capacity=gate.start().ok_or("admitted capacity")?;
+        assert!(gate.configure(1001).is_err());
+        let mut opening=ProcessReservation::begin(capacity.clone(),1000)?;
+        opening.resize(600)?;
+        let retained=Some(Arc::new(opening));
+        let payload=buffer_reply(EncodedReply{bytes:b"ok".to_vec(),
+            held:hold_process_reply(&retained,None)},0);
+        assert_eq!(payload.status,0);
+        drop(retained); // models host close while C still owns its response
+        let mut second=ProcessReservation::begin(capacity.clone(),1000)?;
+        assert_eq!(second.bytes,400);
+        assert!(second.resize(401).is_err());
+        unsafe{ast_free(payload.data.cast(),payload.len+1)};
+        assert_eq!(capacity.held.load(Ordering::Acquire),1000);
+        unsafe{ast_free(payload.data.cast(),payload.len)};
+        assert_eq!(capacity.held.load(Ordering::Acquire),400);
+        second.resize(1000)?;drop(second);
+        assert_eq!(capacity.held.load(Ordering::Acquire),0);
+        Ok(())
+    }
+
+    #[test]
+    fn process_open_failure_releases_transient_without_authorizing_legacy_creation()->Result<()>{
+        let mut gate=ProcessGate::default();gate.configure(2<<20)?;
+        let capacity=gate.start().ok_or("admitted capacity")?;
+        let initial=ProcessReservation::begin(capacity.clone(),2<<20)?;
+        let options=json!({"edit":true,"create":{"id":"fixture"},
+            "budget":{"work":100_000,"read_bytes":10_000,"output_bytes":1024,
+                "memory_bytes":1_000_000,"depth":64,"branches":10}});
+        let directory=tempfile::tempdir()?;
+        let path=directory.path().join("not-created.astk");
+        let target=path.to_str().ok_or("fixture UTF-8 path")?;
+        let result=open_wire(Some(target),&serde_json::to_vec(&options)?,0,0,OpeningAdmission(Some(initial)));
+        assert!(result.err().ok_or("expected trusted legacy boundary refusal")?.to_string().contains("legacy creation"));
+        assert!(!path.exists());assert_eq!(capacity.held.load(Ordering::Acquire),0);
+        let mut unconfigured=ProcessGate::default();assert!(unconfigured.start().is_none());
+        assert!(unconfigured.configure(2<<20).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn native_wire_open_cannot_reuse_the_ingress_work_grant()->Result<()>{
         let bad=serde_json::to_vec(&json!({"budget":{"work":1,"read_bytes":10000,
             "output_bytes":1024,"memory_bytes":1000000,"depth":64,"branches":10}}))?;
-        let refused=open_wire(Some("unopened-fixture-path"),&bad,4096,7).unwrap_err();
+        let refused=open_wire(Some("unopened-fixture-path"),&bad,4096,7,OpeningAdmission(None)).err().ok_or("expected opening refusal")?;
         assert!(refused.to_string().contains("E_RESOURCE_EXHAUSTED"));
         Ok(())
     }

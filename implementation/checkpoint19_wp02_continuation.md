@@ -179,3 +179,7 @@ The Asterion-owned Android metadata database uses an exact file lease, checks ex
 ## ASRC-010: authored native timeline accounting
 
 The existing native scene stages now meter hierarchy and influences, rational clock keys/copies, channel vectors, cloth frames, exact coordinate blocks/intervals and binding work. Denial or cancellation of a later stage preserves the earlier prefix. A malformed-key future exact-work fixture was authored only.
+
+## ASRC-010: explicit shared C/JNI process memory grant
+
+The C ABI and NativePackage host may configure a real process memory grant before the first open. Admission covers ingress scratch, each live NativeSession ceiling, in-flight Host references after close, JNI copies and C results through exact ast_free. Configured mode rejects legacy packages that cannot participate. Unconfigured and direct Rust APIs do not claim a shared process budget. Future fixtures were authored only.
