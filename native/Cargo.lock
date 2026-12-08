@@ -58,6 +58,7 @@ dependencies = [
  "hound",
  "image",
  "jni",
+ "libc",
  "libm",
  "minifb",
  "pest",

@@ -72,6 +72,82 @@ fn original_live(receipt:Option<&Value>)->Result<()>{
     }Ok(())
 }
 
+#[cfg(target_os="android")]
+mod android_original_pipe{
+    use super::*;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    pub(super) fn open(path:&Path)->Result<std::fs::File>{
+        // Do not block opening an idle FIFO before stat can identify whether
+        // this is the specific admitted Android original descriptor.
+        Ok(std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?)
+    }
+
+    pub(super) fn read(input:&mut std::fs::File,target:&mut [u8],receipt:&Value,budget:&mut Budget<'_>)->Result<usize>{
+        if target.is_empty(){return Ok(0);}
+        let mut fd=libc::pollfd{fd:input.as_raw_fd(),events:libc::POLLIN,revents:0};
+        loop{
+            original_live(Some(receipt))?;
+            budget.charge(1,0)?;
+            fd.revents=0;
+            // poll observes a single stack value for at most 100 ms. The File
+            // owns this nonblocking descriptor throughout the call.
+            let ready=unsafe{libc::poll(&mut fd,1,100)};
+            if ready<0{
+                let error=std::io::Error::last_os_error();
+                if error.kind()==std::io::ErrorKind::Interrupted{continue;}
+                return Err(error.into());
+            }
+            if ready==0{continue;}
+            if fd.revents&(libc::POLLERR|libc::POLLNVAL)!=0||fd.revents&(libc::POLLIN|libc::POLLHUP)==0{
+                return Err("E_UNAVAILABLE: verified Nexus original pipe read failed".into());
+            }
+            budget.check()?;original_live(Some(receipt))?;
+            match input.read(target){
+                Ok(bytes)=>{budget.check()?;original_live(Some(receipt))?;return Ok(bytes);}
+                Err(error) if matches!(error.kind(),std::io::ErrorKind::Interrupted|std::io::ErrorKind::WouldBlock)=>continue,
+                Err(error)=>return Err(error.into()),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod future_fixtures{
+        use super::*;
+        use std::os::fd::FromRawFd;
+        #[test]fn cancelled_capture_unblocks_an_idle_live_pipe(){
+            let mut fds=[-1;2];
+            assert_eq!(unsafe{libc::pipe2(fds.as_mut_ptr(),libc::O_CLOEXEC|libc::O_NONBLOCK)},0);
+            let mut reader=unsafe{std::fs::File::from_raw_fd(fds[0])};
+            let _writer=unsafe{std::fs::File::from_raw_fd(fds[1])};
+            let cancel=AtomicBool::new(false);
+            let expires=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 2000;
+            let receipt=json!({"expiresAtEpochMs":expires});
+            std::thread::scope(|scope|{
+                scope.spawn(||{
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    cancel.store(true,std::sync::atomic::Ordering::Release);
+                });
+                let mut budget=Budget::new(Limits::default(),&cancel);
+                let error=read(&mut reader,&mut [0],&receipt,&mut budget).unwrap_err();
+                assert!(error.to_string().starts_with("E_CANCELLED:"));
+            });
+        }
+    }
+}
+
+fn read_original(input:&mut std::fs::File,target:&mut [u8],receipt:Option<&Value>,sequential:bool,budget:&mut Budget<'_>)->Result<usize>{
+    budget.check()?;original_live(receipt)?;
+    if sequential{
+        #[cfg(target_os="android")]
+        {return android_original_pipe::read(input,target,receipt.ok_or("E_EVIDENCE: exact verified Nexus pipe receipt")?,budget);}
+        #[cfg(not(target_os="android"))]
+        {return Err("E_UNSUPPORTED: Android verified original pipe".into());}
+    }
+    Ok(input.read(target)?)
+}
+
 impl NativeSession{
     pub(super) fn import_resource(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         self.import_resource_capture(q,budget,cancel,None)
@@ -83,7 +159,11 @@ impl NativeSession{
             "application/pdf","application/octet-stream","application/vnd.openxmlformats-officedocument.wordprocessingml.document"];
         if !admitted.contains(&mime){return Err("E_TYPE: conventional input media type".into());}
         budget.charge(1,0)?;
-        let mut input=std::fs::File::open(path)?;let before=input.metadata()?;
+        #[cfg(target_os="android")]
+        let mut input=android_original_pipe::open(path)?;
+        #[cfg(not(target_os="android"))]
+        let mut input=std::fs::File::open(path)?;
+        let before=input.metadata()?;
         #[cfg(target_os="android")]
         let sequential={
             use std::os::unix::fs::FileTypeExt;
@@ -148,7 +228,15 @@ impl NativeSession{
             original_live(original.as_ref())?;
             let count=usize::try_from((expected-size).min(block_bytes))?;
             writer.budget().charge((count as u64).div_ceil(16)+1,count as u64)?;
-            input.read_exact(&mut block[..count])?;hash.update(&block[..count]);
+            if sequential{
+                let mut filled=0;
+                while filled<count{
+                    let n=read_original(&mut input,&mut block[filled..count],original.as_ref(),true,writer.budget())?;
+                    if n==0{return Err("E_INTEGRITY: verified Nexus original pipe was truncated".into());}
+                    filled+=n;
+                }
+            }else{input.read_exact(&mut block[..count])?;}
+            hash.update(&block[..count]);
             let digest=writer.put(ChunkKind::NATIVE,&block[..count])?;
             chunks.push(json!({"chunk":digest.to_string(),"kind":ChunkKind::NATIVE.0,"bytes":count}));size+=count as u64;
         }
@@ -157,7 +245,8 @@ impl NativeSession{
         // live descriptor grant, independently verified source hash, expected
         // byte count and observed EOF are its identity witness. Ordinary
         // files retain the inode/time check as well.
-        if input.read(&mut extra)?!=0||(!sequential&&!same_source(&before,&input.metadata()?)?){
+        if read_original(&mut input,&mut extra,original.as_ref(),sequential,writer.budget())?!=0||
+            (!sequential&&!same_source(&before,&input.metadata()?)?){
             return Err("E_CONFLICT: selected original changed while captured".into());
         }
         drop(block);drop(input);
