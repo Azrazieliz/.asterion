@@ -604,6 +604,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-planar-phase-conditioned-window":
         from .animation_phase_native import compile_phase_conditioned_window
         return compile_phase_conditioned_window(namespace,plan,operations)
+    if plan.get("kind") == "native-planar-authored-raster-replay":
+        from .animation_phase_replay_native import compile_phase_raster_replay
+        return compile_phase_raster_replay(namespace,plan,operations)
     if plan.get("kind") == "native-original-music-observation":
         from .music_acquisition_native import observation_program
         return observation_program(namespace, plan, operations)

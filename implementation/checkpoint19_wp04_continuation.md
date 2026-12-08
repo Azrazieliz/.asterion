@@ -1175,6 +1175,15 @@ continuation. No other branch is merged or changed.
   deformation changes fail closed. Existing independent skin and decoded
   GLB verification still gate outputs. Future fixtures were not executed.
 
+- E04 now retains a signed seekable native phase-replay descriptor over
+  the actual generated PNG resources. Authenticated seeks reopen adjacent
+  exact resources and return the original PNG at the clock knot or a
+  generated image from the admitted premultiplied C1 representation.
+  Independent incoming/outgoing adjacent cells measure jets at the cut.
+  This is actual authored replay, not learned continuous-trajectory
+  certification or conventional embedded repeat. Protected pixels either
+  stay exact or the request fails. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -1186,7 +1195,7 @@ continuation. No other branch is merged or changed.
   completion beyond isolated charts/patches and silhouette envelopes; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
 - E03/E04: arbitrary scoped topology replacement, more general and short-path inverse physical planar correction,
-  continuous visible standalone loop closure and general phase-trained synthesis, within-stage force-based planar
+  learned phase trajectories tied to actual continuous visible output beyond authored C1 replay, within-stage force-based planar
   recovery, and checkpointing inside a single mechanical solve or verified interval remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04
   cross-branch execution fixtures remain separately deferred.

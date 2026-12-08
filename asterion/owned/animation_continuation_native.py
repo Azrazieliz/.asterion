@@ -46,6 +46,16 @@ def window_program(namespace, plan, entries, functions):
                    or terminal_lead%factor or frames-overlap<factor):
         raise OwnedFault("invalid_planar_phase_task","Two distinct exact-context boundary probe windows must both cover one real latent cell")
     state_schema=C("asterion.planar-phase-window-state/1" if phased else "asterion.planar-window-state/7")
+    if phased:
+        from .animation_phase_replay_native import signed_replay_descriptor
+        replay_operation=phase_plan["replayOperation"]
+        replay_index=signed_replay_descriptor(G(state,"/journal"),G(state,"/total"),G(state,"/delay"),
+            width=width,height=height,operation=replay_operation)
+        replay_action={"nativePhaseReplay":R(operation=C(replay_operation),sourcePointer=C("/payload/phaseRasterReplay"),
+            modes=C(["render","observe-cut"]),exactRationalSeek=C(True),conventionalRepeatAuthorized=C(False))}
+    else:
+        replay_index=C(None)
+        replay_action={}
     # One fallback lead is sufficient: only one exact time can reproduce
     # the last emitted window's context, and the initial context is already
     # excluded by construction. Avoid falsely treating that same invocation
@@ -529,7 +539,8 @@ def window_program(namespace, plan, entries, functions):
         phaseEntry=T(Both(C(phased),V("first")),call("phase-band",V("covered"),C(overlap)),G(state,"/phaseEntry")),
         phaseFirstResidues=T(Both(C(phased),V("first")),G(V("phaseCandidate"),"/phase/frameResidues"),G(state,"/phaseFirstResidues")),
         anchor=G(V("retained"),"/anchor"),journal=Concat(G(state,"/journal"),Map(V("outputs"),
-            R(index=G(V("item"),"/index"),name=G(V("item"),"/name"),sha256=G(V("item"),"/sha256"),duration=G(state,"/delay")))),
+            R(index=G(V("item"),"/index"),name=G(V("item"),"/name"),sha256=G(V("item"),"/sha256"),duration=G(state,"/delay"),
+                **({"resource":G(V("item"),"/id")} if phased else {})))),
         nativeWindows=Concat(G(state,"/nativeWindows"),List(R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
             firstFrame=G(V("native"),"/firstFrame"),frameCount=G(V("native"),"/frameCount"),sha256=G(V("native"),"/sha256"),
             sampleDigest=G(V("native"),"/sampleDigest"),latentClock=G(V("native"),"/latentClock"),
@@ -546,8 +557,9 @@ def window_program(namespace, plan, entries, functions):
     corrected=Q("ne",G(state,"/predecessor"),C(None))
     composed=Both(corrected,Q("eq",has_motion,C(False)))
     result=native_result("E04",namespace,plan,payload=R(width=C(width),height=C(height),frameCount=G(state,"/total"),
-        native2D=C(True),complete=C(True),loop=G(V("loop"),"/repeat")),
+        native2D=C(True),complete=C(True),loop=G(V("loop"),"/repeat"),**replay_action),
         construction=R(frameJournal=G(state,"/journal"),nativeWindows=G(state,"/nativeWindows"),overlaps=G(state,"/overlaps"),
+            **({"phaseRasterReplay":replay_index} if phased else {}),
             extent=C([width,height]),delay=G(state,"/delay"),
             originalArtwork=G(state,"/artwork/source",C(None)),motionConstruction=motion,motionVerification=V("verified"),
             nativeRasterInspection=V("inspection"),acquisition=C(plan["acquisition"]),conventionalEncoding=G(V("encoded"),"/metadata"),

@@ -508,12 +508,26 @@ class ExecutableNativeConstructor:
                             long_plan.update(artwork_profile={**plan["artwork_profile"],"maximumFrames":window_policy["maximumFrames"]},
                                 artwork_context_count=artwork_context_count)
                             if phase_long is not None:
+                                from .animation_phase_replay_native import OUTPUTS as PHASE_REPLAY_OUTPUTS
+                                phase_replay="seek/planar-phase-raster/"+label
+                                replay_kernel=prefix+"planar-phase-raster-replay"
+                                replay_limits={"maximumFrames":phase_long["maximumFrames"],"maximumFramePixels":extent[1]*extent[2],
+                                    "maximumEncodedFrameBytes":window_policy["maximumEncodedFrameBytes"]}
+                                codecs.append({"operation":replay_kernel,
+                                    "program":{"schema":"asterion.planar-phase-replay-kernel/1","layout":"animation-phase-replay",**replay_limits},
+                                    "kernel":"media.encode","max_input_bytes":maximum_input,
+                                    "contract":contract(replay_kernel,["action","request","frames"],["raster","observation","selection"],
+                                        nullable=["raster","observation","selection"])})
+                                plans.append({**plan,"operation":phase_replay,"kind":"native-planar-authored-raster-replay",
+                                    "entries":{"replay_kernel":replay_kernel},"phase_replay":replay_limits,
+                                    "mode":"deterministic","input_defaults":{"time":None},
+                                    "contract":contract(phase_replay,["source","mode","time"],PHASE_REPLAY_OUTPUTS,nullable=["time","raster"])})
                                 phase_task="produce/planar-phase-conditioned-animation-task/"+label
                                 phase_defaults={**long_defaults,"playback":"once","frameCount":phase_long["minimumFrames"]}
                                 plans.append({**long_plan,"operation":phase_task,"request_defaults":phase_defaults,
                                     "entries":{**native_entries,"phase_window":phase_long["window"],
                                         "retain_animation_window":phase_long["retainer"],"phase_bands":phase_long["bands"]},
-                                    "phase_candidate":phase_long,
+                                    "phase_candidate":{**phase_long,"replayOperation":phase_replay},
                                     "request_contract":contract(phase_task+"/request",["instruction","seed","revision",*phase_defaults],
                                         ["artifacts","objects","outputs","construction","state"],nullable=phase_defaults),
                                     "contract":contract(phase_task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],

@@ -148,6 +148,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         budget.limits.memory_bytes=memory;
         return result;
     }
+    if q["kernel"]=="media.encode"&&program["layout"]=="animation-phase-replay"{
+        return crate::owned_animation_phase_replay::execute(program,&q["inputs"],&mut numeric,cancelled);
+    }
     if q["kernel"]=="media.encode"&&program["layout"]=="animation-frames"{
         let task=task.ok_or("E_PERMISSION: streaming animation requires the captured authenticated task frames")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
