@@ -182,7 +182,6 @@ public class DocumentWorkspaceActivity extends Activity {
     }
     private void editCopy(){
         if(sourceUri==null)return;
-        Uri uri=sourceUri;
         releaseViews();
         work(()->{
             query(method("root"));
@@ -193,15 +192,9 @@ public class DocumentWorkspaceActivity extends Activity {
             File destination=unusedDocument(m.getString("id")+" copy",ext);
             boolean valid=false;
             try{
-                try{
-                    query(method("saveAs").put("expected",originalRevision).put("path",destination.getCanonicalPath()));
-                }catch(Exception unsupported){
-                    if(destination.exists()&&!destination.delete())throw new IOException("Cannot reset local copy");
-                    try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(destination)){
-                        if(in==null)throw new IOException("Source document unavailable");
-                        transfer(in,out);
-                    }
-                }
+                // A denied checked copy is not permission to bypass its
+                // budget by reopening the provider as an unlimited stream.
+                query(method("saveAs").put("expected",originalRevision).put("path",destination.getCanonicalPath()));
                 NativePackage copy=openWorkspaceLocal(destination,false,null);
                 try{
                     JSONObject copied=new JSONObject(copy.request("{\"method\":\"inspect\"}"));
@@ -213,21 +206,33 @@ public class DocumentWorkspaceActivity extends Activity {
             }finally{if(!valid)destination.delete();}
         });
     }
-    private static void transfer(InputStream in,OutputStream out) throws IOException{
-        byte[] buffer=new byte[65536];int n;
-        while((n=in.read(buffer))!=-1){
-            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-            out.write(buffer,0,n);
+    private static void transfer(InputStream in,OutputStream out,long maximum)throws IOException{
+        if(maximum<0)throw new IOException("E_LIMIT: invalid transfer extent");
+        try(ForeignMemory.Lease workspace=ForeignMemory.reserve(128L<<10)){
+            byte[] buffer=new byte[65536];long left=maximum;
+            for(;;){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                int count=in.read(buffer,0,(int)(left>=buffer.length?buffer.length:left+1));
+                if(count<0)break;if(count==0)throw new IOException("E_UNAVAILABLE: document provider made no progress");
+                if(count>left)throw new IOException("E_RESOURCE_EXHAUSTED: document transfer extent");
+                out.write(buffer,0,count);left-=count;
+            }
+            if(left!=0)throw new IOException("E_INTEGRITY: document transfer truncated");
+            out.flush();
         }
-        out.flush();
     }
-    /** Save As never changes the original. Local copies retain immutable package history. */
-    private static byte[] digest(InputStream in) throws Exception{
+    /** Verify exact provider bytes without trusting the provider to reach EOF. */
+    private static byte[] digest(InputStream in,long extent)throws Exception{
         java.security.MessageDigest hash=java.security.MessageDigest.getInstance("SHA-256");
-        byte[] buffer=new byte[65536];int n;
-        while((n=in.read(buffer))!=-1){
-            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
-            hash.update(buffer,0,n);
+        try(ForeignMemory.Lease workspace=ForeignMemory.reserve(128L<<10)){
+            byte[] buffer=new byte[65536];long left=extent;
+            while(left>0){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                int count=in.read(buffer,0,(int)Math.min(buffer.length,left));
+                if(count<=0)throw new IOException("E_INTEGRITY: provider verification is truncated");
+                hash.update(buffer,0,count);left-=count;
+            }
+            if(in.read()!=-1)throw new IOException("E_INTEGRITY: provider verification has trailing data");
         }
         return hash.digest();
     }
@@ -317,15 +322,16 @@ public class DocumentWorkspaceActivity extends Activity {
             try{
                 query(method("saveAs").put("expected",state.getString("revision")).put("path",tmp.getCanonicalPath()));
                 if(sourceUri!=null&&sourceUri.equals(uri))throw new IOException("Choose a new document rather than overwrite its source.");
+                final long extent=tmp.length();
                 try(InputStream in=new FileInputStream(tmp);OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
                     if(out==null)throw new IOException("Destination unavailable");
-                    transfer(in,out);
+                    transfer(in,out,extent);
                 }
                 // A provider can truncate or transform a stream despite
                 // accepting the write. Reopen, compare the exact bytes and
                 // verify the native revision before reporting success.
                 try(InputStream expected=new FileInputStream(tmp);InputStream actual=getContentResolver().openInputStream(uri)){
-                    if(actual==null||!java.util.Arrays.equals(digest(expected),digest(actual)))
+                    if(actual==null||!java.util.Arrays.equals(digest(expected,extent),digest(actual,extent)))
                         throw new IOException("Provider copy verification failed; local document is unchanged.");
                 }
                 try(DocumentPackage exported=DocumentPackage.open(this,uri)){

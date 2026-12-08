@@ -31,30 +31,87 @@ impl Package {
 
     /// Copy the complete committed v2 database (including all branch heads and history).
     /// The caller chooses a new destination; existing destinations are never overwritten.
-    pub fn duplicate(&self, destination: &Path, expected: &str) -> Result<String> {
-        if self.1.is_some() {
-            return Err("E_COMPATIBILITY: migrate historical package before Save As".into());
+    pub fn duplicate(&self,destination:&Path,expected:&str)->Result<String>{
+        let limits=Self::compatibility_copy_limits();
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        self.duplicate_bounded(destination,expected,u64::MAX,&mut crate::operative::Budget::new(limits,&cancel))
+    }
+    pub(crate) fn compatibility_copy_limits()->crate::operative::Limits{
+        let mut limits=crate::operative::Limits::default();
+        limits.work=1<<34;limits.read_bytes=1<<34;limits.output_bytes=1<<34;
+        limits
+    }
+    pub(crate) fn duplicate_bounded(&self,destination:&Path,expected:&str,maximum:u64,b:&mut crate::operative::Budget<'_>)->Result<String>{
+        use rusqlite::ffi;
+        if self.1.is_some(){return Err("E_COMPATIBILITY: migrate historical package before Save As".into());}
+        if b.limits.memory_bytes<16<<20{return Err("E_RESOURCE_EXHAUSTED: two live SQLite pagers and copy workspace".into());}
+        let source=self.0.path().ok_or("E_IO")?;
+        let directory=destination.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        if std::fs::symlink_metadata(destination).is_ok(){return Err("E_CONFLICT: existing Save As target".into());}
+        let allowed=maximum.min(fs2::available_space(directory)?/2);
+        b.charge(64,0)?;
+        let connection=Connection::open_with_flags(source,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(std::time::Duration::from_secs(0))?;
+        connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA mmap_size=0; PRAGMA cache_size=-2048; BEGIN DEFERRED;")?;
+        // The first read establishes the source snapshot. Keep that read
+        // transaction open throughout the sliced copy and its page checks.
+        let head:String=connection.query_row("SELECT hash FROM heads WHERE name='main'",[],|row|row.get(0))?;
+        if head!=expected{return Err("E_CONFLICT: main head changed before Save As".into());}
+        let page:u64=connection.pragma_query_value(None,"page_size",|row|row.get(0))?;
+        let pages:u64=connection.pragma_query_value(None,"page_count",|row|row.get(0))?;
+        let extent=page.checked_mul(pages).ok_or("E_LIMIT: physical Save As database extent")?;
+        if !(512..=65536).contains(&page)||!page.is_power_of_two()||pages==0||pages>i32::MAX as u64||
+            extent>allowed||b.read_bytes.checked_add(extent).is_none_or(|n|n>b.limits.read_bytes)||
+            b.output_bytes.checked_add(extent).is_none_or(|n|n>b.limits.output_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: exact Save As snapshot extent".into());
         }
-        let source = self.0.path().ok_or("E_IO")?;
-        let tmp = tempfile::NamedTempFile::new_in(
-            destination.parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new(".")),
-        )?;
-        let connection = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        connection.execute_batch("PRAGMA trusted_schema=OFF;")?;
-        connection.execute(
-            "VACUUM INTO ?1",
-            [tmp.path().to_str().ok_or("E_IO: destination encoding")?],
-        )?;
-        drop(connection);
+        let tmp=tempfile::NamedTempFile::new_in(directory)?;
         {
-            let copy = Self::open(tmp.path())?;
-            if copy.head("main")? != expected {
-                return Err("E_CONFLICT: main head changed before Save As".into());
+            let target=Connection::open(tmp.path())?;
+            target.busy_timeout(std::time::Duration::from_secs(0))?;
+            // Disposable stage only: no rollback sidecar overlaps the
+            // admitted complete snapshot. The authoritative source stays read-only.
+            target.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA mmap_size=0; PRAGMA cache_size=-2048; PRAGMA journal_mode=OFF;")?;
+            struct Backup(*mut ffi::sqlite3_backup);
+            impl Drop for Backup{fn drop(&mut self){if !self.0.is_null(){unsafe{ffi::sqlite3_backup_finish(self.0);}}}}
+            let database=b"main\0".as_ptr().cast();
+            let raw=unsafe{ffi::sqlite3_backup_init(target.handle(),database,connection.handle(),database)};
+            if raw.is_null(){return Err("E_UNAVAILABLE: SQLite staged backup initialization".into());}
+            let mut handle=Backup(raw);
+            let mut remaining=pages;
+            loop{
+                let next=remaining.min(32);
+                if next==0{return Err("E_INTEGRITY: SQLite backup did not finish its pinned pages".into());}
+                let bytes=next.checked_mul(page).ok_or("E_LIMIT: SQLite backup slice")?;
+                b.charge(bytes.div_ceil(16)+next,bytes)?;
+                crate::native_storage::retain(b,bytes)?;
+                let status=unsafe{ffi::sqlite3_backup_step(handle.0,i32::try_from(next)?)};
+                match status&0xff{
+                    ffi::SQLITE_DONE|ffi::SQLITE_OK=>{},
+                    ffi::SQLITE_BUSY|ffi::SQLITE_LOCKED=>return Err("E_PENDING: SQLite Save As snapshot busy".into()),
+                    ffi::SQLITE_FULL|ffi::SQLITE_NOMEM=>return Err("E_RESOURCE_EXHAUSTED: SQLite Save As storage or heap grant".into()),
+                    _=>return Err(format!("E_IO: SQLite Save As backup status {status}").into()),
+                }
+                let actual=u64::try_from(unsafe{ffi::sqlite3_backup_pagecount(handle.0)})?;
+                let rest=u64::try_from(unsafe{ffi::sqlite3_backup_remaining(handle.0)})?;
+                if actual!=pages||rest!=remaining-next{return Err("E_INTEGRITY: SQLite Save As source page vector changed".into());}
+                remaining=rest;
+                if status==ffi::SQLITE_DONE{if remaining!=0{return Err("E_INTEGRITY: incomplete SQLite staged backup".into());}break;}
             }
+            let raw=std::mem::replace(&mut handle.0,std::ptr::null_mut());
+            if unsafe{ffi::sqlite3_backup_finish(raw)}!=ffi::SQLITE_OK{return Err("E_IO: SQLite staged backup finish".into());}
+        }
+        drop(connection);
+        b.check()?;
+        if tmp.as_file().metadata()?.len()!=extent{return Err("E_INTEGRITY: SQLite Save As physical extent".into());}
+        {
+            let copy=Self::open(tmp.path())?;
+            if copy.head("main")?!=expected{return Err("E_INTEGRITY: staged copy has another main head".into());}
+            let raw:u64=copy.0.query_row("SELECT length(manifest) FROM snapshots WHERE hash=?",[expected],|r|r.get(0))?;
+            b.charge(raw.div_ceil(8)+1,raw)?;
             copy.manifest(expected)?;
         }
+        b.check()?;tmp.as_file().sync_all()?;b.check()?;
         tmp.persist_noclobber(destination)?;
         Ok(expected.to_owned())
     }
@@ -463,6 +520,27 @@ impl Package {
         }
         tx.execute("UPDATE heads SET hash=? WHERE name=?", [target, branch])?;
         tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod future_compatibility_copy_budget{
+    use super::*;
+    #[test]fn an_unadmitted_legacy_copy_cannot_publish_a_destination()->Result<()>{
+        let directory=tempfile::tempdir()?;let source=directory.path().join("source.asterion");
+        let target=directory.path().join("target.asterion");
+        let revision=Package::create_blank(&source,"legacycopy","intelligence")?;
+        let original=Package::open(&source)?;
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=crate::operative::Budget::new(Package::compatibility_copy_limits(),&cancel);
+        assert!(original.duplicate_bounded(&target,&revision,1,&mut b).is_err());
+        assert!(!target.exists());assert_eq!(b.output_bytes,0);
+        let copied=original.duplicate_bounded(&target,&revision,16<<20,&mut b)?;
+        let reopened=Package::open(&target)?;
+        assert_eq!(copied,revision);
+        assert_eq!(reopened.head("main")?,revision);
+        assert_eq!(b.output_bytes,std::fs::metadata(target)?.len());
         Ok(())
     }
 }

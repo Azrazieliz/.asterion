@@ -261,3 +261,7 @@ A selected range from the original monolithic format cannot read or promote even
 ### Hard admission for the bundled SQLite allocator
 
 The configured/default shared grant carves out one bundled SQLite heap pool. Its hard allocator ceiling is negotiated and its actual memory accounting checked before the process grant is published. Failure restores the prior SQLite setting when driver setup does not complete. A durable task allocation refusal is distinguished from concurrent access or disk exhaustion. The Android framework's separate SQLite allocator and filesystem block overhead are not represented as measured by this pool. An isolated future fixture uses the real bundled allocator, but was not run.
+
+### Legacy Save As uses admitted page slices
+
+The compatibility host no longer invokes a whole VACUUM INTO behind a nominal copy cap. It pins the real source snapshot, admits its page extent and current destination headroom, and copies SQLite pages in bounded cancellable slices into a private disposable stage. Reopen, exact revision and extent checks precede non-overwriting publication. A denied copy no longer falls back to an unbounded provider stream; export and readback use its one exact extent. A future fixture covers denied publication and actual staged-byte accounting; it was not run.

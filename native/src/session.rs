@@ -611,8 +611,12 @@ impl Session {
                 if self.branch != "main" || self.revision != self.root || expected != self.revision {
                     return Err("E_CONFLICT: current main root required for Save As".into());
                 }
-                let revision = self.package.duplicate(Path::new(string(q, "path")?), expected)?;
-                Ok(json!({"revision":revision}))
+                let mut limits=Package::compatibility_copy_limits();
+                if let Some(request)=q.get("budget"){limits=limits.intersection(&<crate::operative::Limits as serde::Deserialize>::deserialize(request)?);}
+                let maximum=q["maximumBytes"].as_u64().unwrap_or(limits.output_bytes);
+                let mut budget=crate::operative::Budget::new(limits,cancel);
+                let revision=self.package.duplicate_bounded(Path::new(string(q,"path")?),expected,maximum,&mut budget)?;
+                Ok(json!({"revision":revision,"budget":budget.receipt()}))
             }
             "branch" => {
                 self.require_root_write()?;
