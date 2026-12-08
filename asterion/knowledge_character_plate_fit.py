@@ -68,6 +68,19 @@ def plate_policy(source, allowed):
             limits[key]=finite(discovery[key])
             if not 0<limits[key]<=3**0.5:
                 fail("invalid_character_plate_fit","Seeded visible region distances require calibrated linear RGB bounds")
+        unseeded=discovery.get("unseeded")
+        if unseeded is not None:
+            if not isinstance(unseeded,dict):
+                fail("invalid_character_plate_fit","Unseeded segmentation needs its owned color boundary profile")
+            opened={"minimumRegionAlpha":limits["minimumRegionAlpha"],"maximumSpans":limits["maximumSpans"]}
+            for key in ("maximumComponents","minimumPixels"):
+                if type(unseeded.get(key)) is not int or unseeded[key]<=0:
+                    fail("invalid_character_plate_fit","Unseeded visible components need bounded geometric support")
+                opened[key]=unseeded[key]
+            opened["maximumNeighbourDistance"]=finite(unseeded.get("maximumNeighbourDistance"))
+            if not 0<opened["maximumNeighbourDistance"]<=3**0.5:
+                fail("invalid_character_plate_fit","Unseeded separation needs an actual linear RGB edge bound")
+            limits["unseeded"]=opened
         result["regionDiscovery"]=limits
     return result
 

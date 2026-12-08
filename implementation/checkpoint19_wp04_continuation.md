@@ -495,8 +495,10 @@ continuation. No other branch is merged or changed.
   The neutral span representation carries the original source and can return
   candidates without materializing a plate or authorizing canonical writes.
   `character.plate.construct` now returns `regionObservations` separately;
-  read that field when integrating callers. Unseeded semantic discovery,
-  generalized disconnected appearance and cross-view extraction stay open.
+  read that field when integrating callers. An unseeded mode can also
+  derive actual appearance components from local source-color evidence,
+  retaining disconnected components independently without naming them
+  semantically. Semantic discovery and cross-view extraction stay open.
 
 ## Open entry points
 

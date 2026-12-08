@@ -275,6 +275,17 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
             seeds_by_source.entry(root).or_default().push(seed);
         }
     }
+    let mut discovery=std::collections::BTreeSet::<&str>::new();
+    if let Some(sources)=request.get("unseededRegionSources"){
+        let sources=sources.as_array().filter(|v|!v.is_empty()&&v.len()<=max_sources).ok_or("E_LIMIT: actual unseeded raster source extent")?;
+        if policy["regionDiscovery"]["unseeded"].is_null(){return Err("E_CAPABILITY: unseeded visible region profile not enrolled".into());}
+        for source in sources{
+            b.charge(96,c)?;
+            let root=source.as_str().ok_or("E_EVIDENCE: exact unseeded discovery raster pin")?;
+            if !source_rows.contains_key(root)||!discovery.insert(root){return Err("E_EVIDENCE: missing or repeated unseeded discovery raster".into());}
+            b.reserve(128)?;
+        }
+    }
     let mut region_observations=Vec::new();
     let expected=(u32::try_from(count(request,"width")?)?,u32::try_from(count(request,"height")?)?);
     let max_regions=count(policy,"maximumRegions")?;
@@ -319,7 +330,7 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
             }
         }
     }
-    if scan_count==0&&seeds_by_source.is_empty(){return Err("E_EVIDENCE: provided plate raster has no actual stated contour or region probes".into());}
+    if scan_count==0&&seeds_by_source.is_empty()&&discovery.is_empty(){return Err("E_EVIDENCE: provided plate raster has no actual stated contour or region probes".into());}
     b.reserve(scan_count.checked_mul(2048).ok_or("E_LIMIT: observed contour points")?)?;
     let mut cumulative=0usize;
     for (root,source) in source_rows{
@@ -364,6 +375,17 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
                 b.reserve(1024)?;
                 json!({"schema":"asterion.character-visible-regions/1","source":root,
                     "state":"unresolved-source-color-calibration","regions":[],"canonicalMutation":false})
+            };
+            region_observations.push(evidence);
+        }
+        if discovery.contains(root.as_str()){
+            matched=true;
+            let evidence=if srgb&&!custom_profile{
+                region_discovery::discover(&image,root,&policy["regionDiscovery"]["unseeded"],b,c)?
+            }else{
+                b.reserve(1024)?;
+                json!({"schema":"asterion.character-visible-regions/1","source":root,
+                    "state":"unresolved-source-color-calibration","mode":"unseeded","regions":[],"canonicalMutation":false})
             };
             region_observations.push(evidence);
         }
@@ -422,6 +444,8 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
     }
     for region in regions.iter_mut(){learn_fill(region,policy,b,c)?;}
     drop(seeds_by_source);b.release(seed_scratch);
+    let discovery_scratch=u64::try_from(discovery.len())?.checked_mul(128).ok_or("E_LIMIT: unseeded region-source index scratch")?;
+    drop(discovery);b.release(discovery_scratch);
     output["regionObservations"]=Value::Array(region_observations);
     Ok(output)
 }
