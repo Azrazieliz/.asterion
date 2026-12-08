@@ -1572,6 +1572,15 @@ continuation. No other branch is merged or changed.
   an outer iteration and final verification is still atomic.
   Future source fixtures were not executed.
 
+- Long E04 spatial force stages now can also reopen inside an
+  actual XPBD projection between signed bounded sweeps. The journal
+  keeps exact coordinates, velocities, normal/tangent multipliers,
+  accumulated impulses and sweep residuals without reapplying earlier
+  sweeps. Final verification remains separate. Spatial rendering and
+  assembly also explicitly bind the authenticated task context used
+  for frame names and retained handles. Future source fixtures were
+  not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

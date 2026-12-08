@@ -245,7 +245,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     define("render",["state","time"],invoke("spatial_render",R(scene=G(state,"/animated"),extent=C([width,height]),
         collisionGeometry=G(state,"/solved/collisionGeometry"),view=Merge(G(state,"/view"),R(animation=C(0),
             time={"op":"rational","value":V("time"),"float":True},loopAnimation=C(False))))))
-    define("step",["state","scope","captured"],L([
+    define("step",["state","scope","captured","taskContext"],L([
         ("index",Len(G(state,"/frames"))),
         ("time",rat(G(state,"/motion/duration"),V("index"),G(state,"/frameCount"))),
         ("rendered",call("render",state,V("time"))),
@@ -281,7 +281,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             motionPins=Map(G(state,"/observations"),G(V("item"),"/pin")),correction=G(state,"/verifiedEdit")),
         empiricalAcceptance=C("pending"))
     final=native_result("E04",namespace,plan,payload=payload,construction=construction,encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation")
-    define("finish",["state","captured"],L([
+    define("finish",["state","captured","taskContext"],L([
         ("initial",call("render",state,C({"numerator":0,"denominator":1}))),
         ("initialPng",invoke("spatial_frame_png",R(media=R(width=C(width),height=C(height),frames=List(G(V("initial"),"/rgba")))))),
         ("sameInitial",Require(Both(Q("eq",G(V("initialPng"),"/sha256"),G(At(G(state,"/frames"),C(0)),"/sha256")),
@@ -343,13 +343,13 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                     T(generated,R(state=T(G(state,"/search/current/converged",C(False)),
                             call("render-state",V("captured"),call("prepared-after-proposals",state,V("captured"))),
                             call("advance-proposal",state)),artifact=C(None)),
-                        T(G(state,"/eventsReady"),call("step",state,V("scope"),V("captured")),
+                        T(G(state,"/eventsReady"),call("step",state,V("scope"),V("captured"),context),
                             R(state=call("advance-event-verification",state),artifact=C(None))))))))),
         ("failure",G(next_state,"/failed",C(None))),
         ("next_solver",Q("eq",G(next_state,"/schema"),solve_schema)),
         ("next_periodic",Q("eq",G(next_state,"/schema"),cycle_schema)),
         ("next_generated",Q("eq",G(next_state,"/schema"),proposal_schema)),
-        ("result",T(V("complete"),call("finish",state,V("captured")),
+        ("result",T(V("complete"),call("finish",state,V("captured"),context),
             R(state=T(Q("eq",V("failure"),C(None)),C("spatial-animation-in-progress"),
                     G(V("failure"),"/state",C("mechanical-frontier-unresolved"))),
                 mechanicalFailure=V("failure"),objects=C([]),outputs=C([]),

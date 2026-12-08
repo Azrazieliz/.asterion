@@ -12,7 +12,16 @@ impl Projection{
         bytes(numeric,8)?.checked_add(bytes(self.residuals.capacity(),std::mem::size_of::<Residual>())?).and_then(|v|v.checked_add(bytes(self.friction.capacity(),16).ok()?)).ok_or_else(||"E_LIMIT: retained mechanical projection".into())}
 }
 fn sparse_bytes(values:&Vec<(usize,f64)>)->Result<u64>{bytes(values.capacity(),std::mem::size_of::<(usize,f64)>())}
-fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&[f64],predicted:&[f64],metric:&metric::Metric,time:Option<f64>,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<Projection>{
+enum ProjectionOutcome{Complete(Projection),Yielded(Value)}
+struct ProjectionJournal<'a>{remaining:&'a mut usize,received:&'a Value}
+fn restore_numeric(source:&Value,target:&mut[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let values=source.as_array().filter(|v|v.len()==target.len()).ok_or("E_SHAPE: actual journaled XPBD projection extent")?;
+    for (out,value) in target.iter_mut().zip(values){b.charge(16,c)?;*out=super::cycle::exact_float(value)?;}
+    Ok(())
+}
+fn encode_bits(values:&[f64])->Vec<String>{values.iter().copied().map(checkpoint_bits).collect()}
+fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&[f64],predicted:&[f64],metric:&metric::Metric,
+    time:Option<f64>,dt:f64,mut journal:Option<ProjectionJournal<'_>>,b:&mut Budget,c:&AtomicBool)->Result<ProjectionOutcome>{
     let n=previous.len();let iterations=size(&program["maximumIterations"])?;let tolerance=real(&program["residualTolerance"])?;
     if iterations==0||tolerance<=0.{return Err("E_TYPE: actual constraint convergence policy".into());}
     b.reserve(bytes(n,32)?.checked_add(bytes(constraints.len(),24+std::mem::size_of::<Residual>())?).and_then(|v|v.checked_add(bytes(iterations,8).ok()?)).ok_or("E_LIMIT: physical projection admission")?)?;
@@ -24,7 +33,33 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
             if !coordinates[*index].is_finite()||!velocity[*index].is_finite(){return Err("E_NUMERIC: actual constrained state update".into());}}
         for(index,value)in gradient{b.charge(2,c)?;impulses[*index]+=value*delta/dt;if !impulses[*index].is_finite(){return Err("E_NUMERIC: actual constraint impulse accumulation".into());}}Ok(())
     };
-    if program["warmStart"]==true{
+    let saved=journal.as_ref().map(|value|value.received).filter(|v|!v.is_null());
+    if let Some(saved)=saved{
+        if saved["schema"]!="asterion.native-xpbd-sweep-frontier/1"{return Err("E_TYPE: actual ordered XPBD projection journal".into());}
+        restore_numeric(&saved["coordinatesBits"],&mut coordinates,b,c)?;
+        restore_numeric(&saved["velocitiesBits"],&mut velocity,b,c)?;
+        restore_numeric(&saved["normalMultipliersBits"],&mut multipliers,b,c)?;
+        restore_numeric(&saved["impulsesBits"],&mut impulses,b,c)?;
+        let tangent=saved["tangentMultipliersBits"].as_array().filter(|v|v.len()==constraints.len())
+            .ok_or("E_SHAPE: actual journaled XPBD tangent extent")?;
+        for (pair,row) in friction.iter_mut().zip(tangent){restore_numeric(row,pair,b,c)?;}
+        let sweeps=saved["sweepResidualBits"].as_array().filter(|v|!v.is_empty()&&v.len()<iterations)
+            .ok_or("E_SCOPE: actual XPBD sweep journal precedes completion")?;
+        for value in sweeps{
+            b.charge(16,c)?;let value=super::cycle::exact_float(value)?;
+            if value<=tolerance{return Err("E_SCOPE: a completed XPBD projection cannot masquerade as suspended".into());}
+            trace.push(value);
+        }
+        for (i,constraint) in constraints.iter().enumerate(){
+            b.charge(4,c)?;
+            if constraint.unilateral&&multipliers[i]<0.{
+                return Err("E_BINDING: negative unilateral multiplier in actual XPBD resume state".into());
+            }
+            if super::optional(constraint.source,"friction").is_none()&&friction[i]!=[0.;2]{
+                return Err("E_BINDING: XPBD resume supplied an unowned friction multiplier".into());
+            }
+        }
+    }else if program["warmStart"]==true{
         let source=inputs["state"]["multipliers"].as_array().filter(|v|v.len()==constraints.len()).ok_or("E_TYPE: complete actual multiplier warm start")?;
         for(index,constraint)in constraints.iter().enumerate(){b.charge(1,c)?;let value=real(&source[index])?;if constraint.unilateral&&value<0.{return Err("E_TYPE: negative actual unilateral warm multiplier".into());}multipliers[index]=value;
             if value!=0.{let(_,gradient)=expression::position_gradient(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,program,b,c)?;
@@ -42,7 +77,11 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         }
     }
     let mut converged=false;
-    for _ in 0..iterations{b.charge(1,c)?;
+    let from=trace.len();
+    let until=journal.as_ref().map_or(iterations,|stage|from.saturating_add(*stage.remaining).min(iterations));
+    for _ in from..until{
+        b.charge(1,c)?;
+        if let Some(stage)=journal.as_mut(){*stage.remaining-=1;}
         for(index,constraint)in constraints.iter().enumerate(){
             let(value,gradient)=expression::position_gradient(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,program,b,c)?;
             let(weight,direction)=metric.direction(&gradient,b,c)?;let denominator=weight+constraint.alpha;let desired=-value-constraint.alpha*multipliers[index];
@@ -69,9 +108,19 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         }
         trace.push(maximum);if maximum<=tolerance{converged=true;break;}
     }
+    if !converged&&until<iterations{
+        if until==from{return Err("E_INVARIANT: XPBD resume did not receive an actual positive sweep grant".into());}
+        let workspace=bytes(n,352)?.checked_add(bytes(constraints.len(),448)?).and_then(|v|v.checked_add(bytes(trace.len(),96).ok()?))
+            .and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: actual retained XPBD sweep state")?;
+        b.reserve(workspace)?;
+        return Ok(ProjectionOutcome::Yielded(json!({"schema":"asterion.native-xpbd-sweep-frontier/1",
+            "coordinatesBits":encode_bits(&coordinates),"velocitiesBits":encode_bits(&velocity),"normalMultipliersBits":encode_bits(&multipliers),
+            "tangentMultipliersBits":friction.iter().map(|v|encode_bits(v)).collect::<Vec<_>>(),
+            "impulsesBits":encode_bits(&impulses),"sweepResidualBits":encode_bits(&trace)})));
+    }
     let mut velocity_change=Vec::new();velocity_change.try_reserve_exact(n)?;
     for (actual,prediction) in velocity.iter().zip(predicted){b.charge(1,c)?;let value=actual-prediction;if !value.is_finite(){return Err("E_NUMERIC: retained constraint velocity change".into());}velocity_change.push(value);}
-    Ok(Projection{coordinates,velocity,velocity_change,multipliers,friction,impulses,residuals,trace,converged})
+    Ok(ProjectionOutcome::Complete(Projection{coordinates,velocity,velocity_change,multipliers,friction,impulses,residuals,trace,converged}))
 }
 fn same_state_verification(inputs:&Value,program:&Value,state:expression::State<'_>,previous_velocity:&[f64],damping_factor:f64,dt:f64,impulses:&[f64],scale:&[f64],b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<f64>,f64)>{
     let metric=metric::Metric::parse(inputs,state,program,b,c)?;let forces=metric::forces(inputs,state,program,b,c)?;b.reserve(bytes(state.velocity.len(),16)?)?;
@@ -111,14 +160,28 @@ fn journal_digest(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
     Ok(format!("{:x}",hash.finalize()))
 }
 fn checkpoint_bits(value:f64)->String{format!("{:016x}",value.to_bits())}
+fn force_yield(digest:&str,guess:&[f64],guess_velocity:&[f64],trace:&[(usize,f64,f64)],projection:Value,b:&mut Budget)->Result<Value>{
+    b.reserve(bytes(guess.len(),192)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(4096))
+        .ok_or("E_LIMIT: actual retained native force-solve checkpoint")?)?;
+    let mut result=json!({"state":"yielded","frontier":{"schema":"asterion.native-force-solve-frontier/1","equationDigest":digest,
+        "coordinatesBits":encode_bits(guess),"velocitiesBits":encode_bits(guess_velocity),"projection":null,
+        "trace":trace.iter().map(|&(i,maximum,change)|json!({"iteration":i,"maximumBits":checkpoint_bits(maximum),
+            "changeBits":checkpoint_bits(change)})).collect::<Vec<_>>()},"solution":null});
+    result["frontier"]["projection"]=projection;Ok(result)
+}
+#[derive(Clone,Copy)]struct StageLimits{force_iterations:usize,projection_sweeps:Option<usize>}
+enum ForceWork{Complete(Projection,Vec<f64>,Vec<f64>,f64,f64),Yielded(Value)}
 pub(super) fn step(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,true,None)}
 pub(super) fn trial(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,false,None)}
 pub(super) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let maximum=size(&program["forceSolve"]["maximumForceIterationsPerStage"])?;
-    if maximum==0{return Err("E_TYPE: positive staged actual force solver work grant".into());}
-    integrate(program,inputs,b,c,true,Some(maximum))
+    let force=super::optional(&program["forceSolve"],"maximumForceIterationsPerStage").map(size).transpose()?;
+    let projection_sweeps=super::optional(&program["forceSolve"],"maximumProjectionSweepsPerStage").map(size).transpose()?;
+    if force==Some(0)||projection_sweeps==Some(0)||force.is_none()&&projection_sweeps.is_none(){
+        return Err("E_TYPE: positive staged actual force/projection solver work grant".into());
+    }
+    integrate(program,inputs,b,c,true,Some(StageLimits{force_iterations:force.unwrap_or(1),projection_sweeps}))
 }
-fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool,staged:Option<usize>)->Result<Value>{
+fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool,staged:Option<StageLimits>)->Result<Value>{
     b.charge(1,c)?;let rows=inputs["state"]["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual mechanical coordinate state")?;let n=rows.len();
     if inputs.get("clock").is_some(){b.charge(32,c)?;super::cycle::validate_step_clock(inputs)?;}
     b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: mechanical state work")?,c)?;
@@ -141,13 +204,20 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     if state_scale.iter().chain(&force_scale).any(|s|*s<=0.){return Err("E_TYPE: positive declared physical residual scales".into());}
     b.reserve(bytes(n,16)?.checked_add(bytes(iterations,128)?).ok_or("E_LIMIT: coupled force state admission")?)?;let mut guess=previous.clone();let mut guess_velocity=old_velocity.clone();let mut force_trace=Vec::new();force_trace.try_reserve_exact(iterations)?;
     let digest=if staged.is_some(){Some(journal_digest(program,inputs,b,c)?)}else{None};
+    static EMPTY:Value=Value::Null;
+    let mut received_projection=&EMPTY;
+    let mut projection_budget=staged.and_then(|limits|limits.projection_sweeps);
     if let Some(digest)=&digest{
         let frontier=&inputs["frontier"];
         if !frontier.is_null(){
             if frontier["schema"]!="asterion.native-force-solve-frontier/1"||frontier["equationDigest"].as_str()!=Some(digest.as_str()){
                 return Err("E_BINDING: actual native force checkpoint belongs to a different step or numerical grant".into());
             }
-            let trace=frontier["trace"].as_array().filter(|v|!v.is_empty()&&v.len()<iterations)
+            received_projection=&frontier["projection"];
+            if !received_projection.is_null()&&projection_budget.is_none(){
+                return Err("E_SCOPE: unexpected XPBD sweep state outside the accepted projection budget".into());
+            }
+            let trace=frontier["trace"].as_array().filter(|v|v.len()<iterations&&(!v.is_empty()||!received_projection.is_null()))
                 .ok_or("E_SCOPE: actual force solve frontier must precede the final iteration")?;
             for (index,row) in trace.iter().enumerate(){
                 b.charge(32,c)?;
@@ -164,21 +234,36 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         }
     }
     let from=force_trace.len();
-    let until=if let Some(maximum)=staged{from.checked_add(maximum).ok_or("E_LIMIT: actual force iteration staging extent")?.min(iterations)}else{iterations};
+    let until=if let Some(maximum)=staged{from.checked_add(maximum.force_iterations).ok_or("E_LIMIT: actual force iteration staging extent")?.min(iterations)}else{iterations};
     let mut selected:Option<Projection>=None;let mut force_residual=Vec::new();let mut evaluated_forces=Vec::new();let mut force_maximum=f64::INFINITY;let mut state_maximum=f64::INFINITY;
     let mut done=false;
+    let mut advanced=from;
     for iteration in from..until{
+        if projection_budget==Some(0){break;}
         let start=b.live_bytes;
-        let (projection,forces,residual,maximum,change)=(||->Result<_>{
+        let work=(||->Result<ForceWork>{
             let context=expression::State{coordinates:&guess,velocity:&guess_velocity,time};let kinetic=metric::Metric::parse(inputs,context,program,b,c)?;let source_forces=metric::forces(inputs,context,program,b,c)?;
             b.reserve(bytes(n,16)?)?;let effective=source_forces.iter().zip(&kinetic.inertial).map(|(f,inertial)|f-inertial).collect::<Vec<_>>();let acceleration=kinetic.inverse(&effective,b,c)?;
             let predicted=old_velocity.iter().zip(&acceleration).map(|(v,a)|damping_factor*v+dt*a).collect::<Vec<_>>();
             if predicted.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual coupled velocity prediction".into());}
-            let projection=project(inputs,program,&constraints,&previous,&predicted,&kinetic,time,dt,b,c)?;
+            let journal=projection_budget.as_mut().map(|remaining|ProjectionJournal{remaining,received:received_projection});
+            let projection=match project(inputs,program,&constraints,&previous,&predicted,&kinetic,time,dt,journal,b,c)?{
+                ProjectionOutcome::Complete(value)=>value,
+                ProjectionOutcome::Yielded(value)=>return Ok(ForceWork::Yielded(value)),
+            };
             let mut change=0f64;for index in 0..n{b.charge(4,c)?;change=change.max((projection.coordinates[index]-guess[index]).abs()/state_scale[index]).max((projection.velocity[index]-guess_velocity[index]).abs()/state_scale[n+index]);}
             let(forces,residual,maximum)=same_state_verification(inputs,program,expression::State{coordinates:&projection.coordinates,velocity:&projection.velocity,time},&old_velocity,damping_factor,dt,&projection.impulses,&force_scale,b,c)?;
-            Ok((projection,forces,residual,maximum,change))
+            Ok(ForceWork::Complete(projection,forces,residual,maximum,change))
         })()?;
+        let (projection,forces,residual,maximum,change)=match work{
+            ForceWork::Complete(projection,forces,residual,maximum,change)=>(projection,forces,residual,maximum,change),
+            ForceWork::Yielded(value)=>{
+                b.live_bytes=start;let retained=super::held(&value,b,c)?;b.reserve(retained)?;
+                let digest=digest.as_ref().ok_or("E_INVARIANT: actual bounded XPBD force stage")?;
+                return force_yield(digest,&guess,&guess_velocity,&force_trace,value,b);
+            },
+        };
+        received_projection=&EMPTY;advanced=iteration+1;
         // All trial metrics/tapes are dead. Only this concrete candidate and
         // its measured residual vectors remain live; peak/work are preserved.
         let retained=projection.bytes()?.checked_add(bytes(forces.capacity().checked_add(residual.capacity()).ok_or("E_LIMIT: physical verification extent")?,8)?).ok_or("E_LIMIT: retained physical candidate")?;
@@ -189,18 +274,12 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         for index in 0..n{b.charge(4,c)?;guess[index]+=relaxation*(projection.coordinates[index]-guess[index]);guess_velocity[index]+=relaxation*(projection.velocity[index]-guess_velocity[index]);}
         selected=Some(projection);evaluated_forces=forces;force_residual=residual;if ready{done=true;break;}
     }
-    if !done&&until<iterations{
+    if !done&&advanced<iterations{
         if guess.iter().chain(&guess_velocity).any(|v|!v.is_finite()){
             return Err("E_NUMERIC: actual finite coupled force proposal required at checkpoint".into());
         }
         let digest=digest.as_ref().ok_or("E_INVARIANT: actual bounded force scheduler")?;
-        b.reserve(bytes(n,192)?.checked_add(bytes(force_trace.len(),1024)?).and_then(|v|v.checked_add(4096))
-            .ok_or("E_LIMIT: actual retained native force-solve checkpoint")?)?;
-        return Ok(json!({"state":"yielded","frontier":{"schema":"asterion.native-force-solve-frontier/1","equationDigest":digest,
-            "coordinatesBits":guess.iter().copied().map(checkpoint_bits).collect::<Vec<_>>(),
-            "velocitiesBits":guess_velocity.iter().copied().map(checkpoint_bits).collect::<Vec<_>>(),
-            "trace":force_trace.iter().map(|&(i,maximum,change)|json!({"iteration":i,"maximumBits":checkpoint_bits(maximum),
-                "changeBits":checkpoint_bits(change)})).collect::<Vec<_>>()},"solution":null}));
+        return force_yield(digest,&guess,&guess_velocity,&force_trace,Value::Null,b);
     }
     let selected=selected.ok_or("E_INVARIANT: actual coupled physical candidate is absent")?;let force_converged=force_maximum<=tolerance&&(!dependent||super::optional(inputs,"massMatrix").is_none()||state_maximum<=tolerance);
     let output_bytes=bytes(n,1024)?.checked_add(bytes(source.len(),4096)?).and_then(|v|v.checked_add(bytes(iterations.checked_add(selected.trace.len())?,2048).ok()?)).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: actual mechanical output projection")?;b.reserve(output_bytes)?;
@@ -228,6 +307,36 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
 #[cfg(test)]
 mod force_stage_source_fixtures{
     use super::*;
+    #[test]
+    fn actual_xpbd_state_reopens_inside_one_force_iteration_without_reapplying_earlier_sweeps(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let mut program=json!({"schema":"asterion.mechanics/1","operation":"constrained-step","numericPolicy":"strict-reference-v1",
+            "maximumExpressionNodes":128,"maximumExpressionDepth":32,"maximumIterations":40,"residualTolerance":1e-8,"warmStart":false,
+            "forceSolve":{"maximumProjectionSweepsPerStage":2}});
+        let x=json!({"op":"coordinate","index":0});let y=json!({"op":"coordinate","index":1});
+        let mut input=json!({"state":{"coordinates":[0.,0.],"velocity":[0.,0.]},"coordinateUnits":["m","m"],"time":0.,"dt":1.,
+            "damping":0.,"inverseMass":{"diagonal":[1.,1.]},"forces":[0.,0.],"constraints":[
+                {"id":"fixed-x","kind":"equal","compliance":0.,"residualScale":1.,"expression":{"op":"sub","args":[x,1.]}},
+                {"id":"coupled-xy","kind":"equal","compliance":0.,"residualScale":1.,
+                    "expression":{"op":"sub","args":[{"op":"add","args":[x,y]},3.]}}]});
+        let ordinary=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(ordinary["converged"],true);
+        program["operation"]=json!("constrained-step-stage");
+        let mut yielded=0;
+        for _ in 0..21{
+            let reply=super::super::execute(&program,&input,&mut b,&c).unwrap();
+            if reply["state"]=="completed"{
+                assert!(yielded>1);assert_eq!(reply["solution"],ordinary);return;
+            }
+            yielded+=1;
+            assert_eq!(reply["state"],"yielded");assert!(reply["solution"].is_null());
+            assert_eq!(reply["frontier"]["trace"],json!([]));
+            assert_eq!(reply["frontier"]["projection"]["sweepResidualBits"].as_array().unwrap().len(),yielded*2);
+            input["frontier"]=serde_json::from_slice(&serde_json::to_vec(&reply["frontier"]).unwrap()).unwrap();
+        }
+        panic!("source fixture did not resume the actual admitted XPBD sweep sequence");
+    }
+
     #[test]
     fn actual_nonlinear_force_iteration_reopens_the_same_step_without_publishing_a_trial(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
