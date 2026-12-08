@@ -274,7 +274,7 @@ class ExecutableNativeConstructor:
                         native_entries["hires_source_decode"]=codec(prefix+"source-image-overview","image",kernel="media.decode",
                             conditioningChannels=spec.input_channels,conditioningExtent=[extent[1],extent[0]],maximumPixels=high["maximumPixels"])
                         image_task="produce/high-resolution-task/"+label
-                        image_defaults={**defaults,"width":extent[1],"height":extent[0],"nativeEdit":None}
+                        image_defaults={**defaults,"width":extent[1],"height":extent[0],"nativeEdit":None,"nativeReferenceMode":"reconstruction"}
                         image_request=contract(image_task+"/request",["instruction","seed","revision",*image_defaults],
                             ["artifacts","objects","outputs","construction","state"],nullable=(*defaults,"nativeEdit"))
                         plans.append({**plan,"operation":image_task,"kind":"native-tiled-image-task","high_resolution":high,"codec_factor":factor,"acquisition":provenance,
@@ -291,7 +291,8 @@ class ExecutableNativeConstructor:
                             "parameterControls":[{"id":"width","label":"Image width","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[1]},
                                 {"id":"height","label":"Image height","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[0]}],
                             "inputDefaults":image_defaults,"nativeStateRetained":True,
-                             "contextualOperations":{"nativeEdit":{"input":"nativeEdit","schema":"asterion.image-region-correction/1",
+                             "contextualOperations":{"nativeReferenceMode":{"input":"nativeReferenceMode","choices":[{"id":"reconstruction","label":"Reconstruct from original local detail"},{"id":"creative-reference","label":"Construct a new composition using reference"}],"default":"reconstruction"},
+                                 "nativeEdit":{"input":"nativeEdit","schema":"asterion.image-region-correction/1",
                                  "coordinateFrame":"EXIF-oriented-original-pixels","regions":"half-open rectangles [x,y,width,height]",
                                  "protected":"half-open rectangles [x,y,width,height]","featherPixels":"nonnegative integer, inward only",
                                  "sourceRole":"source","requiresOriginalExtent":True,"promptRequired":False}}},role="executable.production")
