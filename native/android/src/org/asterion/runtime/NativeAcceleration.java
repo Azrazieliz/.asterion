@@ -43,6 +43,16 @@ public final class NativeAcceleration {
         if(!cache.isDirectory()&&!cache.mkdirs())throw new IOException("E_UNAVAILABLE: private compiled cache directory");
         cacheDirectory=cache.getCanonicalFile();
     }
+    /** Explicit trusted host grant, applied to native open options. No file
+     * or task request can choose the directory or enlarge the byte allowance. */
+    public static void configureInferenceScratch(Context context,JSONObject openOptions,long maximumStorageBytes,long maximumWriteBytes)throws IOException,JSONException{
+        if(maximumStorageBytes<(2L<<20)||maximumWriteBytes<(1L<<20))throw new IOException("E_RESOURCE: inference scratch grant");
+        File root=new File(context.getApplicationContext().getNoBackupFilesDir(),"asterion-inference-scratch");
+        if(!root.isDirectory()&&!root.mkdirs())throw new IOException("E_UNAVAILABLE: private inference scratch");
+        JSONObject grant=new JSONObject();
+        grant.put("directory",root.getCanonicalPath());grant.put("maximumStorageBytes",maximumStorageBytes);grant.put("maximumWriteBytes",maximumWriteBytes);
+        openOptions.put("inferenceScratch",grant);
+    }
     private static final String DSP_ASSETS="asterion/qairt/v81/";
     private static final long MAX_DSP_BYTES=512L<<20;
     private static byte[] readBounded(InputStream stream,int maximum)throws IOException{

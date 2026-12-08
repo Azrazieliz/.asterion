@@ -59,8 +59,11 @@ fn tensor_for(value:&Value,signature:&Value)->Result<Tensor>{
     };
     Tensor::new(dimensions,values)
 }
-struct NativeParameters<'a>{source:&'a PackageSnapshot,read_bytes:Cell<u64>,read_limit:Cell<u64>,reads:Option<std::sync::Arc<operative::ReadMeter>>}
+struct NativeParameters<'a>{source:&'a PackageSnapshot,read_bytes:Cell<u64>,read_limit:Cell<u64>,reads:Option<std::sync::Arc<operative::ReadMeter>>,scratch:Option<&'a crate::native_session::acquisition_storage::InferenceScratch>}
 impl ParameterSource for NativeParameters<'_>{
+    fn inference_storage(&self)->Option<&dyn crate::owned_training::CheckpointStorage>{
+        self.scratch.map(|v|&v.store as &dyn crate::owned_training::CheckpointStorage)
+    }
     fn load(&self,name:&str,descriptor:&Value,budget:&mut owned_inference::Budget,cancelled:&AtomicBool)->Result<Tensor>{
         let dimensions=shape(&descriptor["shape"])?;let extent=owned_inference::extent(&dimensions)?;
         let bytes=extent.checked_mul(4).ok_or("E_LIMIT: parameter bytes")?;
@@ -124,7 +127,7 @@ impl ParameterSource for NativeParameters<'_>{
 }
 pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Budget<'_>,acquisition_authorized:bool,
     acquisition_storage:Option<&dyn crate::owned_training::CheckpointStorage>,acquisition_context:Option<&crate::owned_training::AcquisitionContext>,
-    task:Option<&operative::tasks::TaskReadBinding>,qualification:&Value,trust:&crate::neutral::identity::TrustedKeys,now:u64)->Result<Value>{
+    task:Option<&operative::tasks::TaskReadBinding>,qualification:&Value,inference_scratch:Option<&crate::native_session::acquisition_storage::InferenceScratchGrant>,trust:&crate::neutral::identity::TrustedKeys,now:u64)->Result<Value>{
     budget.check()?;
     let mechanism=source.record("mechanisms",mechanism_id,budget)?.ok_or("E_INCOMPLETE: invoking mechanism")?;
     let body=mechanism.get("payload").ok_or("E_TYPE: mechanism payload")?;
@@ -139,7 +142,16 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         .ok_or("E_RESOURCE_EXHAUSTED: owned program metadata memory")?;
     let compute_memory=budget.limits.memory_bytes.checked_sub(resident).filter(|bytes|*bytes>0).ok_or("E_RESOURCE_EXHAUSTED: owned kernel live memory")?;
     let mut numeric=owned_inference::Budget::new(compute_memory,remaining);
-    let parameters=NativeParameters{source,read_bytes:Cell::new(0),read_limit:Cell::new(budget.limits.read_bytes.saturating_sub(budget.read_bytes)),reads:budget.read_meter()};
+    let eligible=matches!(q["kernel"].as_str(),Some("tensor.program"|"tensor.flow"|"sequence.decode"|"sequence.encode"));
+    let scratch=if eligible{
+        if let Some(grant)=inference_scratch{
+            let reads=budget.nested_read_meter(budget.limits.read_bytes.saturating_sub(budget.read_bytes));
+            Some(grant.start(budget,&mut numeric,reads)?)
+        }else{None}
+    }else{None};
+    numeric.max_work=numeric.max_work.min(budget.limits.work.saturating_sub(budget.work));
+    let parameters=NativeParameters{source,read_bytes:Cell::new(0),read_limit:Cell::new(budget.limits.read_bytes.saturating_sub(budget.read_bytes)),
+        reads:scratch.as_ref().map(|s|s.reads()).or_else(||budget.read_meter()),scratch:scratch.as_ref()};
     let cancelled=budget.cancellation();
     let outcome=(||->Result<Value>{
     numeric.acceleration.configure(program)?;
@@ -397,11 +409,16 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     numeric.reserve(projected)?;
     let outputs=result.into_iter().map(|(name,t)|(name,json!({"shape":t.shape,"values":t.values,"dtype":"float32"}))).collect::<serde_json::Map<_,_>>();
     let value=json!({"outputs":outputs,"program":program_id,"namespace":source.namespace(),"revision":source.revision(),
-        "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes,"dispatch":numeric.acceleration.receipt()});
+        "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes,"inferenceScratch":scratch.as_ref().map(|s|json!({"writtenBytes":s.written(),"private":true,"canonicalWrite":false})),"dispatch":numeric.acceleration.receipt()});
     Ok(value)
     })();
     // Revocation prevents publication, not accounting for a child that already executed.
-    budget.record_observed(numeric.work,parameters.read_bytes.get(),parameters.reads.is_some())?;
+    let observed_reads=if let Some(spill)=&scratch{spill.reads().used()}else{parameters.read_bytes.get()};
+    budget.record_observed(numeric.work,observed_reads,parameters.reads.is_some())?;
+    if let Some(spill)=&scratch{
+        budget.output_bytes=budget.output_bytes.checked_add(spill.written()).filter(|n|*n<=budget.limits.output_bytes)
+            .ok_or("E_RESOURCE_EXHAUSTED: cumulative inference scratch writes")?;
+    }
     let output=outcome?;
     budget.output(&output)?;
     Ok(output)

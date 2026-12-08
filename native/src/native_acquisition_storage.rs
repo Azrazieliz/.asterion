@@ -60,8 +60,80 @@ pub(super) fn verify_retained_checkpoint(root:&Path,checkpoint:&Value,b:&mut Bud
     }
     Ok(())
 }
+/// A distinct trusted host grant for private inference scratch. Nothing
+/// created here is promoted into the learning journal, canonical files,
+/// task artifacts or a returned filesystem path. A cross-process exclusive
+/// lock serializes the aggregate disk grant and abandoned scratch recovery.
+pub(crate) struct InferenceScratchGrant{root:PathBuf,maximum:u64,writes:u64}
+impl InferenceScratchGrant{
+    pub(crate) fn new(configuration:&Value)->Result<Self>{
+        if configuration.as_object().is_none_or(|v|v.len()!=3||v.keys().any(|k|!matches!(k.as_str(),"directory"|"maximumStorageBytes"|"maximumWriteBytes"))){
+            return Err("E_TYPE: exact trusted inference scratch grant".into());
+        }
+        let root=PathBuf::from(operative::field(configuration,"directory")?);
+        if !root.is_absolute()||root.file_name().and_then(|v|v.to_str())!=Some("asterion-inference-scratch"){
+            return Err("E_PERMISSION: dedicated absolute host inference scratch directory required".into());
+        }
+        let maximum=configuration["maximumStorageBytes"].as_u64().filter(|n|*n>=2<<20).ok_or("E_RESOURCE: inference scratch storage grant")?;
+        let writes=configuration["maximumWriteBytes"].as_u64().filter(|n|*n>=1<<20).ok_or("E_RESOURCE: inference scratch cumulative write grant")?;
+        Ok(Self{root,maximum,writes})
+    }
+    pub(crate) fn resident_bytes(&self)->u64{std::mem::size_of::<Self>()as u64+self.root.as_os_str().len()as u64+256}
+    pub(crate) fn start(&self,b:&mut Budget<'_>,numeric:&mut NumericBudget,reads:Arc<operative::ReadMeter>)->Result<InferenceScratch>{
+        b.check()?;
+        // Directory creation belongs to the opening host (e.g. Android
+        // getNoBackupFilesDir), never an executable's arbitrary path.
+        let metadata=std::fs::symlink_metadata(&self.root)?;
+        if !metadata.file_type().is_dir()||self.root.canonicalize()?!=self.root{return Err("E_PERMISSION: canonical private inference scratch directory".into());}
+        let lock_path=self.root.join("LOCK");
+        if lock_path.exists()&&!std::fs::symlink_metadata(&lock_path)?.file_type().is_file(){return Err("E_PERMISSION: inference scratch lock type".into());}
+        let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
+        fs2::FileExt::try_lock_exclusive(&lock).map_err(|_|"E_PENDING: private inference scratch already has a live invocation")?;
+        let mut entries=0u64;
+        for entry in std::fs::read_dir(&self.root)?{
+            b.charge(1,0)?;entries=entries.checked_add(1).ok_or("E_LIMIT: inference scratch recovery")?;
+            if entries>100_000{return Err("E_RESOURCE_EXHAUSTED: inference scratch recovery index".into());}
+            let entry=entry?;let file=entry.file_name();let name=file.to_str().ok_or("E_ENCODING: inference scratch entry")?;
+            if name=="LOCK"&&entry.file_type()?.is_file(){continue;}
+            if !entry.file_type()?.is_dir()||name.strip_prefix("invocation-").is_none_or(|id|id.len()!=24||!id.bytes().all(|v|v.is_ascii_alphanumeric())){
+                return Err("E_PERMISSION: unknown object in dedicated inference scratch directory".into());
+            }
+            // Only our unpublished namespace may be removed; unknown files,
+            // links or directories are rejected rather than traversed.
+            for child in std::fs::read_dir(entry.path())?{
+                b.charge(1,0)?;entries=entries.checked_add(1).ok_or("E_LIMIT: abandoned inference spans")?;
+                if entries>100_000{return Err("E_RESOURCE_EXHAUSTED: abandoned inference span count".into());}
+                let child=child?;let file=child.file_name();let name=file.to_str().ok_or("E_ENCODING: inference scratch span name")?;
+                if !child.file_type()?.is_file()||name.strip_prefix("acquisition-scratch-").is_none_or(|sha|sha.len()!=64||!sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))){
+                    return Err("E_PERMISSION: unknown abandoned inference span".into());
+                }
+                std::fs::remove_file(child.path())?;
+            }
+            std::fs::remove_dir(entry.path())?;
+        }
+        let directory=tempfile::Builder::new().prefix("invocation-").rand_bytes(24).tempdir_in(&self.root)?;
+        let metadata=(numeric.max_bytes/8).min(32<<20);
+        if metadata<64<<10{return Err("E_RESOURCE_EXHAUSTED: inference spill index grant".into());}
+        numeric.reserve(metadata)?;
+        let store=Storage::open(directory.path(),self.maximum,None,b)?;
+        store.admit_metadata(metadata)?;
+        // Disk transfers and output publication have separate observable
+        // counters but share the caller's total output grant.
+        let writes=self.writes.min(b.limits.output_bytes.saturating_sub(b.output_bytes));
+        store.grant(reads.clone(),writes)?;
+        Ok(InferenceScratch{store,_directory:directory,_lock:lock,reads})
+    }
+}
+pub(crate) struct InferenceScratch{
+    pub(crate) store:Storage,_directory:tempfile::TempDir,_lock:File,reads:Arc<operative::ReadMeter>,
+}
+impl InferenceScratch{
+    pub(crate) fn written(&self)->u64{self.store.written()}
+    pub(crate) fn reads(&self)->Arc<operative::ReadMeter>{self.reads.clone()}
+}
+
 struct Grants{reads:Arc<operative::ReadMeter>,output:u64}
-pub(super) struct Storage{
+pub(crate) struct Storage{
     root:PathBuf,maximum:u64,used:AtomicU64,written:AtomicU64,
     metadata:AtomicU64,metadata_limit:AtomicU64,
     references:Mutex<BTreeMap<String,Value>>,pinned:BTreeSet<String>,created:Mutex<BTreeSet<String>>,grants:Mutex<Option<Grants>>,result:Mutex<Option<String>>,
