@@ -51,6 +51,8 @@ impl NativeSession{
         value["submittedReceipt"]=initial;
         value["capturedRequestDigest"]=json!(operative::digest("native-bound-action-request/v1",&spec.request)?);
         value["prefixDigest"]=spec.context["submissionPrefixDigest"].clone();
+        value["capturedSourceProfiles"]=spec.context["submissionSourceProfiles"].clone();
+        value["capturedEntry"]=serde_json::to_value(&spec.entry)?;
         value["newExecution"]=json!(false);b.output(&value)?;Ok(value)
     }
     pub(super) fn task_source_inputs(&self,b:&mut Budget<'_>)->Result<(Value,Vec<SourceFile>)>{
@@ -262,6 +264,14 @@ impl NativeSession{
             let entry=Entry{namespace:source.namespace().into(),revision:source.revision().into(),operation:name,mechanism:source_export.object.to_string(),
                 body:operative::field(&payload["body"],"chunk")?.into(),contract:source_export.contract.to_string(),closure:source_export.closure.to_string()};
             let mut selected=self.pinned_sources.clone();selected.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
+            if submission.is_some(){
+                let mut profiles=Vec::new();
+                for ((namespace,revision),reader) in &selected{
+                    b.charge(1,0)?;
+                    profiles.push(json!({"namespace":namespace,"revision":revision,"profile":reader.manifest().manifest.profile.map(|p|p.to_string())}));
+                }
+                context["submissionSourceProfiles"]=json!(profiles);
+            }
             let pins=selected.iter().map(|((namespace,revision),reader)|Ok(Pin{namespace:namespace.clone(),revision:revision.clone(),manifest:reader.manifest().chunk_digest()?.to_string(),
                 roots:if reader.manifest().manifest.exports.is_empty(){reader.manifest().manifest.required_roots(false).iter().map(ToString::to_string).collect()}
                     else{reader.manifest().manifest.exports.values().map(|export|export.closure.to_string()).collect()}})).collect::<Result<Vec<_>>>()?;

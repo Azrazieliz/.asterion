@@ -248,7 +248,7 @@ def _grid_observation(frame, grid, budget):
         fail("unavailable_observation", "Actual image grid needs exact common sample authority and nonempty bins")
     values = []
     # Exact integer sums. A bounded row is the only expanded workspace.
-    with reserved(budget, width * 40 + rows * columns * 512 + 65536):
+    with reserved(budget, width * 80 + rows * columns * 512 + 65536):
         for j in range(rows):
             top, bottom = j * height // rows, (j + 1) * height // rows
             for i in range(columns):
@@ -352,7 +352,9 @@ def observe_visual_sets(outcome, policies, truth, budget):
                     if (not isinstance(row, dict) or row.get("attempt") != index
                             or type(row.get("screenedDistinct")) is not bool):
                         fail("stale_receipt", "Actual retained portfolio attempt order or selection is invalid")
-                    refs.append(row.get("output"))
+                    if not isinstance(row.get("output"), dict):
+                        fail("invalid_observation", "Actual portfolio attempt lacks its retained output record")
+                    refs.append(row["output"])
                     if row["screenedDistinct"]:
                         selected.append(index)
                 if (record.get("requestedCount") != count or record.get("attemptedCount") != len(refs)

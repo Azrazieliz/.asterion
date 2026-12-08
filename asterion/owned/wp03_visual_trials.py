@@ -63,7 +63,7 @@ def reader(extent, maximum_bytes):
             "sampleFormat": "rgba16-expanded"}
 
 
-def task_steps(action_object, inputs, limits, *, prefix=(), role="visual"):
+def task_steps(action_object, inputs, limits, *, prefix=(), role="visual", action="produce", artifact_sets=None):
     """Run the actual signed producer, then inspect its retained native result."""
     if not isinstance(inputs, dict) or inputs.get("seed") is None:
         fail("Recoverable visual production requires an independently frozen seed")
@@ -78,7 +78,7 @@ def task_steps(action_object, inputs, limits, *, prefix=(), role="visual"):
             positive(value)
     steps = [*deepcopy(list(prefix)),
         step("start", role, "derivativeTask", operation="start", hostBinding="start",
-             object=name(action_object), action="produce", inputs=inputs),
+             object=name(action_object), action=name(action), inputs=inputs),
         {"id": "complete", "kind": "completeDerivativeTask", "file": role,
          "task": ref("start", "/task/id"), "maximumStages": stages,
          "runBinding": "run", "resultBinding": "result",
@@ -86,6 +86,9 @@ def task_steps(action_object, inputs, limits, *, prefix=(), role="visual"):
          "artifacts": [{"id": "produced", "pointer": "/artifacts/0"}]},
         query("output", role, ref("complete", "/outputs/0/object")),
         query("construction", role, ref("complete", "/construction"))]
+    if artifact_sets is not None:
+        steps[-3]["artifacts"] = []
+        steps[-3]["artifactSets"] = deepcopy(artifact_sets)
     result = recipe(steps, [role])
     result["recovery"] = {"schema": "asterion.visual-task-recovery/1", "startStep": "start",
         "completeStep": "complete", "lookupBinding": "lookup", "recoverBinding": "recover",
@@ -538,15 +541,15 @@ def freeze_visual_task(trial, *, identity, profile, gate, evidence, independent_
     from .checkpoint19_worked_fixtures import REQUIRED_OBSERVATIONS
     from .native_evaluation import observed_fingerprint
     fixture = trial["fixture"]
-    if gate not in GATE_OBSERVABLES or profile not in {"K03", "K04", "E01", "E02"} or fixture not in REQUIRED_OBSERVATIONS:
+    if gate not in GATE_OBSERVABLES or profile not in {"K03", "K04", "E01", "E02"} or fixture is not None and fixture not in REQUIRED_OBSERVATIONS:
         fail("This allocation must belong to WP03 and the controlling trace registry")
     equations = list(worked_equations)
-    allowed = {fixture + "/" + key for key in numerical_references(fixture)}
+    allowed = {fixture + "/" + key for key in numerical_references(fixture)} if fixture is not None else set()
     if len(set(equations)) != len(equations) or not set(equations) <= allowed:
         fail("Worked equation selection is not part of this controlling trace")
     observables = sorted(set(instrument_pins) - set(equations))
     if (not observables or not set(observables) <= GATE_OBSERVABLES[gate] or
-            not set(worked_observations) <= set(REQUIRED_OBSERVATIONS[fixture]) or
+            not set(worked_observations) <= set(REQUIRED_OBSERVATIONS.get(fixture, ())) or
             not set(worked_observations.values()) <= set(observables)):
         fail("Independent observable pins must match the exact controlling gate and trace roles")
     for key, pin in instrument_pins.items():
@@ -562,7 +565,7 @@ def freeze_visual_task(trial, *, identity, profile, gate, evidence, independent_
         fail("Empirical gates must retain a real independently allocated paired baseline")
     task = {"identity": name(identity), "profile": profile, "gate": gate,
             "evidence": name(evidence), "independent_group": name(independent_group), "stratum": name(stratum),
-            "fixtures": [fixture], "observables": observables, "workedEquations": equations,
+            "fixtures": [fixture] if fixture is not None else [], "observables": observables, "workedEquations": equations,
             "workedObservations": {fixture: deepcopy(worked_observations)} if worked_observations else {},
             "annexClauses": list(annex_clauses), "instruments": deepcopy(instrument_pins),
             "requestDigest": observed_fingerprint(trial["request"], budget),
@@ -712,3 +715,201 @@ def d06_instruments(*, contact_components, occlusion_components, extent, selecto
             eq("/extent", list(extent)), eq("/extentMatches", True), eq("/mediaType", "image/png")], **args),
         *numerical_instruments("D06", selectors=selectors, tolerances=tolerances,
             maximum_checks=maximum_checks, **args)]
+
+
+def _image_set(prefix, minimum, maximum):
+    return {"prefix": prefix, "pointer": "/artifacts", "mediaType": "image/png",
+            "minimumCount": minimum, "maximumCount": maximum}
+
+
+def _set_trial(experiment, *, kind, extent, grid, minimum, count, attempts, maximum_bytes, immutable):
+    import math
+    if not isinstance(extent, (tuple, list)) or len(extent) != 2 or any(type(v) is not int or v <= 0 for v in extent):
+        fail("Visual study requires its independently allocated complete canvas")
+    if (not isinstance(grid, (tuple, list)) or len(grid) != 2
+            or any(type(v) is not int or not 1 <= v <= min(64, dimension) for v, dimension in zip(grid, extent))
+            or type(minimum) not in (int, float) or not math.isfinite(minimum) or not 0 < minimum <= 1):
+        fail("A distinct-output trial needs its independent composition witness and threshold")
+    if "visual" not in immutable:
+        fail("The visual producer must remain an unchanged native closure")
+    experiment["immutableReceivers"] = list(immutable)
+    return {"fixture": None, "request": {"experiments": {"candidate": experiment},
+        "visualSetObservations": {"candidate": {"complete": {
+            "kind": kind, "prefix": "image", "reader": reader(extent, maximum_bytes),
+            "truthKey": "VisualSet", "recordStep": "construction", "recordPointer": "/records/0/payload"}}}},
+        "truth": {"VisualSet": {"extent": list(extent), "grid": list(grid),
+            "minimumDistance": minimum, "requestedCount": count, "maximumAttempts": attempts}}}
+
+
+def matched_visual_study(action_object, *, instruction, seed, baseline, candidate, changed_roles,
+                         extent, grid, minimum_distance, limits, maximum_bytes, immutable=("visual",)):
+    """Actual two full-resolution productions in the signed native study action."""
+    if (not isinstance(baseline, dict) or not isinstance(candidate, dict) or set(baseline) != set(candidate)
+            or not isinstance(changed_roles, (list, tuple)) or not changed_roles or len(set(changed_roles)) != len(changed_roles)
+            or set(changed_roles) & {"namespace", "revision", "seed"}
+            or {key for key in baseline if baseline[key] != candidate[key]} != set(changed_roles)
+            or baseline.get("seed") != seed or candidate.get("seed") != seed
+            or any([side.get("width"), side.get("height")] != list(extent) for side in (baseline, candidate))):
+        fail("The actual matched study must change exactly its frozen control roles at the same seed and canvas")
+    experiment = task_steps(action_object, {"instruction": name(instruction), "seed": seed,
+        "baselineInputs": deepcopy(baseline), "candidateInputs": deepcopy(candidate),
+        "changedInputRoles": list(changed_roles)}, limits, action="compare",
+        artifact_sets=[_image_set("image", 2, 2)])
+    trial = _set_trial(experiment, kind="matched-study", extent=extent, grid=grid, minimum=minimum_distance,
+        count=2, attempts=2, maximum_bytes=maximum_bytes, immutable=immutable)
+    trial["truth"]["StudyControls"] = {"changedRoles": list(changed_roles), "seed": seed}
+    return trial
+
+
+def composition_portfolio_trial(action_object, *, instruction, seed, production_inputs, requested_count,
+                                maximum_attempts, producer_screening_distance, extent, grid,
+                                independent_minimum_distance, limits, maximum_bytes, immutable=("visual",)):
+    """Exercise all bounded attempts of the actual native portfolio producer."""
+    import math
+    if (type(requested_count) is not int or type(maximum_attempts) is not int or not 2 <= requested_count <= maximum_attempts <= 8
+            or type(producer_screening_distance) not in (int, float)
+            or not math.isfinite(producer_screening_distance) or not 0 < producer_screening_distance <= 1
+            or not isinstance(production_inputs, dict) or [production_inputs.get("width"), production_inputs.get("height")] != list(extent)
+            or production_inputs.get("nativeEdit") is not None or production_inputs.get("nativeProtection") is not None):
+        fail("Composition alternatives require an actual original-production scope, complete canvas and bounded attempts")
+    experiment = task_steps(action_object, {"instruction": name(instruction), "seed": seed,
+        "productionInputs": deepcopy(production_inputs), "candidateCount": requested_count,
+        "maximumAttempts": maximum_attempts, "minimumCompositionDistance": producer_screening_distance}, limits,
+        artifact_sets=[_image_set("image", 1, maximum_attempts)])
+    return _set_trial(experiment, kind="portfolio", extent=extent, grid=grid, minimum=independent_minimum_distance,
+        count=requested_count, attempts=maximum_attempts, maximum_bytes=maximum_bytes, immutable=immutable)
+
+
+def visual_set_instruments(*, metric_prefix, requested_count, maximum_attempts, extent,
+                           export_policy, max_input_bytes, maximum_elements, matched=False):
+    """Complete membership and pairwise differentiation, not artistic acceptance."""
+    args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes,
+            "maximum_elements": maximum_elements}
+    if not 2 <= requested_count <= maximum_attempts <= 8:
+        fail("A complete independent image set needs an admitted count")
+    result = [
+        exact_measure(name(metric_prefix) + "/complete_images", "/independentVisual/sets/complete", [
+            eq("/completeMembership", True), eq("/allExtentsMatch", True),
+            eq("/requestedCount", requested_count),
+            {"actual": "/attemptedCount", "literal": maximum_attempts, "relation": "less-or-equal"},
+            {"actual": "/selectedCount", "literal": requested_count, "relation": "greater-or-equal"}], **args),
+        exact_measure(metric_prefix + "/all_selected_pairs", "/independentVisual/sets/complete", [
+            eq("/allSelectedPairsMeet", True), eq("/independentArtisticReviewRequired", True)], **args),
+        exact_measure(metric_prefix + "/unchanged_receiver", "/native_state", [eq("/receiverUnchanged", True)], **args)]
+    if matched:
+        result.append(exact_measure(metric_prefix + "/matched_controls", result_path("construction", "/records/0/payload/construction"), [
+            truth_check("/actualChangedInputRoles", "/StudyControls/changedRoles"),
+            truth_check("/matchedInputs/baseline/seed", "/StudyControls/seed"),
+            truth_check("/matchedInputs/candidate/seed", "/StudyControls/seed"),
+            eq("/matchedInputs/baseline/width", extent[0]), eq("/matchedInputs/baseline/height", extent[1]),
+            eq("/matchedInputs/candidate/width", extent[0]), eq("/matchedInputs/candidate/height", extent[1]),
+            relative_different("/baseline/object", "/candidate/object"),
+            relative_different("/baseline/construction", "/candidate/construction")], **args))
+    return result
+
+
+def paired_visual_quality(candidate, baseline, *, metric, reviewer_namespace, reviewer_keys,
+                          reviewer_role, criterion, protected_truth, export_policy, max_input_bytes,
+                          maximum_elements, kind="empirical", require_native=False):
+    """Use the existing independently signed actual-output review instrument.
+
+    The baseline is another frozen real trial, not an expected PNG or score.
+    The later reviewer independently observes the exact retained artifacts;
+    this constructor cannot create, sign or preanswer a judgment.
+    """
+    if candidate["fixture"] != baseline["fixture"]:
+        fail("Paired visual review must compare the same frozen scenario")
+    if kind not in {"exact", "empirical"} or type(require_native) is not bool:
+        fail("The actual human review policy must be explicitly allocated")
+    trial = deepcopy(candidate)
+    if "baseline" in trial["request"]["experiments"]:
+        fail("The independent baseline cannot replace another frozen execution")
+    trial["request"]["experiments"]["baseline"] = deepcopy(baseline["request"]["experiments"]["candidate"])
+    # Baseline observation policies and protected truth are separately scoped.
+    for category in ("visualImageObservations", "visualObservations", "visualSetObservations", "radiometricObservations"):
+        if category not in baseline["request"]:
+            continue
+        policies = deepcopy(baseline["request"][category]["candidate"])
+        for policy in policies.values():
+            old = policy["truthKey"]
+            new = "Baseline/" + old
+            if new in trial["truth"] and trial["truth"][new] != baseline["truth"][old]:
+                fail("Baseline evidence has conflicting frozen truth")
+            trial["truth"][new] = deepcopy(baseline["truth"][old])
+            policy["truthKey"] = new
+        trial["request"].setdefault(category, {})["baseline"] = policies
+    if "outputObservations" in baseline["request"]:
+        trial["request"].setdefault("outputObservations", {})["baseline"] = deepcopy(baseline["request"]["outputObservations"]["candidate"])
+    review_key = "ProtectedReview"
+    if review_key in trial["truth"] or not isinstance(protected_truth, dict):
+        fail("The independent review must have its separately sealed policy digest and scope")
+    trial["truth"][review_key] = deepcopy(protected_truth)
+    spec = {"schema": "asterion.independent-measurement/1", "metric": name(metric), "measure": "owner-review",
+        "kind": kind, "actual": "", "truth": "/" + review_key, "maximumElements": positive(maximum_elements),
+        "maximumChecks": 1, "reviewerNamespace": reviewer_namespace, "reviewerKeys": deepcopy(reviewer_keys),
+        "reviewerRole": name(reviewer_role), "reviewCriterion": name(criterion),
+        "requireBlinded": not require_native, "requireNativeInspection": require_native,
+        "observationScope": "Authenticated independent review of actual retained visual outputs"}
+    spec["lossNormalization" if kind == "empirical" else "maximumLoss"] = 1 if kind == "empirical" else 0
+    descriptor = {"operation": "evaluation.measure/" + metric, "specification": spec,
+                  "export_policy": deepcopy(export_policy), "max_input_bytes": positive(max_input_bytes)}
+    compile_instrument(descriptor)
+    return trial, descriptor
+
+
+def factorial_visual_cells(base_inputs, factor_levels, *, maximum_cells, include_spatial=False):
+    """Build the complete independently allocated visual intervention matrix.
+
+    Every factor level is a mapping of exact existing JSON-pointer roles to
+    independently authored values. Factors must be disjoint; no candidate
+    can choose which combinations are evaluated. A separately frozen seed
+    and complete source closure are retained across the matrix.
+    """
+    from itertools import product
+    from .native_experiments import exact_pointer
+    expected = {"character", "theme", "style"} | ({"camera", "lighting"} if include_spatial else set())
+    if not isinstance(base_inputs, dict) or base_inputs.get("seed") is None or not isinstance(factor_levels, dict) or set(factor_levels) != expected:
+        fail("Every applicable independent visual factor must be allocated, including spatial interventions when applicable")
+    maximum = positive(maximum_cells)
+    paths = {}
+    choices = []
+    total = 1
+    for factor in sorted(expected):
+        levels = factor_levels[factor]
+        if not isinstance(levels, list) or len(levels) < 2 or any(not isinstance(level, dict) or not level for level in levels):
+            fail("Each independent visual factor requires at least two actual role choices", factor=factor)
+        selected = set(levels[0])
+        if any(set(level) != selected for level in levels):
+            fail("All factor levels must address the same exact native roles", factor=factor)
+        for pointer in selected:
+            if not isinstance(pointer, str) or not pointer.startswith("/") or pointer.split("/")[1] in {"seed", "namespace", "revision", "instruction", "width", "height"}:
+                fail("A factorial intervention cannot alter its fixed brief, seed, receiver or canvas")
+            exact_pointer(base_inputs, pointer)
+            if any(pointer == prior or pointer.startswith(prior + "/") or prior.startswith(pointer + "/") for prior in paths):
+                fail("Independent factor interventions overlap", factor=factor)
+            paths[pointer] = factor
+        if levels[0] != {pointer: exact_pointer(base_inputs, pointer) for pointer in selected}:
+            fail("The first level must bind the actual preallocated baseline roles")
+        from .contracts import digest
+        if len({digest(level) for level in levels}) != len(levels):
+            fail("A factorial trial cannot duplicate levels under new labels")
+        total *= len(levels)
+        if total > maximum:
+            fail("Complete factorial matrix exceeds the independent host allocation")
+        choices.append((factor, levels))
+    cells = []
+    for indices in product(*(range(len(levels)) for _, levels in choices)):
+        inputs = deepcopy(base_inputs)
+        labels = {}
+        for (factor, levels), index in zip(choices, indices):
+            labels[factor] = index
+            for pointer, value in levels[index].items():
+                parent, leaf = pointer.rsplit("/", 1)
+                owner = exact_pointer(inputs, parent)
+                key = leaf.replace("~1", "/").replace("~0", "~")
+                if isinstance(owner, list):
+                    owner[int(key)] = deepcopy(value)
+                else:
+                    owner[key] = deepcopy(value)
+        cells.append({"levels": labels, "inputs": inputs})
+    return cells
