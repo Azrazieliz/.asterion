@@ -20,18 +20,6 @@ fn vocal_selection(voice:&Value,selection:&Value)->Result<Option<(u64,u64,Value)
     Ok(Some((a,z,window["currentRequestedHz"].clone())))
 }
 
-fn vocal_selection(voice:&Value,selection:&Value)->Result<Option<(u64,u64,Value)>>{
-    let Some(window)=selection.get("vocalSampleWindow")else{return Ok(None);};
-    let path=selection["nativePath"].as_str().filter(|path|path.strip_prefix("/performance/units/")
-        .and_then(|index|index.parse::<usize>().ok()).is_some()).ok_or("E_SCOPE: selected exact retained phoneme")?;
-    let unit=voice["payload"].pointer(path).ok_or("E_REFERENT: selected exact retained phoneme")?;
-    let a=unit["startSample"].as_u64().ok_or("E_TYPE: exact retained phoneme start")?;
-    let z=unit["endSample"].as_u64().filter(|z|*z>a).ok_or("E_TYPE: exact retained phoneme end")?;
-    if window["start"]!=a||window["end"]!=z{return Err("E_CONFLICT: explicit timing differs from the selected exact phoneme".into());}
-    Ok(Some((a,z,window["currentRequestedHz"].clone())))
-}
-
-
 fn motion_driver_role(role:&str)->bool{
     matches!(role,"asterion:motion/sample-times"|"asterion:motion/start")
 }
