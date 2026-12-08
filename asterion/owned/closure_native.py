@@ -107,7 +107,44 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
     fitted_ref = and_(is_object, compare("eq", keys(value), const(["nativeFit"])))
     fitted_resource_ref = and_(is_object,compare("eq",keys(value),const(["nativeFitResource"])))
     owner_ref = and_(is_object, compare("eq", keys(value), const(["nativeOwner"])), compare("eq", get(value, "/nativeOwner"), const(True)))
-    functions["closure.bind-value"] = function(["value", "ids"], branch(native_ref, at(var("ids"), get(value, "/nativeRef")),
+    # A selected original design is executable construction evidence. Install
+    # its actual native fragments in the K01 objects/programs, not an image
+    # reconstruction or a metadata reference to a foreign Methodology.
+    retained_original = and_(is_object, compare("eq", keys(value), const(["retainedOriginal"])))
+    originals = {"op":"filter","value":get(invocation_inputs,"/evidence"),"itemName":"source",
+        "body":compare("eq",get(var("source"),"/epistemic",None),const("retained-original-native-construction"))}
+    original_pointer=var("pointer")
+    def below(prefix):
+        return and_(compare("ge",length(original_pointer),const(len(prefix))),
+            compare("eq",{"op":"text.slice","value":original_pointer,"start":const(0),"end":const(len(prefix))},const(prefix)))
+    functions["closure.original-source"]=function([],require(and_(const(derivative=="K01"),
+        compare("eq",length(originals),const(1))),at(originals,const(0)),"one-authenticated-original-Character-source"))
+    functions["closure.original-fragment"]=function(["pointer"],require(and_(kind_is(original_pointer,"string"),
+        or_(compare("eq",original_pointer,const("/candidate/native")),below("/candidate/native/"),
+            below("/realization/result/objects/"))),
+        get(get(call("closure.original-source"),"/native"),original_pointer),"actual-native-original-fragment-scope"))
+    # Explicit, bijective local identity relocation is applied to keys and
+    # values; no other strings, geometry coordinates or material values change.
+    original_value=var("fragment")
+    relocations=var("relocations")
+    def relocated(term):
+        return branch(and_(kind_is(term,"string"),compare("in",term,keys(relocations))),at(relocations,term),term)
+    original_entries={"op":"entries","value":original_value}
+    functions["closure.original-relocate"]=function(["fragment","relocations"],
+        branch(kind_is(original_value,"array"),map_(original_value,"child",call("closure.original-relocate",var("child"),relocations)),
+        branch(kind_is(original_value,"object"),object_(original_entries,"pair",relocated(at(var("pair"),const(0))),
+            call("closure.original-relocate",at(var("pair"),const(1)),relocations)),relocated(original_value))))
+    marker=var("marker")
+    local_map=get(marker,"/identities",{})
+    functions["closure.original-bind"]=function(["marker","ids"],bind([
+        ("relocations",object_({"op":"entries","value":local_map},"pair",at(var("pair"),const(0)),
+            at(var("ids"),at(var("pair"),const(1)))))],
+        require(compare("eq",length({"op":"unique","value":map_(keys(relocations),"key",at(relocations,var("key")))}),length(keys(relocations))),
+            call("closure.original-relocate",call("closure.original-fragment",get(marker,"/pointer")),relocations),
+            "bijective-local-original-identity-relocation")))
+    functions["closure.bind-value"] = function(["value", "ids"], branch(retained_original,
+        call("closure.original-bind",get(value,"/retainedOriginal"),var("ids")),
+        branch(native_ref, at(var("ids"), get(value, "/nativeRef")),
         branch(asset_ref, get(at(call("closure.catalog"), get(value, "/ownedAsset")), "/descriptor"),
         branch(resource_ref, get(at(call("closure.media-catalog"), get(value, "/nativeResource")), "/descriptor"),
         branch(fitted_ref, get(at(call("closure.fit-catalog"), get(value, "/nativeFit")), "/value"),
@@ -115,7 +152,7 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
             call("closure.fit-resource-id",get(var("resource"),"/name"),const("asset"))),
         branch(owner_ref, {"op":"text.slice", "value":at(var("ids"), const("$profile")), "start":const(0), "end":const(36)},
         branch(is_array, map_(value, "child", call("closure.bind-value", var("child"), var("ids"))),
-        branch(is_object, object_({"op": "entries", "value": value}, "pair", at(var("pair"), const(0)), call("closure.bind-value", at(var("pair"), const(1)), var("ids"))), value)))))))))
+        branch(is_object, object_({"op": "entries", "value": value}, "pair", at(var("pair"), const(0)), call("closure.bind-value", at(var("pair"), const(1)), var("ids"))), value))))))))))
     functions["closure.fits"] = function(["value"], branch(fitted_ref, array(get(value,"/nativeFit")),
         branch(is_array, flat(map_(value,"child",call("closure.fits",var("child")))),
         branch(is_object,flat(map_({"op":"entries","value":value},"pair",call("closure.fits",at(var("pair"),const(1))))),const([])))))
@@ -286,7 +323,7 @@ def full_file_program(namespace, plan, operations):
             availableAssets=call("closure.catalog"), availableResources=call("closure.media-catalog"),
             fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),retainedVocalKnowledge=var("retained_voice"),
             observedMechanisms=call("closure.induction-catalog"),
-            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","inducedProgram":"nativeInduction","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
+            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","inducedProgram":"nativeInduction","originalFragment":"retainedOriginal","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
         ("profile", require(compare("eq", get(proposal, "/derivative"), const(derivative)), const(True), "actual-construction-derivative")),
