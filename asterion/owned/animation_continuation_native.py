@@ -561,9 +561,21 @@ def window_program(namespace, plan, entries, functions):
         ("nativeJournalName",Concat(C(namespace),C("@"),G(defer,"/revision"),C("/"),V("nativeId"))),
         ("nativeArtifact",R(id=V("nativeId"),construction=V("construction"),filename=Concat(V("nativeName"),C(".json")),
             taskArtifactName=V("nativeJournalName"),bytes=G(V("native"),"/bytes"),mime=G(V("native"),"/mime"),sha256=G(V("native"),"/sha256"))),
-        ("windowRecord",R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
+        ("retainedArtworkProvenance",T(
+            Both(has_motion,Q("eq",V("correcting"),C(False))),
+            L([
+                ("firstRetained",G(V("native"),"/firstFrame")),
+                ("stopRetained",Z("add",V("firstRetained"),G(V("native"),"/frameCount"))),
+                ("kept",Filter(G(V("rendered"),"/frameProvenance"),Both(
+                    Q("ge",G(V("item"),"/frame"),V("firstRetained")),
+                    Q("lt",G(V("item"),"/frame"),V("stopRetained"))))),
+            ],Require(Q("eq",Map(V("kept"),G(V("item"),"/frame")),Range(V("firstRetained"),V("stopRetained"))),
+                V("kept"),"actual-completion-provenance-of-every-retained-artwork-frame-without-overlap-or-padding")),
+            C(None))),
+        ("windowRecord",Merge(R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
             firstFrame=G(V("native"),"/firstFrame"),frameCount=G(V("native"),"/frameCount"),sha256=G(V("native"),"/sha256"),
-            sampleDigest=G(V("native"),"/sampleDigest"),latentClock=G(V("native"),"/latentClock"),sampleClock=G(V("native"),"/sampleClock"))),
+            sampleDigest=G(V("native"),"/sampleDigest"),latentClock=G(V("native"),"/latentClock"),sampleClock=G(V("native"),"/sampleClock")),
+            T(Q("eq",V("retainedArtworkProvenance"),C(None)),R(),R(artworkFrameProvenance=V("retainedArtworkProvenance"))))),
         ("projection",T(progressive,Require(Both(Q("eq",Len(V("outputs")),C(0)),
             Q("eq",G(V("windowRecord"),"/firstFrame"),G(state,"/offset")),
             Q("gt",G(V("windowRecord"),"/frameCount"),C(0)),

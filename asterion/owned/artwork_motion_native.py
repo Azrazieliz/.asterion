@@ -829,6 +829,23 @@ def _raster_functions(functions, define, call, plan, policy):
         R(cells=V("cells"), pixels=V("pixels"), protectedConflicts=Len(Filter(V("pixels"), G(V("item"), "/protectedConflict"))),
             inferredPixels=Len(Filter(V("pixels"), G(V("item"), "/inferred")))))
     define("render-frame", ["artwork", "sampled", "solved", "source", "completion", "originalCells", "sampleIndex", "completionIndex"], frame)
+    # Compact actual witnesses survive long-window retention without
+    # copying the full per-pixel computational record into the checkpoint.
+    any_tag=G(V("item"),"/inferred")
+    new_tag=Q("eq",G(V("item"),"/inferredReason",C(None)),C("newly-uncovered-original-foreground"))
+    seen=V("acc")
+    witnesses=Fold(G(V("frame"),"/pixels"),R(index=C(0),first=C(None),newlyUncovered=C(None),newlyUncoveredCount=C(0)),R(
+        index=Z("add",G(seen,"/index"),C(1)),
+        first=T(Both(any_tag,Q("eq",G(seen,"/first"),C(None))),
+            R(pixelIndex=G(seen,"/index"),reason=G(V("item"),"/inferredReason")),G(seen,"/first")),
+        newlyUncovered=T(Both(any_tag,new_tag,Q("eq",G(seen,"/newlyUncovered"),C(None))),G(seen,"/index"),G(seen,"/newlyUncovered")),
+        newlyUncoveredCount=Z("add",G(seen,"/newlyUncoveredCount"),T(Both(any_tag,new_tag),C(1),C(0)))))
+    define("frame-provenance",["frame","index"],L([
+        ("witnesses",witnesses),
+    ],R(schema=C("asterion.native-artwork-frame-provenance/1"),frame=V("index"),
+        inferredPixels=G(V("frame"),"/inferredPixels"),protectedConflicts=G(V("frame"),"/protectedConflicts"),
+        firstInferred=G(V("witnesses"),"/first"),firstNewlyUncovered=G(V("witnesses"),"/newlyUncovered"),
+        newlyUncoveredPixels=G(V("witnesses"),"/newlyUncoveredCount"),completionIsCanonicalObservation=C(False))))
     frame_at = lambda index, local: call("render-frame", V("artwork"), V("sampled"), V("solved"),
         V("source"), V("completion"), V("originalCells"), index, local)
     protected = lambda rendered: Require(Q("eq", _sum(Map(rendered, G(V("item"), "/protectedConflicts"))), C(0)), C(True),
@@ -856,7 +873,8 @@ def _raster_functions(functions, define, call, plan, policy):
         ("protected", protected(V("measured"))),
         ("values", window_values),
     ], R(media=R(shape=C([1, channels, frames, height, width]), values=V("values")),
-        inspection=At(V("measured"), C(0)), inferredPixels=_sum(Map(V("measured"), G(V("item"), "/inferredPixels"))))))
+        inspection=At(V("measured"), C(0)), inferredPixels=_sum(Map(V("measured"), G(V("item"), "/inferredPixels"))),
+        frameProvenance=Map(Range(C(0),V("real")),call("frame-provenance",At(V("measured"),V("item")),Z("add",V("origin"),V("item")))))))
     define("render-terminal", ["artwork", "sampled", "solved", "source", "completion"], L([
         ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
         ("exact", Require(Q("eq", G(V("completion"), "/shape"), C([1, channels, 1, height, width])),

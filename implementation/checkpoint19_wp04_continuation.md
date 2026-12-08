@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:32 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `e38db6385a6b57f7b6ff45460f3e46347ec83566`.
+this update: `1cc40cbdf699925f494ba86ba4e53ab32dacb74f`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3151,3 +3151,19 @@ those applicable laws. Arbitrary hard contact and source-authored
 state-law remapping are not silently inferred. Future source includes
 overlapping distinct force clips of one exact owner on the same real
 receiver coordinate.
+
+### Exact retained artwork deocclusion provenance and D24 E04 readback
+
+The authored long 2D renderer now records a compact per-frame provenance
+receipt from the actual rendered pixels, including inferred completions,
+an actual first newly revealed original-foreground witness, and
+protected-content conflicts. Window publication retains exactly the
+source frame indexes that survive overlap and does not mislabel codec
+padding or unadopted correction proposals. The new D24 E04 future
+instrument reads both actual frozen signed artifacts through bounded
+file streams. It checks all original protected pixels in every decoded
+frame, actual independently timed native Motion and seam observations,
+retained deocclusion witnesses, exact rational APNG timing and ordered
+Ugoira frames, and pixel equality between the two conventional outputs.
+Applicable owner frozen inputs, empirical evaluation and the other
+D24 executable obligations remain separate. Nothing was executed.
