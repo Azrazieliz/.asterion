@@ -1628,6 +1628,14 @@ continuation. No other branch is merged or changed.
   checks actual native fit, orientation and interference without caps,
   arbitrary welding or rig claims. Future source fixtures were not executed.
 
+- E04 now natively places multiple eligible additive planar Motion
+  clips with exact scoped start/stop, rational period/phase and smooth
+  gain envelopes. Each retained Motion actually samples its own shifted
+  source clock and verifies its resulting contribution. The coupled
+  renderer receives analytically transformed displacement and velocity.
+  Incompatible physical retiming stays rejected rather than being
+  silently approximated. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

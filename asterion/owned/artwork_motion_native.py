@@ -254,6 +254,7 @@ def artwork_functions(namespace, plan, entries):
 
 def artwork_plan(namespace, plan, entries, inputs, prior_controls=None, prior_animation=None):
     """Resolve actual scope and global source fields before choosing a solver."""
+    from .artwork_motion_placement_native import PORT
     prior_controls = C([]) if prior_controls is None else prior_controls
     prior_animation = C(None) if prior_animation is None else prior_animation
     native_count = plan["context_shape"][1] + plan["construction_profile"]["nodes"]
@@ -273,7 +274,7 @@ def artwork_plan(namespace, plan, entries, inputs, prior_controls=None, prior_an
         ("artwork", Call("artwork.admit", V("proposal"), V("source_state"), V("sources"))),
         ("receiver", Call("artwork.receiver", V("artwork"), V("source_state"), V("sources"))),
         ("sampled", Call("artwork.sample-clock", V("artwork"), V("receiver"), V("sources"), G(inputs, "/duration"),
-            G(inputs, "/frameCount", C(plan["artwork_profile"]["frames"])))),
+            G(inputs, "/frameCount", C(plan["artwork_profile"]["frames"])),G(inputs,"/"+PORT,C([])))),
         ("edit", G(inputs, "/nativeAnimationCorrection", C(None))),
         ("controls", G(V("edit"), "/kinematicTargets", C([]))),
         ("physical", Either(Q("ne", G(V("artwork"), "/dynamics", C(None)), C(None)),
@@ -296,40 +297,72 @@ def prepare_artwork(namespace, plan, entries, inputs, prior_controls=None, prior
 
 def _schedule_functions(functions, define, call, policy):
     from ..knowledge_providers import motion_program_functions
+    from .artwork_motion_placement_native import placement_functions
     functions.update(motion_program_functions())
+    functions.update(placement_functions(policy))
     frames = policy["frames"]
     if type(frames) is not int or frames < 2 or type(policy["maximumCycles"]) is not int or policy["maximumCycles"] < 1:
         raise OwnedFault("invalid_resource_profile", "Artwork needs an actual positive clock and cycle-search scope")
+    placement=V("placement")
+    placed=Q("ne",placement,C(None))
     choices = Map(G(V("observation"), "/observation/result/fields"), L([
-        ("choice", Call("motion.period-choice", G(V("field"), "/nativeDriver"), V("duration"), C(policy["maximumCycles"])))],
+        ("choice", T(placed,Call("artwork.place.period-choice",V("field"),V("duration"),placement),
+            Call("motion.period-choice", G(V("field"), "/nativeDriver"), V("duration"), C(policy["maximumCycles"]))))],
         Require(G(V("choice"), "/valid"), R(driver=G(V("field"), "/id"), choice=V("choice")),
             "actual-selected-artwork-duration-within-every-Motion-period-envelope")), "field")
-    sample_inputs = R(times=V("times"), start=C(0), end=V("duration"), receiver=C(None), correspondence=C(None),
+    sample_inputs = R(times=V("sourceTimes"), start=T(placed,G(placement,"/sourceTimeShift"),C(0)),
+        end=T(placed,_rational(V("duration"),offset=G(placement,"/sourceTimeShift")),V("duration")),
+        receiver=C(None), correspondence=C(None),
         receiverState=V("receiver"), correspondenceState=V("correspondence"),
         drivers=G(G(V("observation"), "/source"), "/drivers", C(None)),
-        periods=Obj(Map(V("choices"), List(G(V("item"), "/driver"), G(V("item"), "/choice/period")))))
+        periods=V("selectedPeriods"))
     invocation = {"op": "native.invoke", "request": scoped_request(G(V("observation"), "/source"),
         operation=G(V("observation"), "/source/operation"), inputs=sample_inputs)}
-    samples = L([("observation", At(V("sources"), V("sourceIndex"))), ("choices", choices),
+    actual_fields=G(V("sampled"),"/fields")
+    actual_field=V("item")
+    actual_id=G(actual_field,"/id")
+    bound_periods=V("selectedPeriods")
+    placement_source_check=Both(Q("eq",Len(actual_fields),Len(V("choices"))),
+        Q("eq",Len({"op":"unique","value":Map(actual_fields,actual_id)}),Len(V("choices"))),
+        _all(actual_fields,Both(Q("eq",G(actual_field,"/effect"),C("displacement")),
+            Q("eq",G(actual_field,"/nativeDriver/composition",C("exclusive")),C("additive")),
+            Q("eq",G(actual_field,"/nativeDriver/stateLaw",C(None)),C(None)),
+            Q("eq",G(actual_field,"/observationPlan",C(None)),C(None)),
+            Q("in",actual_id,{"op":"keys","value":bound_periods}),
+            Q("eq",G(actual_field,"/nativeDriver/period"),At(bound_periods,actual_id)))))
+    samples = L([("observation", At(V("sources"), V("sourceIndex"))),
+        ("placement",Call("artwork.place.for-source",V("admittedPlacements"),V("sourceIndex"))),
+        ("choices", choices),
+        ("selectedPeriods",Obj(Map(V("choices"),List(G(V("item"),"/driver"),G(V("item"),"/choice/period"))))),
+        ("sourceTimes",T(placed,Map(V("times"),_rational(V("item"),offset=G(placement,"/sourceTimeShift"))),V("times"))),
         ("correspondence", call("correspondence", V("artwork"), V("observation"), V("sourceIndex"), V("receiver"))),
         ("called", invocation), ("sampled", G(V("called"), "/result"))],
         Require(Both(Q("eq", G(V("sampled"), "/source"), G(V("observation"), "/pin")),
             Q("eq", G(V("sampled"), "/state"), C("native-sampled-fields")),
-            Q("eq", G(V("sampled"), "/clock/times"), V("times"))),
+            Q("eq", G(V("sampled"), "/clock/times"), V("sourceTimes")),
+            T(placed,placement_source_check,C(True))),
             R(source=G(V("observation"), "/source"), pin=G(V("observation"), "/pin"), invocation=V("called"),
-                correspondence=V("correspondence"), choices=V("choices"),
-                fields=Map(G(V("sampled"), "/fields"), Merge(V("field"), R(sourceIndex=V("sourceIndex"),
+                correspondence=V("correspondence"), choices=V("choices"),placement=placement,
+                fields=Map(G(V("sampled"), "/fields"), Merge(T(placed,
+                    Call("artwork.place.project-field",V("field"),placement,V("times")),V("field")), R(sourceIndex=V("sourceIndex"),
                     mapping=At(G(V("correspondence"), "/bindings"), G(V("field"), "/id")))), "field")),
             "actual-retargeted-Motion-samples-and-complete-artwork-clock"))
-    define("sample-clock", ["artwork", "receiver", "sources", "requestedDuration", "count"], L([
+    define("sample-clock", ["artwork", "receiver", "sources", "requestedDuration", "count","placements"], L([
         ("duration", _rational(V("requestedDuration"))),
         ("clock", Require(Q("gt", V("duration"), C({"numerator": 0, "denominator": 1})), C(True), "positive-artwork-playback-duration")),
         ("count", Require(Both(Q("gt", V("count"), C(0)),
             Q("le", V("count"), C(policy.get("maximumFrames", frames)))), V("count"), "admitted-global-artwork-sample-count")),
-        ("times", Map(Range(C(0), Z("add", V("count"), C(1))), _rational(V("duration"), scale=R(numerator=V("item"), denominator=V("count"))))),
-        ("calls", Map(Range(C(0), Len(V("sources"))), samples, "sourceIndex"))],
+        ("delay",_rational(V("duration"),scale=R(numerator=C(1),denominator=V("count")))),
+        ("times", Map(Range(C(0), Z("add", V("count"), C(1))), _rational(V("delay"),scale=V("item")))),
+        ("admittedPlacements",Call("artwork.place.admit",V("placements"),V("artwork"),V("sources"),V("duration"),V("count"),V("delay"))),
+        ("calls", Map(Range(C(0), Len(V("sources"))), samples, "sourceIndex")),
+        ("fields",_flat(Map(V("calls"),G(V("item"),"/fields")))),
+        ("compatible",Require(T(Q("eq",Len(V("admittedPlacements")),C(0)),C(True),
+            _all(V("fields"),Both(Q("eq",Q("in",G(V("item"),"/effect"),C(["force","soft-trajectory","hard-contact"])),C(False)),
+                Q("eq",G(V("item"),"/nativeDriver/stateLaw",C(None)),C(None))))),C(True),
+            "actual-retargeted-planar-placements-do-not-overlay-untransformed-physical-laws"))],
         R(duration=V("duration"), times=V("times"), calls=V("calls"),
-            fields=_flat(Map(V("calls"), G(V("item"), "/fields"))),
+            fields=V("fields"),placements=V("admittedPlacements"),
             frameCount=V("count"), duplicatePlaybackEndpoint=C(False),
             clockAuthority=C("exact-selected-duration-and-source-admitted-cycle-counts"))))
 

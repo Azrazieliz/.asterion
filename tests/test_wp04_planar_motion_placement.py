@@ -1,0 +1,119 @@
+"""Deferred independent readback of a real two-Motion native planar composition."""
+from fractions import Fraction
+import json
+import math
+import os
+from pathlib import Path
+
+from asterion.native_host import NativeLibrary
+from asterion.owned.contracts import OwnedFault
+from test_wp04_planar_correction_qualification import _value
+
+
+def _time(row):
+    return Fraction(row["numerator"],row["denominator"])
+
+
+def _same(actual, expected):
+    assert len(actual)==len(expected)
+    assert all(math.isclose(a,b,abs_tol=1e-8,rel_tol=1e-8) for a,b in zip(actual,expected,strict=True))
+
+
+def _harmonic(driver,time):
+    rate = Fraction(*driver["period"])
+    phi = (float(time/rate)+driver.get("phase",0.0))%1
+    value = list(driver["offset"])
+    slope = [0.0]*len(value)
+    for row in driver["harmonics"]:
+        frequency = math.tau*row["order"]/float(rate)
+        theta = math.tau*row["order"]*phi
+        for i,(s,c) in enumerate(zip(row["sin"],row["cos"],strict=True)):
+            value[i] += s*math.sin(theta)+c*math.cos(theta)
+            slope[i] += frequency*(s*math.cos(theta)-c*math.sin(theta))
+    return value,slope
+
+
+def _gate(index, row, delay):
+    start,stop = row["firstFrame"],row["lastFrameExclusive"]
+    a,z = row["fadeInFrames"],row["fadeOutFrames"]
+    strength = row["strength"]
+    if not start < index < stop:
+        return 0.,0.
+    if start+a <= index <= stop-z:
+        return strength,0.
+    if index < start+a:
+        u,dt = Fraction(index-start,a),a*delay
+    else:
+        u,dt = Fraction(stop-index,z),-z*delay
+    return strength*float(3*u**2-2*u**3), strength*float((6*u-6*u**2)/dt)
+
+
+def test_frozen_two_clipped_motions_use_native_shifted_phase_and_actual_product_rule_velocity():
+    filename = os.environ.get("ASTERION_WP04_PLANAR_MOTION_PLACEMENT_QUALIFICATION_CASE")
+    if not filename:
+        raise OwnedFault("unacquired_acceptance_case","Freeze the actual signed two-Motion E04 placement output")
+    case = json.loads(Path(filename).read_text("utf-8"))
+    if case.get("schema")!="asterion.e04-planar-motion-placement-qualification/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied","Native placement readback requires the separately authorized execution phase")
+    library = NativeLibrary(case["nativeLibrary"])
+    source = case["produced"]
+    with library.open(source["package"],**source["openOptions"]) as session:
+        motion = _value(session,source,"/payload/motionConstruction")
+        proof = _value(session,source,"/payload/motionVerification")
+    assert proof["complete"] is True and proof["coherent"] is True
+    assert len(proof["sources"]) >= 2
+    sampled = motion["sampled"]
+    times = list(map(_time,sampled["times"]))
+    duration = _time(sampled["duration"])
+    delay = times[1]-times[0]
+    placements = [call for call in sampled["calls"] if call["placement"] is not None]
+    assert len(placements) == 2 and placements[0]["pin"] != placements[1]["pin"]
+    assert len({(call["placement"]["firstFrame"],call["placement"]["lastFrameExclusive"]) for call in placements}) == 2
+    assert any(_time(call["placement"]["speed"])!=1 for call in placements)
+    expected_by_source = {}
+    for call in placements:
+        place = call["placement"]
+        assert place["sourcePin"] == call["pin"]
+        raw = call["invocation"]["result"]
+        assert raw["source"] == call["pin"]
+        fields = {point["id"]:point for point in raw["fields"]}
+        assert len(fields)==1  # artifact chosen to independently isolate the two additive contributions
+        shifted = duration-place["firstFrame"]*delay+_time(place["phaseOffset"])
+        assert list(map(_time,raw["clock"]["times"])) == [time+shifted for time in times]
+        for played in call["fields"]:
+            original = fields[played["id"]]
+            assert played["physicalTimeLawAvailable"] is False
+            assert played["phaseExpressions"] == played["nativeDriver"]["phaseExpressions"] == []
+            driver = original["nativeDriver"]
+            assert driver["basis"] == "harmonic" and driver.get("weightKnots") is None
+            assert driver["composition"] == "additive"
+            selected = Fraction(*driver["period"])
+            requested = call["choices"][0]["choice"]
+            assert selected == Fraction(*requested["originalPeriod"])/_time(place["speed"])
+            assert (duration/selected).denominator == 1
+            active = []
+            for i,(base,sample,time) in enumerate(zip(original["samples"],played["samples"],times,strict=True)):
+                raw_value,raw_velocity = _harmonic(driver,time+shifted)
+                _same(base["value"],raw_value)
+                _same(base["derivative"],raw_velocity)
+                a,velocity = _gate(i,place,delay)
+                assert _time(sample["sourceTime"]) == time+shifted and _time(sample["time"]) == time
+                _same([sample["gain"],sample["gainDerivative"]],[a,velocity])
+                value = [a*v for v in raw_value]
+                rate = [a*w+velocity*v for v,w in zip(raw_value,raw_velocity,strict=True)]
+                _same(sample["value"],value);_same(sample["derivative"],rate)
+                active.append((value,rate))
+            expected_by_source[call["pin"]["namespace"]] = active
+    solved = motion["solved"]
+    assert solved["converged"] is True and solved["physicalModelInferred"] is False
+    selected_point = case["commonUnanchoredPoint"]
+    candidates = []
+    for i,frame in enumerate(solved["frames"]):
+        matching = [goal for goal in frame["goals"] if goal["point"]==selected_point and
+                    goal["source"].get("pin",{}).get("namespace") in expected_by_source]
+        assert len(matching) == 2
+        for goal in matching:
+            v,w = expected_by_source[goal["source"]["pin"]["namespace"]][i]
+            _same(goal["value"],v);_same(goal["velocity"],w)
+        candidates.append(sum(any(abs(v)>1e-6 for v in goal["value"]) for goal in matching))
+    assert 2 in candidates  # real simultaneous contribution at the same actual native point

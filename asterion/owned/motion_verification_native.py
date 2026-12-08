@@ -93,11 +93,21 @@ def verification_functions():
         ],record(complete=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/complete"))),length(var("checks"))),
             coherent=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/coherent"))),length(var("checks"))),sources=var("checks"),
             scope=const("every-selected-independent-Motion-complete-owned-closure-obligations")))))
+    placed_phase=bind([
+        ("sample",at(get(var("field"),"/samples"),var("index"))),
+        ("source_time",{"op":"rational","value":get(var("sample"),"/sourceTime"),"float":True}),
+        ("period",get(var("field"),"/nativeDriver/period")),
+        ("turns",arithmetic("add",arithmetic("div",var("source_time"),
+            arithmetic("div",at(var("period"),const(0)),at(var("period"),const(1)))),
+            get(var("field"),"/nativeDriver/phase",0.0))),
+    ],arithmetic("sub",var("turns"),arithmetic("floor",var("turns"))))
+    artwork_field=branch(compare("eq",get(var("field"),"/placement",None),const(None)),field,
+        merge(field,record(phase=observed(placed_phase,const("cycle"),get(var("field"),"/frame")))))
     f["motion.verify.artwork-snapshot"]=function(["artwork","sampled","solved","index","appearance","selectedFields","receiver"],bind([
         ("frame",at(get(var("solved"),"/frames"),var("index"))),
         ("state",var("frame")),("time",{"op":"rational","value":at(get(var("sampled"),"/times"),var("index")),"float":True}),
         ("cells",call("artwork.cells",var("artwork"),get(var("frame"),"/points"),get(var("sampled"),"/fields"),var("index"))),
-    ],record(byDriver={"op":"object","entries":map_(var("selectedFields"),"field",array(get(var("field"),"/id"),field))},
+    ],record(byDriver={"op":"object","entries":map_(var("selectedFields"),"field",array(get(var("field"),"/id"),artwork_field))},
         pose=observed(get(var("frame"),"/points"),const("px"),get(var("artwork"),"/frame")),
         velocity=observed(get(var("frame"),"/velocity"),const("px/s"),get(var("artwork"),"/frame")),
         contact=observed(call("motion.verify.contacts",get(var("frame"),"/constraints"),var("frame"),var("time")),const("native-planar-contact"),get(var("artwork"),"/frame")),
@@ -114,6 +124,7 @@ def verification_functions():
         motions=map_(get(var("prepared"),"/sources"),"s",get(var("s"),"/pin")),receiver=record(kind=const("supplied-native-state"),digest={"op":"digest","domain":"motion-receiver-state/v1","value":get(var("prepared"),"/receiver")}),
         constructionDigest={"op":"digest","domain":"motion-produced-artwork/v1","value":record(prepared=var("prepared"),raster=var("raster"))},
         provenance=record(producer=var("producer"),source=get(var("selected"),"/pin"),trajectory=get(var("prepared"),"/solved"),
+            placement=get(var("selected"),"/placement",None),
             eventTimelines=get(var("measured"),"/eventTimelines")),
         drivers=map_(get(var("selected"),"/fields"),"field",get(var("field"),"/id")),
         periods={"op":"object","entries":map_(get(var("selected"),"/choices"),"choice",array(get(var("choice"),"/driver"),get(var("choice"),"/choice/period")))},

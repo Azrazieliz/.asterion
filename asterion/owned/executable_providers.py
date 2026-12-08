@@ -339,7 +339,12 @@ class ExecutableNativeConstructor:
                             "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True},role="executable.production")
                     if item.derivative=="E04":
                         from .animation_exports import format_control, gif_policy
+                        from .artwork_motion_placement_native import PORT as PLANAR_PLACEMENTS
                         from .motion_verification_native import related_verifier
+                        planar_defaults={**defaults,PLANAR_PLACEMENTS:[]}
+                        plan["input_defaults"]=planar_defaults
+                        plan["contract"]=contract(operation,["instruction","seed","revision",*planar_defaults],
+                            ["artifacts","objects","outputs","construction","state"],nullable=planar_defaults)
                         gif=gif_policy(profile["gif"])
                         controls=[{"id":"duration","label":"Duration","type":"number","minimum":0.001,"units":"seconds","default":profile["duration"]},format_control()]
                         from .animation_exports import playback_control, stream_format_control
@@ -388,7 +393,7 @@ class ExecutableNativeConstructor:
                                 maximumFrames=min(window_policy["maximumFrames"],65533),maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
                                 maximumFramePixels=extent[1]*extent[2])
                             long_operation="produce/planar-animation-task/"+label
-                            long_defaults={**defaults,"frameCount":extent[0],"outputFormat":"apng","checkpointFrameProjection":False}
+                            long_defaults={**planar_defaults,"frameCount":extent[0],"outputFormat":"apng","checkpointFrameProjection":False}
                             request_contract=contract(long_operation+"/request",["instruction","seed","revision",*long_defaults],
                                 ["artifacts","objects","outputs","construction","state"],nullable=long_defaults)
                             long_plan={**plan,"operation":long_operation,"kind":"native-planar-animation-task","animation_windows":window_policy,

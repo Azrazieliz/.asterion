@@ -1,0 +1,140 @@
+"""Owned E04 scheduling of additive drivers from exact clipped Motion sources."""
+from __future__ import annotations
+
+from ..knowledge_motion import _rational
+from ..knowledge_providers import (
+    A, At, Both, C, Call, Filter, G, L, Len, Map, Merge, Q, R, Require, T, V, Z,
+)
+
+
+PORT="nativeMotionPlacements"
+SCHEMA="asterion.planar-motion-placement/1"
+_PLACEMENT_KEYS=("schema","sourceIndex","source","firstFrame","lastFrameExclusive","fadeInFrames","fadeOutFrames",
+    "phaseOffset","speed","strength")
+_SOURCE_KEYS=("namespace","revision","operation")
+
+
+def _each(array,condition,index="item"):
+    return Q("eq",Len(Filter(array,condition,index)),Len(array))
+
+
+def _keys(value,names):
+    keys={"op":"keys","value":value}
+    return Both(Q("eq",Len(keys),C(len(names))),*(Q("in",C(name),keys) for name in names))
+
+
+def _kind(value,kind):
+    return G({"op":"match","value":value,"pattern":{"$var":"typed","$type":kind}},"/matched")
+
+
+def _exact(value):
+    return Both(_keys(value,("numerator","denominator")),_kind(G(value,"/numerator"),"integer"),
+        _kind(G(value,"/denominator"),"integer"),Q("gt",G(value,"/denominator"),C(0)))
+
+
+def placement_functions(policy):
+    f={}
+    define=lambda name,args,body:f.update({"artwork.place."+name:{"parameters":args,"body":body}})
+    call=lambda name,*args:Call("artwork.place."+name,*args)
+    row=V("row")
+    art=V("artwork")
+    sources,duration,count,delay=map(V,("sources","duration","count","delay"))
+    placement=V("placement")
+    source_index=G(row,"/sourceIndex")
+    source_handle=G(At(sources,source_index),"/source")
+    owner=G(row,"/source")
+    first=G(row,"/firstFrame");last=G(row,"/lastFrameExclusive")
+    fade_in=G(row,"/fadeInFrames");fade_out=G(row,"/fadeOutFrames")
+    phase=G(row,"/phaseOffset");speed=G(row,"/speed");gain=G(row,"/strength")
+    normalized=lambda value:Require(_exact(value),_rational(value),"exact-positive-denominator-planar-placement-clock")
+    define("admit-row",["row","sources","duration","count","delay"],L([
+        ("shape",Require(Both(_keys(row,_PLACEMENT_KEYS),Q("eq",G(row,"/schema"),C(SCHEMA)),_keys(owner,_SOURCE_KEYS),
+            *[_kind(v,"integer") for v in (source_index,first,last,fade_in,fade_out)],
+            Q("ge",source_index,C(0)),Q("lt",source_index,Len(sources)),Q("ge",first,C(0)),Q("le",last,count),
+            Q("gt",last,first),Q("gt",fade_in,C(0)),Q("gt",fade_out,C(0)),
+            Q("le",Z("add",fade_in,fade_out),Z("sub",last,first)),
+            _kind(gain,"number"),Q("gt",gain,C(0)),Q("le",gain,C(1))),
+            C(True),"actual-clip-source-and-frame-aligned-nonempty-C1-gain-envelope")),
+        ("source",Require(Both(*(Q("eq",G(owner,"/"+key),G(source_handle,"/"+key)) for key in _SOURCE_KEYS),
+            Q("ne",G(owner,"/revision"),C("self"))),owner,"planar-placement-binds-the-exact-selected-independent-Motion")),
+        ("phase",normalized(phase)),("speed",normalized(speed)),
+        ("valid",Require(Both(Q("ge",G(V("phase"),"/numerator"),C(0)),Q("lt",V("phase"),duration),
+            Q("gt",G(V("speed"),"/numerator"),C(0))),C(True),"positive-exact-receiver-speed-and-in-period-phase-origin")),
+        ("offset",_rational(duration,offset=_rational(delay,scale=Z("sub",C(0),first)))),
+    ],Merge(row,R(source=V("source"),sourcePin=G(At(sources,source_index),"/pin"),phaseOffset=V("phase"),speed=V("speed"),
+        sourceTimeShift=_rational(V("offset"),offset=V("phase")),fadeInSeconds=_rational(delay,scale=fade_in),
+        fadeOutSeconds=_rational(delay,scale=fade_out),phaseOriginConvention=C("shifted-effective-source-seconds-at-activation-plus-one-complete-global-cycle"),
+        receiverAuthorityChanged=C(False)))))
+    placements=V("placements")
+    sources_have_no_physics=_each(sources,_each(G(V("source"),"/observation/result/fields"),Both(
+        Q("eq",Q("in",G(V("driver"),"/effect"),C(["force","soft-trajectory","hard-contact"])),C(False)),
+        Q("eq",G(V("driver"),"/nativeDriver/stateLaw",C(None)),C(None))),"driver"),"source")
+    define("admit",["placements","artwork","sources","duration","count","delay"],L([
+        ("amount",Require(Q("le",Len(placements),Len(sources)),Len(placements),"bounded-planar-placement-count")),
+        ("physicalScope",Require(T(Q("eq",V("amount"),C(0)),C(True),
+            Both(Q("eq",G(art,"/dynamics",C(None)),C(None)),sources_have_no_physics)),C(True),
+            "planar-placement-cannot-retime-or-gate-force-contact-or-state-dependent-mechanics")),
+        ("rows",Map(placements,call("admit-row",row,sources,duration,count,delay),"row")),
+    ],Require(Q("eq",Len({"op":"unique","value":Map(V("rows"),G(V("item"),"/sourceIndex"))}),Len(V("rows"))),
+        V("rows"),"one-explicit-placement-per-selected-Motion-source")))
+    define("for-source",["placements","sourceIndex"],L([
+        ("rows",Filter(placements,Q("eq",G(V("item"),"/sourceIndex"),V("sourceIndex")))),
+    ],T(Q("eq",Len(V("rows")),C(0)),C(None),At(V("rows"),C(0)))))
+
+    field=V("field")
+    driver=G(field,"/nativeDriver")
+    interval=G(driver,"/periodInterval",C(None))
+    period=lambda time:Call("motion.rational-period",time)
+    define("period-choice",["field","duration","placement"],L([
+        ("eligible",Require(Both(Q("eq",G(field,"/effect"),C("displacement")),
+            Q("eq",G(driver,"/composition",C("exclusive")),C("additive")),Q("eq",G(driver,"/stateLaw",C(None)),C(None)),
+            Q("eq",G(field,"/observationPlan",C(None)),C(None))),C(True),
+            "only-enrolled-additive-displacement-without-untransformed-source-obligations-may-be-placed")),
+        ("original",period(G(driver,"/period"))),
+        ("effective",Call("motion.ratio",V("original"),G(placement,"/speed"))),
+        ("cycles",Call("motion.ratio",duration,V("effective"))),
+        ("admitted",T(Q("eq",interval,C(None)),Q("eq",V("effective"),V("original")),Both(
+            Q("eq",Len(interval),C(2)),Q("ge",V("effective"),period(At(interval,C(0)))),
+            Q("le",V("effective"),period(At(interval,C(1))))))),
+    ],R(valid=Both(V("admitted"),Q("eq",G(V("cycles"),"/denominator"),C(1)),
+        Q("ge",G(V("cycles"),"/numerator"),C(1)),Q("le",G(V("cycles"),"/numerator"),C(policy["maximumCycles"]))),
+        cycles=G(V("cycles"),"/numerator"),period=Call("motion.pair",V("effective")),admittedInterval=interval,
+        originalPeriod=G(driver,"/period"),scope=C("owner-enrolled-receiver-period-with-exact-global-cycle"))))
+
+    p=placement
+    index=V("index")
+    start,stop=G(p,"/firstFrame"),G(p,"/lastFrameExclusive")
+    in_frames,out_frames=G(p,"/fadeInFrames"),G(p,"/fadeOutFrames")
+    strength=G(p,"/strength")
+    def fade(proportion,span,direction):
+        x=V("u")
+        return L([("u",proportion)],R(gain=A("mul",strength,x,x,A("sub",C(3.0),A("mul",C(2.0),x))),
+            derivative=A("div",A("mul",C(6.0*direction),strength,x,A("sub",C(1.0),x)),_rational(span,floating=True))))
+    define("envelope",["placement","index"],T(Both(Q("gt",index,start),Q("lt",index,stop)),
+        T(Q("lt",index,Z("add",start,in_frames)),fade(A("div",Z("sub",index,start),in_frames),G(p,"/fadeInSeconds"),1),
+            T(Q("gt",index,Z("sub",stop,out_frames)),fade(A("div",Z("sub",stop,index),out_frames),G(p,"/fadeOutSeconds"),-1),
+                R(gain=strength,derivative=C(0.0)))),R(gain=C(0.0),derivative=C(0.0))))
+    sample=V("sample")
+    gate=V("gate")
+    gain_=G(gate,"/gain")
+    gain_dot=G(gate,"/derivative")
+    define("project-sample",["sample","globalTime","placement","index"],L([
+        ("gate",call("envelope",p,index)),
+        ("sourceTime",G(sample,"/time")),
+        ("admitted",Require(Both(Q("eq",V("sourceTime"),_rational(V("globalTime"),offset=G(p,"/sourceTimeShift"))),
+            Q("gt",Len(G(sample,"/value")),C(0)),Q("eq",Len(G(sample,"/value")),Len(G(sample,"/derivative")))),
+            C(True),"actual-same-source-phase-and-analytic-sampled-velocity")),
+    ],R(time=V("globalTime"),sourceTime=V("sourceTime"),gain=gain_,gainDerivative=gain_dot,
+        value=Map(G(sample,"/value"),A("mul",gain_,V("item"))),
+        derivative=Map({"op":"range","start":C(0),"end":Len(G(sample,"/value"))},A("add",
+            A("mul",gain_,At(G(sample,"/derivative"),V("item"))),
+            A("mul",gain_dot,At(G(sample,"/value"),V("item"))))))))
+    define("project-field",["field","placement","times"],L([
+        ("sourceSamples",Require(Q("eq",Len(G(field,"/samples")),Len(V("times"))),G(field,"/samples"),
+            "all-prescribed-owner-phase-samples-present")),
+    ],Merge(field,R(samples=Map({"op":"range","start":C(0),"end":Len(V("times"))},
+        call("project-sample",At(V("sourceSamples"),index),At(V("times"),index),p,index),"index"),
+        placement=p,phaseExpressions=C([]),nativeDriver=Merge(driver,R(phaseExpressions=C([]))),
+        physicalTimeLawAvailable=C(False),
+        sampleProjection=C("native-retimed-clipped-phase-with-C1-gain-and-analytic-product-rule-velocity")))))
+    return f
