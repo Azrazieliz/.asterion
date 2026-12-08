@@ -6,11 +6,12 @@ from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def hull_program(policy, witnesses, *, originals=None, population=False):
+def hull_program(policy, witnesses, *, originals=None, depth_originals=None, population=False):
     request = I("/request")
     item = V("source")
     functions={**resource_functions()}
     originals={} if originals is None else originals
+    depth_originals={} if depth_originals is None else depth_originals
     bound=L([
         ("handle",At(C(witnesses),G(item,"/evidence"))),
         ("result",{"op":"native.query","request":scoped_request(V("handle"),operation=const("get"),kind=const("objects"),
@@ -47,6 +48,28 @@ def hull_program(policy, witnesses, *, originals=None, population=False):
             Q("eq",{"op":"bytes.sha256","value":G(V("read"),"/bytes")},G(V("pin"),"/sha256"))),
             G(V("read"),"/bytes"),"authorized-original-Character-mask-byte-pin")),
     ],Merge(G(pinned,"/view"),R(nativeMaskInput=V("verified")))))}
+    depth=G(view,"/nativeDepth",C(None))
+    functions["hull.depth-pin"]={"parameters":["view"],"body":T(Q("eq",depth,C(None)),R(pin=C(None),bytes=C(0)),L([
+        ("available",Require(C(bool(depth_originals)),C(True),"actual-scoped-original-Character-depth-policy")),
+        ("pin",At(C(depth_originals),G(depth,"/sourceRoot"))),
+        ("size",G(depth,"/encodedBytes")),
+        ("identity",Require(Both(Q("eq",G(depth,"/schema"),C("asterion.character-calibrated-original-depth/1")),
+            Q("eq",G(depth,"/sha256"),G(V("pin"),"/sha256")),Q("eq",V("size"),G(V("pin"),"/encodedBytes")),
+            Q("gt",V("size"),C(0)),Q("le",V("size"),C(policy.get("originalDepth",{}).get("maximumEncodedBytesPerDepth",0))),
+            Q("eq",G(view,"/frontDepth",C(None)),C(None)),Q("eq",G(view,"/nativeDepthInput",C(None)),C(None))),
+            C(True),"exact-enrolled-depth-resource-not-caller-supplied-measurements")),
+    ],R(pin=V("pin"),bytes=V("size"))))}
+    functions["hull.read-depth"]={"parameters":["view","pinned"],"body":T(Q("eq",G(pinned,"/pin"),C(None)),view,L([
+        ("pin",G(pinned,"/pin")),
+        ("info",G({"op":"native.query","request":scoped_request(V("pin"),operation=const("resourceInfo"),
+            id=get(V("pin"),"/object"))},"/info")),
+        ("size",Require(Q("eq",G(V("info"),"/size"),G(pinned,"/bytes")),G(V("info"),"/size"),
+            "admitted-encoded-depth-size-before-read")),
+        ("read",Call("read_resource",V("pin"))),
+        ("verified",Require(Both(Q("eq",G(V("read"),"/metadata/size"),V("size")),
+            Q("eq",{"op":"bytes.sha256","value":G(V("read"),"/bytes")},G(V("pin"),"/sha256"))),
+            G(V("read"),"/bytes"),"authorized-original-Character-depth-pin")),
+    ],Merge(view,R(nativeDepthInput=V("verified")))))}
     functions["hull.solve"]={"parameters":["request"],"body":L([
         ("sources",Require(Both(Q("ge",Len(G(V("request"),"/witnesses")),C(3)),
             Q("le",Len(G(V("request"),"/witnesses")),C(policy["maximumViews"])),
@@ -58,7 +81,12 @@ def hull_program(policy, witnesses, *, originals=None, population=False):
         ("maskIOAdmission",Require(Q("le",Fold(V("maskPins"),C(0),Z("add",V("acc"),G(V("item"),"/bytes"))),
             C(policy.get("originalMasks",{}).get("maximumAggregateEncodedBytes",0))),C(True),
             "aggregate-original-mask-byte-admission-before-reads")),
-        ("views",Map(V("maskPins"),Call("hull.read-mask",V("item")))),
+        ("depthPins",Map(V("signedViews"),Call("hull.depth-pin",V("item")))),
+        ("depthIOAdmission",Require(Q("le",Fold(V("depthPins"),C(0),Z("add",V("acc"),G(V("item"),"/bytes"))),
+            C(policy.get("originalDepth",{}).get("maximumAggregateEncodedBytes",0))),C(True),
+            "aggregate-original-depth-byte-admission-before-reads")),
+        ("views",Map(Range(C(0),Len(V("signedViews"))),Call("hull.read-depth",
+            Call("hull.read-mask",At(V("maskPins"),V("item"))),At(V("depthPins"),V("item"))))),
         ("appearancePolicy",Require(T(Q("eq",G(V("request"),"/inferAppearance",C(False)),C(True)),
             C("appearance" in policy),C(True)),C(True),"actual-enrolled-K01-depth-diffuse-policy")),
         ("texturePolicy",Require(T(Q("eq",G(V("request"),"/inferTexture",C(False)),C(True)),
@@ -218,6 +246,32 @@ def install_silhouette_hull(assembly, character, authorized):
                 fail("unscoped_character_hull","A registered mask requires exact signed original byte extent, hash, and revision")
             originals[root]={key:row[key] for key in required+optional+("encodedBytes",) if row.get(key) is not None}
         policy["originalMasks"]=limit
+    depth_originals={}
+    if source.get("originalDepth") is not None:
+        depth_policy=source["originalDepth"]
+        if not isinstance(depth_policy,dict) or depth_policy.get("schema")!="asterion.character-original-depth-policy/1" or "minimumFreeSpaceSeparationMetres" not in policy:
+            fail("invalid_character_hull","Direct first-hit depth needs exact original authority and a signed metric free-space tolerance")
+        assets=depth_policy.get("assets")
+        if not isinstance(assets,dict) or not assets or not set(assets)<=set(authorized):
+            fail("unscoped_character_hull","Each originally acquired metric depth PNG must belong to authorized evidence roots")
+        limit={}
+        for key in ("maximumEncodedBytesPerDepth","maximumAggregateEncodedBytes"):
+            value=depth_policy.get(key)
+            if type(value) is not int or not 0<value<=2**63-1:
+                fail("invalid_character_hull","Original PNG depth needs per-source and aggregate encoded read limits")
+            limit[key]=value
+        if limit["maximumEncodedBytesPerDepth"]>limit["maximumAggregateEncodedBytes"]:
+            fail("invalid_character_hull","A single first-hit depth read may not exceed aggregate resource admission")
+        for root,row in assets.items():
+            required=("namespace","revision","object","sha256")
+            optional=("lease","lease_epoch","generation","selector","binding")
+            if (not isinstance(row,dict) or any(not isinstance(row.get(key),str) or not row[key] for key in required)
+                or row["revision"]=="self" or not row["object"].startswith(row["namespace"]+":") or len(row["sha256"])!=64
+                or any(c not in "0123456789abcdef" for c in row["sha256"]) or type(row.get("encodedBytes")) is not int
+                or not 0<row["encodedBytes"]<=limit["maximumEncodedBytesPerDepth"]):
+                fail("unscoped_character_hull","First-hit depth requires the signed original resource, revision, exact length and SHA-256")
+            depth_originals[root]={key:row[key] for key in required+optional+("encodedBytes",) if row.get(key) is not None}
+        policy["originalDepth"]=limit
     if source.get("appearance") is not None:
         appearance=source["appearance"]
         if not isinstance(appearance,dict) or appearance.get("schema")!="asterion.character-depth-diffuse-policy/1":
@@ -352,7 +406,7 @@ def install_silhouette_hull(assembly, character, authorized):
         if type(combined) is not int or combined<=0 or combined>policy["maximumCells"]*maximum:
             fail("invalid_character_hull","Simultaneous Character reconstruction needs an aggregate cell bound")
         policy["maximumCombinedCells"]=combined
-        assembly.program("character.surface.infer-silhouette-components",hull_program(policy,witnesses,originals=originals,population=True),
+        assembly.program("character.surface.infer-silhouette-components",hull_program(policy,witnesses,originals=originals,depth_originals=depth_originals,population=True),
             ordinary_contract("character","surface-infer-silhouette-components",["request"],["state","components","comparison","canonicalMutation"]))
-    assembly.program("character.surface.infer-silhouette-hull",hull_program(policy,witnesses,originals=originals),
+    assembly.program("character.surface.infer-silhouette-hull",hull_program(policy,witnesses,originals=originals,depth_originals=depth_originals),
         ordinary_contract("character","surface-infer-silhouette-hull",["request"],["state","representation","diagnostics","canonicalMutation"]))

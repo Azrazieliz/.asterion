@@ -114,9 +114,9 @@ fn load_pixels<'a>(v:&Value,view:&View<'_>,settings:&Settings,semantic:Option<&s
             Interval::exact(depth[1]).sub(Interval::exact(depth[0])).hi>settings.observation_width{
             return Err("E_EVIDENCE: narrow calibrated metric first-hit interval and bounded linear RGB".into());
         }
-        if let Some(lower)=view.front_depth.as_ref().and_then(|row|row[y*view.width+x]){
-            if depth[1]<lower{return Err("E_EVIDENCE: registered diffuse interval contradicts the same capture's lower depth bound".into());}
-            depth[0]=depth[0].max(lower);
+        if let Some([lower,upper])=view.front_depth.as_ref().and_then(|field|field.metric_bounds(y*view.width+x)){
+            if depth[1]<lower||depth[0]>upper{return Err("E_EVIDENCE: registered diffuse first hit disagrees with the same capture's metric depth interval".into());}
+            depth[0]=depth[0].max(lower);depth[1]=depth[1].min(upper);
         }
         pixels.entry(y).or_default().push(Pixel{x,depth,rgb,semantic,nearest:None,other_lower:f64::INFINITY});
         last=Some((y,x));
@@ -408,7 +408,7 @@ mod tests{
             "extent":[20,20],"depthUnit":"m","calibrationSha256":calibration,"sourceMediaSha256":source_digest,
             "calibratedChannelUncertainty":0.001,"samples":samples}});
         let view=View{width:20,height:20,matrix:[[16.,0.,10.,x],[0.,16.,10.,0.],[0.,0.,1.,0.]],
-            integral:vec![],silhouette:vec![true;400],unknown:None,mask_provenance:Value::Null,front_depth:None,source:root,heldout:partition=="heldout"};
+            integral:vec![],silhouette:vec![true;400],unknown:None,mask_provenance:Value::Null,depth_provenance:Value::Null,front_depth:None,source:root,heldout:partition=="heldout"};
         (source,view)
     }
     #[test]

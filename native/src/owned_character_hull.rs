@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_character_appearance.rs"]mod appearance;
 #[path="owned_character_texture_preview.rs"]mod texture_preview;
 #[path="owned_character_mask.rs"]mod mask;
+#[path="owned_character_depth.rs"]mod depth;
 pub(crate) fn triangulate(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     triangulation::triangulate(request,policy,b,c)
 }
@@ -28,8 +29,17 @@ fn normal(a:Point)->Option<Point>{let n=a[0].hypot(a[1]).hypot(a[2]);(n.is_finit
 fn block(g:Grid,linear:usize)->Grid{[linear%g[0],linear/g[0]%g[1],linear/g[0]/g[1]]}
 fn index(g:Grid,p:Grid)->usize{(p[2]*g[1]+p[1])*g[0]+p[0]}
 
+enum DepthField{Lower(Vec<Option<f64>>),Registered(Vec<Option<[f64;2]>>)}
+impl DepthField{
+    fn metric_bounds(&self,pixel:usize)->Option<[f64;2]>{
+        match self{
+            Self::Lower(values)=>values[pixel].map(|lower|[lower,f64::INFINITY]),
+            Self::Registered(values)=>values[pixel],
+        }
+    }
+}
 struct View<'a>{width:usize,height:usize,matrix:Matrix,integral:Vec<u64>,silhouette:Vec<bool>,
-    unknown:Option<Vec<bool>>,mask_provenance:Value,front_depth:Option<Vec<Option<f64>>>,source:&'a str,heldout:bool}
+    unknown:Option<Vec<bool>>,mask_provenance:Value,depth_provenance:Value,front_depth:Option<DepthField>,source:&'a str,heldout:bool}
 impl View<'_>{
     fn area(&self,[x0,y0,x1,y1]:[usize;4])->u64{
         let pitch=self.width+1;
@@ -62,12 +72,12 @@ fn free_space(view:&View<'_>,bounds:[usize;4],distant:f64,margin:f64,b:&mut Budg
     let [x0,y0,x1,y1]=bounds;
     for y in y0..y1{
         b.charge(u64::try_from(x1-x0)?.checked_mul(4).ok_or("E_LIMIT: actual certified free-space comparison")?,c)?;
-        for observed in &depth[y*view.width+x0..y*view.width+x1]{
-            let Some(lower)=observed else{return Ok(false);};
+        for i in y*view.width+x0..y*view.width+x1{
+            let Some([lower,_])=depth.metric_bounds(i)else{return Ok(false);};
             // Every pixel intersected by the outward cell footprint must
             // independently establish empty space before its actual first hit.
             let roundoff=(lower.abs()+distant.abs())*(8.*f64::EPSILON)+8.*f64::MIN_POSITIVE;
-            if !(*lower-distant>margin+roundoff){return Ok(false);}
+            if !(lower-distant>margin+roundoff){return Ok(false);}
         }
     }
     Ok(true)
@@ -119,7 +129,7 @@ fn projection_box(view:&View<'_>,base:Point,cell:f64,near:f64,margin:f64)->Optio
     if x0<0.||y0<0.||x1>view.width as f64||y1>view.height as f64{return None;}
     Some(([x0 as usize,y0 as usize,x1 as usize,y1 as usize],maximum_depth))
 }
-fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,encoded_masks:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<View<'a>>{
+fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,encoded_masks:&mut usize,encoded_depth:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<View<'a>>{
     if v["schema"]!="asterion.character-calibrated-silhouette/1"||v["completeSilhouette"]!=true||
         v["pixelConvention"]!="top-left-pixel-cell"||v["units"]!="m"{return Err("E_TYPE: complete registered Character silhouette witness".into());}
     let source=v["evidenceRoot"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact silhouette source root")?;
@@ -162,7 +172,17 @@ fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,encoded_masks:&mut usize,b:&
     }
     let rows=values(&v["camera"],3)?;
     let matrix:Matrix=[tuple(&rows[0])?,tuple(&rows[1])?,tuple(&rows[2])?];
-    let front_depth=match v.get("frontDepth").filter(|row|!row.is_null()){
+    let mut depth_provenance=Value::Null;
+    let native_depth=!v["nativeDepth"].is_null();
+    if !native_depth&&!v["nativeDepthInput"].is_null(){return Err("E_EVIDENCE: unbound native depth bytes".into());}
+    let front_depth=if native_depth{
+        if ((0..3).map(|k|matrix[2][k].powi(2)).sum::<f64>()-1.).abs()>1e-8{
+            return Err("E_EVIDENCE: registered native depth must use the exact axial metric camera convention".into());
+        }
+        let observed=depth::acquire(v,&p["originalDepth"],width,height,encoded_depth,b,c)?;
+        depth_provenance=observed.receipt;
+        Some(DepthField::Registered(observed.intervals))
+    }else{match v.get("frontDepth").filter(|row|!row.is_null()){
         None=>None,
         Some(depth)=>{
             if depth["schema"]!="asterion.calibrated-front-depth/1"||depth["unit"]!="m"||
@@ -180,11 +200,11 @@ fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,encoded_masks:&mut usize,b:&
                 b.charge(u64::try_from(row.len())?.checked_mul(8).ok_or("E_LIMIT: registered depth work")?,c)?;
                 for v in row{observed.push(if v.is_null(){None}else{Some(positive(v)?)});}
             }
-            Some(observed)
+            Some(DepthField::Lower(observed))
         }
-    };
+    }};
     let heldout=match v["partition"].as_str(){Some("fit")=>false,Some("heldout")=>true,_=>return Err("E_EVIDENCE: explicit view partition".into())};
-    Ok(View{width,height,matrix,integral,silhouette,unknown,mask_provenance,front_depth,source,heldout})
+    Ok(View{width,height,matrix,integral,silhouette,unknown,mask_provenance,depth_provenance,front_depth,source,heldout})
 }
 fn unresolved(reason:&str,context:Value)->Value{
     json!({"state":"unresolved","reason":reason,"details":context,"canonicalMutation":false,"representation":null})
@@ -261,17 +281,22 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     if smallest_angle>1.||minimum_coverage>1.||maximum_overfill>1.{return Err("E_RANGE: silhouette verification policy".into());}
     let mut pixels=count(&policy["maximumEvidencePixels"])?;
     let mut encoded_masks=if policy["originalMasks"].is_null(){0}else{count(&policy["originalMasks"]["maximumAggregateEncodedBytes"])?};
-    let mut raw_mask_hashes=BTreeSet::new();
+    let mut encoded_depth=if policy["originalDepth"].is_null(){0}else{count(&policy["originalDepth"]["maximumAggregateEncodedBytes"])?};
+    let mut raw_mask_hashes=BTreeSet::new();let mut raw_depth_hashes=BTreeSet::new();
     let mut views=Vec::new();views.try_reserve_exact(raw.len())?;
     let mut roots=BTreeSet::new();let mut fit_captures=BTreeSet::new();let mut check_captures=BTreeSet::new();
     let mut fit_works=BTreeSet::new();let mut check_works=BTreeSet::new();
     for row in raw{
         b.charge(1,c)?;
         if row["frame"]!=frame||row["component"]!=component{return Err("E_SCOPE: actual registered Character frame and identity differ".into());}
-        let observed=view(row,policy,&mut pixels,&mut encoded_masks,b,c)?;
+        let observed=view(row,policy,&mut pixels,&mut encoded_masks,&mut encoded_depth,b,c)?;
         if let Some(hash)=row["nativeMask"]["sha256"].as_str(){
             b.reserve(256)?;
             if !raw_mask_hashes.insert(hash){return Err("E_EVIDENCE: identical actual PNG masks are not independent registered sources".into());}
+        }
+        if let Some(hash)=row["nativeDepth"]["sha256"].as_str(){
+            b.reserve(256)?;
+            if !raw_depth_hashes.insert(hash){return Err("E_EVIDENCE: identical actual depth originals are not independent views".into());}
         }
         if !roots.insert(observed.source){return Err("E_EVIDENCE: repeated actual silhouette bytes".into());}
         let (captures,works)=if observed.heldout{(&mut check_captures,&mut check_works)}else{(&mut fit_captures,&mut fit_works)};
@@ -403,11 +428,14 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
             &policy["appearance"]["texture"]["preview"],b,c)?}
     };
     let diffuse=if infer_color{first_hit}else{Value::Null};
-    b.reserve(u64::try_from(views.len())?.checked_mul(1536).and_then(|n|n.checked_add(4096))
+    b.reserve(u64::try_from(views.len())?.checked_mul(3072).and_then(|n|n.checked_add(4096))
         .ok_or("E_LIMIT: retained calibrated Character mask provenance")?)?;
     let originals=views.iter().filter(|v|!v.mask_provenance.is_null()).map(|v|json!({
         "evidenceRoot":v.source,"partition":if v.heldout{"heldout"}else{"fit"},"observation":v.mask_provenance})).collect::<Vec<_>>();
+    let depth_originals=views.iter().filter(|v|!v.depth_provenance.is_null()).map(|v|json!({
+        "evidenceRoot":v.source,"partition":if v.heldout{"heldout"}else{"fit"},"observation":v.depth_provenance})).collect::<Vec<_>>();
     Ok(json!({"state":"inferred-supported-envelope","canonicalMutation":false,"heldout":checks,"originalMaskObservations":originals,
+        "originalDepthObservations":depth_originals,
         "freeSpaceCarvedCells":free_carved,"representation":{"frame":frame,"units":"m","component":component,
             "vertices":qualified_mesh.then_some(vertices),"triangles":qualified_mesh.then_some(triangles),
             "cellMetres":cell,"origin":origin,"grid":grid,"possibleCells":occupied,
@@ -523,11 +551,11 @@ mod tests{
     #[test]
     fn metric_first_hit_carves_only_when_all_pixels_independently_prove_empty_space(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
-        let mut view=View{width:3,height:2,matrix:[[0.;4];3],integral:vec![],silhouette:vec![],unknown:None,mask_provenance:Value::Null,
-            front_depth:Some(vec![Some(5.),Some(6.),Some(7.),Some(5.),Some(6.),Some(7.)]),source:"actual-depth",heldout:false};
+        let mut view=View{width:3,height:2,matrix:[[0.;4];3],integral:vec![],silhouette:vec![],unknown:None,mask_provenance:Value::Null,depth_provenance:Value::Null,
+            front_depth:Some(DepthField::Lower(vec![Some(5.),Some(6.),Some(7.),Some(5.),Some(6.),Some(7.)])),source:"actual-depth",heldout:false};
         assert!(free_space(&view,[0,0,3,2],4.,0.1,&mut b,&c).unwrap());
         assert!(!free_space(&view,[0,0,3,2],4.95,0.1,&mut b,&c).unwrap());
-        view.front_depth.as_mut().unwrap()[4]=None;
+        if let Some(DepthField::Lower(rows))=&mut view.front_depth{rows[4]=None;}
         assert!(!free_space(&view,[0,0,3,2],4.,0.1,&mut b,&c).unwrap());
     }
 
@@ -552,8 +580,8 @@ mod tests{
                 "frame":"part","component":"coat","extent":[3,1],"pixelConvention":"top-left-pixel-cell","mime":"image/png",
                 "layout":"rgba-alpha","classification":[8,247],"sourceRoot":"raw-authorized-mask","sha256":digest,"encodedBytes":bytes.len()},
             "nativeMaskInput":{"nativeBytes":bytes}});
-        let mut pixels=64;let mut encoded=1024;
-        let observed=view(&witness,&policy,&mut pixels,&mut encoded,&mut b,&cancel).unwrap();
+        let mut pixels=64;let mut encoded=1024;let mut depth=0;
+        let observed=view(&witness,&policy,&mut pixels,&mut encoded,&mut depth,&mut b,&cancel).unwrap();
         assert_eq!(observed.silhouette,vec![false,false,true]);
         assert_eq!(observed.area([0,0,1,1]),0); // carves only independently registered background
         assert_eq!(observed.area([1,0,2,1]),1); // uncertain pixel can retain potential volume
@@ -562,8 +590,43 @@ mod tests{
         assert_eq!(observed.mask_provenance["sourceRoot"],"raw-authorized-mask");
         drop(observed);
         witness["nativeMaskInput"]["nativeBytes"][0]=json!(0);
-        let mut pixels=64;let mut encoded=1024;
-        assert!(view(&witness,&policy,&mut pixels,&mut encoded,&mut b,&cancel).is_err());
+        let mut pixels=64;let mut encoded=1024;let mut depth=0;
+        assert!(view(&witness,&policy,&mut pixels,&mut encoded,&mut depth,&mut b,&cancel).is_err());
+    }
+
+
+    #[test]
+    fn exact_sixteen_bit_depth_carves_only_full_footprints_strictly_before_measured_first_hit(){
+        use image::ImageEncoder;
+        use sha2::{Digest,Sha256};
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let mut bytes=Vec::new();
+        let pixels=[2500u16,0,3500].into_iter().flat_map(u16::to_ne_bytes).collect::<Vec<_>>();
+        image::codecs::png::PngEncoder::new(&mut bytes).write_image(&pixels,3,1,image::ExtendedColorType::L16).unwrap();
+        let digest=format!("{:x}",Sha256::digest(&bytes));
+        let policy=json!({"maximumRunsPerView":8,"originalDepth":{"maximumEncodedBytesPerDepth":1024,"maximumAggregateEncodedBytes":1024}});
+        let mut witness=json!({"schema":"asterion.character-calibrated-silhouette/1","completeSilhouette":true,"pixelConvention":"top-left-pixel-cell",
+            "evidenceRoot":"capture-root","units":"m","frame":"part","component":"coat","extent":[3,1],"spans":[[0,0,3]],
+            "camera":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]],"partition":"heldout",
+            "nativeDepth":{"schema":"asterion.character-calibrated-original-depth/1","captureRoot":"capture-root",
+                "frame":"part","component":"coat","extent":[3,1],"pixelConvention":"top-left-pixel-cell","mime":"image/png",
+                "kind":"first-visible-axial-depth-rounded","units":"m","metresPerCode":0.001,"offsetMetres":0.,
+                "maximumAbsoluteErrorMetres":0.01,"invalidCodes":[0],"sourceRoot":"raw-authorized-depth","sha256":digest,"encodedBytes":bytes.len()},
+            "nativeDepthInput":{"nativeBytes":bytes}});
+        let mut pixels=64;let mut masks=0;let mut raw_depth=1024;
+        let observed=view(&witness,&policy,&mut pixels,&mut masks,&mut raw_depth,&mut b,&cancel).unwrap();
+        let depth=observed.front_depth.as_ref().unwrap();
+        let range=depth.metric_bounds(0).unwrap();
+        assert!(range[0]<2.49&&range[1]>=2.51);
+        assert!(depth.metric_bounds(1).is_none());
+        assert!(free_space(&observed,[0,0,1,1],2.35,0.1,&mut b,&cancel).unwrap());
+        assert!(!free_space(&observed,[0,0,1,1],2.4,0.1,&mut b,&cancel).unwrap());
+        assert!(!free_space(&observed,[0,0,2,1],2.35,0.1,&mut b,&cancel).unwrap());
+        assert_eq!(observed.depth_provenance["sourceRoot"],"raw-authorized-depth");
+        drop(observed);
+        witness["nativeDepth"]["maximumAbsoluteErrorMetres"]=json!(0.0001);
+        let mut pixels=64;let mut masks=0;let mut raw_depth=1024;
+        assert!(view(&witness,&policy,&mut pixels,&mut masks,&mut raw_depth,&mut b,&cancel).is_err());
     }
 
 }

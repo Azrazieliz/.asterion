@@ -14,7 +14,7 @@ fn bytes<'a>(value:&'a Value)->Result<&'a [Value]>{
 }
 fn positive_size(v:&Value)->Result<usize>{let n=count(v)?;if n==0{Err("E_LIMIT: actual positive Character mask source extent".into())}else{Ok(n)}}
 
-fn admitted_png(raw:&[u8],layout:&str,b:&mut Budget,c:&AtomicBool)->Result<()>{
+pub(super) fn admitted_png(raw:&[u8],bit_depth:u8,allowed_color_types:&[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
     if !raw.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("E_TYPE: signed Character masks use an actual native PNG resource".into());}
     let mut at=8usize;let mut admitted_header=false;let mut ended=false;let mut image_data=false;
     while at<raw.len(){
@@ -28,11 +28,8 @@ fn admitted_png(raw:&[u8],layout:&str,b:&mut Budget,c:&AtomicBool)->Result<()>{
         match chunk{
             b"IHDR"=>{
                 let data=&raw[end..end+n];
-                if admitted_header||data.len()!=13||data[8]!=8{
-                    return Err("E_TYPE: admitted registered Character mask is one exact 8-bit image".into());}
-                if (layout=="rgba-alpha"&&!matches!(data[9],4|6))||
-                    (layout=="opaque-luma"&&!matches!(data[9],0|2|4|6)){
-                    return Err("E_TYPE: signed Character mask sample layout does not match the actual PNG".into());}
+                if admitted_header||data.len()!=13||data[8]!=bit_depth||!allowed_color_types.contains(&data[9]){
+                    return Err("E_TYPE: signed Character raster sample encoding does not match the actual PNG".into());}
                 admitted_header=true;
             }
             b"IDAT"=>image_data=true,
@@ -80,7 +77,8 @@ pub(super) fn acquire(view:&Value,policy:&Value,width:usize,height:usize,aggrega
         digest.update(&input[at..]);
     }
     if format!("{:x}",digest.finalize())!=expected{return Err("E_EVIDENCE: signed Character original mask bytes differ from their exact hash".into());}
-    admitted_png(&input,layout,b,c)?;
+    let allowed:&[u8]=if layout=="rgba-alpha"{&[4,6]}else{&[0,2,4,6]};
+    admitted_png(&input,8,allowed,b,c)?;
     let image=crate::owned_video::decode_image(&input,image::ImageFormat::Png,pixels,pixels,
         Some((u32::try_from(width)?,u32::try_from(height)?)),b,c)?;
     let memory=u64::try_from(pixels)?.checked_mul(2).and_then(|n|n.checked_add(1536))

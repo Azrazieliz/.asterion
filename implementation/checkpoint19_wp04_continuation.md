@@ -844,6 +844,13 @@ continuation. No other branch is merged or changed.
   prior evidence. Older unindexed compositions fail closed; standalone
   periodic synthesis remains a separate evidence dependency. Fixtures authored.
 
+- K01 now acquires exact signed registered 16-bit depth PNG resources
+  natively. Actual native codes, declared no-return states and outward
+  metric calibration/quantization intervals are preserved. Only proven
+  depth over the whole projected footprint may carve, and independent
+  registered depth can veto geometry or conflicting appearance capture.
+  See `native/src/owned_character_depth.rs`; fixture source not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
