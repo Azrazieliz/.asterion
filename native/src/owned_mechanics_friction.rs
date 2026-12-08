@@ -18,7 +18,7 @@ fn dot_binding(value:&Value,basis:&[Value],displacement:&[Value],b:&mut Budget,c
         if !same(&pair[0],&basis[axis],b,c)?||!same(&pair[1],&displacement[axis],b,c)?{return Ok(false);}}
     Ok(true)
 }
-fn basis(source:&Value,normal:&Value,state:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+pub(super) fn basis(source:&Value,normal:&Value,state:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<f64>{
     // The full displacement and basis are actual source terms, not a string
     // claiming orthogonality. Binding the equations to them prevents a normal
     // or tangent expression from being silently substituted in the solve.

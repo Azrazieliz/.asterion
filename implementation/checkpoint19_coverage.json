@@ -21400,6 +21400,7 @@
       "native/src/owned_mechanics_initial_impact.rs",
       "native/src/owned_mechanics_impact_lcp.rs",
       "native/src/owned_mechanics_affine_impact.rs",
+      "native/src/owned_mechanics_impact_friction.rs",
       "native/src/owned_codec_mechanical_glb.rs",
       "native/src/owned_codec_mechanical_normals.rs"
     ],

@@ -2356,6 +2356,14 @@ continuation. No other branch is merged or changed.
   Non-affine, forced and simultaneous event discovery, frictional jumps,
   exact terminal knots and periodic impacts remain separate source limits.
 
+- E04 also admits a separately signed single Coulomb impulse at an
+  authored exact boundary when actual normal and tangent inertia decouple
+  and the tangent plane is locally isotropic. It solves stick or slip from
+  the retained material velocity, applies its own momentum jump, then
+  independently verifies the two material rates, cone, stationarity,
+  restitution, total momentum and dissipated work. Anisotropic, coupled
+  normal/tangent and simultaneous frictional impulses remain unadmitted.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

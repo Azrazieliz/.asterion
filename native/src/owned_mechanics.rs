@@ -20,6 +20,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_spatial_events.rs"]mod spatial_events;
 #[path="owned_mechanics_force_window.rs"]mod force_window;
 #[path="owned_mechanics_initial_impact.rs"]mod initial_impact;
+#[path="owned_mechanics_impact_friction.rs"]mod impact_friction;
 #[path="owned_mechanics_affine_impact.rs"]mod affine_impact;
 
 fn real(value:&Value)->Result<f64>{let number=value.as_f64().filter(|x|x.is_finite()).ok_or("E_TYPE: finite actual mechanical scalar")?;

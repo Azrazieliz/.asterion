@@ -56,7 +56,7 @@ fn anchor(row:&Value)->Result<[f64;3]>{
 }
 #[path="owned_mechanics_impact_lcp.rs"]mod complementarity;
 
-fn bind_contact<'a>(inputs:&'a Value,id:&str,original:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)
+fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<(&'a Value,&'a Value,expression::SparseGradient)>{
         let constraints=inputs["constraints"].as_array().ok_or("E_BINDING: actual impact constraint catalog")?;
         let mut candidate=None;
@@ -68,8 +68,12 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,original:expression::State<'_>,prog
         }
         let constraint=candidate.ok_or("E_BINDING: exact source impact relation not found")?;
         let geometry=&inputs["collisionGeometry"];
-        if constraint["friction"]["coefficient"]!=0.||!friction::independently_admits_boundary(constraint,geometry,b,c)?{
-            return Err("E_SCOPE: actual authored initial impact requires a frictionless rigid independent triangle-pair law".into());
+        let coefficient=real(&constraint["friction"]["coefficient"])?;
+        if (coulomb&&coefficient<=0.)||(!coulomb&&coefficient!=0.){
+            return Err("E_SCOPE: actual material friction contradicts the signed impact law".into());
+        }
+        if !friction::independently_admits_boundary(constraint,geometry,b,c)?{
+            return Err("E_SCOPE: actual authored impact requires its own independently verified rigid triangle-pair law".into());
         }
         let binding=&constraint["friction"]["geometryBinding"];
         if binding["first"]["component"]==binding["second"]["component"]{
@@ -88,15 +92,16 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,original:expression::State<'_>,prog
         if gap!=0.||gradient.coordinates.is_empty()||!gradient.velocity.is_empty(){
             return Err("E_EVIDENCE: initial contact equation has no active velocity-independent normal".into());
         }
-    Ok((equation,binding,gradient))
+    Ok((constraint,binding,gradient))
 }
-struct Contact<'a>{id:&'a str,restitution:f64,equation:&'a Value,binding:&'a Value,gradient:expression::SparseGradient,
+struct Contact<'a>{id:&'a str,restitution:f64,equation:&'a Value,constraint:&'a Value,binding:&'a Value,gradient:expression::SparseGradient,
     direction:Vec<(usize,f64)>,inverse_mass:f64,rate:f64}
 
 pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<f64>,Value)>>{
     let Some(law)=optional(inputs,"initialContactImpact")else{return Ok(None);};
     let result=b.with_live_scope(|b|->Result<_>{
-        let single=law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
+        let coulomb=law["schema"]=="asterion.native-initial-coulomb-contact-impact/1";
+        let single=coulomb||law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
         let simultaneous=law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
         let momentum_tolerance=real(&law["maximumMomentumResidualNewtonSeconds"])?;
         let speed_tolerance=real(&law["maximumNormalSpeedResidualMetresPerSecond"])?;
@@ -130,7 +135,8 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             if !ids.insert(id)||!(0.0..=1.0).contains(&restitution)||simultaneous&&request.as_object().is_none_or(|v|v.len()!=2){
                 return Err("E_SCOPE: unique actual enrolled coefficient for every initial impact".into());
             }
-            let (equation,binding,gradient)=bind_contact(inputs,id,original,program,b,c)?;
+            let (constraint,binding,gradient)=bind_contact(inputs,id,coulomb,original,program,b,c)?;
+            let equation=&constraint["expression"];
             fn pair(v:&Value)->Result<(&str,usize)>{
                 Ok((v["component"].as_str().ok_or("E_BINDING: actual impact material component")?,size(&v["triangle"])?))
             }
@@ -143,7 +149,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             let mut rate=gradient.time;
             for (i,g) in &gradient.coordinates{b.charge(8,c)?;rate+=*g*velocity[*i];}
             if !rate.is_finite(){return Err("E_EVIDENCE: initial normal speed is unresolved".into());}
-            verified.push(Contact{id,restitution,equation,binding,gradient,direction,inverse_mass,rate});
+            verified.push(Contact{id,restitution,equation,constraint,binding,gradient,direction,inverse_mass,rate});
         }
         if !verified.iter().any(|row|row.rate<0.){
             return Err("E_EVIDENCE: an initial impact requires actual approaching material motion".into());
@@ -170,6 +176,11 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         for (contact,&lambda) in verified.iter().zip(&impulses){
             for &(i,v) in &contact.direction{b.charge(16,c)?;after[i]+=lambda*v;}
         }
+        let tangential=if coulomb{
+            let normal=&verified[0];
+            Some(super::impact_friction::apply(normal.constraint,&normal.gradient,&normal.direction,
+                [impulses[0],normal.inverse_mass],original,&mut after,&metric,program,b,c)?)
+        }else{None};
         if after.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual velocity after impact is not finite".into());}
         let position_at=|i|position.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual independent impact coordinates".into());
         let before_at=|i|velocity.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual pre-impact speed".into());
@@ -193,6 +204,10 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
                 "normalSpeedResidual":[velocity_residual.low,velocity_residual.high],
                 "actualTrianglePair":{"first":row.binding["first"],"second":row.binding["second"]}}));
         }
+        let tangent_receipt=if let Some(tangent)=&tangential{
+            let (work,receipt)=tangent.observe(&before_phase,&after_phase,[speed_tolerance,momentum_tolerance],program,b,c)?;
+            dissipated=dissipated.add(work);receipt
+        }else{Value::Null};
         let work_slack=speed_tolerance*impulses.iter().sum::<f64>();
         if !closing_proved||!work_slack.is_finite()||!dissipated.defined||dissipated.high>work_slack{
             return Err("E_EVIDENCE: material-relative impact work or approaching material motion was not independently admissible".into());
@@ -209,6 +224,10 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
                 let (_,partial)=interval::evaluate_with_coordinate_partial(row.equation,&before_phase,i,program,b,c)?;
                 expected=expected.add(exact(lambda).mul(partial));
             }
+            if let Some(tangent)=&tangential{for axis in 0..2{
+                let (_,partial)=interval::evaluate_with_coordinate_partial(tangent.equations[axis],&before_phase,i,program,b,c)?;
+                expected=expected.add(exact(tangent.impulse[axis]).mul(partial));
+            }}
             let residual=exact(after_momentum[i]).sub(exact(before_momentum[i])).sub(expected);
             if !residual.defined||residual.low< -momentum_tolerance||residual.high>momentum_tolerance{
                 return Err("E_EVIDENCE: actual momentum jump does not match all independently signed normal wrenches".into());
@@ -221,7 +240,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             ("originalVelocity",json!(velocity)),("actualPostImpactVelocity",json!(after)),
             ("maximumMomentumResidualNewtonSeconds",json!(maximum)),("materialRelativeWorkBoundsJoules",json!([dissipated.low,dissipated.high])),
             ("exactOriginalFiniteSheetContact",json!(true)),("trajectoryStartsWithPostImpactState",json!(true)),
-            ("solverMultipliersUsed",json!(false)),("pinnedSupportMomentumIndependentlyInferred",json!(false))]{
+            ("coulombTangentialImpulse",tangent_receipt),("solverMultipliersUsed",json!(false)),("pinnedSupportMomentumIndependentlyInferred",json!(false))]{
             output.insert(key.into(),value);
         }
         Ok((after,receipt))
@@ -234,10 +253,14 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
 #[cfg(test)]
 mod fixtures{
     use super::*;
-    fn restitution_fixture()->(Value,Value){
+    fn restitution_fixture(coulomb:bool)->(Value,Value){
         let expr=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let constant=|v:f64|json!({"op":"constant","value":v});
-        let a=[[0.,0.,1.],[2.,0.,1.],[0.,2.,1.]].map(|p|[constant(p[0]),constant(p[1]),json!({"op":"coordinate","index":0})]);
+        let a=[[0.,0.,1.],[2.,0.,1.],[0.,2.,1.]].map(|p|{
+            let point=|axis:usize|if coulomb{expr("add",vec![constant(p[axis]),json!({"op":"coordinate","index":axis+1})])}
+                else{constant(p[axis])};
+            [point(0),point(1),json!({"op":"coordinate","index":0})]
+        });
         let z=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(|p|p.map(constant));
         let weights=[0.25,0.25,0.5];
         let anchor=|face:&[[Value;3];3],k:usize|expr("add",(0..3).map(|i|expr("mul",vec![constant(weights[i]),face[i][k].clone()])).collect());
@@ -271,7 +294,7 @@ mod fixtures{
         let law=&mut inputs["constraints"][0]["friction"];
         law["basisVectors"]=json!(tangent);law["expressions"]=json!(equations);
         for (key,value) in [("basis",json!("orthonormal-material-displacement")),("unit",json!("m")),
-            ("compliance",json!(0.)),("residualScale",json!(1.)),("multiplierScale",json!(1.))]{law[key]=value;}
+            ("frame",json!("world-contact-tangents")),("compliance",json!(0.)),("residualScale",json!(1.)),("multiplierScale",json!(1.))]{law[key]=value;}
         inputs["constraints"][0]["residualScale"]=json!(1.);
         for (index,vertex) in inputs["collisionGeometry"]["vertices"].as_array_mut().unwrap().iter_mut().enumerate(){
             vertex["id"]=json!(format!("vertex-{index}"));
@@ -285,12 +308,18 @@ mod fixtures{
             "continuous":{"maximumIntervals":128,"maximumDepth":12,"minimumParameterWidth":0.0001,"scaledTolerance":1e-8},
             "collision":{"allowBoundSurfaceContact":true,"maximumIntervals":128,"maximumDepth":12,"minimumParameterWidth":0.0001,
                 "maximumVertices":16,"maximumTriangles":8,"leafTriangles":2,"maximumPairs":32,"maximumCoverageCells":64}});
+        if coulomb{
+            inputs["coordinateUnits"]=json!(["m","m","m"]);inputs["forceUnits"]=json!(["N","N","N"]);
+            inputs["inverseMass"]["diagonal"]=json!([0.5,0.5,0.5]);
+            inputs["initialContactImpact"]["schema"]=json!("asterion.native-initial-coulomb-contact-impact/1");
+            inputs["constraints"][0]["friction"]["coefficient"]=json!(0.25);
+        }
         (inputs,program)
     }
     #[test]
     fn exact_original_triangle_contact_resolves_actual_restitution_and_rejects_receding_motion(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
-        let (mut inputs,program)=restitution_fixture();
+        let (mut inputs,program)=restitution_fixture(false);
         let (after,proof)=apply(&inputs,&program,&[1.],&[-2.],&mut b,&c).unwrap().unwrap();
         assert_eq!(after,vec![1.]);
         assert_eq!(proof["impulseNewtonSeconds"],6.);
@@ -304,7 +333,7 @@ mod fixtures{
     #[test]
     fn automatic_law_inserts_actual_exact_contact_inside_one_source_step(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
-        let (mut inputs,program)=restitution_fixture();
+        let (mut inputs,program)=restitution_fixture(false);
         let law=inputs.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
         inputs["discoverContactImpact"]=law;
         inputs["state"]=json!({"coordinates":[2.],"velocity":[-2.],"multipliers":[]});
@@ -321,6 +350,24 @@ mod fixtures{
         assert!(segments.iter().all(|f|f["continuousVerification"]["state"]=="proved"));
         inputs["forces"][0]=json!(0.125);
         assert!(super::super::execute(&program,&inputs,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn actual_isotropic_coulomb_impact_observes_stick_slide_and_rejects_a_wrong_frame(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<27);
+        let (mut inputs,program)=restitution_fixture(true);
+        let (sliding,receipt)=apply(&inputs,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).unwrap().unwrap();
+        assert_eq!(sliding,vec![1.,0.25,0.]);
+        let proof=&receipt["coulombTangentialImpulse"];
+        assert_eq!(proof["kind"],"sliding");
+        assert_eq!(proof["actualTangentImpulseNewtonSeconds"],json!([-1.5,0.]));
+        let (sticking,receipt)=apply(&inputs,&program,&[1.,0.,0.],&[-2.,0.25,0.],&mut b,&c).unwrap().unwrap();
+        assert_eq!(sticking,vec![1.,0.,0.]);
+        assert_eq!(receipt["coulombTangentialImpulse"]["kind"],"sticking");
+        let mut anisotropic=inputs.clone();anisotropic["inverseMass"]["diagonal"][2]=json!(0.75);
+        assert!(apply(&anisotropic,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).is_err());
+        inputs["constraints"][0]["friction"]["basisVectors"][0][0]["value"]=json!(0.5);
+        assert!(apply(&inputs,&program,&[1.,0.,0.],&[-2.,1.,0.],&mut b,&c).is_err());
     }
 
 }
