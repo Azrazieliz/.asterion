@@ -106,6 +106,9 @@ def mechanical_schema(limits):
         "maximumPeriodicDyeDifference":positive,"maximumPeriodicSurfaceSpeedDifferenceMetresPerSecond":positive,
         "accelerationMetresPerSecondSquared":arr(number,limits["steps"],1),
         "coordinateTargets":arr(object_schema({"cell":integer_,"coordinate":integer_,"bedLevelMetres":number}),limits["coordinates"],1)})
+    liquid_palette=arr({**nonnegative,"maximum":1},3,3)
+    schema["properties"]["liquidChannel"]["properties"]["dyeMaterialTargets"]=arr(object_schema({
+        "cell":integer_,"material":integer_,"clearLinearRGB":liquid_palette,"fullLinearRGB":liquid_palette}),limits["coordinates"])
     impact_contact={"constraint":label,"restitution":{**nonnegative,"maximum":1}}
     impact_admission={"maximumMomentumResidualNewtonSeconds":positive,"maximumNormalSpeedResidualMetresPerSecond":positive}
     schema["properties"]["initialContactImpact"]={"oneOf":[
@@ -334,7 +337,15 @@ def realization_functions(namespace,plan,entries):
         branch(compare("eq",var("impulse"),const(None)),var("original"),
             merge(var("original"),record(outgoingVelocity=get(var("impulse"),"/actualPostImpactVelocity")))))
     states=concat(array(actual_initial),map_(range_(length(frames)),"i",outgoing))
-    functions["motion.timeline"] = function(["scene","motion","solved","sources","materials"],bind([("states",states),("timeline",merge(record(
+    functions["motion.timeline"] = function(["scene","motion","solved","sources","materials"],bind([
+        ("states",states),
+        ("liquidDye",get(var("solved"),"/solution/conservation/dyeMaterialChannels",None)),
+        ("effectiveMaterials",branch(compare("eq",var("liquidDye"),const(None)),var("materials"),
+            branch(compare("eq",var("materials"),const(None)),var("liquidDye"),
+                require(compare("eq",get(var("materials"),"/times"),get(var("liquidDye"),"/times")),
+                    merge(var("materials"),record(channels=concat(get(var("materials"),"/channels"),get(var("liquidDye"),"/channels")))),
+                    "conserved-dye-and-other-materials-share-the-actual-independent-clock")))),
+        ("timeline",merge(record(
         duration=get(motion,"/duration"),times=concat(array(const({"numerator":0,"denominator":1})),map_(get(var("solved"),"/frames"),"frame",
             get(var("frame"),"/integration/sourceClock/end"))),
         units=const({"position":"m","time":"s","rotation":"unit-quaternion-xyzw"}),timeUnit=const("s"),encoding=const("rational"),channels=const([]),cloth=const([]),periodic=get(motion,"/periodic"),
@@ -346,7 +357,7 @@ def realization_functions(namespace,plan,entries):
                 originalDiscoveryWindow=get(var("frame"),"/integration/affineDiscoveryOriginalWindow",None)))),
         sourcePins=var("sources"),closure=get(var("solved"),"/solution"),duplicateEndpointFrame=const(False),initialContactImpact=source_impact,
         physicalModelValidity=const("requires-independent-evidence"),appearanceClosure=const("requires-independent-verification")),
-        branch(compare("eq",var("materials"),const(None)),const({}),record(materialChannels=var("materials"))))),
+        branch(compare("eq",var("effectiveMaterials"),const(None)),const({}),record(materialChannels=var("effectiveMaterials"))))),
         ("proof_binding",{"op":"geometry.bind-render-trajectory","timeline":var("timeline"),"verified":get(var("solved"),"/frames"),
             "geometry":get(var("solved"),"/collisionGeometry")})],
         merge(scene,record(timeline=merge(var("timeline"),record(coordinateProofBinding=var("proof_binding")))))))

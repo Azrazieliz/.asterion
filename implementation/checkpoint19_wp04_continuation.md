@@ -2461,7 +2461,9 @@ continuation. No other branch is merged or changed.
   pass the real independent swept-geometry gate before native or GLB
   rendering. This covers an owned uniform reflecting/periodic shallow
   channel, not dry-bed evolution, arbitrary fluid-solid dynamics, or
-  general three-dimensional liquids. Staged render consumes the checked
+  general three-dimensional liquids. An optional owned material map now
+  shows the same transported tracer in actual native linear RGB channels
+  and conventional material exports, using the exact verified scene clock. Staged render consumes the checked
   bounded solver output; the channel solve itself is currently atomic.
 
 ## Open entry points

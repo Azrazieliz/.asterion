@@ -110,6 +110,35 @@ fn integrate(initial:&[State],clock:&[Value],program:&Value,config:&Value,b:&mut
     }
     Ok((frames,water,worst,stepped))
 }
+fn dye_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let Some(targets)=config.get("dyeMaterialTargets")else{return Ok(Value::Null)};
+    let targets=targets.as_array().filter(|v|v.len()<=4096).ok_or("E_LIMIT: actual liquid dye material slots")?;
+    if targets.is_empty(){return Ok(Value::Null);}
+    let component=config["component"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: actual liquid dye surface")?;
+    let palette=|row:&Value|->Result<[f64;3]>{
+        let colors=read(row)?;
+        if colors.iter().any(|v|!(0. ..=1.).contains(v)){return Err("E_RANGE: actual linear liquid dye color".into());}
+        Ok(colors)
+    };
+    let mut used=std::collections::BTreeSet::new();let mut rows=Vec::new();
+    for target in targets{
+        b.charge(64,c)?;
+        let cell=size(&target["cell"])?;let material=size(&target["material"])?;
+        if !used.insert(material){return Err("E_BINDING: exclusive actual liquid dye authority per material slot".into());}
+        let clear=palette(&target["clearLinearRGB"])?;let dye=palette(&target["fullLinearRGB"])?;
+        let color=|state:&Value|->Result<Value>{
+            let [h,_,density]=read(state.as_array().and_then(|v|v.get(cell)).ok_or("E_BINDING: actual native liquid tracer cell")?)?;
+            let fraction=density/h;
+            if !(0. ..=1.).contains(&fraction){return Err("E_EVIDENCE: actual advected dye fraction".into());}
+            Ok(json!(std::array::from_fn::<_,3,_>(|k|clear[k]*(1.-fraction)+dye[k]*fraction)))
+        };
+        b.reserve(bytes(clock.len(),256)?.checked_add(2048).ok_or("E_LIMIT: native retained liquid tracer appearance keys")?)?;
+        let mut colors=vec![color(initial)?];
+        for frame in frames{b.charge(32,c)?;colors.push(color(&frame["state"])?);}
+        rows.push(json!({"component":component,"material":material,"property":"base-color-linear-rgb","interpolation":"linear","values":colors}));
+    }
+    Ok(json!({"schema":"asterion.native-material-timeline/1","times":clock,"channels":rows}))
+}
 pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let config=&input["channel"];
     if config["schema"]!="asterion.native-conserved-shallow-liquid-channel/1"{
@@ -168,7 +197,8 @@ pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     let initial_state=json!(initial);
     let initial_targets=values(&initial_state,b)?;
     for frame in &mut frames{frame["targets"]=values(&frame["state"],b)?;}
-    Ok(json!({"state":"native-conserved-channel-dynamics","initialState":initial_state,
+    let dye=dye_material_channels(config,&initial_state,&frames,clock,b,c)?;
+    Ok(json!({"state":"native-conserved-channel-dynamics","initialState":initial_state,"dyeMaterialChannels":dye,
         "initialTargets":initial_targets,"frames":frames,"exactSourceClock":clock,
         "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":error,
         "closureRequired":periodic,"verifiedSubsteps":steps,"wetOnly":true,"geometryMutated":false}))
@@ -276,10 +306,16 @@ mod future_liquid_source_fixtures{
             "gravityMetresPerSecondSquared":9.81,"linearDragPerSecond":0.,"maximumVolumeResidualCubicMetres":1e-8,
             "maximumTracerResidualCubicMetres":1e-8,"courantLimit":0.4,"accelerationMetresPerSecondSquared":[0.]});
         let before=[[0.2,0.,0.1],[0.16,0.,0.05],[0.1,0.,0.]];
-        let (_,after,residual,steps)=integrate(&before,&[a,z],&json!({"fluid":{"maximumSubsteps":32}}),
+        let clock=[a,z];
+        let (frames,after,residual,steps)=integrate(&before,&clock,&json!({"fluid":{"maximumSubsteps":32}}),
             &config,&mut b,&c).unwrap();
         assert!(steps>0&&after[0][0]<before[0][0]&&after[2][2]>0.);
         assert!(residual.into_iter().all(|v|v<1e-8));
+        let palette=json!({"component":"water","dyeMaterialTargets":[{"cell":2,"material":0,
+            "clearLinearRGB":[0.,0.,0.],"fullLinearRGB":[0.,0.,1.]}]});
+        let effect=dye_material_channels(&palette,&json!(before),&frames,&clock,&mut b,&c).unwrap();
+        assert_eq!(effect["channels"][0]["values"][0],json!([0.,0.,0.]));
+        assert!(effect["channels"][0]["values"][1][2].as_f64().unwrap()>0.);
         assert!(interface([0.,0.,0.],before[1],9.81,0.001).is_err());
     }
 }
