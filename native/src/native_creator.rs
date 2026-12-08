@@ -86,6 +86,9 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "targetFile":state["targetFile"],"previewAvailable":!published&&state["candidate"]["state"]=="private_unpublished_candidate"&&state["candidate"]["profile"]!="K07","inspection":if state["targetFile"]["hostView"]==true{"registered"}else{"unregistered"},
         "completedTasks":state["observations"].as_array().map(Vec::len).unwrap_or(0),"verification":state["reviewSummary"],
         "uncertainty":state["native"]["uncertainty"],"successor":state["successorSummary"],"pending":state["pending"],"operationalMemory":state["experienceStatus"],
+        "mechanismDiscovery":{"state":state["mechanismSearch"]["state"],"mechanismCount":state["mechanismSearch"]["mechanismCount"],
+            "completedMechanisms":state["mechanismSearch"]["entries"].as_object().map(|rows|rows.values().filter(|row|row["checkpoint"]["state"]=="ready").count()).unwrap_or(0),
+            "latestReceipt":state["discoveryReceipt"]},
         "status":if published&&state["retainedCandidate"]==true{"independently_readmitted_unchanged_file"}else if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
     if !draining&&state["phase"]=="complete"&&state["targetFile"]["hostView"]==true{result["outputs"]=json!([state["targetFile"]]);}
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
@@ -293,9 +296,11 @@ impl NativeSession{
         if state["planDigest"]!=digest||state["plan"]!=plan{return Err("E_STALE: actual independent frozen construction plan changed".into());}
         match operative::field(state,"phase")?{
             "retained"=>{self.creator_prepare_retained(configuration,state,b,cancel)?;},
-            "construction"=>{self.creator_source(work,configuration,state,b,cancel)?;state["phase"]=json!(if state["native"].is_object(){"materialization"}else{"fitting"});},
+            "construction"=>{self.creator_source(work,configuration,state,b,cancel)?;
+                if state["phase"]!="rejected"{state["phase"]=json!(if state["native"].is_object(){"materialization"}else{"fitting"});}},
             "fitting"=>{self.creator_fit(configuration,state,b,cancel)?;},
-            "assembly"=>{self.creator_source(work,configuration,state,b,cancel)?;state["phase"]=json!("materialization");},
+            "assembly"=>{self.creator_source(work,configuration,state,b,cancel)?;
+                if state["native"].is_object()&&state["phase"]!="rejected"{state["phase"]=json!("materialization");}},
             "materialization"=>{self.creator_materialize(work,configuration,state,b,cancel)?;state["phase"]=json!("inspection");},
             "inspection"=>{self.creator_inspect(configuration,state,b,cancel)?;},
             "verification"=>{self.creator_task(configuration,state,b,cancel)?;},
