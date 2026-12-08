@@ -2387,9 +2387,12 @@ continuation. No other branch is merged or changed.
   linear spectral radiance keys per fixed-direction light. Exact reduced
   clip times select every sample, retain the original first value and
   leave other directional, ambient and exposure controls unchanged.
-  Conventional GLB explicitly abstains rather than flattening the new
-  timed field to its first value. Conventional timed light equivalence
-  still requires separate decoded channels.
+  For exact binary32 clocks, the conventional alternate uses standard
+  GLB punctual-light color pointers and constant photometric intensity.
+  Its independent reader reopens the actual active node, standard sampler
+  and dense buffer, then samples the result in the native viewport.
+  The bound covers direct spectral radiance, not tone-map or pixel parity.
+  Source: [Khronos glTF Object Model, punctual lights](https://github.com/KhronosGroup/glTF/blob/main/specification/2.0/ObjectModel.adoc#52-khr_lights_punctual).
 
 ## Open entry points
 

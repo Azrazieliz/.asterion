@@ -42,9 +42,6 @@ fn read_plan(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Light>>{
     let mut result=Vec::new();result.try_reserve_exact(rows.len())?;
     for entry in rows{
         b.charge(96,c)?;
-        if entry.get("radianceTrack").is_some(){
-            return Err(super::mechanical_glb::Unavailable("owned timed direct radiance needs an independently reopened conventional light channel").into());
-        }
         let direction=normalize(tuple::<3>(&entry["direction"])?.map(|v|f64::from(v as f32)))?;
         let radiance=tuple::<3>(&entry["radiance"])?.map(|v|f64::from(v as f32));
         if radiance.iter().any(|v|!v.is_finite()||*v<0.||*v>1e6){return Err("E_TYPE: physical bounded native directional radiance".into());}
@@ -119,7 +116,7 @@ fn observe(source:&Value,base:&Value,encoded:&[u8],b:&mut Budget,c:&AtomicBool)-
 /// Native viewport playback for the same direct-only root-node subset.
 /// It observes actual standard light nodes and never uses generated
 /// exporter receipts or optional extras as the playback authority.
-pub(crate) fn read_scene_lights(document:&Value,index:usize,c:&AtomicBool)->Result<Option<Value>>{
+pub(crate) fn read_scene_lights(document:&Value,bytes:&[u8],index:usize,c:&AtomicBool)->Result<Option<Value>>{
     if document["extensions"][EXT].is_null(){return Ok(None);}
     let lights=row(&document["extensions"][EXT]["lights"])?;
     if lights.len()>64{return Err("E_LIMIT: actual GLB directional light catalog".into());}
@@ -146,11 +143,13 @@ pub(crate) fn read_scene_lights(document:&Value,index:usize,c:&AtomicBool)->Resu
         }
         let vector=if node["rotation"].is_null(){[0.,0.,1.]}else{direction(tuple(&node["rotation"])?)?};
         if result.len()==64{return Err("E_LIMIT: actual active GLB directional lights".into());}
-        result.push(json!({"direction":vector,"radiance":color.map(|v|v*intensity)}));
+        result.push(json!({"direction":vector,"radiance":color.map(|v|v*intensity),"portableLightSlot":light}));
     }
     let active_light_nodes=nodes.iter().filter(|v|!v["extensions"][EXT].is_null()).count();
     if active_light_nodes!=result.len(){return Err("E_CAPABILITY: directional light nodes are not all direct roots of the selected scene".into());}
-    Ok(Some(json!({"ambient":[0.,0.,0.],"hemisphere":[0.,0.,0.],"directional":result,"exposure":1.,"toneMap":"linear"})))
+    let channels=super::timed_light_glb::read_tracks(document,bytes,&result,c)?;
+    Ok(Some(json!({"ambient":[0.,0.,0.],"hemisphere":[0.,0.,0.],"directional":result,"exposure":1.,"toneMap":"linear",
+        "portableTimedRadiance":channels})))
 }
 pub(super) fn extend(source:&Value,base:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let baseline=b.live_bytes;
@@ -224,7 +223,7 @@ mod fixtures{
         assert_eq!(observed["activeOwnedLights"],2);
         assert_eq!(observed["pixelEquivalence"],false);
         let mut actual=document(&encoded,&mut b,&c).unwrap();
-        let fallback=read_scene_lights(&actual,0,&c).unwrap().unwrap();
+        let fallback=read_scene_lights(&actual,&encoded,0,&c).unwrap().unwrap();
         assert_eq!(fallback["directional"].as_array().unwrap().len(),2);
         assert_eq!(fallback["directional"][1]["direction"],json!([0.,0.,-1.]));
         actual["nodes"][1]["rotation"]=json!([0.,0.,0.,1.]);

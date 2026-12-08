@@ -125,6 +125,10 @@ fn surface_rate_splits(states:&[Value],indices:&[[usize;3]],cubic:bool,b:&mut Bu
     Ok(slots)
 }
 
+pub(super) fn exact_conventional_clock(value:&Value,projected:f32,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    axis_glb::clock_is_exact(value,projected,b,c)
+}
+
 pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let timeline=&mesh["timeline"];
     let track=&timeline["coordinatePath"];

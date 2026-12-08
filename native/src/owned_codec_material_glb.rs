@@ -263,7 +263,7 @@ fn parsed(bytes:&[u8])->Result<gltf::binary::Glb<'_>>{
     }
     Ok(gltf::binary::Glb::from_slice(bytes)?)
 }
-fn serialize(doc:&Value,bin:&[u8],tail:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+pub(super) fn serialize(doc:&Value,bin:&[u8],tail:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let mut json=serde_json::to_vec(doc)?;padded(&mut json,b' ');
     let data=bin.len().checked_add(tail.len()).ok_or("E_LIMIT: pointer GLB buffer extent")?;
     let length=28usize.checked_add(json.len()).and_then(|v|v.checked_add(data)).ok_or("E_LIMIT: pointer GLB length")?;

@@ -394,13 +394,17 @@ impl Asset{
         let (portable_lighting,portable_camera)=if punctual||camera_candidate{
             check(c)?;
             let raw_document:Value=serde_json::from_slice(&raw[20..json_end])?;
-            let lights=if punctual{crate::owned_codec::direct_light_glb::read_scene_lights(&raw_document,scene.index(),c)?}else{None};
+            let lights=if punctual{crate::owned_codec::direct_light_glb::read_scene_lights(&raw_document,raw,scene.index(),c)?}else{None};
             let camera=if camera_candidate{crate::owned_codec::view_camera_glb::read_scene_camera(&raw_document,raw,scene.index(),c)?}else{None};
             (lights,camera)
         }else{(None,None)};
         if pointer.as_ref().is_some_and(|p|p.has_production_lens)&&
             portable_camera.as_ref().is_none_or(|v|v["cameraDolly"]["verticalFovDegrees"].is_null()){
             return Err("E_BINDING: active native GLB read cannot ignore its required production lens animation".into());
+        }
+        if pointer.as_ref().is_some_and(|p|p.has_direct_light_track)&&
+            portable_lighting.as_ref().is_none_or(|v|v["portableTimedRadiance"].as_array().is_none_or(Vec::is_empty)){
+            return Err("E_BINDING: active native GLB read cannot ignore a required timed directional light".into());
         }
         let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],
             "portableDirectionalLighting":portable_lighting,"portableProductionCamera":portable_camera,"binary":origin["binary"],"scene":{"index":scene.index(),"name":scene.name()},
@@ -721,6 +725,30 @@ impl NativeLighting{
             let length=direction[0].hypot(direction[1]).hypot(direction[2]);
             if !length.is_finite()||length<=1e-10||radiance.iter().any(|n|*n<0.||*n>1e6){return Err("E_RANGE: nonzero light direction and nonnegative radiance".into());}out.directional.push((norm(direction),radiance));}Ok(out)
     }
+    fn from_portable_value(v:&Value,view:&NativeView)->Result<Self>{
+        let mut lighting=Self::from_value(v)?;
+        if view.animation!=Some(0){return Ok(lighting);}
+        if let Some(tracks)=v["portableTimedRadiance"].as_array(){for row in tracks{
+            let slot=usize::try_from(row["lightSlot"].as_u64().ok_or("E_BINDING: actual reopened light slot")?)?;
+            let light=lighting.directional.get_mut(slot).ok_or("E_BINDING: actual active portable light")?;
+            let times=row["times"].as_array().filter(|v|v.len()>=2).ok_or("E_CLOCK: actual reopened light times")?;
+            let values=row["radiances"].as_array().filter(|v|v.len()==times.len()).ok_or("E_SHAPE: actual reopened radiance values")?;
+            let start=times[0].as_f64().ok_or("E_CLOCK: actual first reopened light time")?;
+            let end=times[times.len()-1].as_f64().ok_or("E_CLOCK: actual final reopened light time")?;
+            if end<=start{return Err("E_CLOCK: positive reopened light extent".into());}
+            let time=if view.loop_animation{start+(view.time-start).rem_euclid(end-start)}else{view.time.clamp(start,end)};
+            let left=times.partition_point(|v|v.as_f64().is_some_and(|t|t<=time)).saturating_sub(1);
+            let a=vector3(&values[left])?;
+            light.1=if row["interpolation"]=="step"||left+1==times.len(){a}else{
+                let x=times[left].as_f64().ok_or("E_CLOCK: actual portable light interval start")?;
+                let y=times[left+1].as_f64().ok_or("E_CLOCK: actual portable light interval end")?;
+                let z=vector3(&values[left+1])?;
+                let u=((time-x)/(y-x)).clamp(0.,1.);
+                std::array::from_fn(|k|(f64::from(a[k])*(1.-u)+f64::from(z[k])*u)as f32)
+            };
+        }}
+        Ok(lighting)
+    }
     fn value(&self)->Value{json!({"ambient":self.ambient,"hemisphere":self.hemisphere,"directional":self.directional.iter().map(|(direction,radiance)|json!({"direction":direction,"radiance":radiance})).collect::<Vec<_>>(),"exposure":self.exposure,"toneMap":if self.aces{"aces"}else{"linear"}})}
 }
 #[derive(Clone,Debug)]
@@ -892,7 +920,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
     let lit;
     let view=if !view.lighting_explicit&&!lighting.is_null(){
         let mut native=view.clone();
-        native.lighting=NativeLighting::from_value(lighting)?;
+        native.lighting=NativeLighting::from_portable_value(lighting,view)?;
         lit=native;&lit
     }else{view};
     let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=u32::MAX as usize/4).ok_or("E_LIMIT: asset viewport address extent")?;
@@ -1184,6 +1212,7 @@ impl NativeAsset{
                 (f64::from(width)/f64::from(height)-aspect).abs()<=aspect*2e-6);
         let portable;
         let mut camera_work=0u64;
+        let mut lighting_work=0u64;
         let mut view_budget=budget.clone();
         let (view,fragment_cost)=if use_lighting||use_camera{
             let mut effective=view.clone();
@@ -1207,7 +1236,14 @@ impl NativeAsset{
             }
             let mut cost=fragment_cost;
             if use_lighting{
-                effective.lighting=NativeLighting::from_value(light_source)?;
+                let curves=if view.animation==Some(0){light_source["portableTimedRadiance"].as_array().map_or(0,Vec::len)}else{0};
+                lighting_work=u64::try_from(curves)?.checked_mul(512).ok_or("E_LIMIT: timed portable sampling work")?;
+                let cumulative=camera_work.checked_add(lighting_work).ok_or("E_LIMIT: retained camera and lighting work")?;
+                view_budget.fragment_work=budget.fragment_work.checked_sub(cumulative)
+                    .ok_or("E_RESOURCE_EXHAUSTED: camera and timed portable light sampling")?;
+                *work=cumulative;
+                effective.lighting=NativeLighting::from_portable_value(light_source,view)?;
+                effective.lighting_explicit=true;
                 let lights=u64::try_from(effective.lighting.directional.len())?;
                 cost=cost.checked_add(lights.checked_mul(128).ok_or("E_LIMIT: portable direct-light raster work")?)
                     .ok_or("E_LIMIT: combined actual lighting and view work")?;
@@ -1221,7 +1257,8 @@ impl NativeAsset{
         }
         let pose_work=Cell::new(0);
         let evaluated=if self.asset.rig.is_some(){dynamic::evaluate(&self.asset,view,&view_budget,c,&pose_work).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
-        *work=pose_work.get().checked_add(camera_work).ok_or("E_LIMIT: camera and posed scene work")?;let evaluated=evaluated?;
+        *work=pose_work.get().checked_add(camera_work).and_then(|v|v.checked_add(lighting_work))
+            .ok_or("E_LIMIT: camera, timed lighting and posed scene work")?;let evaluated=evaluated?;
         let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(*work)
             .ok_or("E_RESOURCE_EXHAUSTED: posed and raster work")?/fragment_cost;
         if self.asset.rig.as_ref().is_some_and(|rig|rig.samples_material(view)){

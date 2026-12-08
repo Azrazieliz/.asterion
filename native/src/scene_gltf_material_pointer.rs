@@ -28,7 +28,7 @@ struct Pointer{slot:usize,property:Property,input:usize,output:usize,mode:Mode}
 pub(super) struct Clip{
     pub name:String,pub core:Option<usize>,pub clock:Option<Value>,channels:Vec<Pointer>,
 }
-pub(super) struct Imported{pub core_json:Vec<u8>,pub clips:Vec<Clip>,pub has_production_lens:bool}
+pub(super) struct Imported{pub core_json:Vec<u8>,pub clips:Vec<Clip>,pub has_production_lens:bool,pub has_direct_light_track:bool}
 fn idx(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual GLB pointer accessor index")?)?)}
 fn list(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: actual GLB pointer array".into())}
 pub(super) fn might_have_pointers(json:&[u8])->bool{
@@ -59,7 +59,7 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
         .ok_or("E_LIMIT: actual GLB material pointer clips")?;
     let mut clips=Vec::new();let mut core=Vec::new();
     clips.try_reserve_exact(raw_clips.len())?;core.try_reserve_exact(raw_clips.len())?;
-    let mut used=false;let mut has_production_lens=false;
+    let mut used=false;let mut has_production_lens=false;let mut has_direct_light_track=false;
     for mut scene in std::mem::take(raw_clips){
         check(c)?;
         let name=scene["name"].as_str().unwrap_or("Animation").to_string();
@@ -91,6 +91,11 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
                 // Do not mistake camera channels for material state.
                 has_production_lens=true;used=true;continue;
             }
+            if crate::owned_codec::timed_light_glb::pointer_slot(pointer)?.is_some(){
+                // The raw direct-light adapter verifies active scene-root
+                // incidence and uses the actual dense source accessors.
+                has_direct_light_track=true;used=true;continue;
+            }
             let (slot,field)=pointer.strip_prefix("/materials/").and_then(|v|v.split_once('/')).ok_or("E_UNSUPPORTED: native GLB pointer is not an owned material or camera target")?;
             let material=slot.parse::<usize>()?;
             if material.to_string()!=slot{return Err("E_TYPE: canonical GLB material pointer index".into());}
@@ -114,7 +119,7 @@ pub(super) fn prepare(raw_json:&[u8],c:&AtomicBool)->Result<Option<Imported>>{
     for key in ["extensionsUsed","extensionsRequired"]{
         if let Some(registered)=document[key].as_array_mut(){registered.retain(|v|v!=EXT);}
     }
-    Ok(Some(Imported{core_json:serde_json::to_vec(&document)?,clips,has_production_lens}))
+    Ok(Some(Imported{core_json:serde_json::to_vec(&document)?,clips,has_production_lens,has_direct_light_track}))
 }
 
 #[derive(Clone)]
