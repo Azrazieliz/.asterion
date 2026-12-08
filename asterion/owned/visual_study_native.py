@@ -61,7 +61,7 @@ def visual_study_program(profile,namespace,plan,operations):
         ("admission",Require(Both(Q("eq",G(artifact,"/mime"),C("image/png")),
             Q("eq",G(source_object,"/payload/construction"),G(V("sourceConstruction"),"/id")),
             Q("eq",G(artifact,"/construction"),G(V("sourceConstruction"),"/id")),
-            Q("eq",{"op":"bytes.sha256","value":G(artifact,"/bytes")},G(artifact,"/sha256"))),
+            Q("eq",{"op":"bytes.sha256","bytes":G(artifact,"/bytes")},G(artifact,"/sha256"))),
             C(True),"actual-complete-PNG-and-native-construction-binding")),
         ("resource",identity("resource",G(artifact,"/sha256"))),
         ("object",identity("image",G(source_object,"/id"))),
