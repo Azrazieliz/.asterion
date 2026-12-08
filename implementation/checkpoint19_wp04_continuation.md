@@ -2872,3 +2872,15 @@ without choosing a persistent nearest feature or crossing pair.
 Both projection inequalities must be strict throughout the cell.
 Tangencies still require distinct exact evidence; they never inherit
 an open-area or continuous-load conclusion.
+
+### Actual signed profile admission
+
+The Character and E03 profile builders now carry the new native
+evidence controls rather than dropping them before invocation:
+complementary semantic/differential capture support, bounded exact
+partial and folded chart overlay, and explicitly enrolled seam
+rebinding. The E03 rig policy admits the independent directed decoded
+TRS profile under its existing cell/pair grants. Complementary membership
+uses both per-view and aggregate capture floors, rather than requiring
+each original pair to contain a whole face. Future compiler-side fixtures
+check signed-option preservation and over-grant rejection; not run.

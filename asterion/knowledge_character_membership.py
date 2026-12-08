@@ -73,9 +73,18 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
         "maximumSameSurfaceSeparationMetres": real("maximumSameSurfaceSeparationMetres", 0.05),
         "minimumEquipmentDepthDifferenceMetres": real("minimumEquipmentDepthDifferenceMetres", 1.),
     }
+    complementary=raw.get("allowComplementaryIndependentPairCoverage",False)
+    if type(complementary) is not bool:
+        fail("invalid_character_membership", "Complementary controlled pair coverage requires an explicit boolean grant")
+    whole_face=policy["coverageSubdivisions"]**2 * policy["minimumSamplesPerCell"]
+    total=whole_face*(policy["minimumFitPairs"]+policy["minimumHeldoutPairs"])
     if (policy["minimumEquipmentDepthDifferenceMetres"] <= policy["maximumSameSurfaceSeparationMetres"]
-            or policy["coverageSubdivisions"]**2 * policy["minimumSamplesPerCell"] > policy["maximumPixelsPerPair"]):
-        fail("invalid_character_membership", "Leave a real metric uncertainty interval between shared body surface and equipment")
+            or not complementary and whole_face > policy["maximumPixelsPerPair"]
+            or complementary and (policy["minimumSamplesPerCell"]>policy["maximumPixelsPerPair"]
+                                  or total>policy["maximumAggregatePairPixels"])):
+        fail("invalid_character_membership", "Leave a real metric uncertainty interval and admit the actual independently measured pair support")
+    if complementary:
+        policy["allowComplementaryIndependentPairCoverage"]=True
     seen = {*hull_roots, *hull_assets, *[pin["sha256"] for pin in hull_assets.values()], pose, bare, equipped}
     handles = set()
 
@@ -153,6 +162,17 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
                 if type(triangle_pairs) is not int or not 1<=triangle_pairs<=4_194_304:
                     fail("invalid_character_membership", "Bound independently compared triangle pairs for overlapping spatial envelopes")
                 spec["maximumSupplementalTrianglePairs"]=triangle_pairs
+        partial=counterpart.get("exactPartialSupport",False)
+        if type(partial) is not bool or partial and (not alternates or "maximumSupplementalTrianglePairs" not in spec):
+            fail("invalid_character_membership", "Exact chart joining requires signed alternate originals and a triangle proof grant")
+        if partial:
+            spec["exactPartialSupport"]=True
+        overlay=counterpart.get("maximumExactPlanarOverlaySteps")
+        if overlay is not None:
+            if (not partial or type(overlay) is not int
+                    or not 1<=overlay<=min(1_048_576,spec["maximumSupplementalTrianglePairs"])):
+                fail("invalid_character_membership", "Exact measured common refinement must fit the signed chart proof grant")
+            spec["maximumExactPlanarOverlaySteps"]=overlay
         near=counterpart.get("crossViewNearSupport")
         if near is not None:
             if not alternates or not isinstance(near,dict):
@@ -166,6 +186,11 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
                 if type(value) is not int or not 1<=value<=hi:
                     fail("invalid_character_membership", "Bound exact reciprocal near-support pair and correspondence work",field=name)
                 near_scope[name]=value
+            rebind=near.get("allowBoundedSeamRebind",False)
+            if type(rebind) is not bool or rebind and not partial:
+                fail("invalid_character_membership","Actual measured seam rebinding requires explicit partial chart authority")
+            if rebind:
+                near_scope["allowBoundedSeamRebind"]=True
             spec["crossViewNearSupport"]=near_scope
         if alternates is None and counterpart.get("maximumSupplementalTrianglePairs") is not None:
             fail("unscoped_character_membership", "A supplemental triangle proof requires enrolled alternate originals")

@@ -462,6 +462,11 @@ def install_silhouette_hull(assembly, character, authorized):
             if not 0<confidence<=1:
                 fail("invalid_character_hull","The registered semantic observation threshold must be within its confidence domain")
             result["minimumRegisteredConfidence"]=confidence
+            complementary=semantic.get("allowComplementaryIndependentCoverage", False)
+            if type(complementary) is not bool:
+                fail("invalid_character_hull","Complementary semantic view coverage needs an explicit boolean authority")
+            if complementary:
+                result["allowComplementaryIndependentCoverage"]=True
             color["semanticRegions"]=result
         if appearance.get("reflectance") is not None:
             measured=appearance["reflectance"]
