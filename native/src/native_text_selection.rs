@@ -70,6 +70,7 @@ impl NativeSession{
             if operation=="select"&&!self.foreign_request(q){self.view_state["selected"]=result["selection"].clone();}
             result["budget"]=b.receipt();Ok(result)
         })();b.limits.memory_bytes=original;
+        drop(record);drop(_record);
         let mut result=outcome?;
         if q["prepareRevision"]==true{
             if operation!="select"||q["ask"]==true||result["retainedCorrectionAvailable"]!=true{
