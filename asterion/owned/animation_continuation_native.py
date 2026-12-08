@@ -23,7 +23,7 @@ def animation_window_policy(value, extent, factor):
 
 
 def window_program(namespace, plan, entries, functions):
-    required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window","export_animation_windows"}
+    required={"context","source_decode","source_codec","edit_localization","flow","flow_source","codec","retain_animation_window","export_animation_windows","artwork_cycle_stage"}
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Long planar animation needs learned temporal, reference retention and actual conventional codecs")
     ctx, state = V("taskContext"),V("state")
@@ -67,15 +67,26 @@ def window_program(namespace, plan, entries, functions):
             ("source_state",Require(Q("ne",V("artwork"),C(None)),V("artwork"),"actual-source-artwork-for-long-Motion-consumption")),
             ("original_encoded",V("encoded"))],artwork_plan(namespace,plan,entries,defer)))),
         ("physical",G(V("pendingMotion"),"/physical",C(False))),
-        ("motion",T(V("physical"),L([
-            ("solved",Call("artwork.solve-prepared",V("pendingMotion"))),
-            ("ready",Require(G(V("solved"),"/converged"),V("solved"),"actual-long-planar-physical-Motion-solve-converged"))],
-            Call("artwork.finish-setup",V("pendingMotion"),V("ready"),G(defer,"/nativeConstruction",C(None)),V("encoded"))),C(None))),
-    ],R(schema=C("asterion.planar-window-state/3"),total=V("total"),offset=C(0),delay=V("time"),
-        encoded=V("encoded"),artwork=V("artwork"),motion=V("motion"),
-        pendingMotion=T(V("physical"),C(None),V("pendingMotion")),solveFrames=C([]),mechanicalFailure=C(None),
+        ("physicalPlan",T(V("physical"),Call("artwork.dynamic-plan",G(V("pendingMotion"),"/artwork"),
+            G(V("pendingMotion"),"/sampled"),G(V("pendingMotion"),"/receiver")),C(None))),
+    ],R(schema=C("asterion.planar-window-state/4"),total=V("total"),offset=C(0),delay=V("time"),
+        encoded=V("encoded"),artwork=V("artwork"),motion=C(None),
+        pendingMotion=V("pendingMotion"),physicalPlan=V("physicalPlan"),shooting=C(None),
+        solveFrames=C([]),mechanicalFailure=C(None),
         initialCompletion=C(None),initialInspection=C(None),
         anchor=C(None),nativeTail=C(None),journal=C([]),nativeWindows=C([]),overlaps=C([]))))
+    def commit_planar_solve(solved):
+        pending=G(state,"/pendingMotion")
+        return T(G(solved,"/converged"),Merge(state,R(pendingMotion=C(None),physicalPlan=C(None),shooting=C(None),solveFrames=C([]),
+            motion=Call("artwork.finish-setup",pending,solved,G(defer,"/nativeConstruction",C(None)),G(state,"/encoded")))),
+            Merge(state,R(mechanicalFailure=R(state=C("unclosed-planar-trajectory"),result=solved))))
+    define("prepare-next-physical-stage",["state","captured"],L([
+        ("setup",G(state,"/physicalPlan")),("pending",G(state,"/pendingMotion")),
+        ("trial",invoke("artwork_cycle_stage",Merge(G(V("setup"),"/cycleInput"),R(frontier=G(state,"/shooting")))))],
+        T(Q("eq",G(V("trial"),"/state"),C("completed")),L([
+            ("solved",Call("artwork.dynamic-realize",G(V("pending"),"/artwork"),G(V("pending"),"/sampled"),
+                G(V("setup"),"/constraints"),G(V("trial"),"/solution")))],commit_planar_solve(V("solved"))),
+            Merge(state,R(shooting=G(V("trial"),"/frontier"))))))
     define("prepare-next-motion-frame",["state","captured"],L([
         ("pending",G(state,"/pendingMotion")),
         ("frontier",G(state,"/solveFrames")),
@@ -83,9 +94,7 @@ def window_program(namespace, plan, entries, functions):
         ("clocks",G(V("pending"),"/sampled/times"))],
         T(Q("eq",V("index"),Len(V("clocks"))),L([
             ("solved",Call("artwork.finish-frames",G(V("pending"),"/sampled"),V("frontier"),C([])))],
-            T(G(V("solved"),"/converged"),Merge(state,R(pendingMotion=C(None),solveFrames=C([]),
-                motion=Call("artwork.finish-setup",V("pending"),V("solved"),G(defer,"/nativeConstruction",C(None)),G(state,"/encoded")))),
-                Merge(state,R(mechanicalFailure=R(state=C("unclosed-planar-trajectory"),result=V("solved")))))),
+            commit_planar_solve(V("solved"))),
             L([("frame",Call("artwork.frame-with-targets",G(V("pending"),"/artwork"),G(V("pending"),"/sampled/fields"),V("index"),C([])))],
                 Merge(state,R(solveFrames=Concat(V("frontier"),List(V("frame"))),
                     mechanicalFailure=T(G(V("frame"),"/converged"),C(None),
@@ -186,7 +195,7 @@ def window_program(namespace, plan, entries, functions):
     next_state=G(V("step"),"/state")
     stage=L([("scope",scope),("captured",request),
         ("state",T(first,call("initialize",defer),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.planar-animation-continuation/1")),
-            Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),C("asterion.planar-window-state/3")),
+            Q("eq",G(prior,"/scope"),V("scope")),Q("eq",G(prior,"/planar/schema"),C("asterion.planar-window-state/4")),
             Q("eq",G(prior,"/planar/offset"),Len(G(prior,"/planar/journal"))),
             T(Q("eq",G(prior,"/planar/pendingMotion"),C(None)),Q("eq",Len(G(prior,"/planar/solveFrames")),C(0)),
                 Both(Q("eq",G(prior,"/planar/offset"),C(0)),
@@ -194,8 +203,10 @@ def window_program(namespace, plan, entries, functions):
             G(prior,"/planar"),"actual-authenticated-planar-animation-lineage"))),
         ("done",Q("eq",G(state,"/offset"),G(state,"/total"))),
         ("preflight",Q("ne",G(state,"/pendingMotion"),C(None))),
+        ("physical",Q("ne",G(state,"/physicalPlan"),C(None))),
         ("step",T(first,R(state=state,artifacts=C([])),T(V("done"),R(state=state,artifacts=C([])),
-            T(V("preflight"),R(state=call("prepare-next-motion-frame",state,defer),artifacts=C([])),
+            T(V("preflight"),R(state=T(V("physical"),call("prepare-next-physical-stage",state,defer),
+                call("prepare-next-motion-frame",state,defer)),artifacts=C([])),
                 call("step",state,defer,V("scope")))))),
         ("failure",G(next_state,"/mechanicalFailure")),
         ("result",T(V("done"),call("finish",state,defer),R(
@@ -203,11 +214,13 @@ def window_program(namespace, plan, entries, functions):
             mechanicalFailure=V("failure"),completedFrames=G(next_state,"/offset"),totalFrames=G(state,"/total"),
             completedMotionFrames=T(Q("eq",G(next_state,"/pendingMotion"),C(None)),Len(G(next_state,"/motion/solved/frames",C([]))),
                 Len(G(next_state,"/solveFrames"))),
+            completedShootingIterations=Len(G(next_state,"/shooting/trace",G(next_state,"/motion/solved/nativeMechanicalCycle/trace",C([])))),
             artifacts=Concat(prior_artifacts,G(V("step"),"/artifacts")),outputs=C([]),objects=C([]))))],
         R(protocol=C("asterion.continuation/1"),status=T(Q("ne",V("failure"),C(None)),C("failed"),T(V("done"),C("completed"),C("yielded"))),
             phase=T(V("done"),C("assembled-planar-APNG"),T(first,C("retained-source-artwork-and-clock"),
                 T(V("preflight"),T(Q("eq",G(next_state,"/pendingMotion"),C(None)),C("retained-planar-Motion-trajectory"),
-                    C("retained-native-planar-motion-frame")),C("retained-native-temporal-window")))),
+                    T(V("physical"),C("retained-native-planar-shooting-iterate"),C("retained-native-planar-motion-frame"))),
+                    C("retained-native-temporal-window")))),
             nativeState=V("result"),continuation=T(Both(Q("eq",V("failure"),C(None)),Q("eq",V("done"),C(False))),
                 R(schema=C("asterion.planar-animation-continuation/1"),scope=V("scope"),planar=next_state),C(None)),
             retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))

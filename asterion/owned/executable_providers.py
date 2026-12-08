@@ -402,6 +402,13 @@ class ExecutableNativeConstructor:
                         codecs.append({"operation":native_entries["artwork_cycle"],"program":mechanics_program(artwork["mechanics"]),
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_cycle"],["initial","stateScale","fixed","steps"],MECHANICAL_CYCLE_OUTPUTS)})
+                        if "long_animation" in profile:
+                            native_entries["artwork_cycle_stage"]=prefix+"journal-artwork-periodic-shooting"
+                            codecs.append({"operation":native_entries["artwork_cycle_stage"],
+                                "program":{**mechanics_program(artwork["mechanics"]),"operation":"periodic-cycle-stage"},
+                                "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                "contract":contract(native_entries["artwork_cycle_stage"],["initial","stateScale","fixed","steps","frontier"],
+                                    ["state","frontier","solution"],nullable=["frontier","solution"])})
                         native_entries["artwork_observe"]=prefix+"artwork-retained-path-observations"
                         codecs.append({"operation":native_entries["artwork_observe"],
                             "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-path"},

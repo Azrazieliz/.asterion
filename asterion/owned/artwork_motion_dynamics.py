@@ -108,9 +108,8 @@ def functions(namespace, operation, policy):
         ("index", Z("add", Z("mul", Z("add", G(V("region"), "/pointOffset"), V("point")), C(2)), V("axis")))],
         List(R(index=V("index"), value=At(V("rest"), V("index"))), R(index=Z("add", V("extent"), V("index")), value=C(0.0)))), "axis")), "point")), "region"))
     initial = R(coordinates=V("rest"), velocity=G(V("dynamics"), "/initialVelocity"), multipliers=C([]))
-    invocation = G(native_invocation(namespace, operation, R(initial=initial, stateScale=G(V("dynamics"), "/stateScale"), fixed=fixed, steps=steps)), "/result")
     states = Concat(List(G(V("cycle"), "/initial")), Map(G(V("cycle"), "/frames"), G(V("item"), "/state")))
-    define("dynamic-solve", ["artwork", "sampled", "receiver"], L([
+    define("dynamic-plan", ["artwork", "sampled", "receiver"], L([
         ("dynamics", Require(Q("ne", G(V("artwork"), "/dynamics", C(None)), C(None)), G(V("artwork"), "/dynamics"),
             "actual-planar-metric-and-material-evidence-for-state-dependent-forces")),
         ("points", call("rest", V("artwork"))), ("rest", _flat(V("points"))), ("extent", Len(V("rest"))),
@@ -126,7 +125,13 @@ def functions(namespace, operation, policy):
         ("checked", checked), ("forceRows", force_rows), ("forces", forces), ("displacements", displacement_rows),
         ("constraints", Concat(Map(call("constraints", V("artwork"), C([])), static_constraint, "row"),
             _flat(Map(V("checked"), G(V("item"), "/constraints"))), Map(G(V("dynamics"), "/elasticEdges"), edge, "edge"), displaced)),
-        ("cycle", invocation), ("states", states)],
+    ],R(cycleInput=R(initial=initial,stateScale=G(V("dynamics"),"/stateScale"),fixed=fixed,steps=steps),
+        constraints=V("constraints"))))
+    define("dynamic-solve", ["artwork", "sampled", "receiver"], L([
+        ("prepared",call("dynamic-plan",V("artwork"),V("sampled"),V("receiver"))),
+        ("cycle",G(native_invocation(namespace,operation,G(V("prepared"),"/cycleInput")),"/result"))],
+        call("dynamic-realize",V("artwork"),V("sampled"),G(V("prepared"),"/constraints"),V("cycle"))))
+    define("dynamic-realize",["artwork","sampled","constraints","cycle"],L([("states",states)],
         R(frames=Map(V("states"), Merge(V("state"), R(constraints=V("constraints"),points=Map(Range(C(0), G(V("artwork"), "/pointCount")),
             Map(C([0, 1]), At(G(V("state"), "/coordinates"), Z("add", Z("mul", V("point"), C(2)), V("axis"))), "axis"), "point"),
             converged=G(V("cycle"), "/converged"))), "state"),

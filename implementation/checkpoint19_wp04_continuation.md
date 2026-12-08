@@ -437,9 +437,12 @@ continuation. No other branch is merged or changed.
   Selected Motion can repeat across windows only if all source obligations
   pass and actual exact end positions, velocities and known unaffected raster
   samples match the initial state. APNG encoding receives the actual observed
-  play count. Standalone inferred loops, incremental force-based planar
-  shooting or within-stage trajectory verification, and temporal correction
-  across long windows remain open.
+  play count. Standalone inferred loops, interruption within a shooting
+  iteration or terminal trajectory verification, and temporal correction
+  across long windows remain open. The force-based branch now also journals
+  one native periodic shooting iteration at a time, keeping its actual
+  contact/force definitions and using the same final trajectory realization
+  as ordinary E04. Terminal verification replay still runs as its own stage.
 
 - K01 plate fitting can now observe actual internal opaque pigment boundaries:
   opt-in registered sRGB probes derive their own linear-light endmembers,
@@ -504,8 +507,8 @@ continuation. No other branch is merged or changed.
   completion beyond isolated charts/patches; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
 - E03/E04: scoped topology/material changes, dynamic and long Motion-bound
-  planar kinematic correction, independent standalone long-loop synthesis, incremental force-based planar
-  solve, and checkpointing during generated spatial recovery or within the
+  planar kinematic correction, independent standalone long-loop synthesis, within-stage force-based planar
+  recovery, and checkpointing during generated spatial recovery or within
   periodic verification replay remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04
   cross-branch execution fixtures remain separately deferred.
