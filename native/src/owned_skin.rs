@@ -292,7 +292,7 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
         if let Some(trajectory)=trajectory{
             if !matches!(trajectory["schema"].as_str(),Some("asterion.native-decoded-cap-affine-path-proof/1"|
                 "asterion.native-decoded-cap-affine-or-common-rigid-path-proof/1"|"asterion.native-decoded-cap-local-arc-path-proof/1"|
-                "asterion.native-decoded-cap-relative-rig-path-proof/1"))||trajectory.as_object().is_none_or(|v|v.len()!=5)||poses.len()<2{
+                "asterion.native-decoded-cap-relative-rig-path-proof/1"|"asterion.native-decoded-cap-relative-trs-path-proof/1"))||trajectory.as_object().is_none_or(|v|v.len()!=5)||poses.len()<2{
                 return Err("E_SCOPE: signed exact affine cap path with adjacent independently measured poses".into());
             }
         }
@@ -384,10 +384,11 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                             cap_arc::observe(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
                                 &source_faces,&cap_faces,config,&p,b,c)?
                                 .ok_or("E_SCOPE: actual changing relative joint pose is not an admitted independent-leaf arc bank")?
-                        }else if config["schema"]=="asterion.native-decoded-cap-relative-rig-path-proof/1"{
+                        }else if matches!(config["schema"].as_str(),Some("asterion.native-decoded-cap-relative-rig-path-proof/1"|
+                            "asterion.native-decoded-cap-relative-trs-path-proof/1")){
                             cap_nested::observe(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
                                 &source_faces,&cap_faces,config,&p,b,c)?
-                                .ok_or("E_SCOPE: actual nested cap path with fixed local scales does not meet the admitted motion profile")?
+                                .ok_or("E_SCOPE: actual nested cap path does not meet the admitted motion profile")?
                         }else{return Err("E_SCOPE: varying relative joint rotation/scale has no admitted cap trajectory proof".into());};
                     path["fromPose"]=poses[ordinal-1]["id"].clone();path["toPose"]=json!(id);
                 }

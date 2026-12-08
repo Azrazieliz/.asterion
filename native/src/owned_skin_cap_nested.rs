@@ -9,7 +9,7 @@ use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 const MAX_PHASES:usize=6;
 const MAX_TERMS:usize=96;
 #[derive(Clone,Copy,Default,Eq,Ord,PartialEq,PartialOrd)]
-struct Basis{cos:u8,sin:u8,time:bool}
+struct Basis{cos:u8,sin:u8,power:u8}
 type MatrixLaw=BTreeMap<Basis,math::M4>;
 type PointLaw=BTreeMap<Basis,Point>;
 fn matrix_term(bank:&mut MatrixLaw,basis:Basis,matrix:math::M4,b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -31,30 +31,39 @@ fn compose(parent:&MatrixLaw,local:&MatrixLaw,b:&mut Budget,c:&AtomicBool)->Resu
         b.charge(256,c)?;
         let matrix=math::m4(*a,*z);
         if matrix.iter().flatten().all(|&v|v==0.){continue;}
-        if (p.cos|p.sin)&(q.cos|q.sin)!=0||p.time&&q.time{
-            return Err("E_INVARIANT: decoded hierarchy tried to reuse an independent rotation or multiply two affine translation slots".into());
+        if (p.cos|p.sin)&(q.cos|q.sin)!=0{
+            return Err("E_INVARIANT: decoded hierarchy tried to reuse an independent rotation".into());
         }
-        matrix_term(&mut result,Basis{cos:p.cos|q.cos,sin:p.sin|q.sin,time:p.time||q.time},matrix,b,c)?;
+        let power=p.power.checked_add(q.power).filter(|n|*n<=8).ok_or("E_LIMIT: admitted nested joint scale polynomial degree")?;
+        matrix_term(&mut result,Basis{cos:p.cos|q.cos,sin:p.sin|q.sin,power},matrix,b,c)?;
     }}
     Ok(result)
 }
 fn put_linear(output:&mut math::M4,matrix:math::M3,entry:Point){
     for i in 0..3{for j in 0..3{output[i][j]=matrix[i][j]*entry[j];}}
 }
-fn local_law(a:&Value,z:&Value,angles:&mut Vec<f64>,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Option<MatrixLaw>>{
-    if a["scale"]!=z["scale"]{return Ok(None);}
+fn local_law(a:&Value,z:&Value,angles:&mut Vec<f64>,allow_scale:bool,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Option<MatrixLaw>>{
+    if a["scale"]!=z["scale"]&&!allow_scale{return Ok(None);}
     let m=math::trs(a,p)?;
+    math::trs(z,p)?;
+    let a_scale=vector::<3>(&a["scale"])?;let z_scale=vector::<3>(&z["scale"])?;
+    let scale_delta=sub(z_scale,a_scale);
     let va=vector::<3>(&a["translation"])?;let vz=vector::<3>(&z["translation"])?;
     let mut map=BTreeMap::new();
     if va!=vz{
         let mut delta=[[0.;4];4];
         for i in 0..3{delta[i][3]=vz[i]-va[i];}
-        matrix_term(&mut map,Basis{time:true,..Basis::default()},delta,b,c)?;
+        matrix_term(&mut map,Basis{power:1,..Basis::default()},delta,b,c)?;
     }
     let q0=math::quaternion(&a["rotation"],p.quaternion_tolerance)?;
     let mut q1=math::quaternion(&z["rotation"],p.quaternion_tolerance)?;
     if math::qdot(q0,q1)<0.{q1=q1.map(|v|-v);}
-    if q0==q1{matrix_term(&mut map,Basis::default(),m,b,c)?;return Ok(Some(map));}
+    if q0==q1{
+        matrix_term(&mut map,Basis::default(),m,b,c)?;
+        let mut slope=[[0.;4];4];put_linear(&mut slope,math::rotation(q0),scale_delta);
+        matrix_term(&mut map,Basis{power:1,..Basis::default()},slope,b,c)?;
+        return Ok(Some(map));
+    }
     let delta=math::qmul(math::conjugate(q0),q1);
     let imag=[delta[0],delta[1],delta[2]];let length=norm(imag);
     if angles.len()==MAX_PHASES||length<1e-8{return Ok(None);}
@@ -66,18 +75,21 @@ fn local_law(a:&Value,z:&Value,angles:&mut Vec<f64>,p:&Policy,b:&mut Budget,c:&A
     let perpendicular=std::array::from_fn::<_,3,_>(|i|std::array::from_fn(|j|(if i==j{1.}else{0.})-projection[i][j]));
     let [x,y,z]=axis;
     let skew=[[0.,-z,y],[z,0.,-x],[-y,x,0.]];
-    let q=math::rotation(q0);let s=vector::<3>(&a["scale"])?;
-    let mut constant=m;
-    put_linear(&mut constant,math::m3(q,projection),s);
-    matrix_term(&mut map,Basis::default(),constant,b,c)?;
-    let mut cosine=[[0.;4];4];let mut sine=[[0.;4];4];
-    put_linear(&mut cosine,math::m3(q,perpendicular),s);put_linear(&mut sine,math::m3(q,skew),s);
-    matrix_term(&mut map,Basis{cos:bit,..Basis::default()},cosine,b,c)?;
-    matrix_term(&mut map,Basis{sin:bit,..Basis::default()},sine,b,c)?;
+    let q=math::rotation(q0);
+    for (shape,basis,constant) in [(projection,Basis::default(),m),
+        (perpendicular,Basis{cos:bit,..Basis::default()},[[0.;4];4]),
+        (skew,Basis{sin:bit,..Basis::default()},[[0.;4];4])]{
+        let map_rotation=math::m3(q,shape);
+        let mut constant=constant;let mut slope=[[0.;4];4];
+        put_linear(&mut constant,map_rotation,a_scale);put_linear(&mut slope,map_rotation,scale_delta);
+        matrix_term(&mut map,basis,constant,b,c)?;
+        matrix_term(&mut map,Basis{power:1,..basis},slope,b,c)?;
+    }
     Ok(Some(map))
 }
 fn evaluate_basis(key:Basis,clock:Range,angles:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Range>{
-    let mut result=if key.time{clock}else{Range::exact(1.)};
+    let mut result=Range::exact(1.);
+    for _ in 0..key.power{result=result.mul(clock);}
     for (i,&theta) in angles.iter().enumerate(){
         let bit=1u8<<i;
         if (key.cos|key.sin)&bit==0{continue;}
@@ -97,7 +109,7 @@ fn add_point(law:&mut PointLaw,key:Basis,v:Point,b:&mut Budget)->Result<()>{
 fn sum_endpoint(law:&PointLaw,at_end:bool,angles:&[f64])->Point{
     let mut point=[0.;3];
     for (key,value) in law{
-        if !at_end&&(key.sin!=0||key.time){continue;}
+        if !at_end&&(key.sin!=0||key.power!=0){continue;}
         let mut factor=1.;
         if at_end{
             for (i,&theta) in angles.iter().enumerate(){
@@ -114,7 +126,7 @@ fn expression(law:&PointLaw,k:usize,angles:&[f64])->Value{
     for (key,v) in law{
         if v[k]==0.{continue;}
         let mut factors=vec![json!(v[k])];
-        if key.time{factors.push(json!({"op":"time"}));}
+        for _ in 0..key.power{factors.push(json!({"op":"time"}));}
         for (i,&theta) in angles.iter().enumerate(){
             let bit=1u8<<i;
             if (key.cos|key.sin)&bit==0{continue;}
@@ -132,10 +144,11 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
         [first.len(),last.len(),indices.len(),weights.len()].into_iter().any(|n|n!=rest.len()){
         return Err("E_BINDING: actual decoded nested rig and posed counterpart incidence".into());
     }
+    let allow_scale=limits["schema"]=="asterion.native-decoded-cap-relative-trs-path-proof/1";
     let mut angles=Vec::new();let mut worlds=Vec::new();let mut systems=Vec::new();
     b.reserve(u64::try_from(joints.len())?.checked_mul(768).ok_or("E_LIMIT: decoded nested cap rig work")?)?;
     for (i,joint) in joints.iter().enumerate(){
-        let Some(local)=local_law(&first_joints[i],&last_joints[i],&mut angles,p,b,c)?else{return Ok(None)};
+        let Some(local)=local_law(&first_joints[i],&last_joints[i],&mut angles,allow_scale,p,b,c)?else{return Ok(None)};
         let world=if joint["parent"].is_null(){local}else{
             let parent=count(&joint["parent"])?;
             compose(worlds.get(parent).ok_or("E_BINDING: actual ordered nested cap parent")?,&local,b,c)?
@@ -148,7 +161,7 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
         }
         worlds.push(world);systems.push(skin);
     }
-    if angles.is_empty(){return Ok(None);}
+    if angles.is_empty()&&!allow_scale{return Ok(None);}
     let mut paths=Vec::new();paths.try_reserve_exact(rest.len())?;
     let mut geometry_vertices=Vec::new();geometry_vertices.try_reserve_exact(rest.len())?;
     for (index,point) in rest.iter().copied().enumerate(){
@@ -201,7 +214,8 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
     let sweep=crate::owned_mechanics::verify_reopened_analytic_shell(&geometry,pairs,pair_cells,depth,b,c)?;
     if sweep["state"]!="proved"||sweep["coverageComplete"]!=true{return Err("E_UNIDENTIFIED: nested articulated cap sweep was not completely proved".into());}
     Ok(Some(json!({"state":"independently-checked-decoded-nested-rig-cap","actualAuthoredJointArcCount":angles.len(),
-        "nativeLaw":"nested-shortest-arc-local-quaternions-fixed-local-scales-and-linear-local-translations",
+        "nativeLaw":if allow_scale{"nested-shortest-arc-local-quaternions-linear-positive-local-scales-and-linear-local-translations"}
+            else{"nested-shortest-arc-local-quaternions-fixed-local-scales-and-linear-local-translations"},
         "directedGeometryCells":checks,"coveredCapCells":covered,"sweptShellCoverage":sweep,
         "independentDecodedEndpointsReproduced":true})))
 }
@@ -222,8 +236,8 @@ mod future_nested_pose_fixtures{
         let mut child_a=a.clone();let mut child_z=z.clone();
         child_a["translation"][0]=json!(1.);child_z["translation"][0]=json!(1.);
         let mut angles=Vec::new();
-        let parent=local_law(&a,&z,&mut angles,&p,&mut b,&c).unwrap().unwrap();
-        let child=local_law(&child_a,&child_z,&mut angles,&p,&mut b,&c).unwrap().unwrap();
+        let parent=local_law(&a,&z,&mut angles,false,&p,&mut b,&c).unwrap().unwrap();
+        let child=local_law(&child_a,&child_z,&mut angles,false,&p,&mut b,&c).unwrap().unwrap();
         let composed=compose(&parent,&child,&mut b,&c).unwrap();
         let mut point=BTreeMap::new();
         for (&basis,&matrix) in &composed{
@@ -238,5 +252,19 @@ mod future_nested_pose_fixtures{
         for (bound,want) in position.into_iter().zip([-1.,1.,0.]){
             assert!(bound.low<=want&&bound.high>=want);
         }
+        let mut a_scaled=a.clone();
+        a_scaled["scale"][0]=json!(2.);
+        let mut child_scaled=a.clone();
+        child_scaled["scale"][0]=json!(3.);
+        let mut no_angles=Vec::new();
+        let parent=local_law(&a,&a_scaled,&mut no_angles,true,&p,&mut b,&c).unwrap().unwrap();
+        let child=local_law(&a,&child_scaled,&mut no_angles,true,&p,&mut b,&c).unwrap().unwrap();
+        let nested=compose(&parent,&child,&mut b,&c).unwrap();
+        let mut position=Range::exact(0.);
+        for (key,matrix) in nested{
+            let w=evaluate_basis(key,Range::exact(0.5),&[],&mut b,&c).unwrap();
+            position=position.add(Range::exact(matrix[0][0]).mul(w));
+        }
+        assert!(position.low<=3.&&position.high>=3.&&position.high<3.5);
     }
 }

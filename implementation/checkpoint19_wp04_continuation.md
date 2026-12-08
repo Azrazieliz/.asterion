@@ -2426,8 +2426,10 @@ continuation. No other branch is merged or changed.
   composes moving ancestors and descendants in a bounded sparse native
   trigonometric matrix law. Phases remain distinct through decoded bind
   matrices and actual vertex weights; both original endpoint shapes and
-  the whole swept shell are checked. Changing local scales, arbitrary
-  learned deformations and non-admitted complex rigs remain open.
+  the whole swept shell are checked. A separate TRS profile also carries
+  actual independently varying positive local scale through the hierarchy
+  as a bounded time polynomial, rather than blending the endpoint shapes.
+  Arbitrary learned deformations and non-admitted complex rigs remain open.
 
 ## Open entry points
 

@@ -31,7 +31,7 @@ def skin_policy(value):
         limits={"schema","maximumIntervalCells","maximumPairIntervalCells","maximumSubdivisionDepth","maximumSweptPairs"}
         if not isinstance(config,dict) or set(config)!=limits or config["schema"] not in {"asterion.native-decoded-cap-affine-path-proof/1",
                 "asterion.native-decoded-cap-affine-or-common-rigid-path-proof/1","asterion.native-decoded-cap-local-arc-path-proof/1",
-                "asterion.native-decoded-cap-relative-rig-path-proof/1"}:
+                "asterion.native-decoded-cap-relative-rig-path-proof/1","asterion.native-decoded-cap-relative-trs-path-proof/1"}:
             raise OwnedFault("invalid_resource_profile","Continuous decoded cap coverage needs the signed affine path and proof budgets")
         if any(type(config[k]) is not int or config[k]<=0 for k in limits-{"schema"}) or config["maximumSubdivisionDepth"]>24:
             raise OwnedFault("invalid_resource_profile","Continuous cap proof limits must be positive and bounded")
