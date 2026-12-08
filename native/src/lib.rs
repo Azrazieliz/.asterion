@@ -15,6 +15,7 @@ pub mod native_tasks;
 pub mod native_evolution;
 pub mod native_kernels;
 pub mod native_acceleration;
+#[cfg(target_os="android")]
 pub mod native_acceleration_android;
 pub(crate) mod native_acceleration_qualification;
 pub mod native_program;
@@ -280,6 +281,7 @@ impl Package {
     }
 
 }
+#[cfg(target_os="android")]
 mod android;
 pub mod evolution;
 pub mod host;

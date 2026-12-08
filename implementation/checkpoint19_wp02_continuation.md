@@ -265,3 +265,7 @@ The configured/default shared grant carves out one bundled SQLite heap pool. Its
 ### Legacy Save As uses admitted page slices
 
 The compatibility host no longer invokes a whole VACUUM INTO behind a nominal copy cap. It pins the real source snapshot, admits its page extent and current destination headroom, and copies SQLite pages in bounded cancellable slices into a private disposable stage. Reopen, exact revision and extent checks precede non-overwriting publication. A denied copy no longer falls back to an unbounded provider stream; export and readback use its one exact extent. A future fixture covers denied publication and actual staged-byte accounting; it was not run.
+
+### Android framework metadata workspace and compilation boundary
+
+The Asterion-owned disposable metadata store reserves its platform pager/cursor workspace before opening and holds it through actual close. It constrains the statement cache and disables mapped pages, and admits indexed source JSON payloads before moving them into a Java cursor and allocating the projection. Android JNI modules are explicitly Android-only; portable native builds do not resolve target-gated JNI ledger functions. The implementation is in Asterion only, not the Nexus repository. No SQLite or Android operation was run.

@@ -23,11 +23,14 @@ import java.util.Set;
  * pages or receipts returned by the one configured authority. */
 public final class NexusCorpusStore implements Closeable {
     private static final long JOURNAL_HEADER_RESERVE=2L*65536;
+    private static final long PLATFORM_DB_WORKSPACE=16L<<20;
+    private static final long MAX_PROJECTED_SOURCE_BYTES=2L<<20;
     private static final long ROLLBACK_MAGIC=0xd9d505f920a163d7L;
     private static final Set<File> OWNED_PATHS=new HashSet<>();
     private final SQLiteDatabase db;
     private final File databaseFile,journalFile;
     private final RandomAccessFile ownership;
+    private final ForeignMemory.Lease workspace;
     private final long maximumBytes,maximumPages,pageSize;
     private boolean closed;
 
@@ -46,7 +49,10 @@ public final class NexusCorpusStore implements Closeable {
         }
         SQLiteDatabase opened=null;
         RandomAccessFile owner=null;
+        ForeignMemory.Lease reserved=null;
         try{
+            reserved=ForeignMemory.reserve(PLATFORM_DB_WORKSPACE);
+            workspace=reserved;
             owner=new RandomAccessFile(sidecar(".asterion-owner"),"rw");
             ownership=owner;
             FileLock lock=ownership.getChannel().tryLock();
@@ -73,6 +79,11 @@ public final class NexusCorpusStore implements Closeable {
             // removal; a successful outbox save must not restore on power loss
             // merely because the journal deletion was not persistent.
             opened.setForeignKeyConstraintsEnabled(true);
+            opened.setMaxSqlCacheSize(32);
+            opened.execSQL("PRAGMA cache_size=-2048");
+            try(Cursor mmap=opened.rawQuery("PRAGMA mmap_size=0",null)){
+                if(mmap.moveToFirst())NexusCorpusClient.require(mmap.getLong(0)==0,"E_CAPABILITY: metadata store failed to disable mapped pages");
+            }
             pageSize=scalar(opened,"PRAGMA page_size");
             maximumPages=admittedPages(maximumBytes,pageSize);
             db=opened;
@@ -85,10 +96,12 @@ public final class NexusCorpusStore implements Closeable {
                 checkStorage();
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
-        }catch(IOException|RuntimeException error){
+        }catch(IOException|RuntimeException|Error error){
             if(opened!=null)try{opened.close();}catch(RuntimeException close){error.addSuppressed(close);}
             if(owner!=null)try{owner.close();}catch(IOException close){error.addSuppressed(close);}
+            if(reserved!=null)reserved.close();
             releasePath();
+            if(error instanceof Error)throw (Error)error;
             if(error instanceof IOException)throw (IOException)error;
             if(error instanceof SQLiteFullException)throw new IOException(
                 "E_RESOURCE_EXHAUSTED: metadata schema and rollback cannot fit the admitted pager ceiling",error);
@@ -683,29 +696,59 @@ public final class NexusCorpusStore implements Closeable {
             }return progress(id);
         }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_PENDING: enumeration paused at its last committed exact page",error);}
     }
+    /** Count the exact indexed projection without requesting its TEXT from
+     * the Java cursor. Both queries run while this owned store is serialized. */
+    private static long projectedJsonBytes(SQLiteDatabase database,String select,String[] args)throws IOException{
+        try(Cursor row=database.rawQuery("SELECT COALESCE(SUM(length(CAST(payload AS BLOB))),0), COUNT(*) FROM ("+select+")",args)){
+            if(!row.moveToFirst())throw new IOException("E_INTEGRITY: metadata JSON projection extent");
+            long bytes=row.getLong(0),count=row.getLong(1);
+            if(bytes<0||bytes>MAX_PROJECTED_SOURCE_BYTES||count<0||count>4096)
+                throw new IOException("E_RESOURCE_EXHAUSTED: bounded retained metadata page");
+            return Math.addExact(Math.addExact(64L<<10,Math.multiplyExact(bytes,64)),Math.multiplyExact(count,256));
+        }catch(ArithmeticException problem){throw new IOException("E_LIMIT: retained metadata JSON projection",problem);}
+    }
     public synchronized JSONObject asset(String snapshot,String id)throws IOException {
-        try(Cursor cursor=db.rawQuery("SELECT payload FROM assets WHERE snapshot=? AND id=?",new String[]{snapshot,id})){
-            NexusCorpusClient.require(cursor.moveToFirst(),"E_UNAVAILABLE: exact snapshot asset");return new JSONObject(cursor.getString(0));
+        final String sql="SELECT payload FROM assets WHERE snapshot=? AND id=?";
+        final String[] args={snapshot,id};
+        try(ForeignMemory.Lease projection=ForeignMemory.reserve(projectedJsonBytes(db,sql,args));
+                Cursor cursor=db.rawQuery(sql,args)){
+            NexusCorpusClient.require(cursor.moveToFirst(),"E_UNAVAILABLE: exact snapshot asset");
+            return new JSONObject(cursor.getString(0));
         }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_STORAGE: snapshot asset",error);}
     }
     public synchronized JSONArray assets(String snapshot,long first,int limit)throws IOException {
-        NexusCorpusClient.require(first>=0&&limit>0,"E_RESOURCE: bounded metadata page");JSONArray rows=new JSONArray();
-        try(Cursor cursor=db.rawQuery("SELECT payload FROM assets WHERE snapshot=? AND ordinal>=? ORDER BY ordinal LIMIT ?",new String[]{snapshot,Long.toString(first),Integer.toString(limit)})){
+        NexusCorpusClient.require(first>=0&&limit>0&&limit<=4096,"E_RESOURCE: bounded metadata page");
+        final String sql="SELECT payload FROM assets WHERE snapshot=? AND ordinal>=? ORDER BY ordinal LIMIT ?";
+        final String[] args={snapshot,Long.toString(first),Integer.toString(limit)};
+        try(ForeignMemory.Lease projection=ForeignMemory.reserve(projectedJsonBytes(db,sql,args));
+                Cursor cursor=db.rawQuery(sql,args)){
+            JSONArray rows=new JSONArray();
             while(cursor.moveToNext())rows.put(new JSONObject(cursor.getString(0)));return rows;
-        }catch(Exception error){throw storageFailure("E_STORAGE: indexed source metadata page",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_STORAGE: indexed source metadata page",error);}
     }
     public synchronized JSONObject taxonomy(String snapshot,long first,int limit)throws IOException {
-        try{NexusCorpusClient.require(first>=0&&limit>0&&progress(snapshot).getBoolean("taxonomyComplete"),"E_PENDING: canonical replica must be completely enumerated before use");
-            JSONObject header;try(Cursor cursor=db.rawQuery("SELECT taxonomy_header FROM snapshots WHERE id=?",new String[]{snapshot})){
-                NexusCorpusClient.require(cursor.moveToFirst()&&!cursor.isNull(0),"E_INCOMPLETE: canonical family definitions");header=new JSONObject(cursor.getString(0));}
-            JSONArray rows=new JSONArray();try(Cursor cursor=db.rawQuery("SELECT payload FROM taxonomy WHERE snapshot=? AND ordinal>=? ORDER BY ordinal LIMIT ?",new String[]{snapshot,Long.toString(first),Integer.toString(limit)})){
-                while(cursor.moveToNext())rows.put(new JSONObject(cursor.getString(0)));}
-            // Read the established disposable cache without re-enumerating
-            // an immutable external snapshot admitted before this key fix.
-            if(!header.has("taxonomySemantics")){
-                header.put("taxonomySemantics",header.getJSONObject("taxonomy"));header.remove("taxonomy");
+        try{
+            NexusCorpusClient.require(first>=0&&limit>0&&limit<=4096&&progress(snapshot).getBoolean("taxonomyComplete"),
+                "E_PENDING: canonical replica must be completely enumerated before use");
+            String headSql="SELECT taxonomy_header AS payload FROM snapshots WHERE id=?";
+            String rowSql="SELECT payload FROM taxonomy WHERE snapshot=? AND ordinal>=? ORDER BY ordinal LIMIT ?";
+            String[] headArgs={snapshot},rowArgs={snapshot,Long.toString(first),Integer.toString(limit)};
+            long extent=Math.addExact(projectedJsonBytes(db,headSql,headArgs),projectedJsonBytes(db,rowSql,rowArgs));
+            try(ForeignMemory.Lease projection=ForeignMemory.reserve(extent)){
+                JSONObject header;
+                try(Cursor cursor=db.rawQuery(headSql,headArgs)){
+                    NexusCorpusClient.require(cursor.moveToFirst()&&!cursor.isNull(0),"E_INCOMPLETE: canonical family definitions");
+                    header=new JSONObject(cursor.getString(0));
+                }
+                JSONArray rows=new JSONArray();
+                try(Cursor cursor=db.rawQuery(rowSql,rowArgs)){
+                    while(cursor.moveToNext())rows.put(new JSONObject(cursor.getString(0)));
+                }
+                if(!header.has("taxonomySemantics")){
+                    header.put("taxonomySemantics",header.getJSONObject("taxonomy"));header.remove("taxonomy");
+                }
+                return header.put("entries",rows).put("first",first).put("snapshot",snapshot(snapshot)).put("localAllocationAllowed",false).put("localCanonicalEditsAllowed",false);
             }
-            return header.put("entries",rows).put("first",first).put("snapshot",snapshot(snapshot)).put("localAllocationAllowed",false).put("localCanonicalEditsAllowed",false);
         }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_STORAGE: complete canonical mirror page",error);}
     }
     /** Freeze before the first remote effect. Retrying always sends exactly
@@ -761,6 +804,6 @@ public final class NexusCorpusStore implements Closeable {
         if(closed)return;
         db.close(); // keep ownership if the platform could not close the DB
         closed=true;
-        try{ownership.close();}finally{releasePath();}
+        try{ownership.close();}finally{workspace.close();releasePath();}
     }
 }
