@@ -63,6 +63,91 @@ EFFECTS = {"retained-change", "edit", "authoritative-update", "construct", "prod
            "optical-correction", "native-surface-edit", "temporal-correction", "voice-correction",
            "text-revision", "protected-correction", "identify"}
 
+# Annex A sections 2–7: these identities enumerate the actual normative
+# interface obligations, rather than permitting arbitrary clause names.
+SELECT={"viewSelect","derivativeSelect","scenePick","imagePick","resultPick"}
+STUDY={"viewStudy","mediaCompare","compare"}
+ANALYSIS={"mediaWaveform","viewScore","mediaInfo","viewSelect"}
+COMMON.update({"shared-native-authority":{"nativeQuery","query","nativeInvoke"},
+    "contextual-clipping":{"clipIssue","clipAttach","clipRevoke","clipDetach"},
+    "contextual-dependencies":SELECT | {"nativeQuery"}, "uncertainty-conflicts":CONTEXT | SELECT})
+ADDITIONAL={
+    "K01":{"palette-correspondence":SELECT,"linked-representations":SELECT,"isolated-equipment":SELECT,"identity":SELECT,"neutral-articulation":{"sceneDescribe","viewMode","viewOrbit"}},
+    "K02":{"taxonomy-search":{"viewGraph","nativeQuery"},"taxonomy-materialization":SELECT | INVOKE,"differentiated-laboratory-comparison":STUDY | INVOKE,"experimental-history":{"history","derivativeTask","viewStudy"}},
+    "K03":{"relations":{"viewGraph"},"system-obligation":SELECT,"system-dependency":SELECT,"system-variation":SELECT,"system-interaction":SELECT,"system-verification":SELECT},
+    "K04":{"rendering-decomposition":{"viewImage","viewStudy","viewSelect"},"matched-subject-comparison":STUDY,"feature-grammar":SELECT,"boundary-counterexample":STUDY},
+    "K05":{"audible-mechanism":MEDIA | STUDY,"matched-material":STUDY,"acoustic-musical-structure":ANALYSIS,"creative-era-variation":STUDY},
+    "K06":{"coupling-contact":SELECT | STUDY,"dynamics":SELECT | STUDY,"adaptation-boundaries":STUDY | INVOKE},
+    "E01":{"full-resolution":{"mediaInfo","viewImage","nativeExport"},"feature-construction":SELECT | {"viewImage"},"matched-image-test":STUDY},
+    "E02":{"full-resolution":{"mediaInfo","viewImage","nativeExport"},"reference-comparison":STUDY,"material-detail":SELECT,"camera-lighting":SELECT | STUDY},
+    "E03":{"cross-section":{"viewMode"},"topology":{"viewMode"},"uv-material":{"viewMode"},"articulation-deformation":{"sceneDescribe","viewMode","viewOrbit"},"face-material":{"nativeRetainedSurfaceCorrection"},"diagonal-replacement":{"nativeRetainedSurfaceCorrection"}},
+    "E04":{"frame-inspection":{"mediaSeek","viewImage","nativeRetainedAnimationCorrection"},"motion-phase-contact":SELECT | STUDY,"synchronized-comparison":{"mediaCompare"},"long-planar-correction":{"nativeRetainedAnimationCorrection"},"spatial-correction":{"nativeRetainedSpatialAnimationCorrection"}},
+    "E05":{"non-musical-sound":INVOKE,"waveform-spectrum":ANALYSIS,"arrangement-comparison":STUDY},
+    "E06":{"speech":INVOKE,"singing":INVOKE,"phoneme-note-alignment":SELECT | ANALYSIS,"timing-pitch-spectrum":ANALYSIS,"voice-comparison":STUDY},
+    "E07":{"passage-selection":SELECT | {"viewEditorial"},"alternative-passages":STUDY | {"viewEditorial"},"continuity":{"viewEditorial","viewSelect","nativeQuery"}},
+    "E08":{"source-region-overlay":SELECT | {"viewImage"},"hypotheses":{"viewRecognitionEvidence","nativeRecognitionCorrection"},"uncertainty":SELECT | {"viewRecognitionEvidence"},"cross-reference":{"viewRecognitionEvidence","nativeQuery","characterGraphMatch"},"scoped-reinspection":{"derivativeTask"}},
+    "E09":{"original-construction":{"nativeOriginalCharacter","nativeCreator"},"reconstruction":{"nativeCreator"},"created-file-content":{"nativeConstructedView","derivativeSelect"},"evidence-conflicts":{"nativeCreator","nativeResearch"},"source-inventory":{"nativeOriginalCharacter"}},
+}
+EXECUTABLE_COMMON={"laboratory":INVOKE,"intelligence-study":STUDY | SELECT,
+    "evolution-evidence":{"nativeEvolution","history","viewStudy","compare"},"contextual-consumption":SELECT | {"nativeQuery"}}
+EFFECTS.update({"face-material","diagonal-replacement","long-planar-correction","spatial-correction","scoped-reinspection"})
+
+def profile_actions(profile):
+    return ACTIONS[profile] | ADDITIONAL.get(profile,{}) | (COMMON if profile!="K07" else {}) | (EXECUTABLE_COMMON if profile.startswith("E") else {})
+
+def clause(profile,kind,name):
+    return "AnnexA/"+profile+"/"+kind+"/"+name
+
+def annex_clause_registry():
+    out={}
+    for profile in PROFILES:
+        for role in ROLES[profile] or ["machine-authority"]:
+            out[clause(profile,"role",role)]=(profile,"all_annex_roles")
+        for action in profile_actions(profile):
+            out[clause(profile,"action",action)]=(profile,"all_annex_actions")
+            if action in EFFECTS:
+                out[clause(profile,"effect",action)]=(profile,"actual_effects")
+        out[clause(profile,"layout","fixed")]=(profile,"fixed_layouts")
+        if profile=="K07":
+            out[clause(profile,"layout","machine-only")]=(profile,"machine_only_k07")
+        else:
+            out[clause(profile,"context","actual-change")]=(profile,"contextual_changes")
+            for target in ("SM-S948B-native","browser-companion"):
+                out[clause(profile,"device",target)]=(profile,"target_devices")
+                out[clause(profile,"owner-review",target)]=(profile,"owner_ux_review")
+        if profile in {"K01","K03","K04","K05","K06"} or profile.startswith("E"):
+            out[clause(profile,"output","conventional")]=(profile,"conventional_exports")
+            out[clause(profile,"output","independent-roundtrip")]=(profile,"independent_edit_playback")
+    return out
+
+ACTION_PARAMETERS={
+    "cross-section":("viewMode","mode",{"cross-section"}),
+    "topology":("viewMode","mode",{"topology","wireframe"}),
+    "uv-material":("viewMode","mode",{"uv","material","materials"}),
+    "face-material":("nativeRetainedSurfaceCorrection","operation",{"invoke"}),
+    "diagonal-replacement":("nativeRetainedSurfaceCorrection","operation",{"invoke"}),
+    "long-planar-correction":("nativeRetainedAnimationCorrection","operation",{"invoke"}),
+    "spatial-correction":("nativeRetainedSpatialAnimationCorrection","operation",{"invoke"}),
+    "scoped-reinspection":("derivativeTask","operation",{"reinspect"}),
+    "source-inventory":("nativeOriginalCharacter","operation",{"prepare"}),
+}
+def action_matches(action,call,methods):
+    if call.get("method") not in methods:
+        return False
+    if action in ACTION_PARAMETERS:
+        method,key,values=ACTION_PARAMETERS[action]
+        if call.get("method")!=method or call.get(key) not in values:
+            return False
+    if action=="face-material":
+        return call.get("mode")=="material"
+    if action=="diagonal-replacement":
+        return call.get("mode")=="retriangulate"
+    if action=="long-planar-correction":
+        return bool(call.get("sourceTask"))
+    if action=="scoped-reinspection":
+        return bool(call.get("scope"))
+    return True
+
 def _step_id(value):
     value = identity(value, "interface step")
     if "/" in value or "~" in value:
@@ -89,12 +174,14 @@ def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_in
     if profile not in PROFILES or set(roles) != set(ROLES[profile]):
         fail("Missing actual fixed content-role witness", profile=profile)
     pins = {profile: pin(file)}
-    required = ACTIONS[profile] | (COMMON if profile != "K07" else {})
+    required = profile_actions(profile)
     if not isinstance(actions, dict) or set(actions) != set(required):
         fail("Incomplete native interface action allocation", profile=profile)
     steps = [req("header", profile, pins, "derivativeDescribe", headerOnly=True)]
     names = {"header"}
     requests = {}
+    revision = pins[profile]["revision"]
+    coverage = {}
     action_checks, role_checks, effect_checks = [], [], []
     truth = {"actions": {}, "roles": {}}
     allowed = INSPECTION | EXECUTION | OWNER_EFFECTS | HOST_METHODS.keys() | {
@@ -118,8 +205,16 @@ def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_in
             names.add(name)
             scope[name] = call["method"]
             requests[name] = deepcopy(call)
-            steps.append({"id": name, "file": profile, "request": {**pins[profile], **deepcopy(call)}})
-        if not set(scope.values()) & methods:
+            if call["method"] in {"conversationCommit","nativeCommitPatch"} and immutable_receivers:
+                fail("An owner-authorized effect requires a disposable writable receiver",action=action)
+            steps.append({"id":name,"file":profile,"request":{**pins[profile],"revision":deepcopy(revision),**deepcopy(call)}})
+            if call["method"] in {"conversationCommit","nativeCommitPatch"}:
+                revision=observed(name,"/revision")
+                if name+"-reopen" in names:
+                    fail("Repeated reopen step")
+                names.add(name+"-reopen")
+                steps.append({"id":name+"-reopen","file":profile,"kind":"reopen"})
+        if not any(action_matches(action,requests[name],methods) for name in scope):
             fail("Actual action mechanism is missing", action=action)
         key = str(index)
         truth["actions"][key] = {"observations": [], "changes": []}
@@ -134,19 +229,25 @@ def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_in
             value = _concrete(observation["value"], "independent action truth")
             truth["actions"][key]["observations"].append(value)
             action_checks.append(from_truth(result(observation["step"], path), f"/actions/{key}/observations/{pos}"))
-            verified.add(scope[observation["step"]])
-        if not verified & methods:
+            if action_matches(action,requests[observation["step"]],methods):
+                verified.add(observation["step"])
+        if not verified:
             fail("Evidence does not observe the actual required action", action=action)
         changes = row["changes"]
         if not isinstance(changes, list) or action in EFFECTS and not changes:
             fail("Actual effect requires separately observed before and after values", action=action)
         positions = {name: i for i, name in enumerate(scope)}
+        coverage[clause(profile,"action",action)]="G17/"+profile+"/all_annex_actions"
+        if action in EFFECTS:
+            coverage[clause(profile,"effect",action)]="G17/"+profile+"/actual_effects"
         for pos, change in enumerate(changes):
             if (not isinstance(change, dict) or set(change) != {"before", "after", "path", "beforeValue", "afterValue"}
                     or change["before"] not in positions or change["after"] not in positions
                     or positions[change["before"]] >= positions[change["after"]]
                     or change["beforeValue"] == change["afterValue"]):
                 fail("Actual effect cannot be an unchanged or out-of-order observation")
+            if action in EFFECTS and not any(positions[change["before"]]<positions[name]<=positions[change["after"]] for name in verified):
+                fail("Changed native state must straddle the observed requested action",action=action)
             path = _semantic(change["path"])
             truth["actions"][key]["changes"].append({"before": deepcopy(change["beforeValue"]), "after": deepcopy(change["afterValue"])})
             for side in ("before", "after"):
@@ -168,7 +269,8 @@ def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_in
         step = "annex-role-" + str(index)
         if step in names:
             fail("Repeated interface step")
-        steps.append(req(step, profile, pins, "derivativeSelect", object=deepcopy(obj),
+        coverage[clause(profile,"role",role)]="G17/"+profile+"/all_annex_roles"
+        steps.append(req(step, profile, pins, "derivativeSelect", revision=deepcopy(revision), object=deepcopy(obj),
                          **({"version": identity(row["version"], "actual Theme version")} if "version" in row else {})))
         truth["roles"][role] = _concrete(row["value"], "actual role semantics")
         role_checks.extend([exact(result(step, "/content/role"), role),
@@ -176,6 +278,7 @@ def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_in
         if isinstance(obj, str):
             role_checks.append(exact(result(step, "/content/id"), obj))
     if profile == "K07":
+        coverage[clause(profile,"role","machine-authority")]="G17/"+profile+"/all_annex_roles"
         role_checks = [exact(result("header", "/humanFacing"), False), exact(result("header", "/state"), "machine-only")]
     args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes, "maximum_elements": maximum_elements}
     metrics = {"all_annex_roles": role_checks, "all_annex_actions": action_checks, "actual_effects": effect_checks}
@@ -183,7 +286,7 @@ def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_in
                    for name, checks in metrics.items()]
     return {"experiment": {"schema": "asterion.native-experiment/1", "steps": steps,
             "immutableReceivers": [profile] if immutable_receivers else []},
-            "protectedTruth": truth, "instruments": instruments, "executed": False}
+            "protectedTruth": truth, "instruments": instruments, "annexCoverage": coverage, "executed": False}
 
 def bind_g17_trial(*, trial, profile, task_identity, evidence, independent_group, stratum,
                    observables, worked_observations, annex_clauses, instruments, budget):
@@ -223,8 +326,43 @@ def bind_g17_trial(*, trial, profile, task_identity, evidence, independent_group
         fail("D29 worked behavior is missing its measured gate observable")
     if not isinstance(annex_clauses, list) or not annex_clauses or len(set(annex_clauses)) != len(annex_clauses):
         fail("Provide exact controlling Annex clause allocation")
-    for clause in annex_clauses:
-        identity(clause, "normative Annex clause")
+    registry=annex_clause_registry()
+    coverage=dict(trial.get("annexCoverage",{}))
+    known={"fixed_layouts":"D29/fixed-layout/"+profile,"machine_only_k07":"D29/fixed-layout/K07",
+        "conventional_exports":"D29/conventional/"+profile,"independent_edit_playback":"D29/conventional/"+profile,
+        "contextual_changes":"D29/actual-conversational-edit" if profile=="K01" else "G17/"+profile+"/actual_effects"}
+    for key,metric in known.items():
+        if observables.get(key)==metric and metric in descriptors:
+            for name,(owner,dimension) in registry.items():
+                if owner==profile and dimension==key:
+                    coverage[name]=metric
+    for target in ("SM-S948B-native","browser-companion"):
+        for category,key in (("device","target_devices"),("owner-review","owner_ux_review")):
+            metric="D29/owner-review/"+profile+"/"+target
+            if observables.get(key)==metric and descriptors.get(metric,{}).get("reviewCriterion")=="Annex A "+profile+" "+target+" actual native interaction, production quality and owner UX":
+                coverage[clause(profile,category,target)]=metric
+    for name in annex_clauses:
+        if name not in registry:
+            fail("Unknown normative Annex A clause",clause=name)
+        owner,dimension=registry[name]
+        if owner!=profile or coverage.get(name)!=observables.get(dimension) or not coverage.get(name):
+            fail("Annex clause lacks the corresponding actual compiled observation",clause=name)
+    worked_metrics={
+        "all_derivative_native_interfaces":{"D29/actual-all-profile-selection"},
+        "equipment_content_selection":{"D29/contextual-identity-and-version-selection"},
+        "per_plate_palette":{"D29/contextual-identity-and-version-selection"},
+        "playable_attributed_voice":{"D29/contextual-identity-and-version-selection"},
+        "actual_conversational_edit":{"D29/actual-conversational-edit"},
+        "theme_version_system_selection":{"D29/contextual-identity-and-version-selection"},
+        "decoded_comparison":{"D29/conventional/"+profile},
+        "conventional_roundtrip":{"D29/conventional/"+profile},
+        "target_device_interaction":{"D29/owner-review/"+profile+"/"+target for target in ("SM-S948B-native","browser-companion")},
+        "independent_owner_review":{"D29/owner-review/"+profile+"/"+target for target in ("SM-S948B-native","browser-companion")},
+        "machine_only_k07":{"D29/fixed-layout/K07"},
+    }
+    for name,dimension in worked_observations.items():
+        if observables[dimension] not in worked_metrics[name]:
+            fail("D29 obligation must bind its actual behavioral observation",observation=name)
     request = {"experiments": {"candidate": deepcopy(trial["experiment"])},
                "outputObservations": {"candidate": deepcopy(trial.get("outputObservations", {}))}}
     truth = deepcopy(trial["protectedTruth"])
@@ -242,8 +380,9 @@ def require_g17_coverage(allocations, *, annex_clauses):
     if set(t["profile"] for t in tasks) != set(PROFILES) or len({t["identity"] for t in tasks}) != len(tasks):
         fail("G17 must allocate all sixteen actual derivatives without repeated tasks")
     actual_annex = {clause for t in tasks for clause in t["annexClauses"]}
-    if actual_annex != set(annex_clauses):
-        fail("G17 omits exact controlling Annex clauses")
+    required_annex=set(annex_clause_registry())
+    if set(annex_clauses)!=required_annex or actual_annex!=required_annex:
+        fail("G17 omits exact controlling Annex clauses",missing=sorted(required_annex-actual_annex),extra=sorted(actual_annex-required_annex))
     required = {"fixed_layouts", "all_annex_roles", "all_annex_actions", "actual_effects"}
     for profile in PROFILES:
         covered = {o for t in tasks if t["profile"] == profile for o in t["observables"]}
@@ -259,3 +398,24 @@ def require_g17_coverage(allocations, *, annex_clauses):
     if {k for t in tasks for k in t["workedEquations"]} != {"D29/" + n for n in numerical_references("D29")}:
         fail("D29 actual arithmetic allocation is incomplete")
     return {"tasks": tasks, "taskReaderRows": [a["taskReaderRow"] for a in allocations], "executed": False}
+
+def attach_native_device_review(trial, *, profile, target, reviewer_namespace, reviewer_keys,
+                                export_policy, max_input_bytes, maximum_elements):
+    """Allocate independent actual-device review without asserting it happened."""
+    from .wp08_interface_trials import native_device_review_instrument
+    if profile not in PROFILES or profile=="K07" or target not in {"SM-S948B-native","browser-companion"}:
+        fail("Actual human interface review requires an admitted target and derivative")
+    if not trial.get("reviewArtifactIds"):
+        fail("Device review requires actual allocated native capture artifacts")
+    captures={step.get("artifact") for step in trial["experiment"]["steps"] if step.get("kind")=="captureFrame" and step.get("file")==profile}
+    if not set(trial["reviewArtifactIds"])<=captures:
+        fail("Review artifacts must select actual captures of this derivative")
+    out=deepcopy(trial)
+    metric="D29/owner-review/"+profile+"/"+target
+    if any(d["specification"]["metric"]==metric for d in out["instruments"]):
+        fail("Repeated independent review instrument")
+    out["instruments"].append(native_device_review_instrument(metric=metric,
+        reviewer_namespace=reviewer_namespace,reviewer_keys=reviewer_keys,
+        criterion="Annex A "+profile+" "+target+" actual native interaction, production quality and owner UX",
+        export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=maximum_elements))
+    return out
