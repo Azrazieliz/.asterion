@@ -348,15 +348,18 @@ pub(crate) fn decode_jpeg_conditioning_source(source:&mut impl ImageByteSource,m
 }
 pub(crate) fn decode_jpeg_projection(source:&mut impl ImageByteSource,maximum:usize,
     window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
-    decode_jpeg_managed_projection(source,maximum,window,output,grid,None,b,c)
+    decode_jpeg_managed_projection(source,maximum,window,output,grid,None,false,b,c)
 }
 pub(crate) fn decode_jpeg_managed_projection(source:&mut impl ImageByteSource,maximum:usize,
-    window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
+    window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,require_color_authority:bool,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     b.reserve(SCRATCH)?;
     let result=(||->Result<_>{
         let hash=digest(source,b,c)?;
         let mut reader=Reader::new(source);let frame=parse(&mut reader,maximum,b,c)?;
         if color.is_some()&&(!frame.icc_present||frame.other_color_metadata||frame.srgb_intent.is_some()||frame.components.len()!=3){return Err("E_CONFLICT: actual JPEG RGB ICC color management authority".into());}
+        if require_color_authority&&(frame.other_color_metadata||color.is_none()&&frame.icc_present){
+            return Err("E_CAPABILITY: production JPEG conditioning requires admitted original color authority".into());
+        }
         let(dw,dh)=if frame.orientation>=5{(frame.height,frame.width)}else{(frame.width,frame.height)};
         let selected=window.unwrap_or([0,0,u32::try_from(dw)?,u32::try_from(dh)?]);
         let out=output.map(|v|v as usize);let pixels=amount(out[0],out[1])?;

@@ -605,14 +605,20 @@ pub(crate) fn decode_png_conditioning_source(source:&mut impl ImageByteSource,ma
     decode_png_projection(source,maximum,window,output,None,b,c)
 }
 pub(crate) fn decode_png_projection(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
-    decode_png_managed_projection(source,maximum,window,output,grid,None,b,c)
+    decode_png_managed_projection(source,maximum,window,output,grid,None,false,b,c)
 }
-pub(crate) fn decode_png_managed_projection(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
+pub(crate) fn decode_png_managed_projection(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,require_color_authority:bool,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     const PARSE_MEMORY:u64=128<<10;
     b.reserve(PARSE_MEMORY)?;
     let result=(||->Result<_>{
         let header=Header::parse(source,maximum,b,c)?;
         if let Some(transform)=color{if header.other_color_metadata||(if transform.is_png(){header.png_color.is_none()}else{!header.icc_present}){return Err("E_CONFLICT: actual PNG color management authority".into());}}
+        // A raw conventional-code projection remains available to exact-code
+        // observers. Production conditioning cannot silently ignore an explicit
+        // but conflicting, incomplete or unadmitted color declaration.
+        if require_color_authority&&(header.other_color_metadata||color.is_none()&&(header.icc_present||header.png_color.is_some())){
+            return Err("E_CAPABILITY: production PNG conditioning requires admitted original color authority".into());
+        }
         let(dw,dh)=header.display_extent();
         let selected=window.unwrap_or([0,0,u32::try_from(dw)?,u32::try_from(dh)?]);
         let[x,y,w,h]=selected.map(|v|v as usize);

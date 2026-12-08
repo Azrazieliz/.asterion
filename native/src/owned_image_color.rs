@@ -328,9 +328,9 @@ pub(crate) fn condition_slice(raw:&[u8],codec:&str,maximum:usize,window:Option<[
         }else if let Some(color)=png_color{b.charge(4096,c)?;Some(ColorTransform::new_png(color)?)}else{None};
         let profile_digest=profile.as_ref().map(|raw|format!("{:x}",Sha256::digest(raw)));
         let(image,extent,selected,digest)=match codec{
-            "png"=>super::decode_png_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),b,c)?,
-            "jpeg"=>super::decode_jpeg_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),b,c)?,
-            "webp"=>super::decode_webp_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),b,c)?,
+            "png"=>super::decode_png_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),true,b,c)?,
+            "jpeg"=>super::decode_jpeg_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),true,b,c)?,
+            "webp"=>super::decode_webp_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),true,b,c)?,
             _=>return Err("E_TYPE: actual original still-image codec".into())
         };
         Ok((image,extent,selected,digest,profile_digest,png_color.map(|v|v.digest())))

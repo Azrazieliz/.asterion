@@ -131,6 +131,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                 if tile.icc_present!=profile.is_some()||tile.png_color!=png_color||transform.is_some()&&(tile.other_color_metadata||tile.srgb_intent.is_some()){
                     return Err("E_CONFLICT: actual source ICC and competing color metadata".into());
                 }
+                if (source_window||linear_source)&&tile.other_color_metadata{
+                    return Err("E_CAPABILITY: interpreted source samples require admitted original color authority".into());
+                }
                 numeric.charge(result_elements,cancel)?;
                 let n=usize::try_from(pixels)?;let mut values=Vec::new();values.try_reserve_exact(usize::try_from(elements)?)?;
                 values.resize(usize::try_from(elements)?,0f32);
@@ -174,9 +177,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             drop(tile);numeric.release(retained_bytes);return result;
         }
         let(image,(width,height),selected,digest)=if codec=="png"{
-            decode_png_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),&mut numeric,cancel)?
-        }else if codec=="jpeg"{decode_jpeg_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),&mut numeric,cancel)?}
-        else{decode_webp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),&mut numeric,cancel)?};
+            decode_png_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?
+        }else if codec=="jpeg"{decode_jpeg_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?}
+        else{decode_webp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?};
         let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: conditioned image allocation")?;
         if !digest.eq_ignore_ascii_case(expected){
             drop(image);numeric.release(rgba_bytes);

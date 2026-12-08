@@ -505,14 +505,17 @@ pub(crate) fn decode_webp_conditioning_source(source:&mut impl ImageByteSource,m
 }
 pub(crate) fn decode_webp_projection(source:&mut impl ImageByteSource,maximum:usize,
     window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
-    decode_webp_managed_projection(source,maximum,window,output,grid,None,b,c)
+    decode_webp_managed_projection(source,maximum,window,output,grid,None,false,b,c)
 }
 pub(crate) fn decode_webp_managed_projection(source:&mut impl ImageByteSource,maximum:usize,
-    window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
+    window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,require_color_authority:bool,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     let before=b.live_bytes;b.reserve(SCRATCH)?;
     let result=(||->Result<_>{
         let layout=layout(source,maximum,b,c)?;
         if color.is_some()&&(!layout.icc_present||layout.other_color_metadata||layout.srgb_intent.is_some()){return Err("E_CONFLICT: actual WebP RGB ICC color management authority".into());}
+        if require_color_authority&&(layout.other_color_metadata||color.is_none()&&layout.icc_present){
+            return Err("E_CAPABILITY: production WebP conditioning requires admitted original color authority".into());
+        }
         let hash=digest(source,b,c)?;
         let(dw,dh)=if layout.orientation>=5{(layout.height,layout.width)}else{(layout.width,layout.height)};
         let selected=window.unwrap_or([0,0,u32::try_from(dw)?,u32::try_from(dh)?]);
