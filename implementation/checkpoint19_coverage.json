@@ -21349,5 +21349,53 @@
       "WP09 frozen end-to-end trials and later independent owner/Samsung acceptance"
     ],
     "last_verified_implementation_parent": "71d800260c13b7a3bae5a41f3d1949cda5d869ba"
+  },
+  "wp04": {
+    "state": "connected-source-implementation-open",
+    "continuation": "implementation/checkpoint19_wp04_continuation.md",
+    "source_complete": false,
+    "runtime_verified": false,
+    "tests_executed": false,
+    "scope": [
+      "K01.1",
+      "K01.2",
+      "K01.3",
+      "K01.4",
+      "K01.5",
+      "K06.1",
+      "K06.2",
+      "E03.1",
+      "E04.1"
+    ],
+    "recent_verified_source": {
+      "actual_original_planar_boundary_appearance": "430b86ef447c02c1a2c9c42cefea9c7d1538850a",
+      "nonlinear_compliant_load_observation": "4f18a7cd2864f5643cfe643f6ded9cd440dbe423",
+      "actual_rotating_barycentric_thickness_contacts": "0865f8f4796d64ca83e5e40a60d7da94d8ace96d",
+      "mixed_signed_external_and_soft_loads": "57d47bf72026eaa5522188f1638969b001c1caf0",
+      "conventional_local_rotation_chart_equivalence": "218c9617f73cd537e19b9c5da7b7114e903be623",
+      "verified_exact_multi_view_hidden_patch_correspondence": "eabf557dbc5591b77278c1624a95b2a436035924"
+    },
+    "source_witnesses": [
+      "native/src/owned_character_bare_counterpart.rs",
+      "native/src/owned_character_independent_body.rs",
+      "native/src/owned_surface_plane_boolean.rs",
+      "native/src/owned_surface_boolean_appearance.rs",
+      "native/src/owned_mechanics_thickness_support.rs",
+      "native/src/owned_mechanics_manifold.rs",
+      "native/src/owned_mechanics_shooting_journal.rs",
+      "native/src/owned_codec_mechanical_axis_glb.rs",
+      "native/src/owned_codec_mechanical_log_glb.rs",
+      "asterion/owned/artwork_motion_placement_native.py"
+    ],
+    "remaining_source": [
+      "K01: arbitrary overlap, occluded semantic topology, and material/extraction inference not justified by the measured source views",
+      "E03: arbitrary protected retessellation and general independently evidenced deforming caps",
+      "E04: general feature-changing deforming contact, moving-frame friction and arbitrary dynamic appearance/lighting equivalence",
+      "Reconcile assigned remaining ASRC-012 portions without closing other owners’ obligations."
+    ],
+    "deferred_integration": [
+      "WP09 combined acceptance fixtures and gates",
+      "Runtime, creative and Samsung qualification"
+    ]
   }
 }

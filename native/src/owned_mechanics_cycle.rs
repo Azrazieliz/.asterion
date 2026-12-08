@@ -36,19 +36,33 @@ pub(super) fn validate_step_clock(input:&Value)->Result<()>{
 pub(super) fn clock_projection(start:&Value,end:&Value)->Result<(f64,f64)>{let start=rational(start)?;let end=rational(end)?;
     Ok((start.numerator as f64/start.denominator as f64,clock_duration(start,end)?))}
 
-fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
-    for column in 0..n{b.charge(n.checked_mul(n).ok_or("E_LIMIT: periodic Newton elimination")? as u64,c)?;
-        let mut pivot=column;for row in column+1..n{if matrix[row*n+column].abs()>matrix[pivot*n+column].abs(){pivot=row;}}
-        let scale=matrix[pivot*n..(pivot+1)*n].iter().map(|value|value.abs()).fold(0.,f64::max);
-        if scale==0.||matrix[pivot*n+column].abs()<=tolerance*scale{return Err("E_NUMERIC: periodic Jacobian is singular or ill-conditioned".into());}
-        if pivot!=column{for item in 0..n{matrix.swap(column*n+item,pivot*n+item);}right.swap(column,pivot);}
-        for row in column+1..n{let multiplier=matrix[row*n+column]/matrix[column*n+column];
-            for item in column+1..n{let next=matrix[row*n+item]-multiplier*matrix[column*n+item];matrix[row*n+item]=next;if !next.is_finite(){return Err("E_NUMERIC: periodic Newton elimination overflow".into());}}
-            matrix[row*n+column]=0.;let next=right[row]-multiplier*right[column];right[row]=next;if !next.is_finite(){return Err("E_NUMERIC: periodic right-hand side overflow".into());}
-        }
+fn eliminate_column(matrix:&mut[f64],right:&mut[f64],n:usize,column:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.charge(u64::try_from(n.checked_mul(n).ok_or("E_LIMIT: periodic Newton elimination")?)?,c)?;
+    let mut pivot=column;for row in column+1..n{if matrix[row*n+column].abs()>matrix[pivot*n+column].abs(){pivot=row;}}
+    let scale=matrix[pivot*n..(pivot+1)*n].iter().map(|value|value.abs()).fold(0.,f64::max);
+    if scale==0.||matrix[pivot*n+column].abs()<=tolerance*scale{return Err("E_NUMERIC: periodic Jacobian is singular or ill-conditioned".into());}
+    if pivot!=column{for item in 0..n{matrix.swap(column*n+item,pivot*n+item);}right.swap(column,pivot);}
+    for row in column+1..n{
+        let multiplier=matrix[row*n+column]/matrix[column*n+column];
+        for item in column+1..n{let next=matrix[row*n+item]-multiplier*matrix[column*n+item];matrix[row*n+item]=next;
+            if !next.is_finite(){return Err("E_NUMERIC: periodic Newton elimination overflow".into());}}
+        matrix[row*n+column]=0.;let next=right[row]-multiplier*right[column];right[row]=next;
+        if !next.is_finite(){return Err("E_NUMERIC: periodic right-hand side overflow".into());}
     }
-    for row in(0..n).rev(){b.charge((n-row)as u64,c)?;let mut value=right[row];for column in row+1..n{value-=matrix[row*n+column]*right[column];}right[row]=value/matrix[row*n+row];
-        if !right[row].is_finite(){return Err("E_NUMERIC: periodic Newton solution overflow".into());}}Ok(())
+    Ok(())
+}
+fn back_substitute_row(matrix:&[f64],right:&mut[f64],n:usize,row:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.charge(u64::try_from(n-row)?,c)?;
+    let mut value=right[row];
+    for column in row+1..n{value-=matrix[row*n+column]*right[column];}
+    right[row]=value/matrix[row*n+row];
+    if !right[row].is_finite(){return Err("E_NUMERIC: periodic Newton solution overflow".into());}
+    Ok(())
+}
+fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for column in 0..n{eliminate_column(matrix,right,n,column,tolerance,b,c)?;}
+    for row in (0..n).rev(){back_substitute_row(matrix,right,n,row,b,c)?;}
+    Ok(())
 }
 
 #[path="owned_mechanics_shooting_journal.rs"]mod newton_journal;

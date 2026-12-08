@@ -1,7 +1,7 @@
 //! Recoverable intermediate evaluations within a real Newton shooting
-//! iteration. No intermediate residual, derivative column or line-search
+//! iteration, including actual elimination and back-substitution. No intermediate residual, derivative column or line-search
 //! proposal is a verified trajectory; final native replay remains separate.
-use super::{eliminate,exact_float,Schedule};
+use super::{back_substitute_row,eliminate_column,exact_float,Schedule};
 use super::super::{bytes,dot,held,real,size,Budget,Result,Value};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
@@ -27,7 +27,7 @@ fn response(candidate:&[f64],trace:&[(usize,f64)],finalize:bool,newton:Value,b:&
 }
 fn start(phase:&str)->Value{
     json!({"schema":"asterion.periodic-newton-journal/1","phase":phase,"trial":null,
-        "columns":[],"base":null,"positive":null,"direction":null,"lineSearch":0})
+        "columns":[],"base":null,"positive":null,"direction":null,"factorization":null,"lineSearch":0})
 }
 fn perturb(base:&[f64],column:usize,sign:f64,difference:f64,scale:&[f64],b:&mut Budget)->Result<(Vec<f64>,f64)>{
     b.reserve(bytes(base.len(),8)?)?;
@@ -41,6 +41,60 @@ fn perturb(base:&[f64],column:usize,sign:f64,difference:f64,scale:&[f64],b:&mut 
     Ok((state,delta))
 }
 
+fn factor_frontier(matrix:&[f64],right:&[f64],pivots:usize,solved:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(u64::try_from(matrix.len().checked_add(right.len()).ok_or("E_LIMIT: exact Newton factor checkpoint extent")?)?
+        .checked_mul(16).ok_or("E_LIMIT: exact Newton factor checkpoint work")?,c)?;
+    b.reserve(bytes(matrix.len(),96)?.checked_add(bytes(right.len(),96)?).and_then(|v|v.checked_add(2048))
+        .ok_or("E_LIMIT: actual Newton factor checkpoint")?)?;
+    Ok(json!({"schema":"asterion.native-newton-factor-frontier/1","completedPivotColumns":pivots,"solvedTailRows":solved,
+        "matrixBits":bits(matrix),"rightBits":bits(right)}))
+}
+fn continue_factor(base:&[f64],trace:&mut Vec<(usize,f64)>,mut state:Value,policy:&Value,grant:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let n=base.len();let source=&state["factorization"];
+    if source["schema"]!="asterion.native-newton-factor-frontier/1"||!state["trial"].is_null()||
+        state["columns"].as_array().is_none_or(|v|!v.is_empty())||state["base"].is_null()||
+        !state["positive"].is_null()||!state["direction"].is_null()||size(&state["lineSearch"])?!=0||grant==0{
+        return Err("E_SCOPE: exact source native Newton factor phase cannot contain another operation".into());
+    }
+    let mut pivots=size(&source["completedPivotColumns"])?;let mut solved=size(&source["solvedTailRows"])?;
+    if pivots>n||solved>=n||solved>0&&pivots!=n{
+        return Err("E_SCOPE: unfinished native Newton factor frontier cursor".into());
+    }
+    let extent=n.checked_mul(n).ok_or("E_LIMIT: native Newton factor square extent")?;
+    let mut matrix=read_bits(&source["matrixBits"],extent,b,c)?;
+    let mut right=read_bits(&source["rightBits"],n,b,c)?;
+    for column in 0..pivots{
+        b.charge(u64::try_from(n-column)?,c)?;
+        if matrix[column*n+column]==0.||(column+1..n).any(|row|matrix[row*n+column]!=0.){
+            return Err("E_BINDING: retained Newton factor does not contain its completed pivot columns".into());
+        }
+    }
+    let pivot=real(&policy["pivotTolerance"])?;
+    for _ in 0..grant.min(n.checked_mul(2).ok_or("E_LIMIT: native Newton factor row count")?){
+        if pivots<n{
+            if let Err(error)=eliminate_column(&mut matrix,&mut right,n,pivots,pivot,b,c){
+                if super::multiple_shooting::allowed(policy)?&&error.to_string().starts_with("E_NUMERIC: periodic Jacobian is singular"){
+                    let residual=read_bits(&state["base"],n,b,c)?;
+                    trace.push((trace.len(),maximum(&residual)));
+                    return response(base,trace,true,Value::Null,b,c);
+                }
+                return Err(error);
+            }
+            pivots+=1;
+        }else if solved<n{
+            back_substitute_row(&matrix,&mut right,n,n-1-solved,b,c)?;
+            solved+=1;
+        }else{break;}
+    }
+    if solved==n{
+        b.reserve(bytes(n,96)?)?;
+        state["factorization"]=Value::Null;state["direction"]=json!(bits(&right));state["phase"]=json!("line");
+    }else{
+        state["factorization"]=factor_frontier(&matrix,&right,pivots,solved,b,c)?;
+    }
+    response(base,trace,false,state,b,c)
+}
 pub(super) fn stage(schedule:&Schedule<'_>,base:&[f64],trace:&mut Vec<(usize,f64)>,policy:&Value,steps_per_stage:usize,
     received:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let n=base.len();let baseline=b.live_bytes;
@@ -52,11 +106,13 @@ pub(super) fn stage(schedule:&Schedule<'_>,base:&[f64],trace:&mut Vec<(usize,f64
             super::super::copy(received,b,c)?
         };
         let phase=state["phase"].as_str().ok_or("E_TYPE: actual journaled Newton phase")?.to_owned();
+        if phase=="factor"{return continue_factor(base,trace,state,policy,steps_per_stage,b,c);}
+        if !state["factorization"].is_null(){return Err("E_SCOPE: Newton factor state belongs only to its own phase".into());}
         let columns=state["columns"].as_array().filter(|r|r.len()<=n).ok_or("E_SHAPE: bounded actual Newton columns")?;
         let column=columns.len();
         let line=size(&state["lineSearch"])?;
         let tolerance=real(&policy["residualTolerance"])?;let difference=real(&policy["differenceStep"])?;
-        let pivot=real(&policy["pivotTolerance"])?;let iterations=size(&policy["maximumIterations"])?;
+        let iterations=size(&policy["maximumIterations"])?;
         let searches=size(&policy["maximumLineSearch"])?;
         let mut delta=0.;
         let candidate=match phase.as_str(){
@@ -171,16 +227,8 @@ pub(super) fn stage(schedule:&Schedule<'_>,base:&[f64],trace:&mut Vec<(usize,f64
                     }
                     let mut change=read_bits(&state["base"],n,b,c)?;
                     for value in &mut change{*value= -*value;}
-                    if let Err(error)=eliminate(&mut matrix,&mut change,n,pivot,b,c){
-                        if super::multiple_shooting::allowed(policy)?&&error.to_string().starts_with("E_NUMERIC: periodic Jacobian is singular"){
-                            let residual=read_bits(&state["base"],n,b,c)?;
-                            trace.push((trace.len(),maximum(&residual)));
-                            return response(base,trace,true,Value::Null,b,c);
-                        }
-                        return Err(error);
-                    }
-                    b.reserve(bytes(n,96)?)?;
-                    state["columns"]=json!([]);state["direction"]=json!(bits(&change));state["phase"]=json!("line");
+                    state["factorization"]=factor_frontier(&matrix,&change,0,0,b,c)?;
+                    state["columns"]=json!([]);state["phase"]=json!("factor");
                 }else{state["phase"]=json!("positive");}
             },
             "line"=>{
@@ -204,4 +252,39 @@ pub(super) fn stage(schedule:&Schedule<'_>,base:&[f64],trace:&mut Vec<(usize,f64
     b.live_bytes=baseline;
     if let Ok(value)=&result{let size=held(value,b,c)?;b.reserve(size)?;}
     result
+}
+
+#[cfg(test)]
+mod factor_fixtures{
+    use super::*;
+    #[test]
+    fn exact_factor_resume_recovers_pivots_then_solves_actual_right_hand_side(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let mut matrix=[0.,2.,3.,1.];let mut rhs=[8.,7.];
+        let policy=json!({"pivotTolerance":1e-12});
+        let mut state=start("factor");state["base"]=json!(bits(&[-8.,-7.]));
+        state["factorization"]=factor_frontier(&matrix,&rhs,0,0,&mut b,&c).unwrap();
+        let base=[0.,0.];let mut trace=Vec::new();
+        for cursor in 1usize..=4{
+            let out=continue_factor(&base,&mut trace,state,&policy,1,&mut b,&c).unwrap();
+            assert_eq!(out["state"],"yielded");
+            assert!(out["solution"].is_null());
+            state=out["frontier"]["newton"].clone();
+            if cursor<4{
+                assert_eq!(state["factorization"]["completedPivotColumns"],cursor.min(2));
+                assert_eq!(state["factorization"]["solvedTailRows"],cursor.saturating_sub(2));
+            }
+        }
+        assert_eq!(state["phase"],"line");
+        super::super::eliminate(&mut matrix,&mut rhs,2,1e-12,&mut b,&c).unwrap();
+        assert_eq!(state["direction"],json!(bits(&rhs)));
+        assert_eq!(rhs,[1.,4.]);assert!(trace.is_empty());
+    }
+    #[test]
+    fn altered_finished_pivot_incidence_cannot_resume_as_a_line_direction(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let mut state=start("factor");state["base"]=json!(bits(&[-8.,-7.]));
+        state["factorization"]=factor_frontier(&[2.,1.,3.,1.],&[8.,7.],1,0,&mut b,&c).unwrap();
+        assert!(continue_factor(&[0.,0.],&mut Vec::new(),state,&json!({"pivotTolerance":1e-12}),1,&mut b,&c).is_err());
+    }
 }

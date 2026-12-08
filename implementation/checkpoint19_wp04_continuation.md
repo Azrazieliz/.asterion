@@ -2033,6 +2033,20 @@ continuation. No other branch is merged or changed.
   only the explicit external addends between steps. It does not imply
   continuous soft-feedback balance.
 
+- Multi-view K01 now recognizes exact duplicates only when complete
+  measured oriented topology and region agree and independent views
+  qualify the exact geometry. It preserves every fit/withheld source and
+  explicit vertex/face correspondence without moving, flipping or
+  averaging geometry. Partial overlap and conflicting evidence remain
+  separate hypotheses, not a fused body.
+- Staged periodic shooting now persists actual partial pivot columns
+  and back-substituted rows in lossless binary64 frontiers, rather than
+  restarting the dense Newton elimination on each bounded call. The
+  same elimination arithmetic remains on the direct path. Candidate
+  directions only feed the existing independent line search and full
+  trajectory replay. Interruption inside a single pivot update or
+  inside the dense multi-knot fallback remains open.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
@@ -2041,8 +2055,10 @@ continuation. No other branch is merged or changed.
   changing-gap thick manifolds, general moving-frame/nonlinear friction
   (admitted nonlinear compliant normal loads are covered separately), and
   uncovered anatomical joint profiles remain. Newton probes, outer force iterations and
-  XPBD sweeps now journal actual progress; interruption inside one dense
-  factorization, projection or independent swept-proof subcell remains.
+  XPBD sweeps and the staged Newton dense pivot/back-substitution frontier
+  now journal actual progress. Interruption within a single pivot,
+  the dense multi-knot fallback, projection or independent swept-proof
+  subcell remains.
 - E03: `native/src/owned_surface_convex_trim.rs` and
   `native/src/owned_surface_cap_arrangement.rs` now cover signed convex
   intersection and disconnected/hole-preserving caps. Exact finite
