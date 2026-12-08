@@ -6,7 +6,7 @@ from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None):
+def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None):
     functions = resource_functions() if occlusion_capture is not None else {}
     define = lambda name, args, body: functions.update({"completion."+name: {"parameters":args,"body":body}})
     root, request, vertex, source, row = map(V, ("root","request","vertex","source","row"))
@@ -99,6 +99,36 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
     if texture_captures is not None:
         functions.update(hidden_texture_functions(policy["hiddenTexture"],texture_captures))
     visual_captures = T(texture_request, Call("completion.texture.all",request) if texture_captures is not None else C(None), C(None))
+    use_shape=Q("eq",G(request,"/retainReferenceDifferential",C(False)),C(True))
+    reference=C(None)
+    if shape_prior is not None:
+        reference_record=V("referenceRecord")
+        define("reference-vertex",["item","referenceRecord"],L([
+            ("row",At(G(reference_record,"/observations"),G(V("item"),"/id"))),
+            ("measurement",Require(Both(Q("eq",G(row,"/vertex"),G(V("item"),"/id")),
+                Q("eq",G(row,"/visibility"),C("observed")),Q("eq",G(row,"/chart"),G(V("item"),"/chart"))),
+                row,"actual-owned-reference-chart-point-not-caller-replacement")),
+        ],R(id=G(V("measurement"),"/vertex"),chart=G(V("measurement"),"/chart"),
+            position=G(V("measurement"),"/position"),epistemic=G(reference_record,"/epistemic"),
+            sourceMediaSha256=G(reference_record,"/sourceMediaSha256"))))
+        define("attach-reference",["referenceRecord","request"],T(
+            Q("eq",G(reference_record,"/schema"),C("asterion.character-owned-differential-surface/1")),reference_record,
+            Require(Both(Q("eq",G(reference_record,"/schema"),C("asterion.character-metric-observations/1")),
+                Q("eq",G(reference_record,"/epistemic"),C("measured-metric")),
+                Q("eq",G(reference_record,"/measurementRole"),C("differential-reference")),
+                Q("eq",G(reference_record,"/topologyState"),C("observed-metric-native-topology"))),
+                R(schema=C("asterion.character-owned-differential-surface/1"),positionAuthority=G(reference_record,"/topologyState"),
+                    **{key:G(reference_record,"/"+key) for key in ("units","frame","component","characterForm","evidenceRoot",
+                        "sourceWork","sourceMediaSha256","captureLineage","acquisitionRevision","registeredStateSha256","faces")},
+                    vertices=Map(G(request,"/vertices"),Call("completion.reference-vertex",V("item"),reference_record))),
+                "exact-authorized-observed-feature-chart-source")))
+        pinned=C(shape_prior)
+        reference=L([
+            ("found",{"op":"native.query","request":scoped_request(pinned,operation=const("get"),kind=const("objects"),
+                id=get(pinned,"/object"),pointer=const("/payload"))}),
+            ("referenceRecord",G(At(Require(Both(G(V("found"),"/complete"),Q("eq",Len(G(V("found"),"/records")),C(1))),
+                G(V("found"),"/records"),"exact-independent-owned-native-reference-surface"),C(0)),"/value")),
+        ],Call("completion.attach-reference",reference_record,request))
     measured = V("measured")
     return Program(L([
         ("request",I("/request")),
@@ -114,8 +144,10 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
         ("measuredVertices",Map(G(request,"/vertices"),Call("completion.bind",V("item"),request))),
         ("observedOccluder",verified_occluder),
         ("textureCaptures",visual_captures),
+        ("shapeReference",T(use_shape,Require(C(shape_prior is not None),reference,
+            "native-reference-differential-needs-enrolled-source-not-caller-coordinates"),C(None))),
         ("bound",Merge(request,R(vertices=V("measuredVertices"),occlusionCapture=V("observedOccluder"),
-            textureCaptures=V("textureCaptures")))),
+            textureCaptures=V("textureCaptures"),shapeReference=V("shapeReference")))),
         ("measured",{"op":"geometry.complete-character-surface","request":V("bound"),"policy":C(policy)}),
         ("samples",G(request,"/appearanceSamples",C([]))),
         ("appearance",T(Q("eq",G(measured,"/representation"),C(None)),C([]),
@@ -215,5 +247,38 @@ def install_surface_completion(assembly, character, authorized):
     texture,texture_captures=prepare_hidden_texture(source.get("hiddenTexture"),set(authorized),set(evidence),occlusion)
     if texture is not None:
         policy["hiddenTexture"]=texture
-    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures),
+    prior=source.get("shapeReference")
+    prior_handle=None
+    if prior is not None:
+        form=character.get("identity",{}).get("canonicalForm")
+        if not isinstance(prior,dict) or prior.get("schema")!="asterion.character-owned-differential-surface-policy/1":
+            fail("unscoped_character_shape_reference","A differential prior needs an exact same-form source grant")
+        root,component=prior.get("evidenceRoot"),prior.get("component")
+        reference_state=prior.get("registeredReferenceStateSha256")
+        target_state=prior.get("registeredTargetStateSha256")
+        handle=prior.get("witness")
+        required=("namespace","revision","object")
+        optional=("lease","lease_epoch","generation","selector","binding")
+        if (not isinstance(root,str) or root not in authorized or root in evidence
+                or occlusion is not None and root in (occlusion["evidenceRoot"],occlusion["originalDepthRoot"])
+                or not isinstance(form,str) or not form or not isinstance(component,str) or not component
+                or occlusion is not None and component!=occlusion["component"]
+                or not isinstance(reference_state,str) or len(reference_state)!=64
+                or any(k not in "0123456789abcdef" for k in reference_state)
+                or not isinstance(target_state,str) or len(target_state)!=64
+                or any(k not in "0123456789abcdef" for k in target_state)
+                or occlusion is not None and target_state!=occlusion["registeredStateSha256"]
+                or not isinstance(handle,dict) or any(not isinstance(handle.get(k),str) or not handle[k] for k in required)
+                or handle["revision"]=="self" or not handle["object"].startswith(handle["namespace"]+":")):
+            fail("unscoped_character_shape_reference","Pin authorized disjoint metric geometry, original form and component")
+        displacement=finite(prior.get("maximumRegistrationCorrectionMetres"))
+        minimum=prior.get("minimumIndependentChecksPerPatch")
+        if displacement<=0 or type(minimum) is not int or not 1<=minimum<=policy["maximumVertices"]:
+            fail("invalid_character_shape_reference","Set positive metric registration and independent validation scope")
+        prior_handle={k:handle[k] for k in required+optional if handle.get(k) is not None}
+        policy["shapeReference"]={"schema":prior["schema"],"evidenceRoot":root,"characterForm":form,"component":component,
+            "registeredReferenceStateSha256":reference_state,"registeredTargetStateSha256":target_state,
+            "maximumRegistrationCorrectionMetres":displacement,
+            "minimumIndependentChecksPerPatch":minimum}
+    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))

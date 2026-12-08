@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:17 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `aee049eb8b50ac509f05a57a199d8b7509c3d7a2`.
+this update: `23c09555d1e4d0a21c21be5c27434a56215c3994`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3006,3 +3006,20 @@ drive an independent full swept check for each window. The discarded
 observer workspace is released before the retained frame certificate is
 re-admitted; work and peak usage are never refunded. No journal for the
 interior of a liquid integration pass is claimed.
+
+### Detail-preserving metric reconstruction from a separate observed form
+
+K01 can now opt into a retained native differential reference in its
+existing hidden-surface operation. The file-owned program opens the exact
+authorized immutable reference, rebinds actual observed feature vertices
+and original chart incidence, and checks the reference and target form,
+registered states, component and metric frame. It solves an additive
+bounded correction field against authoritative target anchors instead of
+flattening the prior metric surface. Independent original target checks
+do not enter the solve; their work, original digest and capture lineage
+must be disjoint from the reference. Authoritative target vertices are
+preserved unchanged. Existing nondegeneracy, self-intersection and enrolled
+target-occluder proofs still gate output. Future source covers a retained
+nonplanar feature, contradictory holdout and capture reuse. Unpaired
+topology, general changing articulation and features without real
+reference and check evidence remain unresolved.

@@ -51,6 +51,58 @@ fn diffuse_albedo(v:&Value)->Result<[f64;3]>{
     Ok(value)
 }
 
+struct ShapePrior<'a>{
+    source:&'a Value, positions:Vec<[f64;3]>, maximum:f64, minimum_checks:usize,
+}
+fn shape_prior<'a>(request:&'a Value,policy:&Value,vertices:&[Value],faces:&[Value],b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<ShapePrior<'a>>>{
+    let Some(active)=request.get("retainReferenceDifferential").filter(|v|!v.is_null())else{
+        if !request["shapeReference"].is_null(){return Err("E_SCOPE: unrequested native differential shape reference".into());}
+        return Ok(None);
+    };
+    if active==false{
+        if !request["shapeReference"].is_null(){return Err("E_SCOPE: disabled differential cannot consume retained geometry".into());}
+        return Ok(None);
+    }
+    if active!=true{return Err("E_TYPE: explicit native differential shape selection".into());}
+    let grant=&policy["shapeReference"];let source=&request["shapeReference"];
+    if grant["schema"]!="asterion.character-owned-differential-surface-policy/1"||
+        ["registeredReferenceStateSha256","registeredTargetStateSha256"].into_iter().any(|key|
+            grant[key].as_str().is_none_or(|v|v.len()!=64||!v.bytes().all(|v|matches!(v,b'0'..=b'9'|b'a'..=b'f'))))||
+        grant["characterForm"].as_str().is_none_or(str::is_empty)||grant["component"].as_str().is_none_or(str::is_empty)||
+        source["schema"]!="asterion.character-owned-differential-surface/1"||
+        source["positionAuthority"]!="observed-metric-native-topology"||source["units"]!="m"||
+        source["frame"]!=request["frame"]||source["evidenceRoot"]!=grant["evidenceRoot"]||
+        source["characterForm"]!=grant["characterForm"]||source["component"]!=grant["component"]||
+        source["component"]!=request["component"]||source["registeredStateSha256"]!=grant["registeredReferenceStateSha256"]||
+        source["acquisitionRevision"].as_str().is_none_or(str::is_empty){
+        return Err("E_SCOPE: exact authorized same-form differential native geometry and registered reference state".into());
+    }
+    let pairs=rows(source,"vertices")?;
+    let incidence=rows(source,"faces")?;
+    if pairs.len()!=vertices.len()||incidence.len()!=faces.len(){
+        return Err("E_BINDING: actual shared observed patch chart extent".into());
+    }
+    let origin=source["sourceMediaSha256"].as_str().filter(|v|v.len()==64&&v.bytes().all(|v|matches!(v,b'0'..=b'9'|b'a'..=b'f')))
+        .ok_or("E_EVIDENCE: exact differential reference original bytes")?;
+    let mut positions=Vec::new();b.reserve(u64::try_from(pairs.len())?.checked_mul(64).ok_or("E_LIMIT: retained reference positional field")?)?;
+    positions.try_reserve_exact(pairs.len())?;
+    for (reference,target) in pairs.iter().zip(vertices){
+        b.charge(96,c)?;
+        if reference["id"]!=target["id"]||reference["chart"]!=target["chart"]||
+            reference["epistemic"]!="measured-metric"||reference["sourceMediaSha256"].as_str()!=Some(origin){
+            return Err("E_BINDING: rebind exact original feature vertex, chart and metric observation".into());
+        }
+        positions.push(tuple::<3>(&reference["position"])?);
+    }
+    for (a,z) in incidence.iter().zip(faces){
+        b.charge(32,c)?;
+        if a!=z{return Err("E_BINDING: the reference source is not the same indexed chart incidence".into());}
+    }
+    Ok(Some(ShapePrior{source,positions,maximum:positive(grant,"maximumRegistrationCorrectionMetres")?,
+        minimum_checks:count(grant,"minimumIndependentChecksPerPatch")?}))
+}
+
 pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     if request["schema"]!="asterion.character-hidden-surface/1"||request["units"]!="m"||
@@ -78,6 +130,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         return Err("E_LIMIT: bounded topology and actual 2D boundary support".into());
     }
     let grant=rows(policy,"evidence")?;
+    let prior=shape_prior(request,policy,vertices,faces,b,c)?;
     let total=vertices.len().checked_mul(1536).and_then(|n|n.checked_add(faces.len().checked_mul(768)?))
         .and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: Character patch and evidence working memory")?;
     b.reserve(u64::try_from(total)?)?;
@@ -113,6 +166,19 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         let lineage=rows(vertex,"captureLineage")?;
         let observed=tuple::<3>(&vertex["position"])?;
         let role=vertex["visibility"].as_str();
+        if prior.is_some(){
+            let scope=&policy["shapeReference"];
+            let measurement=if role==Some("check"){"independent-check"}else if role==Some("revealed"){"revealed-counterpart"}else{"boundary"};
+            if vertex["measurementRole"]!=measurement||vertex["observationCharacterForm"]!=scope["characterForm"]
+                ||vertex["observationComponent"]!=scope["component"]||vertex["observationRegisteredState"]!=scope["registeredTargetStateSha256"]
+                ||vertex["observationFrame"]!=request["frame"]||
+                !matches!(vertex["observationState"].as_str(),Some("measured-metric"|"triangulated-from-pinned-observations")){
+                return Err("E_EVIDENCE: actual target differential anchors and check points must share authorized form, frame and state".into());
+            }
+            let media=vertex["sourceMediaSha256"].as_str().filter(|v|v.len()==64&&v.bytes().all(|v|matches!(v,b'0'..=b'9'|b'a'..=b'f')))
+                .ok_or("E_EVIDENCE: actual differential target observations require original capture digests")?;
+            if role==Some("check"){check_media.insert(media);}else{fit_media.insert(media);}
+        }
         if let Some(strict)=occlusion_scope{
             let expected=match role{Some("boundary")=>"boundary",Some("revealed")=>"revealed-counterpart",Some("check")=>"independent-check",
                 _=>return Err("E_EVIDENCE: actual enrolled hidden patch measurement role".into())};
@@ -161,6 +227,24 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         ||!fit_media.is_disjoint(&check_capture)||!check_media.is_disjoint(&fit_capture){
         return Err("E_EVIDENCE: a heldout surface root, work or original capture was reused for fitting".into());
     }
+    if let Some(prior)=&prior{
+        let source=prior.source;
+        let root=source["evidenceRoot"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact differential source root")?;
+        let work=source["sourceWork"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact differential work")?;
+        let media=source["sourceMediaSha256"].as_str().ok_or("E_EVIDENCE: exact differential original")?;
+        if !grant.iter().all(|v|v.as_str()!=Some(root))||check.values().any(|(_,v)|*v==root)||check_works.contains(work)||
+            check_media.contains(media)||check_capture.contains(media)||
+            occlusion_scope.is_some_and(|s|s["evidenceRoot"]==root||s["originalDepthRoot"]==root||s["sha256"]==media){
+            return Err("E_EVIDENCE: differential reference cannot be the independently enrolled check or target occluder".into());
+        }
+        for value in rows(source,"captureLineage")?{
+            let capture=value.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual differential acquisition lineage")?;
+            b.charge(96,c)?;
+            if check_capture.contains(capture)||check_media.contains(capture){
+                return Err("E_EVIDENCE: independently checking differential shape cannot reuse original fit capture lineage".into());
+            }
+        }
+    }
     if let Some(strict)=occlusion_scope{
         if revealed.len()<count(strict,"minimumRevealedVertices")?{
             return Ok(pending("unidentified-interior-without-independent-revealing-view-support",
@@ -192,6 +276,20 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
             adjacency[x].insert(y,weight);adjacency[y].insert(x,weight);
         }
     }
+    let mut saved_boundary=Vec::new();
+    if let Some(prior)=&prior{
+        b.reserve(u64::try_from(vertices.len())?.checked_mul(64).ok_or("E_LIMIT: actual protected differential anchors")?)?;
+        for (i,&is_anchor) in locked.iter().enumerate(){
+            b.charge(64,c)?;
+            if is_anchor{
+                let observed=positions[i];
+                let correction=std::array::from_fn(|k|observed[k]-prior.positions[i][k]);
+                let error=norm(correction);
+                if !error.is_finite()||error>prior.maximum{return Ok(pending("differential-reference-outside-original-registration",json!({"vertex":i,"correctionMetres":error}))); }
+                saved_boundary.push((i,observed));positions[i]=correction;
+            }
+        }
+    }
     let mut visited=vec![false;vertices.len()];
     let mut checked_components=0usize;
     for start in 0..vertices.len(){
@@ -208,7 +306,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
             }
         }
         let actual_boundary=boundary.iter().filter(|i|outer[**i]).count();
-        if actual_boundary<minimum||heldout_count==0{return Ok(pending("unidentified-component-without-actual-boundary-and-heldout-support",
+        if actual_boundary<minimum||heldout_count<prior.as_ref().map_or(1,|p|p.minimum_checks){return Ok(pending("unidentified-component-without-actual-boundary-and-heldout-support",
             json!({"start":start,"boundaryVertices":actual_boundary,"measuredInteriorAnchors":boundary.len()-actual_boundary,"heldout":heldout_count}))); }
         let mut iter=boundary.iter().copied().filter(|i|outer[*i]);
         let a=iter.next().ok_or("E_INVARIANT: actual boundary coverage")?;
@@ -233,6 +331,21 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         checked_components+=1;
     }
     if checked_components==0{return Ok(pending("no-requested-unobserved-patch",Value::Null));}
+    let mut worst_correction=0f64;
+    if let Some(prior)=&prior{
+        for i in 0..positions.len(){
+            b.charge(48,c)?;
+            let error=norm(positions[i]);
+            if !error.is_finite()||error>prior.maximum{return Ok(pending("actual-bounded-differential-extension-not-registered",json!({"vertex":i,"correctionMetres":error}))); }
+            worst_correction=worst_correction.max(error);
+            if !locked[i]{
+                positions[i]=std::array::from_fn(|k|positions[i][k]+prior.positions[i][k]);
+                if positions[i].iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: retained metric differential position".into());}
+            }
+        }
+        // The offset solve may not round or repaint an authoritative anchor.
+        for (i,observed) in saved_boundary{positions[i]=observed;}
+    }
     let mut checks=Vec::new();
     for (i,(known,root)) in &check{
         b.charge(32,c)?;
@@ -294,7 +407,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         "colorSpace":"linear-srgb","calibration":calibration,"valuePerVertex":appearance,
         "interpolation":"barycentric","inferredVerticesNeverObserved":true,"observedBoundary":outer,
         "measuredCounterpartSupport":revealed})}else{Value::Null};
-    let mut out=json!({"state":"inferred-supported-candidate","method":"positive-metric-chart-Dirichlet-extension",
+    let mut out=json!({"state":"inferred-supported-candidate","method":if prior.is_some(){"observed-native-differential-with-bounded-Dirichlet-registration"}else{"positive-metric-chart-Dirichlet-extension"},
         "canonicalMutation":false,"heldout":checks,"connectedUnknownRegions":checked_components,
         "targetOcclusionVerification":trapped,"revealedCounterpartVertices":revealed,
         "inputAuthority":"arithmetic over supplied observations; exact signed record binding is checked by the enrolled K01 operation",
@@ -303,6 +416,12 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
             "vertexIds":vertices.iter().map(|v|&v["id"]).collect::<Vec<_>>(),
             "observedBoundary":outer,"directlyMeasuredOrAnchored":locked,"sourceEvidence":fit_roots,"inferredVerticesNeverObserved":true,"appearance":field,
             "colors":render_colors}});
+    if let Some(prior)=prior{
+        out["shapeReferenceVerification"]=json!({"source":prior.source["evidenceRoot"],"sourceWork":prior.source["sourceWork"],
+            "originalSha256":prior.source["sourceMediaSha256"],"revision":prior.source["acquisitionRevision"],
+            "registeredReferenceStateSha256":prior.source["registeredStateSha256"],
+            "maximumActualCorrectionMetres":worst_correction,"heldoutUsedForFitting":false,"targetInteriorInferred":true});
+    }
     out["representation"]["hiddenTexture"]=hidden_texture;
     out["representation"]["hiddenTexturePreview"]=hidden_texture_preview;
     out["hiddenTextureVerification"]=spatial_texture;
@@ -358,7 +477,7 @@ mod tests{
             "sourceWork":format!("work-{source}"),"captureLineage":[format!("capture-{source}")],"observationRevision":"signed-previous-metric-revision",
             "observationCharacterForm":"canonical-cloak-form","observationComponent":"cloak","observationFrame":"part",
             "observationState":"measured-metric","observationRegisteredState":"e".repeat(64),
-            "measurementRole":if role=="revealed"{"revealed-counterpart"}else if role=="check"{"independent-check"}else{"boundary"}}));
+            "measurementRole":if role=="revealed"{"revealed-counterpart"}else if role=="check"{"independent-check"}else{"boundary"}});
         let root=10f64.sqrt();
         let denominator=2./root+1./2f64.sqrt()+1.;
         // The independent geometry fixture has analytic five-neighbor data,
@@ -449,6 +568,47 @@ mod tests{
         assert_eq!(result["appearanceVerification"]["state"],"independent-diffuse-appearance-disagrees");
         assert!(result["representation"]["appearance"].is_null());
         assert!(result["representation"]["colors"].is_null());
+    }
+
+    #[test]
+    fn registered_differential_preserves_a_measured_prior_bulge_without_fitting_the_new_check(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<25);
+        let original=[("l",[0.,0.],[0.,0.,1.]),("r",[1.,0.],[1.,0.,1.]),("t",[0.,1.],[0.,1.,1.]),
+            ("tip",[0.25,0.25],[0.25,0.25,1.25])];
+        let faces=json!([[0,1,3],[1,2,3],[2,0,3]]);
+        let prior_media="1".repeat(64);let fit_media="2".repeat(64);let check_media="3".repeat(64);
+        let reference_state="4".repeat(64);let target_state="5".repeat(64);
+        let rows=original.iter().enumerate().map(|(i,(id,chart,point))|{
+            let heldout=i==3;
+            let role=if heldout{"independent-check"}else{"boundary"};
+            let source=if heldout{"check"}else{"fit"};
+            json!({"id":id,"chart":chart,"position":[point[0]+0.125,point[1],point[2]],"visibility":if heldout{"check"}else{"boundary"},
+                "evidence":source,"sourceWork":source,"captureLineage":[source],"sourceMediaSha256":if heldout{&check_media}else{&fit_media},
+                "measurementRole":role,"observationCharacterForm":"formA","observationComponent":"coat",
+                "observationRegisteredState":target_state,"observationFrame":"world","observationState":"measured-metric"})
+        }).collect::<Vec<_>>();
+        let reference=json!({"schema":"asterion.character-owned-differential-surface/1","units":"m","frame":"world",
+            "positionAuthority":"observed-metric-native-topology","characterForm":"formA","component":"coat",
+            "evidenceRoot":"prior","sourceWork":"prior-work","captureLineage":["prior-capture"],"sourceMediaSha256":prior_media,
+            "acquisitionRevision":"exact-prior","registeredStateSha256":reference_state,
+            "vertices":original.iter().map(|(id,chart,position)|json!({"id":id,"chart":chart,"position":position,
+                "epistemic":"measured-metric","sourceMediaSha256":prior_media})).collect::<Vec<_>>(),"faces":faces});
+        let mut input=json!({"schema":"asterion.character-hidden-surface/1","units":"m","frame":"world","component":"coat",
+            "retainReferenceDifferential":true,"shapeReference":reference,"vertices":rows,"faces":faces});
+        let policy=json!({"evidence":["fit","check"],"maximumIterations":64,"maximumVertices":16,"maximumFaces":16,
+            "maximumEquationErrorMetres":1e-8,"maximumHeldoutErrorMetres":1e-4,"minimumChartEdge":0.001,
+            "minimumBoundaryAnchors":3,"maximumValidationPairs":64,
+            "shapeReference":{"schema":"asterion.character-owned-differential-surface-policy/1","evidenceRoot":"prior",
+                "characterForm":"formA","component":"coat","registeredReferenceStateSha256":reference_state,
+                "registeredTargetStateSha256":target_state,"maximumRegistrationCorrectionMetres":0.2,"minimumIndependentChecksPerPatch":1}});
+        let accepted=complete(&input,&policy,&mut b,&c).unwrap();
+        assert_eq!(accepted["state"],"inferred-supported-candidate");
+        assert_eq!(accepted["representation"]["vertices"][3][2],1.25);
+        assert_eq!(accepted["representation"]["directlyMeasuredOrAnchored"][3],false);
+        input["vertices"][3]["position"][2]=json!(1.5);
+        assert_eq!(complete(&input,&policy,&mut b,&c).unwrap()["reason"],"independent-surface-geometry-disagrees");
+        input["shapeReference"]["captureLineage"]=json!(["check"]);
+        assert!(complete(&input,&policy,&mut b,&c).is_err());
     }
 
 }
