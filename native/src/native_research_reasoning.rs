@@ -154,6 +154,7 @@ fn portrait_comparison(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Val
     let left=&input["left"];let right=&input["right"];
     let mut result=json!({"schema":"asterion.portrait-comparison/1","leftSource":left["originalSha256"],"rightSource":right["originalSha256"],
         "producer":left["producer"],"taxonomyRevision":left["taxonomyRevision"],"leftReceipt":left["receipt"],"rightReceipt":right["receipt"],
+        "leftRegion":left["region"],"rightRegion":right["region"],"leftMaskDigest":left["maskDigest"],"rightMaskDigest":right["maskDigest"],
         "state":"unresolved","features":null,"probability":null,"calibration":null,"canonicalWrite":false,"identityVerified":false});
     if left["schema"]!="asterion.research-portrait-observation/1"||right["schema"]!=left["schema"]||
         left["state"]!="single-grounded-subject"||right["state"]!=left["state"]||left["producer"]!=right["producer"]||
