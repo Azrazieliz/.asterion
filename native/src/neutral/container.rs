@@ -185,7 +185,7 @@ impl Seek for MeteredPhysicalRead<'_>{fn seek(&mut self,position:SeekFrom)->std:
 /// from its actual first write attempt: refusal leaves a known-unpublished
 /// candidate, while an attempted footer followed by an error is ambiguous.
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
-pub(crate) enum StoragePart{RecordPrefix,RecordPayload,CommitFooter}
+pub(crate) enum StoragePart{FileHeader,RecordPrefix,RecordPayload,CommitFooter}
 pub(crate) struct StorageGrant<'a>{
     maximum_end:u64,cancel:&'a AtomicBool,debit:&'a dyn Fn(StoragePart,u64)->Result<()>,
 }
@@ -744,12 +744,20 @@ impl Writer {
         Ok(if let Some(parent)=logical_parent{Self::append_branch_granted_metered(path,limits,expected,parent,&authorize,grant,charge)?.0}
             else{Self::append_granted_metered(path,limits,expected,&authorize,grant,charge)?.0})
     }
-    pub fn create(path: impl AsRef<Path>, limits: ReadLimits) -> Result<Self> {
-        limits.validate()?;
-        let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
+    pub fn create(path:impl AsRef<Path>,limits:ReadLimits)->Result<Self>{
+        let cancel=AtomicBool::new(false);
+        Self::create_metered(path,limits,&StorageGrant::new(u64::MAX,&cancel,&|_,_|Ok(())))
+    }
+    /// Create only a fresh target. The staging owner remains responsible for
+    /// failed private files; never unlink a pathname which may be retargeted.
+    pub(crate) fn create_metered(path:impl AsRef<Path>,limits:ReadLimits,storage:&StorageGrant<'_>)->Result<Self>{
+        limits.validate()?;storage.check()?;storage.extent(0,HEADER_BYTES)?;
+        let mut file=OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
         fs2::FileExt::try_lock_exclusive(&file)?;
-        file.write_all(&header_bytes())?; file.sync_all()?;
-        Ok(Self { file: Mutex::new(Backing::physical(file)), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, opening_reserved_bytes:0,publication_uncertain: false,admitted_indexes:BTreeMap::new() })
+        write_physical(&mut file,&header_bytes(),StoragePart::FileHeader,storage,None)?;
+        file.sync_all()?;
+        Ok(Self{file:Mutex::new(Backing::physical(file)),limits,directory:BTreeMap::new(),previous:None,head:None,
+            logical_parent:None,end:HEADER_BYTES,stage_start:HEADER_BYTES,opening_reserved_bytes:0,publication_uncertain:false,admitted_indexes:BTreeMap::new()})
     }
     pub fn append(path: impl AsRef<Path>, limits: ReadLimits, expected: Digest, authorize: impl Fn(&SignedManifest) -> Result<()>) -> Result<Self> {
         Ok(Self::append_granted(path,limits,expected,&authorize,None)?.0)
@@ -989,6 +997,11 @@ impl Writer {
     pub(crate) fn actual_physical_bytes(&self)->Result<u64>{
         Ok(self.file.lock().map_err(|_|"E_INTERNAL: native writer mutex")?.len()?)
     }
+    pub(crate) fn require_clean_stage(&self)->Result<()>{
+        if self.publication_uncertain{return Err("E_RECOVERY: reconcile the footer before resuming native writes".into());}
+        if self.actual_physical_bytes()?!=self.end{return Err("E_RECOVERY: reconcile the partial native storage suffix before resuming writes".into());}
+        Ok(())
+    }
     pub fn commit(&mut self, manifest: SignedManifest, authorize: impl Fn(&SignedManifest) -> Result<()>, cancel: &AtomicBool) -> Result<Commit> {
         let memory=self.limits.live_decode_bytes;
         self.commit_checked(manifest,authorize,cancel,|_|Ok(memory))
@@ -1178,6 +1191,25 @@ impl Writer {
         staging.persist_noclobber(path)?;
         crate::operative::durable::sync_directory(parent)?;
         Ok(commit)
+    }
+}
+impl Writer{
+    /// Physical selected read from the immutable, fully staged ranges. A
+    /// duplicate put can verify it without assigning another write debit.
+    pub(crate) fn get_metered(&self,digest:Digest,memory:u64,cancel:&AtomicBool,charge:&OpeningDebit<'_>)->Result<Chunk>{
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native staged record".into());}
+        let location=*self.directory.get(&digest).ok_or("E_UNAVAILABLE: staged native chunk")?;
+        if location.kind==ChunkKind::MERKLE&&location.raw_bytes>16<<10{
+            return Err("E_MERKLE: encoded node exceeds native bounds".into());
+        }
+        let mut limits=self.limits;limits.live_decode_bytes=limits.live_decode_bytes.min(memory);
+        let mut file=self.file.lock().map_err(|_|"E_INTERNAL: native writer mutex")?;
+        let debit=|work,bytes|{
+            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native staged record".into());}
+            charge(work,bytes)
+        };
+        let mut source=MeteredPhysicalRead{file:&mut *file,read:0,reserved:0,maximum:u64::MAX,cancel,charge:&debit};
+        record_metered(&mut source,digest,location,self.end,limits,false,&|work|debit(work,0))
     }
 }
 impl Writer{

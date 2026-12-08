@@ -21064,7 +21064,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "a4ff030bbd3407122b74c2675bfd2b1bb68a7d80",
+    "sourceCheckpointParent": "974790bd6792dba583f4c25312681ac238b92982",
+    "physicalStorageWiring": "Native staging, publication and materialization now use the same physical write meter.",
     "physicalWriteTariffs": "Bound each submitted record and footer write without billing unreached phases.",
     "remoteHistoricalCompletion": "An explicit signed historical decision resolves retained vectors without claiming current state.",
     "remotePrepareAttestations": "Every remote prepare vote now binds its exact participant owner and durable journal.",

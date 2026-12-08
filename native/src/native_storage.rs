@@ -1,7 +1,7 @@
 //! One caller-owned meter through native staged reads, writes and publication.
 //! All cryptography, dependency traversal and output reservations precede the
 //! work they admit. Retained prefixes are not charged as newly written bytes.
-use crate::{neutral::{self,Chunk,ChunkKind,ChunkRead,ChunkWrite,container::{Reader,Writer,ReadLimits,Commit},
+use crate::{neutral::{self,Chunk,ChunkKind,ChunkRead,ChunkWrite,container::{Reader,Writer,ReadLimits,Commit,Codec,StorageGrant,RECORD_BYTES,TRAILER_BYTES},
     identity::{Digest,SignedManifest,TrustedKeys}},operative::Budget,Result};
 use std::{cell::RefCell,sync::atomic::{AtomicBool,Ordering}};
 
@@ -17,17 +17,43 @@ pub(crate) fn retain(budget:&mut Budget<'_>,bytes:u64)->Result<()>{
     budget.charge(bytes.div_ceil(16)+1,0)?;budget.output_bytes=used;Ok(())
 }
 pub(crate) fn put(writer:&mut Writer,kind:ChunkKind,bytes:&[u8],budget:&mut Budget<'_>)->Result<Digest>{
+    put_in_extent(writer,kind,bytes,budget,u64::MAX)
+}
+fn put_in_extent(writer:&mut Writer,kind:ChunkKind,bytes:&[u8],budget:&mut Budget<'_>,maximum:u64)->Result<Digest>{
+    budget.check()?;
     let length=bytes.len()as u64;
     if length>budget.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: native record encoding workspace".into());}
-    budget.charge(length.div_ceil(16)+1,0)?;let digest=Digest::chunk(kind,bytes);
+    if kind==ChunkKind::LOCATOR{return Err("E_SCOPE: locator is private physical metadata".into());}
+    let hash_work=length.div_ceil(16)+1;
+    budget.charge(hash_work,0)?;let digest=Digest::chunk(kind,bytes);
+    let cancel=budget.cancellation();
+    let locator=writer.directory_resident_bytes()?;
     if let Ok(reference)=writer.reference(digest){
-        budget.charge(reference.raw_bytes.div_ceil(16)+1,writer.read_reservation(digest)?)?;
-    }else{
-        if writer.directory_resident_bytes()?.checked_add(256).is_none_or(|n|n>budget.limits.memory_bytes/4){
-            return Err("E_RESOURCE_EXHAUSTED: native writer locator retention".into());}
-        retain(budget,length.checked_add(neutral::container::RECORD_BYTES).ok_or("E_LIMIT: native record extent")?)?;
+        budget.charge(1,0)?;writer.require_clean_stage()?;
+        if reference.kind!=kind||reference.raw_bytes!=length{return Err("E_INTEGRITY: chunk collision".into());}
+        let scratch=budget.limits.memory_bytes.checked_sub(locator).and_then(|n|n.checked_sub(length))
+            .ok_or("E_RESOURCE_EXHAUSTED: native locator, selected input and stored duplicate workspace")?;
+        let cell=RefCell::new(budget);
+        let retained=writer.get_metered(digest,scratch/2,cancel,&|work,physical|cell.borrow_mut().charge(work,physical))?;
+        if retained.bytes!=bytes{return Err("E_INTEGRITY: digest collision".into());}
+        return Ok(digest);
     }
-    writer.put(kind,bytes)
+    if locator.checked_add(256).is_none_or(|n|n>budget.limits.memory_bytes/4){
+        return Err("E_RESOURCE_EXHAUSTED: native writer locator retention".into());
+    }
+    // A lower-bound check avoids creating a torn record for a grant known
+    // not to fit. Actual submitted writes debit the budget only at I/O.
+    let extent=length.checked_add(RECORD_BYTES).ok_or("E_LIMIT: native record extent")?;
+    if budget.output_bytes.checked_add(extent).is_none_or(|n|n>budget.limits.output_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: native record storage bytes".into());
+    }
+    budget.charge(hash_work.checked_mul(2).ok_or("E_LIMIT: native new record hash work")?,0)?;
+    let cell=RefCell::new(budget);
+    let debit=|_,bytes|retain(&mut cell.borrow_mut(),bytes);
+    let grant=StorageGrant::new(maximum,cancel,&debit);
+    let result=writer.put_chunk_metered(kind,bytes,Codec::Raw,&grant)?;
+    if result.digest!=digest{return Err("E_INTEGRITY: native record digest changed during write".into());}
+    Ok(digest)
 }
 pub(crate) struct Store<'a,'b,'c>{pub writer:&'a mut Writer,pub budget:RefCell<&'b mut Budget<'c>>}
 impl ChunkRead for Store<'_,'_,'_>{
@@ -58,25 +84,28 @@ pub(crate) fn commit(writer:&mut Writer,manifest:SignedManifest,trust:&TrustedKe
 /// The caller has already accounted the existing writer locator. The supplied
 /// workspace covers additional simultaneous manifests, traversal and codecs.
 pub(crate) fn commit_in_workspace(writer:&mut Writer,manifest:SignedManifest,trust:&TrustedKeys,budget:&mut Budget<'_>,memory:u64,maximum:u64)->Result<Commit>{
-    let memory=memory.min(budget.limits.memory_bytes);let cancel=budget.cancellation();let cell=RefCell::new(budget);
-    let work=|units|cell.borrow_mut().charge(units,0);
-    let manifest_memory=manifest.workspace_bytes(memory/16,&work)?;
-    if manifest_memory.checked_mul(8).is_none_or(|n|n>memory/2){return Err("E_RESOURCE_EXHAUSTED: publication canonical working set".into());}
-    let encoded=manifest.bytes_metered(&work)?;let encoded_length=encoded.len()as u64;drop(encoded);
-    let entries=writer.directory_resident_bytes()?.checked_sub(4096).ok_or("E_INVARIANT: native locator extent")?/256;
-    let reserved=entries.checked_add(1).and_then(|n|n.checked_mul(192)).and_then(|n|n.checked_add(encoded_length))
-        .and_then(|n|n.checked_add(2*neutral::container::RECORD_BYTES+neutral::container::TRAILER_BYTES+4096))
-        .ok_or("E_LIMIT: native publication envelope")?;
-    if reserved>memory/2{return Err("E_RESOURCE_EXHAUSTED: native publication locator workspace".into());}
+    let memory=memory.min(budget.limits.memory_bytes);let cancel=budget.cancellation();
+    budget.charge(1,0)?;writer.require_clean_stage()?;
     let before=writer.physical_bytes();
-    if before.checked_add(reserved).is_none_or(|n|n>maximum){return Err("E_RESOURCE_EXHAUSTED: native publication file extent".into());}
-    retain(&mut cell.borrow_mut(),reserved)?;
-    let result=writer.commit_metered_with_scratch(manifest,memory,|signed|trust.authorize_metered(signed,&work),cancel,|reference,physical|{
+    if before.checked_add(TRAILER_BYTES).is_none_or(|end|end>maximum)||
+        budget.output_bytes.checked_add(TRAILER_BYTES).is_none_or(|bytes|bytes>budget.limits.output_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: minimum native publication footer extent".into());
+    }
+    let cell=RefCell::new(budget);let work=|units|cell.borrow_mut().charge(units,0);
+    // Keep the existing conservative normalization preflight. The container
+    // also accounts for the simultaneous old/new manifests, locator, closure
+    // and codecs. No speculative encoded storage or success-only refund.
+    let manifest_memory=manifest.workspace_bytes(memory/16,&work)?;
+    if manifest_memory.checked_mul(8).is_none_or(|n|n>memory/2){
+        return Err("E_RESOURCE_EXHAUSTED: publication canonical working set".into());
+    }
+    let debit=|_,bytes|retain(&mut cell.borrow_mut(),bytes);
+    let grant=StorageGrant::new(maximum,cancel,&debit);
+    writer.commit_metered_with_storage(manifest,memory,|signed|trust.authorize_metered(signed,&work),cancel,|reference,physical|{
         cell.borrow_mut().charge(reference.raw_bytes.div_ceil(16)+1,physical)?;Ok(memory/2)
-    },&work)?;
-    let actual=result.committed_end.checked_sub(before).filter(|n|*n<=reserved).ok_or("E_INVARIANT: native publication exceeded reservation")?;
-    cell.borrow_mut().output_bytes-=reserved-actual;Ok(result)
+    },&work,&grant)
 }
+
 fn manifest_bound(memory:u64)->Result<u64>{
     let maximum=memory/16;
     if maximum<8192{return Err("E_RESOURCE_EXHAUSTED: native manifest and canonical verification workspace".into());}
@@ -141,7 +170,12 @@ pub(crate) fn materialize(source:&Reader,path:&std::path::Path,trust:&TrustedKey
         budget.limits.memory_bytes=memory.checked_sub(retained).filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: materialization plan and copy")?;
         let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
         let temporary=tempfile::tempdir_in(parent)?;let actual=temporary.path().join("portable.asterion");
-        retain(budget,neutral::container::HEADER_BYTES)?;let mut writer=Writer::create(&actual,limits)?;
+        let cancel=budget.cancellation();
+        let mut writer={
+            let cell=RefCell::new(&mut *budget);
+            let debit=|_,bytes|retain(&mut cell.borrow_mut(),bytes);
+            Writer::create_metered(&actual,limits,&StorageGrant::new(maximum,cancel,&debit))?
+        };
         for(digest,reference)in &plan.chunks{
             budget.branch()?;
             if source.reference(*digest)?!=*reference{return Err("E_INTEGRITY: materialization closure locator differs from its typed reference".into());}
@@ -150,9 +184,9 @@ pub(crate) fn materialize(source:&Reader,path:&std::path::Path,trust:&TrustedKey
             let cancel=budget.cancellation();let cell=RefCell::new(&mut *budget);
             let chunk=source.get_metered(*digest,copy_memory/4,cancel,&|work,physical|cell.borrow_mut().charge(work,physical))?;
             drop(cell);
-            if writer.physical_bytes().checked_add(reference.raw_bytes).and_then(|n|n.checked_add(neutral::container::RECORD_BYTES)).is_none_or(|n|n>maximum){
-                return Err("E_RESOURCE_EXHAUSTED: portable file extent".into());}
-            if put(&mut writer,chunk.kind,&chunk.bytes,budget)?!=*digest{return Err("E_INTEGRITY: portable materialization digest".into());}
+            if put_in_extent(&mut writer,chunk.kind,&chunk.bytes,budget,maximum)?!=*digest{
+                return Err("E_INTEGRITY: portable materialization digest".into());
+            }
         }
         drop(plan);budget.limits.memory_bytes=memory;
         let workspace=memory.checked_sub(writer.directory_resident_bytes()?).filter(|n|*n>=1<<20)
@@ -186,4 +220,30 @@ mod manifest_workspace_fixtures{
         assert!(error.to_string().contains("workspace"));
         assert!(budget.work < 6_400_000);
     }
+    #[test]fn a_tight_exact_commit_extent_does_not_buy_a_speculative_locator(){
+        use crate::neutral::identity::Genesis;
+        use std::collections::BTreeSet;
+        let mut bytes=[23u8;16];bytes[6]=0x41;bytes[8]=0x81;
+        let namespace=NamespaceId(bytes);
+        let key=ed25519_dalek::SigningKey::from_bytes(&[72;32]);
+        let genesis=Genesis::bind(namespace,"fixture",&key).unwrap().bytes().unwrap();
+        let genesis_digest=Digest::chunk(ChunkKind::AUTHORITY,&genesis);
+        let manifest=RevisionManifest::new(namespace,genesis_digest,None).unwrap();
+        let signed=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,0),&key).unwrap();
+        let mut trust=TrustedKeys::default();
+        trust.keys.insert(namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
+        let directory=tempfile::tempdir().unwrap();let cancel=AtomicBool::new(false);
+        let mut reference=Writer::create(directory.path().join("reference.asterion"),ReadLimits::default()).unwrap();
+        assert_eq!(reference.put(ChunkKind::AUTHORITY,&genesis).unwrap(),genesis_digest);
+        let pre=reference.physical_bytes();
+        let exact=reference.commit(signed.clone(),|m|trust.authorize(m),&cancel).unwrap().committed_end;
+        drop(reference);
+        let mut target=Writer::create(directory.path().join("budgeted.asterion"),ReadLimits::default()).unwrap();
+        assert_eq!(target.put(ChunkKind::AUTHORITY,&genesis).unwrap(),genesis_digest);
+        assert_eq!(target.physical_bytes(),pre);
+        let mut budget=Budget::new(Limits{work:1_000_000_000,memory_bytes:32<<20,output_bytes:exact-pre,..Limits::default()},&cancel);
+        let result=commit(&mut target,signed,&trust,&mut budget,32<<20,exact).unwrap();
+        assert_eq!(result.committed_end,exact);assert_eq!(budget.output_bytes,exact-pre);
+    }
+
 }

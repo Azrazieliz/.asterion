@@ -107,3 +107,7 @@ The historical common reader pins the exact signed decision and verifies each pa
 ## ASRC-010/011: attempted neutral physical writes
 
 The neutral writer charges prefix, payload and footer write attempts separately under the absolute storage extent, keeps accepted debits under short writes and cancellation, and distinguishes denied promotion from an interrupted footer attempt whose outcome needs inspection. Future exact-prefix, retry and torn-footer fixtures were not executed.
+
+## ASRC-010: connect actual storage write accounting
+
+The real native write path charges physical record and footer attempts before each submission, and separately meters deduplication verification. Materialization sends the absolute maximum through each stage and bills its initial header only after opening the fresh target. It no longer reserves speculative locator bytes and refunds on success. A deferred fixture uses the exact independently generated physical extent.
