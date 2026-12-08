@@ -194,3 +194,74 @@ fn joint_current_resolution_blocks_partial_delivery_and_requires_both_actual_sou
     assert!(asterion_store::native_transactions::request(&q,&cancel).unwrap_err().to_string().contains("E_PENDING"));
     assert_eq!(Reader::open_revision(&a.path,ReadLimits::default(),a.old,|m|a.trust.authorize(m))?.revision(),a.old);Ok(())
 }
+
+#[test]
+fn legacy_prepare_without_retention_cannot_vote_or_commit_until_exact_replay()->Result<()>{
+    let root=tempfile::tempdir()?;let file=fixture(&root.path().join("retention.asterion"),101)?;
+    let path=root.path().join("journal");let journal=Journal::open(&path)?;let authority=admission(&[&file],&file);
+    journal.initialize(BTreeMap::from([(file.namespace.to_string(),file.old.to_string())]),|_|Ok(()))?;
+    let parent=journal.current()?;let p=proposal("lost-retention",parent.clone(),&file,&[&file],&file)?;
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+    let digest=journal.prepare(&p,&authority,&mut b)?;
+    // Older builds could expose prepare before creating the retention record.
+    std::fs::remove_file(path.join("retain-lost-retention.json"))?;drop(journal);
+    let journal=Journal::open(&path)?;
+    assert!(journal.prepared_bounded(&p.id,&mut b).unwrap_err().to_string().contains("E_PENDING"));
+    assert_eq!(journal.recover(&authority)?[0]["status"],"prepare_retention_pending");
+    assert!(journal.decide(&decision(&p,&digest,&file,Decision::Commit)?,&authority).is_err());
+    assert_eq!(journal.current()?,parent);
+    assert_eq!(journal.prepare(&p,&authority,&mut b)?,digest);
+    assert!(path.join("retain-lost-retention.json").is_file());
+    assert_eq!(journal.decide(&decision(&p,&digest,&file,Decision::Commit)?,&authority)?.transaction.as_deref(),Some(p.id.as_str()));
+    Ok(())
+}
+
+#[test]
+fn interrupted_pointer_intent_rebases_only_disjoint_heads_before_roll_forward()->Result<()>{
+    let root=tempfile::tempdir()?;let file_a=fixture(&root.path().join("a.asterion"),102)?;let file_b=fixture(&root.path().join("b.asterion"),103)?;
+    let path=root.path().join("journal");let journal=Journal::open(&path)?;let authority=admission(&[&file_a,&file_b],&file_a);
+    journal.initialize(BTreeMap::from([(file_a.namespace.to_string(),file_a.old.to_string()),(file_b.namespace.to_string(),file_b.old.to_string())]),|_|Ok(()))?;
+    let parent=journal.current()?;let a=proposal("before-replace",parent.clone(),&file_a,&[&file_a],&file_a)?;
+    let b=proposal("other-owner",parent.clone(),&file_b,&[&file_b],&file_a)?;
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+    let da=journal.prepare(&a,&authority,&mut budget)?;let db=journal.prepare(&b,&authority,&mut budget)?;
+    let commit_a=decision(&a,&da,&file_a,Decision::Commit)?;
+    // Independent fault cuts: exact signed decision and old temporary intent
+    // are durable but the pointer replacement has not occurred yet.
+    std::fs::write(path.join("decision-before-replace.json"),operative::canonical(&serde_json::to_value(&commit_a)?)?)?;
+    let mut stale=parent.clone();stale.epoch+=1;stale.transaction=Some(a.id.clone());stale.heads.extend(a.heads.clone());
+    let stale_value=serde_json::to_value(&stale)?;let stale_hash=operative::digest("head-vector",&stale_value)?;
+    std::fs::write(path.join(format!("vector-{stale_hash}.json")),operative::canonical(&stale_value)?)?;
+    std::fs::write(path.join("pointer-before-replace.pending"),operative::canonical(&json!({"vector":stale_hash}))?)?;
+    let advanced=journal.decide(&decision(&b,&db,&file_a,Decision::Commit)?,&authority)?;
+    assert_eq!(advanced.heads[&file_a.namespace.to_string()],file_a.old.to_string());drop(journal);
+    let recovered=Journal::open(&path)?;
+    let report=recovered.recover(&authority)?;
+    assert_eq!(report[0]["transaction"],a.id);
+    let current=recovered.current()?;assert_eq!(current.epoch,advanced.epoch+1);
+    assert_eq!(current.heads[&file_a.namespace.to_string()],file_a.new.to_string());
+    assert_eq!(current.heads[&file_b.namespace.to_string()],file_b.new.to_string());Ok(())
+}
+
+#[test]
+fn completion_history_survives_another_commit_after_pointer_replacement()->Result<()>{
+    let root=tempfile::tempdir()?;let file_a=fixture(&root.path().join("a.asterion"),104)?;let file_b=fixture(&root.path().join("b.asterion"),105)?;
+    let path=root.path().join("journal");let journal=Journal::open(&path)?;let authority=admission(&[&file_a,&file_b],&file_a);
+    journal.initialize(BTreeMap::from([(file_a.namespace.to_string(),file_a.old.to_string()),(file_b.namespace.to_string(),file_b.old.to_string())]),|_|Ok(()))?;
+    let parent=journal.current()?;let a=proposal("visible-unfinished",parent.clone(),&file_a,&[&file_a],&file_a)?;
+    let b=proposal("later-independent",parent,&file_b,&[&file_b],&file_a)?;
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+    let da=journal.prepare(&a,&authority,&mut budget)?;let db=journal.prepare(&b,&authority,&mut budget)?;
+    let receipt_a=decision(&a,&da,&file_a,Decision::Commit)?;
+    let historical=journal.decide(&receipt_a,&authority)?;
+    // Reproduce a crash after durable CURRENT and before its done marker.
+    std::fs::remove_file(path.join("done-visible-unfinished.json"))?;drop(journal);
+    let reopened=Journal::open(&path)?;
+    let latest=reopened.decide(&decision(&b,&db,&file_a,Decision::Commit)?,&authority)?;
+    assert_eq!(latest.epoch,historical.epoch+1);
+    assert_eq!(reopened.current()?,latest);
+    assert!(reopened.finished_bounded(&receipt_a,&mut budget)?);
+    assert_eq!(reopened.completion_vector_bounded(&receipt_a,&authority,&mut budget)?,Some(historical));
+    assert_eq!(reopened.decide(&receipt_a,&authority)?,latest);
+    assert_eq!(reopened.current()?,latest);Ok(())
+}

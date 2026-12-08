@@ -367,7 +367,7 @@ pub(crate) fn coherent_session_state(configuration:&Value,trust:&TrustedKeys,par
 }
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
     let operation=operative::field(q,"operation")?;
-    let readonly=matches!(operation,"state"|"inspect"|"proposalDigest"|"prepared"|"coordinatorDecision"|"coherentState");
+    let readonly=matches!(operation,"state"|"inspect"|"proposalDigest"|"prepared"|"coordinatorDecision"|"coherentState"|"completion");
     if !readonly&&q["transactionGrant"]!=true{return Err("E_PERMISSION: host transaction capability".into());}
     let journal=if readonly{Journal::open_readonly(operative::field(q,"journal")?)?}else{Journal::open(operative::field(q,"journal")?)?};let authority=admission(q)?;
     let mut budget=Budget::new(q.get("budget").map(|v|serde_json::from_value::<Limits>(v.clone())).transpose()?.unwrap_or_default(),cancel);
@@ -382,6 +382,17 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
             let prepared=journal.prepared_bounded(operative::field(q,"transaction")?,&mut budget)?;
             Ok(match prepared{Some(proposal)=>json!({"prepared":true,"proposalDigest":operative::digest("prepared-proposal",&proposal)?}),
                 None=>json!({"prepared":false})})
+        }
+        "completion"=>{
+            let transaction=operative::field(q,"transaction")?;
+            let receipt=journal.recorded_decision_bounded(transaction,&mut budget)?
+                .ok_or("E_PENDING: transaction has no retained participant decision")?;
+            if receipt.transaction!=transaction{return Err("E_INTEGRITY: historical decision transaction".into());}
+            let historical=journal.completion_vector_bounded(&receipt,&authority,&mut budget)?;
+            let result=json!({"transaction":transaction,"decision":receipt.decision,
+                "status":if historical.is_some(){"historical_completion"}else{"exact_completion_unavailable"},
+                "historicalVector":historical,"claimsCurrent":false});
+            budget.output(&result)?;Ok(result)
         }
         "coordinatorDecision"=>{
             let transaction=operative::field(q,"transaction")?;

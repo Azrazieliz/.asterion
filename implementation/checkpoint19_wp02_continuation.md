@@ -23,3 +23,7 @@ Constructed-file registration now reserves the extra request JSON before opening
 ## ASRC-010: overlapping staged input and witness projections
 
 The real private edit validator reserves the cloned before/candidate input before each mechanism call and accounts for the actually returned invocation plus every retained prior witness. It limits canonical record and witness hashing to the remaining workspace, precharges two streamed encoding passes, and moves the final proofs rather than copying all of them again. Memory reservations unwind on failure. Exact failed-child fuel/work propagation is a separate connected obligation; the authored aggregate-workspace fixture was not run.
+
+## ASRC-011: retained prepares and exact historical vectors
+
+Retention now precedes the durable prepare vote. Interrupted older prepares require authorized revalidation before voting. Current-pointer replacement uses fresh temporary intents so roll-forward preserves disjoint advances; exact transaction identity, not equal revision text, establishes an already-visible commit. Record the exact historical vector before a later transaction can replace it. Source-only crash fixtures cover missing retention, stale intent and missing completion markers; none were run.

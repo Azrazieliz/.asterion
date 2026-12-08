@@ -9,7 +9,7 @@ use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use std::fs::{File,OpenOptions};
-use std::io::Read;
+use std::io::{Read,Write};
 use std::path::{Path,PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -156,7 +156,11 @@ impl Journal {
     }
     fn current_budgeted(&self,b:&mut Budget<'_>)->Result<HeadVector>{
         let pointer=read_json_bounded(&self.root.join("CURRENT"),4096,b)?;
-        let hash=pointer["vector"].as_str().ok_or("E_INTEGRITY: vector pointer")?;identifier(hash)?;
+        let hash=pointer["vector"].as_str().ok_or("E_INTEGRITY: vector pointer")?;
+        self.vector_budgeted(hash,b)
+    }
+    fn vector_budgeted(&self,hash:&str,b:&mut Budget<'_>)->Result<HeadVector>{
+        identifier(hash)?;
         let raw=read_json_bounded(&self.root.join(format!("vector-{hash}.json")),64<<20,b)?;
         if digest("head-vector",&raw)?!=hash {return Err("E_INTEGRITY: head vector".into());}
         Ok(serde_json::from_value(raw)?)
@@ -164,9 +168,63 @@ impl Journal {
     fn publish_unlocked(&self,vector:&HeadVector,id:&str)->Result<()> {
         identifier(id)?;let value=serde_json::to_value(vector)?;let hash=digest("head-vector",&value)?;
         durable_new(&self.root.join(format!("vector-{hash}.json")),&value)?;
-        let pending=self.root.join(format!("pointer-{id}.pending"));
-        durable_new(&pending,&json!({"vector":hash}))?;
-        super::durable::replace(&pending,&self.root.join("CURRENT"))
+        // This is temporary intent, not the durable decision. Do not bind a
+        // transaction ID to a pre-rename pointer: a disjoint transaction may
+        // publish before recovery, which then must merge its actual new head.
+        let mut pending=tempfile::Builder::new().prefix("native-head-").tempfile_in(&self.root)?;
+        pending.write_all(&canonical(&json!({"vector":hash}))?)?;
+        pending.as_file().sync_all()?;
+        let path=pending.into_temp_path();
+        super::durable::replace(path.as_ref(),&self.root.join("CURRENT"))
+    }
+    fn retain_unlocked(&self,p:&Proposal)->Result<()>{
+        durable_new(&self.root.join(format!("retain-{}.json",p.id)),&json!({"roots":p.retention_roots}))
+    }
+    fn require_retention(&self,raw:&Value,id:&str,b:&mut Budget<'_>)->Result<()>{
+        let lease=self.root.join(format!("retain-{id}.json"));
+        match std::fs::metadata(&lease){
+            Ok(_)=>{},
+            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>
+                return Err("E_PENDING: interrupted prepare has no durable retention record; replay its exact prepare".into()),
+            Err(error)=>return Err(error.into()),
+        }
+        let retained=read_json_bounded(&lease,64<<20,b)?;
+        if retained["roots"]!=raw["retention_roots"]{
+            return Err("E_INTEGRITY: prepared transaction retention differs from authorized roots".into());
+        }
+        Ok(())
+    }
+    fn require_decision_matches(raw:&Value,id:&str,r:&DecisionReceipt)->Result<()>{
+        if raw["id"]!=id||r.transaction!=id||digest("prepared-proposal",raw)?!=r.proposal_digest{
+            return Err("E_INTEGRITY: decision transaction or prepared proposal".into());
+        }
+        if raw["coordinator"].as_str().is_some_and(|coordinator|coordinator!=r.coordinator){
+            return Err("E_PERMISSION: coordinator mismatch".into());
+        }
+        Ok(())
+    }
+    fn record_done(&self,r:&DecisionReceipt,vector:&HeadVector)->Result<()>{
+        let hash=digest("head-vector",&serde_json::to_value(vector)?)?;
+        durable_new(&self.root.join(format!("done-{}.json",r.transaction)),
+            &json!({"decision":r.decision,"proposal":r.proposal_digest,"vector":hash}))
+    }
+    /// If CURRENT identifies a commit that crashed after replacement but
+    /// before the completion write, record its exact evidence before it can
+    /// disappear behind an unrelated transaction's new CURRENT.
+    fn finish_visible_predecessor(&self,current:&HeadVector,b:&mut Budget<'_>)->Result<()>{
+        let Some(id)=current.transaction.as_deref() else{return Ok(());};
+        identifier(id)?;
+        if self.root.join(format!("done-{id}.json")).try_exists()?{return Ok(());}
+        let raw=read_json_bounded(&self.root.join(format!("prepare-{id}.json")),64<<20,b)?;
+        let receipt:DecisionReceipt=serde_json::from_value(read_json_bounded(
+            &self.root.join(format!("decision-{id}.json")),64<<20,b)?)?;
+        Self::require_decision_matches(&raw,id,&receipt)?;
+        let proposal:Proposal=serde_json::from_value(raw)?;
+        if receipt.decision!=Decision::Commit||current.epoch<=proposal.parent.epoch||
+            proposal.heads.iter().any(|(namespace,revision)|current.heads.get(namespace)!=Some(revision)){
+            return Err("E_INTEGRITY: visible interrupted transaction does not identify a committed vector".into());
+        }
+        self.record_done(&receipt,current)
     }
     pub fn initialize(&self,heads:BTreeMap<String,String>,authorize:impl FnOnce(&HeadVector)->Result<()>)->Result<()> {
         let vector=HeadVector{epoch:0,heads,transaction:None};authorize(&vector)?;
@@ -220,15 +278,27 @@ impl Journal {
             identifier(&p.id)?;
             let path=self.root.join(format!("prepare-{}.json",p.id));
             if path.exists(){
-                if canonical(&read_json_bounded(&path,64<<20,b)?)?!=canonical(&value)?{return Err("E_CONFLICT: prepared transaction identity reused".into());}
+                if read_json_bounded(&path,64<<20,b)?!=value{return Err("E_CONFLICT: prepared transaction identity reused".into());}
                 a.authorize(p,b)?;
+                // Earlier builds wrote the prepare before the retention file.
+                // Repair only the same authorized proposal, and do not vote if
+                // its required native closure can no longer be retained.
+                let retention=self.root.join(format!("retain-{}.json",p.id));
+                if !retention.try_exists()?{
+                    for(namespace,revision)in &p.heads{a.verify_closure(namespace,revision,&p.retention_roots,b)?;}
+                    b.check()?;
+                    self.retain_unlocked(p)?;
+                }
+                self.require_retention(&value,&p.id,b)?;
                 return digest("prepared-proposal",&value);
             }
             self.validate(p,a,b)?;
             b.check()?;
+            // The prepare is the visibility boundary for reservations and
+            // votes. It must not be visible without its retained roots.
+            self.retain_unlocked(p)?;
+            b.check()?;
             durable_new(&path,&value)?;
-            // Staged closure retention is a durable participant reservation.
-            durable_new(&self.root.join(format!("retain-{}.json",p.id)),&json!({"roots":p.retention_roots}))?;
             digest("prepared-proposal",&value)
         })
     }
@@ -240,9 +310,9 @@ impl Journal {
         self.exclusive(||{
             let id=&receipt.transaction;
             let raw=read_json_bounded(&self.root.join(format!("prepare-{id}.json")),64<<20,b)?;
-            if digest("prepared-proposal",&raw)?!=receipt.proposal_digest {return Err("E_INTEGRITY: decision proposal".into());}
+            Self::require_decision_matches(&raw,id,receipt)?;
+            if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
             let p:Proposal=serde_json::from_value(raw)?;
-            if p.coordinator.as_ref().is_some_and(|x|x!=&receipt.coordinator) {return Err("E_PERMISSION: coordinator mismatch".into());}
             b.check()?;
             durable_new(&self.root.join(format!("decision-{id}.json")),&serde_json::to_value(receipt)?)?;
             self.finish_unlocked(&p,receipt,b)
@@ -250,31 +320,41 @@ impl Journal {
     }
     fn finish_unlocked(&self,p:&Proposal,r:&DecisionReceipt,b:&mut Budget<'_>)->Result<HeadVector> {
         b.check()?;
-        let current=self.current_budgeted(b)?;
         let done=self.root.join(format!("done-{}.json",p.id));
-        if done.exists(){
+        if done.try_exists()?{
             let receipt=read_json_bounded(&done,4096,b)?;
             if receipt["proposal"]!=r.proposal_digest||receipt["decision"]!=serde_json::to_value(&r.decision)?{return Err("E_INTEGRITY: conflicting finished transaction".into());}
+            // Existing mutation callers consume the current vector, not a
+            // resumed historical one. Historical replay is separately named.
+            return self.current_budgeted(b);
+        }
+        let current=self.current_budgeted(b)?;
+        if r.decision==Decision::Abort{
+            self.record_done(r,&current)?;
             return Ok(current);
         }
-        let already_applied=p.heads.iter().all(|(namespace,revision)|current.heads.get(namespace)==Some(revision));
+        if current.transaction.as_deref()==Some(p.id.as_str()){
+            if current.epoch<=p.parent.epoch||p.heads.iter().any(|(namespace,revision)|current.heads.get(namespace)!=Some(revision)){
+                return Err("E_INTEGRITY: interrupted commit does not match the actual current vector".into());
+            }
+            self.record_done(r,&current)?;
+            return Ok(current);
+        }
+        // Unrelated commits can advance only outside the reserved footprint.
+        // Equal desired heads without this transaction's ID do not prove that
+        // it was applied; preserve the reservation instead of claiming success.
+        for namespace in p.heads.keys().chain(p.reads.iter().map(|read|&read.namespace)){
+            b.charge(1,0)?;
+            if current.heads.get(namespace)!=p.parent.heads.get(namespace){return Err("E_CONFLICT: reserved transaction dependency diverged".into());}
+        }
         let mut next=current.clone();
         next.epoch=next.epoch.checked_add(1).ok_or("E_LIMIT: commit epoch")?;
         next.heads.extend(p.heads.clone());next.transaction=Some(p.id.clone());
-        if r.decision==Decision::Commit {
-            // Prepared reservations cover every declared read/write namespace.
-            // Unrelated committed heads can advance while a remote participant
-            // waits; merging only this footprint preserves those independent
-            // changes and prevents a durable COMMIT from becoming unapplyable.
-            for namespace in p.heads.keys().chain(p.reads.iter().map(|read|&read.namespace)){
-                b.charge(1,0)?;
-                if already_applied&&p.heads.contains_key(namespace){continue;}
-                if current.heads.get(namespace)!=p.parent.heads.get(namespace){return Err("E_CONFLICT: reserved transaction dependency diverged".into());}
-            }
-            if !already_applied{b.check()?;self.publish_unlocked(&next,&p.id)?;}
-        }
-        durable_new(&done,&json!({"decision":r.decision,"proposal":r.proposal_digest}))?;
-        Ok(if r.decision==Decision::Commit&&!already_applied{next}else{current})
+        self.finish_visible_predecessor(&current,b)?;
+        b.check()?;
+        self.publish_unlocked(&next,&p.id)?;
+        self.record_done(r,&next)?;
+        Ok(next)
     }
     pub fn recover(&self,a:&dyn Admission)->Result<Vec<Value>> {
         let cancel=AtomicBool::new(false);self.recover_bounded(a,&mut Budget::new(Limits::default(),&cancel))
@@ -288,11 +368,20 @@ impl Journal {
                 b.charge(1,0)?;
                 let Some(id)=path.file_name().and_then(|x|x.to_str()).and_then(|x|x.strip_prefix("prepare-")).and_then(|x|x.strip_suffix(".json")) else{continue;};
                 if self.root.join(format!("done-{id}.json")).exists(){continue;}
-                let p:Proposal=serde_json::from_value(read_json_bounded(&path,64<<20,b)?)?;
+                identifier(id)?;
+                let raw=read_json_bounded(&path,64<<20,b)?;
+                if raw["id"]!=id{return Err("E_INTEGRITY: retained prepare transaction ID".into());}
                 let decision=self.root.join(format!("decision-{id}.json"));
-                if !decision.exists(){let value=json!({"transaction":id,"status":"prepared_pending_decision","historical":p.parent});b.output(&value)?;result.push(value);continue;}
+                if !decision.try_exists()?{
+                    let retained=self.root.join(format!("retain-{id}.json")).try_exists()?;
+                    if retained{self.require_retention(&raw,id,b)?;}
+                    let value=json!({"transaction":id,"status":if retained{"prepared_pending_decision"}else{"prepare_retention_pending"},"historical":raw["parent"]});
+                    b.output(&value)?;result.push(value);continue;
+                }
                 let r:DecisionReceipt=serde_json::from_value(read_json_bounded(&decision,64<<20,b)?)?;a.verify_decision(&r,b)?;
-                if r.proposal_digest!=digest("prepared-proposal",&serde_json::to_value(&p)?)? {return Err("E_INTEGRITY: recovery decision".into());}
+                Self::require_decision_matches(&raw,id,&r)?;
+                if r.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
+                let p:Proposal=serde_json::from_value(raw)?;
                 let vector=self.finish_unlocked(&p,&r,b)?;let value=json!({"transaction":id,"decision":r.decision,"vector":vector});b.output(&value)?;result.push(value);
             }Ok(result)
         })
@@ -312,7 +401,12 @@ impl Journal {
     }
     pub fn prepared_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
         identifier(id)?;self.exclusive(||{let path=self.root.join(format!("prepare-{id}.json"));
-            match std::fs::metadata(&path){Ok(_)=>Ok(Some(read_json_bounded(&path,64<<20,b)?)),Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(error)=>Err(error.into())}
+            match std::fs::metadata(&path){
+                Ok(_)=>{let raw=read_json_bounded(&path,64<<20,b)?;
+                    if raw["id"]!=id{return Err("E_INTEGRITY: retained prepare transaction ID".into());}
+                    self.require_retention(&raw,id,b)?;Ok(Some(raw))},
+                Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(error)=>Err(error.into())
+            }
         })
     }
     /// A signed decision is not evidence that the participant's durable
@@ -335,21 +429,43 @@ impl Journal {
             }
         })
     }
+    pub fn completion_vector_bounded(&self,receipt:&DecisionReceipt,a:&dyn Admission,b:&mut Budget<'_>)->Result<Option<HeadVector>>{
+        a.verify_decision(receipt,b)?;identifier(&receipt.transaction)?;
+        self.exclusive(||{
+            let id=&receipt.transaction;
+            let stored:DecisionReceipt=serde_json::from_value(read_json_bounded(
+                &self.root.join(format!("decision-{id}.json")),64<<20,b)?)?;
+            if serde_json::to_value(&stored)?!=serde_json::to_value(receipt)?{
+                return Err("E_INTEGRITY: requested decision is not the local durable decision".into());
+            }
+            let raw=read_json_bounded(&self.root.join(format!("prepare-{id}.json")),64<<20,b)?;
+            Self::require_decision_matches(&raw,id,receipt)?;
+            let path=self.root.join(format!("done-{id}.json"));
+            if !path.try_exists()?{return Ok(None);}
+            let done=read_json_bounded(&path,4096,b)?;
+            if done["proposal"]!=receipt.proposal_digest||done["decision"]!=serde_json::to_value(&receipt.decision)?{
+                return Err("E_INTEGRITY: participant completion differs from exact durable decision".into());
+            }
+            let Some(hash)=done["vector"].as_str() else{return Ok(None);};
+            let vector=self.vector_budgeted(hash,b)?;
+            if receipt.decision==Decision::Commit{
+                let p:Proposal=serde_json::from_value(raw)?;
+                if vector.transaction.as_deref()!=Some(id.as_str())||vector.epoch<=p.parent.epoch||
+                    p.heads.iter().any(|(namespace,revision)|vector.heads.get(namespace)!=Some(revision)){
+                    return Err("E_INTEGRITY: historical vector does not identify this commit".into());
+                }
+            }
+            Ok(Some(vector))
+        })
+    }
     pub fn recorded_decision_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Option<DecisionReceipt>>{
         identifier(id)?;self.exclusive(||{let path=self.root.join(format!("decision-{id}.json"));
             match std::fs::metadata(&path){Ok(_)=>Ok(Some(serde_json::from_value(read_json_bounded(&path,64<<20,b)?)?)),Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(error)=>Err(error.into())}
         })
     }
     pub fn prepared(&self,id:&str)->Result<Option<Value>>{
-        identifier(id)?;
-        self.exclusive(||{
-            let path=self.root.join(format!("prepare-{id}.json"));
-            match std::fs::metadata(&path){
-                Ok(_)=>Ok(Some(read_json(&path,64<<20)?)),
-                Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),
-                Err(error)=>Err(error.into()),
-            }
-        })
+        let cancel=AtomicBool::new(false);
+        self.prepared_bounded(id,&mut Budget::new(Limits::default(),&cancel))
     }
     pub fn has_coordinator_decision(&self,id:&str)->Result<bool>{
         identifier(id)?;

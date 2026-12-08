@@ -317,7 +317,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "be94edecdd9c3e8ecb55d1660cdaeee06e644e95",
+    "sourceCheckpointParent": "96b8ed70a632fb5293ff0895842d89b8d2041e86",
+    "journalRecovery": "Votes follow durable retention; replay preserves exact transaction identities and historical vectors.",
     "stagedValidationOverlap": "Staged checks admit copied before/candidate inputs, actual invocation results, and prior proof receipts against one free workspace. Canonical coherence hashes reserve their normalized temporary memory and both encoding passes; failed later phases cannot strand a live memory reservation.",
     "registrationOverlap": "Independent file registration admits request options, the actual target and retained closure concurrently; trust-union allocation and policy/reply workspace use the remaining task and live host grant. Cancellation releases scoped memory, not already charged work, reads or signing. This is a bounded ASRC-010 source slice.",
     "editPublicationRecovery": "Native edits now distinguish a durable local candidate awaiting exact common-vector confirmation from an authoritative commit that merely needs a fresh session. Retain the exact candidate and deterministic transaction ID when common outcome is unknown, without claiming rollback or retrying the write. ASRC-011 remains open.",
