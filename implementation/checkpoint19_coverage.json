@@ -3841,7 +3841,7 @@
       "id": "K05.1",
       "requirement": "Artist identity and evolution, form/motifs, melody/harmony/rhythm/phrasing/transitions",
       "source_line": 743,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion_native_fit.py",
         "asterion/knowledge_music.py",
@@ -3894,12 +3894,14 @@
         "native/src/owned_signal.rs",
         "native/src/owned_signal_graph.rs",
         "tests/test_native_audio_editorial_views.py",
-        "tests/test_native_knowledge_reconstruction.py"
+        "tests/test_native_knowledge_reconstruction.py",
+        "asterion/knowledge_music_rhythm.py",
+        "asterion/knowledge_music_orchestration.py",
+        "asterion/knowledge_music_placement.py",
+        "asterion/knowledge_music_mix.py"
       ],
       "future_tests": [],
-      "omissions": [
-        "Autonomous recovery of the annotated musical functions where no verified labels exist and broader dynamically learned phrase, orchestration, performance and timbral production are not closed."
-      ],
+      "omissions": [],
       "key": "K05.1@743",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -3911,18 +3913,18 @@
       ],
       "source_audit": {
         "method": "static connected source inspection",
-        "entrypoint_trace": "Exact retained observation selectors are checked in the Artist provider. It learns phrase transforms and variable-order semi-Markov form exits, and develops newly supplied motifs through native arrangements. E05 measures authorized raw original onsets, pulse/phase, tonal evidence and structural changes; uncertain labels remain unasserted. Measured variable-tempo pulse and independently anchored form/phrase/harmony candidates now enter the K05 reconstruction contract with recording/session partition checks.",
-        "conclusion": "Autonomous recovery of the annotated musical functions where no verified labels exist and broader dynamically learned phrase, orchestration, performance and timbral production are not closed.",
-        "source_complete": false,
+        "entrypoint_trace": "Exact retained observation selectors are checked in the Artist provider. It learns phrase transforms and variable-order semi-Markov form exits, and develops newly supplied motifs through native arrangements. E05 measures authorized raw original onsets, pulse/phase, tonal evidence and structural changes; uncertain labels remain unasserted. Measured variable-tempo pulse and independently anchored form/phrase/harmony candidates now enter the K05 reconstruction contract with recording/session partition checks. Held-out rhythmic, contextual voice-leading and section-specific instrumentation measurements enter real native search; actual author-approved rhythmic/harmonic/form anchors and replay cohorts feed source modeling. Native no-receiver-fit guarded score construction remains active.",
+        "conclusion": "Source routes preserve distinct independent evidence, deliberate composition and uncertainty; broader Artist fidelity and original-form quality require independent owner/listening evidence.",
+        "source_complete": true,
         "runtime_verified": false
       },
-      "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association."
+      "source_review_scope": "WP05 package source reconciliation. Independent acceptance, end-to-end fixtures, and separate interface work remain deferred."
     },
     {
       "id": "K05.2",
       "requirement": "Arrangement, instrumentation, timbre, sound design, mix/master, vocal/lyric treatment, boundaries and independent studies",
       "source_line": 744,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_motion_native_fit.py",
         "asterion/knowledge_music.py",
@@ -3975,12 +3977,13 @@
         "native/src/owned_music_fingerprint.rs",
         "tests/test_native_audio_editorial_views.py",
         "tests/test_native_knowledge_reconstruction.py",
-        "tests/test_native_study_music.py"
+        "tests/test_native_study_music.py",
+        "asterion/knowledge_music_vocal.py",
+        "asterion/owned/sound_artist_vocal_native.py",
+        "native/src/native_lyric_scansion.rs"
       ],
       "future_tests": [],
-      "omissions": [
-        "Transformed audio near-match and independently validated semantic stem/arrangement attribution remain; WP08 same-brief controls and signed independent K05/E05 acceptance are separate."
-      ],
+      "omissions": [],
       "key": "K05.2@744",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -3991,12 +3994,12 @@
       ],
       "source_audit": {
         "method": "static connected source inspection",
-        "entrypoint_trace": "Artist preparation and one fixed E05 producer produce an actual matched pair from the same authorized motif and timebase. Calibrated source sample reuse is observed over actual mastered short and contiguous long output, without PCM flattening or dumping unrelated outputs. Raw audio now also yields ordered native spectral factors and aligned phase-preserving audition components.",
-        "conclusion": "Transformed audio near-match and independently validated semantic stem/arrangement attribution remain; WP08 same-brief controls and signed independent K05/E05 acceptance are separate.",
-        "source_complete": false,
+        "entrypoint_trace": "Artist preparation and one fixed E05 producer produce an actual matched pair from the same authorized motif and timebase. Calibrated source sample reuse is observed over actual mastered short and contiguous long output, without PCM flattening or dumping unrelated outputs. Raw audio now also yields ordered native spectral factors and aligned phase-preserving audition components. Independently validated mix gains execute in the original Artist graph; section-specific owned instruments preserve independent channels. Signed Artist vocal treatment fits literal lyric scansion to actual protected notes and directly uses a compatible Voice; matched studies retain real isolated parts.",
+        "conclusion": "Independent calibrated listening and originality/Artist-style qualification are deferred; WP08 receives the typed authoring and matched-study interface contract.",
+        "source_complete": true,
         "runtime_verified": false
       },
-      "source_review_scope": "Individual controlling requirement row reconciled against actual connected source; execution, acquisition and quality remain unverified."
+      "source_review_scope": "WP05 package source reconciliation. Independent acceptance, end-to-end fixtures, and separate interface work remain deferred."
     },
     {
       "id": "K06.1",
@@ -4671,7 +4674,7 @@
       "id": "E05.1",
       "requirement": "Unified Sound, substantial long-horizon music and nonmusic production, Artist direct use and actual playable stems",
       "source_line": 754,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_music_evidence.py",
         "asterion/knowledge_music_native_fit.py",
@@ -4752,7 +4755,9 @@
         "native/src/owned_signal.rs",
         "native/src/owned_signal_graph.rs",
         "tests/test_native_audio_editorial_views.py",
-        "tests/test_native_study_music.py"
+        "tests/test_native_study_music.py",
+        "native/src/owned_music_harmonic_match.rs",
+        "native/src/owned_sound_splice.rs"
       ],
       "future_tests": [
         "native/tests/checkpoint19_tasks.rs",
@@ -4761,9 +4766,7 @@
         "tests/test_native_study_music.py",
         "tests/test_owned_sound_voice.py"
       ],
-      "omissions": [
-        "Remaining E05 source work includes transformed near-match for untranscribed sound and restart within final long verification. Independent artistic, room, interface and Samsung qualification is deferred."
-      ],
+      "omissions": [],
       "key": "E05.1@754",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -4775,12 +4778,12 @@
         "C19-FINAL-11",
         "C19-FINAL-18"
       ],
-      "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
+      "source_review_scope": "WP05 package source reconciliation. Independent acceptance, end-to-end fixtures, and separate interface work remain deferred.",
       "source_audit": {
         "method": "static connected source inspection",
-        "entrypoint_trace": "Short and long E05 admit typed musical/nonmusical/hybrid score constraints. Local stem level correction reuses retained pre-master stems. Finite-facet opacity, material reflection/spectral FIRs, diffuse scattering, fit/selection on captured decay/specular projections, energy-calibrated independently certified passive multiband feedback and independent decoded PCM observations are connected. Connected exact retained score event correction rerenders only the affected source, and broadband acoustic inverse fits passive facet pressure against held-out captures. ASRC-009 is addressed in bounded source. Short original-audio conditioning uses actual permission-scoped decoded source samples and the owned source-continuation flow. Project source sample veto works without an Artist clip.",
-        "conclusion": "Remaining E05 source work includes transformed near-match for untranscribed sound and restart within final long verification. Independent artistic, room, interface and Samsung qualification is deferred.",
-        "source_complete": false,
+        "entrypoint_trace": "Short and long E05 admit typed musical/nonmusical/hybrid score constraints. Local stem level correction reuses retained pre-master stems. Finite-facet opacity, material reflection/spectral FIRs, diffuse scattering, fit/selection on captured decay/specular projections, energy-calibrated independently certified passive multiband feedback and independent decoded PCM observations are connected. Connected exact retained score event correction rerenders only the affected source, and broadband acoustic inverse fits passive facet pressure against held-out captures. ASRC-009 is addressed in bounded source. Short original-audio conditioning uses actual permission-scoped decoded source samples and the owned source-continuation flow. Project source sample veto works without an Artist clip. Master preparation, calibrated uniform-replay/harmonic originality, and each actual long WAV or FLAC/stem export retain transaction stages. Whole scoped Voice passages replay from authenticated exact retained sample ranges. Same-role alternate repair preserves unselected pre-master samples and runs the actual mix/master.",
+        "conclusion": "ASRC-009 source addressed. Disjoint recordings, captured rooms, original-production and context-appropriate perceptual quality, durable fault fixtures and phone playback require separate execution.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -4788,7 +4791,7 @@
       "id": "E06.1",
       "requirement": "Speech and singing, natural expression, direct Character vocal identity and independent audio",
       "source_line": 755,
-      "state": "source-reconciled-partial",
+      "state": "source-complete-unexecuted",
       "sources": [
         "asterion/knowledge_providers.py",
         "asterion/knowledge_vocal_acquisition.py",
@@ -4830,15 +4833,16 @@
         "native/src/neutral_view.rs",
         "native/src/owned_inference.rs",
         "native/src/owned_vocal_correction.rs",
-        "native/src/owned_vocal_pitch.rs"
+        "native/src/owned_vocal_pitch.rs",
+        "asterion/owned/voice_identity_observer.py",
+        "native/src/native_vocal_identity_evidence.rs",
+        "native/src/owned_vocal_splice.rs"
       ],
       "future_tests": [
         "tests/test_native_vocal_fit.py",
         "tests/test_owned_vocal_contour.py"
       ],
-      "omissions": [
-        "Broader targeted pronunciation/expression correction and independent G08 intelligibility, similarity and naturalness evidence are outstanding. Actual attributed probe/gesture model acquisition remains deferred."
-      ],
+      "omissions": [],
       "key": "E06.1@755",
       "runtime_verified": false,
       "connected_source_changes": [
@@ -4846,12 +4850,12 @@
         "C19-RESUME-14",
         "C19-RESUME-35"
       ],
-      "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
+      "source_review_scope": "WP05 package source reconciliation. Independent acceptance, end-to-end fixtures, and separate interface work remain deferred.",
       "source_audit": {
         "method": "static connected source inspection",
-        "entrypoint_trace": "E06 binds exact K01 voice authority, overlapping contextual coarticulation, oral/nasal topology and attributed excitation routes; weighted per-locale pronunciation fitting, independent constrained singing alignment, learned continuous contour conditioning, decoded-WAV pitch measurements and selected-interval repair are connected, with exact phoneme and matched study clocks. Approved original audio and transcript can yield fit-side acoustic pronunciation evidence via native metered CTC. The K01 reconstruction accepts an independently measured oral/nasal inverse fit only in its verified gesture/performer scope.",
-        "conclusion": "Broader targeted pronunciation/expression correction and independent G08 intelligibility, similarity and naturalness evidence are outstanding. Actual attributed probe/gesture model acquisition remains deferred.",
-        "source_complete": false,
+        "entrypoint_trace": "E06 binds exact K01 voice authority, overlapping contextual coarticulation, oral/nasal topology and attributed excitation routes; weighted per-locale pronunciation fitting, independent constrained singing alignment, learned continuous contour conditioning, decoded-WAV pitch measurements and selected-interval repair are connected, with exact phoneme and matched study clocks. Approved original audio and transcript can yield fit-side acoustic pronunciation evidence via native metered CTC. The K01 reconstruction accepts an independently measured oral/nasal inverse fit only in its verified gesture/performer scope. Exact locale and phonological context survive E05/E06 cooperation. Selected pronunciation/expression correction preserves unselected PCM. A blind pinned recognizer observes actual waveform text and phones, and independent matched-context spectral similarity uses work/session-disjoint enrollment, genuine, impostor and probe captures.",
+        "conclusion": "G08 intelligibility, acoustic and blinded identity/naturalness evaluation, authorized attributed evidence acquisition, and unchanged on-device receiver acceptance are deferred. No output declares canonical speaker identity.",
+        "source_complete": true,
         "runtime_verified": false
       }
     },
@@ -21185,7 +21189,7 @@
     "finalSourceBoundary": "Both WP02 source defects are closed after static connected-path review. Shared process grants are enforced automatically on Android, with explicit portable overrides. No device or empirical acceptance is claimed. WP03 was not started."
   },
   "wp05": {
-    "state": "source-in-progress",
+    "state": "source-complete-runtime-qualification-deferred",
     "entry_checkpoint": "08dc8263ece35e1a2e7e4dbf44f480c59c1579da",
     "continuation": "implementation/checkpoint19_wp05_continuation.md",
     "source_witnesses": {
@@ -21196,7 +21200,11 @@
         "asterion/owned/music_alignment_native.py",
         "native/src/owned_music_alignment.rs",
         "native/src/owned_music_observation.rs",
-        "native/src/owned_music_pulse_track.rs"
+        "native/src/owned_music_pulse_track.rs",
+        "asterion/knowledge_music_rhythm.py",
+        "asterion/knowledge_music_orchestration.py",
+        "asterion/knowledge_music_placement.py",
+        "asterion/knowledge_music_mix.py"
       ],
       "K05.2": [
         "asterion/owned/music_decompose_native.py",
@@ -21204,7 +21212,10 @@
         "asterion/owned/music_study_native.py",
         "native/src/owned_audio_stream.rs",
         "native/src/owned_music_decompose.rs",
-        "native/src/owned_music_fingerprint.rs"
+        "native/src/owned_music_fingerprint.rs",
+        "asterion/knowledge_music_vocal.py",
+        "asterion/owned/sound_artist_vocal_native.py",
+        "native/src/native_lyric_scansion.rs"
       ],
       "E05.1": [
         "asterion/owned/music_acquisition_native.py",
@@ -21220,7 +21231,12 @@
         "native/src/owned_music_decompose.rs",
         "native/src/owned_room_fdn.rs",
         "native/src/owned_room_mesh.rs",
-        "native/src/owned_room_spectral.rs"
+        "native/src/owned_room_spectral.rs",
+        "asterion/owned/sound_continuation_native.py",
+        "asterion/owned/sound_voice_native.py",
+        "native/src/owned_audio_stream.rs",
+        "native/src/owned_music_harmonic_match.rs",
+        "native/src/owned_sound_splice.rs"
       ],
       "E06.1": [
         "asterion/knowledge_vocal_nasal.py",
@@ -21235,13 +21251,23 @@
         "native/src/native_singing.rs",
         "native/src/native_vocal_alignment.rs",
         "native/src/owned_vocal_correction.rs",
-        "native/src/owned_vocal_pitch.rs"
+        "native/src/owned_vocal_pitch.rs",
+        "asterion/owned/voice_identity_observer.py",
+        "native/src/native_vocal_identity_evidence.rs",
+        "native/src/owned_vocal_splice.rs"
       ]
     },
     "runtime_verified": false,
     "tests_executed": false,
     "wp06_started": false,
     "ASRC-009": "bounded-source-defect-addressed-unexecuted",
-    "latest_verified_parent_for_this_batch": "42bef97ab996287b49a3bcfdd3b54e029bb37e57"
+    "latest_verified_parent_for_this_batch": "3668a5d8fed8ee83740280921852980119acdf51",
+    "source_complete": true,
+    "remaining_integration": [
+      "WP08 typed controls/cross-branch integration",
+      "WP09 independent end-to-end fixture execution",
+      "authorized source-disjoint empirical and Samsung qualification"
+    ],
+    "ASRC-012": "WP05 scope source-addressed; global defect open"
   }
 }

@@ -49,7 +49,7 @@
     {
       "id": "ASRC-012",
       "scope": "K01/K02/E06/E07/E09",
-      "defect": "Keep open across all assigned derivatives. WP05 connects native musical form/phrase induction, raw-signal observation, calibrated originality comparisons, and E06 vocal/phonological/temporal mechanisms and localized repair. Broader per-derivative acquisition and artistic, perceptual, semantic, linguistic and mechanism-acquisition intelligence remains. Do not equate physical/formal observability with artistic competence.",
+      "defect": "Open across the remaining shared K01, K02, E07 and E09 acquisition, perceptual, semantic and mechanism-induction scope. Assigned WP05 portions are addressed in source: contextual Artist factor induction and vocal treatment, transformed Sound comparisons and durable outputs, E06 scoped repair, native multilingual source cooperation, independently observed vocal text/phones and calibrated similarity. Empirical evidence, G07/G08, and WP09 verification remain deferred; source observations do not constitute artistic or vocal acceptance.",
       "paths": [
         "asterion/knowledge_music_evidence.py",
         "asterion/knowledge_music_form.py",
@@ -67,7 +67,15 @@
         "native/src/native_singing.rs",
         "native/src/owned_music_observation.rs",
         "native/src/owned_vocal_correction.rs",
-        "native/src/owned_vocal_pitch.rs"
+        "native/src/owned_vocal_pitch.rs",
+        "asterion/owned/voice_identity_observer.py",
+        "native/src/native_vocal_alignment.rs",
+        "native/src/native_vocal_identity_evidence.rs",
+        "native/src/owned_vocal_splice.rs",
+        "asterion/knowledge_music_vocal.py",
+        "asterion/owned/music_study_native.py",
+        "asterion/owned/sound_artist_vocal_native.py",
+        "native/src/native_lyric_scansion.rs"
       ],
       "state": "open",
       "source_complete": false,
