@@ -12,6 +12,7 @@ public final class NativePackage implements Closeable {
     private volatile NexusCanonicalActions canonicalActions;
     private volatile NexusAcquisition nexusAcquisition;
     private volatile NexusCorpusClient nexusLibrary;
+    private volatile NexusLibraryPort nexusPort;
     public NativePackage(File file) throws IOException { this(file, "{}"); }
     public NativePackage(File file, String hostOptionsJson) throws IOException {
         this(file.getCanonicalPath(),hostOptionsJson);
@@ -34,7 +35,27 @@ public final class NativePackage implements Closeable {
         return openDescriptor(fd,false);
     }
     static NativePackage openDescriptor(int fd,boolean wasm) throws IOException {
-        return new NativePackage("/proc/self/fd/"+fd,wasm?"{\"wasm\":true}":"{}");
+        return openDescriptor(fd,wasm?"{\"wasm\":true}":"{}");
+    }
+    static NativePackage openDescriptor(int fd,String ownerOptions) throws IOException {
+        return new NativePackage("/proc/self/fd/"+fd,ownerOptions);
+    }
+    /** Supported same-APK host opening. Caller options are explicit owner
+     * grants, never options supplied by an intelligence file. */
+    public static NativePackage openEmbedded(File file,String ownerOptions,NexusCorpusClient library)throws IOException{
+        checkEmbeddedOptions(ownerOptions,library);
+        NativePackage runtime=new NativePackage(file,ownerOptions);
+        try{runtime.bindNexusLibrary(library);return runtime;}
+        catch(IOException|RuntimeException failure){runtime.close();throw failure;}
+    }
+    static void checkEmbeddedOptions(String options,NexusCorpusClient library)throws IOException{
+        NexusCorpusClient.require(library!=null&&library.isEmbedded(),"E_AUTHORITY: same-APK embedded Library client required");
+        try{
+            org.json.JSONObject owner=new org.json.JSONObject(options);
+            org.json.JSONObject task=owner.optJSONObject("taskRuntime");
+            NexusCorpusClient.require(task==null||!task.has("canonicalAuthority")||task.isNull("canonicalAuthority"),
+                "E_PERMISSION: embedded canonical writes cannot be delegated to Nexus");
+        }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: explicit embedded owner options",error);}
     }
     public String request(String json) throws IOException {
         NexusAcquisition acquisition=nexusAcquisition;
@@ -66,7 +87,11 @@ public final class NativePackage implements Closeable {
         NexusCorpusClient.require(nexusLibrary==null,"E_CONFLICT: embedded Library session cannot be retargeted");
         try{
             if(new org.json.JSONObject(requestDirect("{\"method\":\"capabilities\"}")).optBoolean("compute"))
-                bindEmbeddedLibrary0(handle.get(),library);
+            {
+                NexusLibraryPort port=new NexusLibraryPort(library);
+                try{bindEmbeddedLibrary0(handle.get(),port);nexusPort=port;}
+                catch(IOException|RuntimeException failure){port.close();throw failure;}
+            }
         }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: native Library binding capabilities",error);}
         nexusLibrary=library;
     }
@@ -125,10 +150,18 @@ public final class NativePackage implements Closeable {
     public byte[] range(String resource, long start, long end) throws IOException {
         return range0(handle.get(), resource, start, end);
     }
-    public void cancel() { NexusAcquisition acquisition=nexusAcquisition;if(acquisition!=null)acquisition.cancel();cancel0(handle.get()); }
-    @Override public void close() { close0(handle.getAndSet(0)); }
+    public void cancel() {
+        NexusAcquisition acquisition=nexusAcquisition;if(acquisition!=null)acquisition.cancel();
+        NexusLibraryPort port=nexusPort;if(port!=null)port.cancel();
+        long value=handle.get();if(value!=0)cancel0(value);
+    }
+    @Override public void close() {
+        cancel();
+        try{long value=handle.getAndSet(0);if(value!=0)close0(value);}
+        finally{NexusLibraryPort port=nexusPort;if(port!=null)port.close();}
+    }
     private static native long open0(String path, String options) throws IOException;
-    private static native void bindEmbeddedLibrary0(long handle, NexusCorpusClient library) throws IOException;
+    private static native void bindEmbeddedLibrary0(long handle, NexusLibraryPort library) throws IOException;
     private static native String request0(long handle, String request) throws IOException;
     private static native int[] frame0(long handle, int width, int height) throws IOException;
     private static native byte[] range0(long handle, String name, long start, long end) throws IOException;

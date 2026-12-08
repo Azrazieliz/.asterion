@@ -176,7 +176,7 @@ public final class NexusCorpusClient implements Closeable {
     /** JNI-only owned-operation adapter. Never forwards an arbitrary method
      * name, URI, canonical edit, file path, verification, or learning request. */
     @SuppressWarnings("unused")
-    private String dispatchLibraryRead(String encoded,int maxReply)throws IOException {
+    String dispatchLibraryRead(String encoded,int maxReply)throws IOException {
         try{
             requireEmbedded();
             require(encoded!=null&&encoded.length()<=65536&&maxReply>=4096&&maxReply<=256*1024,

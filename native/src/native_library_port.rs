@@ -26,13 +26,19 @@ pub(super) fn query(port:&EmbeddedLibrary,q:&Value,b:&mut Budget<'_>)->Result<Va
         "children"=>&["operation","collectionId","folderToken","cursor","limit"],
         "metadata"=>&["operation","assetToken"],
         "originalRange"=>&["operation","assetToken","assetId","contentPin","offset","length"],
+        "originalStreamOpen"=>&["operation","assetToken","assetId","contentPin","maximumBytes"],
+        "originalStreamNext"=>&["operation","stream","assetId","contentPin","offset","length"],
+        "originalStreamClose"=>&["operation","stream","assetId","contentPin"],
         _=>return Err("E_PERMISSION: only embedded Library read operations are admitted".into()),
     };
     let object=request.as_object().ok_or("E_SCHEMA: typed embedded Library request")?;
     if object.keys().any(|key|!fields.contains(&key.as_str())){
         return Err("E_PERMISSION: unsupported field in embedded Library read".into());
     }
-    let raw_limit=if operation=="originalRange"{
+    if operation=="originalStreamOpen"&&request["maximumBytes"].as_u64().is_none_or(|n|n==0||n>b.limits.read_bytes){
+        return Err("E_RESOURCE: finite Library stream extent within the admitted read profile".into());
+    }
+    let raw_limit=if matches!(operation,"originalRange"|"originalStreamNext"){
         request["length"].as_u64().filter(|n|*n>0&&*n<=32<<10).ok_or("E_RESOURCE: bounded Library original range")?
     }else{0};
     let size=crate::native_program::value_bytes(request,b.limits.memory_bytes,0)?;

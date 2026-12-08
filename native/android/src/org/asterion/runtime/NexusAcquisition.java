@@ -208,7 +208,14 @@ public final class NexusAcquisition {
             JSONObject request=new JSONObject(encoded);NexusCorpusClient.require("nativeAcquisition".equals(request.getString("method"))&&"advance".equals(request.getString("operation")),"E_TYPE: actual native acquisition continuation");
             // Metadata only, streamed in independently committed pages. The
             // total collection size is not a memory or activation-size cap.
-            while(!prepare(file,1,signal,token).getBoolean("complete")){check(token);}
+            int maximumIndexPages=request.optInt("maximumIndexPages",4);
+            NexusCorpusClient.require(maximumIndexPages>0&&maximumIndexPages<=32,"E_RESOURCE: finite automatic metadata activation");
+            JSONObject frontier=prepare(file,maximumIndexPages,signal,token);
+            if(!frontier.getBoolean("complete")){
+                return frontier.put("status","source-index-pending").put("job",request.getString("job"))
+                    .put("nativeAcquisitionAdvanced",false).toString();
+            }
+            request.remove("maximumIndexPages");encoded=request.toString();
             JSONObject required=invoke(file,new JSONObject().put("operation","requirements").put("job",request.getString("job")));
             NexusCorpusClient.require("asterion.nexus-acquisition-window/1".equals(required.getString("protocol"))&&required.getString("job").equals(request.getString("job")),"E_INTEGRITY: actual source-window job changed");
             JSONObject sources=required.getJSONObject("sources");NexusCorpusClient.require(sources.length()<=maximumOpenOriginals,"E_RESOURCE_EXHAUSTED: reduce the owned checkpoint window to fit the granted source descriptors");

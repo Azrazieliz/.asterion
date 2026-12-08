@@ -73,3 +73,7 @@ A new migration header must bind every namespace definition, exact base and bran
 ### Native Character association source correction
 
 The existing collection publication and canonical index are retained. The association path now requires local active K07 authority and validates the real selected independent K01 signed profile, manifest and exact CH identity before changing a native Character pointer. Ordinary snapshot edits and indexed canonical owner maintenance share this validation. An external replica, pending migration, or rolled-back view cannot publish an association. Existing unchanged associations remain intact. No execution or qualification.
+
+### Embedded host opening and sequential source
+
+Public same-APK host openings retain explicit owner capabilities and reject delegated canonical authority. Neutral URI staging is bounded and read-only. File mechanisms can open, read the next bounded block, and close one session-local original stream using the exact asset/source pin; no random-access assumption, path or FD exposure, or canonical/evidence claim. Automatic acquisition returns a bounded durable metadata-index frontier before training rather than enumerating an arbitrarily large collection in a single request. Actual Nexus host adoption and Android cancellation/revocation qualification are deferred. No execution.
