@@ -121,6 +121,12 @@ continuation. No other branch is merged or changed.
   envelopes, signed rotations crossing the chart cut, and empirical rigs
   remain separate from this bounded observer.
 
+- The swept geometry observer now supports signed distance-based contact
+  observations. It retains far cells and directed verified vertex/face
+  proximity witnesses, and distinguishes unclassified cells from known
+  proximity. This does not turn a close surface pair into an authorized
+  load-bearing manifold or waive penetration checks.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

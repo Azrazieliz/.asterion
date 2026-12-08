@@ -15,6 +15,16 @@ impl Bounds{
     fn include(&mut self,point:Point,radius:f64){for axis in 0..3{let value=point[axis].add(Range::interval(-radius,radius));self.valid&=value.defined;self.lower[axis]=self.lower[axis].min(value.low);self.upper[axis]=self.upper[axis].max(value.high);}}
     fn union(mut self,other:Self)->Self{self.valid&=other.valid;for axis in 0..3{self.lower[axis]=self.lower[axis].min(other.lower[axis]);self.upper[axis]=self.upper[axis].max(other.upper[axis]);}self}
     fn separated(self,other:Self)->Option<usize>{if !self.valid||!other.valid{return None;} (0..3).find(|axis|self.upper[*axis]<other.lower[*axis]||other.upper[*axis]<self.lower[*axis])}
+    fn separated_by(self,other:Self,gap:f64)->Option<usize>{
+        if gap==0.{return self.separated(other);}
+        if !self.valid||!other.valid{return None;}
+        (0..3).find(|axis|{
+            let k=*axis;
+            let a=Range::exact(self.lower[k]).sub(Range::exact(other.upper[k]));
+            let z=Range::exact(other.lower[k]).sub(Range::exact(self.upper[k]));
+            a.defined&&a.low>gap||z.defined&&z.low>gap
+        })
+    }
     fn value(self)->Value{if self.valid{json!([self.lower,self.upper])}else{Value::Null}}
 }
 struct Triangle{vertices:[usize;3],radius:f64,bounds:Bounds}
@@ -144,6 +154,58 @@ fn transverse_crossing(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Res
     }
     Ok(None)
 }
+fn contact_gap(policy:&Value)->Result<Option<f64>>{
+    policy.get("contactObservationMetres").map(|value|{
+        let gap=real(value)?;
+        if gap<0.{return Err("E_TYPE: nonnegative signed contact observation distance".into());}
+        Ok(gap)
+    }).transpose()
+}
+fn upper_distance(a:Point,z:Point)->Option<Range>{
+    let delta=subtract(a,z);
+    let bound=delta.into_iter().fold(Range::exact(0.),|sum,value|sum.add(value.square()));
+    bound.defined.then_some(bound)
+}
+// Midpoints select an actual barycentric candidate only. Membership and
+// distance are independently checked using directed interval arithmetic.
+fn projected_weights(point:[f64;3],face:[[f64;3];3])->Option<[f64;2]>{
+    let u=plain_sub(face[1],face[0]);let v=plain_sub(face[2],face[0]);let z=plain_sub(point,face[0]);
+    let dot=|a:[f64;3],b:[f64;3]|a.into_iter().zip(b).map(|(x,y)|x*y).sum::<f64>();
+    let uu=dot(u,u);let vv=dot(v,v);let uv=dot(u,v);let uz=dot(u,z);let vz=dot(v,z);
+    let determinant=uu*vv-uv*uv;
+    if determinant<=0.||!determinant.is_finite(){return None;}
+    let x=(vv*uz-uv*vz)/determinant;let y=(uu*vz-uv*uz)/determinant;
+    let sum=Range::exact(x).add(Range::exact(y));
+    (x>=0.&&y>=0.&&sum.defined&&sum.high<=1.).then_some([x,y])
+}
+fn proximity(a:[Point;3],z:[Point;3],gap:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let(mut ab,mut zb)=(Bounds::empty(),Bounds::empty());
+    for point in a{ab.include(point,0.);}for point in z{zb.include(point,0.);}
+    if let Some(axis)=ab.separated_by(zb,gap){return Ok(Some(json!({"state":"far","boundingAxis":axis})));}
+    let squared=Range::exact(gap).square();
+    if !squared.defined{return Ok(None);}
+    for (i,p) in a.into_iter().enumerate(){for (j,q) in z.into_iter().enumerate(){
+        b.charge(96,c)?;
+        if let Some(bound)=upper_distance(p,q).filter(|v|v.high<=squared.low){
+            return Ok(Some(json!({"state":"within-distance","vertices":[i,j],"distanceUpperSquaredSquareMetres":bound.high})));
+        }
+    }}
+    for (side,(points,face)) in [(a,z),(z,a)].into_iter().enumerate(){
+        let (Some(points_mid),Some(face_mid))=(midpoint(points),midpoint(face))else{continue;};
+        let u=subtract(face[1],face[0]);let v=subtract(face[2],face[0]);
+        for (vertex,point) in points.into_iter().enumerate(){
+            b.charge(192,c)?;
+            if let Some([alpha,beta])=projected_weights(points_mid[vertex],face_mid){
+                let target=std::array::from_fn(|i|face[0][i].add(u[i].mul(Range::exact(alpha))).add(v[i].mul(Range::exact(beta))));
+                if let Some(bound)=upper_distance(point,target).filter(|v|v.high<=squared.low){
+                    return Ok(Some(json!({"state":"within-distance","pointTriangleSide":side,"localVertex":vertex,
+                        "faceCoordinates":[alpha,beta],"distanceUpperSquaredSquareMetres":bound.high})));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
 #[derive(Clone,Copy)]struct Segment{low:f64,high:f64,depth:usize}
 fn primitive(index:usize,triangle:&Triangle,sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let limit=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
@@ -161,12 +223,13 @@ fn primitive(index:usize,triangle:&Triangle,sources:&[Value],path:&Path<'_>,time
     b.reserve(4096)?;Ok(json!({"triangle":index,"state":if valid{"proved"}else{"unresolved"},"coverageComplete":true,"intervals":records}))
 }
 fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let contact=contact_gap(policy)?;
     let limit=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
     if limit==0||depth==0||depth>53||width<=0.||width>1.{return Err("E_TYPE: actual continuous collision partition policy".into());}
     let extent=limit.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: collision interval extent")?;
     b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: collision interval/output admission")?)?;
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut near=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;
             if topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;let am=midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?);
@@ -179,8 +242,15 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                     }}
             }
             if axis.is_none()&&topological.is_none(){crossing=transverse_crossing(a,z,b,c)?;}
+            if let Some(gap)=contact{
+                if let Some(vertex)=triangles[first].vertices.iter().find(|vertex|triangles[second].vertices.contains(*vertex)){
+                    near=Some(json!({"state":"within-distance","sharedNativeVertex":vertex,"distanceUpperSquaredSquareMetres":0.}));
+                }else if crossing.is_some(){
+                    near=Some(json!({"state":"within-distance","cause":"observed-transverse-intersection","distanceUpperSquaredSquareMetres":0.}));
+                }else{near=proximity(a,z,gap,b,c)?;}
+            }
         }
-        if crossing.is_none()&&axis.is_none()&&topological.is_none()&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
+        if ((crossing.is_none()&&axis.is_none()&&topological.is_none())||(contact.is_some()&&near.is_none()))&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
         let separated=axis.is_some()||topological.is_some();proved&=separated;
         penetration|=crossing.is_some();
@@ -191,13 +261,15 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
             "barycentricCornerOrder":[1,2,0]}));
         records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,
             "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}else{"unresolved-overlap"},
-            "axis":axis,"topologyPredicate":topological,"transverseWitness":witness,"paddingRule":"sum-of-actual-triangle-thicknesses-times-axis-L1-upper-bound"}));
+            "axis":axis,"topologyPredicate":topological,"transverseWitness":witness,
+            "surfaceProximity":near.or_else(||contact.map(|_|json!({"state":"unresolved"}))),"paddingRule":"sum-of-actual-triangle-thicknesses-times-axis-L1-upper-bound"}));
     }
     b.reserve(4096)?;Ok(json!({"triangles":[first,second],"intervals":records,"coverageComplete":true,"state":if proved{"proved"}else if penetration{"violating"}else{"unresolved"}}))
 }
 
 pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(policy)=program.get("collision")else{return Ok(None);};let source=&inputs["collisionGeometry"];
+    let contact=contact_gap(policy)?;
     if source["schema"]!="asterion.mechanical-collision-geometry/1"||source["positionUnit"]!="m"||source["frame"]!="world"{return Err("E_TYPE: actual metre/world collision geometry binding".into());}
     let vertices_source=source["vertices"].as_array().ok_or("E_TYPE: complete actual collision vertex expressions")?;
     let triangle_source=source["triangles"].as_array().ok_or("E_TYPE: complete actual collision triangle set")?;
@@ -229,7 +301,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     let mut cells=Vec::new();cells.try_reserve_exact(maximum_cells)?;let mut pair_results=Vec::new();pair_results.try_reserve_exact(admitted_pairs)?;let mut tested=0usize;let mut pruned=0usize;let mut complete=primitives_complete&&solid["state"]=="proved-initially-outside";
     let mut violating=solid["state"]=="interpenetrating";
     while let Some((first,second))=pending.pop(){b.charge(1,c)?;let a=&hierarchy.nodes[first];let z=&hierarchy.nodes[second];
-        if first!=second{if let Some(axis)=a.bounds.separated(z.bounds){if cells.len()>=maximum_cells{return Err("E_BUDGET: complete swept collision coverage record extent".into());}let represented=(a.end-a.start).checked_mul(z.end-z.start).ok_or("E_LIMIT: separated pair cell extent")?;
+        if first!=second{if let Some(axis)=a.bounds.separated_by(z.bounds,contact.unwrap_or(0.)){if cells.len()>=maximum_cells{return Err("E_BUDGET: complete swept collision coverage record extent".into());}let represented=(a.end-a.start).checked_mul(z.end-z.start).ok_or("E_LIMIT: separated pair cell extent")?;
             pruned=pruned.checked_add(represented).ok_or("E_LIMIT: separated pair coverage")?;
             cells.push(json!({"nodes":[first,second],"classification":"proved-separated-swept-box","axis":axis,"primitivePairCount":represented}));continue;}}
         match(a.children,z.children){
@@ -251,6 +323,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     let mut result=json!({"schema":"asterion.mechanical-collision-verification/1","state":if complete{"proved"}else if violating{"violating"}else{"unresolved"},"coverageComplete":true,
         "scope":"every-unordered-pair-of-the-bound-native-triangle-set-and-declared-solid-domains","sourceBinding":"requires-independent-complete-native-surface-enumeration-check",
         "hierarchy":{"order":hierarchy.order,"nodes":hierarchy.nodes.iter().map(|node|json!({"bounds":node.bounds.value(),"range":[node.start,node.end],"children":node.children})).collect::<Vec<_>>()},
+        "contactObservationMetres":contact,"contactInterpretation":"surface distance only; does not establish a load-bearing or allowed contact",
         "testedPrimitivePairs":tested,"sweptBoxSeparatedPrimitivePairs":pruned,"totalUnorderedPrimitivePairs":possible_pairs,"excludedPairs":[],
         "sharedTopology":"proved-shared-edge-distinct-planes-or-opposite-halfplanes; proved-shared-vertex-separating-halfspaces","empiricalAcceptance":"pending"});
     let output=result.as_object_mut().ok_or("E_INVARIANT: actual collision certificate")?;output.insert("geometry".into(),original);output.insert("solids".into(),solid);
@@ -261,6 +334,18 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn directed_proximity_finds_an_interior_face_witness_without_accepting_contact(){
+        let point=|p:[f64;3]|p.map(Range::exact);
+        let a=[[0.4,0.4,0.03],[0.5,0.4,0.03],[0.4,0.5,0.03]].map(point);
+        let z=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]].map(point);
+        let stop=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let near=proximity(a,z,0.05,&mut b,&stop).unwrap().unwrap();
+        assert_eq!(near["state"],"within-distance");
+        assert!(near["faceCoordinates"].is_array());
+        let far=proximity(a,z,0.01,&mut b,&stop).unwrap().unwrap();
+        assert_eq!(far["state"],"far");
+    }
     #[test]
     fn transverse_interior_crossing_is_not_a_grazing_contact(){
         let point=|p:[f64;3]|p.map(Range::exact);
