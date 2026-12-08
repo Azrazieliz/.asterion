@@ -58,6 +58,13 @@ int asterion_accel_bind_process_memory_v1(void*, AstAcquireBytesFn, AstReleaseBy
 /* OS observation only. Returns no estimate of private vendor allocations. */
 int asterion_accel_system_memory_v1(uint64_t* available, uint64_t* total);
 int asterion_accel_dispatch_v1(const AstDispatchV1*, AstReceiptV1*);
+/* Optional separate timing extension; the existing receipt and request ABI
+ * remain unchanged. Times describe observed submissions and completions,
+ * not GPU occupancy or dependency-connected training throughput. */
+typedef struct {
+    uint64_t first_submit_ns,last_completion_ns,submissions,completions;
+} AstTimingV1;
+int asterion_accel_dispatch_timed_v1(const AstDispatchV1*, AstReceiptV1*, AstTimingV1*);
 /* Observation only: Rust owns the NEON instructions. This cannot assert that
  * any numerical work ran; it supplies the actual Android host/code identity. */
 int asterion_accel_host_receipt_v1(AstReceiptV1*);

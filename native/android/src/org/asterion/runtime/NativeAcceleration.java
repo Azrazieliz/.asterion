@@ -18,7 +18,7 @@ import java.util.Set;
 import java.util.Arrays;
 
 /** Host configuration for the generic phone runtime, with disposable compiled
- * caches scoped to the current native worker. Asterion files cannot supply a
+ * caches scoped to the process and hardware backend. Asterion files cannot supply a
  * library directory or replace the trusted driver. Thermal polling also runs
  * through the NDK for programmatic users without an Activity. */
 public final class NativeAcceleration {
@@ -110,7 +110,7 @@ public final class NativeAcceleration {
             return root;
         }catch(JSONException invalid){throw new IOException("E_INTEGRITY: QAIRT asset manifest",invalid);}
     }
-    /** Call on the same worker that will perform numerical work. A damaged or
+    /** Request process-backend cache import from the invoking worker. A damaged or
      * incompatible disposable cache is deleted and compilation remains local. */
     static void enterWorker() {
         File root=cacheDirectory;if(root==null||Boolean.TRUE.equals(entered.get()))return;
@@ -148,7 +148,7 @@ public final class NativeAcceleration {
         }
         return MAXIMUM_CACHE_STORAGE_BYTES-existing;
     }
-    /** Worker-thread only. Writes a complete temporary and atomically renames;
+    /** Process-backend snapshot. Writes a complete temporary and atomically renames;
      * caches contain no canonical parameters and never prove competence. */
     static void saveWorkerCaches() {
         File root=cacheDirectory;if(root==null)return;

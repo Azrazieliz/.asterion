@@ -28,6 +28,9 @@
 namespace ast {
 using Clock=std::chrono::steady_clock;
 uint64_t nanos(){return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();}
+static thread_local AstTimingV1* timing=nullptr;
+void submitted(uint64_t at){if(timing){if(!timing->submissions)timing->first_submit_ns=at;++timing->submissions;}}
+void completed(uint64_t at){if(timing){timing->last_completion_ns=at;++timing->completions;}}
 struct Failure:std::runtime_error{int status;Failure(int s,const char*m):runtime_error(m),status(s){}};
 static void vkcheck(VkResult r,const char*where){if(r!=VK_SUCCESS)throw Failure(r==VK_ERROR_DEVICE_LOST?AST_DEVICE_LOST:(r==VK_ERROR_OUT_OF_HOST_MEMORY||r==VK_ERROR_OUT_OF_DEVICE_MEMORY?AST_LIMIT:AST_UNAVAILABLE),where);}
 std::atomic<uint32_t> thermal{UINT32_MAX};
@@ -321,13 +324,13 @@ public:
             VkMemoryBarrier after{VK_STRUCTURE_TYPE_MEMORY_BARRIER};after.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;after.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
             vkCmdPipelineBarrier(commands,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&after,0,nullptr,0,nullptr);
             vkcheck(vkEndCommandBuffer(commands),"vkEndCommandBuffer");vkcheck(vkResetFences(device,1,&fence),"vkResetFences");
-            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&commands;begin_ns=nanos();vkcheck(vkQueueSubmit(queue,1,&submit,fence),"vkQueueSubmit");busy=true;
+            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&commands;begin_ns=nanos();vkcheck(vkQueueSubmit(queue,1,&submit,fence),"vkQueueSubmit");busy=true;submitted(begin_ns);
             // Allocate declared work across the exact submitted output range.
             // A cancellation before the fence cannot erase a queued slice.
             if(fast)receipt.submitted_work+=matrix.tile_work*tile[1];
             else {const uint64_t quotient=ordinary_work/r.output.count,remainder=ordinary_work%r.output.count;
                 receipt.submitted_work+=quotient*tile[1]+(base<remainder?std::min<uint64_t>(tile[1],remainder-base):0);}
-            for(;;){auto status=vkWaitForFences(device,1,&fence,VK_TRUE,1000000);if(status==VK_SUCCESS){busy=false;break;}if(status!=VK_TIMEOUT)vkcheck(status,"vkWaitForFences");cancelled(r);if(nanos()>deadline)throw Failure(AST_LIMIT,"Vulkan submitted slice pending; result withheld");}
+            for(;;){auto status=vkWaitForFences(device,1,&fence,VK_TRUE,1000000);if(status==VK_SUCCESS){busy=false;completed(nanos());break;}if(status!=VK_TIMEOUT)vkcheck(status,"vkWaitForFences");cancelled(r);if(nanos()>deadline)throw Failure(AST_LIMIT,"Vulkan submitted slice pending; result withheld");}
             receipt.execute_ns+=nanos()-begin_ns;
         }
         cancelled(r);begin_ns=nanos();if(!buffers[6].coherent){VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};range.memory=buffers[6].memory;range.size=VK_WHOLE_SIZE;vkcheck(vkInvalidateMappedMemoryRanges(device,1,&range),"vkInvalidateMappedMemoryRanges");}
@@ -341,7 +344,11 @@ public:
     int write(const void*bytes,uint64_t n){if(device)return AST_INVALID;return imported.replace(bytes,n);}
     void trim(){imported.clear();if(busy){if(vkGetFenceStatus(device,fence)!=VK_SUCCESS)return;busy=false;}for(auto&b:buffers)destroy(b);}
 };
-thread_local std::unique_ptr<Vulkan,HostDelete<Vulkan>> vulkan;
+// One retained cache and one bounded in-flight dispatch per hardware backend.
+// Independent GPU and HTP submissions can overlap. A busy backend is not an
+// unbounded queue; the caller retains ownership and may choose another route.
+std::unique_ptr<Vulkan,HostDelete<Vulkan>> vulkan;
+std::mutex vulkan_gate,qnn_gate;
 int qnn_dispatch(const AstDispatchV1&,AstReceiptV1&);
 int qnn_cache_read(void*,uint64_t,uint64_t*);
 int qnn_cache_write(const void*,uint64_t);
@@ -353,21 +360,52 @@ extern "C" int asterion_accel_dispatch_v1(const AstDispatchV1*request,AstReceipt
     try{const auto&r=*request;if(r.abi!=1||r.input_count>6||!r.destination||!r.output.count||r.output.rank>16||r.timeout_ns==0)throw ast::Failure(AST_INVALID,"invalid numerical ABI request");
         for(auto&t:r.inputs){if(t.count&&!t.data)throw ast::Failure(AST_INVALID,"missing actual input buffer");if(t.rank>16||t.count>SIZE_MAX/4)throw ast::Failure(AST_LIMIT,"input buffer extent");}
         if(r.output.count>SIZE_MAX/4)throw ast::Failure(AST_LIMIT,"output extent");ast::cancelled(r);
+        if(r.backend!=AST_BACKEND_VULKAN&&r.backend!=AST_BACKEND_QNN_HTP)throw ast::Failure(AST_INVALID,"unknown actual accelerator");
+        std::unique_lock<std::mutex> gate(r.backend==AST_BACKEND_VULKAN?ast::vulkan_gate:ast::qnn_gate,std::try_to_lock);
+        if(!gate.owns_lock())throw ast::Failure(AST_UNAVAILABLE,"backend has an independently admitted in-flight dispatch");
         if(!visible.enter(r.maximum_bytes)){
-            // Reclaim only disposable local caches. Pending driver work
-            // keeps its real reservation even when no task can publish it.
-            if(ast::vulkan)ast::vulkan->trim();ast::qnn_trim();
+            // Reclaim only disposable caches whose backend is not executing.
+            // Retained pending work keeps its real process memory debit.
+            if(r.backend==AST_BACKEND_VULKAN){
+                if(ast::vulkan)ast::vulkan->trim();
+                std::unique_lock<std::mutex> other(ast::qnn_gate,std::try_to_lock);if(other.owns_lock())ast::qnn_trim();
+            }else{
+                ast::qnn_trim();
+                std::unique_lock<std::mutex> other(ast::vulkan_gate,std::try_to_lock);if(other.owns_lock()&&ast::vulkan)ast::vulkan->trim();
+            }
             if(!visible.enter(r.maximum_bytes))throw ast::Failure(AST_LIMIT,"combined live accelerator residency exceeds this grant");
         }
-        if(r.backend==AST_BACKEND_VULKAN){if(!ast::vulkan)ast::vulkan=ast::make_host_unique<ast::Vulkan>();ast::vulkan->dispatch(r,*receipt);}
+        if(r.backend==AST_BACKEND_VULKAN){if(!ast::vulkan)ast::vulkan=ast::make_host_unique<ast::Vulkan>();
+            try{ast::vulkan->dispatch(r,*receipt);}catch(const ast::Failure&e){if(e.status==AST_DEVICE_LOST)ast::vulkan->device_lost();throw;}}
         else if(r.backend==AST_BACKEND_QNN_HTP){int status=ast::qnn_dispatch(r,*receipt);if(status!=AST_OK){receipt->process_rss_after=ast::process_rss();receipt->status=status;return status;}}
         else throw ast::Failure(AST_INVALID,"unknown actual accelerator");receipt->process_rss_after=ast::process_rss();receipt->status=AST_OK;return AST_OK;
-    }catch(const ast::Failure&e){if(e.status==AST_DEVICE_LOST&&ast::vulkan)ast::vulkan->device_lost();receipt->process_rss_after=ast::process_rss();receipt->status=e.status;std::strncpy(receipt->diagnostic,e.what(),sizeof(receipt->diagnostic)-1);return e.status;}
+    }catch(const ast::Failure&e){receipt->process_rss_after=ast::process_rss();receipt->status=e.status;std::strncpy(receipt->diagnostic,e.what(),sizeof(receipt->diagnostic)-1);return e.status;}
     catch(const std::bad_alloc&){receipt->process_rss_after=ast::process_rss();receipt->status=AST_LIMIT;return AST_LIMIT;}catch(const std::exception&e){receipt->process_rss_after=ast::process_rss();receipt->status=AST_UNAVAILABLE;std::strncpy(receipt->diagnostic,e.what(),sizeof(receipt->diagnostic)-1);return AST_UNAVAILABLE;}
 }
-extern "C" int asterion_accel_cache_read_v1(uint32_t backend,void*bytes,uint64_t capacity,uint64_t*written){try{if(!written)return AST_INVALID;if(backend==AST_BACKEND_QNN_HTP)return ast::qnn_cache_read(bytes,capacity,written);if(backend!=AST_BACKEND_VULKAN||!ast::vulkan)return AST_UNAVAILABLE;return ast::vulkan->read(bytes,capacity,written);}catch(...){return AST_UNAVAILABLE;}}
-extern "C" int asterion_accel_cache_write_v1(uint32_t backend,const void*bytes,uint64_t length){try{if(!bytes&&length)return AST_INVALID;if(backend==AST_BACKEND_QNN_HTP)return ast::qnn_cache_write(bytes,length);if(backend!=AST_BACKEND_VULKAN)return AST_INVALID;if(!ast::vulkan)ast::vulkan=ast::make_host_unique<ast::Vulkan>();return ast::vulkan->write(bytes,length);}catch(...){return AST_UNAVAILABLE;}}
-extern "C" void asterion_accel_trim_v1(){if(ast::vulkan)ast::vulkan->trim();ast::qnn_trim();}
+extern "C" int asterion_accel_dispatch_timed_v1(const AstDispatchV1*request,AstReceiptV1*receipt,AstTimingV1*timing){
+    if(!timing||ast::timing)return AST_INVALID;
+    std::memset(timing,0,sizeof(*timing));ast::timing=timing;
+    const auto status=asterion_accel_dispatch_v1(request,receipt);ast::timing=nullptr;return status;
+}
+extern "C" int asterion_accel_cache_read_v1(uint32_t backend,void*bytes,uint64_t capacity,uint64_t*written){try{
+    if(!written|| (backend!=AST_BACKEND_QNN_HTP&&backend!=AST_BACKEND_VULKAN))return AST_INVALID;
+    std::unique_lock<std::mutex> gate(backend==AST_BACKEND_QNN_HTP?ast::qnn_gate:ast::vulkan_gate,std::try_to_lock);
+    if(!gate.owns_lock())return AST_UNAVAILABLE;
+    if(backend==AST_BACKEND_QNN_HTP)return ast::qnn_cache_read(bytes,capacity,written);
+    return ast::vulkan?ast::vulkan->read(bytes,capacity,written):AST_UNAVAILABLE;
+}catch(...){return AST_UNAVAILABLE;}}
+extern "C" int asterion_accel_cache_write_v1(uint32_t backend,const void*bytes,uint64_t length){try{
+    if((!bytes&&length)||(backend!=AST_BACKEND_QNN_HTP&&backend!=AST_BACKEND_VULKAN))return AST_INVALID;
+    std::unique_lock<std::mutex> gate(backend==AST_BACKEND_QNN_HTP?ast::qnn_gate:ast::vulkan_gate,std::try_to_lock);
+    if(!gate.owns_lock())return AST_UNAVAILABLE;
+    if(backend==AST_BACKEND_QNN_HTP)return ast::qnn_cache_write(bytes,length);
+    if(!ast::vulkan)ast::vulkan=ast::make_host_unique<ast::Vulkan>();
+    return ast::vulkan->write(bytes,length);
+}catch(...){return AST_UNAVAILABLE;}}
+extern "C" void asterion_accel_trim_v1(){
+    {std::unique_lock<std::mutex> gate(ast::vulkan_gate,std::try_to_lock);if(gate.owns_lock()&&ast::vulkan)ast::vulkan->trim();}
+    {std::unique_lock<std::mutex> gate(ast::qnn_gate,std::try_to_lock);if(gate.owns_lock())ast::qnn_trim();}
+}
 extern "C" void asterion_accel_thermal_v1(uint32_t status){if(status<=6)ast::thermal.store(status);}
 extern "C" uint32_t asterion_accel_thermal_status_v1(){return ast::thermal_status();}
 extern "C" int asterion_accel_host_receipt_v1(AstReceiptV1*receipt){
