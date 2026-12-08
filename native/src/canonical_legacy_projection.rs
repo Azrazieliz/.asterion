@@ -53,6 +53,7 @@ fn latest(entry:&Value,kind:&str,budget:&RefCell<&mut Budget<'_>>)->Result<Value
         // The independent origin check uses the authoritative name on the
         // actual row, not incidental display names inside metadata.
         for key in names{row.remove(key);}
+        if kind=="character"{row.remove("name");}
         row.extend(record.iter().map(|(key,value)|(key.clone(),value.clone())));
         if kind=="character"{
             for &(preferred,fallback,_) in CHARACTER_FALLBACKS{
@@ -65,7 +66,8 @@ fn latest(entry:&Value,kind:&str,budget:&RefCell<&mut Budget<'_>>)->Result<Value
             for &key in TAG_PARENT_FIELDS{fields.remove(key);}
         }
         let name=names.iter()
-            .find_map(|key|row.get(*key).and_then(Value::as_str)).map(str::to_owned);
+            .find_map(|key|row.get(*key).and_then(Value::as_str))
+            .or_else(||if kind=="character"{row.get("name").and_then(Value::as_str)}else{None}).map(str::to_owned);
         fields.extend(row);
         if let Some(name)=name{fields.insert("canonical_name".into(),json!(name));}
     }
@@ -203,14 +205,14 @@ fn merge_character(source:&Value,def:&Definition,taxonomy:&Value,payload:&mut Va
 /// The original raw rows stay in the immutable evidence chunks and the pinned
 /// source page. Keep exact locators/digests in the active roster instead of
 /// embedding the abandoned spreadsheet's classifications a second time.
-pub(super) fn roster_origin(entry:&Value,payload:&Value)->Result<Value>{
+pub(super) fn roster_origin(entry:&Value,payload:&Value,roster:&Value)->Result<Value>{
     let origins=entry["legacyOrigins"].as_array().ok_or("E_EVIDENCE: Character roster source locators")?;
     let locators=origins.iter().map(|origin|->Result<Value>{
         Ok(json!({"member":operative::field(origin,"member")?,"pointer":operative::field(origin,"pointer")?,
             "recordDigest":operative::digest("legacy-character-roster-source-row/v1",&origin["record"])?}))
     }).collect::<Result<Vec<_>>>()?;
     Ok(json!({"canonicalNamespace":entry["canonicalNamespace"],"canonicalId":entry["canonicalId"],
-        "revision":entry["revision"],"payload":payload,"legacyOrigins":locators,"authority":"owner-roster-identity-only"}))
+        "revision":entry["revision"],"payload":payload,"legacyOrigins":locators,"rosterSource":roster,"authority":"owner-roster-identity-only"}))
 }
 
 fn reconcile_character_links(source:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,id:&str)->Result<()>{
@@ -413,7 +415,7 @@ mod future_projection_fixtures{
         assert!(payload.get("verified").is_none());assert!(payload.get("status").is_none());
         let entry=json!({"canonicalNamespace":"CH","canonicalId":"CH000001","revision":"source-v1",
             "legacyOrigins":[{"member":"roster.json","pointer":"/0","record":source}]});
-        let origin=roster_origin(&entry,&payload).unwrap();
+        let origin=roster_origin(&entry,&payload,&json!({"lineage":"fixture","revision":"a".repeat(64),"scope":"identity-only"})).unwrap();
         assert_eq!(origin["legacyOrigins"][0]["pointer"],"/0");
         assert!(origin["legacyOrigins"][0].get("record").is_none());
     }

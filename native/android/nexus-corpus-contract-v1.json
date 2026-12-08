@@ -456,6 +456,7 @@
   "nativeLegacyMigration": {
     "contract": "asterion.fusion-legacy-json/1",
     "api": "nativeCanonicalMigrate (FusionArchiveMigration host adapter)",
+    "characterRoster": "Each legacy JSON member supplying CH roster rows has a signed characterRoster descriptor with a stable lineage, exact owner source revision SHA-256, and identity-only scope. A bare CH ID cannot join distinct workbook lineages. Keep unreconciled alternative histories as separate evidence, not canonical rows.",
     "sourcePinRequired": [
       "contract",
       "id",

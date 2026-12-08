@@ -7,6 +7,31 @@ pub(super) fn sha(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// A roster revision is a signed owner input, not a string ID guessed
+/// from a workbook filename or date. Workbook bytes remain owner-side;
+/// the archive verifier independently checks the exact admitted raw JSON.
+fn roster_source(member:&Value)->Result<&Value>{
+    let source=member.get("characterRoster").filter(|source|source.is_object()).ok_or("E_EVIDENCE: explicit Character roster lineage and revision required")?;
+    let lineage=operative::field(source,"lineage")?;
+    if source.as_object().map_or(0,serde_json::Map::len)!=3||
+        lineage.is_empty()||lineage.len()>128||!lineage.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'|b':'))||
+        source["scope"]!="identity-only"||!operative::field(source,"revision").is_ok_and(sha){
+        return Err("E_EVIDENCE: exact owner Character roster lineage, revision and identity-only scope".into());
+    }
+    Ok(source)
+}
+
+fn same_roster_lineage(previous:&Value,current:&Value)->Result<()>{
+    if !previous.is_null()&&previous["lineage"]!=current["lineage"]{
+        return Err("E_CONFLICT: Character ID appears in different roster lineages; admit an owner-reconciled source without renumbering".into());
+    }
+    Ok(())
+}
+
+pub(super) fn preserve_roster_lineage(previous:&Value,current:&Value)->Result<()>{
+    same_roster_lineage(&previous["payload"]["sourceRecord"]["rosterSource"],&current["rosterSource"])
+}
+
 pub(super) fn manifest(value: &Value) -> Result<()> {
     let members = value.as_object().filter(|m| !m.is_empty()).ok_or("E_SCHEMA: exact Fusion JSON member manifest")?;
     let mut precedence=BTreeSet::new();let mut population_count=0u64;let mut original=false;
@@ -18,6 +43,7 @@ pub(super) fn manifest(value: &Value) -> Result<()> {
             return Err("E_SCHEMA: exact relative Fusion JSON member, extent and SHA-256".into());
         }
         let role=operative::field(entry,"role")?;
+        if entry.get("characterRoster").is_some(){roster_source(entry)?;}
         let container=entry.get("container").and_then(Value::as_str).unwrap_or("original-zip");
         if !matches!(container,"original-zip"|"correction-file")||(role=="original"&&container!="original-zip"){
             return Err("E_SCHEMA: explicit original ZIP or separately pinned correction source".into());
@@ -285,7 +311,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Value> {
 }
 
 pub(super) fn origins(store: &mut Store<'_, '_, '_>, state: &mut Value, entry: &Value,
-    cached: &mut Option<(String, Value)>) -> Result<()> {
+    cached: &mut Option<(String, Value)>) -> Result<Value> {
     let links = entry["legacyOrigins"].as_array().filter(|rows| !rows.is_empty() && rows.len() <= 32)
         .ok_or("E_INCOMPLETE: canonical projection needs original JSON or correction evidence")?;
     let admitted = read_map(store, &state["legacySources"])?;
@@ -293,7 +319,7 @@ pub(super) fn origins(store: &mut Store<'_, '_, '_>, state: &mut Value, entry: &
     let expected=operative::field(entry,"canonicalId")?;
     let namespace=operative::field(entry,"canonicalNamespace")?;
     if !expected.starts_with(namespace){return Err("E_IDENTITY: projected namespace and canonical identifier disagree".into());}
-    let mut prior=None;let mut latest_name=None;let mut latest_aliases=None;
+    let mut prior=None;let mut latest_name=None;let mut latest_aliases=None;let mut selected_roster=Value::Null;
     for link in links {
         let name = operative::field(link, "member")?;
         let pointer = operative::field(link, "pointer")?;
@@ -327,8 +353,15 @@ pub(super) fn origins(store: &mut Store<'_, '_, '_>, state: &mut Value, entry: &
         let order=(source["precedence"].as_u64().ok_or("E_INTEGRITY: source precedence")?,pointer.to_owned());
         if prior.as_ref().is_some_and(|p|p>=&order){return Err("E_CONFLICT: original and correction records must follow the pinned owner precedence".into());}
         prior=Some(order);
+        if namespace=="CH"{
+            let member=state["legacyMembers"].get(name).ok_or("E_INTEGRITY: retained owner roster member not in the signed header")?;
+            let current=roster_source(member)?;
+            same_roster_lineage(&selected_roster,current)?;
+            selected_roster=current.clone();
+        }
         let raw=&link["record"];
-        if let Some(name)=raw["canonical_name"].as_str().or_else(||raw["canonicalName"].as_str()).or_else(||raw["canonical_title"].as_str()).or_else(||raw["character_name"].as_str()){
+        if let Some(name)=raw["canonical_name"].as_str().or_else(||raw["canonicalName"].as_str()).or_else(||raw["canonical_title"].as_str())
+            .or_else(||raw["character_name"].as_str()).or_else(||if namespace=="CH"{raw["name"].as_str()}else{None}){
             latest_name=Some(name);
         }
         if let Some(aliases)=raw["aliases"].as_array().or_else(||raw["aliases_json"].as_array()){
@@ -337,6 +370,7 @@ pub(super) fn origins(store: &mut Store<'_, '_, '_>, state: &mut Value, entry: &
         pending=pending.remove(store,&key)?;
     }
     let payload=&entry["payload"];
+    if namespace=="CH"&&latest_name.is_none(){return Err("E_EVIDENCE: an authorized Character roster identity needs its witnessed name".into());}
     if let Some(name)=latest_name{
         let projected=if namespace=="SE"{&payload["canonical_name"]}else{&payload["canonicalName"]};
         if projected!=name{return Err("E_IDENTITY: projection contradicts latest authoritative canonical name".into());}
@@ -352,7 +386,7 @@ pub(super) fn origins(store: &mut Store<'_, '_, '_>, state: &mut Value, entry: &
     state["legacyPendingRows"]=map_ref(store,pending)?;
     state["legacyConsumedRowCount"]=json!(state["legacyConsumedRowCount"].as_u64().ok_or("E_INTEGRITY: consumed source count")?
         .checked_add(links.len()as u64).ok_or("E_LIMIT: consumed raw population")?);
-    Ok(())
+    Ok(selected_roster)
 }
 
 pub(super) fn next_chain(prior: &Value, ordinal: u64, hash: &str) -> Result<String> {
@@ -394,6 +428,14 @@ mod future_legacy_evidence_fixtures {
         header["legacyMembers"]["correction.json"]["precedence"]=json!(30);
         header["legacyMembers"][key]["sha256"]=json!("0".repeat(64));
         assert!(require_pinned_layout(&source,&header,&layout).is_err());
+    }
+    #[test] fn an_equal_character_id_across_workbooks_is_not_same_lineage(){
+        let first=json!({"characterRoster":{"lineage":"owner-roster-A","revision":"a".repeat(64),"scope":"identity-only"}});
+        let corrected=json!({"characterRoster":{"lineage":"owner-roster-A","revision":"b".repeat(64),"scope":"identity-only"}});
+        let other=json!({"characterRoster":{"lineage":"owner-roster-B","revision":"c".repeat(64),"scope":"identity-only"}});
+        assert!(same_roster_lineage(roster_source(&first).unwrap(),roster_source(&corrected).unwrap()).is_ok());
+        assert!(same_roster_lineage(roster_source(&first).unwrap(),roster_source(&other).unwrap()).is_err());
+        assert!(roster_source(&json!({"characterRoster":{"lineage":"owner-roster-A","revision":"latest","scope":"identity-only"}})).is_err());
     }
     #[test] fn exact_original_records_and_page_order() {
         assert!(parse(br#"{"id":"CH000001","id":"CH000002"}"#).is_err());
