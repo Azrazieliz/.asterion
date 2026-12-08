@@ -1903,6 +1903,14 @@ async function operationOutputs(result, box, owner, expanded) {
   if (result.protocol === "asterion.native-creator/1") { await durableCreator(result, box, owner, expanded); return 1; }
   if (result.protocol === "asterion.action-task/1") { await durableTask(result, box, owner, expanded); return 1; }
   let count = 0;
+  if(result.recognitionCorrection){
+    const correction=result.recognitionCorrection,report=el("section",null,"detail-section");
+    report.append(el("h3","Scoped Identification reinspection"),el("p",correction.status==="verified-protected-candidates"?"Verified selected semantic changes; independent acceptance pending.":"No candidate met the exact protection check. Original evidence retained.","caption"));
+    for(const proof of correction.verified||[])report.append(el("h4","Verified selected observation"),valueView(proof.before),valueView(proof.after),valueView(proof.verification),
+      button("Inspect verified observation",async()=>{const selected=await resolveCard(proof.selection,owner);await selectFeature(selected,{nativePath:proof.selection.nativePath});}));
+    for(const rejected of correction.rejected||[])report.append(el("p","Unaccepted reading "+(Number(rejected.reading)+1)+": "+rejected.reason,"caption"));
+    box.append(report);
+  }
   if(result.animationCorrectionEvidence){const evidence=el("section",null,"detail-section");evidence.append(el("h3","Actual owned animation correction verification"),valueView(result.animationCorrectionEvidence));box.append(evidence);}
   if(result.spatialCorrectionEvidence){
     const evidence=el("section",null,"detail-section");evidence.append(el("h3","Actual owned spatial correction verification"),valueView(result.spatialCorrectionEvidence));box.append(evidence);
@@ -2136,7 +2144,7 @@ function recognitionPageBrowser(card, pagePath, title) {
 }
 // Only exact producer-retained handles and actual observed subjects enter
 // this comparison. Selecting a compatible alternative is not new inference.
-async function protectedRecognitionReview(card, candidates, initialReading=0) {
+async function protectedRecognitionReview(card, candidates, initialReading=0, work=null, expanded=false) {
   const pin=nativePin(card);
   if(pin.hostView||pin.outputView)throw Error("Open the exact local Identification producer for protected comparison.");
   const dialog=el("dialog"),panel=el("div",null,"native-form"),note=el("p",null,"caption"),evidence=el("section",null,"native-evidence");
@@ -2183,9 +2191,24 @@ async function protectedRecognitionReview(card, candidates, initialReading=0) {
     }catch(problem){if(problem.name!=="AbortError"&&g===generation)note.textContent=problem.message;}finally{node.disabled=false;}
   },"primary");
   const close=()=>{generation++;controller?.abort();dialog.close();dialog.remove();};
+  const scoped=el("section",null,"native-form");
+  if(card.retainedTask&&work){
+    const instruction=el("textarea");instruction.setAttribute("aria-label","Scoped reinspection instruction");instruction.placeholder="Describe the actual selected observation to reconsider";
+    scoped.append(el("h3","Reinspect selected observation"),el("p","Reuses the original completed task and its captured evidence. A new interpretation must pass the independent protection check; rejected candidates remain inspectable.","caption"),instruction,
+      button("Start scoped reinspection",async node=>{
+        const row=rows[Number(subject.value)],text=instruction.value.trim();
+        if(!row||!text||kind.value==="attribute"&&!family.value||kind.value==="hypothesis"&&!row.hasDecision){note.textContent="Select the actual subject, scope and instruction first.";return;}
+        node.disabled=true;const scope={object:card.id,reading:Number(baseline.value),subject:row.subject,kind:kind.value,sourceTask:card.retainedTask,...(kind.value==="attribute"?{family:family.value}:{})};
+        try{
+          const submitted=await rpc("derivativeTask",{...pin,operation:"reinspect",task:card.retainedTask.task,instruction:text,scope});
+          if(submitted.protocol!=="asterion.action-task/1"||!submitted.task?.id)throw Error("No actual scoped task was admitted.");
+          close();await durableTask(submitted,work,card,expanded,true,{outputs:[{namespace:pin.namespace,revision:pin.revision,object:card.id}],taskCheckpoint:card.retainedTask});
+        }catch(problem){note.textContent=problem.message;node.disabled=false;}
+      },"primary"));
+  }
   panel.append(el("h2","Protected Identification alternative review"),el("p","Choose actual retained interpretations. The native comparison rejects changed source evidence and unrelated fields. It neither edits canonical Knowledge nor performs new inference.","caption"),
     el("label","Original interpretation"),baseline,subject,button("First subject page",()=>readBase()),button("Next subject page",()=>{if(next!=null)readBase(next);else note.textContent="End of subject pages.";}),
-    kind,family,alternate,otherReading,compare,note,evidence,button("Close",close));dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});document.body.append(dialog);dialog.showModal();
+    kind,family,alternate,otherReading,compare,note,evidence,scoped,button("Close",close));dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});document.body.append(dialog);dialog.showModal();
   await readBase();await readAlternate();
 }
 function identificationView(card, expanded) {
@@ -2328,7 +2351,7 @@ function identificationView(card, expanded) {
     else if (matches.length > 1) { detail.replaceChildren(el("h3", "Overlapping subject evidence")); for (const index of matches) detail.append(button(subjects[index].label || `Subject ${index + 1}`, () => showSubject(index))); }
   };
   toolbar.append(readingSelect, partitionPageSelect, partitionSelect);
-  if(!nativePin(card).hostView&&!nativePin(card).outputView&&interpretations.length>1)toolbar.append(button("Review protected alternatives",()=>protectedRecognitionReview(card,[],readingIndex))); if (sourceObject && source?.namespace && source?.revision) toolbar.append(sourceButton({ ...source, object: sourceObject }, "Open source evidence", card));
+  if(!nativePin(card).hostView&&!nativePin(card).outputView&&(interpretations.length>1||card.retainedTask))toolbar.append(button("Review or reinspect protected observations",()=>protectedRecognitionReview(card,[],readingIndex,box,expanded))); if (sourceObject && source?.namespace && source?.revision) toolbar.append(sourceButton({ ...source, object: sourceObject }, "Open source evidence", card));
   const correction = el("details", null, "native-details"); correction.append(el("summary", "Correction and evidence search"), button("Inspect recorded corrections", () => selectPath("/correction"), "source-link"), valueView(v.correction, card));
   box.append(toolbar, stateLabel, layout, imageFacts, correction); imageExploration(stage, expanded, null, card.viewGroup, card.viewScope); update(); return box;
 }

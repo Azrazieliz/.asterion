@@ -33,6 +33,7 @@ final class NativeResultPane {
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ArrayList<JSONObject> objects=new ArrayList<>(), artifacts=new ArrayList<>();
     private final Set<String> objectKeys=new HashSet<>(), artifactKeys=new HashSet<>();
+    private final Map<String,JSONObject> retainedTasks=new HashMap<>(),retainedResults=new HashMap<>();
     private boolean open=true;
     private AlertDialog dialog;
     private final Runnable dismissed;
@@ -64,7 +65,10 @@ final class NativeResultPane {
         if(rows!=null)for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);if(row==null)continue;
             if(row.has("production"))collect(row.getJSONObject("production"));
-            else if(row.has("object")&&objectKeys.add(key(row,"object")))objects.add(row);
+            else if(row.has("object")){
+                String id=key(row,"object");if(objectKeys.add(id))objects.add(row);
+                JSONObject checkpoint=output.optJSONObject("taskCheckpoint");if(checkpoint!=null){retainedTasks.put(id,checkpoint);retainedResults.put(id,output);}
+            }
         }
         JSONArray extra=output.optJSONArray("objects");
         if(extra!=null)for(int i=0;i<extra.length();i++){
@@ -127,6 +131,16 @@ final class NativeResultPane {
         }
         for(JSONObject artifact:artifacts){
             form.addView(action("Export "+artifact.optString("filename",artifact.optString("mime","native artifact")),()->prepareExport(artifact)));
+        }
+        JSONObject scoped=current.optJSONObject("recognitionCorrection");
+        if(scoped!=null){
+            TextView report=new TextView(context);report.setText("Scoped Identification reinspection · "+("verified-protected-candidates".equals(scoped.optString("status"))?"verified selected changes; independent acceptance pending":"no candidate met the exact protection check; original retained"));form.addView(report);
+            JSONArray verified=scoped.optJSONArray("verified");
+            for(int i=0;verified!=null&&i<verified.length();i++){
+                JSONObject proof=verified.getJSONObject(i);TextView certificate=new TextView(context);
+                certificate.setText("Original: "+proof.optJSONObject("before")+"\nCorrected: "+proof.optJSONObject("after")+"\nProtected evidence: "+proof.optJSONObject("verification"));form.addView(certificate);
+            }
+            JSONArray rejected=scoped.optJSONArray("rejected");for(int i=0;rejected!=null&&i<rejected.length();i++){JSONObject row=rejected.getJSONObject(i);TextView reason=new TextView(context);reason.setText("Unaccepted reading "+(row.optInt("reading")+1)+": "+row.optString("reason"));form.addView(reason);}
         }
         JSONObject reinspection=current.optJSONObject("reinspection");
         if(reinspection!=null&&"same-native-evidence-reinspection".equals(reinspection.optString("scope"))){
@@ -812,6 +826,15 @@ final class NativeResultPane {
             TextView note=new TextView(context),evidence=new TextView(context);panel.addView(note);panel.addView(evidence);
             Button readFirst=action("Read first subject page",()->{}),readMore=action("Read next subject page",()->{}),compare=action("Verify actual protected fields",()->{}),inspect=action("Inspect exact verified alternative",()->{});
             panel.addView(readFirst);panel.addView(readMore);panel.addView(compare);panel.addView(inspect);inspect.setEnabled(false);readMore.setEnabled(false);
+            final String retainedKey;
+            try{retainedKey=key(handle,"object");}catch(Exception e){failure.report(e);return;}
+            final JSONObject sourceTask=retainedTasks.get(retainedKey),sourceResult=retainedResults.get(retainedKey);
+            EditText instruction=new EditText(context);instruction.setHint("Describe the selected observation to reconsider");instruction.setMinLines(2);
+            Button reinspect=action("Start scoped reinspection",()->{});
+            if(sourceTask!=null&&sourceResult!=null){
+                TextView explain=new TextView(context);explain.setText("Reinspect this completed task and its pinned evidence. Only a candidate passing every protected comparison is marked verified.");
+                panel.addView(explain);panel.addView(instruction);panel.addView(reinspect);
+            }
             ImageView alternativeImage=new ImageView(context);alternativeImage.setScaleType(ImageView.ScaleType.FIT_CENTER);alternativeImage.setContentDescription("Actual verified retained alternative");panel.addView(alternativeImage,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
             ScrollView scroll=new ScrollView(context);scroll.addView(panel);
             AlertDialog review=new AlertDialog.Builder(context).setTitle("Protected Identification alternative review").setView(scroll).setPositiveButton("Close",null).create();
@@ -866,6 +889,22 @@ final class NativeResultPane {
                         !"exact".equals(w.getString("sourceEvidence"))||!"exact".equals(w.getString("unselectedSemanticFields"))||w.getBoolean("canonicalPublication")||w.getLong("actualSemanticChanges")<=0)throw new IOException("No actual protected comparison certificate.");
                     ui.post(()->{if(open&&review.isShowing()){compare.setEnabled(true);if(g==compareGeneration[0]){proof[0]=result;inspect.setEnabled(true);note.setText("Compatible retained alternative · independent acceptance pending");evidence.setText("Actual original\n"+result.optJSONObject("before")+"\nActual alternative\n"+result.optJSONObject("after")+"\nProtected evidence\n"+w);}}});
                 }catch(Exception e){ui.post(()->{if(open&&review.isShowing()){compare.setEnabled(true);if(g==compareGeneration[0])note.setText(String.valueOf(e.getMessage()));}});}});
+            });
+            reinspect.setOnClickListener(v->{
+                int si=subject.getSelectedItemPosition(),ki=kind.getSelectedItemPosition(),fi=family.getSelectedItemPosition(),old=baseline.getSelectedItemPosition();
+                String requested=instruction.getText().toString().trim();
+                if(sourceTask==null||sourceResult==null||si<0||si>=subjects.size()||ki<0||ki>2||old<0||requested.isEmpty()||ki==1&&(fi<0||fi>=families.size())){note.setText("Select the actual subject and requested correction.");return;}
+                JSONObject observed=subjects.get(si);if(ki==0&&!observed.optBoolean("hasDecision")){note.setText("No actual identity decision for the selected subject.");return;}
+                String scopeKind=new String[]{"hypothesis","attribute","region"}[ki],selectedFamily=ki==1?families.get(fi):null;
+                reinspect.setEnabled(false);compare.setEnabled(false);
+                worker.execute(()->{try{
+                    JSONObject scope=new JSONObject().put("object",handle.getString("object")).put("reading",old).put("subject",observed.getString("subject")).put("kind",scopeKind).put("sourceTask",sourceTask);
+                    if(selectedFamily!=null)scope.put("family",selectedFamily);
+                    JSONObject q=pin(handle,"derivativeTask").put("operation","reinspect").put("task",sourceTask.getString("task")).put("instruction",requested).put("scope",scope);
+                    JSONObject submitted=new JSONObject(file.request(q.toString()));
+                    if(!"asterion.action-task/1".equals(submitted.optString("protocol"))||submitted.optJSONObject("task")==null)throw new IOException("No actual scoped reinspection task was admitted.");
+                    ui.post(()->{if(open){review.dismiss();close();startVariation.accept(submitted,sourceResult);}});
+                }catch(Exception e){ui.post(()->{if(open&&review.isShowing()){reinspect.setEnabled(true);compare.setEnabled(true);note.setText(String.valueOf(e.getMessage()));}});}});
             });
             inspect.setOnClickListener(v->{final JSONObject actual=proof[0];if(actual==null)return;final int g=compareGeneration[0];inspect.setEnabled(false);
                 worker.execute(()->{try{
