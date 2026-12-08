@@ -66,7 +66,7 @@ public final class PackageView extends View implements AutoCloseable {
         super(context);
         this.file = file;
         this.audio = new AudioTransport(file);
-        this.textPane = new NativeTextPane(this,file,worker,this::editCommand);
+        this.textPane = new NativeTextPane(this,file,worker,this::editCommand,this::editTask);
         this.collectionPane = new NativeCollectionPane(this,file,worker,this::taskError,this::openCreatedFile);
         worker.execute(()->{try{NativeAcceleration.initialize(getContext());}
             catch(IOException error){post(()->{if(!closed)taskError(error);});}});
@@ -173,6 +173,7 @@ public final class PackageView extends View implements AutoCloseable {
         if(closed)return;
         try{
             final boolean single="single".equals(descriptor.optString("execution"));
+            final boolean protectedCorrection=descriptor.optBoolean("protectedTextCorrection");
             android.widget.LinearLayout form=new android.widget.LinearLayout(getContext());form.setOrientation(1);
             android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(form);
             EditText instruction=new EditText(getContext());instruction.setMinLines(3);instruction.setContentDescription("Production request");
@@ -183,7 +184,12 @@ public final class PackageView extends View implements AutoCloseable {
             if(hiddenInstruction)instruction.setVisibility(View.GONE);
             JSONObject inputs=descriptor.optJSONObject("inputDefaults")==null?new JSONObject():new JSONObject(descriptor.getJSONObject("inputDefaults").toString());
             if(inputs.has("instruction")&&!inputs.isNull("instruction"))instruction.setText(inputs.getString("instruction"));
-            if(!hiddenInstruction){
+            if(protectedCorrection){
+                JSONObject selected=descriptor.getJSONObject("selection").getJSONObject("textRange");
+                android.widget.TextView source=new android.widget.TextView(getContext());
+                source.setText("Selected text: "+selected.getString("text")+"\nThe original remains retained. Unselected source text is protected by the document producer.");
+                source.setTextIsSelectable(true);form.addView(source,0);instruction.setVisibility(View.VISIBLE);
+            }else if(!hiddenInstruction){
                 android.widget.CheckBox optional=new android.widget.CheckBox(getContext());
                 optional.setText("Add a written instruction (optional)");
                 optional.setChecked(instruction.length()>0);
@@ -305,8 +311,8 @@ public final class PackageView extends View implements AutoCloseable {
                 if(compatible.length()==0){android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Attach a compatible Knowledge file to make a selection.");form.addView(note);}
                 cooperationControls.put(id,choices);
             }
-            AlertDialog.Builder builder=new AlertDialog.Builder(getContext()).setTitle(descriptor.optString("title","Production request")).setView(scroll)
-                .setNegativeButton("Close",null).setPositiveButton("Start",null);
+            AlertDialog.Builder builder=new AlertDialog.Builder(getContext()).setTitle(protectedCorrection?"Correct selected text":descriptor.optString("title","Production request")).setView(scroll)
+                .setNegativeButton("Close",null).setPositiveButton(protectedCorrection?"Correct":"Start",null);
             if(!single)builder.setNeutralButton("Retained tasks",(d,w)->showRetainedTasks(descriptor.optString("object",null),null));
             AlertDialog dialog=builder.create();
             dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
@@ -319,6 +325,7 @@ public final class PackageView extends View implements AutoCloseable {
                     inputs.put(id,value);
                 }
                 JSONObject contract=descriptor.optJSONObject("contract"),roles=contract==null?null:contract.optJSONObject("inputs");
+                if(protectedCorrection&&instruction.getText().toString().trim().isEmpty())throw new IOException("Describe the change to the selected passage.");
                 if(!fixedInstruction&&(roles==null||roles.has("instruction")))inputs.put("instruction",instruction.getVisibility()==View.VISIBLE?instruction.getText().toString():"");
                 if(methodology!=null)methodology.bind(inputs);
                 if(roles!=null&&roles.has("nativeInputs")&&(fixedInputs==null||!fixedInputs.has("nativeInputs")))inputs.put("nativeInputs",originals);
