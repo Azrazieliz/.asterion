@@ -88,6 +88,9 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
                 Len(G(V("request"),"/witnesses")))),
             G(V("request"),"/witnesses"),"distinct-pinned-Character-fit-and-heldout-views")),
         ("signedViews",Map(V("sources"),Call("hull.bind",V("item"),V("request")))),
+        ("counterpartScope",Require(T(Q("eq",G(V("request"),"/reconstructBareBodyCounterpart",C(False)),C(True)),
+            Both(infer_membership,C("bareCounterpart" in enrollment)),C(True)),C(True),
+            "actual-enrolled-measured-bare-body-counterpart-not-unseen-invention")),
         ("membershipScope",Require(T(infer_membership,Both(C(membership_pairs is not None),
             Q("eq",G(V("request"),"/component"),C(enrollment.get("component"))),
             Q("eq",Len(Filter(V("signedViews"),Both(

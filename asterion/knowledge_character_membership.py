@@ -126,6 +126,32 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
     if (encoded > policy["maximumAggregateEncodedBytes"] or counts["fit"] < policy["minimumFitPairs"]
             or counts["heldout"] < policy["minimumHeldoutPairs"]):
         fail("unscoped_character_membership", "Admit separate actual pair partitions within aggregate original bytes before any reads")
+    counterpart=raw.get("bareCounterpart")
+    if counterpart is not None:
+        if not isinstance(counterpart,dict) or counterpart.get("schema")!="asterion.character-measured-bare-counterpart-policy/1":
+            fail("unscoped_character_membership", "Bare counterpart geometry needs correctly enrolled original paired support")
+        primary=counterpart.get("primaryFitPair")
+        if not isinstance(primary,str) or pins.get(primary,{}).get("partition")!="fit":
+            fail("unscoped_character_membership", "Only the enrolled fit capture may seed actual bare-body topology")
+        spec={"schema":counterpart["schema"], "primaryFitPair":primary}
+        for name,lo,hi in (
+            ("sampleStridePixels",2,32),("maximumWitnessRaysPerView",8,500_000),("maximumCandidateVertices",4,262_144),
+            ("maximumCandidateFaces",2,524_288),("maximumIntersectionPairs",1,16_777_216),
+            ("minimumFitPixelsPerFace",1,1024),("minimumHeldoutPixelsPerFace",1,1024),("minimumHeldoutPairs",1,8),
+        ):
+            value=counterpart.get(name)
+            if type(value) is not int or not lo<=value<=hi:
+                fail("invalid_character_membership", "Measured bare-body expansion requires exact geometry and memory limits", field=name)
+            spec[name]=value
+        for name,hi in (("maximumCellAxialSpanMetres",0.5),("maximumEdgeMetres",1.),("maximumVertexUncertaintyMetres",0.05),
+            ("maximumFirstHitDisagreementMetres",0.05)):
+            value=finite(counterpart.get(name))
+            if not 0<value<=hi:
+                fail("invalid_character_membership", "Require calibrated reprojection and cell continuity bounds", field=name)
+            spec[name]=value
+        if spec["minimumHeldoutPairs"]>counts["heldout"]:
+            fail("unscoped_character_membership", "Require real independent heldout capture support for the bare body")
+        policy["bareCounterpart"]=spec
     return {**policy, "pairPins": pins}, specs
 
 

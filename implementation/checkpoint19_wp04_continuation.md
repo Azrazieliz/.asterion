@@ -1581,6 +1581,13 @@ continuation. No other branch is merged or changed.
   for frame names and retained handles. Future source fixtures were
   not executed.
 
+- K01 now can reconstruct an independently editable open bare-body
+  counterpart actually seen in the qualified bare captures behind
+  separately measured equipment. It uses only supported depth cells,
+  verifies emitted triangles, topology and held-out actual first hits,
+  and leaves absent or contradicted measurements unresolved. No anatomy,
+  rig or boundary closure is fabricated. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
