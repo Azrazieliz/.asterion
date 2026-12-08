@@ -83,7 +83,8 @@ def visual_knowledge_functions():
     project = L([("paths",G(V("selection"),"/conditioningPaths",C([]))),
         ("unique",Require(Q("eq",Len({"op":"unique","value":V("paths")}),Len(V("paths"))),V("paths"),
             "distinct-exact-native-conditioning-paths"))],
-        T(Q("eq",Len(V("paths")),C(0)),V("native"),
+        T(Q("eq",Len(V("paths")),C(0)),
+          T(Q("eq",G(V("selection"),"/directRealization",C("conditioning")),C("conditioning")),V("native"),C(None)),
           Map(V("paths"),R(path=V("path"),value=G(V("native"),V("path"))),"path")))
     functions={"visual.knowledge.project":{"parameters":["native","selection"],"body":project}}
     character = L([
@@ -157,7 +158,7 @@ def visual_knowledge_functions():
             Map(V("characters"),G(V("item"),"/native"))))),
         ("style",T(Q("eq",style_source,C(None)),C(None),Call("visual.knowledge.style",style_source,style_selection,request,V("theme"),V("base")))),
         ("directAdmission",Require(Either(Q("eq",V("theme"),C(None)),Q("eq",V("style"),C(None)),
-            Q("eq",G(V("theme"),"/direct"),C("conditioning")),Q("eq",G(V("style"),"/direct"),C("conditioning"))),
+            Q("eq",G(V("theme"),"/direct"),C("conditioning"))),
             C(True),"one-authoritative-direct-realization-state; compose-Style-and-Theme-before-direct-selection")),
         ("active",Either(Q("gt",Len(V("characters")),C(0)),Q("ne",V("theme"),C(None)),Q("ne",V("style"),C(None))))],
         R(native=T(V("active"),R(base=V("base"),characters=Map(V("characters"),G(V("item"),"/conditioning")),
