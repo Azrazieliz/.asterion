@@ -1,0 +1,100 @@
+"""Deferred real E04 authored-path journal fixture; never run in code-only phase."""
+from copy import deepcopy
+from fractions import Fraction
+from hashlib import file_digest, sha256
+import os
+from pathlib import Path
+import tempfile
+
+import json
+
+from asterion.native_host import NativeLibrary
+from asterion.owned.contracts import OwnedFault
+from test_artwork_motion_native import read_apng_clock
+
+
+def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
+    path = os.environ.get("ASTERION_WP04_SPATIAL_RECOVERY_CASE")
+    if not path:
+        raise OwnedFault("unacquired_acceptance_case", "Exact source-built E04 and authorized native recovery case are required")
+    case = json.loads(Path(path).read_text("utf-8"))
+    if case.get("schema") != "asterion.wp04-spatial-recovery-case/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied", "Actual product execution requires this fixture's explicit execution grant")
+    library = NativeLibrary(case["nativeLibrary"])
+    executable = Path(case["executable"])
+    pins = case["sourceFiles"]
+    assert any(Path(entry["path"]).resolve() == executable.resolve() for entry in pins)
+    for entry in pins:
+        with Path(entry["path"]).open("rb") as source:
+            assert file_digest(source,"sha256").hexdigest() == entry["sha256"]
+    spec = deepcopy(case["specification"])
+    task = spec["id"]
+    request = spec["request"]
+    assert spec["continuation_protocol"] == "asterion.continuation/1"
+    assert request["outputFormat"] == "apng" and request["nativeDynamics"]["periodic"] is False
+    expected_steps = len(request["nativeDynamics"]["steps"])
+    assert expected_steps >= 2
+    expected_frames = request["frameCount"]
+    assert expected_frames >= 2
+    with tempfile.TemporaryDirectory(dir=case["scratchRoot"], prefix="wp04-spatial-") as scratch:
+        host = {**case["hostOptions"], "journal": str(Path(scratch) / "journal")}
+        library.task({**host, "operation": "submit", "spec": spec})
+        mechanics, raster, historical = [], [], []
+        paused = False
+        for _ in range(expected_steps + expected_frames + 5):
+            # Do not keep an invocation, cache or solver object alive between steps.
+            with library.open(executable, **case["openOptions"]) as session:
+                result = session.request({**host, "method": "nativeTask", "operation": "run", "task": task})
+                assert "incomplete" not in result, result
+            observed = library.task({**host, "operation": "state", "task": task})
+            checkpoint = observed["checkpoint"]
+            state = checkpoint["native_state"]
+            stage_number = observed["task"]["stage"]
+            historical.append((stage_number, checkpoint))
+            status = observed["task"]["status"]
+            if status == "completed":
+                break
+            assert status == "queued", observed
+            assert not state["outputs"]
+            if checkpoint["phase"] == "retained-native-solver-step":
+                assert state["completedFrames"] == 0
+                mechanics.append(state["completedMechanicalSteps"])
+                native = checkpoint["continuation"]["spatial"]
+                assert native["schema"] == "asterion.spatial-solve-state/1"
+                assert len(native["frames"]) == mechanics[-1]
+                if native["frames"]:
+                    assert native["current"] == native["frames"][-1]["state"]
+                    assert native["frames"][-1]["continuousVerification"] is not None
+                if mechanics[-1] == 1 and not paused:
+                    library.task({**host, "operation": "pause", "task": task, "reason": {"fixture": "mid-mechanical-solve"}})
+                    frozen = library.task({**host, "operation": "state", "task": task})
+                    assert frozen["checkpoint"] == checkpoint
+                    library.task({**host, "operation": "resume", "task": task})
+                    paused = True
+            elif checkpoint["phase"] == "retained-one-spatial-frame":
+                assert state["completedMechanicalSteps"] == expected_steps
+                raster.append(state["completedFrames"])
+        else:
+            raise AssertionError("Native continuation did not reach its declared terminal stage")
+        assert paused and mechanics == list(range(expected_steps + 1))
+        assert raster == list(range(1, expected_frames + 1))
+        for number, old in historical:
+            reopened = library.task({**host, "operation": "checkpoint", "task": task, "stage": number})
+            assert reopened["checkpoint"] == old
+        construction = next(row["payload"] for row in state["objects"] if row["id"] == state["construction"])
+        assert construction["mechanicalResult"]["frames"] == historical[expected_steps][1]["continuation"]["spatial"]["frames"]
+        exported = next(row for row in state["artifacts"] if row["filename"].endswith(".apng"))
+        artifact = exported["taskArtifactName"] if "taskArtifactName" in exported else (
+            spec["entry"]["namespace"] + "@" + spec["entry"]["revision"] + "/" + exported["id"])
+        query = {**host, "task": task, "artifact": artifact, "stage": stage_number}
+        info = library.task({**query, "operation": "artifactInfo"})
+        size = info["bytes"]
+        data = bytearray()
+        for start in range(0, size, 65536):
+            part = library.task({**query, "operation": "readArtifact", "start": start, "end": min(size, start + 65536)})
+            assert part["actual"]
+            data.extend(part["bytes"])
+        assert sha256(data).hexdigest() == exported["sha256"]
+        clock = read_apng_clock(data)
+        assert len(clock) == expected_frames
+        assert sum(clock) == Fraction(*case["expectedDuration"])

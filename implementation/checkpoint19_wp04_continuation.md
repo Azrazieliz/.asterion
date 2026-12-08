@@ -415,6 +415,9 @@ continuation. No other branch is merged or changed.
   interval terminates with explicit evidence and publishes no animation. Only a
   fully solved path passes into the existing frame and APNG journal. Generated
   correction search and periodic shooting still use their existing whole solve.
+  Deferred `tests/test_wp04_spatial_recovery.py` reopens the real host at every
+  interval/frame, pauses and resumes mid-solve, reads exact past checkpoints
+  and independently checks the emitted APNG digest and rational clock.
 
 - Long native planar E04 may now bind selected Motion files with the same K06
   sampling/verification contracts as the short path. It prepares the actual
