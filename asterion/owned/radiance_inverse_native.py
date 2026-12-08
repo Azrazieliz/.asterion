@@ -258,7 +258,7 @@ def inverse_program(namespace,plan,operations):
         return tiled_physical_task(namespace,plan,entries,functions,Call("inverse.prepare"),request,inverse=True)
     construction=R(inverse=G(V("fit"),"/result"),calibration=C(plan["radiometric_calibration"]),sourceCalibration=G(V("prepared"),"/calibrationDocument"),
         observations=Map(G(V("prepared"),"/observations"),R(source=G(V("item"),"/source"),sha256=G(V("item"),"/sourceSha256"),partition=G(V("item"),"/partition"),
-            mask=G(V("item"),"/mask"),sourceMetadata=G(V("item"),"/sourceMetadata"))),nativeConstruction=G(V("prepared"),"/nativeConstruction"),
+            fullExtent=G(V("item"),"/fullExtent"),windows=Map(G(V("item"),"/windows"),R(origin=G(V("item"),"/origin"),mask=G(V("item"),"/mask"),shape=G(V("item"),"/pixels/shape"))),sourceMetadata=G(V("item"),"/sourceMetadata"))),nativeConstruction=G(V("prepared"),"/nativeConstruction"),knowledgeCooperation=G(V("prepared"),"/knowledgeCooperation"),
         forward=V("rendered"),display=R(exposure=G(request,"/exposure"),toneMapping=G(request,"/toneMapping"),encoding=C("sRGB")),
         ownedOperations=C(entries),acquisition=C(plan["inverse_acquisition"]),independentOutputVerification=C("pending"))
     finished=L([
