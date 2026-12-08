@@ -1,0 +1,133 @@
+{
+  "schema": "asterion.checkpoint19.wp08.source-reconciliation/1",
+  "workPackage": "WP08",
+  "controllingSpecification": {
+    "path": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
+    "sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8"
+  },
+  "branch": "implementation/wp08-native-completion",
+  "recoveredCheckpoint": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
+  "sourceCheckpoint": "8cbc030b9c4170ad6f0ff5bbb055bda3add6e1a5",
+  "sourceComplete": false,
+  "disposition": "advanced-retained-source-with-explicit-open-obligations",
+  "readOnlyDependencies": {
+    "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+    "wp03": "369daf0224bceacf3691ca0736147f456a804e54",
+    "wp04InspectedProducerContracts": "821d71ef296b66fd6e07bd5bfdd4b92f2866e55d",
+    "wp07InspectedResearchContract": "7cbe46c930f2f133e55284dbc37c4f7600dba35a"
+  },
+  "preservedHistoricalImplementation": "WP08-01 through WP08-27 in checkpoint19_wp08_continuation.md; no replacement or loss of preceding commits",
+  "sourceDelta": {
+    "commits": 11,
+    "files": 13,
+    "additions": 1502,
+    "deletions": 19
+  },
+  "implemented": [
+    {
+      "id": "WP08-28",
+      "scope": "E09 native research and roster review",
+      "state": "source-bound-to-inspected-producer-contract",
+      "commits": [
+        "4432329f5e173684baead1889ec4db278abd6593",
+        "41974f8fa83d85a83b87f6bee2463078e5ad5a1b",
+        "049f940a776cccc15cd953683cdb83703400d1a4",
+        "6a5548f8981f1585ec179ecb0ad187b2fc4b75c9"
+      ],
+      "limits": "Opening-host research authority and actual WP07 dispatcher/production enrollment required. No canonical identity authority minted by interface."
+    },
+    {
+      "id": "WP08-29",
+      "scope": "E04 retained direct animation exact frame-window and pixel-region correction",
+      "state": "source-bound-to-inspected-producer-contract",
+      "commits": [
+        "147233882c8aa4b4d98d8d091b74409c39be44a8",
+        "154efc2a12a99a88a2e21232a92f2139221783db",
+        "8cbc030b9c4170ad6f0ff5bbb055bda3add6e1a5"
+      ],
+      "limits": "Actual short, motion-unbound signed-unit native animation only; preservation delegated to enrolled producer. Earlier protection and requested playback retained."
+    },
+    {
+      "id": "WP08-30",
+      "scope": "E03 retained native surface component/face-region correction",
+      "state": "source-bound-to-inspected-producer-contract",
+      "commits": [
+        "c39650c41fc3b7ab97b99fab97cdba7f6b53418a",
+        "71dc1ae84b760239442fc2295cb349a98b8ae77f",
+        "8cbc030b9c4170ad6f0ff5bbb055bda3add6e1a5"
+      ],
+      "limits": "Actual verified retained surface and actual compatible fitter and reference views; no general arbitrary geometry preservation claim."
+    },
+    {
+      "id": "WP08-31",
+      "scope": "E08 durable reinspection with retained previous result, exact original and Knowledge pins",
+      "state": "source-implemented-reinspection-not-protected-edit",
+      "commits": [
+        "5799599dbea70e82a401d7064bc4a383139ecc9f"
+      ],
+      "limits": "Reinspection is not protected hypothesis/attribute/mask correction."
+    },
+    {
+      "id": "WP08-32",
+      "scope": "D29/G17 actual all-sixteen-profile fixed layout and contextual witness allocation",
+      "state": "partial-independent-trial-source",
+      "commits": [
+        "655feac7b350df021c71aa0093dff2dc76d04495",
+        "8cbc030b9c4170ad6f0ff5bbb055bda3add6e1a5"
+      ],
+      "limits": "All sixteen profile allocations, K07 machine-only, actual frame capture, distinct K01 equipment/plates/voice and K03 version/system selection and actual-device owner-review descriptor. Not complete D29/G17 coverage or empirical proof."
+    }
+  ],
+  "openSourceObligations": [
+    {
+      "id": "WP08-E04-LONG-SPATIAL",
+      "scope": "Contextual protected correction for retained long and spatial/Motion-bound animation, selecting exact actual compatible owned producer and validating durable result preservation against the newer WP04 contract.",
+      "reason": "Direct short-animation path does not admit those retained structures; no substitution with the short producer."
+    },
+    {
+      "id": "WP08-E08-PROTECTED-EDIT",
+      "scope": "Exact hypothesis/attribute/region correction with explicitly protected outside-scope retained state and independent validation, using actual owned producer contract.",
+      "reason": "Reinspection provides a new candidate but does not establish protected edit semantics."
+    },
+    {
+      "id": "WP08-D29-G17-COMPLETE",
+      "scope": "Complete D29 worked arithmetic and exact G17 obligation allocation, actual contextual changes/conversational edits, decoded conventional comparison and roundtrip, complete per-profile action/effect/role coverage and integration with complete-product plan.",
+      "reason": "Layout/contextual witness allocation alone is insufficient."
+    },
+    {
+      "id": "WP08-CONTRACT-RECONCILIATION",
+      "scope": "Reconcile newer shared, WP03, WP04, WP07 source enrollment and cross-producer calls, including E09 research dispatcher and operational original K01/K07 owner admission. Preserve other agents' changes in WP09 integration.",
+      "reason": "Independent branches are intentionally not merged; actual producer dependencies are not all present on historical WP08 base."
+    }
+  ],
+  "qualificationPending": [
+    "Compilation and static tool qualification",
+    "Authorized runtime/native device interaction",
+    "Independent conventional decode/playback/edit/roundtrip observations",
+    "Actual target-device human UX review and owner-signed acceptance",
+    "Complete G17/D29 qualification"
+  ],
+  "regressionSource": [
+    "tests/test_wp08_interface_trials.py",
+    "native/src/native_animation_interface.rs",
+    "native/src/native_surface_interface.rs"
+  ],
+  "execution": {
+    "build": false,
+    "compilation": false,
+    "tests": false,
+    "training": false,
+    "inference": false,
+    "acquisition": false,
+    "productExecution": false,
+    "benchmarks": false,
+    "deviceOperation": false,
+    "migration": false,
+    "installation": false,
+    "deployment": false,
+    "canonicalAllocation": false,
+    "merge": false
+  },
+  "wp09Started": false,
+  "otherAgentBranchesModified": false
+}
