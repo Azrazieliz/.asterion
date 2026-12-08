@@ -11,6 +11,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_mechanism_continuation.rs"]mod mechanism_continuation;
 #[path="native_action_tasks.rs"]mod action_tasks;
 #[path="native_action_forms.rs"]mod action_forms;
+#[path="native_structural_correction.rs"]mod structural_correction;
 #[path="native_task_cache.rs"]mod task_cache;
 #[path="native_memory.rs"]mod memory;
 #[path="native_registration.rs"]mod registration;
@@ -924,6 +925,7 @@ impl NativeSession {
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
             "nativeResultCorrection"=>self.result_correction(&q,&mut b,cancel.clone()),
+            "nativeStructuralCorrection"=>self.structural_correction(&q,&mut b,cancel.clone()),
             "nativeAudioCorrection"=>self.retained_audio_correction(&q,&mut b,cancel.clone()),
             "nativeContextClips"=>self.context_clips(&q,&mut b,cancel.clone()),
             "nativeContextAttach"=>self.context_attach_source(&q,&mut b,cancel.clone()),
