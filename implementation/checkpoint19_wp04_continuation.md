@@ -948,6 +948,12 @@ continuation. No other branch is merged or changed.
   authored 2D study bindings and canonical adoption remain explicit.
   See `native/src/owned_character_semantic_regions.rs`; fixture not run.
 
+- Static audit closed a false-proof path: the shared-edge and shared-vertex
+  predicates now certify only zero-thickness centre sheets. An ordinary
+  shared index never exempts positive envelopes from actual geometric
+  verification. Unmodeled thick interior adjacency stays unresolved rather
+  than being reported as separated. Future counterexample source not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

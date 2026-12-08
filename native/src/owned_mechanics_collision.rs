@@ -632,8 +632,9 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
     let extent=limit.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: collision interval extent")?;
     b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: collision interval/output admission")?)?;
     let [a0,a1,a2]=triangles[first].vertices;let[z0,z1,z2]=triangles[second].vertices;
+    let zero_thickness=triangles[first].radius==0.&&triangles[second].radius==0.;
     let local=translated_local([a0,a1,a2,z0,z1,z2],sources,b,c)?;
-    let affine=if local.is_none()&&triangles[first].radius==0.&&triangles[second].radius==0.{
+    let affine=if local.is_none()&&zero_thickness{
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;
@@ -651,12 +652,15 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                     }else{(a,z)}
                 }else{(a,z)}
             }else{(a,z)};
-            topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;
+            // Exact shared incidence describes centre sheets only. It
+            // cannot prove nonintersection of two positive envelopes, even
+            // when both triangles belong to the same apparent shell.
+            if zero_thickness{topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;}
             if topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;
                 let am=if common_translation||common_frame.is_some(){midpoint(a)}else{midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?)};
                 let zm=if common_translation||common_frame.is_some(){midpoint(z)}else{midpoint(vertices(&triangles[second],sources,path,time,Range::exact(middle),program,b,c)?)};
                 if let(Some(am),Some(zm))=(am,zm){let padding=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius)).high;if !padding.is_finite(){return Err("E_NUMERIC: actual collision thickness sum".into());}
-                    let mut shared=None;let mut count=0;for ai in 0..3{for zi in 0..3{if triangles[first].vertices[ai]==triangles[second].vertices[zi]{shared=Some((ai,zi));count+=1;}}}if count!=1{shared=None;}
+                    let mut shared=None;let mut count=0;for ai in 0..3{for zi in 0..3{if triangles[first].vertices[ai]==triangles[second].vertices[zi]{shared=Some((ai,zi));count+=1;}}}if count!=1||!zero_thickness{shared=None;}
                     if let Some((direction,vertex_only))=separating_axis(a,z,am,zm,padding,shared,b,c)?{
                         axis=Some(direction);
                         if vertex_only{topological=Some("shared-vertex-separating-halfspaces");}
@@ -686,7 +690,7 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                     }else{None};
                     exact_affine_plane=oblique.is_some();
                     planar_contact=coplanar_contact(a,z,common,oblique,b,c)?;
-                    if admitted_constraint.is_some()&&planar_contact.is_some()&&triangles[first].radius==0.&&triangles[second].radius==0.{
+                    if admitted_constraint.is_some()&&planar_contact.is_some()&&zero_thickness{
                         b.charge(96,c)?;
                         let an=cross(subtract(a[1],a[0]),subtract(a[2],a[0]));
                         let zn=cross(subtract(z[1],z[0]),subtract(z[2],z[0]));
@@ -885,7 +889,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
         "hierarchy":{"order":hierarchy.order,"nodes":hierarchy.nodes.iter().map(|node|json!({"bounds":node.bounds.value(),"range":[node.start,node.end],"children":node.children})).collect::<Vec<_>>()},
         "contactObservationMetres":contact,"contactInterpretation":"surface distance only; does not establish a load-bearing or allowed contact",
         "testedPrimitivePairs":tested,"sweptBoxSeparatedPrimitivePairs":pruned,"totalUnorderedPrimitivePairs":possible_pairs,"excludedPairs":[],
-        "sharedTopology":"proved-shared-edge-distinct-planes-or-opposite-halfplanes; proved-shared-vertex-separating-halfspaces","empiricalAcceptance":"pending"});
+        "sharedTopology":"zero-thickness centre sheets only; proved-shared-edge-distinct-planes-or-opposite-halfplanes; proved-shared-vertex-separating-halfspaces","empiricalAcceptance":"pending"});
     let output=result.as_object_mut().ok_or("E_INVARIANT: actual collision certificate")?;output.insert("geometry".into(),original);output.insert("solids".into(),solid);
     output.insert("coverage".into(),Value::Array(cells));output.insert("pairs".into(),Value::Array(pair_results));output.insert("primitiveValidity".into(),Value::Array(primitive_validity));Ok(Some(result))
 }
@@ -906,6 +910,23 @@ mod tests{
         let far=proximity(a,z,0.01,&mut b,&stop).unwrap().unwrap();
         assert_eq!(far["state"],"far");
     }
+    #[test]
+    fn thick_shared_edges_do_not_inherit_the_centre_sheet_separation_certificate(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let source=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]].map(|p|json!({"position":p}));
+        let mut triangles=[Triangle{vertices:[0,1,2],radius:0.,bounds:Bounds::empty()},
+            Triangle{vertices:[1,0,3],radius:0.,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.],current_velocity:&[0.],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let thin=pair(0,1,&triangles,&source,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
+        assert_eq!(thin["state"],"proved");
+        triangles[0].radius=0.125;triangles[1].radius=0.125;
+        let thick=pair(0,1,&triangles,&source,&path,0.,&program,&policy,None,&mut b,&c).unwrap();
+        assert_ne!(thick["state"],"proved");
+        assert!(thick["intervals"].as_array().unwrap().iter().all(|cell|cell["topologyPredicate"].is_null()));
+    }
+
     #[test]
     fn directed_moving_axes_distinguish_strict_separation_from_thickness_boundary(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
