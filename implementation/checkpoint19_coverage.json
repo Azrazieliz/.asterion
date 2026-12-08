@@ -21061,7 +21061,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "f677dd7cc8d2d00f0ee4e12fd0db56f894510241",
+    "sourceCheckpointParent": "ba8108570c0182e03c85856957b2947379f2271c",
+    "selectedCodecBudgets": "Selected closure, materialization and transaction reads debit physical attempts and codec work.",
     "standaloneFfi": "Standalone C operations share parser, operation and encoding allowance.",
     "signingMaterialization": "Signing and materialization now admit manifest, closure, locator and decoded buffers before work.",
     "evaluatorLeaseSettlement": "Independent evaluator charges survive failed or revoked output admission.",

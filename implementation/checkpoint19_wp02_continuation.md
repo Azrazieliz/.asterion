@@ -71,3 +71,7 @@ The native storage path bounds manifest/signature normalization before signing a
 ## ASRC-010: standalone C request ceilings
 
 Standalone construction, staging and publication use their existing metered engines under the remaining parser/operation/encoding grant. Task, evolution and transaction adapters receive only the remaining resources; conventional JSON response encoding uses a pre-counted exact extent. Oversized reply fixture source was authored, not run; a generic compact receipt for every standalone durable effect is not implied.
+
+## ASRC-010: selected-record reads and connected materialization
+
+The common selected Reader API meters attempted physical bytes and codec/hash work with the same debit, including cancellation and malformed content. Native closure planning, portable copy and transaction closure validation now use it rather than an unmetered selected decode. A validated unsupported codec is distinguished from payload corruption and cannot silently force an older head. Signed edit digests now use the same normalized-work preflight. Deferred fault fixtures were not run.

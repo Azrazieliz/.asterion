@@ -112,7 +112,7 @@ fn short_metadata_reads_consume_the_local_reservation_without_a_refund(){
     let mut backing=Backing::physical(file);
     let cancel=AtomicBool::new(false);let debited=Cell::new(0u64);
     let charge=|_,bytes|->Result<()>{debited.set(debited.get()+bytes);Ok(())};
-    let mut source=OpeningRead{file:&mut backing,read:0,reserved:0,maximum:20,cancel:&cancel,charge:&charge};
+    let mut source=MeteredPhysicalRead{file:&mut backing,read:0,reserved:0,maximum:20,cancel:&cancel,charge:&charge};
     let mut bytes=[0u8;16];
     assert_eq!(source.read(&mut bytes).unwrap(),3);
     assert_eq!(source.read(&mut bytes).unwrap(),0);
@@ -180,4 +180,60 @@ fn retry_verifies_retained_manifest_through_the_same_read_grant(){
     assert!(matches!(result,Err(error) if error.to_string().contains("authored reuse grant denial")));
     assert_eq!(hits.get(),1);assert_eq!(writer.physical_bytes(),stage);
     assert_eq!(writer.head().unwrap().manifest.digest().unwrap(),fixture.last);
+}
+
+#[test]
+fn selected_reader_charges_header_before_denied_codec_and_reuses_the_meter(){
+    let fixture=fixture().unwrap();let cancel=AtomicBool::new(false);
+    let source=Reader::open(&fixture.path,ReadLimits::default(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let mut child=source.manifest().manifest.clone();child.parents=vec![source.revision()];
+    let key=SigningKey::from_bytes(&[7;32]);let mut writer=Writer::append(&fixture.path,ReadLimits::default(),source.revision(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let payload=vec![0x4c;3211];let digest=writer.put(ChunkKind::NATIVE,&payload).unwrap();child.owned_roots.insert(digest);
+    writer.commit(SignedManifest::sign(child,AuthorityScope::publication(source.manifest().manifest.namespace,0),&key).unwrap(),
+        |signed|fixture.trust.authorize(signed),&cancel).unwrap();
+    drop(writer);
+    let reader=Reader::open(&fixture.path,ReadLimits::default(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let reserved=Cell::new(0u64);let approved=Cell::new(false);let codec_debits=Cell::new(0usize);
+    let codec_work=(payload.len()as u64)*40+512;
+    let debit=|work,bytes|->Result<()>{
+        if work==codec_work {
+            if !approved.get(){return Err("E_RESOURCE_EXHAUSTED: authored selected codec denial".into());}
+            codec_debits.set(codec_debits.get()+1);
+        }
+        reserved.set(reserved.get()+bytes);Ok(())
+    };
+    let metered=reader.checked_metered(1<<20,&cancel,&debit);
+    let denied=metered.get(digest);
+    assert!(matches!(denied,Err(error) if error.to_string().contains("authored selected codec denial")));
+    assert_eq!(reserved.get(),RECORD_BYTES);assert_eq!(codec_debits.get(),0);
+    approved.set(true);
+    assert_eq!(metered.get(digest).unwrap().bytes,payload);
+    assert_eq!(reserved.get(),2*RECORD_BYTES+payload.len()as u64);assert_eq!(codec_debits.get(),1);
+    cancel.store(true,Ordering::Release);
+    assert!(matches!(metered.get(digest),Err(error) if error.to_string().starts_with("E_CANCELLED:")));
+    assert_eq!(reserved.get(),2*RECORD_BYTES+payload.len()as u64);
+}
+
+#[test]
+fn unknown_selected_codec_is_not_digest_corruption_or_an_older_head(){
+    let fixture=fixture().unwrap();let cancel=AtomicBool::new(false);
+    let reader=Reader::open(&fixture.path,ReadLimits::default(),|signed|fixture.trust.authorize(signed)).unwrap();
+    let manifest=reader.commit().manifest_digest;
+    let location=reader.inventory()[&manifest];
+    let mut file=OpenOptions::new().write(true).open(&fixture.path).unwrap();
+    file.seek(SeekFrom::Start(location.offset+2)).unwrap();file.write_all(&2u16.to_le_bytes()).unwrap();file.sync_all().unwrap();
+    let reserved=Cell::new(0u64);
+    let debit=|_,bytes|->Result<()>{reserved.set(reserved.get()+bytes);Ok(())};
+    let selected=reader.get_metered(manifest,1<<20,&cancel,&debit);
+    assert!(matches!(selected,Err(error) if error.to_string()=="E_UNSUPPORTED: native record codec 2"));
+    assert_eq!(reserved.get(),RECORD_BYTES);
+    let head=Reader::open(&fixture.path,ReadLimits::default(),|signed|fixture.trust.authorize(signed));
+    assert!(matches!(head,Err(error) if error.to_string()=="E_UNSUPPORTED: native record codec 2"));
+    // Restore the codec byte; a distinct corruption of the authenticated
+    // payload is independently diagnosed as an integrity failure.
+    file.seek(SeekFrom::Start(location.offset+2)).unwrap();file.write_all(&0u16.to_le_bytes()).unwrap();
+    file.seek(SeekFrom::Start(location.offset+RECORD_BYTES)).unwrap();file.write_all(&[0x01]).unwrap();file.sync_all().unwrap();
+    let corrupt=reader.get_metered(manifest,1<<20,&cancel,&debit);
+    assert!(matches!(corrupt,Err(error) if error.to_string()=="E_INTEGRITY: native payload digest"));
+    assert_eq!(reserved.get(),RECORD_BYTES+location.length);
 }

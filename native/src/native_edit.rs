@@ -188,7 +188,7 @@ impl NativeSession{
         let (reader,revision,writes)=budget.with_memory_cap(writer_free,|budget|{
             let mut writer=crate::native_open::private(self.source.reader.clone(),parent,limits,&self.trust,budget)?;
             let(signed,writes)=self.write_snapshot(&mut writer,candidate,self.source.revision(),budget)?;
-            let revision=signed.manifest.digest()?;
+            let revision=crate::native_storage::revision(&signed.manifest,budget)?;
             let metadata=writer.directory_resident_bytes()?;
             budget.charge(metadata.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: private locator publication work")?,0)?;
             crate::native_storage::commit_in_workspace(&mut writer,signed,&self.trust,budget,writer_free,u64::MAX)?;

@@ -124,6 +124,27 @@ impl<F:FnMut(ChunkRef)->Result<u64>> ChunkRead for CheckedRead<'_,F>{
     }
 }
 
+/// Selected-record reads under the same explicit work/read grant used by
+/// physical opening. The caller has already reserved the live Reader and
+/// other retained state. Each consumer further shrinks decode scratch via
+/// ChunkRead::get_bounded; physical I/O and codec/hash work share one debit.
+pub struct MeteredRead<'a>{
+    reader:&'a Reader,memory:u64,cancel:&'a AtomicBool,charge:&'a OpeningDebit<'a>,
+}
+impl ChunkRead for MeteredRead<'_>{
+    fn get(&self,digest:Digest)->Result<Chunk>{self.get_bounded(digest,self.memory,self.cancel)}
+    fn get_bounded(&self,digest:Digest,maximum:u64,cancel:&AtomicBool)->Result<Chunk>{
+        if self.cancel.load(Ordering::Acquire)||cancel.load(Ordering::Acquire){return Err("E_CANCELLED: scoped native record read".into());}
+        let charge=|work,bytes|{
+            if self.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: scoped native record read".into());}
+            (self.charge)(work,bytes)
+        };
+        let chunk=self.reader.get_metered(digest,self.memory.min(maximum),cancel,&charge)?;
+        if self.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: scoped native record read".into());}
+        Ok(chunk)
+    }
+}
+
 struct CheckedWriterRead<'a,F>{
     writer:&'a Writer,charge:RefCell<F>,cancel:&'a AtomicBool,work:&'a dyn Fn(u64)->Result<()>,memory:u64,
 }
@@ -146,11 +167,11 @@ fn crc32c(bytes: &[u8]) -> u32 {
     !crc
 }
 pub type OpeningDebit<'a>=dyn Fn(u64,u64)->Result<()>+'a;
-struct OpeningRead<'a>{file:&'a mut Backing,read:u64,reserved:u64,maximum:u64,cancel:&'a AtomicBool,charge:&'a OpeningDebit<'a>}
-impl Read for OpeningRead<'_>{fn read(&mut self,bytes:&mut[u8])->std::io::Result<usize>{
-    if self.cancel.load(Ordering::Acquire){return Err(std::io::Error::other("E_CANCELLED: native opening metadata"));}
+struct MeteredPhysicalRead<'a>{file:&'a mut Backing,read:u64,reserved:u64,maximum:u64,cancel:&'a AtomicBool,charge:&'a OpeningDebit<'a>}
+impl Read for MeteredPhysicalRead<'_>{fn read(&mut self,bytes:&mut[u8])->std::io::Result<usize>{
+    if self.cancel.load(Ordering::Acquire){return Err(std::io::Error::other("E_CANCELLED: native physical read"));}
     if bytes.is_empty(){return Ok(0);}
-    let remaining=self.maximum.saturating_sub(self.reserved);if remaining==0{return Err(std::io::Error::other("E_RESOURCE_EXHAUSTED: opening metadata read grant"));}
+    let remaining=self.maximum.saturating_sub(self.reserved);if remaining==0{return Err(std::io::Error::other("E_RESOURCE_EXHAUSTED: native physical read grant"));}
     let n=bytes.len().min(64<<10).min(usize::try_from(remaining).unwrap_or(usize::MAX));
     // Reserve the submitted physical read before I/O, including shared task
     // read meters. A short/failed read conservatively retains its reservation;
@@ -159,7 +180,7 @@ impl Read for OpeningRead<'_>{fn read(&mut self,bytes:&mut[u8])->std::io::Result
     self.reserved+=n as u64;
     let n=self.file.read(&mut bytes[..n])?;self.read+=n as u64;Ok(n)
 }}
-impl Seek for OpeningRead<'_>{fn seek(&mut self,position:SeekFrom)->std::io::Result<u64>{self.file.seek(position)}}
+impl Seek for MeteredPhysicalRead<'_>{fn seek(&mut self,position:SeekFrom)->std::io::Result<u64>{self.file.seek(position)}}
 fn read_at(file: &mut (impl Read+Seek), offset: u64, bytes: &mut [u8]) -> Result<()> {
     file.seek(SeekFrom::Start(offset))?; file.read_exact(bytes)?; Ok(())
 }
@@ -232,10 +253,15 @@ fn record_metered(file:&mut(impl Read+Seek),digest:Digest,location:Location,boun
     let prefix_digest = Digest(prefix[24..56].try_into()?);
     let raw_limit = if locator { limits.directory_bytes } else { limits.raw_record_bytes };
     let stored_limit = if locator { limits.directory_bytes } else { limits.stored_record_bytes };
-    if flags != 0 || kind != location.kind || prefix_digest != digest || raw != location.raw_bytes ||
-        stored.checked_add(RECORD_BYTES) != Some(location.length) || codec > 1 ||
-        (codec == 0 && raw != stored) || (locator && (kind != ChunkKind::LOCATOR || codec != 0)) {
-        return Err("E_CONTAINER: record framing or unsupported codec".into());
+    if flags!=0||kind!=location.kind||prefix_digest!=digest||raw!=location.raw_bytes||
+        stored.checked_add(RECORD_BYTES)!=Some(location.length){
+        return Err("E_CONTAINER: native record framing differs from its locator".into());
+    }
+    // A verified physical envelope using an unknown codec is unsupported,
+    // not proof of damage or a torn append. Do not fetch its payload.
+    if codec>1{return Err(format!("E_UNSUPPORTED: native record codec {codec}").into());}
+    if (codec==0&&raw!=stored)||(locator&&(kind!=ChunkKind::LOCATOR||codec!=0)){
+        return Err("E_CONTAINER: invalid raw or locator record framing".into());
     }
     if raw>raw_limit||stored>stored_limit{return Err("E_RESOURCE_EXHAUSTED: native raw or stored record grant".into());}
     let working = raw.checked_add(stored).and_then(|n| n.checked_add(if codec == 1 { 1u64 << limits.zstd_window_log } else { 0 }))
@@ -245,18 +271,23 @@ fn record_metered(file:&mut(impl Read+Seek),digest:Digest,location:Location,boun
         .ok_or("E_LIMIT: metadata codec and digest work")?)?;
     let mut compressed = Vec::new(); compressed.try_reserve_exact(usize::try_from(stored)?)?; compressed.resize(usize::try_from(stored)?, 0);
     file.read_exact(&mut compressed)?;
+    work(0)?;
     let bytes = if codec == 0 { compressed } else {
         if !compressed.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) { return Err("E_CONTAINER: ordinary independent Zstandard frame required".into()); }
         let mut decoder = zstd::stream::read::Decoder::with_buffer(Cursor::new(compressed.as_slice()))?.single_frame();
         decoder.window_log_max(limits.zstd_window_log)?;
         let mut decoded = Vec::new(); decoded.try_reserve_exact(usize::try_from(raw)?)?;
         decoded.resize(usize::try_from(raw)?, 0);
-        decoder.read_exact(&mut decoded)?;
+        // The entire decoder/digest tariff has already been reserved.
+        // Interruption checks do not refund it or publish a partial chunk.
+        for block in decoded.chunks_mut(64<<10){work(0)?;decoder.read_exact(block)?;}
         let mut excess = [0; 1];
         if decoder.read(&mut excess)? != 0 || decoder.finish().position() != stored { return Err("E_INTEGRITY: Zstandard length, extra frames or trailing bytes".into()); }
         decoded
     };
+    work(0)?;
     if bytes.len() as u64 != raw || Digest::chunk(kind, &bytes) != digest { return Err("E_INTEGRITY: native payload digest".into()); }
+    work(0)?;
     Ok(Chunk { kind, bytes })
 }
 
@@ -409,9 +440,10 @@ impl Reader {
         let terminal=|error:&(dyn std::error::Error+'static)|{
             let detail=error.to_string();
             stopped.get()||cancel.load(Ordering::Acquire)||error.is::<std::collections::TryReserveError>()||
-                detail.starts_with("E_RESOURCE_EXHAUSTED")||detail.starts_with("E_LIMIT")||detail.starts_with("E_CANCELLED")
+                detail.starts_with("E_RESOURCE_EXHAUSTED")||detail.starts_with("E_LIMIT")||detail.starts_with("E_CANCELLED")||
+                detail.starts_with("E_UNSUPPORTED: native record codec")
         };
-        let mut source=OpeningRead{file:&mut file,read:0,reserved:0,maximum,cancel,charge:&debit};work(256)?;header(&mut source)?;
+        let mut source=MeteredPhysicalRead{file:&mut file,read:0,reserved:0,maximum,cancel,charge:&debit};work(256)?;header(&mut source)?;
         if physical < HEADER_BYTES + TRAILER_BYTES { return Err("E_CONTAINER: no complete commit".into()); }
         let tail = physical - TRAILER_BYTES;
         let mut rejected = 0usize; let mut scanned = 0u64; let mut selected = None;
@@ -557,6 +589,30 @@ impl Reader {
         add(&mut total,4096)?;Ok(total)
     }
     pub fn checked<'a,F:FnMut(ChunkRef)->Result<u64>>(&'a self,charge:F,cancel:&'a AtomicBool)->CheckedRead<'a,F>{CheckedRead{reader:self,charge:RefCell::new(charge),cancel}}
+    pub fn checked_metered<'a>(&'a self,memory:u64,cancel:&'a AtomicBool,charge:&'a OpeningDebit<'a>)->MeteredRead<'a>{
+        MeteredRead{reader:self,memory,cancel,charge}
+    }
+    /// Read one explicitly selected record. The debit receives work/physical
+    /// bytes before each I/O attempt and the codec/digest tariff before any
+    /// large buffer. It must not re-enter this Reader while the file is locked.
+    /// No reservation is refunded for failed, short or cancelled operations.
+    pub fn get_metered(&self,digest:Digest,memory:u64,cancel:&AtomicBool,charge:&OpeningDebit<'_>)->Result<Chunk>{
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native selected record".into());}
+        let location=*self.directory.get(&digest).ok_or("E_UNAVAILABLE: native chunk")?;
+        if location.kind==ChunkKind::MERKLE&&location.raw_bytes>16<<10{
+            return Err("E_MERKLE: encoded node exceeds native bounds".into());
+        }
+        let mut limits=self.limits;limits.live_decode_bytes=limits.live_decode_bytes.min(memory);
+        let mut file=self.file.lock().map_err(|_|"E_INTERNAL: native reader mutex")?;
+        let debit=|work,bytes|{
+            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native selected record".into());}
+            charge(work,bytes)
+        };
+        // Framing bounds constrain the requested extent. The shared debit
+        // separately bounds attempts, including interrupted/short I/O retries.
+        let mut source=MeteredPhysicalRead{file:&mut *file,read:0,reserved:0,maximum:u64::MAX,cancel,charge:&debit};
+        record_metered(&mut source,digest,location,self.commit.locator_offset,limits,false,&|work|debit(work,0))
+    }
     pub fn get_bounded(&self,digest:Digest,memory:u64,cancel:&AtomicBool)->Result<Chunk>{
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native bounded read".into());}
         let location=*self.directory.get(&digest).ok_or("E_UNAVAILABLE: native chunk")?;

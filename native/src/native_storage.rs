@@ -46,10 +46,8 @@ impl ChunkWrite for Store<'_,'_,'_>{
 }
 pub(crate) fn plan(reader:&Reader,roots:&std::collections::BTreeSet<Digest>,policy:neutral::closure::Limits,budget:&mut Budget<'_>)->Result<neutral::closure::Materialization>{
     let cancel=budget.cancellation();let cell=RefCell::new(budget);
-    let checked=reader.checked(|reference|{
-        let physical=reader.inventory().get(&reference.digest).ok_or("E_UNAVAILABLE: checked closure member")?.length;
-        cell.borrow_mut().charge(reference.raw_bytes.div_ceil(16)+1,reference.raw_bytes.max(physical))?;Ok(policy.memory_bytes)
-    },cancel);
+    let debit=|work,physical|cell.borrow_mut().charge(work,physical);
+    let checked=reader.checked_metered(policy.memory_bytes,cancel,&debit);
     neutral::closure::plan_metered(&checked,roots,policy,cancel,&|work|cell.borrow_mut().charge(work,0))
 }
 pub(crate) fn commit(writer:&mut Writer,manifest:SignedManifest,trust:&TrustedKeys,budget:&mut Budget<'_>,memory:u64,maximum:u64)->Result<Commit>{
@@ -146,12 +144,12 @@ pub(crate) fn materialize(source:&Reader,path:&std::path::Path,trust:&TrustedKey
         retain(budget,neutral::container::HEADER_BYTES)?;let mut writer=Writer::create(&actual,limits)?;
         for(digest,reference)in &plan.chunks{
             budget.branch()?;
-            let physical=source.inventory().get(digest).ok_or("E_UNAVAILABLE: materialization source record")?.length;
-            budget.charge(reference.raw_bytes.div_ceil(16)+1,reference.raw_bytes.max(physical))?;
+            if source.reference(*digest)?!=*reference{return Err("E_INTEGRITY: materialization closure locator differs from its typed reference".into());}
             let copy_memory=budget.limits.memory_bytes.checked_sub(writer.directory_resident_bytes()?)
                 .filter(|n|*n>=65536).ok_or("E_RESOURCE_EXHAUSTED: materialization locator and decoded input")?;
-            let chunk=source.get_bounded(*digest,copy_memory/4,budget.cancellation())?;
-            budget.charge(reference.raw_bytes.div_ceil(16)+1,0)?;reference.verify(&chunk)?;
+            let cancel=budget.cancellation();let cell=RefCell::new(&mut *budget);
+            let chunk=source.get_metered(*digest,copy_memory/4,cancel,&|work,physical|cell.borrow_mut().charge(work,physical))?;
+            drop(cell);
             if writer.physical_bytes().checked_add(reference.raw_bytes).and_then(|n|n.checked_add(neutral::container::RECORD_BYTES)).is_none_or(|n|n>maximum){
                 return Err("E_RESOURCE_EXHAUSTED: portable file extent".into());}
             if put(&mut writer,chunk.kind,&chunk.bytes,budget)?!=*digest{return Err("E_INTEGRITY: portable materialization digest".into());}

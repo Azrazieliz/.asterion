@@ -1269,7 +1269,7 @@ impl NativeSession {
         let mut writer=crate::native_open::append(&self.path,limits,storage_revision.unwrap_or(Digest::from_str(expected)?),
             storage_revision.map(|_|Digest::from_str(expected)).transpose()?,&self.trust,budget)?;
         let(signed,writes)=self.write_snapshot(&mut writer,snapshot,expected,budget)?;
-        let revision=signed.manifest.digest()?;
+        let revision=crate::native_storage::revision(&signed.manifest,budget)?;
         let admission=&snapshot["stagedBehaviorAdmission"];
         if admission["protocol"]!="asterion.staged-coherence/1"||admission["baseline"]!=expected||admission["candidate"]!=revision.to_string()||admission["localCoherence"]!=true{
             return Err("E_PENDING: exact staged native behavior admission is required before publication".into());

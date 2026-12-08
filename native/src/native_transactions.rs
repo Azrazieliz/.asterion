@@ -21,10 +21,8 @@ impl<'a,'b,'c> BudgetRead<'a,'b,'c>{
 impl ChunkRead for BudgetRead<'_,'_,'_>{
 fn get(&self,digest:Digest)->Result<crate::neutral::Chunk>{self.get_bounded(digest,self.memory,self.cancel)}
 fn get_bounded(&self,digest:Digest,memory:u64,cancel:&AtomicBool)->Result<crate::neutral::Chunk>{
-    let reference=self.reader.reference(digest)?;
-    if reference.kind==crate::neutral::ChunkKind::MERKLE&&reference.raw_bytes>16<<10{return Err("E_MERKLE: encoded node extent".into());}
-    self.budget.borrow_mut().charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
-    self.reader.get_bounded(digest,self.memory.min(memory),cancel)
+    self.reader.get_metered(digest,self.memory.min(memory),cancel,
+        &|work,physical|self.budget.borrow_mut().charge(work,physical))
 }}
 fn closure(reader:&Reader,roots:&BTreeSet<Digest>,b:&mut Budget<'_>)->Result<crate::neutral::closure::Materialization>{
     let policy=crate::neutral::closure::Limits{chunks:usize::try_from(b.limits.memory_bytes/4096)?.min(1_000_000),
