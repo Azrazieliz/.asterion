@@ -617,6 +617,13 @@ continuation. No other branch is merged or changed.
   period/alignment selection. The resulting control coefficients use the
   same periodic-cubic representation understood by the native receiver.
 
+- K06 phone-native acquisition now identifies bounded physical parameters
+  from actual sourced acceleration, velocity, deformation and load equations.
+  It keeps authored constants separate from acquired parameters, validates
+  frame and units, fails unidentified free parameters, and checks held-out
+  observed equations without counting simulations as measurements. This is
+  source for identified laws, not empirical physical or creative acceptance.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

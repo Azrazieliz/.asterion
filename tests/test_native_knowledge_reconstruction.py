@@ -231,6 +231,30 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         for phase in (.125,1.125,-.875):
             self.assertEqual(self.invoke(program,{"phase":phase},contract)["at"],expected)
 
+    def test_phone_native_physical_fit_distinguishes_acquired_fixed_and_simulated_inputs(self):
+        p=policy()
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        model={"frame":"world","equationUnits":["N"],"minimumIndependentObservedConditions":2,"parameters":[
+            {"id":"mass","units":"kg","initial":1.,"bounds":[.1,10.],
+             "terms":[{"equation":0,"signal":"acceleration","component":0,"signalUnits":"m/s2","factor":1.}]},
+            {"id":"damping","units":"N s/m","initial":1.,"bounds":[1.,1.],
+             "terms":[{"equation":0,"signal":"velocity","component":0,"signalUnits":"m/s","factor":1.}]}]}
+        def row(name,partition,acceleration,velocity,kind="observed",force=None):
+            return {"id":name,"sourceWork":name,"condition":name,"partition":partition,"observationKind":kind,
+                "sourceRoots":[name],"frame":"world","equationUnits":["N"],"physicalModel":model,"sigma":[1.],
+                "right":[2*acceleration+velocity if force is None else force],
+                "signals":{"acceleration":{"value":[acceleration],"units":"m/s2","evidence":[name]},
+                           "velocity":{"value":[velocity],"units":"m/s","evidence":[name]}}}
+        rows=[row("fit-a","fit",1.,.25),row("fit-b","fit",2.,.5),
+              row("real-heldout","selection",3.,.75),row("simulation","selection",1.,2.,"simulated",100.)]
+        program=Program(R(result=Call("motion.physical.fit",I("/rows"))),functions)
+        result=self.invoke(program,{"rows":rows},ordinary_contract("fixture","actual-physical-Motion-fit",["rows"],["result"]))["result"]
+        self.assertAlmostEqual(result["parameters"]["mass"]["value"],2.)
+        self.assertTrue(result["parameters"]["mass"]["acquired"])
+        self.assertFalse(result["parameters"]["damping"]["acquired"])
+        self.assertEqual([row["source"] for row in result["independentObservations"]],["real-heldout"])
+        self.assertFalse(result["simulatedEvidenceIsObservedEvidence"])
+
     def test_exact_grid_ticks_cannot_hide_intertick_occlusion_or_missing_support(self):
         p={**policy(),"maximumInterpolationGap":.2}
         def window_source(times,visible):

@@ -283,14 +283,17 @@ def motion_functions(policy):
     # regression. All domains still share the same source-work exclusion.
     from .knowledge_motion_native_closure_fit import closure_fit_functions
     f.update(closure_fit_functions(policy))
+    from .knowledge_motion_native_physical_fit import physical_fit_functions
+    f.update(physical_fit_functions(policy))
     f["motion.fit.periodic"]=f["fit.system"]
     kind=G(At(V("rows"),C(0)),"/kind","periodic-field")
     identified=T(Q("eq",V("kind"),C("closure-observation")),Call("motion.acquire.closure",V("rows")),
-        Require(Q("eq",V("kind"),C("observation-plan")),Call("motion.acquire.observer",V("rows")),"implemented-native-Motion-acquisition-kind"))
+        T(Q("eq",V("kind"),C("physical-parameters")),Call("motion.physical.fit",V("rows")),
+          Require(Q("eq",V("kind"),C("observation-plan")),Call("motion.acquire.observer",V("rows")),"implemented-native-Motion-acquisition-kind")))
     acquisition=L([("kind",kind),("homogeneous",Require(All(V("rows"),Q("eq",G(V("item"),"/kind","periodic-field"),V("kind"))),C(True),
         "actual-native-Motion-system-has-one-measurement-meaning")),("attempt",{"op":"attempt","value":identified})],
         T(G(V("attempt"),"/accepted"),R(system=V("system"),state=C("fitted"),fit=Call("fit.envelope",V("rows"),V("kind"),G(V("attempt"),"/value"),
             List(R(scope=C("complete source-owned Motion observation/closure semantics"),status=C("requires-independent-produced-cycle-acceptance"))))),
             R(system=V("system"),state=C("unresolved"),uncertainty=Merge(Call("fit.missing",V("system"),C("Actual complete Motion observation evidence is unresolved")),R(predicate=G(V("attempt"),"/error"))))))
-    define("fit.system",["system","rows"],T(Q("in",kind,C(["closure-observation","observation-plan"])),acquisition,Call("motion.fit.periodic",V("system"),V("rows"))))
+    define("fit.system",["system","rows"],T(Q("in",kind,C(["closure-observation","observation-plan","physical-parameters"])),acquisition,Call("motion.fit.periodic",V("system"),V("rows"))))
     return f
