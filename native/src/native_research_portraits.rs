@@ -262,11 +262,12 @@ impl NativeSession{
             let identity_conflict=candidate["unresolved"].as_array().is_some_and(|rows|rows.iter().any(|r|matches!(r["role"].as_str(),Some("identity"|"alias"))));
             let attribution_conflict=candidate["portraitAttributionConflicts"].as_array().is_some_and(|r|!r.is_empty());
             let supported=region_witnesses.iter().filter(|w|w["supported"]==true).collect::<Vec<_>>();
-            let unique_region=supported.len()==1&&!identity_conflict&&!attribution_conflict&&
+            let coverage=observation["state"]=="single-grounded-subject"||observation["regionCoverageComplete"]==true;
+            let unique_region=coverage&&supported.len()==1&&!identity_conflict&&!attribution_conflict&&
                 region_witnesses.iter().all(|w|w["supported"]==true||
                     (w["conflicts"].as_array().is_some_and(|v|!v.is_empty())&&w["unresolvedComparisons"].as_array().is_some_and(Vec::is_empty)));
             let verified=observation["state"]=="single-grounded-subject"&&unique_region;
-            let single=if region_witnesses.len()==1{region_witnesses[0].clone()}else{Value::Null};
+            let single=if region_witnesses.len()==1{region_witnesses[0].clone()}else{json!({"calibrationRevision":null,"requiredIndependentWorks":null,"supportingReferences":[],"independentWorks":0,"conflicts":[],"unresolvedComparisons":[]})};
             let region_conflicts=region_witnesses.iter().any(|w|w["conflicts"].as_array().is_some_and(|v|!v.is_empty()));
             let selected_region=if unique_region{(*supported[0]).clone()}else{Value::Null};
             let witness=json!({"schema":"asterion.research-portrait-witness/1","verificationKind":"provisional-independent-reference",
