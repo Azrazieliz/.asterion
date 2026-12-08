@@ -393,10 +393,23 @@ impl NativeSession{
                     let windows=array(source,"windows",positive(c,"maximumWindows",4096)?)?;
                     let maximum=positive(c,"maximumWindows",4096)?;
                     if windows.is_empty()||array(s,"windows",maximum)?.len().saturating_add(windows.len())as u64>maximum{return Err("E_LIMIT: bounded native source windows".into());}
+                    let mut prior_end=0u64;
                     for w in windows{
-                        let start=w["startScalar"].as_u64().ok_or("E_TYPE: original scalar start")?;
+                        b.branch()?;
+                        let start=w["startScalar"].as_u64().filter(|n|*n==prior_end).ok_or("E_EVIDENCE: contiguous original scalar windows required")?;
                         let end=w["endScalar"].as_u64().filter(|n|*n>start).ok_or("E_TYPE: original scalar end")?;
-                        append(s,"windows",json!({"source":resource,"sourceSha256":hash,"locale":source["locale"],"startScalar":start,"endScalar":end,"linguisticContext":{"sourceMime":mime,"representation":"literal-utf8","spanOrigin":"original-unicode-scalars"}}))?;
+                        if end>bytes{return Err("E_EVIDENCE: scalar extent exceeds original byte extent".into());}
+                        let mut context=json!({"sourceMime":mime,"representation":"literal-utf8","spanOrigin":"original-unicode-scalars"});
+                        if let Some(structure)=w.get("sourceStructure"){
+                            if structure.as_object().is_none_or(|o|o.len()!=3)||structure["lexicalOnly"]!=true||
+                                !matches!(structure["format"].as_str(),Some("delimited-records"|"json-lexical"|"markup-lexical"|"markdown-lines"|"literal-lines"))||
+                                !matches!(structure["endBoundary"].as_str(),Some("lexical-boundary"|"bounded-fragment"|"original-end")){
+                                return Err("E_EVIDENCE: bounded literal source structure metadata".into());
+                            }
+                            context["sourceStructure"]=structure.clone();
+                        }
+                        append(s,"windows",json!({"source":resource,"sourceSha256":hash,"locale":source["locale"],"startScalar":start,"endScalar":end,"linguisticContext":context}))?;
+                        prior_end=end;
                     }
                     for h in source["proofHandles"].as_array().into_iter().flatten(){
                         if !array(s,"proofHandles",4096)?.contains(h){append(s,"proofHandles",h.clone())?;}
