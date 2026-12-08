@@ -237,7 +237,7 @@ impl NativeSession{
         host["minimumEpochs"]=json!(self.trust.minimum_epoch.iter().map(|(namespace,epoch)|(namespace.to_string(),*epoch)).collect::<BTreeMap<_,_>>());
         Ok(host)
     }
-    fn action_task_binding(&self,q:&Value,b:&mut Budget<'_>)->Result<(PackageSnapshot,Value,Value,Value,String)>{
+    pub(super) fn action_task_binding(&self,q:&Value,b:&mut Budget<'_>)->Result<(PackageSnapshot,Value,Value,Value,String)>{
         let namespace=q["namespace"].as_str().unwrap_or(self.source.namespace());
         let revision=q["revision"].as_str().unwrap_or(self.source.revision());
         let source=PackageSnapshot::new(self.source_at(namespace,revision)?);
