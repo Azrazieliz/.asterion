@@ -17,7 +17,7 @@ from pathlib import Path
 
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.conformance import (Artifact, ActualArtifacts, png_schedule,
-    decode_images, decode_ugoira, protected_pixels, safe_archive, decode_document)
+    decode_images, decode_png16, decode_ugoira, protected_pixels, safe_archive, decode_document)
 from asterion.owned.independent_glb import IndependentGLB
 
 
@@ -124,6 +124,27 @@ class IndependentOutputBytes(unittest.TestCase):
             with decode_images(png((10, 20, 31, 255)), grant, maximum_frames=1, maximum_pixels=1) as after:
                 self.assertEqual(protected_pixels(before[0], after[0], b"\0", grant)["verdict"], "false")
                 self.assertEqual(protected_pixels(before[0], after[0], b"\1", grant)["verdict"], "true")
+        self.assertEqual(grant.reservations, 0)
+
+    def test_independent_png16_preserves_low_bits_and_transparent_rgb(self):
+        def rgba16(pixel, intent=0):
+            return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 16, 6, 0, 0, 0))
+                    + png_chunk(b"sRGB", bytes([intent])) + png_chunk(b"IDAT", zlib.compress(b"\0" + struct.pack(">4H", *pixel)))
+                    + png_chunk(b"IEND", b""))
+        grant = budget()
+        original = (32768, 65534, 42, 0)
+        with decode_png16(rgba16(original), grant, maximum_frames=1, maximum_pixels=1) as before:
+            self.assertEqual(before[0]["rgba"].reshape(-1).tolist(), list(original))
+            self.assertEqual(before[0]["bitDepth"], 16)
+            self.assertEqual(before[0]["colorAuthority"], {"kind": "srgb", "intent": 0})
+            with decode_png16(rgba16((32769, 65534, 42, 0)), grant, maximum_frames=1, maximum_pixels=1) as after:
+                self.assertEqual(protected_pixels(before[0], after[0], b"\0", grant)["verdict"], "false")
+                self.assertEqual(protected_pixels(before[0], after[0], b"\1", grant)["verdict"], "true")
+            with decode_png16(rgba16(original, intent=1), grant, maximum_frames=1, maximum_pixels=1) as after:
+                self.assertEqual(protected_pixels(before[0], after[0], b"\0", grant)["verdict"], "false")
+        self.assertEqual(grant.reservations, 0)
+        with self.assertRaises(OwnedFault):
+            decode_png16(png((1, 2, 3, 0)), grant, maximum_frames=1, maximum_pixels=1)
         self.assertEqual(grant.reservations, 0)
 
     def test_repeated_ugoira_frame_identity_is_not_silently_retimed(self):
