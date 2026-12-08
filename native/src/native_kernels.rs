@@ -159,6 +159,13 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         let result=crate::owned_signal::stream::fingerprint(program,&q["inputs"],task,budget);budget.limits.memory_bytes=memory;
         return result;
     }
+    if q["kernel"]=="signal.program"&&program["operation"]=="read-retained-wave-window"{
+        let task=task.ok_or("E_PERMISSION: vocal passage replay requires a captured authenticated task artifact capability")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_signal::stream::retained_wave_window(program,&q["inputs"],task,budget);
+        budget.limits.memory_bytes=memory;
+        return result;
+    }
     if q["kernel"]=="media.encode"&&program["layout"]=="audio-blocks"&&q["inputs"]["media"]["blocks"][0].get("retained").is_some(){
         let task=task.ok_or("E_PERMISSION: complete-stream encoding requires the live captured task artifact capability")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;

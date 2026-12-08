@@ -711,6 +711,9 @@ class ExecutableNativeConstructor:
                         native_entries["long_form"]=decoder(prefix+"long-form",long_form_schema(long_sound,extent[0],plan["causal_graph"],physical_acoustics),"long_form",
                             {**profile,"token_capacity":long_sound["formTokenCapacity"],"decode_policy":long_sound["formDecodePolicy"]},native_capacity)
                         native_entries["chunk_export"]=codec(prefix+"retained-float64-wave","wav",layout="NCT",sampleRate=spec.sample_rate,bitDepth=64,sampleFormat="float64")
+                        native_entries["retained_wave_window"]=signal(prefix+"retained-vocal-passage-window","read-retained-wave-window",
+                            ["retained","sourceOffset","samples","sourceSamples","sampleRate","channels"],
+                            maximumWindowSamples=extent[0]-long_sound["prefixSamples"],maximumSourceSamples=long_sound["maximumSamples"])
                         native_entries["block_master"]=signal(prefix+"complete-stream-master","master-blocks",["blocks","references","sampleRate","ceiling"],
                             maximumBlocks=long_sound["maximumBlocks"],maximumSamples=long_sound["maximumSamples"],maximumSources=long_sound["maximumSources"],
                             support=profile["reconstruction_support"],oversampling=profile["peak_oversampling"])

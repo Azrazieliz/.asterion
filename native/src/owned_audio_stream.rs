@@ -210,3 +210,69 @@ pub(crate) fn retain_float(program:&Value,inputs:&Value,binding:&TaskReadBinding
     }}if !buffer.is_empty(){writer.write(&buffer,b)?;}drop(buffer);b.limits.memory_bytes+=CACHE_BYTES as u64;
     let reference=writer.finish(b)?;Ok(json!({"sha256":reference["sha256"],"mime":"audio/wav","bytes":reference,"format":"wav"}))
 }
+
+fn planar_retained_window(raw:&[u8],channels:usize,samples:usize,b:&mut Budget<'_>)->Result<Vec<f64>>{
+    let cells=checked(samples,channels)?;
+    if raw.len()!=checked(cells,8)?{return Err("E_INTEGRITY: exact authenticated retained sample range".into());}
+    let mut output=vec![0.0;cells];
+    for frame in 0..samples{
+        b.charge(channels as u64+1,0)?;
+        for channel in 0..channels{
+            let at=(frame*channels+channel)*8;
+            let value=f64::from_le_bytes(raw[at..at+8].try_into()?);
+            if !value.is_finite(){return Err("E_NUMERIC: retained voice waveform contains a nonfinite sample".into());}
+            output[channel*samples+frame]=value;
+        }
+    }
+    Ok(output)
+}
+
+/// Read only an admitted window of a journal-authenticated IEEE-float64 WAVE.
+/// This bypasses JSON sample persistence and does not reopen a public handle.
+pub(crate) fn retained_wave_window(program:&Value,inputs:&Value,binding:&TaskReadBinding,b:&mut Budget<'_>)->Result<Value>{
+    b.check()?;
+    let handle=&inputs["retained"];let captured=binding.actual_handle(handle)?;
+    if captured.media_type!="audio/wav"{return Err("E_TYPE: actual retained float waveform media".into());}
+    let id=crate::operative::field(handle,"artifact")?;
+    let header=binding.read(id,0,80,b)?;
+    let (channels,source_samples,rate)=blocks::header(&header,usize::try_from(captured.bytes)?)?;
+    let offset=size(&inputs["sourceOffset"])?;let samples=size(&inputs["samples"])?;
+    if samples==0||samples>size(&program["maximumWindowSamples"])?||source_samples>size(&program["maximumSourceSamples"])?||
+        inputs["channels"].as_u64()!=Some(channels as u64)||inputs["sampleRate"].as_u64()!=Some(rate as u64)||
+        inputs["sourceSamples"].as_u64()!=Some(source_samples as u64)||
+        offset.checked_add(samples).is_none_or(|end|end>source_samples){
+        return Err("E_SCOPE: exact retained vocal source clock, layout and active range".into());
+    }
+    let cells=checked(samples,channels)?;
+    let source_byte=80usize.checked_add(checked(checked(offset,channels)?,8)?).ok_or("E_LIMIT: retained audio range start")?;
+    let bytes=checked(cells,8)?;
+    let end=source_byte.checked_add(bytes).ok_or("E_LIMIT: retained audio range end")?;
+    let memory=checked(cells,8+2*std::mem::size_of::<Value>())?.checked_add(bytes).and_then(|v|v.checked_add(8192))
+        .ok_or("E_LIMIT: actual retained source range and simultaneous waveform tree")?;
+    reserve(u64::try_from(memory)?,b)?;
+    let raw=binding.read(id,u64::try_from(source_byte)?,u64::try_from(end)?,b)?;
+    let output=planar_retained_window(&raw,channels,samples,b)?;
+    drop(raw);
+    b.check()?;
+    Ok(json!({"signal":{"shape":[1,channels,samples],"dtype":"float64","values":output},"sampleRate":rate,
+        "clock":{"start":{"numerator":offset,"denominator":rate},"samples":samples,"rate":rate},"state":null,
+        "measurement":{"sourceSha256":captured.sha256,"nativeFloat64Retained":true,"sourceOffset":offset,"samples":samples}}))
+}
+
+#[cfg(test)]
+mod future_retained_vocal_range{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn exact_interleaved_passage_slice_preserves_low_bits_signed_zero_and_channels()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{memory_bytes:64<<20,work:10_000,..Default::default()},&cancel);
+        let rendered:[f64;8]=[0.1,-0.1,-0.0,0.2,f64::from_bits(1),-0.25,0.3,-0.4];
+        let bytes=rendered.into_iter().flat_map(f64::to_le_bytes).collect::<Vec<_>>();
+        let window=planar_retained_window(&bytes[16..48],2,2,&mut b)?;
+        let expected=[-0.0,f64::from_bits(1),0.2,-0.25];
+        assert_eq!(window.iter().map(|x|x.to_bits()).collect::<Vec<_>>(),expected.iter().map(|x|x.to_bits()).collect::<Vec<_>>());
+        assert!(planar_retained_window(&bytes[16..47],2,2,&mut b).is_err());
+        Ok(())
+    }
+}

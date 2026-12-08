@@ -114,7 +114,8 @@ def temporal_functions(functions,p,plan):
         ("related_ids",{"op":"unique","value":Fold(V("relations"),V("event_ids"),Concat(V("acc"),G(V("item"),"/sourceEvents"),G(V("item"),"/targetEvents")))}),
         ("related",Filter(G(V("score"),"/events"),Q("in",G(V("item"),"/id"),V("related_ids")))),
         ("related",Require(Q("le",Len(V("related")),C(p["maximumContextEvents"])),V("related"),"actual-long-range-event-cut-needs-more-context-resource")),
-        ("windowSamples",Z("add",C(prefix),V("samples")))],R(sources=G(V("score"),"/sources"),events=Map(V("events"),clipped,"event"),
+        ("windowSamples",Z("add",C(prefix),V("samples")))],R(sources=Map(G(V("score"),"/sources"),
+                T(Q("eq",G(V("item"),"/vocal",C(None)),C(None)),V("item"),Merge(V("item"),R(vocal=C(None))))),events=Map(V("events"),clipped,"event"),
             sections=List(R(id=C("derived-audio-window"),start=seconds(C(0)),duration=seconds(V("windowSamples")),purpose=G(V("score"),"/intent"),
                 meter_numerator=C(1),meter_denominator=C(4),tempo_bpm=C(60),tonal_context=C("exact-source-sections-retained-in-continuation-context"),motif_relations=C([]))),
             intent=G(V("score"),"/intent"),renderExtent=R(sampleRate=C(rate),formSamples=V("windowSamples"),tailSamples=C(0),sampleCount=V("windowSamples")),
@@ -169,11 +170,127 @@ def boundary_functions(functions,p):
                 relativeCorrectionEnergy=A("div",V("energy"),V("reference")),samples=V("count"),independentAudibleContinuity=C("pending"))))))
 
 
+def vocal_window_functions(namespace,plan,entries,functions,p):
+    """Keep global passages intact; realize them once and read exact active slices."""
+    from .sound_voice_native import source_functions
+    functions.update(source_functions({"maximum_passages":p["maximumSections"],"maximum_events":p["maximumEvents"],
+        "maximum_text_bytes":p["maximumLabelBytes"],"maximum_output_samples":p["maximumSamples"]}))
+    call=lambda name,*args:Call("long-sound."+name,*args)
+    define=lambda name,args,body:functions.update({"long-sound."+name:{"parameters":args,"body":body}})
+    invoke=lambda name,fields:G(native_invocation(namespace,entries[name],fields),"/result")
+    rate=plan["sample_rate"]
+    seconds=lambda n:{"op":"rational","value":R(numerator=n,denominator=C(rate))}
+    source=V("source");sid=G(source,"/id");score=V("score")
+    src_events=V("sourceEvents")
+    acoustic_edges=Fold(G(score,"/signalGraph/nodes"),C([]),Concat(V("acc"),G(V("item"),"/inputs")))
+    edge_scope=Filter(acoustic_edges,Q("eq",G(V("item"),"/from"),sid))
+    dimensions_match=Q("eq",Len(Filter(G(V("edge"),"/matrix"),Q("eq",Len(V("item")),V("channels")))),Len(G(V("edge"),"/matrix")))
+    inconsistent=Filter(V("edges"),{"op":"not","value":dimensions_match},"edge")
+    enforce_layout=L([("edges",edge_scope),
+        ("edges",Require(Q("gt",Len(V("edges")),C(0)),V("edges"),"vocal-source-needs-an-actual-causal-graph-edge")),
+        ("channels",Len(G(At(V("edges"),C(0)),"/matrix/0")))],
+        Require(Both(Q("ge",V("channels"),C(1)),Q("le",V("channels"),C(8)),
+            Q("eq",Len(inconsistent),C(0))),
+            V("channels"),"exact-authored-vocal-source-channel-matrix-width"))
+    descriptors=Map(V("passages"),Merge(V("item"),R(raw=At(V("original"),G(V("item"),"/id")),
+        globalEvents=Map(G(V("item"),"/sourceEvents"),At(src_events,V("eventId")),"eventId"))))
+    define("vocal-plan",["source","score","bindings"],L([
+        ("admission",Require(Q("in",sid,{"op":"keys","value":V("bindings")}),C(True),"long-vocal-content-requires-an-actual-pinned-Voice-provider")),
+        ("channels",enforce_layout),
+        ("passages",Call("source.passages",R(source=source,realization=score,sampleRate=C(rate),sampleCount=G(score,"/renderExtent/formSamples")))),
+        ("sourceEvents",call("index",Filter(G(score,"/events"),Q("eq",G(V("item"),"/source"),sid)))),
+        ("original",call("index",G(source,"/vocal/passages"))),
+    ],R(source=sid,channels=V("channels"),passages=descriptors)))
+    define("vocal-plans",["score","bindings"],Obj(Map(Filter(G(score,"/sources"),Q("ne",G(V("item"),"/vocal",C(None)),C(None))),
+        List(G(V("item"),"/id"),call("vocal-plan",V("item"),score,V("bindings"))))))
+    define("vocal-active",["passages","start","end"],Filter(V("passages"),Both(Q("lt",G(V("item"),"/startSample"),V("end")),
+        Q("gt",G(V("item"),"/endSample"),V("start")))))
+    state=V("state");passage=V("passage");pid=G(passage,"/id")
+    passage_start=G(passage,"/startSample");passage_end=G(passage,"/endSample")
+    duration=Z("sub",passage_end,passage_start)
+    local_event=Merge(V("item"),R(start=seconds(Z("sub",call("sample-clock",G(V("item"),"/start")),passage_start))))
+    fresh_wave=G(V("actual"),"/signal")
+    fresh_response=G(V("actual"),"/sourceResponse")
+    has_read="retained_wave_window" in entries
+    fresh=L([
+        ("fullSource",Merge(source,R(vocal=R(passages=List(G(passage,"/raw")))))),
+        ("events",Map(G(passage,"/globalEvents"),local_event)),
+        ("clip",R(sources=List(V("fullSource")),events=V("events"),intent=G(state,"/score/intent"),
+            sections=List(R(id=pid,start=seconds(C(0)),duration=seconds(duration))),
+            renderExtent=R(sampleRate=C(rate),formSamples=duration,tailSamples=C(0),sampleCount=duration))),
+        ("actual",Call("artist.source",V("binding"),G(state,"/nativeScore"),V("clip"),V("fullSource"),G(state,"/vocalSeed"))),
+        ("observations",G(V("actual"),"/ownedWaveform/passages")),
+        ("witness",Require(Both(Q("eq",G(V("actual"),"/ownedWaveform/nativeSoundEventsPreserved"),C(True)),
+            Q("eq",G(V("actual"),"/ownedWaveform/receiverAdaptation"),C(False)),
+            Q("eq",G(fresh_response,"/revision"),G(V("binding"),"/revision")),
+            Q("eq",G(fresh_wave,"/shape/1"),V("channels")),
+            Q("eq",Len(V("observations")),C(1)),Q("eq",G(At(V("observations"),C(0)),"/id"),pid),
+            Q("eq",G(At(V("observations"),C(0)),"/passage/sourceEvents"),G(passage,"/sourceEvents"))),
+            V("observations"),"actual-pinned-Voice-realization-of-this-complete-global-passage")),
+        ("id",Call("identity",C(namespace),G(state,"/vocalSeed"),R(scope=V("scope"),role=C("owned-dry-vocal-passage"),source=sid,passage=pid))),
+        ("encoded",invoke("chunk_export",R(media=fresh_wave))),
+        ("artifact",R(id=V("id"),bytes=G(V("encoded"),"/bytes"),mime=G(V("encoded"),"/mime"),sha256=G(V("encoded"),"/sha256"),
+            filename=C("Asterion-retained-complete-dry-vocal-passage.wav"),construction=V("scope"),sourceRole=sid,vocalPassage=pid,
+            startSample=passage_start,sampleCount=duration)),
+    ],R(signal=call("slice",fresh_wave,V("sourceOffset"),V("count")),artifact=V("artifact"),
+        metadata=R(id=pid,artifact=V("id"),sha256=G(V("encoded"),"/sha256"),startSample=passage_start,endSample=passage_end,
+            channels=V("channels"),binding=V("binding"),voiceReceipt=G(fresh_response,"/receipt"),
+            sourceEvents=G(passage,"/sourceEvents"),lyricScope=G(passage,"/score"),
+            voicePerformanceDigest={"op":"digest","domain":"owned-E05-vocal-passage-performance/1",
+                "value":G(At(V("witness"),C(0)),"/performance")},exactRetainedWaveform=C(True))))
+    saved=V("saved")
+    prior_read=L([("handle",call("read-block",state,G(saved,"/artifact"),V("context"))),
+        ("receipt",Require(Both(Q("eq",G(V("handle"),"/sha256"),G(saved,"/sha256")),
+            Q("eq",G(saved,"/startSample"),passage_start),Q("eq",G(saved,"/endSample"),passage_end),Q("eq",G(saved,"/channels"),V("channels")),
+            Q("eq",G(saved,"/binding"),V("binding"))),C(True),"authenticated-continuation-vocal-passage-clock-and-provider"))],
+        R(signal=G(invoke("retained_wave_window",R(retained=V("handle"),sourceOffset=V("sourceOffset"),samples=V("count"),sourceSamples=duration,
+            sampleRate=C(rate),channels=V("channels"))),"/signal"),artifact=C(None),metadata=saved)) if has_read else C(None)
+    cached=V("cached")
+    define("vocal-passage-window",["source","passage","channels","binding","state","start","end","scope","context","cached"],L([
+        ("sourceOffset",Z("sub",T(Q("gt",V("start"),passage_start),V("start"),passage_start),passage_start)),
+        ("outputOffset",Z("sub",T(Q("gt",V("start"),passage_start),V("start"),passage_start),V("start"))),
+        ("right",T(Q("lt",V("end"),passage_end),V("end"),passage_end)),
+        ("count",Z("sub",V("right"),Z("add",passage_start,V("sourceOffset")))),
+        ("saved",T(Q("in",pid,{"op":"keys","value":cached}),At(cached,pid),C(None))),
+        ("prior",Require(Both(Q("gt",V("count"),C(0)),
+            T(Q("lt",passage_start,V("start")),Q("ne",saved,C(None)),Q("eq",saved,C(None))),
+            T(C(has_read),C(True),Q("le",passage_end,V("end")))),C(True),
+            "whole-vocal-passage-needs-exact-retained-window-reading-and-authenticated-predecessor")),
+        ("realized",T(Q("eq",saved,C(None)),fresh,prior_read)),
+    ],Merge(V("realized"),R(outputOffset=V("outputOffset")))))
+    mix_args=R(stems=Map(V("picks"),R(id=G(V("item"),"/metadata/id"),signal=G(V("item"),"/signal"),
+        startSample=G(V("item"),"/outputOffset"),gain=C(1.),matrix=V("matrix"))),
+        sampleRate=C(rate),samples=V("count"),channels=V("channels"))
+    cache_entries=Map(Filter(V("picks"),Q("gt",G(V("item"),"/metadata/endSample"),V("end"))),
+        List(G(V("item"),"/metadata/id"),G(V("item"),"/metadata")))
+    artifacts=Map(Filter(V("picks"),Q("ne",G(V("item"),"/artifact"),C(None))),G(V("item"),"/artifact"))
+    receipts=Map(V("picks"),R(id=G(V("item"),"/metadata/id"),source=G(V("item"),"/metadata/artifact"),
+        sha256=G(V("item"),"/metadata/sha256"),voiceReceipt=G(V("item"),"/metadata/voiceReceipt"),
+        voicePerformanceDigest=G(V("item"),"/metadata/voicePerformanceDigest"),sourceEvents=G(V("item"),"/metadata/sourceEvents"),
+        startSample=G(V("item"),"/metadata/startSample"),endSample=G(V("item"),"/metadata/endSample"),
+        outputOffset=G(V("item"),"/outputOffset"),samples=G(V("item"),"/signal/shape/2")))
+    only=At(V("picks"),C(0))
+    mixed_view=T(Q("eq",Len(V("picks")),C(0)),call("zeros",V("channels"),V("count")),
+        T(Both(Q("eq",Len(V("picks")),C(1)),Q("eq",G(only,"/outputOffset"),C(0)),Q("eq",G(only,"/signal/shape/2"),V("count"))),
+            G(only,"/signal"),G(invoke("mix",mix_args),"/signal")))
+    define("vocal-window",["source","state","plan","start","count","scope","context"],L([
+        ("end",Z("add",V("start"),V("count"))),
+        ("vocalPlan",V("plan")),
+        ("active",call("vocal-active",G(V("vocalPlan"),"/passages"),V("start"),V("end"))),
+        ("channels",G(V("vocalPlan"),"/channels")),("binding",At(G(state,"/bindings"),sid)),
+        ("cached",T(Q("in",sid,{"op":"keys","value":G(state,"/vocalCache",C({}))}),At(G(state,"/vocalCache"),sid),C({}))),
+        ("picks",Map(V("active"),call("vocal-passage-window",source,V("item"),V("channels"),V("binding"),state,
+            V("start"),V("end"),V("scope"),V("context"),V("cached")))),
+        ("matrix",Map(Range(C(0),V("channels")),Map(Range(C(0),V("channels")),T(Q("eq",V("i"),V("j")),C(1.),C(0.)),"j"),"i")),
+        ("signal",mixed_view),
+    ],R(signal=V("signal"),cache=Obj(cache_entries),artifacts=artifacts,passages=receipts)))
+
+
 def sound_task_program(namespace,plan,entries,functions):
     from .sound_native import structural_functions,artist_functions
     from .construction_native import condition_bindings
     p=long_form_profile(plan["long_form"],plan["samples"]);hop=plan["samples"]-p["prefixSamples"]
-    required={"long_form","source_codec","flow_source","signal_graph_block","chunk_export","block_master","blocks_wav","blocks_flac"}
+    required={"long_form","source_codec","flow_source","signal_graph_block","chunk_export","block_master","blocks_wav","blocks_flac","mix"}
     if not required<=entries.keys() or not plan.get("mechanism_identity"):
         raise OwnedFault("incomplete_plan","Long Sound must own actual global planning, waveform continuation, continuous processing and complete output paths")
     functions=dict(functions)
@@ -182,7 +299,7 @@ def sound_task_program(namespace,plan,entries,functions):
     if "music_fingerprint_verify_stream" in entries:
         from .music_originality_native import report_functions
         functions.update(report_functions(namespace,entries["music_fingerprint_verify_stream"],plan["sample_rate"]))
-    temporal_functions(functions,p,plan);boundary_functions(functions,p)
+    temporal_functions(functions,p,plan);boundary_functions(functions,p);vocal_window_functions(namespace,plan,entries,functions,p)
     call=lambda name,*args:Call("long-sound."+name,*args)
     define=lambda name,args,body:functions.update({"long-sound."+name:{"parameters":args,"body":body}})
     invoke=lambda name,inputs:G(native_invocation(namespace,entries[name],inputs),"/result")
@@ -193,7 +310,12 @@ def sound_task_program(namespace,plan,entries,functions):
     scope={"op":"digest","domain":"owned-E05-authenticated-long-sound/v1","value":R(request=request,entry=G(context,"/entry"),context=G(context,"/context"),
         pins=G(context,"/pins"),dependencies=G(context,"/dependencyFingerprints"),numericPolicy=G(context,"/numericPolicy"))}
     source_score=G(V("request"),"/nativeScore",C(None))
-    proposal=T(V("artist"),Call("artist.realize-score",V("nativeScore"),G(V("item"),"/value")),G(V("item"),"/value"))
+    voice_lyrics=G(V("request"),"/voiceLyrics",C([]))
+    owned_artist_score=Call("artist.realize-score",V("nativeScore"),G(V("item"),"/value"))
+    projected=Call("sound.artist-lyrics",owned_artist_score,V("nativeScore"),voice_lyrics,V("voiceProvider")) if "sound.artist-lyrics" in functions else owned_artist_score
+    proposal=T(V("artist"),projected,G(V("item"),"/value"))
+    original_artist_ops=G(V("nativeScore"),"/score/arrangement/sourceOperators",C({}))
+    artist_ops=Call("sound.artist-source-operators",V("score"),original_artist_ops) if "sound.artist-source-operators" in functions else original_artist_ops
     capture=R(instruction=G(V("request"),"/instruction"),voiceRequested=Q("ne",V("voiceProvider"),C(None)),purpose=C("complete-long-form-native-sound"))
     define("initialize",["request"],L([
         ("request",Require(Both(Q("eq",Len(Entries(G(V("request"),"/processing",C({})))),C(0)),
@@ -203,6 +325,8 @@ def sound_task_program(namespace,plan,entries,functions):
         ("encoded",invoke("context",R(captured_context=T(Q("eq",V("soundMode"),C("auto")),capture,Merge(capture,R(soundMode=V("soundMode"))))))),
         *condition_bindings(R(nativeConstruction=V("nativeScore"))),
         ("artist",T(Q("eq",V("nativeScore"),C(None)),C(False),Q("in",C("ticksPerBeat"),{"op":"keys","value":G(V("nativeScore"),"/score")}))),
+        ("lyricsScope",Require(Either(Q("eq",Len(voice_lyrics),C(0)),Both(V("artist"),C("sound.artist-lyrics" in functions))),
+            C(True),"typed-Artist-lyrics-require-the-actual-Artist-owned-role-projection")),
         ("decoded",T(Either(Q("eq",V("nativeScore"),C(None)),V("artist")),invoke("long_form",R(context_tensor=G(V("encoded"),"/context"),context_mask=G(V("encoded"),"/mask"))),
             R(complete=C(True),values=List(R(value=G(V("nativeScore"),"/score"),tokens=C(None)))))),
         ("complete",Require(G(V("decoded"),"/complete"),C(True),"complete-owned-long-form-search-required")),
@@ -215,35 +339,47 @@ def sound_task_program(namespace,plan,entries,functions):
         ("total",Z("add",V("samples"),G(V("score"),"/signalGraph/tailSamples"))),
         ("blockCount",Z("add",Z("div",Z("add",V("samples"),C(hop-1)),C(hop)),Z("div",Z("add",G(V("score"),"/signalGraph/tailSamples"),C(hop-1)),C(hop)))),
         ("admission",Require(Q("le",V("blockCount"),C(p["maximumBlocks"])),C(True),"complete-long-form-retained-block-budget")),
-        ("bindings",T(V("artist"),G(V("nativeScore"),"/score/arrangement/sourceOperators",C({})),C({}))),
+        ("bindings",T(V("artist"),artist_ops,C({}))),
         ("bindings",Call("sound.source-bindings",V("score"),V("bindings"),V("voiceProvider"))),
-        ("bindings",Call("processing.roles",V("score"),V("bindings")))],
+        ("bindings",Call("processing.roles",V("score"),V("bindings"))),
+        ("vocalPlans",call("vocal-plans",V("score"),V("bindings")))],
         R(schema=C("asterion.long-sound-state/1"),score=V("score"),soundMode=V("soundMode"),selected=V("selected"),rejected=Filter(V("trials"),{"op":"not","value":G(V("item"),"/trial/accepted")}),
             nativeScore=V("nativeScore"),voiceProvider=V("voiceProvider"),bindings=V("bindings"),context=G(V("encoded"),"/context"),mask=G(V("encoded"),"/mask"),
-            sourceConditioning=G(V("construction_context"),"/retained"),samples=V("samples"),totalSamples=V("total"),offset=C(0),graphState=C(None),physicalState=C({}),sourceChannels=C({}),previous=C({}),chunks=C([]),artifacts=C([]))))
+            sourceConditioning=G(V("construction_context"),"/retained"),samples=V("samples"),totalSamples=V("total"),offset=C(0),graphState=C(None),physicalState=C({}),
+            sourceChannels=C({}),previous=C({}),chunks=C([]),artifacts=C([]),vocalPlans=V("vocalPlans"),vocalCache=C({}),vocalSeed=G(V("request"),"/seed"))))
     state=V("state")
     previous=T(Q("in",G(V("source"),"/id"),{"op":"keys","value":G(state,"/previous")}),At(G(state,"/previous"),G(V("source"),"/id")),C(None))
+    vocal_plan=At(G(state,"/vocalPlans"),G(V("source"),"/id"))
     render=L([("previous",previous),("foreign",Q("in",G(V("source"),"/id"),{"op":"keys","value":G(state,"/bindings")})),
-        ("realized",T(V("tail"),C(None),Call("render_source",V("source"),V("window"),G(state,"/context"),G(state,"/mask"),V("seed"),C({}),G(state,"/nativeScore"),G(state,"/bindings"),
+        ("vocal",Q("ne",G(V("source"),"/vocal",C(None)),C(None))),
+        ("voiceWindow",T(Both(V("vocal"),{"op":"not","value":V("tail")}),
+            call("vocal-window",V("source"),state,vocal_plan,G(state,"/offset"),V("count"),V("scope"),V("context")),C(None))),
+        ("realized",T(Either(V("tail"),V("vocal")),C(None),Call("render_source",V("source"),V("window"),G(state,"/context"),G(state,"/mask"),V("seed"),C({}),G(state,"/nativeScore"),G(state,"/bindings"),
             T(V("foreign"),R(deferPhysical=C(True)),R(source=call("conditioning",V("previous")),deferPhysical=C(True)))))),
-        ("signal",T(V("tail"),call("zeros",T(Q("eq",V("previous"),C(None)),C(plan["channels"]),G(V("previous"),"/shape/1")),V("count")),
-            call("slice",G(V("realized"),"/signal"),C(p["prefixSamples"]),V("count")))),
-        ("boundary",T(V("tail"),R(signal=V("signal"),audit=R(method=C("declared-zero-excitation-response-tail"))),call("boundary",V("signal"),V("previous"),V("foreign")))),
+        ("signal",T(V("tail"),call("zeros",T(V("vocal"),G(vocal_plan,"/channels"),
+            T(Q("eq",V("previous"),C(None)),C(plan["channels"]),G(V("previous"),"/shape/1"))),V("count")),
+            T(V("vocal"),G(V("voiceWindow"),"/signal"),call("slice",G(V("realized"),"/signal"),C(p["prefixSamples"]),V("count"))))),
+        ("boundary",T(V("tail"),R(signal=V("signal"),audit=R(method=C("declared-zero-excitation-response-tail"))),
+            T(V("vocal"),R(signal=V("signal"),audit=R(method=C("exact-slices-of-retained-Voice-passage-no-seam-mutation"),
+                passages=G(V("voiceWindow"),"/passages"))),call("boundary",V("signal"),V("previous"),V("foreign"))))),
         ("physical",Call("acoustic.realize",T(Q("eq",G(V("source"),"/acoustic",C(None)),C(None)),G(V("boundary"),"/signal"),
             Call("acoustic.force-window",G(V("boundary"),"/signal"),G(state,"/offset"),G(state,"/score/renderExtent/formSamples"))),
             G(V("source"),"/acoustic",C(None)),T(Q("in",G(V("source"),"/id"),{"op":"keys","value":G(state,"/physicalState",C({}))}),
                 At(G(state,"/physicalState"),G(V("source"),"/id")),C(None)),G(state,"/offset")))],
         R(id=G(V("source"),"/id"),source=V("source"),signal=G(V("physical"),"/signal"),gain=G(V("source"),"/gain"),
             physicalState=G(V("physical"),"/state"),physicalMeasurement=G(V("physical"),"/measurement"),
-            previous=call("tail",G(V("boundary"),"/signal"),V("previous")),boundary=G(V("boundary"),"/audit"),
-            sourceInvocation=T(Either(V("tail"),{"op":"not","value":V("foreign")}),C(None),R(binding=G(V("realized"),"/nativeSource/sourceBinding"),
-                receipt=G(V("realized"),"/nativeSource/sourceResponse/receipt"),resultDigest={"op":"digest","domain":"owned-long-sound-source-result/v1","value":G(V("realized"),"/nativeSource/sourceResponse/result")}))))
+            previous=T(V("vocal"),C(None),call("tail",G(V("boundary"),"/signal"),V("previous"))),boundary=G(V("boundary"),"/audit"),
+            vocalCache=G(V("voiceWindow"),"/cache",C({})),vocalArtifacts=G(V("voiceWindow"),"/artifacts",C([])),
+            sourceInvocation=T(Either(V("tail"),{"op":"not","value":V("foreign")}),C(None),
+                T(V("vocal"),R(binding=At(G(state,"/bindings"),G(V("source"),"/id")),retainedPassages=G(V("voiceWindow"),"/passages")),
+                    R(binding=G(V("realized"),"/nativeSource/sourceBinding"),receipt=G(V("realized"),"/nativeSource/sourceResponse/receipt"),
+                        resultDigest={"op":"digest","domain":"owned-long-sound-source-result/v1","value":G(V("realized"),"/nativeSource/sourceResponse/result")})))))
     artifact=L([("encoded",invoke("chunk_export",R(media=V("signal")))),
         ("id",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),startSample=G(state,"/offset"),role=V("role"))))],
         R(id=V("id"),bytes=G(V("encoded"),"/bytes"),mime=G(V("encoded"),"/mime"),sha256=G(V("encoded"),"/sha256"),filename=C("Asterion-retained-audio-block.wav"),
             construction=V("scope"),sourceRole=V("role"),startSample=G(state,"/offset"),sampleCount=V("count")))
     define("artifact",["signal","role","state","scope","count"],artifact)
-    define("step",["state","scope","seed"],L([
+    define("step",["state","scope","seed","context"],L([
         ("tail",Q("ge",G(state,"/offset"),G(state,"/samples"))),
         ("remaining",Z("sub",T(V("tail"),G(state,"/totalSamples"),G(state,"/samples")),G(state,"/offset"))),
         ("count",T(Q("lt",V("remaining"),C(hop)),V("remaining"),C(hop))),
@@ -257,7 +393,9 @@ def sound_task_program(namespace,plan,entries,functions):
             physicalState=Obj(Map(V("stems"),List(G(V("item"),"/id"),G(V("item"),"/physicalState")))),
             sourceChannels=Obj(Map(V("stems"),List(G(V("item"),"/id"),G(V("item"),"/signal/shape/1")))),
             previous=Obj(Map(V("stems"),List(G(V("item"),"/id"),G(V("item"),"/previous")))),
-            artifacts=Concat(G(state,"/artifacts"),List(V("mixArtifact")),V("stemArtifacts")),
+            vocalCache=Obj(Map(V("stems"),List(G(V("item"),"/id"),G(V("item"),"/vocalCache")))),
+            artifacts=Concat(G(state,"/artifacts"),List(V("mixArtifact")),V("stemArtifacts"),
+                Fold(V("stems"),C([]),Concat(V("acc"),G(V("item"),"/vocalArtifacts")))),
             chunks=Concat(G(state,"/chunks"),List(R(startSample=G(state,"/offset"),samples=V("count"),mix=G(V("mixArtifact"),"/id"),
                 stems=Obj(Map(V("stemArtifacts"),List(G(V("item"),"/sourceRole"),G(V("item"),"/id")))),
                 acousticBoundaries=Map(V("stems"),R(source=G(V("item"),"/id"),audit=G(V("item"),"/boundary"),sourceInvocation=G(V("item"),"/sourceInvocation"),
@@ -318,7 +456,8 @@ def sound_task_program(namespace,plan,entries,functions):
             Merge(state,R(finalization=Merge(finalize,R(index=Z("add",V("index"),C(1)),
                 observations=Concat(G(finalize,"/observations"),List(Merge(V("observation"),R(role=V("role"),reference=G(V("reference"),"/id")))))))))))
     retained=R(score=G(state,"/score"),soundMode=Call("sound.mode",G(state,"/soundMode",C(None))),nativeScore=G(state,"/nativeScore"),sourceConditioning=G(state,"/sourceConditioning"),selected=G(state,"/selected"),
-        chunks=G(state,"/chunks"),graphState=G(state,"/graphState"),physicalState=G(state,"/physicalState"),sourceChannels=G(state,"/sourceChannels"),mastering=G(V("master"),"/measurement"),
+        chunks=G(state,"/chunks"),graphState=G(state,"/graphState"),physicalState=G(state,"/physicalState"),sourceChannels=G(state,"/sourceChannels"),
+        vocalPassages=G(state,"/vocalPlans"),mastering=G(V("master"),"/measurement"),
         totalSamples=G(state,"/totalSamples"),sameTimeOrigin=C(True),sampleOriginality=V("sampleOriginality"),empiricalAcceptance=C("pending"),canonicalAcceptance=C(False))
     final=native_result("E05",namespace,plan,payload=R(sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
         channelLayout=G(state,"/score/signalGraph/channelLayout"),score=G(state,"/score"),sampleOriginality=V("sampleOriginality"),complete=C(True)),
@@ -387,7 +526,7 @@ def sound_task_program(namespace,plan,entries,functions):
         ("next",T(first,V("state"),T(V("audioReady"),T(V("masterReady"),
             T(V("auditReady"),T(V("complete"),V("state"),call("encode-next",V("state"),context,V("scope"))),
                 call("audit-next",V("state"),context,V("supported")) if "music_fingerprint_verify_stream" in entries else V("state")),
-            call("prepare-finalization",V("state"),context)),call("step",V("state"),V("scope"),I("/operationSeed"))))),
+            call("prepare-finalization",V("state"),context)),call("step",V("state"),V("scope"),I("/operationSeed"),context)))),
         ("result",T(V("complete"),call("finish",V("state"),V("scope"),context),progress))],
         R(protocol=C("asterion.continuation/1"),status=T(V("complete"),C("completed"),C("yielded")),
             phase=T(V("complete"),C("complete-mastered-long-sound-candidate"),T(first,C("retained-complete-form"),

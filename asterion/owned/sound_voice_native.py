@@ -118,6 +118,7 @@ def voice_source_program(namespace,plan,operations):
         ("inputs",record(instruction=get(passage,"/instruction"),transcript=get(passage,"/text"),score=get(passage,"/score"),
             namespace=const(namespace),revision=get(performance,"/receiverRevision"),seed=var("seed"),deterministic=get(performance,"/deterministic",False),
             task=record(source=get(performance,"/source/id"),passage=get(passage,"/id")),selection=const(None),nativeInputs=const({}),preserveTiming=const(True),
+            deliveryMode=get(passage,"/score/kind"),locale=const(None),pronunciationContext=const([]),
             voiceIdentity=get(performance,"/voiceIdentity",None))),
         ("response",native_invocation(namespace,producer,var("inputs"))),
         ("same_revision",require(compare("eq",get(var("response"),"/revision"),get(performance,"/receiverRevision")),const(True),"actual-pinned-Voice-production-revision")),
@@ -157,7 +158,11 @@ def voice_source_program(namespace,plan,operations):
         ("mixed",get(native_invocation(namespace,entries["source_mix"],record(stems=map_(var("realized"),"row",record(id=get(var("row"),"/id"),signal=get(var("row"),"/signal"),
             startSample=get(var("row"),"/startSample"),gain=const(1.),matrix=var("matrix"))),sampleRate=get(var("performance"),"/sampleRate"),
             samples=get(var("performance"),"/sampleCount"),channels=var("channels"))),"/result")),
-    ],record(waveform=record(signal=get(var("mixed"),"/signal"),sampleRate=get(var("performance"),"/sampleRate"),clock=get(var("mixed"),"/clock"),
+        ("clock",require(and_(compare("eq",get(var("mixed"),"/clock/rate"),get(var("performance"),"/sampleRate")),
+            compare("eq",get(var("mixed"),"/clock/samples"),get(var("performance"),"/sampleCount"))),get(var("mixed"),"/clock"),
+            "exact-vocal-provider-waveform-clock")),
+    ],record(waveform=record(signal=get(var("mixed"),"/signal"),sampleRate=get(var("clock"),"/rate"),
+        clock=record(start=get(var("clock"),"/start"),sampleRate=get(var("clock"),"/rate"),sampleCount=get(var("clock"),"/samples")),
         passages=var("realized"),source=get(var("performance"),"/source/id"),voiceIdentity=get(var("performance"),"/voiceIdentity",None),
         nativeSoundEventsPreserved=const(True),receiverAdaptation=const(False),empiricalAcceptance=const("pending"))))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":body}
