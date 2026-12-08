@@ -4360,7 +4360,8 @@ class KnowledgeProvider:
             dependencies=[profile_id, assembly.operation("artist.develop"), assembly.operation("artist.source-extent"), assembly.operation("artist.articulate")])
 
     def _motion(self, assembly, motion, descriptors, item, evidence, context, budget):
-        from .knowledge_motion_force_envelope import PORT as FORCE_ENVELOPE, owned_force_envelope
+        from .knowledge_motion_force_envelope import (PORT as FORCE_ENVELOPE, SOFT_PORT as SOFT_ENVELOPE,
+            owned_force_envelope, owned_soft_target_envelope)
         drivers = keyed(motion["drivers"])
         if not drivers:
             fail("unacquired_motion", "Motion has no actual native time field")
@@ -4426,6 +4427,8 @@ class KnowledgeProvider:
                 fail("incomplete_motion", "Motion driver must retain its actual native representation domain", driver=identity)
             if driver.get(FORCE_ENVELOPE) is not None:
                 driver[FORCE_ENVELOPE] = owned_force_envelope(driver, evidence)
+            if driver.get(SOFT_ENVELOPE) is not None:
+                driver[SOFT_ENVELOPE] = owned_soft_target_envelope(driver, evidence)
             assembly.object("motion/dynamics/" + identity, "motion:periodic-field", {**driver, "id": identity,
                 "actions": {"Evaluate field": "motion.evaluate", "Inspect trajectory": "motion.trace"}}, role="motion.dynamics", binding="/drivers/" + pointer_segment(identity), preserve=["id", "actions", "demonstrations"])
         motion["drivers"] = drivers

@@ -116,10 +116,19 @@ def force_placement_functions():
     def bernstein(progress):
         return L([("u",progress),("v",A("sub",C(1.0),V("u")))],
             A("add",A("mul",C(3.0),V("v"),V("u"),V("u")),A("mul",V("u"),V("u"),V("u"))))
-    independently_expected_gain=T(G(given,"/windowedForce",C(False)),
-        T(Both(Q("gt",into,C(0)),Q("gt",until,C(0))),A("mul",G(given,"/strength"),
+    windowed_soft=G(given,"/windowedSoft",C(False))
+    windowed=T(soft,windowed_soft,G(given,"/windowedForce",C(False)))
+    inside=Both(Q("gt",into,C(0)),Q("gt",until,C(0)))
+    independently_expected_gain=T(windowed,
+        T(inside,A("mul",G(given,"/strength"),
             T(Q("lt",into,ramp_in),bernstein(A("div",into,ramp_in)),
                 T(Q("lt",until,ramp_out),bernstein(A("div",until,ramp_out)),C(1.0)))),C(0.0)),C(1.0))
+    def bernstein_rate(remaining,ramp,key,sign):
+        return L([("progress",A("div",remaining,ramp)),("span",_rational(G(given,"/"+key),floating=True))],
+            A("div",A("mul",C(sign*6.0),G(given,"/strength"),V("progress"),A("sub",C(1.0),V("progress"))),V("span")))
+    independently_expected_gain_rate=T(Both(windowed_soft,inside),
+        T(Q("lt",into,ramp_in),bernstein_rate(into,ramp_in,"fadeInSeconds",1),
+            T(Q("lt",until,ramp_out),bernstein_rate(until,ramp_out,"fadeOutSeconds",-1),C(0.0))),C(0.0))
     call_row=At(G(sampled,"/calls"),G(V("field"),"/sourceIndex"))
     owners=Map(fields,L([
         ("receipt",call_row),
@@ -176,15 +185,19 @@ def force_placement_functions():
         ("targetRate",At(G(V("sourceSample"),"/derivative"),local)),
         ("q",At(G(V("frame"),"/state/coordinates"),k)),("v",At(G(V("frame"),"/state/velocity"),k)),
         ("k",G(owner_driver,"/stiffness")),("d",G(owner_driver,"/damping")),
+        ("gainRate",independently_expected_gain_rate),
     ],Require(Both(Q("eq",At(G(V("sample"),"/derivative"),local),V("targetRate")),
         Q("eq",G(V("chosenField"),"/nativeDriver/stiffness"),V("k")),
-        Q("eq",G(V("chosenField"),"/nativeDriver/damping"),V("d"))),
-        R(force=A("add",A("mul",V("k"),A("sub",V("original"),V("q"))),
-            A("mul",V("d"),A("sub",V("targetRate"),V("v")))),
-            # Sum magnitude before cancellation for numerical comparison only.
-            scale=A("add",A("mul",V("k"),A("add",A("abs",V("original")),A("abs",V("q")))),
-                A("mul",V("d"),A("add",A("abs",V("targetRate")),A("abs",V("v")))))),
-        "soft-feedback-readback-needs-original-owner-gains-and-actual-target-velocity"))
+        Q("eq",G(V("chosenField"),"/nativeDriver/damping"),V("d")),
+        Q("le",A("abs",A("sub",G(V("sample"),"/gainDerivative",C(0.0)),V("gainRate"))),
+            A("mul",C(1e-12),A("max",C(1.0),A("abs",V("gainRate")))))),
+        R(force=A("mul",V("expectedGain"),A("add",A("mul",V("k"),A("sub",V("original"),V("q"))),
+            A("mul",V("d"),A("sub",V("targetRate"),V("v"))))),
+            # Compare at the scale of the actual attenuated feedback terms
+            # before cancellation, not at an arbitrary unattenuated scale.
+            scale=A("mul",V("expectedGain"),A("add",A("mul",V("k"),A("add",A("abs",V("original")),A("abs",V("q")))),
+                A("mul",V("d"),A("add",A("abs",V("targetRate")),A("abs",V("v"))))))),
+        "soft-feedback-readback-needs-owner-position-velocity-and-independently-attenuated-feedback-gains"))
     contribution=L([
         ("chosenField",At(fields,G(V("contribution"),"/field"))),
         ("sample",At(G(V("chosenField"),"/samples"),sample_step)),
@@ -200,8 +213,12 @@ def force_placement_functions():
         ("original",At(G(V("sourceSample"),"/value"),G(V("contribution"),"/local"))),
         ("shown",At(G(V("sample"),"/value"),G(V("contribution"),"/local"))),
         ("expected",A("mul",V("original"),V("expectedGain"))),
-    ],Require(Both(Q("le",A("abs",A("sub",G(V("sample"),"/gain",C(1.0)),V("expectedGain"))),C(1e-12)),
-        Q("le",A("abs",A("sub",V("shown"),V("expected"))),A("mul",C(1e-12),A("max",C(1e-12),A("abs",V("original")))))),
+    ],Require(Both(T(Both(soft,Q("eq",V("expectedGain"),C(0.0))),
+            Q("eq",G(V("sample"),"/gain",C(1.0)),C(0.0)),
+            Q("le",A("abs",A("sub",G(V("sample"),"/gain",C(1.0)),V("expectedGain"))),C(1e-12))),
+        T(soft,Q("eq",V("shown"),V("original")),
+            Q("le",A("abs",A("sub",V("shown"),V("expected"))),
+                A("mul",C(1e-12),A("max",C(1e-12),A("abs",V("original"))))))),
         T(soft,solved_force,R(force=V("expected"),scale=A("abs",V("expected")))),
         "retained-force-or-soft-target-sample-agrees-with-its-raw-owner-value-and-admitted-gain"))
     expected=Map(Range(C(0),count_),L([
@@ -243,6 +260,9 @@ def force_placement_functions():
         forceEnvelopeVerification=T(soft,C("raw-pinned-target-jets-and-actual-solved-receiver-state"),
             C("raw-pinned-owner-samples-and-independent-ordinal-Bernstein-taper")),
         actuatorLoadsRetained=Q("ne",V("loads"),C(None)),continuousDiscretizationErrorProved=C(False)),
-        T(soft,R(retimedTargetOnly=C(True),receiverFeedbackPreserved=C(True),betweenStepForceBalanceProved=C(False)),R()))))
+        T(soft,Merge(R(retimedTargetOnly=C(True),receiverFeedbackPreserved=C(True),betweenStepForceBalanceProved=C(False)),
+            T(Q("gt",Len(Filter(fields,G(V("item"),"/placement/windowedSoft",C(False)))),C(0)),
+                R(feedbackEnvelopeVerification=C("independent-ordinal-Bernstein-gain-and-gain-rate"),
+                    targetJetAttenuated=C(False),attenuationAppliesToBothFeedbackTerms=C(True)),R())),R()))))
 
     return f
