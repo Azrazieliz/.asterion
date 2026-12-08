@@ -1,0 +1,124 @@
+# SM8850 native acceleration — WP09 handoff
+
+**Status: substantial connected source implementation; not complete or product-qualified.**
+
+Dedicated branch: `implementation/sm8850-native-acceleration`. Exact base: `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`. Read-only qualification: `0c2310ccbde3dd32f1fc482eed51f6fed6c74b68`. Source checkpoint before this handoff: `3bcb66d5152ff19cbd3d1c1fc80afb61889fbc62`. Controlling Checkpoint 19 SHA-256 verified: `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
+
+This branch implements real native paths, not standalone benchmark wrappers. The source-only restriction was observed: no product build, compilation, tests, inference, training, acquisition, benchmark, migration, installation, deployment or device operation. All standalone evidence is arithmetic evidence only.
+
+## Connected mechanisms
+
+### SM8850-01 — Android public FastRPC, QAIRT and DSP initialization
+
+Declared public FastRPC libraries; explicit local licensed SDK packaging, ARM64 and V81 runtime assets, digest-checked extraction into app-private storage; SM8850 device selection and actual QNN loading.
+
+Source: `native/android/AndroidManifest.xml`, `native/android/package_qairt.py`, `native/android/src/org/asterion/runtime/NativeAcceleration.java`, `native/acceleration/qnn.cpp`.
+
+Limits: Merged Nexus APK, Android linker namespace, packaged SDK ABI and existing signer have not been independently verified. Local SDK redistribution terms and product C++ runtime linkage remain subject to inspection.
+
+Independent acceptance: Build only under later authorization; verify merged manifest, signature identity, APK ABI/SDK versions, exact packaged asset digests, public FastRPC access, QNN initialization and dispatch receipts on the target device.
+
+### SM8850-02 — Cooperative Vulkan matrix operations
+
+Actual KHR cooperative feature and format discovery, subgroup64 FP32 64x64x8 selection, independently compiled static NN/NT/TN layouts, padded row-major kernel, batched and non-square matrix lowering, bias/tails, bounded memory and work, pipeline cache, ordinary fallback and variant receipts.
+
+Source: `native/acceleration/driver.cpp`, `native/acceleration/shaders/cooperative.comp`, `native/acceleration/embed_spirv.py`, `native/android/build.sh`, `native/src/native_acceleration.rs`.
+
+Limits: Only FP32 cooperative operations are implemented for the demonstrated format. Padded and batched integrated paths are newly authored and unqualified. Owned dense contiguous tensor contract; arbitrary external stride layouts are not accelerated by this implementation. GPU FP16/INT8 format enumeration is not evidence of working arithmetic.
+
+Independent acceptance: Run gpu-aligned, gpu-tails-bias and gpu-batched fixtures with variant and independent numerical comparison receipts; exercise unsupported format, alignment, shape, cache invalidation, allocation failure, fence cancellation, device loss and recovery.
+
+### SM8850-03 — Actual phase-aware QNN adjoints
+
+Explicit FP16 linear and batch_matmul input/weight gradient lowering with the required transpositions, mutable RAW input upload each dispatch, phase/argument-sensitive graph identity, bounded retained contexts, synchronous graphExecute on bounded worker, finite/range/error and independent oracle checks, exact boundary guard preservation for output decisions.
+
+Source: `native/acceleration/qnn.cpp`, `native/src/native_acceleration.rs`, `native/acceleration/asterion_accel.h`.
+
+Limits: No general QNN autodifferentiation, INT8 training or NPU optimizer claim. Non-matrix or ineligible operations must retain ordinary/native reference route. Protected input conversions and numerical acceptance over all production ranges require independent verification. Detached vendor execution cannot be forcibly terminated; cancellation withdraws publication and retains private state until vendor returns.
+
+Independent acceptance: Run htp-linear and htp-batched with independent nontrivial transpose/shape/batch references, changed inputs and weights, graph cache reuse/invalidation, range/finite failures, gradient accumulation, fallback, cancellation and repeated execution.
+
+### SM8850-04 — Heterogeneous execution
+
+Separate bounded GPU/HTP gates and retained process caches; shape-specific actual timing observations and eligible route ranking; independent ready matrix-adjoint pair dispatch, shared budget admission, join before gradient promotion; explicit transfer and submission/completion accounting; thermal gate and cancellation.
+
+Source: `native/src/native_acceleration.rs`, `native/acceleration/driver.cpp`, `native/acceleration/qnn.cpp`, `native/acceleration/asterion_accel.h`.
+
+Limits: Parallel dispatch is limited to ready matrix-adjoint pairs, not a general graph-wide GPU/NPU/CPU dependency scheduler. Costs are invocation-local and need device qualification. Shared zero-copy GPU/HTP memory is unverified and not used; explicit RAW transfers remain. Overlap receipts are submission-window observations, not hardware occupancy or dependency-connected training throughput.
+
+Independent acceptance: Run heterogeneous fixture and require both accepted backends, joined results and actual overlap observation; test competing invocations, cancellation and thermal pressure; qualify broader dependency-connected scheduling when implemented.
+
+### SM8850-05 — Bounded acquisition and exact streamed learning
+
+Per-node parameter/activation residency, immutable content-addressed f32 activation checkpoints, bounded select layout recomputation with original-byte hash verification, streamed deterministic initialization, f64 reverse adjoints and exact alias accumulation, global clipping after complete adjoints, bounded 65536-element optimizer blocks and authenticated immutable span cursors. Fused FP32 GPU AdamW proposals are independently compared; authoritative f64 moments and correctly rounded f32 master weights remain exact native updates. Scratch isolation, signed history retention (explicit 2..16 generations) and host-authorized exact signed rollback with streamed verification and atomic CURRENT publication.
+
+Source: `native/src/owned_training.rs`, `native/src/owned_training_streamed.rs`, `native/src/native_acquisition_storage.rs`, `native/src/native_learning_cycle.rs`, `native/src/native_acceleration.rs`, `native/acceleration/shaders/tensor.comp`.
+
+Limits: Node-granular execution requires a single active primitive and its required tensors/adjoints to fit the grant; general sub-primitive tensor/parameter tiling has not been implemented. Frozen inherited weights are loaded tensor-wise. No full 7.05-billion-parameter graph residency, throughput, memory fit or acquired competence has been demonstrated. SDK/driver opaque private allocations are outside explicit buffer accounting. Full graph-wide scheduling, full acquisition interruption/resume and rollback qualification remain open. Exact f64 authority can require substantial CPU work; accelerated FP32 proposal does not establish a net optimizer speedup. All nine Executables need not be simultaneously resident; production-wide selective stage partitioning remains to be verified.
+
+Independent acceptance: Run authored streamed storage/recovery/reference fixtures; independently compare uninterrupted versus interrupted/resumed acquisition, exact optimizer moments/weights/steps and multi-stage accumulation, enforce low-memory ceilings including process RSS and vendor allocations, verify signed rollback and stale-scratch recovery, exercise production-sized representative Executables separately.
+
+### SM8850-06 — Phone-host build and dependency closure
+
+Bionic ARM64 phone profile, target/API selection, local native compiler and Rust link wrappers, cooperative shader compilation/embedding, locally licensed QAIRT archive extraction, AAR packaging and ELF/build receipt inspection, offline locked Cargo.
+
+Source: `native/android/build.sh`, `native/android/package_qairt.py`, `native/acceleration/embed_spirv.py`, `native/Cargo.toml`, `native/Cargo.lock`, `native/android/AndroidManifest.xml`.
+
+Limits: Actual local Rust toolchain, product C++ runtime/static-link availability, native symbols and final AAR are not verified. The shared root lock omits ten declared dependencies; no lock generation, checksum invention or build performed. Nexus merged host packaging/signing remains outside this branch.
+
+Independent acceptance: Resolve final integrated Cargo dependency lock, transitive versions, registry checksums, target features and license inventory on the phone after authorization; inspect local C++ runtime/SDK ABI closure, compile locally and verify AAR/host APK.
+
+### SM8850-07 — Independent future product qualification
+
+Opt-in phone-qualification-fixtures feature invokes actual integrated runtime paths, including gpu-aligned, gpu-tails-bias, gpu-batched, htp-linear, htp-batched, heterogeneous, optimizer, fallback, pre-cancel, low-memory; authored storage and exact-boundary fixtures.
+
+Source: `native/src/native_acceleration_phone_fixtures.rs`, `native/src/native_acceleration_android.rs`, `native/qa/android/PhoneNativeAccelerationFixture.java`, `native/Cargo.toml`, `native/src/native_acquisition_storage.rs`, `native/src/owned_training_streamed.rs`.
+
+Limits: No fixture executed; no pass/fail results exist. Independent signing, true in-flight cancellation/device-loss fault injection, thermal throttling/recovery and end-to-end interrupted/resumed production acquisition/rollback qualification are incomplete.
+
+Independent acceptance: Finish independent signed fixture orchestration and fault injection; retain input, output, numerical reference, runtime, dispatch, memory, thermal, cache and exact checkpoint receipts. Never promote standalone measurements to integrated product acceptance.
+
+## WP09 source reconciliation
+
+Snapshot intersections relative to the pinned shared base (recheck on final branch heads):
+
+- shared: `implementation/checkpoint19-code-only` at `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`; observed overlapping paths: none returned.
+- qualification: `qualification/sm8850-phone-readiness` at `0c2310ccbde3dd32f1fc482eed51f6fed6c74b68`; observed overlapping paths: none returned.
+- WP04 (Dot): `implementation/wp04-geometry-motion` at `958fff1780a22dde1c82c49a469f4b84b7194f18`; observed overlapping paths: `native/Cargo.toml`.
+- WP07: `implementation/wp08-06-intelligence` at `41987b32f4450d8e73316492543c9e50df6d587e`; observed overlapping paths: `native/src/native_learning_cycle.rs`.
+- WP08: `implementation/wp08-native-completion` at `f5a055580b698d186174467c656ea28d37de1bcf`; observed overlapping paths: none returned.
+- WP03: `implementation/wp03-05-production` at `369daf0224bceacf3691ca0736147f456a804e54`; observed overlapping paths: `native/Cargo.toml`.
+
+Preserve all newer WP01/WP02 infrastructure; resolve WP04/WP03 Cargo.toml and WP07 native_learning_cycle.rs overlaps semantically, not by replacing whole files. Preserve the existing authority and evidence semantics alongside the explicit signed acquisition rollback. No other branch was merged, modified or force-pushed.
+
+## Nexus host handoff
+
+Coordinate with the Nexus specialist: reconcile the actual merged application manifest with the following public declarations:
+
+```xml
+<uses-native-library android:name="libcdsprpc.so" android:required="false" />
+<uses-native-library android:name="libadsprpc.so" android:required="false" />
+```
+
+Preserve supported public linker namespace access, extractNativeLibs=true, ARM64 packaging, target SDK 35 or supported higher, and the exact installed signing identity. The diagnostic APK's signer is not a production signer. Initialize NativeAcceleration using verified app-private V81 assets before use; preserve process memory grants, trusted host thermal notifications, cache ownership, ABI and explicit cancellation. Do not copy private vendor system libraries or weaken Android security.
+
+## Phone-local build and dependency obligations
+
+The phone profile is source-authored, not built. Use the qualified Bionic ARM64 environment, with actual supported Rust target and compiler/linker wrappers; inspect local C++ runtime/static-link availability and SDK ABI closure. The owner archive remains at `/sdcard/Download/v2.50.40.260831.zip` (owner-observed SHA-256 `e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da`). Verify local license/redistribution terms, package only permitted SDK material, and keep SDK and keys local. Qualification observed Java 25, clang/LLVM 21.1.8-2, shaderc 2026.2, Vulkan headers/tools 1.4.354, and aapt2 2.19. Older aapt2 required API 34 resource linking while Java compilation used the API 35 jar; do not lower target SDK merely to accommodate the resource linker.
+
+The existing root Cargo.lock is not closed. Missing root declarations: `zstd` (0.13), `unicode-normalization` (0.1), `unicode-segmentation` (1.12), `fs2` (0.4), `cpu-time` (1), `zip` (2.4), `serde` (1), `num-bigint` (0.4), `symphonia` (=0.5.5), `flacenc` (=0.5.1). Final integrated dependency resolution must preserve manifest features and exact pins, official registry checksums, transitive closure, target ABI, and licenses/SPDX inventory. Do not fabricate checksums or claim --locked success before verification.
+
+## Remaining source and independent acceptance obligations
+
+- General sub-primitive tiling/streaming of oversized active tensors and adjoints.
+- General dependency-aware multi-node heterogeneous scheduling including CPU, beyond independent adjoint pairs.
+- Complete independent fault-injection/thermal/recovery and end-to-end acquisition fixtures.
+- Final merged source static reconciliation, dependency closure and product-level device qualification.
+
+In particular the streamed path avoids all-active residency, but it does not prove that the entire 7.05-billion-parameter architecture fits this phone. A single oversized operator still needs a bounded tiling implementation. The actual optimizer publication remains exact f64/f32; do not count FP32 GPU proposals as proof of accelerated exact f64 optimizer state. Do not claim general NPU autodifferentiation, NPU optimization, INT8 training, zero-copy transfers or aggregate model throughput.
+
+Run the opt-in Android fixture only in a subsequently authorized independent diagnostic host. Required cases: gpu-aligned, gpu-tails-bias, gpu-batched, htp-linear, htp-batched, heterogeneous, optimizer, fallback, pre-cancel, low-memory; supplement with actual in-flight cancellation, device-loss, thermal/fault recovery, signed interruption/resume and production-sized memory trials. Compare actual results against independent numerical reference and signed checkpoint history. Standalone arithmetic measurements do not establish the result of any integrated fixture.
+
+Machine-readable counterpart: `implementation/sm8850_native_acceleration_reconciliation.json`.
+
+WP09 belongs to the final integrator. This handoff is neither a merge nor WP09 execution.

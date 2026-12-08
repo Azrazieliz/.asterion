@@ -1,0 +1,361 @@
+{
+  "schema": "asterion.sm8850-native-acceleration-reconciliation/1",
+  "status": "substantial-connected-source-implementation-partial-unqualified",
+  "branch": "implementation/sm8850-native-acceleration",
+  "base": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+  "qualificationCheckpoint": "0c2310ccbde3dd32f1fc482eed51f6fed6c74b68",
+  "sourceCheckpointBeforeHandoff": "3bcb66d5152ff19cbd3d1c1fc80afb61889fbc62",
+  "controllingSpecification": {
+    "name": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
+    "sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
+    "sha256Verified": true
+  },
+  "standaloneEvidence": {
+    "scope": "standalone arithmetic only; not product qualification",
+    "device": {
+      "model": "SM-S948B",
+      "soc": "SM8850",
+      "androidApi": 37,
+      "gpu": "Adreno 840",
+      "vulkan": "1.4.295",
+      "dsp": "Hexagon V81",
+      "physicalMemoryGiB": 10.83,
+      "qairt": "2.50.40.260831",
+      "qnnCoreApi": "2.39.0"
+    },
+    "sdk": {
+      "localArchive": "/sdcard/Download/v2.50.40.260831.zip",
+      "ownerObservedSha256": "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da",
+      "proprietaryMaterialCommitted": false
+    },
+    "ordinaryGpu": {
+      "steps": 840,
+      "seconds": 60.06
+    },
+    "cooperativeGpu": {
+      "steps": 6721,
+      "seconds": 60.01
+    },
+    "gpuGflops": {
+      "forward": 878.77,
+      "inputGradient": 429.53,
+      "weightGradient": 1976.61
+    },
+    "gpuAdamwMillionUpdatesPerSecond": 1029.54,
+    "htpFp16Gflops": {
+      "forward": 975.39,
+      "inputGradient": 985.83,
+      "weightGradient": 799.97
+    },
+    "concurrentSyntheticTflops": 1.6114,
+    "concurrentSeconds": 90,
+    "htpExplicitMatrixTrialsPassed": 6
+  },
+  "mechanisms": [
+    {
+      "id": "SM8850-01",
+      "scope": "Android public FastRPC, QAIRT and DSP initialization",
+      "sourceStatus": "connected-source-unqualified",
+      "entryPoints": [
+        "native/android/AndroidManifest.xml",
+        "native/android/package_qairt.py",
+        "native/android/src/org/asterion/runtime/NativeAcceleration.java",
+        "native/acceleration/qnn.cpp"
+      ],
+      "evidence": [
+        "qualification/sm8850/INTEGRATION.md",
+        "qualification/sm8850/POST_SOURCE.md",
+        "qualification/sm8850/REPRODUCE.md",
+        "qualification/sm8850/evidence/native-dependency-snapshot.json"
+      ],
+      "implementation": "Declared public FastRPC libraries; explicit local licensed SDK packaging, ARM64 and V81 runtime assets, digest-checked extraction into app-private storage; SM8850 device selection and actual QNN loading.",
+      "limitations": [
+        "Merged Nexus APK, Android linker namespace, packaged SDK ABI and existing signer have not been independently verified.",
+        "Local SDK redistribution terms and product C++ runtime linkage remain subject to inspection."
+      ],
+      "qualification": [
+        "Build only under later authorization; verify merged manifest, signature identity, APK ABI/SDK versions, exact packaged asset digests, public FastRPC access, QNN initialization and dispatch receipts on the target device."
+      ]
+    },
+    {
+      "id": "SM8850-02",
+      "scope": "Cooperative Vulkan matrix operations",
+      "sourceStatus": "connected-source-unqualified",
+      "entryPoints": [
+        "native/acceleration/driver.cpp",
+        "native/acceleration/shaders/cooperative.comp",
+        "native/acceleration/embed_spirv.py",
+        "native/android/build.sh",
+        "native/src/native_acceleration.rs"
+      ],
+      "evidence": [
+        "qualification/sm8850/evidence/measurements.json",
+        "qualification/sm8850/evidence/acceleration-source-reconciliation.json"
+      ],
+      "implementation": "Actual KHR cooperative feature and format discovery, subgroup64 FP32 64x64x8 selection, independently compiled static NN/NT/TN layouts, padded row-major kernel, batched and non-square matrix lowering, bias/tails, bounded memory and work, pipeline cache, ordinary fallback and variant receipts.",
+      "limitations": [
+        "Only FP32 cooperative operations are implemented for the demonstrated format.",
+        "Padded and batched integrated paths are newly authored and unqualified.",
+        "Owned dense contiguous tensor contract; arbitrary external stride layouts are not accelerated by this implementation.",
+        "GPU FP16/INT8 format enumeration is not evidence of working arithmetic."
+      ],
+      "qualification": [
+        "Run gpu-aligned, gpu-tails-bias and gpu-batched fixtures with variant and independent numerical comparison receipts; exercise unsupported format, alignment, shape, cache invalidation, allocation failure, fence cancellation, device loss and recovery."
+      ]
+    },
+    {
+      "id": "SM8850-03",
+      "scope": "Actual phase-aware QNN adjoints",
+      "sourceStatus": "connected-source-unqualified",
+      "entryPoints": [
+        "native/acceleration/qnn.cpp",
+        "native/src/native_acceleration.rs",
+        "native/acceleration/asterion_accel.h"
+      ],
+      "evidence": [
+        "qualification/sm8850/evidence/measurements.json",
+        "qualification/sm8850/evidence/acceleration-source-reconciliation.json"
+      ],
+      "implementation": "Explicit FP16 linear and batch_matmul input/weight gradient lowering with the required transpositions, mutable RAW input upload each dispatch, phase/argument-sensitive graph identity, bounded retained contexts, synchronous graphExecute on bounded worker, finite/range/error and independent oracle checks, exact boundary guard preservation for output decisions.",
+      "limitations": [
+        "No general QNN autodifferentiation, INT8 training or NPU optimizer claim.",
+        "Non-matrix or ineligible operations must retain ordinary/native reference route.",
+        "Protected input conversions and numerical acceptance over all production ranges require independent verification.",
+        "Detached vendor execution cannot be forcibly terminated; cancellation withdraws publication and retains private state until vendor returns."
+      ],
+      "qualification": [
+        "Run htp-linear and htp-batched with independent nontrivial transpose/shape/batch references, changed inputs and weights, graph cache reuse/invalidation, range/finite failures, gradient accumulation, fallback, cancellation and repeated execution."
+      ]
+    },
+    {
+      "id": "SM8850-04",
+      "scope": "Heterogeneous execution",
+      "sourceStatus": "connected-partial-source-unqualified",
+      "entryPoints": [
+        "native/src/native_acceleration.rs",
+        "native/acceleration/driver.cpp",
+        "native/acceleration/qnn.cpp",
+        "native/acceleration/asterion_accel.h"
+      ],
+      "evidence": [
+        "qualification/sm8850/evidence/measurements.json"
+      ],
+      "implementation": "Separate bounded GPU/HTP gates and retained process caches; shape-specific actual timing observations and eligible route ranking; independent ready matrix-adjoint pair dispatch, shared budget admission, join before gradient promotion; explicit transfer and submission/completion accounting; thermal gate and cancellation.",
+      "limitations": [
+        "Parallel dispatch is limited to ready matrix-adjoint pairs, not a general graph-wide GPU/NPU/CPU dependency scheduler.",
+        "Costs are invocation-local and need device qualification.",
+        "Shared zero-copy GPU/HTP memory is unverified and not used; explicit RAW transfers remain.",
+        "Overlap receipts are submission-window observations, not hardware occupancy or dependency-connected training throughput."
+      ],
+      "qualification": [
+        "Run heterogeneous fixture and require both accepted backends, joined results and actual overlap observation; test competing invocations, cancellation and thermal pressure; qualify broader dependency-connected scheduling when implemented."
+      ]
+    },
+    {
+      "id": "SM8850-05",
+      "scope": "Bounded acquisition and exact streamed learning",
+      "sourceStatus": "connected-partial-source-unqualified",
+      "entryPoints": [
+        "native/src/owned_training.rs",
+        "native/src/owned_training_streamed.rs",
+        "native/src/native_acquisition_storage.rs",
+        "native/src/native_learning_cycle.rs",
+        "native/src/native_acceleration.rs",
+        "native/acceleration/shaders/tensor.comp"
+      ],
+      "implementation": "Per-node parameter/activation residency, immutable content-addressed f32 activation checkpoints, bounded select layout recomputation with original-byte hash verification, streamed deterministic initialization, f64 reverse adjoints and exact alias accumulation, global clipping after complete adjoints, bounded 65536-element optimizer blocks and authenticated immutable span cursors. Fused FP32 GPU AdamW proposals are independently compared; authoritative f64 moments and correctly rounded f32 master weights remain exact native updates. Scratch isolation, signed history retention (explicit 2..16 generations) and host-authorized exact signed rollback with streamed verification and atomic CURRENT publication.",
+      "limitations": [
+        "Node-granular execution requires a single active primitive and its required tensors/adjoints to fit the grant; general sub-primitive tensor/parameter tiling has not been implemented.",
+        "Frozen inherited weights are loaded tensor-wise.",
+        "No full 7.05-billion-parameter graph residency, throughput, memory fit or acquired competence has been demonstrated.",
+        "SDK/driver opaque private allocations are outside explicit buffer accounting.",
+        "Full graph-wide scheduling, full acquisition interruption/resume and rollback qualification remain open.",
+        "Exact f64 authority can require substantial CPU work; accelerated FP32 proposal does not establish a net optimizer speedup.",
+        "All nine Executables need not be simultaneously resident; production-wide selective stage partitioning remains to be verified."
+      ],
+      "qualification": [
+        "Run authored streamed storage/recovery/reference fixtures; independently compare uninterrupted versus interrupted/resumed acquisition, exact optimizer moments/weights/steps and multi-stage accumulation, enforce low-memory ceilings including process RSS and vendor allocations, verify signed rollback and stale-scratch recovery, exercise production-sized representative Executables separately."
+      ]
+    },
+    {
+      "id": "SM8850-06",
+      "scope": "Phone-host build and dependency closure",
+      "sourceStatus": "source-profile-authored-closure-pending",
+      "entryPoints": [
+        "native/android/build.sh",
+        "native/android/package_qairt.py",
+        "native/acceleration/embed_spirv.py",
+        "native/Cargo.toml",
+        "native/Cargo.lock",
+        "native/android/AndroidManifest.xml"
+      ],
+      "evidence": [
+        "qualification/sm8850/REPRODUCE.md",
+        "qualification/sm8850/evidence/native-dependency-snapshot.json"
+      ],
+      "implementation": "Bionic ARM64 phone profile, target/API selection, local native compiler and Rust link wrappers, cooperative shader compilation/embedding, locally licensed QAIRT archive extraction, AAR packaging and ELF/build receipt inspection, offline locked Cargo.",
+      "limitations": [
+        "Actual local Rust toolchain, product C++ runtime/static-link availability, native symbols and final AAR are not verified.",
+        "The shared root lock omits ten declared dependencies; no lock generation, checksum invention or build performed.",
+        "Nexus merged host packaging/signing remains outside this branch."
+      ],
+      "qualification": [
+        "Resolve final integrated Cargo dependency lock, transitive versions, registry checksums, target features and license inventory on the phone after authorization; inspect local C++ runtime/SDK ABI closure, compile locally and verify AAR/host APK."
+      ]
+    },
+    {
+      "id": "SM8850-07",
+      "scope": "Independent future product qualification",
+      "sourceStatus": "fixtures-authored-partial-not-executed",
+      "entryPoints": [
+        "native/src/native_acceleration_phone_fixtures.rs",
+        "native/src/native_acceleration_android.rs",
+        "native/qa/android/PhoneNativeAccelerationFixture.java",
+        "native/Cargo.toml",
+        "native/src/native_acquisition_storage.rs",
+        "native/src/owned_training_streamed.rs"
+      ],
+      "implementation": "Opt-in phone-qualification-fixtures feature invokes actual integrated runtime paths, including gpu-aligned, gpu-tails-bias, gpu-batched, htp-linear, htp-batched, heterogeneous, optimizer, fallback, pre-cancel, low-memory; authored storage and exact-boundary fixtures.",
+      "limitations": [
+        "No fixture executed; no pass/fail results exist.",
+        "Independent signing, true in-flight cancellation/device-loss fault injection, thermal throttling/recovery and end-to-end interrupted/resumed production acquisition/rollback qualification are incomplete."
+      ],
+      "qualification": [
+        "Finish independent signed fixture orchestration and fault injection; retain input, output, numerical reference, runtime, dispatch, memory, thermal, cache and exact checkpoint receipts. Never promote standalone measurements to integrated product acceptance."
+      ]
+    }
+  ],
+  "concurrentBranches": {
+    "snapshots": [
+      {
+        "owner": "shared",
+        "branch": "implementation/checkpoint19-code-only",
+        "sha": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+        "overlap": []
+      },
+      {
+        "owner": "qualification",
+        "branch": "qualification/sm8850-phone-readiness",
+        "sha": "0c2310ccbde3dd32f1fc482eed51f6fed6c74b68",
+        "overlap": []
+      },
+      {
+        "owner": "WP04 (Dot)",
+        "branch": "implementation/wp04-geometry-motion",
+        "sha": "958fff1780a22dde1c82c49a469f4b84b7194f18",
+        "overlap": [
+          "native/Cargo.toml"
+        ]
+      },
+      {
+        "owner": "WP07",
+        "branch": "implementation/wp08-06-intelligence",
+        "sha": "41987b32f4450d8e73316492543c9e50df6d587e",
+        "overlap": [
+          "native/src/native_learning_cycle.rs"
+        ]
+      },
+      {
+        "owner": "WP08",
+        "branch": "implementation/wp08-native-completion",
+        "sha": "f5a055580b698d186174467c656ea28d37de1bcf",
+        "overlap": []
+      },
+      {
+        "owner": "WP03",
+        "branch": "implementation/wp03-05-production",
+        "sha": "369daf0224bceacf3691ca0736147f456a804e54",
+        "overlap": [
+          "native/Cargo.toml"
+        ]
+      }
+    ],
+    "scope": "GitHub compare returned changed paths relative to pinned shared base; snapshots are not final merge decisions; recompute at WP09",
+    "modifiedOtherBranches": false
+  },
+  "wp09": {
+    "lock": {
+      "missingRootDirectDependencies": [
+        {
+          "name": "zstd",
+          "declaredVersion": "0.13"
+        },
+        {
+          "name": "unicode-normalization",
+          "declaredVersion": "0.1"
+        },
+        {
+          "name": "unicode-segmentation",
+          "declaredVersion": "1.12"
+        },
+        {
+          "name": "fs2",
+          "declaredVersion": "0.4"
+        },
+        {
+          "name": "cpu-time",
+          "declaredVersion": "1"
+        },
+        {
+          "name": "zip",
+          "declaredVersion": "2.4"
+        },
+        {
+          "name": "serde",
+          "declaredVersion": "1"
+        },
+        {
+          "name": "num-bigint",
+          "declaredVersion": "0.4"
+        },
+        {
+          "name": "symphonia",
+          "declaredVersion": "=0.5.5"
+        },
+        {
+          "name": "flacenc",
+          "declaredVersion": "=0.5.1"
+        }
+      ],
+      "status": "not-resolved",
+      "obligations": [
+        "Reconcile Cargo.toml with all owner branches, including WP03/WP04 changes and phone-qualification-fixtures feature.",
+        "Resolve integrated root and transitive lock, authoritative registry checksums, target feature/ABI closure and licenses on the authorized phone.",
+        "Verify local Rust and Bionic C++ toolchain/linker/SDK compatibility. No fabricated checksums."
+      ]
+    },
+    "nexus": {
+      "sourceAnchor": "app/src/main/AndroidManifest.xml",
+      "qualificationObservedNexusCommit": "d3be825e065941acfbf7b91d18f1d0afd3dc1469",
+      "mergeRequirements": [
+        "Declare libcdsprpc.so and libadsprpc.so as public uses-native-library entries, required=false, inside application.",
+        "Reconcile extractNativeLibs=true, target SDK 35 or supported higher, ARM64 ABI and public linker namespaces.",
+        "Preserve exact installed signing identity; no diagnostic signing key substitution.",
+        "Package local licensed QAIRT ARM and V81 assets, initialize NativeAcceleration before use, preserve thermal status and process-memory grants.",
+        "Verify actual merged manifest and SDK asset digests, local signing and device loading; no private vendor libraries or namespace bypass."
+      ]
+    },
+    "unresolvedSourceObligations": [
+      "General sub-primitive tiling/streaming of oversized active tensors and adjoints.",
+      "General dependency-aware multi-node heterogeneous scheduling including CPU, beyond independent adjoint pairs.",
+      "Complete independent fault-injection/thermal/recovery and end-to-end acquisition fixtures.",
+      "Final merged source static reconciliation, dependency closure and product-level device qualification."
+    ]
+  },
+  "execution": {
+    "productBuild": false,
+    "compilation": false,
+    "testExecution": false,
+    "actualInference": false,
+    "training": false,
+    "acquisition": false,
+    "benchmark": false,
+    "migration": false,
+    "installation": false,
+    "deployment": false,
+    "deviceOperation": false,
+    "integratedQualificationEstablished": false,
+    "wp09Started": false
+  },
+  "note": "The handoff does not mark the entire requested work complete. All newly integrated mechanisms require independent product verification. Final handoff commit contains this file; sourceCheckpointBeforeHandoff is deliberately non-self-referential."
+}
