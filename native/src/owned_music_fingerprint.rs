@@ -193,8 +193,8 @@ fn observe_inner(plan: &Value, inputs: &Value, budget: &mut Budget, cancel: &Ato
 struct Run { direct: usize, inverted: usize }
 
 fn compare_track(candidate: &mut impl FingerprintTrace, candidate_channel: usize, source: &[Value], frames: usize,
-    geometry: Geometry, floor: f64, threshold: f64)
-    -> Result<(usize, usize, usize, bool)>
+    geometry: Geometry, floor: f64, threshold: f64, salient: usize)
+    -> Result<((usize, usize, usize, bool), bool)>
 {
     let source_windows = source.len();
     let allocation = amount(source_windows, std::mem::size_of::<Run>())?
@@ -204,10 +204,12 @@ fn compare_track(candidate: &mut impl FingerprintTrace, candidate_channel: usize
         let mut rolling = vec![Run::default(); source_windows];
         let mut buffer = vec![0.0; geometry.bins];
         let mut best = (0, 0, 0, false);
+        let(mut active,mut eligible)=(0usize,false);
         for i in 0..frames {
             let present = normalized(candidate, candidate_channel, i * geometry.hop, geometry, floor, &mut buffer)?;
             candidate.charge(u64::try_from(source_windows)?)?;
-            if !present { rolling.fill(Run::default()); continue; }
+            if !present { active=0;rolling.fill(Run::default()); continue; }
+            active+=1;eligible|=active>=salient;
             for j in (0..source_windows).rev() {
                 let previous = if j > 0 { rolling[j - 1] } else { Run::default() };
                 let Some(features) = source[j].as_array() else { rolling[j] = Run::default(); continue; };
@@ -221,7 +223,67 @@ fn compare_track(candidate: &mut impl FingerprintTrace, candidate_channel: usize
                 if run > best.0 { best = (run, i + 1 - run, j + 1 - run, inverted > direct); }
             }
         }
-        Ok(best)
+        Ok((best,eligible))
+    })();
+    candidate.release(allocation);
+    result
+}
+
+/// Search every integer phase for exact-clock near-reuse. One in every K
+/// source frames is an anchor: every qualifying run of K consecutive frames
+/// necessarily contains exactly one. This avoids repeating the full
+/// candidate×source dynamic program for each possible sub-hop offset.
+fn compare_exact_off_grid(candidate: &mut impl FingerprintTrace, channel: usize, source: &[Value],
+    samples: usize, geometry:Geometry, floor:f64, threshold:f64, minimum:usize)
+    ->Result<((usize,usize,usize,bool),bool)>
+{
+    let allocation=amount(geometry.bins,16)?.checked_add(amount(geometry.hop,std::mem::size_of::<usize>())?)
+        .and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: exact sub-hop matching scratch")?;
+    candidate.reserve(allocation)?;
+    let result=(||{
+        let last=samples.checked_sub(geometry.window).ok_or("E_LIMIT: exact candidate window extent")?;
+        let mut frame=vec![0.;geometry.bins];let mut verify=vec![0.;geometry.bins];
+        let mut phase_run=vec![0usize;geometry.hop];let mut eligible=false;
+        let dot=|bins:&[f64],ref_frame:&[Value],candidate:&mut dyn FingerprintTrace|->Result<f64>{
+            candidate.charge(u64::try_from(bins.len())?)?;
+            bins.iter().zip(ref_frame).try_fold(0.,|sum,(&x,y)|Ok(sum+x*number(y)?))
+        };
+        for offset in 1..=last{
+            candidate.charge(2)?;
+            let phase=offset%geometry.hop;if phase==0{continue;}
+            if !normalized(candidate,channel,offset,geometry,floor,&mut frame)?{phase_run[phase]=0;continue;}
+            phase_run[phase]+=1;eligible|=phase_run[phase]>=minimum;
+            for anchor in (minimum-1..source.len()).step_by(minimum){
+                candidate.charge(3)?;
+                let Some(reference)=source[anchor].as_array()else{continue;};
+                let correlation=dot(&frame,reference,candidate)?;
+                if correlation.abs()<threshold{continue;}
+                let invert=correlation<0.;
+                let mut left=0;
+                let mut right=0;
+                for step in 1..minimum{
+                    let shift=step.checked_mul(geometry.hop).ok_or("E_LIMIT: exact source anchor shift")?;
+                    let (Some(at),Some(src))=(offset.checked_sub(shift),anchor.checked_sub(step))else{break;};
+                    let Some(reference)=source[src].as_array()else{break;};
+                    if !normalized(candidate,channel,at,geometry,floor,&mut verify)?{break;}
+                    let value=dot(&verify,reference,candidate)?;
+                    if if invert{value> -threshold}else{value<threshold}{break;}
+                    left+=1;
+                }
+                for step in 1..minimum-left{
+                    let shift=step.checked_mul(geometry.hop).ok_or("E_LIMIT: exact candidate anchor shift")?;
+                    let(Some(at),Some(src))=(offset.checked_add(shift),anchor.checked_add(step))else{break;};
+                    if at>last||src>=source.len(){break;}
+                    let Some(reference)=source[src].as_array()else{break;};
+                    if !normalized(candidate,channel,at,geometry,floor,&mut verify)?{break;}
+                    let value=dot(&verify,reference,candidate)?;
+                    if if invert{value> -threshold}else{value<threshold}{break;}
+                    right+=1;
+                }
+                if left+right+1>=minimum{return Ok(((minimum,offset-left*geometry.hop,anchor-left,invert),true));}
+            }
+        }
+        Ok(((0,0,0,false),eligible))
     })();
     candidate.release(allocation);
     result
@@ -333,22 +395,33 @@ pub(super) fn verify_trace(plan: &Value, references: &Value, rate: usize, candid
             }
         }
         if !has_salient_source || tested[..count].iter().all(|frames|*frames<salient) { unobservable += 1; continue; }
-        compared += 1;
+        let mut eligible_comparison=false;
         for (original_channel, track) in tracks.iter().enumerate() {
             let features = track.as_array().ok_or("E_TYPE: original fingerprint track")?;
+            candidate.charge(u64::try_from(features.len())?)?;
+            let mut active=0;
+            if !features.iter().any(|frame|{
+                active=if frame.is_array(){active+1}else{0};
+                active>=salient
+            }){continue;}
             for candidate_channel in 0..candidate_channels {
                 for (&replay,&frames) in options[..count].iter().zip(&tested[..count]){
                 if frames<salient{continue;}
-                transformed_comparisons+=usize::from(replay!=Replay::EXACT);
-                let (length, generated_start, original_start, inverted) =
-                    compare_track(&mut ReplayTrace{source:candidate,replay}, candidate_channel, features, frames, geometry, floor, threshold)?;
+                let ((length, generated_start, original_start, inverted),grid_eligible) =
+                    compare_track(&mut ReplayTrace{source:candidate,replay}, candidate_channel, features, frames, geometry, floor, threshold,salient)?;
+                let (length,first,original_start,inverted,eligible)=if replay==Replay::EXACT&&length<salient&&geometry.hop>1{
+                    let ((off_grid,offset,source,invert),off_eligible)=compare_exact_off_grid(candidate,candidate_channel,
+                        features,candidate_samples,geometry,floor,threshold,salient)?;
+                    (off_grid,offset,source,invert,grid_eligible||off_eligible)
+                }else{(length,generated_start*geometry.hop,original_start,inverted,grid_eligible)};
+                eligible_comparison|=eligible;
+                transformed_comparisons+=usize::from(eligible&&replay!=Replay::EXACT);
                 if length >= salient {
                     let metadata_len = identity.len().checked_add(calibration.len()).and_then(|n| n.checked_add(source_root.len()))
                         .ok_or("E_LIMIT: native fingerprint match description")?;
                     candidate.reserve(4096u64.checked_add(amount(metadata_len, 4)?)
                         .ok_or("E_LIMIT: native fingerprint match description")?)?;
                     let original_span=(length-1)*geometry.hop+geometry.window;
-                    let first=generated_start*geometry.hop;
                     let (first_candidate,fraction)=replay.coordinate(first)?;
                     let (last_candidate,last_fraction)=replay.coordinate(first+original_span-1)?;
                     matches.push(json!({"fingerprint":identity,"source":source_root,"calibration":calibration,
@@ -363,6 +436,8 @@ pub(super) fn verify_trace(plan: &Value, references: &Value, rate: usize, candid
                 }
             }
         }
+        compared+=usize::from(eligible_comparison);
+        unobservable+=usize::from(!eligible_comparison);
     }
     Ok(json!({"measurement":{"matches":matches,"harmonicReviewCandidates":harmonic_matches,
         "requiresHarmonicReview":!harmonic_matches.is_empty(),"veto":!matches.is_empty(),"compared":compared,
@@ -382,6 +457,39 @@ mod tests {
         let observation = json!({"sampleRate":1000,"signal":signal(&original),"amplitudeFloor":0.001,
             "geometry":{"sampleRate":1000,"windowSamples":4,"hopSamples":4,"bins":4}});
         (plan, observation, original)
+    }
+
+    #[test]
+    fn silent_support_cannot_be_clear_and_non_grid_reuse_crosses_trace_boundaries()->Result<()>{
+        let (plan, source, original)=fixture();
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,2_000_000);
+        let trace=observe(&plan,&source,&mut budget,&cancel)?["fingerprint"].clone();
+        let evidence=json!([{"kind":"sample-fingerprint","fingerprint":trace,"source":"known-fixture-original",
+            "id":"fixture","calibration":"independent-threshold-fixture","minimumCorrelation":0.99999,"minimumConsecutiveWindows":3}]);
+        let quiet=verify(&plan,&json!({"sampleRate":1000,"signal":signal(&[0.00005;16]),"references":evidence.clone()}),&mut budget,&cancel)?;
+        assert_eq!(quiet["measurement"]["compared"],0);
+        assert_eq!(quiet["measurement"]["noObservableSpan"],1);
+        struct SplitTrace<'a>{left:&'a[f64],right:&'a[f64],budget:&'a mut Budget,cancel:&'a AtomicBool}
+        impl FingerprintTrace for SplitTrace<'_>{
+            fn sample(&mut self,channel:usize,index:usize)->Result<f64>{
+                if channel!=0{return Err("E_TYPE: mono fixture".into());}
+                if index<self.left.len(){Ok(self.left[index])}else{Ok(self.right[index-self.left.len()])}
+            }
+            fn charge(&mut self,n:u64)->Result<()>{self.budget.charge(n,self.cancel)}
+            fn reserve(&mut self,n:u64)->Result<()>{self.budget.reserve(n)}
+            fn release(&mut self,n:u64){self.budget.release(n);}
+        }
+        let mut generated=vec![0.067;3];
+        generated.extend(original);
+        generated.push(0.13);
+        let (left,right)=generated.split_at(8);
+        let report=verify_trace(&plan,&evidence,1000,1,generated.len(),
+            &mut SplitTrace{left,right,budget:&mut budget,cancel:&cancel})?;
+        assert_eq!(report["measurement"]["veto"],true);
+        assert_eq!(report["measurement"]["matches"][0]["firstCandidateSample"],3);
+        assert_eq!(report["measurement"]["matches"][0]["sampleSpan"],12);
+        Ok(())
     }
 
     #[test]
