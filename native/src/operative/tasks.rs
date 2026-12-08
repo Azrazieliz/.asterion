@@ -460,6 +460,12 @@ impl Journal{
         let value=json!({"task":record,"checkpoint":cp,"dependencies":dependency_state,"productAcceptance":"not established by the scheduler","continuationSemantics":boundary});b.output(&value)?;Ok(value)
     }
     pub fn specification(&self,id:&str,b:&mut Budget<'_>)->Result<TaskSpec>{b.charge(1,0)?;spec(&self.db,&required_state(&self.db,id)?,&self.policy,b)}
+    /// Resolve absence separately from corrupt/unavailable durable state.
+    /// The caller must enforce the actual receiver/caller authority.
+    pub(crate) fn lookup_specification(&self,id:&str,b:&mut Budget<'_>)->Result<Option<TaskSpec>>{
+        identifier(id)?;b.charge(1,0)?;
+        state(&self.db,id)?.map(|record|spec(&self.db,&record,&self.policy,b)).transpose()
+    }
     pub fn list(&self,after:Option<u64>,limit:u32,b:&mut Budget<'_>)->Result<Value>{
         if limit==0||limit>self.policy.queue_scan{return Err("E_RESOURCE_EXHAUSTED: scheduler page size".into());}b.charge(u64::from(limit)+1,0)?;
         let mut query=self.db.prepare("SELECT id,ordinal FROM tasks WHERE ordinal>?1 ORDER BY ordinal LIMIT ?2")?;

@@ -23,6 +23,35 @@ fn progress(journal:&Journal,id:&str,b:&mut Budget<'_>)->Result<Value>{
 }
 
 impl NativeSession{
+    // A recoverable independent host may name one exact frozen submission.
+    // The host grant, caller and receiver pin are mandatory. Interactive
+    // creative actions without this explicit grant still mint a fresh ID.
+    fn trial_submission(&self,q:&Value,host:&Value)->Result<Option<(String,Value)>>{
+        let Some(submission)=q.get("submission")else{return Ok(None);};
+        if host["recoverableSubmissions"]!=true{return Err("E_PERMISSION: recoverable submission belongs to its opening host".into());}
+        let fields=submission.as_object().ok_or("E_TYPE: exact frozen submission binding")?;
+        if fields.len()!=2{return Err("E_TYPE: recoverable submission key and recipe digest".into());}
+        let key=operative::field(submission,"key")?;
+        let recipe=operative::field(submission,"recipeDigest")?;
+        decode_hex::<32>(key)?;decode_hex::<32>(recipe)?;
+        let identity=operative::digest("native-bound-action-submission/v1",&json!({
+            "caller":self.caller,"namespace":self.source.namespace(),"revision":self.source.revision(),"key":key}))?;
+        Ok(Some((format!("action-trial-{identity}"),submission.clone())))
+    }
+    fn trial_submission_evidence(&self,journal:&Journal,id:&str,binding:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let Some(spec)=journal.lookup_specification(id,b)?else{
+            let value=json!({"submission":binding,"found":false,"taskId":id,"newExecution":false});
+            b.output(&value)?;return Ok(value);
+        };
+        self.action_task_owner_scope(&spec)?;
+        if spec.context["submission"]!=*binding{return Err("E_CONFLICT: frozen submission identity reused for another recipe".into());}
+        let initial=journal.receipt(id,Some(0),None,b)?;
+        let mut value=progress(journal,id,b)?;
+        value["submission"]=binding.clone();value["found"]=json!(true);
+        value["submittedReceipt"]=initial;
+        value["capturedRequestDigest"]=json!(operative::digest("native-bound-action-request/v1",&spec.request)?);
+        value["newExecution"]=json!(false);b.output(&value)?;Ok(value)
+    }
     pub(super) fn task_source_inputs(&self,b:&mut Budget<'_>)->Result<(Value,Vec<SourceFile>)>{
         let mut descriptors=Vec::new();let mut files=Vec::new();
         for((namespace,revision),reader)in &self.pinned_sources{
@@ -163,6 +192,12 @@ impl NativeSession{
         if operation=="run"&&(!self.compute||host["executionAuthorized"]!=true){return Err("E_PERMISSION: host has not authorized this execution phase".into());}
         let policy=host.get("schedulerPolicy").map(|v|serde_json::from_value::<Policy>(v.clone())).transpose()?.unwrap_or_default();
         let mut journal=Journal::open(operative::field(&host,"journal")?,policy.clone(),writable,b)?;
+        let submission=self.trial_submission(q,&host)?;
+        if operation=="lookupSubmission"{
+            let(id,binding)=submission.ok_or("E_TYPE: frozen submission binding required")?;
+            return self.trial_submission_evidence(&journal,&id,&binding,b);
+        }
+        if submission.is_some()&&operation!="start"{return Err("E_TYPE: submission binding is only valid for start or lookup".into());}
         if operation=="list"{
             let page=journal.list(q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(16).min(u64::from(policy.queue_scan)))?,b)?;
             let mut rows=Vec::new();
@@ -195,6 +230,12 @@ impl NativeSession{
             self.validate_action_cooperation(&object["payload"],&supplied,&contract,b,&cancel)?;
             let mut context=json!({"schema":"asterion.action-task-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
                 "object":q["object"],"action":q["action"],"selection":q.get("selection").unwrap_or(&self.view_state["selected"]),"task":q["taskContext"]});
+            if let Some((_,binding))=&submission{
+                // The frozen recipe must supply its real creative seed. A
+                // restarted submission cannot borrow a new random stream.
+                if supplied.get("seed").is_none_or(Value::is_null){return Err("E_EVIDENCE: recoverable submission needs its explicit frozen seed".into());}
+                context["submission"]=binding.clone();
+            }
             let creative=action["mode"]=="creative"||payload["mode"]=="creative";
             let seed=if let Some(seed)=supplied.get("seed").filter(|v|!v.is_null()){seed.clone()}else if creative{
                 let mut seed=[0u8;32];getrandom::fill(&mut seed).map_err(|e|format!("E_ENTROPY: {e}"))?;json!(seed)
@@ -221,18 +262,23 @@ impl NativeSession{
             let mut requested=resources.limits();requested.depth=requested.depth.min(self.host_limits.depth);requested.branches=requested.branches.min(self.host_limits.branches);
             self.limits_for(&json!({"budget":requested}))?;
             if !resources.within(&policy.capacity){return Err("E_PERMISSION: action resources exceed host scheduler capacity".into());}
-            let mut unique=[0u8;16];getrandom::fill(&mut unique).map_err(|e|format!("E_ENTROPY: {e}"))?;
-            let id=format!("action-{}",hex(&unique));
+            let id=if let Some((identity,_))=&submission{identity.clone()}else{
+                let mut unique=[0u8;16];getrandom::fill(&mut unique).map_err(|e|format!("E_ENTROPY: {e}"))?;
+                format!("action-{}",hex(&unique))
+            };
             let spec=TaskSpec{protocol:"asterion.task/1".into(),id:id.clone(),entry,request,context,pins,
                 streams:BTreeMap::from([("entry".into(),SeedStream{seed:operative::digest("native-action-task-stream",&seed)?,counter:0})]),
                 numeric_policy:payload["contract"]["numeric_policy"].clone(),dependencies:Vec::new(),priority:0,resources,
                 continuation_protocol:Some("asterion.continuation/1".into()),rebase:None};
             self.action_task_scope(&spec)?;journal.submit_with_inputs(spec,&input_files,&crate::native_tasks::NativeAdmission::new(&host)?,b)?;
+            if let Some((_,binding))=&submission{return self.trial_submission_evidence(&journal,&id,binding,b);}
             return progress(&journal,&id,b);
         }
         let id=operative::field(q,"task")?;
         let spec=journal.specification(id,b)?;self.action_task_owner_scope(&spec)?;
         if operation=="state"{return progress(&journal,id,b);}
+        if operation=="receipt"{return journal.receipt(id,q["stage"].as_u64(),None,b);}
+        if operation=="events"{return journal.events(id,q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(16).min(u64::from(policy.queue_scan)))?,b);}
         if matches!(operation,"pause"|"cancel"){
             journal.interrupt(id,operation,&json!({"source":"authorized derivative action","caller":self.caller}),operation=="cancel",b)?;
             return progress(&journal,id,b);

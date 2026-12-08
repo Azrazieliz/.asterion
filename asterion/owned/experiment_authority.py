@@ -29,7 +29,7 @@ HOST_METHODS = {
         "/evaluatorFile", "/truthFile", "/evidenceFiles", "/maximumEvidenceBytes", "/target/candidateFile", "/target/baselineFile"},
     "nativeConformance": frozenset({"/journal", "/evaluator/namespace", "/evaluator/revision", "/evaluator/signingKeyFile",
         "/evaluationGrant", "/executionAuthorized", "/maximumCases", "/maximumRecordBytes", "/maximumInvocationWork"}),
-    "derivativeTask": frozenset(),
+    "derivativeTask": frozenset({"/submission"}),
     "derivativeAction": frozenset(),
     # Future exact-original visual trials use the genuine native importer.
     # The protected independent host, never the trial, supplies the path.
@@ -48,7 +48,7 @@ OPERATIONS = {
         "initialize", "prepare", "decide", "recover", "signProposal", "signDecision", "signCoordinator"},
     "nativeEvolution": {"allocation", "inspect", "allocate", "evaluate", "review", "promotionWitness", "signPolicy", "signPartition", "signBatch"},
     "nativeConformance": {"evaluate"},
-    "derivativeTask": {"prepare", "start", "run", "pause", "resume", "cancel", "recover", "list", "state", "result"},
+    "derivativeTask": {"prepare", "start", "run", "pause", "resume", "cancel", "recover", "list", "state", "result", "lookupSubmission", "receipt", "events"},
     "derivativeAction": {"prepare", "invoke"},
     "nativeImport": {None},
     "nativeExperience": {"policy", "capture", "learn", "abstract", "observe", "observeResume", "observeState", "observeResult"},
@@ -59,7 +59,7 @@ READ_ONLY = {
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage"},
     "nativeTransaction": {"coherentState", "state", "inspect", "proposalDigest", "prepared", "coordinatorDecision"},
     "nativeEvolution": {"allocation", "inspect", "review"},
-    "derivativeTask": {"prepare", "list", "state", "result"},
+    "derivativeTask": {"prepare", "list", "state", "result", "lookupSubmission", "receipt", "events"},
     "derivativeAction": {"prepare", "invoke"},
     # This consumes read authority and creates only session-owned input state.
     # It never grants a canonical write or external publication.
@@ -124,6 +124,14 @@ class ExperimentCapability:
             fail("An experiment capability must bind one implemented native operation")
         if type(self.maximum_calls) is not int or self.maximum_calls <= 0 or not isinstance(self.bindings, dict):
             fail("Each experiment capability needs an explicit bounded call allocation")
+        if self.method == "derivativeTask":
+            submission = self.bindings.get("/submission")
+            if self.operation == "lookupSubmission" and submission is None:
+                fail("A submission lookup requires an exact independently bound recovery identity")
+            if submission is not None and (self.operation not in {"start", "lookupSubmission"}
+                    or not isinstance(submission, dict) or set(submission) != {"key", "recipeDigest"}
+                    or any(not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None for value in submission.values())):
+                fail("A recoverable submission requires an exact frozen host key and recipe digest")
         if self.method == "nativeImport" and "/path" not in self.bindings:
             fail("An exact original-media trial requires a protected host-selected source path")
         root = None if writable_root is None else Path(writable_root).resolve(strict=True)
