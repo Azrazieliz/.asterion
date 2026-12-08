@@ -94,7 +94,8 @@ def event_bindings(inputs):
     stem=var("stem")
     synth=call("render_source",get(stem,"/source"),var("score"),
         get(scope,"/context"),get(scope,"/mask"),get(scope,"/seed"),get(scope,"/processing"),
-        var("native_score"),get(scope,"/sourceBindings"),const(None))
+        var("native_score"),get(scope,"/sourceBindings"),branch(compare("eq",get(scope,"/reference/sourceRole",None),target),
+            get(scope,"/reference"),const(None)))
     return [
         ("prior",call("sound.remix-source",get(inputs,"/mixSource"),get(inputs,"/revision"),const(True))),
         ("sound_mode",call("sound.mode",get(original,"/soundMode",None))),

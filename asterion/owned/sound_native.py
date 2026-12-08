@@ -193,7 +193,9 @@ def sound_program(namespace,plan,operations):
     field=get(native_invocation(namespace,entries["flow"],field_inputs),"/result/outputs/state")
     if {"flow_source","source_codec"}<=entries.keys():
         field=branch(compare("eq",var("continuation"),const(None)),field,bind([
-            ("source_latent",get(native_invocation(namespace,entries["source_codec"],record(media=get(var("continuation"),"/source"))),"/result/outputs/latent")),
+            ("source_latent",branch(compare("ne",get(var("continuation"),"/sourceLatent",None),const(None)),
+                get(var("continuation"),"/sourceLatent"),
+                get(native_invocation(namespace,entries["source_codec"],record(media=get(var("continuation"),"/source"))),"/result/outputs/latent"))),
         ],get(native_invocation(namespace,entries["flow_source"],merge(field_inputs,record(source=var("source_latent")))),"/result/outputs/state")))
     generated=bind([
         ("tokens",get(native_invocation(namespace,entries["score_tokens"],record(captured=record(score=var("score"),source=get(var("source"),"/id")))),"/result/tokens")),
@@ -235,6 +237,9 @@ def sound_program(namespace,plan,operations):
     if plan.get("kind")=="native-long-sound-task":
         from .sound_continuation_native import sound_task_program
         return sound_task_program(namespace,plan,entries,functions)
+    if "reference_window" in entries:
+        from .sound_reference_native import reference_functions
+        functions.update(reference_functions(namespace,plan,entries))
     if "music_fingerprint_verify" in entries:
         from .music_originality_native import report_functions
         functions.update(report_functions(namespace,entries["music_fingerprint_verify"],plan["sample_rate"]))
@@ -246,20 +251,31 @@ def sound_program(namespace,plan,operations):
                 graph=var("signal_graph"),samples=integer("add",var("output_samples"),get(var("signal_graph"),"/tailSamples")),
                 sampleRate=const(plan["sample_rate"]),sampleOffset=const(0),state=const(None))),"/result"),graph_call)
     inputs={"op":"input","path":""}
+    from .sound_reference_native import selected_references
+    references=var("references")
+    has_reference=compare("eq",length(references),const(1))
+    reference_role=get(inputs,"/referenceRole",None)
+    reference=var("reference")
     captured=record(instruction=get(inputs,"/instruction"),voiceRequested=compare("ne",var("voice_provider"),const(None)))
+    captures=branch(has_reference,merge(captured,record(originalSoundReference=const(True),referenceRole=reference_role)),captured)
     onset=[
+        ("references",selected_references(inputs)),
+        ("reference_admission",require({"op":"or","items":[const("reference_window" in entries),
+            compare("eq",length(references),const(0))]},const(True),"source-conditioned-Sound-profile-required")),
         ("sound_mode",call("sound.mode",get(inputs,"/soundMode",None))),
         ("voice_provider",branch(compare("eq",get(inputs,"/voiceProvider",None),const(None)),get(inputs,"/producer",None),get(inputs,"/voiceProvider"))),
         ("encoded",get(native_invocation(namespace,entries["context"],record(captured_context=branch(compare("eq",var("sound_mode"),const("auto")),
-            captured,merge(captured,record(soundMode=var("sound_mode")))))),"/result")),
+            captures,merge(captures,record(soundMode=var("sound_mode")))))),"/result")),
         *condition_bindings(record(nativeConstruction=get(inputs,"/nativeScore",None))),
         ("native_score",get(inputs,"/nativeScore",None)),
         ("artist_score",branch(compare("eq",var("native_score"),const(None)),const(False),compare("in",const("ticksPerBeat"),keys(get(var("native_score"),"/score"))))),
         ("decoded",branch({"op":"or","items":[compare("eq",var("native_score"),const(None)),var("artist_score")]},
             get(native_invocation(namespace,entries["structure"],record(context_tensor=get(var("encoded"),"/context"),context_mask=get(var("encoded"),"/mask"))),"/result"),const(None))),
-        ("decoded",branch({"op":"or","items":[compare("eq",var("decoded"),const(None)),var("artist_score"),compare("eq",var("sound_mode"),const("auto"))]},
+        ("decoded",branch({"op":"or","items":[compare("eq",var("decoded"),const(None)),var("artist_score")]},
             var("decoded"),merge(var("decoded"),record(values=filter_(get(var("decoded"),"/values"),"candidate",
-                call("sound.mode-matches",get(var("candidate"),"/value"),var("sound_mode"))))))),
+                {"op":"and","items":[call("sound.mode-matches",get(var("candidate"),"/value"),var("sound_mode")),
+                    call("sound.reference-admissible",get(var("candidate"),"/value"),has_reference,reference_role)
+                    if "reference_window" in entries else const(True)]})))))),
         ("selected",branch({"op":"or","items":[compare("eq",var("native_score"),const(None)),var("artist_score")]},
             call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic",False)),
             record(value=get(var("native_score"),"/score"),tokens=const(None),origin=const("direct-independent-native-score")))),
@@ -269,9 +285,13 @@ def sound_program(namespace,plan,operations):
         ("source_bindings",branch(var("artist_score"),get(var("native_score"),"/score/arrangement/sourceOperators",{}),const({}))),
         ("source_bindings",call("sound.source-bindings",var("score"),var("source_bindings"),var("voice_provider"))),
         ("source_bindings",call("processing.roles",var("score"),var("source_bindings"))),
-        ("stems",map_(get(var("score"),"/sources"),"source",call("render_source",var("source"),var("score"),get(var("encoded"),"/context"),get(var("encoded"),"/mask"),get(inputs,"/seed"),var("processing"),var("native_score"),var("source_bindings"),const(None)))),
+        ("reference",branch(has_reference,call("sound.reference-latent",at(references,const(0)),var("score"),reference_role,
+            var("source_bindings"),get(inputs,"/referenceWindow",None)),const(None)) if "reference_window" in entries else const(None)),
+        ("stems",map_(get(var("score"),"/sources"),"source",call("render_source",var("source"),var("score"),get(var("encoded"),"/context"),
+            get(var("encoded"),"/mask"),get(inputs,"/seed"),var("processing"),var("native_score"),var("source_bindings"),
+            branch(compare("eq",get(var("source"),"/id"),get(reference,"/sourceRole",None)),reference,const(None))))),
         ("render_scope",record(context=get(var("encoded"),"/context"),mask=get(var("encoded"),"/mask"),
-            seed=get(inputs,"/seed"),processing=var("processing"),sourceBindings=var("source_bindings"))),
+            seed=get(inputs,"/seed"),processing=var("processing"),sourceBindings=var("source_bindings"),reference=reference)),
         ("mix_edit",const(None)),
     ]
     if plan.get("native_stem_correction"):

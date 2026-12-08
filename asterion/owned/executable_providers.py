@@ -210,7 +210,7 @@ class ExecutableNativeConstructor:
                 defaults["duration"]=profile["duration"]
                 defaults.update(nativeArtwork=None, motionSources=[], outputFormat="apng")
             elif item.derivative=="E05":
-                defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto")
+                defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto",referenceRole=None,referenceWindow=None)
             elif item.derivative=="E06":
                 defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True,deliveryMode="auto",locale=None,pronunciationContext=[])
             elif item.derivative=="E07":
@@ -550,13 +550,21 @@ class ExecutableNativeConstructor:
                     context_descriptor.update(input_name="captured_context",text_only=False,
                         contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                     plan.update(kind="native-score-audio",structure_capacity=profile["token_capacity"],samples=extent[0],sample_rate=spec.sample_rate,
-                        channels=spec.input_channels,master_ceiling=profile["master_ceiling"],maximum_output_samples=profile["maximum_output_samples"],physical_acoustics=physical_acoustics)
+                        channels=spec.input_channels,master_ceiling=profile["master_ceiling"],maximum_output_samples=profile["maximum_output_samples"],
+                        maximum_source_bytes=profile["maximum_source_bytes"],physical_acoustics=physical_acoustics)
                     if physical_acoustics["maximumSamples"]<profile["maximum_output_samples"]:
                         raise OwnedFault("invalid_resource_profile","Physical source and retained tail need their complete admitted native sample extent")
                     native_entries["structure"]=decoder(prefix+"structure",structure_schema(**{**assets["sound_structure_limits"],
                         "physical_acoustics":physical_acoustics,**({"causal_graph":profile["causal_graph"]} if profile.get("causal_graph") is not None else {})}),"structure",profile,native_capacity)
                     native_entries["structure_context"]=tensor(prefix+"score-context","sound.context",{"tokens":[1,profile["token_capacity"]],"native":[1,native_capacity,spec.context_width],"native_mask":[1,1,1,native_capacity]},outputs=["context","mask"])
                     native_entries["flow"]=flow(prefix+"flow",profile,native_capacity+profile["token_capacity"],root=root)
+                    native_entries["source_codec"]=tensor(prefix+"source-audio-context","codec.encode",
+                        {"media":[1,spec.input_channels,*extent]},root=root,outputs=["latent"])
+                    native_entries["flow_source"]=flow(prefix+"flow-continuation",profile,native_capacity+profile["token_capacity"],root=root,source=True)
+                    native_entries["reference_window"]=signal(prefix+"source-window","sound-reference-window",["signal","sampleRate","window"],
+                        nullable=("window",),maximumSamples=profile["source_audio"]["maximumFrames"])
+                    native_entries["reference_pad"]=signal(prefix+"source-pad","sound-reference-pad",["signal","sampleRate","window"],
+                        nullable=("window",),maximumSamples=extent[0],samples=extent[0],channels=spec.input_channels)
                     native_entries["export"]=codec(prefix+"wav","wav",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,bitDepth=24)
                     native_entries["score_tokens"]=prefix+"score-tokens"
                     entries.append({"operation":native_entries["score_tokens"],"entry":"sequence.tokenize","tokenizer":tokenizer,
@@ -680,8 +688,6 @@ class ExecutableNativeConstructor:
                             raise OwnedFault("invalid_resource_profile","Actual acoustic source continuation needs the complete long-form clock")
                         native_entries["long_form"]=decoder(prefix+"long-form",long_form_schema(long_sound,extent[0],plan["causal_graph"],physical_acoustics),"long_form",
                             {**profile,"token_capacity":long_sound["formTokenCapacity"],"decode_policy":long_sound["formDecodePolicy"]},native_capacity)
-                        native_entries["source_codec"]=tensor(prefix+"source-audio-context","codec.encode",{"media":[1,spec.input_channels,*extent]},root="audio",outputs=["latent"])
-                        native_entries["flow_source"]=flow(prefix+"flow-continuation",profile,native_capacity+profile["token_capacity"],root="audio",source=True)
                         native_entries["chunk_export"]=codec(prefix+"retained-float64-wave","wav",layout="NCT",sampleRate=spec.sample_rate,bitDepth=64,sampleFormat="float64")
                         native_entries["block_master"]=signal(prefix+"complete-stream-master","master-blocks",["blocks","references","sampleRate","ceiling"],
                             maximumBlocks=long_sound["maximumBlocks"],maximumSamples=long_sound["maximumSamples"],maximumSources=long_sound["maximumSources"],

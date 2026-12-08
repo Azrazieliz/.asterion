@@ -670,6 +670,30 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     if operation=="measure-vocal-pitch"{return vocal_pitch::measure(program,inputs,budget,cancel);}
     if operation=="correct-vocal-pitch"{return vocal_correction::pitch(program,inputs,budget,cancel);}
     if operation=="decompose-original-sound"{return music_decompose::separate(program,inputs,budget,cancel);}
+    if matches!(operation,"sound-reference-window"|"sound-reference-pad"){
+        let source=Signal::read(&inputs["signal"],budget,cancel)?;
+        let rate=size(&inputs["sampleRate"])?;
+        let window=&inputs["window"];
+        let(start,end)=if window.is_null(){(0,source.samples)}else{(size(&window["startSample"])?,size(&window["endSample"])?)};
+        let extent=end.checked_sub(start).filter(|n|*n>0&&end<=source.samples).ok_or("E_RANGE: exact original Sound sample window")?;
+        if rate==0||extent>size(&program["maximumSamples"])?{return Err("E_LIMIT: admitted original Sound reference duration".into());}
+        let(samples,channels)=if operation=="sound-reference-pad"{(size(&program["samples"])?,size(&program["channels"])?)}else{(extent,source.channels)};
+        if extent>samples||channels==0||source.channels!=channels&&source.channels!=1{
+            return Err("E_INCOMPATIBLE: actual Sound reference must fit the native codec clock and channel topology".into());
+        }
+        let mut output=Signal::zeros(channels,samples,budget)?;
+        for ch in 0..channels{
+            budget.charge(samples as u64,cancel)?;
+            let input_ch=if source.channels==1{0}else{ch};
+            output.values[ch*samples..ch*samples+extent].copy_from_slice(&source.values[input_ch*source.samples+start..input_ch*source.samples+end]);
+        }
+        let signal=output.output(budget)?;output.release(budget);drop(output);
+        let source_channels=source.channels;source.release(budget);drop(source);
+        return Ok(json!({"signal":signal,"sampleRate":rate,"clock":{"samples":samples,"rate":rate},"state":null,
+            "measurement":{"startSample":start,"endSample":end,"lengthSamples":extent,"codecSamples":samples,
+                "sourceChannels":source_channels,"outputChannels":channels,"zeroPadding":samples-extent,
+                "clock":"explicit relative decoded-source sample clock"}}));
+    }
     if operation=="graph-block"{return causal_graph::execute(program,inputs,budget,cancel);}
     if operation=="master-blocks"{return blocks::master(program,inputs,budget,cancel);}
     if operation=="music-fingerprint-observe"{return music_fingerprint::observe(program,inputs,budget,cancel);}
@@ -716,4 +740,25 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     };
     let value=output.output(budget)?;Ok(json!({"signal":value,"sampleRate":rate,"clock":{"start":{"numerator":0,"denominator":1},"samples":output.samples,"rate":rate},
         "state":state,"measurement":measurement}))
+}
+
+#[cfg(test)]
+mod future_sound_reference{
+    use super::*;
+    #[test]
+    fn exact_original_window_is_selected_before_mono_replication_and_padding()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,100_000);
+        let input=json!({"signal":{"shape":[1,1,6],"values":[0.0,0.2,-0.5,0.75,0.1,0.3]},
+            "sampleRate":16000,"window":{"startSample":1,"endSample":4}});
+        let select=json!({"schema":"asterion.signal/1","numericPolicy":"strict-reference-v1","operation":"sound-reference-window","maximumSamples":6});
+        let selected=execute(&select,&input,&mut budget,&cancel)?;
+        let pad=json!({"schema":"asterion.signal/1","numericPolicy":"strict-reference-v1","operation":"sound-reference-pad",
+            "maximumSamples":4,"samples":4,"channels":2});
+        let actual=execute(&pad,&json!({"signal":selected["signal"],"sampleRate":16000,"window":null}),&mut budget,&cancel)?;
+        assert_eq!(actual["signal"]["shape"],json!([1,2,4]));
+        assert_eq!(actual["signal"]["values"],json!([0.2,-0.5,0.75,0.0,0.2,-0.5,0.75,0.0]));
+        assert_eq!(actual["measurement"]["zeroPadding"],1);
+        Ok(())
+    }
 }
