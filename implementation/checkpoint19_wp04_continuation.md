@@ -1974,13 +1974,25 @@ continuation. No other branch is merged or changed.
   arbitrary protected retessellation remains fail-closed. Future
   fixtures were not executed.
 
+- The E04 independent manifold force observer now derives unilateral
+  compression-only and bilateral compliant normal forces from the actual
+  retained gap and compliance, never from XPBD multipliers. It supports
+  admitted nonlinear coordinate gaps with directed partials over the same
+  retained trajectory, sparse coordinate support, a coupled fixed kinetic
+  metric, concurrent rigid duals, and eligible fixed affine Coulomb
+  tangents. Load evidence does not authorize geometric contact or remove
+  any swept-pair check. Velocity-dependent rest laws, generally moving
+  tangent frames, discontinuity impulses and arbitrary changing contact
+  networks remain outside this result. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
   `native/src/owned_mechanics_continuous.rs` independently verify supported
   swept contacts, solids and constraints. General rotating/deforming grazing,
-  changing-gap thick manifolds, nonlinear friction/load laws and uncovered
-  anatomical joint profiles remain. Newton probes, outer force iterations and
+  changing-gap thick manifolds, general moving-frame/nonlinear friction
+  (admitted nonlinear compliant normal loads are covered separately), and
+  uncovered anatomical joint profiles remain. Newton probes, outer force iterations and
   XPBD sweeps now journal actual progress; interruption inside one dense
   factorization, projection or independent swept-proof subcell remains.
 - E03: `native/src/owned_surface_convex_trim.rs` and

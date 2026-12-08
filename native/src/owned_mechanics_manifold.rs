@@ -1,8 +1,9 @@
-//! Independent continuous reactions for actual affine contact
-//! manifolds and constant coupled kinetic metrics. No solver multiplier
+//! Independent continuous reactions for rigid affine contact manifolds
+//! and admitted nonlinear compliant metric gaps with constant coupled
+//! kinetic metrics. No solver multiplier
 //! is used, and this result cannot authorize a geometric contact pair.
 use super::{bounds,residual,Status};
-use super::super::{bytes,continuous::{bernstein_cell,Path},interval::{evaluate,sqrt_range,Range,State},optional,real,size,Budget,Result,Value};
+use super::super::{bytes,continuous::{bernstein_cell,Path},interval::{evaluate,evaluate_with_coordinate_partial,sqrt_range,Range,State},optional,real,size,Budget,Result,Value};
 use crate::native_geometry::exact_affine_enclosure;
 use serde_json::json;
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
@@ -12,7 +13,7 @@ fn zero(x:Range)->bool{x.defined&&x.low==0.&&x.high==0.}
 fn unresolved(reason:&str,b:&mut Budget)->Result<Option<Value>>{
     b.reserve(1024)?;
     Ok(Some(json!({"state":"unresolved","reason":reason,
-         "scope":"fixed-gradient affine contact manifold, including prescribed plane motion, and constant finite Cartesian metric only"})))
+         "scope":"fixed rigid manifold, admitted compliant metric gaps, constant finite Cartesian metric"})))
 }
 fn literal(v:&Value)->Result<Option<f64>>{
     if v.is_number(){Ok(Some(real(v)?))}
@@ -123,12 +124,64 @@ pub(in crate::owned_mechanics) fn predicate(value:&Value,path:&Path<'_>,start:f6
     Ok(Some(move|u|form.range(u)))
 }
 struct Tangent{affine:[Affine;2],path:[AffinePath;2],coefficient:f64,basis_error:f64}
-struct ForceLaw<'a>{id:&'a str,affine:Affine,path:AffinePath,unilateral:bool,tangent:Option<Tangent>}
+enum Normal<'a>{Affine(Affine,AffinePath),Nonlinear{expression:&'a Value,coordinates:Vec<usize>}}
+struct ForceLaw<'a>{id:&'a str,normal:Normal<'a>,compliance:f64,unilateral:bool,tangent:Option<Tangent>}
+impl ForceLaw<'_>{
+    fn gap(&self,u:Range,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        match &self.normal{Normal::Affine(_,path)=>Ok(path.range(u)),Normal::Nonlinear{expression,..}=>evaluate(expression,state,program,b,c)}
+    }
+    fn partial(&self,i:usize,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        match &self.normal{Normal::Affine(affine,_)=>Ok(exact(affine.coefficients[i])),
+            Normal::Nonlinear{expression,coordinates}=>{
+                if coordinates.binary_search(&i).is_err(){Ok(exact(0.))}
+                else{Ok(evaluate_with_coordinate_partial(expression,state,i,program,b,c)?.1)}
+            }}
+    }
+}
+/// A velocity-dependent XPBD position projection is not a continuous
+/// metric elastic potential. Do not silently reinterpret its derivative.
+fn compliant_support(e:&Value,n:usize,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<usize>>>{
+    struct Read{nodes:usize,limits:[usize;2],present:Vec<bool>}
+    impl Read{
+        fn walk(&mut self,e:&Value,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+            b.charge(2,c)?;
+            self.nodes=self.nodes.checked_add(1).ok_or("E_LIMIT: compliant source expression nodes")?;
+            if depth>self.limits[0]||self.nodes>self.limits[1]{return Err("E_BUDGET: admitted compliant source expression".into());}
+            match e["op"].as_str(){
+                Some("velocity")=>return Ok(false),
+                Some("coordinate")=>{
+                    let i=size(&e["index"])?;
+                    *self.present.get_mut(i).ok_or("E_BINDING: compliant partial outside actual coordinate domain")?=true;
+                    return Ok(true);
+                }
+                _=>{}
+            }
+            if let Some(args)=e["args"].as_array(){
+                for value in args{if !self.walk(value,depth+1,b,c)?{return Ok(false);}}
+            }
+            Ok(true)
+        }
+    }
+    let bytes_flags=bytes(n,std::mem::size_of::<bool>())?;
+    b.reserve(bytes_flags)?;
+    let mut read=Read{nodes:0,limits:[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?],present:vec![false;n]};
+    let accepted=read.walk(e,0,b,c)?;
+    let support=if accepted{
+        let extent=read.present.iter().filter(|v|**v).count();
+        b.reserve(bytes(extent,std::mem::size_of::<usize>())?)?;
+        let mut coordinates=Vec::new();coordinates.try_reserve_exact(extent)?;
+        for (i,present) in read.present.iter().copied().enumerate(){b.charge(1,c)?;if present{coordinates.push(i);}}
+        // A purely prescribed rest value cannot exert a generalized force.
+        if coordinates.is_empty(){None}else{Some(coordinates)}
+    }else{None};
+    drop(read);b.release(bytes_flags);Ok(support)
+}
 #[derive(Clone,Copy)]struct Axis{law:usize,tangent:Option<usize>}
 fn axis_coefficients<'a>(laws:&'a[ForceLaw<'_>],axis:Axis)->Result<&'a[f64]>{
     let law=&laws[axis.law];
     if let Some(i)=axis.tangent{Ok(&law.tangent.as_ref().ok_or("E_INVARIANT: actual friction channel has no tangent authority")?.affine[i].coefficients)}
-    else{Ok(&law.affine.coefficients)}
+    else if let Normal::Affine(affine,_)=&law.normal{Ok(&affine.coefficients)}
+    else{Err("E_INVARIANT: nonlinear compliant normal cannot be an unconstrained rigid dual direction".into())}
 }
 struct Factor{n:usize,lower:Vec<Range>,diagonal:Vec<Range>}
 impl Factor{
@@ -233,7 +286,9 @@ fn verify_coulomb(tangent:&Tangent,normal:Range,reaction:[Range;2],u:Range,toler
     b:&mut Budget,c:&AtomicBool)->Result<(Status,&'static str)>{
     b.charge(96,c)?;
     let [x,y]=tangent.path.each_ref().map(|p|p.speed(u));
-    let radius=normal.mul(exact(tangent.coefficient));
+    let raw=normal.mul(exact(tangent.coefficient));
+    let radius=if raw.defined&&normal.low>=0.{Range::interval(raw.low.max(0.),raw.high.max(0.))}else{raw};
+    if zero(radius)&&reaction.into_iter().all(zero){return Ok((Status::Bound,"zero-reaction"));}
     if !radius.defined||radius.low<0.{return Ok((Status::Unknown,"unresolved"));}
     if zero(x)&&zero(y){
         let required=reaction[0].square().add(reaction[1].square());
@@ -253,11 +308,14 @@ impl Problem<'_,'_>{
     fn evaluate(&self,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Local>{
         let n=self.path.previous.len();
         b.reserve(bytes(n.checked_add(self.laws.len()).ok_or("E_LIMIT: local force vectors")?,192)?)?;
+        let coordinate=|i|self.path.value(i,u,false);let velocity=|i|self.path.value(i,u,true);
+        let state=State{coordinate:&coordinate,velocity:&velocity,time:Some(exact(self.time).add(u.mul(exact(self.path.dt))))};
         let mut gaps=Vec::new();gaps.try_reserve_exact(self.laws.len())?;
         let mut possible=true;
         for law in &self.laws{
             b.charge(8,c)?;
-            let range=law.path.range(u);gaps.push(range);
+            let range=law.gap(u,&state,program,b,c)?;gaps.push(range);
+            if law.compliance>0.{possible&=range.defined;continue;}
             if range.defined&&(range.high<0.||!law.unilateral&&range.low>0.){
                 return Ok(Local::early(Status::Violating,gaps));
             }
@@ -270,8 +328,6 @@ impl Problem<'_,'_>{
             acceleration.push(self.path.acceleration(i,u)?.add(exact(self.damping).mul(self.path.value(i,u,true)?)));
         }
         let Some(mut remaining)=self.metric.mathematical_mass(&acceleration,b,c)?else{return Ok(Local::early(Status::Unknown,gaps));};
-        let coordinate=|i|self.path.value(i,u,false);let velocity=|i|self.path.value(i,u,true);
-        let state=State{coordinate:&coordinate,velocity:&velocity,time:Some(exact(self.time).add(u.mul(exact(self.path.dt))))};
         for (i,r) in remaining.iter_mut().enumerate(){
             b.charge(6,c)?;
             let ext=exact(self.external.map(|rows|real(&rows[i])).transpose()?.unwrap_or(0.));
@@ -279,12 +335,42 @@ impl Problem<'_,'_>{
             *r=r.sub(ext);
         }
         let mut loads=vec![exact(0.);self.laws.len()];
+        for (i,law) in self.laws.iter().enumerate().filter(|(_,v)|v.compliance>0.){
+            b.charge(12,c)?;
+            // XPBD equilibrium: C + alpha * lambda / dt^2 = 0;
+            // the independent continuous dual is lambda/dt^2. The normal
+            // law is a unique dimensional load, not a free least-squares
+            // coefficient. Unilateral compression cannot pull a body.
+            let gap=gaps[i];
+            let numerator=gap.neg();
+            let numerator=if law.unilateral{Range::interval(numerator.low.max(0.),numerator.high.max(0.))}
+                else{numerator};
+            let load=numerator.div(exact(law.compliance));
+            let load=if load.defined&&law.unilateral{Range::interval(load.low.max(0.),load.high.max(0.))}else{load};
+            if !load.defined{return Ok(Local::early(Status::Unknown,gaps));}
+            loads[i]=load;
+            if zero(load){continue;}
+            for (j,r) in remaining.iter_mut().enumerate(){
+                b.charge(4,c)?;
+                let direction=law.partial(j,&state,program,b,c)?;
+                if !direction.defined{return Ok(Local::early(Status::Unknown,gaps));}
+                *r=r.sub(load.mul(direction));
+            }
+        }
         let mut tangent=self.laws.iter().map(|v|v.tangent.as_ref().map(|_|[exact(0.);2])).collect::<Vec<_>>();
         let mut friction_state=self.laws.iter().map(|v|v.tangent.as_ref().map(|_|"zero-reaction")).collect::<Vec<_>>();
         if remaining.iter().all(|&v|residual(v,self.tolerance)==Status::Bound){
-            return Ok(Local{state:Status::Bound,gaps,loads:Some(loads),tangent:Some(tangent),friction_state:Some(friction_state),residuals:Some(remaining)});
+            let mut admissible=true;
+            for (i,law) in self.laws.iter().enumerate(){
+                if let Some(model)=&law.tangent{
+                    let (status,name)=verify_coulomb(model,loads[i],[exact(0.);2],u,self.tolerance,b,c)?;
+                    admissible&=status==Status::Bound;friction_state[i]=Some(name);
+                }
+            }
+            if admissible{return Ok(Local{state:Status::Bound,gaps,loads:Some(loads),tangent:Some(tangent),
+                friction_state:Some(friction_state),residuals:Some(remaining)});}
         }
-        if !self.active.is_empty(){
+        if !self.directions.is_empty(){
             let Some(dual)=&self.dual else{return Ok(Local::early(Status::Unknown,gaps));};
             let mut rhs=Vec::new();rhs.try_reserve_exact(self.directions.len())?;
             for &axis in &self.directions{rhs.push(oriented_dot(axis_coefficients(&self.laws,axis)?,&remaining,b,c)?);}
@@ -316,8 +402,8 @@ impl Problem<'_,'_>{
                 if residual(r,self.tolerance)!=Status::Bound{balance=Status::Unknown;}
             }
             let mut friction=Status::Bound;
-            for &i in &self.active{
-                if let (Some(model),Some(reaction))=(&self.laws[i].tangent,tangent[i]){
+            for (i,law) in self.laws.iter().enumerate(){
+                if let (Some(model),Some(reaction))=(&law.tangent,tangent[i]){
                     let (status,name)=verify_coulomb(model,loads[i],reaction,u,self.tolerance,b,c)?;
                     friction=friction.merge(status);friction_state[i]=Some(name);
                 }
@@ -326,7 +412,14 @@ impl Problem<'_,'_>{
                 friction_state:Some(friction_state),residuals:Some(remaining)});
         }
         let balance=remaining.iter().fold(Status::Bound,|old,&r|old.merge(residual(r,self.tolerance)));
-        Ok(Local{state:balance,gaps,loads:Some(loads),tangent:Some(tangent),friction_state:Some(friction_state),residuals:Some(remaining)})
+        let mut friction=Status::Bound;
+        for (i,law) in self.laws.iter().enumerate(){
+            if let Some(model)=&law.tangent{
+                let (status,name)=verify_coulomb(model,loads[i],[exact(0.);2],u,self.tolerance,b,c)?;
+                friction=friction.merge(status);friction_state[i]=Some(name);
+            }
+        }
+        Ok(Local{state:balance.merge(friction),gaps,loads:Some(loads),tangent:Some(tangent),friction_state:Some(friction_state),residuals:Some(remaining)})
     }
 }
 pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
@@ -367,15 +460,20 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
         for source in constraints{
             let unilateral=match source["kind"].as_str(){Some("nonnegative")=>true,Some("equal")=>false,
                 _=>return Err("E_TYPE: actual unilateral or bilateral manifold relation".into())};
-            if source["unit"]!="m"||real(&source["compliance"])?!=0.{
-                return unresolved("compliant-or-nonmetric-load-needs-its-own-proof",b);
+            let compliance=real(&source["compliance"])?;
+            if source["unit"]!="m"||compliance<0.{
+                return unresolved("unadmitted-compliant-or-nonmetric-load",b);
             }
             let id=source["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual manifold relation identity")?;
             if !ids.insert(id){return Err("E_SCOPE: distinct load-bearing constraint identities".into());}
-            let Some(affine)=Affine::read(&source["expression"],n,program,b,c)?else{
-                return unresolved("actual-constrained-coordinate-law-not-proved-affine",b);
-            };
-            let gap=affine.path(path,time,b,c)?;
+            let normal=if let Some(affine)=Affine::read(&source["expression"],n,program,b,c)?{
+                let gap=affine.path(path,time,b,c)?;Normal::Affine(affine,gap)
+            }else if compliance>0.{
+                let Some(coordinates)=compliant_support(&source["expression"],n,program,b,c)?else{
+                    return unresolved("compliance-needs-actual-coordinate-support-without-velocity-dependence",b);
+                };
+                Normal::Nonlinear{expression:&source["expression"],coordinates}
+            }else{return unresolved("rigid-coordinate-law-not-proved-affine",b);};
             let tangent=if optional(source,"friction").is_some(){
                 let Some(([first,second],coefficient,basis_error))=super::super::friction::fixed_affine_friction_frame(source,program,b,c)?else{
                     return unresolved("actual-friction-frame-not-independently-fixed-affine-and-orthonormal",b);
@@ -386,12 +484,13 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
                 let curves=[a.path(path,time,b,c)?,z.path(path,time,b,c)?];
                 Some(Tangent{affine:[a,z],path:curves,coefficient,basis_error})
             }else{None};
-            if gap.always_zero(){
-                let law=laws.len();active.push(law);
-                directions.push(Axis{law,tangent:None});
-                if tangent.is_some(){directions.extend([Axis{law,tangent:Some(0)},Axis{law,tangent:Some(1)}]);}
+            let law=laws.len();
+            let rigid_active=compliance==0.&&matches!(&normal,Normal::Affine(_,gap) if gap.always_zero());
+            if rigid_active{active.push(law);directions.push(Axis{law,tangent:None});}
+            if tangent.is_some()&&(rigid_active||compliance>0.){
+                directions.extend([Axis{law,tangent:Some(0)},Axis{law,tangent:Some(1)}]);
             }
-            laws.push(ForceLaw{id,affine,path:gap,unilateral,tangent});
+            laws.push(ForceLaw{id,normal,compliance,unilateral,tangent});
         }
         let dual=if directions.is_empty(){None}else{gram(&laws,&directions,b,c)?};
         let problem=Problem{path,time,metric,laws,active,directions,dual,damping,external,laws_external,tolerance};
@@ -399,7 +498,13 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
         let mut rows=Vec::new();let mut visited=0usize;let mut edge=0.;
         let mut overall=Status::Bound;
         let identifiers=problem.laws.iter().map(|r|r.id).collect::<Vec<_>>();
-        let translating_planes=problem.laws.iter().filter(|v|v.affine.time_rate!=0.).map(|r|r.id).collect::<Vec<_>>();
+        let translating_planes=problem.laws.iter().filter(|r|matches!(&r.normal,Normal::Affine(a,_) if a.time_rate!=0.))
+            .map(|r|r.id).collect::<Vec<_>>();
+        let compliant_rows=problem.laws.iter().filter(|r|r.compliance>0.).map(|r|
+            json!({"constraint":r.id,"complianceMetresPerNewton":r.compliance,
+                "mode":if r.unilateral{"compression-only"}else{"bilateral"},
+                "gapGradient":if matches!(&r.normal,Normal::Affine(..)){"exact-affine"}else{"independent-directed-coordinate-partials"}}))
+            .collect::<Vec<_>>();
         let frames=problem.laws.iter().filter_map(|r|r.tangent.as_ref().map(|frame|
             json!({"constraint":r.id,"coefficient":frame.coefficient,"directedBasisErrorUpper":frame.basis_error}))).collect::<Vec<_>>();
         while let Some((left,right,level))=queue.pop(){
@@ -431,9 +536,10 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
         if edge!=1.{return Err("E_INVARIANT: actual full manifold clock partition".into());}
         Ok(Some(json!({"state":overall.text(),"coverageComplete":true,"constraintIds":identifiers,"certifiedExactActiveRows":problem.active,
              "intervals":rows,"prescribedTranslatingPlaneRows":translating_planes,
-            "method":"directed constant metric and time-affine gap complementarity with independently recovered coupled dual force",
+            "method":"directed constant metric with independently recovered rigid duals and gap-derived compliant loads",
             "absoluteToleranceNewtons":tolerance,"solverMultipliersUsed":false,"geometryAuthority":false,
-            "frictionFrames":frames,"fixedAffineCoulombProved":overall==Status::Bound&&!frames.is_empty(),"compliantLoadProved":false})))
+            "frictionFrames":frames,"fixedAffineCoulombProved":overall==Status::Bound&&!frames.is_empty(),
+            "compliantLoadProved":overall==Status::Bound&&!compliant_rows.is_empty(),"compliantRows":compliant_rows})))
     })();
     b.live_bytes=baseline;
     if let Ok(Some(value))=&result{let amount=super::super::held(value,b,c)?;b.reserve(amount)?;}
@@ -472,6 +578,52 @@ mod tests{
             assert!(lo<=wanted&&hi>=wanted&&hi-lo<1e-8);
         }
     }
+    #[test]
+    fn observes_nonlinear_compression_from_actual_gap_and_gradient_without_solver_multipliers(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);let (program,mut inputs)=data();
+        let x=json!({"op":"coordinate","index":0});
+        inputs["constraints"]=json!([
+            {"id":"nonlinear-compression","kind":"nonnegative","unit":"m","compliance":0.25,"residualScale":1.,
+             "expression":{"op":"sub","args":[{"op":"mul","args":[x,x]},1.]}},
+            {"id":"rigid-supported","kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,
+             "expression":{"op":"coordinate","index":1}}
+        ]);
+        inputs["forces"]=json!([-3.,-2.,0.]);
+        inputs["state"]["multipliers"]=json!([999.,888.]);
+        let at=[0.5,0.,0.];let still=[0.;3];
+        let observe=|inputs:&Value,b:&mut Budget|super::super::super::continuous::verify(&program,inputs,&at,&still,&at,&still,b,&c);
+        let receipt=observe(&inputs,&mut b).unwrap();
+        let proof=&receipt["continuousManifoldForceBalance"];
+        assert_eq!(receipt["state"],"proved");
+        assert_eq!(proof["compliantLoadProved"],true);
+        assert_eq!(proof["solverMultipliersUsed"],false);
+        assert_eq!(proof["geometryAuthority"],false);
+        assert_eq!(proof["certifiedExactActiveRows"],json!([1]));
+        let measured=proof["intervals"][0]["dualCoefficientsNewtons"][0].as_array().unwrap();
+        assert!(measured[0].as_f64().unwrap()<=3.&&measured[1].as_f64().unwrap()>=3.);
+        inputs["forces"][0]=json!(-2.);
+        assert_ne!(observe(&inputs,&mut b).unwrap()["state"],"proved");
+        inputs["constraints"][0]["expression"]=json!({"op":"velocity","index":0});
+        assert_ne!(observe(&inputs,&mut b).unwrap()["state"],"proved");
+    }
+
+    #[test]
+    fn unilateral_compliance_detaches_without_pulling_and_bilateral_keeps_the_rest_load(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);let (program,mut inputs)=data();
+        inputs["constraints"]=json!([{"id":"signed-rest-gap","kind":"nonnegative","unit":"m","compliance":0.25,"residualScale":1.,
+            "expression":{"op":"coordinate","index":0}}]);
+        inputs["forces"]=json!([0.,0.,0.]);
+        let at=[0.5,0.,0.];let v=[0.;3];
+        let run=|inputs:&Value,b:&mut Budget|super::super::super::continuous::verify(&program,inputs,&at,&v,&at,&v,b,&c).unwrap();
+        let detached=run(&inputs,&mut b);
+        assert_eq!(detached["state"],"proved");
+        assert_eq!(detached["continuousManifoldForceBalance"]["intervals"][0]["dualCoefficientsNewtons"],json!([[0.,0.]]));
+        inputs["constraints"][0]["kind"]=json!("equal");
+        assert_ne!(run(&inputs,&mut b)["state"],"proved");
+        inputs["forces"][0]=json!(2.);
+        assert_eq!(run(&inputs,&mut b)["state"],"proved");
+    }
+
     #[test]
     fn actual_translating_oblique_support_uses_the_retained_clock_not_a_static_gap(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);let (program,mut inputs)=data();
@@ -518,6 +670,18 @@ mod tests{
         inputs["forces"][2]=json!(-5.);
         let reverse=super::super::super::continuous::verify(&program,&inputs,&origin,&travel,&travel,&travel,&mut b,&c).unwrap();
         assert_ne!(reverse["continuousManifoldForceBalance"]["state"],"proved");
+
+        // A certified compressed normal retains its deterministic load,
+        // while the actual tangential slip independently defines traction.
+        inputs["constraints"][0]["compliance"]=json!(0.1);
+        inputs["forces"]=json!([-6.,-8.,5.]);
+        let start=[-0.6,-0.8,0.];let end=[-0.6,-0.8,1.];
+        let compliant=super::super::super::continuous::verify(&program,&inputs,&start,&travel,&end,&travel,&mut b,&c).unwrap();
+        let forces=&compliant["continuousManifoldForceBalance"];
+        assert_eq!(forces["compliantLoadProved"],true);
+        assert_eq!(forces["frictionFrames"].as_array().unwrap().len(),1);
+        assert_eq!(forces["intervals"][0]["frictionState"],json!(["slide-opposes-actual-slip"]));
+        assert_eq!(forces["geometryAuthority"],false);
     }
 
     #[test]

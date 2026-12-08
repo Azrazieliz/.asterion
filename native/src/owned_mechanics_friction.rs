@@ -198,7 +198,7 @@ fn verify_bound_geometry(law:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)
 pub(super) fn fixed_affine_friction_frame<'a>(constraint:&'a Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<([&'a Value;2],f64,f64)>>{
     use super::interval::Range;
     let Some(law)=super::optional(constraint,"friction")else{return Ok(None);};
-    if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?!=0.
+    if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?<0.
         ||law["unit"]!="m"||law["basis"]!="orthonormal-material-displacement"||real(&law["compliance"])?!=0.
         ||law.get("frame").is_none_or(|v|v.as_str().is_none_or(str::is_empty)&&v.as_object().is_none_or(serde_json::Map::is_empty)){
         return Ok(None);

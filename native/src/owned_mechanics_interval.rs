@@ -189,7 +189,17 @@ fn sinc_squared_rate(x:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
 // require a derivative; unsupported/singular derivatives stay undefined.
 pub(super) fn evaluate_with_rate(e:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
-    fn walk(e:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,depth:usize,nodes:&mut usize,
+    evaluate_direction(e,state,acceleration,None,program,b,c)
+}
+/// Partial derivative of the same directed expression, with the
+/// independent time and all other coordinates and velocities held fixed.
+pub(super) fn evaluate_with_coordinate_partial(e:&Value,state:&State<'_>,coordinate:usize,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
+    evaluate_direction(e,state,&|_|Ok(Range::exact(0.)),Some(coordinate),program,b,c)
+}
+fn evaluate_direction(e:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,seed:Option<usize>,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
+    fn walk(e:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,seed:Option<usize>,depth:usize,nodes:&mut usize,
         limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
         b.charge(8,c)?;
         *nodes=nodes.checked_add(1).ok_or("E_LIMIT: actual derivative source size")?;
@@ -199,9 +209,11 @@ pub(super) fn evaluate_with_rate(e:&Value,state:&State<'_>,acceleration:&dyn Fn(
         let op=e["op"].as_str().ok_or("E_TYPE: actual derivative opcode")?;
         match op{
             "constant"=>return Ok((Range::exact(real(&e["value"])?),zero)),
-            "coordinate"=>{b.charge(288,c)?;let i=size(&e["index"])?;return Ok(((state.coordinate)(i)?,(state.velocity)(i)?));}
-            "velocity"=>{b.charge(288,c)?;let i=size(&e["index"])?;return Ok(((state.velocity)(i)?,acceleration(i)?));}
-            "time"=>return Ok((state.time.ok_or("E_TYPE: actual time-dependent derivative needs its exact clock")?,Range::exact(1.))),
+            "coordinate"=>{b.charge(288,c)?;let i=size(&e["index"])?;
+                let rate=if let Some(seed)=seed{Range::exact(f64::from(u8::from(seed==i)))}else{(state.velocity)(i)?};
+                return Ok(((state.coordinate)(i)?,rate));}
+            "velocity"=>{b.charge(288,c)?;let i=size(&e["index"])?;return Ok(((state.velocity)(i)?,if seed.is_some(){zero}else{acceleration(i)?}));}
+            "time"=>return Ok((state.time.ok_or("E_TYPE: actual time-dependent derivative needs its exact clock")?,if seed.is_some(){zero}else{Range::exact(1.)})),
             _=>{}
         }
         let source=e["args"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual derivative operands")?;
@@ -209,7 +221,7 @@ pub(super) fn evaluate_with_rate(e:&Value,state:&State<'_>,acceleration:&dyn Fn(
         b.reserve(storage)?;
         let result=(||->Result<_>{
             let mut rows=Vec::new();rows.try_reserve_exact(source.len())?;
-            for child in source{rows.push(walk(child,state,acceleration,depth+1,nodes,limits,b,c)?);}
+            for child in source{rows.push(walk(child,state,acceleration,seed,depth+1,nodes,limits,b,c)?);}
             let one=||->Result<(Range,Range)>{if let [value]=rows.as_slice(){Ok(*value)}else{Err("E_TYPE: actual unary derivative arity".into())}};
             let two=||->Result<((Range,Range),(Range,Range))>{if let [a,z]=rows.as_slice(){Ok((*a,*z))}else{Err("E_TYPE: actual binary derivative arity".into())}};
             Ok(match op{
@@ -259,5 +271,5 @@ pub(super) fn evaluate_with_rate(e:&Value,state:&State<'_>,acceleration:&dyn Fn(
         b.release(storage);result
     }
     let mut nodes=0;
-    walk(e,state,acceleration,0,&mut nodes,[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?],b,c)
+    walk(e,state,acceleration,seed,0,&mut nodes,[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?],b,c)
 }

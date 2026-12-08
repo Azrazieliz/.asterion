@@ -169,7 +169,10 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     all_proved&=friction.as_ref().is_none_or(|value|value["state"]=="proved");any_violating|=friction.as_ref().is_some_and(|value|value["state"]=="violating");
     let units=copy(&inputs["coordinateUnits"],b,c)?;let source_clock=inputs.get("clock").map(|value|copy(value,b,c)).transpose()?;
     let mut result=json!({"schema":"asterion.mechanical-continuous-verification/1","numericPolicy":"outward-interval-binary64-series-v1","coordinateEnclosure":"retained curve with directed Bernstein subcell controls",
-        "expressionSemantics":"real-functions-over-exact-binary64-literals","scope":"all-zero-compliance-input-constraints","geometryCoverage":if geometry.is_some(){"complete-bound-triangle-pairs; source-enumeration-check-required"}else{"requires-independent-complete-surface-and-contact-set-binding"},
+        "expressionSemantics":"real-functions-over-exact-binary64-literals",
+        "scope":if reactions.as_ref().is_some_and(|row|row["compliantLoadProved"]==true){
+            "zero-compliance-hard-constraints-and-independently-observed-compliant-force-balance"
+        }else{"all-zero-compliance-input-constraints"},"geometryCoverage":if geometry.is_some(){"complete-bound-triangle-pairs; source-enumeration-check-required"}else{"requires-independent-complete-surface-and-contact-set-binding"},
         "path":{"kind":if cubic{"cubic-hermite-coordinate"}else{"linear-coordinate"},"parameter":[0.,1.],"startTime":start,"dt":dt,
             "startCoordinates":previous,"endCoordinates":current,"startVelocity":previous_velocity,"endVelocity":current_velocity,
             "velocitySemantics":"derivative-of-the-same-retained-coordinate-path"},
