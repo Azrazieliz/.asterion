@@ -385,7 +385,7 @@ class ExecutableNativeConstructor:
                                     "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,
                                     "multiple":True,"required":False}],
                                 "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
-                                    "maximum":window_policy["maximumFrames"],"default":extent[0]}],
+                                    "maximum":window_policy["maximumFrames"],"default":extent[0]},playback_control()],
                                 "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         from .artwork_motion_native import artwork_schema
                         artwork=profile["artwork"]

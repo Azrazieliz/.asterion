@@ -423,8 +423,11 @@ continuation. No other branch is merged or changed.
   raster samples, and checks all selected sources before APNG publication.
   Terminal inspection is not an output frame; inferred endpoint pixels retain
   their uncertainty. Added a deferred global-pose/local-completion regression.
-  Initial planar mechanics are still admitted as a single bounded solve and
-  temporal correction, authored looping and acquisition qualification remain open.
+  Selected Motion can repeat across windows only if all source obligations
+  pass and actual exact end positions, velocities and known unaffected raster
+  samples match the initial state. APNG encoding receives the actual observed
+  play count. Standalone inferred loops, incremental planar mechanics and
+  temporal correction across long windows remain open.
 
 - K01 plate fitting can now observe actual internal opaque pigment boundaries:
   opt-in registered sRGB probes derive their own linear-light endmembers,
@@ -444,7 +447,7 @@ continuation. No other branch is merged or changed.
   completion beyond isolated charts/patches; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
 - E03/E04: scoped topology/material changes, Motion-bound planar kinematic
-  correction, independent long-loop synthesis, incremental global planar
+  correction, independent standalone long-loop synthesis, incremental global planar
   solve, and checkpointing during generated spatial recovery/periodic shooting
   remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04
