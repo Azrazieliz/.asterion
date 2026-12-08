@@ -6,7 +6,7 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_semantic_regions.rs"]mod semantic_regions;
-use semantic_regions::{Collector,Observation,PixelVotes};
+use semantic_regions::{Collector,Locator,Observation,PixelVotes};
 #[path="owned_character_texture.rs"]mod texture;
 #[path="owned_character_depth_observation.rs"]mod depth_observation;
 pub(super) fn verify_registered_depth(views:&[View<'_>],vertices:&[Point],triangles:&[[usize;3]],near:f64,policy:&Value,
@@ -171,6 +171,16 @@ fn trace(projected:&[Projected],triangles:&[[usize;3]],sign:i8,rows:&mut BTreeMa
     Ok(())
 }
 
+fn semantic_locator(hit:Hit,pixel:[usize;2],measured:[f64;2])->Option<Locator>{
+    if hit.barycentric.iter().any(|w|!w.finite()){return None;}
+    let bounds=hit.barycentric.map(|v|[v.lo.max(0.),v.hi.min(1.)]);
+    if bounds.iter().any(|v|v[0]>v[1]){return None;}
+    let center=bounds.map(|v|v[0]*0.5+v[1]*0.5);let last=1.-center[0]-center[1];
+    let center=[center[0],center[1],last];
+    let inside=(0..3).all(|k|(bounds[k][0]..=bounds[k][1]).contains(&center[k]));
+    Some(Locator{pixel,barycentric:inside.then_some(center),bounds,
+        shell_depth:[hit.axial.lo,hit.axial.hi],observed_depth:measured})
+}
 fn texture_sample(hit:Hit,rgb:Point)->Option<texture::Sample>{
     if hit.barycentric.iter().any(|w|!w.finite()||w.lo<0.||w.hi>1.){return None;}
     let mut weights=hit.barycentric.map(|v|v.lo*0.5+v.hi*0.5);
@@ -299,7 +309,7 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
         let mut votes=PixelVotes::new();
         let mut texels=BTreeMap::new();let mut pending_texels=0usize;
         let mut accepted=0usize;
-        for pixel in rows.values().flat_map(|v|v.iter()){
+        for (&y,row) in &rows{for pixel in row{
             b.charge(32,c)?;
             let Some(hit)=pixel.nearest else{continue;};
             let measured=Interval::exact(pixel.depth[0]).sub(Interval::exact(settings.registration));
@@ -317,8 +327,10 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
                     }
                 }
             }
-            if let Some(observation)=pixel.semantic{votes.add(hit.face,observation,hit.coverage,b,c)?;}
-        }
+            if let Some(observation)=pixel.semantic{
+                votes.add(hit.face,observation,hit.coverage,semantic_locator(hit,[pixel.x,y],pixel.depth),b,c)?;
+            }
+        }}
         let work=source["sourceWork"].as_str().ok_or("E_EVIDENCE: exact appearance source work")?;
         let source_lineage=source["captureLineage"].as_array().ok_or("E_EVIDENCE: exact appearance capture lineage")?;
         let mut retained=0u64;
@@ -478,6 +490,12 @@ mod tests{
         let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,false,&layer,&mut b,&c).unwrap();
         assert_eq!(result["semanticRegions"]["faceAssignments"][0]["feature"],"char:feature-cloak");
         assert!(result["semanticRegions"]["faceAssignments"][1].is_null());
+        let peer=&result["semanticRegions"]["regions"][0]["correspondenceCandidate"];
+        assert_eq!(peer["locator"]["triangle"],0);
+        assert_eq!(peer["observedPeer"]["evidenceRoot"],"fit-a");
+        assert_eq!(peer["observedPeer"]["ray"]["pixel"],json!([7,7]));
+        let first=&peer["locator"]["barycentricEnclosure"][0];
+        assert!((first[0].as_f64().unwrap()..=first[1].as_f64().unwrap()).contains(&0.625));
         assert_eq!(result["faceMaterials"],json!([]));
         sources[2]["surfaceAppearance"]["characterForm"]=json!("other");
         assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,false,&layer,&mut b,&c).is_err());

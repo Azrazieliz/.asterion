@@ -53,23 +53,38 @@ impl<'a> Settings<'a>{
     }
 }
 
-#[derive(Clone,Copy)]struct LabelStats{pixels:usize,coverage:u8,min_confidence:f64}
+#[derive(Clone,Copy)]pub(super) struct Locator{
+    pub pixel:[usize;2],pub barycentric:Option<[f64;3]>,pub bounds:[[f64;2];3],
+    pub shell_depth:[f64;2],pub observed_depth:[f64;2],
+}
+impl Locator{
+    fn payload(self)->Value{
+        json!({"pixel":self.pixel,"sampleConvention":"top-left-pixel-centre",
+            "barycentric":self.barycentric,"barycentricEnclosure":self.bounds,
+            "shellAxialDepthMetres":self.shell_depth,"measuredAxialDepthMetres":self.observed_depth,
+            "scope":"observed first-hit ray; a center in the enclosure is not an exact anatomical anchor"})
+    }
+}
+#[derive(Clone,Copy)]struct LabelStats{pixels:usize,coverage:u8,min_confidence:f64,corners:[Option<Locator>;3]}
 pub(super) struct PixelVotes<'a>{faces:BTreeMap<usize,BTreeMap<&'a str,LabelStats>>}
 impl<'a> PixelVotes<'a>{
     pub(super) fn new()->Self{Self{faces:BTreeMap::new()}}
-    pub(super) fn add(&mut self,face:usize,observation:Observation<'a>,coverage:u8,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    pub(super) fn add(&mut self,face:usize,observation:Observation<'a>,coverage:u8,locator:Option<Locator>,b:&mut Budget,c:&AtomicBool)->Result<()>{
         b.charge(32,c)?;
         if !self.faces.contains_key(&face){b.reserve(128)?;}
         let votes=self.faces.entry(face).or_default();
-        if !votes.contains_key(observation.feature){b.reserve(128)?;}
-        let field=votes.entry(observation.feature).or_insert(LabelStats{pixels:0,coverage:0,min_confidence:1.});
+        if !votes.contains_key(observation.feature){b.reserve(768)?;}
+        let field=votes.entry(observation.feature).or_insert(LabelStats{pixels:0,coverage:0,min_confidence:1.,corners:[None;3]});
         field.pixels=field.pixels.checked_add(1).ok_or("E_LIMIT: actual semantic pixel support")?;
         field.coverage|=coverage;field.min_confidence=field.min_confidence.min(observation.confidence);
+        for (corner,witness) in field.corners.iter_mut().enumerate(){
+            if coverage&(1<<corner)!=0&&witness.is_none(){*witness=locator;}
+        }
         Ok(())
     }
 }
 #[derive(Clone,Copy)]enum Vote<'a>{Supported(&'a str,LabelStats),Incomplete(&'a str,LabelStats),Mixed}
-struct Capture<'a>{root:&'a str,work:&'a str,heldout:bool,lineage:Vec<&'a str>}
+struct Capture<'a>{root:&'a str,work:&'a str,original:&'a str,heldout:bool,lineage:Vec<&'a str>}
 struct Record<'a>{capture:usize,vote:Vote<'a>}
 pub(super) struct Collector<'a>{
     settings:Settings<'a>,views:Vec<Capture<'a>>,rows:Vec<Vec<Record<'a>>>,
@@ -92,7 +107,7 @@ impl<'a> Collector<'a>{
         }
         pins.push(original);
         let capture=self.views.len();
-        self.views.push(Capture{root,heldout,work:label(&source["sourceWork"])?,lineage:pins});
+        self.views.push(Capture{root,heldout,original,work:label(&source["sourceWork"])?,lineage:pins});
         for (face,votes) in pixels.faces{
             b.charge(64,c)?;
             let vote=if votes.len()!=1{Vote::Mixed}else{
@@ -100,7 +115,7 @@ impl<'a> Collector<'a>{
                 if stats.pixels>=self.settings.minimum_pixels&&stats.coverage==0b111{Vote::Supported(feature,stats)}
                 else{Vote::Incomplete(feature,stats)}
             };
-            b.reserve(128)?;reserved=reserved.checked_add(128).ok_or("E_LIMIT: retained semantic votes")?;
+            b.reserve(1024)?;reserved=reserved.checked_add(1024).ok_or("E_LIMIT: retained semantic votes and ray locators")?;
             self.rows[face].push(Record{capture,vote});
         }
         Ok(reserved)
@@ -157,17 +172,20 @@ impl<'a> Collector<'a>{
             b.charge(64,c)?;
             let (state,label,fit,check)=self.qualify(rows,b,c)?;
             assignments.push(label);
-            b.reserve(u64::try_from(rows.len())?.checked_mul(640).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: retained semantic face diagnostics")?)?;
+            b.reserve(u64::try_from(rows.len())?.checked_mul(6144).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: retained semantic correspondence diagnostics")?)?;
             let actual=rows.iter().map(|record|{
                 let view=&self.views[record.capture];
                 let kind=match record.vote{
                     Vote::Supported(id,stats)=>json!({"state":"full-corner-support","feature":id,
-                        "pixels":stats.pixels,"minimumRegisteredConfidence":stats.min_confidence}),
+                        "pixels":stats.pixels,"minimumRegisteredConfidence":stats.min_confidence,
+                        "matchedCornerRays":stats.corners.map(|locator|locator.map(Locator::payload))}),
                     Vote::Incomplete(id,stats)=>json!({"state":"partial-face-support","feature":id,
-                        "pixels":stats.pixels,"minimumRegisteredConfidence":stats.min_confidence}),
+                        "pixels":stats.pixels,"minimumRegisteredConfidence":stats.min_confidence,
+                        "matchedCornerRays":stats.corners.map(|locator|locator.map(Locator::payload))}),
                     Vote::Mixed=>json!({"state":"mixed-registered-features"}),
                 };
-                json!({"root":view.root,"partition":if view.heldout{"heldout"}else{"fit"},"observation":kind})
+                json!({"root":view.root,"sourceMediaSha256":view.original,
+                    "partition":if view.heldout{"heldout"}else{"fit"},"observation":kind})
             }).collect::<Vec<_>>();
             diagnostics.push(json!({"face":face,"state":state,"fitIndependentViews":fit,"heldoutIndependentViews":check,"views":actual}));
         }
@@ -203,9 +221,27 @@ impl<'a> Collector<'a>{
             let extent=u64::try_from(faces.len())?;
             b.charge(extent.checked_mul(u64::from(u64::BITS-extent.leading_zeros())+1).ok_or("E_LIMIT: connected semantic face ordering")?,c)?;
             faces.sort_unstable();
-            regions.push(json!({"regionSeedFace":region,"feature":label,"faces":faces,
-                "correspondenceCandidate":{"feature":label,"locator":{"triangle":region,"barycentric":[1./3.,1./3.,1./3.]},
-                    "scope":"representative inside witnessed derived face; not a canonical feature anchor"} }));
+            let mut observed_link=Value::Null;
+            for &face in &faces{
+                for record in &self.rows[face]{
+                    b.charge(32,c)?;
+                    let capture=&self.views[record.capture];
+                    if capture.heldout{continue;}
+                    if let Vote::Supported(id,stats)=record.vote{
+                        if id!=label{continue;}
+                        if let Some(ray)=stats.corners.into_iter().flatten().next(){
+                            b.reserve(3072)?;
+                            observed_link=json!({"feature":label,
+                                "locator":{"triangle":face,"barycentric":ray.barycentric,"barycentricEnclosure":ray.bounds},
+                                "observedPeer":{"evidenceRoot":capture.root,"sourceMediaSha256":capture.original,"ray":ray.payload()},
+                                "scope":"actual fit observation on an independently heldout-supported native region; no canonical feature assignment"});
+                            break;
+                        }
+                    }
+                }
+                if !observed_link.is_null(){break;}
+            }
+            regions.push(json!({"regionSeedFace":region,"feature":label,"faces":faces,"correspondenceCandidate":observed_link}));
         }
         let faces=(0..assignments.len()).map(|face|assignments[face].map(|feature|
             json!({"face":face,"feature":feature,"regionSeedFace":assigned_regions[face]}))).collect::<Vec<_>>();
@@ -237,7 +273,13 @@ mod tests{
                 let feature=if i==2&&face==3{"clasp"}else{"cloak"};
                 let sample=json!({"semanticLayers":{"surface":{"state":"registered-visible-feature","feature":feature,"confidence":0.95}}});
                 let observation=collector.settings().observation(&sample).unwrap().unwrap();
-                for coverage in [1,2,4]{votes.add(face,observation,coverage,&mut b,&c).unwrap();}
+                for corner in 0..3{
+                    let center=std::array::from_fn(|axis|if axis==corner{0.6}else{0.2});
+                    let bounds=std::array::from_fn(|axis|if axis==corner{[0.59,0.61]}else{[0.19,0.21]});
+                    let locator=Locator{pixel:[face+corner,i],barycentric:Some(center),bounds,
+                        shell_depth:[2.49,2.51],observed_depth:[2.48,2.52]};
+                    votes.add(face,observation,1<<corner,Some(locator),&mut b,&c).unwrap();
+                }
             }
             collector.retain(&sources[i],["fit-a","fit-b","check"][i],["original-a","original-b","original-c"][i],i==2,votes,&mut b,&c).unwrap();
         }
@@ -246,6 +288,9 @@ mod tests{
         assert_eq!(result["regions"][0]["feature"],"char:feature-1");
         assert_eq!(result["regions"][0]["faces"],json!([0,1]));
         assert_eq!(result["regions"][1]["faces"],json!([2]));
+        assert_eq!(result["regions"][0]["correspondenceCandidate"]["observedPeer"]["evidenceRoot"],"fit-a");
+        assert_eq!(result["regions"][0]["correspondenceCandidate"]["observedPeer"]["ray"]["pixel"],json!([0,0]));
+        assert_eq!(result["regions"][0]["correspondenceCandidate"]["locator"]["barycentricEnclosure"][0],json!([0.59,0.61]));
         assert!(result["faceAssignments"][3].is_null());
         assert_eq!(result["faceObservations"][3]["state"],"conflicting-heldout-features");
         assert_eq!(result["canonicalMutation"],false);

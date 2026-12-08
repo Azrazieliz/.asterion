@@ -119,7 +119,8 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, pop
             ("assignment",At(G(field,"/faceAssignments"),face)),
         ],T(Q("eq",V("assignment"),C(None)),R(face=face,state=C("semantic-observation-unresolved"),
             feature=C(None),diagnostics=At(G(field,"/faceObservations"),face)),
-            Merge(V("assignment"),R(state=C("inferred-heldout-supported-feature"),layer=G(field,"/layer")))))}
+            Merge(V("assignment"),R(state=C("inferred-heldout-supported-feature"),layer=G(field,"/layer"),
+                observation=At(G(field,"/faceObservations"),face)))))}
         def index(level, i, j):
             return Z("add",Z("sub",Z("mul",i,Z("add",level,C(1))),
                 Z("div",Z("mul",i,Z("sub",i,C(1))),C(2))),j)

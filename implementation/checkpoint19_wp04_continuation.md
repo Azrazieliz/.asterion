@@ -941,6 +941,13 @@ continuation. No other branch is merged or changed.
   roundoff remain explicit separate obligations. See
   `native/src/owned_mechanics_pose_binding.rs`; fixture source not run.
 
+- K01 accepted visible semantic regions retain true signed source pixel
+  rays with actual perspective-barycentric and first-hit depth enclosures,
+  plus the exact source digest. A representative synthetic face centroid
+  is no longer mistaken for an observed cross-view locator. Independent
+  authored 2D study bindings and canonical adoption remain explicit.
+  See `native/src/owned_character_semantic_regions.rs`; fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
