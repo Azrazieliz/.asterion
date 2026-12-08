@@ -12,10 +12,59 @@ struct Route {backend:u32,precision:u32,quantization:Value}
 #[derive(Clone,Debug)]
 struct Rule {routes:Vec<Route>,absolute:f64,relative:f64,required:bool,timeout_ns:u64,qualified:bool,boundaries:Value}
 #[derive(Default)]
-pub struct State {rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool}
+pub struct State {rules:BTreeMap<String,Rule>,observed:BTreeMap<String,Observation>,oracle:bool,qualifications:crate::native_acceleration_qualification::Qualifications,parameter_scope:String,qnn_adjoint_used:bool,costs:BTreeMap<CostKey,Cost>,overlap:Overlap}
+// Costs are learned only from actual dispatches of the matching topology.
+// A heuristic is used only to order an as-yet unmeasured, admitted route.
+#[derive(Clone,Debug,Ord,PartialOrd,Eq,PartialEq)]
+struct CostKey{op:String,stage:u32,argument:usize,shapes:Vec<Vec<usize>>,backend:u32,precision:u32}
+#[derive(Default)]
+struct Cost{accepted:u64,failed:u64,mean_ns:u64}
+#[derive(Default)]
+struct Overlap{attempts:u64,completed_pairs:u64,observed_windows:u64,window_ns:u64,wall_ns:u64}
+impl CostKey{
+    fn new(op:&str,stage:u32,argument:usize,args:&[&Tensor],route:&Route)->Self{Self{op:op.into(),stage,argument,shapes:args.iter().map(|t|t.shape.clone()).collect(),backend:route.backend,precision:route.precision}}
+}
+impl State{
+    fn observe_cost(&mut self,op:&str,stage:u32,argument:usize,args:&[&Tensor],route:&Route,r:&Receipt,accepted:bool){
+        let key=CostKey::new(op,stage,argument,args,route);
+        if !self.costs.contains_key(&key)&&self.costs.len()>=256{if let Some(old)=self.costs.keys().next().cloned(){self.costs.remove(&old);}}
+        let value=self.costs.entry(key).or_default();
+        if accepted{
+            let ns=r.prepare_ns.saturating_add(r.upload_ns).saturating_add(r.execute_ns).saturating_add(r.download_ns).max(1);
+            value.mean_ns=if value.accepted==0{ns}else{value.mean_ns/4*3+ns/4};
+            value.accepted=value.accepted.saturating_add(1);
+        }else if !matches!(r.status,4|7){value.failed=value.failed.saturating_add(1);}
+    }
+    fn estimate(&self,op:&str,stage:u32,argument:usize,args:&[&Tensor],route:&Route,work:u64)->u64{
+        let key=CostKey::new(op,stage,argument,args,route);
+        let known=self.costs.get(&key);
+        let baseline=known.filter(|v|v.accepted>0).map(|v|v.mean_ns)
+            .or_else(||self.costs.iter().filter(|(k,v)|k.op==key.op&&k.stage==stage&&k.argument==argument&&k.shapes==key.shapes&&v.accepted>0).map(|(_,v)|v.mean_ns).min())
+            .unwrap_or_else(||100_000u64.saturating_add(work/8192));
+        if let Some(c)=known{baseline.saturating_mul(1+c.failed.min(8))}else{baseline}
+    }
+    fn ranked(&self,op:&str,stage:u32,arg:usize,args:&[&Tensor],routes:&[Route],work:u64)->Vec<Route>{
+        let mut routes=routes.to_vec();routes.sort_by_key(|r|self.estimate(op,stage,arg,args,r,work));routes
+    }
+    fn pair(&self,op:&str,args:&[&Tensor],routes:&[Vec<Route>],works:&[u64])->Option<[Route;2]>{
+        if routes.len()<2||!matches!(op,"linear"|"batch_matmul")||works[0].min(works[1])<32*64*64*8{return None;}
+        #[cfg(not(target_os="android"))]return None;
+        #[cfg(target_os="android")]{
+            // Unknown thermal state does not establish a safe overlap window.
+            if unsafe{asterion_accel_thermal_status_v1()}>2{return None;}
+            let mut best:Option<(u64,Route,Route)>=None;
+            for a in &routes[0]{for z in &routes[1]{
+                let x=self.estimate(op,1,0,args,a,works[0]);let y=self.estimate(op,1,1,args,z,works[1]);
+                let score=if a.backend==z.backend{x.saturating_add(y)}else{x.max(y).saturating_add(100_000)};
+                if best.as_ref().is_none_or(|(prior,_,_)|score<*prior){best=Some((score,a.clone(),z.clone()));}
+            }}
+            best.and_then(|(_,a,z)|if a.backend!=z.backend{Some([a,z])}else{None})
+        }
+    }
+}
 #[derive(Default)]
 struct Observation {calls:u64,work:u64,prepare_ns:u64,upload_ns:u64,execute_ns:u64,download_ns:u64,reference_ns:u64,
-    peak_bytes:u64,transfer_bytes:u64,cache_hits:u64,process_rss_peak:u64,minimum_available:u64,qualified_calls:u64,last_qualification:Value,actual_device:Value,maximum_thermal:Option<u32>,rejected:u64,maximum_absolute:f64,maximum_relative:f64,diagnostic:String}
+    peak_bytes:u64,transfer_bytes:u64,cache_hits:u64,process_rss_peak:u64,minimum_available:u64,qualified_calls:u64,last_qualification:Value,actual_device:Value,maximum_thermal:Option<u32>,rejected:u64,maximum_absolute:f64,maximum_relative:f64,diagnostic:String,kernels:BTreeMap<String,u64>}
 impl State {
     /// A signed owned program selects fidelity separately for each operation
     /// and each phase. Missing rules retain strict CPU reference semantics.
@@ -71,15 +120,19 @@ impl State {
     pub fn receipt(&self)->Value {let rows=self.observed.iter().map(|(key,v)|json!({"path":key,"calls":v.calls,"submittedWork":v.work,"prepareNanoseconds":v.prepare_ns,
         "uploadNanoseconds":v.upload_ns,"executeNanoseconds":v.execute_ns,"downloadNanoseconds":v.download_ns,"referenceNanoseconds":v.reference_ns,
         "observedDriverBuffersPeakBytes":v.peak_bytes,"vendorInternalMemoryIncluded":false,"processRssPeakBytes":v.process_rss_peak,"minimumObservedAvailableMemoryBytes":v.minimum_available,"transferBytes":v.transfer_bytes,"cacheHits":v.cache_hits,
-        "actualDevice":v.actual_device,"maximumObservedThermalStatus":v.maximum_thermal,"qualifiedCallsWithoutRepeatedOracle":v.qualified_calls,"lastIndependentQualification":v.last_qualification,"rejectedComparisons":v.rejected,"maximumAbsoluteError":v.maximum_absolute,"maximumRelativeError":v.maximum_relative,"diagnostic":v.diagnostic})).collect::<Vec<_>>();
-        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":"accepted-explicit-FP16-matrix-adjoints-only","qnnOptimizer":false,"referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false})}
+        "actualDevice":v.actual_device,"maximumObservedThermalStatus":v.maximum_thermal,"qualifiedCallsWithoutRepeatedOracle":v.qualified_calls,"lastIndependentQualification":v.last_qualification,"rejectedComparisons":v.rejected,"maximumAbsoluteError":v.maximum_absolute,"maximumRelativeError":v.maximum_relative,"diagnostic":v.diagnostic,"actualKernelVariants":v.kernels})).collect::<Vec<_>>();
+        json!({"schema":"asterion.actual-dispatch-receipt/1","paths":rows,"numericalEvaluation":self.qualifications.evaluations(),"explicitBufferAccountingScope":"process-shared-Vulkan-host-callbacks-device-buffers-HTP-client-imported-cache","qnnParameterAcquisition":self.qnn_adjoint_used,"qnnParameterAcquisitionScope":"accepted-explicit-FP16-matrix-adjoints-only","qnnOptimizer":false,"referenceVerification":"all-output-elements-or-independent-host-qualification-with-exact-boundary-reference","productionCompetenceEstablished":false,
+            "heterogeneousScheduler":{"pairAttempts":self.overlap.attempts,"completedPairs":self.overlap.completed_pairs,
+            "observedSubmissionWindowOverlaps":self.overlap.observed_windows,"submissionWindowOverlapNanoseconds":self.overlap.window_ns,
+            "pairedHostWallNanoseconds":self.overlap.wall_ns,"shapeCostEntries":self.costs.len(),
+            "scope":"independent matrix adjoints; submission/completion envelopes, not actual accelerator occupancy or model throughput"}})}
     fn record(&mut self,op:&str,stage:&str,r:&Receipt,reference_ns:u64,comparison:Option<(f64,f64,bool)>){
         let key=format!("{op}/{stage}/{}/{}/{}",backend(r.backend),precision(r.precision),r.status);let value=self.observed.entry(key).or_default();
         value.calls=value.calls.saturating_add(1);value.work=value.work.saturating_add(r.submitted_work);value.prepare_ns=value.prepare_ns.saturating_add(r.prepare_ns);
         value.upload_ns=value.upload_ns.saturating_add(r.upload_ns);value.execute_ns=value.execute_ns.saturating_add(r.execute_ns);value.download_ns=value.download_ns.saturating_add(r.download_ns);
         value.reference_ns=value.reference_ns.saturating_add(reference_ns);value.peak_bytes=value.peak_bytes.max(r.allocated_bytes);value.transfer_bytes=value.transfer_bytes.saturating_add(r.transfer_bytes);value.cache_hits=value.cache_hits.saturating_add(r.cache_hits);
         value.process_rss_peak=value.process_rss_peak.max(r.process_rss_before).max(r.process_rss_after);if r.system_available_bytes>0{value.minimum_available=if value.minimum_available==0{r.system_available_bytes}else{value.minimum_available.min(r.system_available_bytes)};}
-        if let Some(device)=device(r){value.actual_device=device;}if r.thermal_status<=6{value.maximum_thermal=Some(value.maximum_thermal.map(|old|old.max(r.thermal_status)).unwrap_or(r.thermal_status));}
+        if let Some(device)=device(r){let name=ctext(&r.backend_build);if value.kernels.len()<16||value.kernels.contains_key(&name){*value.kernels.entry(name).or_insert(0)+=1;}value.actual_device=device;}if r.thermal_status<=6{value.maximum_thermal=Some(value.maximum_thermal.map(|old|old.max(r.thermal_status)).unwrap_or(r.thermal_status));}
         if let Some((a,z,ok))=comparison{value.maximum_absolute=value.maximum_absolute.max(a);value.maximum_relative=value.maximum_relative.max(z);if !ok{value.rejected+=1;}}
         if value.diagnostic.is_empty(){let raw=r.diagnostic.iter().take_while(|x|**x!=0).map(|x|*x as u8).collect::<Vec<_>>();value.diagnostic=String::from_utf8_lossy(&raw).into_owned();}
     }
@@ -100,9 +153,13 @@ struct Receipt {abi:u32,backend:u32,precision:u32,status:u32,prepare_ns:u64,uplo
     allocated_bytes:u64,transfer_bytes:u64,cache_hits:u64,process_rss_before:u64,process_rss_after:u64,system_available_bytes:u64,device_vendor:u32,device_id:u32,driver_version:u32,thermal_status:u32,diagnostic:[c_char;192],driver_digest:[c_char;65],backend_build:[c_char;256],hardware_identity:[c_char;512]}
 impl Default for Receipt{fn default()->Self{Self{abi:1,backend:0,precision:1,status:0,prepare_ns:0,upload_ns:0,execute_ns:0,download_ns:0,submitted_work:0,
     allocated_bytes:0,transfer_bytes:0,cache_hits:0,process_rss_before:0,process_rss_after:0,system_available_bytes:0,device_vendor:0,device_id:0,driver_version:0,thermal_status:u32::MAX,diagnostic:[0;192],driver_digest:[0;65],backend_build:[0;256],hardware_identity:[0;512]}}}
+#[repr(C)]
+#[derive(Default)]
+struct Timing{first_submit_ns:u64,last_completion_ns:u64,submissions:u64,completions:u64}
 #[cfg(target_os="android")]
 #[link(name="asterion_accel")]
 extern "C" {fn asterion_accel_dispatch_v1(request:*const Request,receipt:*mut Receipt)->c_int;
+    fn asterion_accel_dispatch_timed_v1(request:*const Request,receipt:*mut Receipt,timing:*mut Timing)->c_int;
     fn asterion_accel_bind_process_memory_v1(owner:*mut c_void,
         acquire:unsafe extern "C" fn(*mut c_void,u64)->c_int,release:unsafe extern "C" fn(*mut c_void,u64))->c_int;
     fn asterion_accel_system_memory_v1(available:*mut u64,total:*mut u64)->c_int;
@@ -267,7 +324,8 @@ fn observe_probe(op:&str,phase:&str,attrs:&Value,args:&[&Tensor],out:&Tensor,ref
     b.charge(elements.checked_mul(16).ok_or("E_LIMIT: numerical held-out comparison work")?,c)?;
     let scope=b.acceleration.parameter_scope.clone();b.acceleration.qualifications.observe(op,phase,attrs,args,out,reference,&device,[rule.absolute,rule.relative],&rule.boundaries,&scope,originals)
 }
-fn dispatch(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor)->Result<Receipt>{let mut receipt=Receipt{backend:r.backend,precision:r.precision,..Receipt::default()};
+fn dispatch(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor)->Result<Receipt>{dispatch_timed(r,op,args,out,None)}
+fn dispatch_timed(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor,timing:Option<&mut Timing>)->Result<Receipt>{let mut receipt=Receipt{backend:r.backend,precision:r.precision,..Receipt::default()};
     if r.backend==3{
         #[cfg(target_os="android")]unsafe{let _=asterion_accel_host_receipt_v1(&mut receipt);}
         if receipt.abi!=1||receipt.backend!=3||receipt.precision!=1{return Err("E_INTEGRITY: actual NEON host receipt identity mismatch".into());}
@@ -289,7 +347,7 @@ fn dispatch(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor)->Result<Receipt>
     }
     #[cfg(target_os="android")]{
         crate::host::ensure_acceleration_process_admission()?;
-        let _=unsafe{asterion_accel_dispatch_v1(r,&mut receipt)};
+        let _=unsafe{if let Some(timing)=timing{asterion_accel_dispatch_timed_v1(r,&mut receipt,timing)}else{asterion_accel_dispatch_v1(r,&mut receipt)}};
     }
     #[cfg(not(target_os="android"))]{receipt.status=1;}
     if receipt.abi!=1||receipt.backend!=r.backend||receipt.precision!=r.precision{return Err("E_INTEGRITY: actual backend receipt identity mismatch".into());}Ok(receipt)
@@ -303,15 +361,18 @@ pub(crate) fn forward(op:&str,args:&[&Tensor],attrs:&Value,b:&mut Budget,c:&Atom
     let shape=owned_inference::primitive_shape(op,args,attrs)?;let count=extent(&shape)?;let bytes=u64::try_from(count)?.checked_mul(4).ok_or("E_LIMIT: accelerator output scratch")?;
     let baseline=b.live_bytes;
     let result=(||{b.reserve(bytes.checked_mul(2).ok_or("E_LIMIT: accelerator/reference coexistence")?)?;let mut reference:Option<Tensor>=None;
-        for route in &rule.routes{cancellation(c)?;let mut candidate=Tensor{shape:shape.clone(),values:vec![0.0;count]};
+        let work=work(op,args,attrs,count,0,0)?;
+        let routes=b.acceleration.ranked(op,0,0,args,&rule.routes,work);
+        for route in &routes{cancellation(c)?;let mut candidate=Tensor{shape:shape.clone(),values:vec![0.0;count]};
             let mut r=request(op,args,&candidate,attrs,route,0,0,&rule,b,c)?;r.destination=candidate.values.as_mut_ptr();r.maximum_work=work(op,args,attrs,count,0,0)?;r.maximum_work=matrix_work_ceiling(&r,b)?;
             if r.maximum_bytes<bytes{continue;}
             let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
-            if receipt.status!=0{b.acceleration.record(op,"forward",&receipt,0,None);continue;}
-            cancellation(c)?;if let Some(proof)=b.acceleration.qualified(op,"forward",attrs,args,&candidate,&receipt,&rule,&[]){b.acceleration.record_qualified(op,"forward",&receipt,proof);return Ok(Some(candidate));}
+            if receipt.status!=0{b.acceleration.observe_cost(op,0,0,args,route,&receipt,false);b.acceleration.record(op,"forward",&receipt,0,None);continue;}
+            cancellation(c)?;if let Some(proof)=b.acceleration.qualified(op,"forward",attrs,args,&candidate,&receipt,&rule,&[]){b.acceleration.observe_cost(op,0,0,args,route,&receipt,true);b.acceleration.record_qualified(op,"forward",&receipt,proof);return Ok(Some(candidate));}
             let start=Instant::now();if reference.is_none(){b.acceleration.oracle=true;let output=owned_inference::primitive_reference(op,args,attrs,b,c);b.acceleration.oracle=false;reference=Some(output?);}
             let ref_ns=nanos(start);b.charge(count as u64,c)?;
             let comparison=compare(&candidate.values,&reference.as_ref().ok_or("E_INVARIANT: actual numerical oracle")?.values,&rule);
+            b.acceleration.observe_cost(op,0,0,args,route,&receipt,comparison.2);
             b.acceleration.record(op,"forward",&receipt,ref_ns,Some(comparison));
             observe_probe(op,"forward",attrs,args,&candidate,crate::native_acceleration_qualification::Reference::F32(&reference.as_ref().ok_or("E_INVARIANT: qualification oracle")?.values),&receipt,&rule,&[],b,c)?;
             if comparison.2{return Ok(Some(candidate));}
@@ -322,40 +383,152 @@ pub(crate) fn forward(op:&str,args:&[&Tensor],attrs:&Value,b:&mut Budget,c:&Atom
 }
 fn cancellation(c:&AtomicBool)->Result<()>{if c.load(Ordering::Relaxed){Err("E_CANCELLED".into())}else{Ok(())}}
 
-/// Actual matrix adjoints may use explicit FP16 HTP graphs or Vulkan; other
-/// supported convolution/elementwise adjoints execute on Vulkan where the
-/// file's independently checked tolerance permits. f64 reference adjoints and
-/// exact checkpoint moments remain authoritative for fallback/replay.
+// A request borrows immutable tensors, one disjoint output and the caller's
+// cancellation flag. The only cross-thread transport is this scoped borrow;
+// both calls are joined before any input/output storage can be released.
+struct ScopedRequest<'a>(&'a Request);
+unsafe impl Send for ScopedRequest<'_>{}
+impl ScopedRequest<'_>{
+    fn run(self,op:&str,args:&[&Tensor],out:&mut Tensor)->(std::result::Result<Receipt,String>,Timing){
+        let mut timing=Timing::default();
+        (dispatch_timed(self.0,op,args,out,Some(&mut timing)).map_err(|e|e.to_string()),timing)
+    }
+}
+fn paired_dispatch(r0:&mut Request,r1:&mut Request,op:&str,args:&[&Tensor],out0:&mut Tensor,out1:&mut Tensor,b:&mut Budget,c:&AtomicBool)->Result<Option<[Receipt;2]>>{
+    if r0.backend==r1.backend{return Ok(None);}
+    cancellation(c)?;
+    const WORKER_RESIDENCY:u64=2<<20;
+    let transfer0=transfer_ceiling(r0)?;let transfer1=transfer_ceiling(r1)?;
+    let admitted0=r0.maximum_work.checked_add(transfer0).ok_or("E_LIMIT: pair submission")?;
+    let admitted1=r1.maximum_work.checked_add(transfer1).ok_or("E_LIMIT: pair submission")?;
+    let admitted=admitted0.checked_add(admitted1).and_then(|n|n.checked_add(2)).ok_or("E_LIMIT: combined pair work")?;
+    if admitted>b.max_work.saturating_sub(b.work)||WORKER_RESIDENCY>b.max_bytes.saturating_sub(b.live_bytes){return Ok(None);}
+    let base=b.live_bytes;b.reserve(WORKER_RESIDENCY)?;b.charge(admitted,c)?;
+    // Both ceilings govern one *combined* backend memory pool, not two
+    // individually claimed copies of the phone's available bytes.
+    let ceiling=b.max_bytes.saturating_sub(b.live_bytes);
+    r0.maximum_bytes=ceiling;r1.maximum_bytes=ceiling;
+    let started=Instant::now();
+    let pair=std::thread::scope(|scope|{
+        let worker=ScopedRequest(r1);
+        let child=match std::thread::Builder::new().name("asterion-independent-adjoint".into()).stack_size(1<<20)
+            .spawn_scoped(scope,move||worker.run(op,args,out1)){
+            Ok(child)=>child,Err(_)=>return None
+        };
+        let left=ScopedRequest(r0).run(op,args,out0);
+        let right=child.join().unwrap_or_else(|_|(Err("E_INTERNAL: joined numerical worker failed".into()),Timing::default()));
+        Some([left,right])
+    });
+    let Some([(left,t0),(right,t1)])=pair else{
+        b.settle_admitted_work(admitted0+admitted1,0)?;b.live_bytes=base;
+        r0.maximum_bytes=b.max_bytes.saturating_sub(base);r1.maximum_bytes=r0.maximum_bytes;return Ok(None);
+    };
+    b.acceleration.overlap.attempts=b.acceleration.overlap.attempts.saturating_add(1);
+    b.acceleration.overlap.wall_ns=b.acceleration.overlap.wall_ns.saturating_add(nanos(started));
+    let mut failure=None;let mut receipts=Vec::new();
+    for(result,r,transfer,reserved)in [(left,&*r0,transfer0,admitted0),(right,&*r1,transfer1,admitted1)]{
+        match result{
+            Ok(receipt)=>{
+                if let Err(e)=settle_driver_receipt(b,r,&receipt,transfer,reserved){failure=Some(e.to_string());}
+                receipts.push(receipt);
+            }
+            Err(error)=>failure=Some(error)
+        }
+    }
+    b.live_bytes=base;
+    if let Some(error)=failure{for r in &receipts{b.acceleration.record(op,"backward",r,0,None);}return Err(error.into());}
+    let receipts:[Receipt;2]=receipts.try_into().map_err(|_|"E_INVARIANT: paired dispatch receipts")?;
+    if receipts.iter().any(|r|r.status==7||r.status==4)||c.load(Ordering::Acquire){
+        for r in &receipts{b.acceleration.record(op,"backward",r,0,None);}
+        return Err(if receipts.iter().any(|r|r.status==7){"E_THERMAL: native acceleration checkpoint required"}else{"E_CANCELLED: native acceleration result withheld"}.into());
+    }
+    if receipts.iter().all(|r|r.status==0){
+        b.acceleration.overlap.completed_pairs=b.acceleration.overlap.completed_pairs.saturating_add(1);
+        if t0.submissions>0&&t1.submissions>0&&t0.submissions==t0.completions&&t1.submissions==t1.completions{
+            let overlap=t0.last_completion_ns.min(t1.last_completion_ns).saturating_sub(t0.first_submit_ns.max(t1.first_submit_ns));
+            if overlap>0{b.acceleration.overlap.observed_windows=b.acceleration.overlap.observed_windows.saturating_add(1);
+                b.acceleration.overlap.window_ns=b.acceleration.overlap.window_ns.saturating_add(overlap);}
+        }
+    }
+    Ok(Some(receipts))
+}
+fn adjoint_request(op:&str,args:&[&Tensor],out:&Tensor,gradient:&Tensor,attrs:&Value,route:&Route,argument:usize,rule:&Rule,candidate:&mut Tensor,b:&Budget,c:&AtomicBool)->Result<Request>{
+    let mut r=request(op,args,candidate,attrs,route,1,argument as u32,rule,b,c)?;
+    r.inputs[4]=raw_tensor(gradient)?;r.params[31]=u32::try_from(out.values.len())?;r.destination=candidate.values.as_mut_ptr();
+    r.maximum_work=work(op,args,attrs,candidate.values.len(),1,argument)?;
+    r.maximum_work=matrix_work_ceiling(&r,b)?;Ok(r)
+}
+fn verify_adjoint(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],gradient:&Tensor,attrs:&Value,argument:usize,route:&Route,candidate:&Tensor,receipt:&Receipt,rule:&Rule,reference:&mut Option<Vec<Vec<f64>>>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if receipt.status!=0{b.acceleration.observe_cost(op,1,argument,args,route,receipt,false);b.acceleration.record(op,"backward",receipt,0,None);return Ok(false);}
+    cancellation(c)?;
+    let mut qualification_args=args.to_vec();qualification_args.push(gradient);
+    let attributes=json!({"operator":attrs,"adjointInput":argument,"upstreamStorage":"f64-to-f32-nearest-even"});
+    if let Some(proof)=b.acceleration.qualified(op,"backward",&attributes,&qualification_args,candidate,receipt,rule,&[(args.len(),g)]){
+        b.acceleration.observe_cost(op,1,argument,args,route,receipt,true);b.acceleration.record_qualified(op,"backward",receipt,proof);return Ok(true);
+    }
+    let started=Instant::now();let mut reference_ns=0;
+    if reference.is_none(){
+        let mut values=args.iter().map(|t|vec![0.0;t.values.len()]).collect::<Vec<_>>();b.acceleration.oracle=true;
+        let result=crate::owned_backward::backward_reference(op,args,out,g,attrs,b,c,|argument,index,value|{values[argument][index]+=value;Ok(())});
+        b.acceleration.oracle=false;result?;*reference=Some(values);reference_ns=nanos(started);
+    }
+    let expected=&reference.as_ref().ok_or("E_INVARIANT: actual adjoint oracle")?[argument];
+    b.charge(candidate.values.len()as u64,c)?;let comparison=compare64(&candidate.values,expected,rule);
+    observe_probe(op,"backward",&attributes,&qualification_args,candidate,crate::native_acceleration_qualification::Reference::F64(expected),receipt,rule,&[(args.len(),g)],b,c)?;
+    b.acceleration.observe_cost(op,1,argument,args,route,receipt,comparison.2);
+    b.acceleration.record(op,"backward",receipt,reference_ns,Some(comparison));Ok(comparison.2)
+}
+
+/// Native matrix adjoints may be independently dispatched on distinct actual
+/// backends. They depend on the same immutable forward tensors and upstream
+/// gradient, never on a parameter update or on each other's result. Only the
+/// complete numerically accepted adjoint set can reach the graph accumulator.
 pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Vec<f64>>>>{
     if b.acceleration.oracle{return Ok(None);}let Some(rule)=b.acceleration.rules.get(&format!("{op}/backward")).cloned()else{return Ok(None)};
     if code(op).is_none(){return Ok(None);}let baseline=b.live_bytes;
     if g.iter().any(|v|!(*v as f32).is_finite()){if rule.required{return Err("E_NUMERIC: required device adjoints exceed selected finite precision".into());}return Ok(None);}
-    let result=(||{let entries=args.iter().try_fold(0usize,|n,v|n.checked_add(v.values.len()).ok_or("E_LIMIT: adjoint elements"))?;
+    let result=(||{
+        let entries=args.iter().try_fold(0usize,|n,v|n.checked_add(v.values.len()).ok_or("E_LIMIT: adjoint elements"))?;
         b.reserve((entries as u64).checked_mul(20).and_then(|n|n.checked_add((g.len()as u64).checked_mul(4)?)).ok_or("E_LIMIT: independent adjoint buffers")?)?;
         let gradient=Tensor::new(out.shape.clone(),g.iter().map(|v|finite_cast(*v)).collect::<Result<Vec<_>>>()?)?;
-        let mut reference:Option<Vec<Vec<f64>>>=None;
-        for route in &rule.routes{if route.backend!=1&&!(route.backend==2&&route.precision==2&&args.len()==2&&matches!(op,"linear"|"batch_matmul")){continue;}let mut candidates=Vec::new();let mut receipts=Vec::new();let mut supported=true;
-            for(argument,input)in args.iter().enumerate(){let mut candidate=Tensor{shape:input.shape.clone(),values:vec![0.0;input.values.len()]};
-                let mut r=request(op,args,&candidate,attrs,route,1,argument as u32,&rule,b,c)?;r.inputs[4]=raw_tensor(&gradient)?;r.params[31]=u32::try_from(out.values.len())?;r.destination=candidate.values.as_mut_ptr();
-                r.maximum_work=work(op,args,attrs,input.values.len(),1,argument)?;r.maximum_work=matrix_work_ceiling(&r,b)?;
-                let receipt=dispatch_accounted(&r,op,args,&mut candidate,b,c)?;
-                if receipt.status!=0{b.acceleration.record(op,"backward",&receipt,0,None);supported=false;break;}candidates.push(candidate);receipts.push(receipt);}
-            if !supported{for prior in &receipts{b.acceleration.record(op,"backward",prior,0,None);}continue;}
-            let mut qualification_args=args.to_vec();qualification_args.push(&gradient);let mut qualifications=Vec::new();
-            for(index,(candidate,receipt))in candidates.iter().zip(&receipts).enumerate(){let attributes=json!({"operator":attrs,"adjointInput":index,"upstreamStorage":"f64-to-f32-nearest-even"});
-                if let Some(proof)=b.acceleration.qualified(op,"backward",&attributes,&qualification_args,candidate,receipt,&rule,&[(args.len(),g)]){qualifications.push(proof);}else{break;}}
-            if qualifications.len()==candidates.len(){for(receipt,proof)in receipts.iter().zip(qualifications){b.acceleration.record_qualified(op,"backward",receipt,proof);}if route.backend==2{b.acceleration.qnn_adjoint_used=true;}return Ok(Some(candidates.into_iter().map(|t|t.values.into_iter().map(f64::from).collect()).collect()));}
-            let start=Instant::now();if reference.is_none(){let mut values=args.iter().map(|t|vec![0.0;t.values.len()]).collect::<Vec<_>>();b.acceleration.oracle=true;
-                let result=crate::owned_backward::backward_reference(op,args,out,g,attrs,b,c,|argument,index,value|{values[argument][index]+=value;Ok(())});b.acceleration.oracle=false;result?;reference=Some(values);}
-            let elapsed=nanos(start);let mut accepted=true;
-            for(index,(candidate,receipt))in candidates.iter().zip(&receipts).enumerate(){let reference=reference.as_ref().ok_or("E_INVARIANT: true adjoint oracle")?;
-                b.charge(candidate.values.len()as u64,c)?;
-                let comparison=compare64(&candidate.values,&reference[index],&rule);
-                let attributes=json!({"operator":attrs,"adjointInput":index,"upstreamStorage":"f64-to-f32-nearest-even"});
-                observe_probe(op,"backward",&attributes,&qualification_args,candidate,crate::native_acceleration_qualification::Reference::F64(&reference[index]),receipt,&rule,&[(args.len(),g)],b,c)?;
-                b.acceleration.record(op,"backward",receipt,if index==0{elapsed}else{0},Some(comparison));accepted&=comparison.2;}
-            cancellation(c)?;if accepted{if route.backend==2{b.acceleration.qnn_adjoint_used=true;}return Ok(Some(candidates.into_iter().map(|t|t.values.into_iter().map(f64::from).collect()).collect()));}
-        }if rule.required{return Err("E_NUMERIC: actual accelerated adjoints failed their declared reference fidelity".into());}Ok(reference)
+        let works=args.iter().enumerate().map(|(i,t)|work(op,args,attrs,t.values.len(),1,i)).collect::<Result<Vec<_>>>()?;
+        let routes=args.iter().enumerate().map(|(i,_)|{
+            let allowed=rule.routes.iter().filter(|r|r.backend==1||r.backend==2&&r.precision==2&&i<2&&
+                (op=="linear"&&matches!(args.len(),2|3)||op=="batch_matmul"&&args.len()==2)).cloned().collect::<Vec<_>>();
+            b.acceleration.ranked(op,1,i,args,&allowed,works[i])
+        }).collect::<Vec<_>>();
+        let mut candidates=args.iter().map(|t|Tensor{shape:t.shape.clone(),values:vec![0.0;t.values.len()]}).collect::<Vec<_>>();
+        let mut reference=None;let mut accepted=vec![None::<Route>;args.len()];
+        let mut attempted=vec![Vec::<(u32,u32)>::new();args.len()];
+        if let Some([a,z])=b.acceleration.pair(op,args,&routes,&works){
+            let (left,right)=candidates.split_at_mut(1);
+            let mut r0=adjoint_request(op,args,out,&gradient,attrs,&a,0,&rule,&mut left[0],b,c)?;
+            let mut r1=adjoint_request(op,args,out,&gradient,attrs,&z,1,&rule,&mut right[0],b,c)?;
+            if let Some(receipts)=paired_dispatch(&mut r0,&mut r1,op,args,&mut left[0],&mut right[0],b,c)?{
+                for(i,(route,receipt))in [a,z].into_iter().zip(receipts).enumerate(){
+                    attempted[i].push((route.backend,route.precision));
+                    if verify_adjoint(op,args,out,g,&gradient,attrs,i,&route,&candidates[i],&receipt,&rule,&mut reference,b,c)?{accepted[i]=Some(route);}
+                }
+            }
+        }
+        for i in 0..args.len(){
+            if accepted[i].is_some(){continue;}
+            for route in &routes[i]{
+                if attempted[i].contains(&(route.backend,route.precision)){continue;}
+                let r=adjoint_request(op,args,out,&gradient,attrs,route,i,&rule,&mut candidates[i],b,c)?;
+                let receipt=dispatch_accounted(&r,op,args,&mut candidates[i],b,c)?;
+                if verify_adjoint(op,args,out,g,&gradient,attrs,i,route,&candidates[i],&receipt,&rule,&mut reference,b,c)?{accepted[i]=Some(route.clone());break;}
+            }
+        }
+        cancellation(c)?;
+        if accepted.iter().all(Option::is_some){
+            if accepted.iter().flatten().any(|r|r.backend==2){b.acceleration.qnn_adjoint_used=true;}
+            return Ok(Some(candidates.into_iter().map(|t|t.values.into_iter().map(f64::from).collect()).collect()));
+        }
+        if rule.required{return Err("E_NUMERIC: actual accelerated adjoints failed their declared reference fidelity".into());}
+        // Fall back to the original direct reference accumulator, including
+        // repeated input edges in their original summation order.
+        Ok(None)
     })();b.live_bytes=baseline;result
 }
 
