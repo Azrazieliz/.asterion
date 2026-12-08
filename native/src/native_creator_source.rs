@@ -90,6 +90,49 @@ fn retain_original_methodology_root(native:&mut Value,work:&Work,evidence:&Value
     Ok(())
 }
 
+/// The actual staged law, not its producer declaration, is bound to the
+/// independently frozen observation plan before materialization. A missing
+/// independent task cannot be bypassed by claiming successful induction.
+fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let derivative=&state["request"]["derivative"];
+    let mut expected=BTreeMap::<String,BTreeSet<String>>::new();
+    for source in state["sourceEvidence"].as_array().into_iter().flatten(){
+        b.charge(1,0)?;
+        let package=&source["native"]["payload"]["mechanismEvidence"];
+        if source["epistemic"]!="retained-signed-native-source"||package["schema"]!="asterion.mechanism-observation/1"||&package["derivative"]!=derivative{continue;}
+        let identity=operative::field(package,"mechanism")?;
+        expected.entry(identity.into()).or_default().insert(operative::field(source,"root")?.into());
+    }
+    let declared=native["construction"]["inducedMechanisms"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if expected.is_empty()&&declared.is_empty(){return Ok(json!([]));}
+    if !state["plan"]["obligations"].as_array().is_some_and(|v|v.iter().any(|key|key=="induced_mechanism_operativity")){
+        return Err("E_PENDING: observed mechanism construction requires frozen independent operativity review".into());
+    }
+    if declared.len()!=expected.len(){return Err("E_EVIDENCE: actual induced mechanism coverage differs from granted observed scopes".into());}
+    let mut requirements=Vec::new();
+    let mut seen=BTreeSet::new();
+    for law in declared{
+        b.branch()?;let program=operative::field(law,"program")?;let mechanism=operative::field(law,"mechanism")?;
+        let payload=&native["records"]["objects"][program]["payload"];
+        let record=&native["records"]["mechanisms"][mechanism]["payload"];
+        let witness=&payload["induction"];let identity=operative::field(witness,"mechanism")?;
+        let roots=witness["sourceRoots"].as_array().ok_or("E_EVIDENCE: exact induced source roots")?.iter().map(|root|root.as_str().map(str::to_owned).ok_or("E_EVIDENCE: induced source root")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+        if !seen.insert(identity)||expected.get(identity)!=Some(&roots)||witness!=&law["witness"]||
+            witness["independentlyAccepted"]!=false||witness["canonicalWrite"]!=false||payload["schema"]!="asterion.program/1"||
+            !payload["body"].is_object()||record["program"]!=program||record["nativeKernel"]!="native.program"||record["effects"]!=json!([])||
+            witness["constructionReplays"].as_array().is_none_or(Vec::is_empty){
+            return Err("E_INTEGRITY: induced law does not bind actual portable program, evidence and construction replay".into());
+        }
+        let exports=native["exports"].as_object().ok_or("E_INCOMPLETE: actual native exports")?;
+        let tasks=state["plan"]["tasks"].as_array().ok_or("E_EVALUATION: actual frozen independent tasks")?;
+        let exercise=tasks.iter().find(|task|task["operation"].as_str().and_then(|op|exports.get(op)).is_some_and(|export|export["object"]==mechanism))
+            .ok_or("E_PENDING: independently frozen task must exercise the actual induced native operation")?;
+        requirements.push(json!({"mechanism":mechanism,"program":program,"observationIdentity":identity,
+            "operation":exercise["operation"],"task":exercise["id"],"sourceRoots":roots}));
+    }
+    Ok(json!(requirements))
+}
+
 impl NativeSession{
     /// Original Character construction may be supplied by the actual durable
     /// K02 result, rather than perceived again from its raster export. The
@@ -298,6 +341,7 @@ impl NativeSession{
             return Err("E_INTEGRITY: a generated proposal cannot introduce or change historical vocal retention".into());
         }
         if native.get("evidenceRoots").is_none(){native["evidenceRoots"]=json!([]);}
+        state["inductionRequirements"]=induction_requirements(&native,state,b)?;
         state["native"]=native;Ok(())
     }
 
