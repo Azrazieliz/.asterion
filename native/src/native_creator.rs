@@ -14,6 +14,7 @@ use super::learning_cycle::Work;
 #[path="native_creator_voice.rs"]mod voice;
 #[path="native_creator_experience.rs"]mod experience;
 #[path="native_creator_specialists.rs"]mod specialists;
+#[path="native_creator_calibration.rs"]mod calibration;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
 fn target<'a>(configuration:&'a Value,request:&Value)->Result<&'a Value>{
