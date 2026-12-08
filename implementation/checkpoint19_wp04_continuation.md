@@ -1231,6 +1231,15 @@ continuation. No other branch is merged or changed.
   topology changes. Arbitrary Boolean operations remain distinct. Future
   fixtures were not executed.
 
+- E04's native scene now applies actual authored linear-RGB base,
+  lit emissive and BLEND opacity curves to exact component-owned
+  face material slots. Independent raw-curve evaluation checks the
+  actual renderer inputs and unaffected factors. Repeat requires
+  independently verified material value and derivative closure;
+  conventional GLB explicitly refuses unsupported material tracks
+  rather than silently dropping them. Arbitrary texture methods
+  and lighting equivalence remain open. Future fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

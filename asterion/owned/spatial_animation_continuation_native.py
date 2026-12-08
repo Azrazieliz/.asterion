@@ -63,7 +63,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             T(ugoira,exact_ugoira_clock(V("delay")),Both(Q("le",G(V("delay"),"/numerator"),clock_max),
                 Q("le",G(V("delay"),"/denominator"),clock_max)))),
             V("delay"),"actual-long-spatial-exact-frame-clock")),
-        ("animated",Call("motion.timeline",G(V("prepared"),"/scene"),V("motion"),V("solved"),G(V("captured"),"/motionSources",C([])))),
+        ("animated",Call("motion.timeline",G(V("prepared"),"/scene"),V("motion"),V("solved"),G(V("captured"),"/motionSources",C([])),
+            G(V("prepared"),"/materialChannels",C(None)))),
         ("events",Call("spatial.events.observe",G(V("prepared"),"/eventRequirements",C(None)),V("animated"),V("solved"))),
     ],R(schema=C("asterion.spatial-render-state/1"),scene=G(V("prepared"),"/scene"),animated=V("animated"),motion=V("motion"),
         solved=V("solved"),observations=G(V("prepared"),"/observations"),view=G(V("prepared"),"/view"),
@@ -74,7 +75,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     define("native-setup",["captured"],_request(setup,V("captured")))
     base=V("setup")
     setup_fields=R(scene=G(base,"/scene"),observations=G(base,"/observations"),prior=G(base,"/prior"),edit=G(base,"/edit"),
-        eventRequirements=G(base,"/eventRequirements",C(None)))
+        eventRequirements=G(base,"/eventRequirements",C(None)),materialChannels=G(base,"/materialChannels",C(None)))
     solve_schema=C("asterion.spatial-solve-state/2")
     cycle_schema=C("asterion.spatial-cycle-state/1")
     render_schema=C("asterion.spatial-render-state/1")
@@ -160,7 +161,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("edit",T(Q("eq",G(V("setup"),"/prior"),C(None)),C(None),
             Call("spatial.edit.verify",G(V("setup"),"/edit"),G(V("setup"),"/prior"),V("solved"),V("motion"),G(V("setup"),"/observations"),V("view")))),
     ],R(scene=G(V("setup"),"/scene"),observations=G(V("setup"),"/observations"),motion=V("motion"),solved=V("solved"),
-        view=V("view"),verifiedEdit=V("edit"),eventRequirements=G(V("setup"),"/eventRequirements",C(None)),converged=C(True))))
+        view=V("view"),verifiedEdit=V("edit"),eventRequirements=G(V("setup"),"/eventRequirements",C(None)),
+        materialChannels=G(V("setup"),"/materialChannels",C(None)),converged=C(True))))
     def shared_solution(initial,frames,definitions,solution):
         return R(initial=initial,frames=frames,definitions=definitions,solution=solution,
             collisionGeometry=G(state,"/planned/collisionGeometry"),receiverState=G(state,"/planned/receiverState"),timeUnit=C("s"),
@@ -215,7 +217,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             bytes=G(V("png"),"/bytes"),mime=G(V("png"),"/mime"),sha256=G(V("png"),"/sha256"),filename=Concat(V("name"),C(".png")),
             taskArtifactName=V("journalName"),nativeRole=C("retained-native-spatial-frame"))),
         ("updated",Merge(state,R(frames=Concat(G(state,"/frames"),List(R(index=V("index"),time=V("time"),name=V("journalName"),
-            sha256=G(V("png"),"/sha256"),duration=G(state,"/delay"))))))),
+            sha256=G(V("png"),"/sha256"),duration=G(state,"/delay"),
+            sampledMaterialObservation=G(V("rendered"),"/metadata/sampledMaterialObservation",C(None)))))))),
     ],R(state=V("updated"),artifact=V("artifact"))))
     handles=G(context,"/artifacts/artifacts")
     prior_artifacts=G(context,"/nativeState/artifacts",C([]))
@@ -230,6 +233,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         spatialEvents=G(state,"/spatialEvents",C(None)),
         correctionSearch=G(state,"/correctionSearch",C([])),
         conventionalEncoding=G(V("encoded"),"/metadata"),playback=V("loop"),
+        terminalMaterialObservation=G(V("terminal"),"/metadata/sampledMaterialObservation",C(None)),
         spatialRevision=R(schema=C("asterion.spatial-animation-native-state/1"),producer=C(operation),restScene=G(state,"/scene"),
             motionPins=Map(G(state,"/observations"),G(V("item"),"/pin")),correction=G(state,"/verifiedEdit")),
         empiricalAcceptance=C("pending"))
@@ -237,7 +241,9 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     define("finish",["state","captured"],L([
         ("initial",call("render",state,C({"numerator":0,"denominator":1}))),
         ("initialPng",invoke("spatial_frame_png",R(media=R(width=C(width),height=C(height),frames=List(G(V("initial"),"/rgba")))))),
-        ("sameInitial",Require(Q("eq",G(V("initialPng"),"/sha256"),G(At(G(state,"/frames"),C(0)),"/sha256")),
+        ("sameInitial",Require(Both(Q("eq",G(V("initialPng"),"/sha256"),G(At(G(state,"/frames"),C(0)),"/sha256")),
+            Q("eq",G(V("initial"),"/metadata/sampledMaterialObservation",C(None)),
+                G(At(G(state,"/frames"),C(0)),"/sampledMaterialObservation",C(None)))),
             C(True),"actual-cycle-start-matches-the-retained-first-frame")),
         ("terminal",call("render",state,G(state,"/motion/duration"))),
         ("verified",Call("motion.verify.spatial",G(state,"/scene"),G(state,"/motion"),G(state,"/solved"),G(state,"/observations"),
@@ -246,7 +252,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("allMotions",Require(Both(G(V("verified"),"/complete"),G(V("verified"),"/coherent")),C(True),
             "all-selected-Motion-obligations-over-the-actual-retained-spatial-path")),
         ("loop",Call("animation.loop",T(single_pass,C("once"),G(V("captured"),"/playback",C("auto"))),Both(G(state,"/motion/periodic"),
-            Q("eq",G(V("initial"),"/rgba"),G(V("terminal"),"/rgba"))))),
+            Q("eq",G(V("initial"),"/rgba"),G(V("terminal"),"/rgba")),
+            Call("spatial.materials.loop",G(state,"/animated/timeline/materialChannels",C(None)),V("initial"),V("terminal"))))),
         ("frameManifest",R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),
             frames=Map(G(state,"/frames"),bound,"frame"),plays=T(G(V("loop"),"/repeat"),C(0),C(1))))),
         ("encoded",T(mov,invoke("spatial_frames_mov",V("frameManifest")),

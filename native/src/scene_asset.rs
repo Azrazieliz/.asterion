@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::{Arc,atomic::AtomicBool}};
 #[path="scene_dynamic.rs"]mod dynamic;
 #[path="scene_native.rs"]mod native;
+#[path="scene_material_timeline.rs"]mod material_timeline;
 
 type V3=[f32;3];type M4=[[f32;4];4];
 fn add(a:V3,b:V3)->V3{[a[0]+b[0],a[1]+b[1],a[2]+b[2]]}
@@ -968,7 +969,7 @@ impl NativeAsset{
             if !instances.iter().any(|i|i.node==node&&(binding["primitive"].is_null()||binding["primitive"]==i.primitive))||binding["target"].as_str().is_none(){return Err("E_SCOPE: explicit semantic binding".into());}}
         let mut rig_budget=budget.clone();rig_budget.fragment_work=rig_budget.fragment_work.checked_sub(textures.work)
             .ok_or("E_RESOURCE_EXHAUSTED: native rig after texture work")?;
-        let rig=dynamic::Rig::native(value,&parts,&instances,&rig_budget,budget.decoded_bytes.saturating_sub(bytes+textures.bytes),c,work)?.map(Arc::new);
+        let rig=dynamic::Rig::native(value,&parts,&instances,&materials,&rig_budget,budget.decoded_bytes.saturating_sub(bytes+textures.bytes),c,work)?.map(Arc::new);
         let mut modes=vec!["surface","topology","cross-section"];if instances.iter().any(|i|!i.geometry.uvs.is_empty()){modes.push("uv");}
         let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],"source":source,
             "renderSupported":true,"renderer":"native-explicit-mesh/1","viewerModes":modes,"vertices":vertices,"triangles":triangles,
@@ -1018,6 +1019,14 @@ impl NativeAsset{
         *work=pose_work.get();let evaluated=evaluated?;
         let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(*work)
             .ok_or("E_RESOURCE_EXHAUSTED: posed and raster work")?/fragment_cost;
+        if self.asset.rig.as_ref().is_some_and(|rig|rig.samples_material(view)){
+            let mut original=RetainedScene(0);original.asset(&self.asset)?;
+            // The immutable catalog and track, disposable posed materials
+            // and raster are concurrently live. Shared geometry may be
+            // conservatively charged at both ownership edges.
+            bounded.decoded_bytes=bounded.decoded_bytes.checked_sub(usize::try_from(original.0)?)
+                .ok_or("E_RESOURCE_EXHAUSTED: original scene retained during animated material raster")?;
+        }
         let mut fragments=0;
         let rendered=render_native_observed(&evaluated,width,height,view,&bounded,c,&mut fragments);
         *work=work.checked_add(fragments.checked_mul(fragment_cost).ok_or("E_LIMIT: cost per raster fragment")?)
@@ -1163,7 +1172,8 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decoding and geometry work")?;
     // Keep observer scratch outside the renderer's admitted decoded memory:
     // the posed asset and raster remain live during the comparison.
-    let observer_memory=if collision.is_some(){bounded.decoded_bytes/8}else{0};
+    let observe_material=!native["timeline"]["materialChannels"].is_null()&&view.animation.is_some();
+    let observer_memory=if collision.is_some()||observe_material{bounded.decoded_bytes/8}else{0};
     bounded.decoded_bytes-=observer_memory;
     let preparation=Cell::new(0);
     let asset=NativeAsset::from_mesh_resources_observed(native,json!({"source":"owned native scene state"}),&bounded,resolve,cancel,&preparation);
@@ -1179,13 +1189,13 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     let frame=asset.render_observed(width,height,&view,&bounded,cancel,per_fragment,&mut projection);
     let work=fixed.checked_add(projection).ok_or("E_LIMIT: scene total work")?;
     *observed=work;let frame=frame?;
-    let mut position_agreement=Value::Null;let mut sampled_shading=Value::Null;
+    let mut position_agreement=Value::Null;let mut sampled_shading=Value::Null;let mut sampled_material=Value::Null;
+    let mut meter=crate::owned_inference::Budget::new(observer_memory as u64,
+        budget.fragment_work.checked_sub(work).ok_or("E_RESOURCE_EXHAUSTED: scene observer work")?);
     if let Some((geometry,policy))=collision{
         bind_rendered_topology(native,&frame.evaluated,geometry,cancel)?;
         let mut points=frame.evaluated.instances.iter().flat_map(|instance|
             instance.geometry.positions.iter().map(move |vertex|position(instance.world,*vertex)));
-        let mut meter=crate::owned_inference::Budget::new(observer_memory as u64,
-            budget.fragment_work.checked_sub(work).ok_or("E_RESOURCE_EXHAUSTED: rendered position comparison work")?);
         let receipt=bind_rendered_joint_authority(native,geometry,&mut meter,cancel).and_then(|_|{
             crate::owned_mechanics::pose_binding::verify(native,geometry,view.time,policy,|_|{
                 points.next().ok_or_else(||"E_BINDING: missing evaluated renderer position".into())
@@ -1199,11 +1209,16 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         *observed=work.checked_add(meter.work).ok_or("E_LIMIT: mechanical shading observation work")?;
         sampled_shading=shading?;
     }
+    if observe_material{
+        let sampled=material_timeline::observe(native,&asset.asset,&frame.evaluated,&view,&mut meter,cancel);
+        *observed=work.checked_add(meter.work).ok_or("E_LIMIT: mechanical material comparison work")?;
+        sampled_material=sampled?;
+    }
     let work=*observed;
     let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
         "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
     let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height,"view":view.value(),"faces":faces,
-        "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
+        "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"sampledMaterialObservation":sampled_material,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
         "faceIdUncovered":u32::MAX,"renderer":"direct GGX and explicit ambient; no shadows or global illumination","work":work,
         "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});
     check(cancel)?;let Rendered{rgba,depth,ids,..}=frame.rendered;
@@ -1370,6 +1385,66 @@ mod tests{
         "background":[0,0,0,0]})}
     fn explicit_fixture_mesh()->Value{json!({"positions":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]],
         "uvs":[[0,0],[1,0],[0,1]]})}
+    fn authored_material_fixture()->Value{
+        let times=json!([{"numerator":0,"denominator":1},{"numerator":1,"denominator":3},{"numerator":1,"denominator":1}]);
+        json!({"materials":[{"baseColor":[0.2,0.2,0.2,1.],"alphaMode":"BLEND","doubleSided":true}],
+            "components":[
+                {"id":"acted","vertices":[[-1.,0.,0.],[-0.1,0.,0.],[-1.,0.9,0.]],"triangles":[[0,1,2]],"faceMaterials":[0]},
+                {"id":"protected","vertices":[[0.1,0.,0.],[1.,0.,0.],[0.1,0.9,0.]],"triangles":[[0,1,2]],"material":0}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":times,"duration":times[2],
+                "materialChannels":{"schema":"asterion.native-material-timeline/1","times":times,"channels":[
+                    {"component":"acted","material":0,"property":"base-color-linear-rgb","interpolation":"smooth-c1","values":[[1.,0.,0.],[0.,0.,1.],[1.,0.,0.]]},
+                    {"component":"acted","material":0,"property":"blend-opacity","interpolation":"linear","values":[[1.],[0.5],[1.]]},
+                    {"component":"acted","material":0,"property":"emissive-linear-rgb","interpolation":"smooth-c1","values":[[0.,0.,0.],[0.,0.,0.25],[0.,0.,0.]]}]}}})
+    }
+    #[test]
+    fn actual_material_curves_recolor_only_the_owned_face_and_observe_the_real_blend()->Result<()>{
+        let source=authored_material_fixture();let c=AtomicBool::new(false);let budget=RenderBudget::default();
+        let mut view=explicit_fixture_view();view["mode"]=json!("surface");view["animation"]=json!(0);view["loopAnimation"]=json!(false);
+        let mut work=0;
+        let resolve=|_:&str,_:usize,_:&AtomicBool|Err("no fixture resources".into());
+        let first=rasterize_native_scene_observed(&source,&view,48,48,&budget,&resolve,&c,&mut work)?;
+        view["time"]=json!(1./6.);
+        let middle=rasterize_native_scene_observed(&source,&view,48,48,&budget,&resolve,&c,&mut work)?;
+        view["time"]=json!(1./3.);
+        let key=rasterize_native_scene_observed(&source,&view,48,48,&budget,&resolve,&c,&mut work)?;
+        let receipt=&middle.metadata["sampledMaterialObservation"];
+        assert_eq!(receipt["state"],"observed-agreement");
+        assert_eq!(receipt["channels"][0]["sampledActual"],json!([0.5,0.,0.5]));
+        assert_eq!(receipt["channels"][1]["sampledActual"],json!([0.75]));
+        assert_eq!(receipt["channels"][2]["sampledActual"],json!([0.,0.,0.125]));
+        assert_eq!(receipt["closedValueAndDerivative"],false);
+        assert_eq!(first.face_ids,middle.face_ids);
+        assert_eq!(first.face_ids,key.face_ids);
+        let mut acted=0;let mut protected=0;
+        for(i,id)in first.face_ids.iter().copied().enumerate(){let start=4*i;
+            match id{
+                0=>{acted+=1;assert_ne!(&first.rgba[start..start+4],&key.rgba[start..start+4]);
+                    assert_eq!(first.rgba[start+3],255);assert_eq!(key.rgba[start+3],128);},
+                1=>{protected+=1;assert_eq!(&first.rgba[start..start+4],&key.rgba[start..start+4]);},
+                _=>(),
+            }
+        }
+        assert!(acted>0&&protected>0);
+        let mut bad=source.clone();bad["timeline"]["materialChannels"]["times"][1]=json!({"numerator":1,"denominator":2});
+        assert!(rasterize_native_scene_observed(&bad,&view,48,48,&budget,&resolve,&c,&mut work).is_err());
+        let mut bad=source.clone();bad["materials"][0]["alphaMode"]=json!("OPAQUE");
+        assert!(rasterize_native_scene_observed(&bad,&view,48,48,&budget,&resolve,&c,&mut work).is_err());
+        Ok(())
+    }
+    #[test]
+    fn conventional_glb_does_not_silently_drop_authored_material_curves()->Result<()>{
+        let mut scene=authored_material_fixture();
+        scene["timeline"]["coordinatePath"]=json!({});
+        let request=json!({"media":scene});
+        let cancel=AtomicBool::new(false);let mut budget=crate::owned_inference::Budget::new(1<<20,1<<20);
+        let result=crate::owned_codec::encode(&json!({"schema":"asterion.codec/1","format":"glb","input":"media","optionalMechanicalExport":true}),
+            &request,&mut budget,&cancel)?;
+        assert_eq!(result["state"],"unavailable");assert_eq!(result["artifact"],Value::Null);
+        assert!(crate::owned_codec::encode(&json!({"schema":"asterion.codec/1","format":"glb","input":"media"}),
+            &request,&mut budget,&cancel).is_err());
+        Ok(())
+    }
     #[test]
     fn cancelled_scene_resource_preserves_prepared_geometry_and_texture_debits()->Result<()>{
         use std::sync::atomic::Ordering;

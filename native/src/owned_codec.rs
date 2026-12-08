@@ -593,6 +593,9 @@ fn part_weights_are_not_empty(value:Option<&Value>)->bool{
 }
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     b.charge(1,c)?;
+    if !mesh["timeline"]["materialChannels"].is_null(){
+        return Err("E_UNSUPPORTED: GLB does not preserve authored native material curves in this exporter".into());
+    }
     if mesh.get("vertices").is_some()&&mesh.get("parts").is_none()&&mesh.get("components").is_none(){
         let native=crate::native_program::value_bytes(mesh,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         let scratch=native.checked_mul(8).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: flat GLB normalization workspace")?;
@@ -1010,6 +1013,10 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     if format=="glb"&&program["optionalMechanicalExport"]==true{
         if !input.pointer("/timeline/coordinatePath").is_some_and(Value::is_object){
             return Err("E_TYPE: optional mechanical GLB requires its native coordinate trajectory".into());
+        }
+        if !input["timeline"]["materialChannels"].is_null(){
+            b.charge(1,c)?;
+            return Ok(json!({"state":"unavailable","status":{"reason":"authored-native-material-curves-not-equivalently-representable-in-this-GLB-exporter"},"artifact":null}));
         }
         let baseline=b.live_bytes;
         return match glb(input,b,c){

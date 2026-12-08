@@ -228,13 +228,14 @@ def realization_functions(namespace,plan,entries):
         definitions=var("definitions"),solution=var("solution"),converged=get(var("solution"),"/converged"),
         collisionGeometry=get(var("prepared"),"/collisionGeometry"),receiverState=get(var("prepared"),"/receiverState"),timeUnit=const("s"))))
     states=concat(array(get(var("solved"),"/initial")),map_(get(var("solved"),"/frames"),"frame",get(var("frame"),"/state")))
-    functions["motion.timeline"] = function(["scene","motion","solved","sources"],bind([("states",states),("timeline",record(
+    functions["motion.timeline"] = function(["scene","motion","solved","sources","materials"],bind([("states",states),("timeline",merge(record(
         duration=get(motion,"/duration"),times=concat(array(const({"numerator":0,"denominator":1})),map_(get(motion,"/steps"),"step",get(var("step"),"/time"))),
         units=const({"position":"m","time":"s","rotation":"unit-quaternion-xyzw"}),timeUnit=const("s"),encoding=const("rational"),channels=const([]),cloth=const([]),periodic=get(motion,"/periodic"),
         coordinatePath=record(schema=const("asterion.mechanical-coordinate-trajectory/1"),interpolation=get(motion,"/trajectory/interpolation"),bindings=get(motion,"/bindings"),states=var("states"),
             segments=map_(get(var("solved"),"/frames"),"frame",record(startTime=get(var("frame"),"/integration/startTime"),dt=get(var("frame"),"/integration/dt"),sourceClock=get(var("frame"),"/integration/sourceClock")))),
         sourcePins=var("sources"),closure=get(var("solved"),"/solution"),duplicateEndpointFrame=const(False),
-        physicalModelValidity=const("requires-independent-evidence"),appearanceClosure=const("requires-independent-verification"))),
+        physicalModelValidity=const("requires-independent-evidence"),appearanceClosure=const("requires-independent-verification")),
+        branch(compare("eq",var("materials"),const(None)),const({}),record(materialChannels=var("materials"))))),
         ("proof_binding",{"op":"geometry.bind-render-trajectory","timeline":var("timeline"),"verified":get(var("solved"),"/frames"),
             "geometry":get(var("solved"),"/collisionGeometry")})],
         merge(scene,record(timeline=merge(var("timeline"),record(coordinateProofBinding=var("proof_binding")))))))
@@ -268,6 +269,17 @@ def spatial_motion_program(namespace,plan,operations):
     functions.update(spatial_correction_functions(namespace,plan["operation"]))
     from .spatial_events_native import event_functions
     functions.update(event_functions(namespace,entries["spatial_events"]))
+    authored_materials=branch(compare("eq",var("prior"),const(None)),get(var("scene"),"/timeline/materialChannels",None),
+        get(var("prior"),"/scene/timeline/materialChannels",None))
+    functions["spatial.materials.select"]=function(["requested","prior","scene"],bind([("preserved",authored_materials)],
+        branch(compare("eq",var("requested"),const(None)),var("preserved"),
+            require(or_(and_(compare("eq",var("prior"),const(None)),compare("eq",var("preserved"),const(None))),
+                compare("eq",var("requested"),var("preserved"))),var("requested"),"do-not-replace-actual-retained-spatial-material-authority"))))
+    material_proof=lambda side:get(var(side),"/metadata/sampledMaterialObservation",None)
+    functions["spatial.materials.loop"]=function(["materials","initial","terminal"],branch(
+        compare("eq",var("materials"),const(None)),const(True),and_(*[
+            and_(compare("eq",get(material_proof(side),"/state",None),const("observed-agreement")),
+                 get(material_proof(side),"/closedValueAndDerivative",False)) for side in ("initial","terminal")])))
     # A pure structural predicate may reject a learned proposal without
     # hiding resource/cancellation faults. The subsequent numerical solve is
     # outside that pure attempt and retains its real finite unclosed state.
@@ -307,6 +319,7 @@ def spatial_motion_program(namespace,plan,operations):
             branch(compare("eq",var("imported_geometry"),const(None)),
                 branch(compare("eq",get(inputs,"/nativeScene",None),const(None)),scene,get(inputs,"/nativeScene")),
                 require(compare("eq",get(inputs,"/nativeScene",None),const(None)),call("geometry.world-scene",var("imported_geometry")),"one-authoritative-scene-source-per-operation")))),
+        ("material_channels",call("spatial.materials.select",get(inputs,"/nativeSpatialMaterials",None),var("prior_spatial"),var("scene"))),
         ("observations",call("motion.observe-sources",get(inputs,"/motionSources",[]))),
         ("scene_context",call("construction.context",merge(record(scene=var("scene"),constraints=get(inputs,"/nativeConstruction",None),motionSources=var("observations"),
             temporalCorrection=branch(compare("eq",var("prior_spatial"),const(None)),const(None),record(
@@ -322,7 +335,8 @@ def spatial_motion_program(namespace,plan,operations):
     # The long-task entry uses the same admitted native proposal, but a
     # nonperiodic solve no longer has to complete before its first checkpoint.
     spatial_setup=bind(values[:-1],record(scene=var("scene"),motion=var("motion"),observations=var("observations"),
-        prior=var("prior_spatial"),edit=var("spatial_edit"),baseEncoded=var("base_encoded"),eventRequirements=var("event_requirements")))
+        prior=var("prior_spatial"),edit=var("spatial_edit"),baseEncoded=var("base_encoded"),eventRequirements=var("event_requirements"),
+        materialChannels=var("material_channels")))
     functions["motion.correction-proposal"]=function(["scene","base_encoded","observations","search","iteration"],bind([
         ("context",call("construction.context",record(scene=var("scene"),previous=get(var("search"),"/current"),
             sourceRequest=inputs,motionSources=var("observations"),numericPolicy=const(profile["mechanics"])),
@@ -355,7 +369,7 @@ def spatial_motion_program(namespace,plan,operations):
     prepared_values=[
         ("view",edit_view),
         ("verified_edit",verified_edit),
-        ("animated",call("motion.timeline",var("scene"),var("motion"),var("solved"),get(inputs,"/motionSources",[]))),
+        ("animated",call("motion.timeline",var("scene"),var("motion"),var("solved"),get(inputs,"/motionSources",[]),var("material_channels"))),
         ("spatial_events",call("spatial.events.observe",var("event_requirements"),var("animated"),var("solved"))),
     ]
     render_values=[
@@ -371,7 +385,8 @@ def spatial_motion_program(namespace,plan,operations):
         ("pixels",record(width=const(width),height=const(height),frames=map_(var("rendered"),"frame",get(var("frame"),"/rgba")))),
         ("durations",map_(range_(const(frame_count)),"frame",{"op":"rational","value":get(var("motion"),"/duration"),"scale":const({"numerator":1,"denominator":frame_count})})),
         ("loop",call("animation.loop",get(inputs,"/playback","auto"),and_(get(var("motion"),"/periodic"),
-            compare("eq",get(at(var("rendered"),const(0)),"/rgba"),get(var("inspection_end"),"/rgba"))))),
+            compare("eq",get(at(var("rendered"),const(0)),"/rgba"),get(var("inspection_end"),"/rgba")),
+            call("spatial.materials.loop",var("material_channels"),at(var("rendered"),const(0)),var("inspection_end"))))),
         ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True,periodic=get(var("loop"),"/repeat"))),
         ("spatial_alternate",get(native_invocation(namespace,entries["spatial_glb"],record(media=var("animated"))),"/result")),
     ]
