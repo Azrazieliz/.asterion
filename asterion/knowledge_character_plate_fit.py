@@ -81,6 +81,17 @@ def plate_policy(source, allowed):
             if not 0<opened["maximumNeighbourDistance"]<=3**0.5:
                 fail("invalid_character_plate_fit","Unseeded separation needs an actual linear RGB edge bound")
             limits["unseeded"]=opened
+        tracing=discovery.get("vectorContours")
+        if tracing is not None:
+            if not isinstance(tracing,dict) or tracing.get("schema")!="asterion.character-visible-region-tracing-policy/1":
+                fail("invalid_character_plate_fit","Editable traced regions need an owned exact native outline profile")
+            traced={}
+            for key in ("maximumRegions","maximumSourceSpans","maximumBoundaryEdges","maximumLoops"):
+                value=tracing.get(key)
+                if type(value) is not int or not 0<value<=2**63-1:
+                    fail("invalid_character_plate_fit","Vector tracing needs explicit aggregate source and output allowances")
+                traced[key]=value
+            limits["vectorContours"]=traced
         result["regionDiscovery"]=limits
     return result
 
@@ -186,6 +197,9 @@ def compile_plate_fit(policy):
         Q("gt",P("maximumHoldoutError"),C(0.)),Q("gt",Len(P("evidence")),C(0)))
     output=L([("admission",Require(policy_guard,C(True),"actual-native-plate-construction-policy")),
         ("observedRaster",Q("ne",G(request,"/rasterEvidence",C(None)),C(None))),
+        ("vectorPolicy",Require(T(Q("eq",G(request,"/traceObservedRegions",C(False)),C(True)),
+            Both(V("observedRaster"),Q("ne",G(V("policy"),"/regionDiscovery/vectorContours",C(None)),C(None))),
+            C(True)),C(True),"actual-owned-independent-plate-vector-tracing")),
         ("source",T(V("observedRaster"),{"op":"media.observe-plate-contours","request":request,"policy":V("policy")},request)),
         ("frame",G(V("source"),"/frame")),("regions",G(V("source"),"/regions")),
         ("regionObservations",G(V("source"),"/regionObservations",C([]))),

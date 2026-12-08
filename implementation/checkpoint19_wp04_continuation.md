@@ -885,6 +885,14 @@ continuation. No other branch is merged or changed.
   independent terminal trajectory construction remain open. See
   `asterion/owned/animation_loop_observation_native.py`; fixtures not run.
 
+- K01 converts actual hash-authorized independent 2D observed raster
+  regions into bounded editable native paths. Exact directed loops
+  preserve holes, disjoint islands and unassigned semantics, then a
+  separate nonzero winding scanline replay must equal the observed spans
+  before release. It does not derive 2D from a 3D render or convert an
+  inferred semantic label to observed canon. See
+  `native/src/owned_character_plate_tracing.rs`; fixture source not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

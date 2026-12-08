@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 #[path="owned_plate_regions.rs"]
 mod region_discovery;
+#[path="owned_character_plate_tracing.rs"]mod plate_tracing;
 
 fn count(value:&Value,key:&str)->Result<usize>{
     Ok(usize::try_from(value[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_TYPE: bounded plate {key}"))?)?)
@@ -287,6 +288,12 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
         }
     }
     let mut region_observations=Vec::new();
+    let trace_regions=request["traceObservedRegions"]==true;
+    let trace_policy=&policy["regionDiscovery"]["vectorContours"];
+    if trace_regions&&(trace_policy.is_null()||seeds_by_source.is_empty()&&discovery.is_empty()){
+        return Err("E_CAPABILITY: vector tracing requires enrolled independent raster region sources".into());
+    }
+    let mut trace_totals=plate_tracing::Totals::default();
     let expected=(u32::try_from(count(request,"width")?)?,u32::try_from(count(request,"height")?)?);
     let max_regions=count(policy,"maximumRegions")?;
     let regions=output["regions"].as_array_mut().filter(|rows|rows.len()<=max_regions).ok_or("E_LIMIT: plate regions")?;
@@ -369,24 +376,32 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
         let mut matched=false;
         if let Some(seeds)=seeds_by_source.get(root.as_str()){
             matched=true;
-            let evidence=if srgb&&!custom_profile{
+            let mut evidence=if srgb&&!custom_profile{
                 region_discovery::observe(&image,seeds,root,&policy["regionDiscovery"],b,c)?
             }else{
                 b.reserve(1024)?;
                 json!({"schema":"asterion.character-visible-regions/1","source":root,
                     "state":"unresolved-source-color-calibration","regions":[],"canonicalMutation":false})
             };
+            if trace_regions{
+                let vector=plate_tracing::acquire(&evidence,trace_policy,&mut trace_totals,b,c)?;
+                evidence["editableVectorObservation"]=vector;
+            }
             region_observations.push(evidence);
         }
         if discovery.contains(root.as_str()){
             matched=true;
-            let evidence=if srgb&&!custom_profile{
+            let mut evidence=if srgb&&!custom_profile{
                 region_discovery::discover(&image,root,&policy["regionDiscovery"]["unseeded"],b,c)?
             }else{
                 b.reserve(1024)?;
                 json!({"schema":"asterion.character-visible-regions/1","source":root,
                     "state":"unresolved-source-color-calibration","mode":"unseeded","regions":[],"canonicalMutation":false})
             };
+            if trace_regions{
+                let vector=plate_tracing::acquire(&evidence,trace_policy,&mut trace_totals,b,c)?;
+                evidence["editableVectorObservation"]=vector;
+            }
             region_observations.push(evidence);
         }
         for region in regions.iter_mut(){
