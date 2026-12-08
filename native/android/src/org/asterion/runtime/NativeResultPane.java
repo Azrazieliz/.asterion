@@ -653,17 +653,17 @@ final class NativeResultPane {
                     note.setText(choice.optInt("changedParameterCount")+" exclusively bound native changes");final int g=++previewGeneration[0];
                     worker.execute(()->{try{
                         JSONObject q=pin(handle,"derivativeSelect").put("object",choice.getString("object"));
-                        JSONObject selected=new JSONObject(file.request(q.toString()));
-                        if(!choice.getString("object").equals(selected.optString("object",choice.getString("object"))))throw new IOException("Retained alternative identity changed");
-                        ui.post(()->{if(open&&g==previewGeneration[0])note.setText(choice.optInt("changedParameterCount")+" exclusively bound native changes · "+choice.optString("title",choice.optString("object")));});
+                        int[] pixels=file.objectFrame(q.toString(),W,H);
+                        Bitmap bitmap=Bitmap.createBitmap(pixels,W,H,Bitmap.Config.ARGB_8888);
+                        ui.post(()->{if(open&&g==previewGeneration[0]){alternativeImage.setImageBitmap(bitmap);if(previewBitmap[0]!=null)previewBitmap[0].recycle();previewBitmap[0]=bitmap;note.setText(choice.optInt("changedParameterCount")+" exclusively bound native changes · "+choice.optString("title",choice.optString("object")));}else bitmap.recycle();});
                     }catch(Exception e){ui.post(()->{if(open&&g==previewGeneration[0])failure.report(e);});}});
                 }
                 public void onNothingSelected(AdapterView<?> parent){}
             });
-            panel.addView(feature);panel.addView(alternate);panel.addView(producer);panel.addView(note);
+            panel.addView(feature);panel.addView(alternate);panel.addView(producer);panel.addView(alternativeImage,new LinearLayout.LayoutParams(-1,Math.round(160*context.getResources().getDisplayMetrics().density)));panel.addView(note);
             feature.setSelection(chosenFeature);refresh.run();
             AlertDialog edit=new AlertDialog.Builder(context).setTitle("Protected structural correction").setView(panel).setNegativeButton("Cancel",null).setPositiveButton("Correct",null).create();
-            edit.setOnDismissListener(d->{previewGeneration[0]++;if(previewBitmap[0]!=null)previewBitmap[0].recycle();});
+            edit.setOnDismissListener(d->{previewGeneration[0]++;alternativeImage.setImageDrawable(null);if(previewBitmap[0]!=null)previewBitmap[0].recycle();});
             edit.setOnShowListener(d->edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 JSONObject row=features.optJSONObject(feature.getSelectedItemPosition());if(row==null)return;
                 JSONObject choice=row.optJSONArray("alternatives").optJSONObject(alternate.getSelectedItemPosition()),action=actions.optJSONObject(producer.getSelectedItemPosition());if(choice==null||action==null)return;
