@@ -1345,6 +1345,26 @@ fn observed_variation(out:&Field<'_>,samples:&[Sample<'_>])->Result<bool>{
     }
     Ok(false)
 }
+/// Compare the complete independently measured result, using exactly the
+/// original declaration's numeric and trajectory tolerances. An unmeasured
+/// member is not exempt from comparison, and no reviewer may relax the
+/// discovered contract's tolerance after observing the candidate.
+pub(crate) fn independent_output_match(scope:&Value,expected:&Value,actual:&Value,budget:&mut Budget<'_>)->Result<bool>{
+    let outputs=fields(scope,true)?;
+    let mut normalized=actual.clone();
+    if value_bytes(&normalized,budget.limits.memory_bytes,0)?>budget.limits.memory_bytes/4{
+        return Err("E_RESOURCE_EXHAUSTED: independent measured comparison extent".into());
+    }
+    for field in &outputs{
+        budget.branch()?;
+        let a=typed(expected,field)?;
+        let z=typed(actual,field)?;
+        if !measured_match(field,a,z,1.0,budget)?{return Ok(false);}
+        *normalized.pointer_mut(field.path).ok_or("E_EVIDENCE: independently observed output path")?=a.clone();
+    }
+    Ok(&normalized==expected)
+}
+
 fn selected_alternative(body:&Value,witness:&Value,out:&Field<'_>)->bool{
     witness["path"]==out.path&&witness["alternatives"].as_array().is_some_and(|rows|rows.iter().any(|row|
         if out.kind=="number"{row["body"]==*body}else{row==body}))
@@ -1568,7 +1588,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
             }
         }
         replays.push(json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},
-            "actualOutputDigest":operative::digest("induced-mechanism-replay",&evaluated)?}));
+            "actualInputDigest":operative::digest("independent-mechanism-input",s.input)?,"actualOutputDigest":operative::digest("induced-mechanism-replay",&evaluated)?}));
     }
     // Probe one-feature substitutions from observed works. These are explicit
     // model counterfactuals, not observed physical outcomes. Contract-invalid
@@ -1611,7 +1631,7 @@ pub(super) fn induce_search(evidence:&Value,id:&str,derivative:&str,contract:&Va
     if controlled.iter().any(|w|w["supported"]!=true){return Err("E_FALSIFIED: measured controlled contrast refutes the induced mechanism".into());}
     result["induction"]=json!({"schema":"asterion.induced-mechanism/1","mechanism":id,"derivative":derivative,
         "sourceRoots":roots,"measurementSourceRoots":measurement_sources,"measurementBindings":measurement_bindings,
-        "sourceWorkPartitions":group_split,"sourceLineageComponents":lineage_components,"measurements":witnesses,"constructionReplays":replays,
+        "sourceWorkPartitions":group_split,"sourceLineageComponents":lineage_components,"measurementScope":{"inputs":input_fields,"outputs":output_fields},"measurements":witnesses,"constructionReplays":replays,
         "searchCheckpointDigest":checkpoint_digest,"searchScope":scope,
         "counterfactuals":interventions,"observedControlledContrasts":controlled,"independentlyAccepted":false,"canonicalWrite":false,
         "unresolved":["causal identifiability","unobserved-domain extrapolation","independent operative review"]});
