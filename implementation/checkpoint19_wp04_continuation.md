@@ -810,6 +810,15 @@ continuation. No other branch is merged or changed.
   rendered-pixel verification. See `native/src/owned_character_texture_preview.rs`;
   fixture source not run.
 
+- E03 now separately observes containment in the actual independently
+  reopened world-root scene. After exact cross-component boundaries are
+  proved disjoint, it enumerates every connected source shell against each
+  verified closed target and uses exact dyadic transverse ray parity on the
+  target BVH. Ambiguous edge/on-surface crossings abstain. Nested clothing
+  or equipment is not automatically treated as an invalid design or a
+  declared material solid. See `native/src/native_geometry.rs` and
+  `native/src/owned_surface_export.rs`; fixture source not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -280,6 +280,67 @@ fn material_partition<'a>(component:&Value,parts:&[&'a Value],b:&mut Budget,c:&A
     Ok((baseline,reordered))
 }
 
+struct DecodedDomain{closed:bool,first:usize,end:usize,representatives:Vec<(usize,Point)>}
+fn decoded_domain(mesh:&Mesh,topology:&Topology,first:usize,end:usize,b:&mut Budget,c:&AtomicBool)->Result<DecodedDomain>{
+    let baseline=b.live_bytes;
+    let result=(||->Result<DecodedDomain>{
+        b.reserve(bytes(mesh.vertices.len(),16)?.checked_add(bytes(topology.components,64)?).ok_or("E_LIMIT: decoded solid connectivity scratch")?)?;
+        let mut visited=vec![false;mesh.vertices.len()];let mut pending=Vec::new();pending.try_reserve_exact(mesh.vertices.len())?;
+        let mut representatives=Vec::new();representatives.try_reserve_exact(topology.components)?;
+        for (root,vertex) in mesh.vertices.iter().enumerate(){
+            b.charge(1,c)?;if visited[root]||!vertex.active{continue;}
+            representatives.push((root,vertex.position));visited[root]=true;pending.push(root);
+            while let Some(i)=pending.pop(){
+                b.charge(1,c)?;
+                for &other in &topology.neighbors[i]{
+                    b.charge(1,c)?;
+                    if !visited[other]{visited[other]=true;pending.push(other);}
+                }
+            }
+        }
+        if representatives.len()!=topology.components{return Err("E_INVARIANT: independent decoded connected shell enumeration".into());}
+        Ok(DecodedDomain{closed:topology.boundaries.is_empty(),first,end,representatives})
+    })();
+    b.live_bytes=baseline;
+    if let Ok(value)=&result{b.reserve(bytes(value.representatives.capacity(),std::mem::size_of::<(usize,Point)>())?)?;}
+    result
+}
+fn decoded_containment(rows:&[SceneTriangle],domains:&[DecodedDomain],boundary:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use crate::native_geometry::ShellLocation;
+    if boundary["state"]!="no-boundary-intersection-observed"{
+        return Ok(json!({"state":"unresolved-distinct-boundaries-not-separated","relations":[]}));
+    }
+    let directions=[[1.,0.4375,0.3125],[0.25,1.,-0.1875],[-0.625,0.375,1.],[-1.,0.125,-0.75],[0.375,-1.,0.5625]];
+    let mut relations=Vec::new();let mut inside=false;let mut ambiguous=false;let mut probes=0usize;
+    for (target,domain) in domains.iter().enumerate(){
+        b.charge(1,c)?;
+        if !domain.closed{continue;}
+        let count=domain.end.checked_sub(domain.first).ok_or("E_INVARIANT: actual decoded target triangle range")?;
+        let target_rows=rows.get(domain.first..domain.end).ok_or("E_INVARIANT: actual decoded target triangle slice")?;
+        let tree=crate::native_geometry::Bvh::build(count,8,|i|Ok(target_rows[i].0),b,c)?;
+        let observed=(||->Result<()>{
+            for (source,other) in domains.iter().enumerate(){
+                if source==target{continue;}
+                for (shell,&(vertex,query)) in other.representatives.iter().enumerate(){
+                    probes=probes.checked_add(1).filter(|n|*n<=p.pairs).ok_or("E_LIMIT: complete decoded containment query count")?;
+                    let (whereabouts,attempts)=tree.strict_shell_location(query,&directions,b,c)?;
+                    inside|=whereabouts==ShellLocation::Inside;ambiguous|=whereabouts==ShellLocation::Unresolved;
+                    b.reserve(1024)?;
+                    relations.push(json!({"sourceComponentIndex":source,"sourceConnectedShell":shell,"targetComponentIndex":target,
+                        "sourceRepresentativeVertex":vertex,"raysTried":attempts,"location":match whereabouts{
+                            ShellLocation::Inside=>"inside",ShellLocation::Outside=>"outside",ShellLocation::Unresolved=>"unresolved"}}));
+                }
+            }
+            Ok(())
+        })();
+        b.release(tree.resident_bytes());drop(tree);observed?;
+    }
+    Ok(json!({"state":if ambiguous{"partially-unresolved"}else if inside{"interior-relation-observed"}
+        else if probes>0{"all-checked-connected-shells-outside"}else{"not-applicable-no-candidate-closed-target"},
+        "rule":"exact even/odd ray parity in independently reopened base geometry",
+        "scope":"observed nested component shells; no physical-solid declaration or author-intent inference","relations":relations}))
+}
+
 pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;let p=Policy::read(policy)?;let coordinate_error=tolerance(policy,"maximumExportCoordinateError")?;
     let normal_error=tolerance(policy,"maximumExportNormalError")?;let uv_error=tolerance(policy,"maximumExportUVError")?;let weight_error=tolerance(policy,"maximumExportWeightError")?;
@@ -302,6 +363,7 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
         let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;
         let mut scene_triangles=Vec::<SceneTriangle>::new();let mut vertex_base=0usize;
+        b.reserve(bytes(components.len(),128)?)?;let mut scene_domains=Vec::with_capacity(components.len());
         for(index,component)in components.iter().enumerate(){b.charge(1,c)?;
             if decoded["document"]["meshes"][index]["name"]!=component["id"]{return Err("E_EXPORT: stable component identity changed".into());}
             let (part,indices)=material_partition(component,&per_mesh[index],b,c)?;
@@ -327,6 +389,7 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
             let baseline=intersections(&mesh,&check,b,c)?;
             if baseline["complete"]!=true{return Err("E_EXPORT: independently decoded component self-intersects before editing".into());}
             if active_instances>1{
+                let first=scene_triangles.len();
                 b.reserve(bytes(mesh.faces.len(),std::mem::size_of::<SceneTriangle>())?)?;
                 scene_triangles.try_reserve_exact(mesh.faces.len())?;
                 for(face_index,face)in mesh.faces.iter().enumerate(){
@@ -337,6 +400,7 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
                         [global(a)?,global(z)?,global(q)?],index,face_index));
                 }
                 vertex_base=vertex_base.checked_add(mesh.vertices.len()).ok_or("E_LIMIT: decoded scene topology extent")?;
+                scene_domains.push(decoded_domain(&mesh,&topology,first,scene_triangles.len(),b,c)?);
             }
             let coordinate_uv=array(&part["uv"])?;let uv_ids=array(&component["uvVertices"])?;
             if uv_ids.len()!=coordinate_uv.len(){return Err("E_EXPORT: actual UV seam identity extent".into());}
@@ -373,7 +437,10 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
         }
         let interaction=if active_instances>1{cross_instance_observation(&scene_triangles,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
-        Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":active_instances,"crossComponentBoundaryObservation":interaction,"explicitGeometryReopened":true,"materialObservation":material_observation,
+        let containment=if active_instances>1{decoded_containment(&scene_triangles,&scene_domains,&interaction,&p,b,c)?}
+            else{json!({"state":"not-applicable","scope":"single decoded component"})};
+        Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":active_instances,"crossComponentBoundaryObservation":interaction,
+            "crossComponentContainmentObservation":containment,"explicitGeometryReopened":true,"materialObservation":material_observation,
             "nativeResultUnchanged":true,"independentEmpiricalAcceptance":"pending","scope":"actual independently decoded GLB structure and local edit; not a visual, rig-quality or canonical-truth acceptance claim"}))
     })();b.live_bytes=baseline;if let Ok(value)=&result{let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;}result
 }

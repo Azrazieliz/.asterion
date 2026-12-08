@@ -147,6 +147,30 @@ fn exact_hit(index:usize,points:Triangle,ray:Ray,interval:Interval,a:&mut Arithm
     if low==Ordering::Less||(!interval.include_minimum&&low==Ordering::Equal)||high==Ordering::Greater||(!interval.include_maximum&&high==Ordering::Equal){return Ok(None);}
     Ok(Some(ExactHit{index,n,d,u,v,front}))
 }
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub(crate) enum ShellLocation{Inside,Outside,Unresolved}
+enum ParityCrossing{Miss,Hit,Ambiguous}
+fn strict_parity_crossing(points:Triangle,ray:Ray,a:&mut Arithmetic<'_>)->Result<ParityCrossing>{
+    let e=exponent(points.into_iter().flatten().chain(ray.origin).chain(ray.direction));
+    let p0=a.vector(points[0],e)?;let p1=a.vector(points[1],e)?;let p2=a.vector(points[2],e)?;
+    let origin=a.vector(ray.origin,e)?;let direction=a.vector(ray.direction,e)?;
+    let e1=a.vector_sub(&p1,&p0)?;let e2=a.vector_sub(&p2,&p0)?;
+    let p=a.cross(&direction,&e2)?;let mut d=a.dot(&e1,&p)?;
+    let s=a.vector_sub(&origin,&p0)?;
+    if d.sign()==Sign::NoSign{
+        let normal=a.cross(&e1,&e2)?;
+        return Ok(if a.dot(&normal,&s)?.sign()==Sign::NoSign{ParityCrossing::Ambiguous}else{ParityCrossing::Miss});
+    }
+    let mut u=a.dot(&s,&p)?;let q=a.cross(&s,&e1)?;let mut v=a.dot(&direction,&q)?;let mut t=a.dot(&e2,&q)?;
+    if d.sign()==Sign::Minus{d=-d;u=-u;v=-v;t=-t;}
+    if u.sign()==Sign::Minus||v.sign()==Sign::Minus||t.sign()==Sign::Minus{return Ok(ParityCrossing::Miss);}
+    let uv=a.add(&u,&v)?;let edge=a.compare(&uv,&d)?;
+    if edge==Ordering::Greater{return Ok(ParityCrossing::Miss);}
+    if edge==Ordering::Equal||[&u,&v,&t].into_iter().any(|value|value.sign()==Sign::NoSign){
+        return Ok(ParityCrossing::Ambiguous);
+    }
+    Ok(ParityCrossing::Hit)
+}
 fn display_hit(hit:&ExactHit,points:Triangle,a:&mut Arithmetic<'_>)->Result<Hit>{
     let t=a.display(&hit.n,&hit.d)?;let uv=a.add(&hit.u,&hit.v)?;let w=a.sub(&hit.d,&uv)?;let weights=[w,hit.u.clone(),hit.v.clone()];
     let mut barycentric=[0.;3];let mut barycentric_bounds=[[0.;2];3];for axis in 0..3{let d=a.display(&weights[axis],&hit.d)?;barycentric[axis]=d.value;barycentric_bounds[axis]=d.bounds();}
@@ -231,6 +255,45 @@ impl Bvh{
             let left=self.build_node(start,middle,leaf,depth+1,budget,cancel)?;let right=self.build_node(middle,end,leaf,depth+1,budget,cancel)?;self.nodes[index].children=Some([left,right]);
         }Ok(index)
     }
+    /// Even/odd containment against an independently verified closed,
+    /// self-intersection-free shell. A successful ray has no edge, vertex,
+    /// on-surface or coplanar ambiguity anywhere in the target shell.
+    pub(crate) fn strict_shell_location(&self,origin:Point,directions:&[Point],budget:&mut Budget,cancel:&AtomicBool)->Result<(ShellLocation,usize)>{
+        if origin.iter().any(|v|!v.is_finite())||directions.is_empty(){return Err("E_TYPE: actual shell query origin and directions".into());}
+        let Some(root)=self.root else{return Ok((ShellLocation::Unresolved,0));};
+        let interval=Interval{minimum:0.,maximum:f64::INFINITY,include_minimum:true,include_maximum:false};
+        budget.reserve(EXACT_SCRATCH)?;
+        let result=(||->Result<(ShellLocation,usize)>{
+            'directions:for (attempt,&direction) in directions.iter().enumerate(){
+                budget.charge(32,cancel)?;
+                if direction.iter().any(|v|!v.is_finite())||direction==[0.;3]{return Err("E_TYPE: nonzero finite shell-ray direction".into());}
+                let ray=Ray{origin,direction};
+                let mut stack=[0usize;128];stack[0]=root;let mut length=1;
+                let mut odd=false;
+                let mut arithmetic=Arithmetic{budget,cancel};
+                while length!=0{
+                    length-=1;let node=&self.nodes[stack[length]];arithmetic.work(32)?;
+                    if !node.bounds.hit(ray,interval,f64::INFINITY){continue;}
+                    if let Some(children)=node.children{
+                        if length+2>stack.len(){return Err("E_LIMIT: exact shell ray traversal depth".into());}
+                        stack[length]=children[1];stack[length+1]=children[0];length+=2;continue;
+                    }
+                    for position in node.start..node.end{
+                        let index=self.order[position];arithmetic.work(16)?;
+                        match strict_parity_crossing(self.triangles[index].points,ray,&mut arithmetic)?{
+                            ParityCrossing::Miss=>{},
+                            ParityCrossing::Hit=>{odd=!odd;},
+                            ParityCrossing::Ambiguous=>continue 'directions,
+                        }
+                    }
+                }
+                return Ok((if odd{ShellLocation::Inside}else{ShellLocation::Outside},attempt+1));
+            }
+            Ok((ShellLocation::Unresolved,directions.len()))
+        })();
+        budget.release(EXACT_SCRATCH);result
+    }
+
     /// Exact distance ordering with original input index as the equal-distance
     /// tie break. Exclusions are sorted original indices, never guessed labels.
     pub fn closest(&self,ray:Ray,interval:Interval,excluded:&[usize],budget:&mut Budget,cancel:&AtomicBool)->Result<Option<Hit>>{
@@ -393,5 +456,21 @@ mod tests{
         for leaf in[1,2,7,128]{let bvh=Bvh::build(257,leaf,|_|Ok(points),&mut budget(),&c)?;
             let hit=bvh.closest(Ray{origin:[0.25,0.25,1.],direction:[0.,0.,-1.]},Interval::closed(0.,2.),&[],&mut budget(),&c)?.unwrap();assert_eq!(hit.index,0);}
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod wp04_static_shell_checks{
+    use super::*;
+    #[test]
+    fn exact_closed_shell_parity_rejects_ray_on_face_and_changes_for_external_point(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let points=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.],[0.,0.,2.]];
+        let triangles=[[0,2,1],[0,1,3],[0,3,2],[1,2,3]];
+        let tree=Bvh::build(triangles.len(),2,|i|Ok(triangles[i].map(|v|points[v])),&mut b,&c).unwrap();
+        let rays=[[1.,0.4375,0.3125],[0.25,1.,-0.1875]];
+        assert_eq!(tree.strict_shell_location([0.25,0.25,0.25],&rays,&mut b,&c).unwrap().0,ShellLocation::Inside);
+        assert_eq!(tree.strict_shell_location([2.,2.,2.],&rays,&mut b,&c).unwrap().0,ShellLocation::Outside);
+        assert_eq!(tree.strict_shell_location([0.25,0.25,0.],&rays,&mut b,&c).unwrap().0,ShellLocation::Unresolved);
     }
 }
