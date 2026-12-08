@@ -59,3 +59,7 @@ Raw C frames, object bytes and ranges stay charged until their matching ABI free
 ## ASRC-010: observed work after native traps and callback failure
 
 Portable traps expose actual consumed fuel and host work. Native, symbolic and wire callback paths preserve measured failure deltas; only an unobserved callback failure conservatively retains the full admitted reservation. Staged edit validators settle through the same path instead of charging only successful receipts, and share the parent read meter where present. Raw return and contract decode overlap also share a cap. Future trap and cancellation fixture source was not run.
+
+## ASRC-010: evaluator lease settlement
+
+The native semantic conformance path now settles measured evaluator work and reads before reporting a failure or a revocation that prevents promotion. Dependency and evaluation authority remain unchanged. No conformance execution ran.

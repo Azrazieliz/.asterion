@@ -86,9 +86,6 @@ impl NativeSession{
         if let Some(reads)=budget.read_meter(){router.reads=reads;}
         Ok((router,retention))
     }
-    pub(super) fn settle_router_reads(budget:&mut Budget<'_>,reads:u64)->Result<()>{
-        if budget.read_meter().is_some(){budget.observed_precharged_reads(reads)}else{budget.charge(0,reads)}
-    }
     pub(super) fn query_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let(mut router,_context)=self.host_router(q,budget,cancel.clone())?;
         let read_start=router.reads.used();let work=router.resources.work;let memory=router.resources.memory_bytes;

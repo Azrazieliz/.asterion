@@ -21061,7 +21061,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "c15c26f1006e22fabb01b1cf5d778e49882dc903",
+    "sourceCheckpointParent": "9ff1a49229f7deee4fdedb2c08a16f9cdd04d2dc",
+    "evaluatorLeaseSettlement": "Independent evaluator charges survive failed or revoked output admission.",
     "nestedFailureWork": "Settle observed fuel, host work and reads even when nested invocations fail.",
     "ffiNonJsonLifetime": "C and JNI now meter raw response copies and commit frame interaction state afterward.",
     "footerScratch": "Old and new manifests, closure decoding and locator growth share publication workspace.",

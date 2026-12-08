@@ -50,7 +50,7 @@ impl NativeSession{
             maximum:u64,lease:Option<&operative::leases::Lease>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let(mut router,_context)=self.host_router(&json!({}),b,cancel.clone())?;
         let maximum=maximum.min(router.resources.work);let memory=router.resources.memory_bytes;
-        let read_start=router.reads.used();let mut charge=LeaseCharge{book:self.leases.clone(),reservation:None};
+        let before=b.work;let mut charge=LeaseCharge{book:self.leases.clone(),reservation:None};
         let observed=if let Some(lease)=lease{
             let mut book=self.leases.lock().map_err(|_|"E_INTERNAL: conformance lease accounting")?;
             charge.reservation=Some(book.reserve_cost(&lease.id,self.source.namespace(),"invoke",router.observed_authority_time()?,maximum)?);
@@ -59,16 +59,21 @@ impl NativeSession{
         // This direct route is reachable only from this host-granted evaluator
         // operation. A source's nested invocations use the unchanged ordinary
         // router and cannot inherit any exemption, evaluator identity or key.
-        let result=router.invoke(namespace,revision,operation,inputs,Some(seed),cancel,maximum,memory)?;
-        let used=result["receipt"]["fuel"].as_u64().and_then(|fuel|result["receipt"]["hostWork"].as_u64().and_then(|work|fuel.checked_add(work)))
-            .ok_or("E_EVIDENCE: actual conformance invocation work receipt")?;
-        b.charge(used,0)?;Self::settle_router_reads(b,router.reads.used().checked_sub(read_start).ok_or("E_INVARIANT: conformance read observation")?)?;
+        let outcome=router.invoke_metered_work(namespace,revision,operation,inputs,Some(seed),cancel,maximum,memory,b);
+        let used=match &outcome{
+            Ok(_)=>b.work.checked_sub(before).ok_or("E_INVARIANT: conformance invocation settlement")?,
+            Err(error)=>operative::sandbox::failed_work(error.as_ref()).map_or(maximum,|(work,_)|work),
+        };
+        // A recheck can still revoke result promotion, but it must not
+        // change what this evaluator lease already spent.
+        charge.finish(used)?;
+        let result=outcome?;
         if let Some(lease)=lease{
             let book=self.leases.lock().map_err(|_|"E_INTERNAL: conformance lease recheck")?;
             book.authorize(&lease.id,self.source.namespace(),"invoke",router.observed_authority_time()?)?;
             if observed!=Some(book.generation()){return Err("E_REVOKED: conformance grant changed during actual execution".into());}
         }
-        charge.finish(used)?;b.output(&result)?;Ok(result)
+        b.output(&result)?;Ok(result)
     }
     pub(super) fn conformance(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if q["operation"]!="evaluate"||q["executionAuthorized"]!=true||q["evaluationGrant"]!=true||!self.compute||self.output_only{
