@@ -1192,6 +1192,14 @@ continuation. No other branch is merged or changed.
   Noncoincident bridges and arbitrary Boolean edits remain outside this
   operation. Future fixtures were not executed.
 
+- E03 now has an independent open-depth reconstruction path. It uses
+  actual selected calibrated fitting-view lattice support rather than
+  fabricating a sealed back. Every emitted triangle needs an independent
+  measured first hit; actual free-space, tangent-plane and self-intersection
+  observations precede native topology, skin and decoded export checks.
+  Closed Poisson remains independent. Layered or wholly hidden thin
+  geometry and old texture transfer are not inferred. Fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

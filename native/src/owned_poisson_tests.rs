@@ -1,7 +1,7 @@
 //! Future numerical/source regression fixtures. They are source only in this
 //! phase: no tests, generated assets or demonstration files have been run.
 use super::*;
-fn policy()->Value{json!({"maximumSources":16,"maximumDepthPixels":65536,"maximumSamples":4096,"maximumComponents":4,
+pub(super) fn policy()->Value{json!({"maximumSources":16,"maximumDepthPixels":65536,"maximumSamples":4096,"maximumComponents":4,
     "maximumCells":8192,"maximumNodes":65536,"maximumTetrahedra":200000,"maximumNonzeros":4000000,"maximumStencil":256,
     "maximumVertices":65536,"maximumFaces":131072,"maximumPairChecks":10000000,"maximumSupportLeaves":512,"maximumFreeCells":8192,
     "maximumDepth":5,"minimumDepth":2,"maximumBalancePasses":16,"maximumIterations":1024,"maximumLevels":6,"smoothingSweeps":3,"coarseSweeps":48,

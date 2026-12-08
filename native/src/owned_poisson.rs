@@ -16,6 +16,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_poisson_solve.rs"]mod solve;
 #[path="owned_poisson_extract.rs"]mod extract;
 #[path="owned_poisson_depth.rs"]mod depth;
+#[path="owned_poisson_open_patch.rs"]mod open_patch;
 pub use depth::conditioning;
 #[cfg(test)]#[path="owned_poisson_tests.rs"]mod tests;
 type Point=[f64;3];
@@ -132,7 +133,7 @@ fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,b:&mut Budget
             samples.push(Sample{point,normal,area,sigma:uncertainties[i],weight:probabilities[i],source:id,pixel:i,heldout});
             if samples.len()>p.samples{return Err("E_LIMIT: complete oriented source sample set".into());}
         }}
-        reports.push(json!({"source":id,"handle":source["handle"],"sha256":hash,"sourceGroup":group,"frame":frame,"state":state,
+        reports.push(json!({"source":id,"handle":source["handle"],"resourcePin":source["resourcePin"],"sha256":hash,"sourceGroup":group,"frame":frame,"state":state,
             "partition":if heldout{"heldout"}else{"fit"},"width":width,"height":height,"orientedSamples":samples.len()-begin,"rejected":rejected,
             "camera":v["projection"],"calibrationSource":{"sha256":hash,"pointer":"/calibration"},"sourceAuthority":"asserted original depth/calibration retained; not a canonical fact"}));
     }
@@ -148,7 +149,15 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
     if rows.is_empty()||rows.len()>p.components||asset["lengthUnit"]!="m"{return Err("E_TYPE: explicit supported solid component request".into());}
     let input=crate::native_program::value_bytes(asset,b.max_bytes.saturating_sub(b.live_bytes),0)?.checked_add(crate::native_program::value_bytes(sources,b.max_bytes.saturating_sub(b.live_bytes),0)?)
         .and_then(|n|n.checked_add(crate::native_program::value_bytes(request,b.max_bytes.saturating_sub(b.live_bytes),0).ok()?)).ok_or("E_LIMIT: Poisson native source extent")?;
-    b.charge(input.checked_add(1).ok_or("E_LIMIT: Poisson source scan")?,c)?;let baseline=b.live_bytes;b.reserve(p.workspace(input)?)?;
+    b.charge(input.checked_add(1).ok_or("E_LIMIT: Poisson source scan")?,c)?;let baseline=b.live_bytes;
+    let open_only=rows.iter().all(|v|v["mode"]=="open-depth-patch");
+    let workspace=if open_only{
+        input.checked_mul(4).and_then(|v|v.checked_add((p.samples as u64).checked_mul(3584)?))
+            .and_then(|v|v.checked_add((p.vertices as u64).checked_mul(1536)?))
+            .and_then(|v|v.checked_add((p.faces as u64).checked_mul(2048)?))
+            .and_then(|v|v.checked_add(4<<20)).ok_or("E_LIMIT: actual open depth reconstruction workspace")?
+    }else{p.workspace(input)?};
+    b.reserve(workspace)?;
     let result=(||->Result<Value>{let mut output=asset.clone();let mut reports=Vec::new();let mut used=BTreeSet::new();let mut consumed=BTreeSet::new();let mut remaining=p.clone();
         for row in rows{b.charge(1,c)?;let component=label(&row["component"],&p)?;if !used.insert(component.clone()){return Err("E_SCOPE: solid component was requested twice".into());}
             let selected=originals.iter().enumerate().filter(|(_,v)|v["id"].as_str()==Some(component.as_str())).collect::<Vec<_>>();if selected.len()!=1{return Err("E_SCOPE: solid replacement requires one actual named native component".into());}
@@ -156,34 +165,66 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             let targets=array(&asset["surfaceConstruction"]["components"])?.iter().filter(|r|r["component"].as_str()==Some(component.as_str())).collect::<Vec<_>>();
             if targets.len()!=1||!array(&targets[0]["protectedVertices"])?.is_empty()||!array(&targets[0]["featureEdges"])?.is_empty(){
                 return Err("E_SCOPE: protected prior points or feature loops require actual correspondence before solid topology replacement".into());}
-            let domain=Domain::read(&row["domain"])?;let target=positive(&row["targetCellSize"])?/domain.size;
-            if target<=0.||target>=1.{return Err("E_RANGE: actual solid cell scale".into());}let role=label(&row["surfaceRole"],&p)?;
+            let open=row["mode"]=="open-depth-patch";
+            if !open&&!row["mode"].is_null(){return Err("E_TYPE: actual supported depth reconstruction mode".into());}
+            let domain=Domain::read(&row["domain"])?;let role=label(&row["surfaceRole"],&p)?;
             let evidence=evidence(&row["depthSources"],sources,domain,&remaining,b,c)?;
             for source in array(&row["depthSources"])?{consumed.insert(count(source)?);}
             if evidence.reports[0]["frame"]!=asset["frame"]{return Err("E_FRAME: original depth and native asset frames require an explicit transformation".into());}
-            let hierarchy=tree::Tree::build(&evidence.samples,target,&remaining,b,c)?;
-            let mut grid=tree::Grid::build(&hierarchy,&remaining,b,c)?;grid.constrain_free_space(&hierarchy,&evidence.rays,&remaining,b,c)?;
-            let solution=solve::solve(&hierarchy,&grid,&evidence.samples,target,&remaining,b,c)?;
-            let extracted=extract::surface(&hierarchy,&grid,&solution,&evidence,domain,original,&role,&remaining,b,c)?;
-            remaining.cells=remaining.cells.checked_sub(hierarchy.cells.len()).ok_or("E_LIMIT: retained solid tree cells")?;
-            remaining.nodes=remaining.nodes.checked_sub(grid.points.len()).ok_or("E_LIMIT: retained solid field nodes")?;
-            remaining.tetrahedra=remaining.tetrahedra.checked_sub(grid.tetrahedra.len()).ok_or("E_LIMIT: retained solid field elements")?;
-            remaining.samples=remaining.samples.checked_sub(evidence.samples.len().max(evidence.rays.len())).ok_or("E_LIMIT: retained solid evidence rows")?;
-            remaining.vertices=remaining.vertices.checked_sub(array(&extracted["component"]["vertices"])?.len()).ok_or("E_LIMIT: retained explicit solid vertices")?;
-            remaining.faces=remaining.faces.checked_sub(array(&extracted["component"]["triangles"])?.len()).ok_or("E_LIMIT: retained explicit solid faces")?;
+            let (extracted,details)=if open{
+                if evidence.reports.iter().any(|r|r["resourcePin"]["sha256"]!=r["sha256"]||r["resourcePin"]["revision"].as_str().is_none_or(|v|v.is_empty()||v=="self")){
+                    return Err("E_EVIDENCE: open-surface source evidence requires exact pinned original calibrated captures".into());
+                }
+                if original["faceMaterials"].as_array().is_some_and(|v|!v.is_empty())||
+                    original["morphTargets"].as_array().is_some_and(|v|!v.is_empty())||
+                    original["morph_targets"].as_array().is_some_and(|v|!v.is_empty()){
+                    return Err("E_SCOPE: open topology reconstruction cannot silently replace old face/deformation ownership".into());
+                }
+                if !original["material"].is_null(){
+                    let material=array(&asset["materials"])?.get(count(&original["material"])?)
+                        .ok_or("E_SCOPE: actual open-surface original material")?;
+                    let needs_transfer=|v:&Value|["texture_rgba","baseTexture","nativeTexture","normalTexture",
+                        "metallicRoughnessTexture","occlusionTexture","emissiveTexture"].iter().any(|key|!v[*key].is_null())
+                        ||!v["pbrMetallicRoughness"]["baseColorTexture"].is_null()||!v["pbrMetallicRoughness"]["metallicRoughnessTexture"].is_null();
+                    if needs_transfer(material)||needs_transfer(&material["gltf"]){
+                        return Err("E_SCOPE: open topology material needs actual texture reprojection rather than old UV authority".into());
+                    }
+                }
+                let actual=open_patch::surface(&evidence,sources,domain,original,row,&role,&remaining,b,c)?;
+                (actual,json!({"method":"registered-open-depth-patch","fitTopologyView":row["topologySource"]}))
+            }else{
+                let target=positive(&row["targetCellSize"])?/domain.size;
+                if target<=0.||target>=1.{return Err("E_RANGE: actual solid cell scale".into());}
+                let hierarchy=tree::Tree::build(&evidence.samples,target,&remaining,b,c)?;
+                let mut grid=tree::Grid::build(&hierarchy,&remaining,b,c)?;grid.constrain_free_space(&hierarchy,&evidence.rays,&remaining,b,c)?;
+                let solution=solve::solve(&hierarchy,&grid,&evidence.samples,target,&remaining,b,c)?;
+                let extracted=extract::surface(&hierarchy,&grid,&solution,&evidence,domain,original,&role,&remaining,b,c)?;
+                remaining.cells=remaining.cells.checked_sub(hierarchy.cells.len()).ok_or("E_LIMIT: retained solid tree cells")?;
+                remaining.nodes=remaining.nodes.checked_sub(grid.points.len()).ok_or("E_LIMIT: retained solid field nodes")?;
+                remaining.tetrahedra=remaining.tetrahedra.checked_sub(grid.tetrahedra.len()).ok_or("E_LIMIT: retained solid field elements")?;
+                let retained=solution.retained(&grid);
+                (extracted,json!({"octree":hierarchy.report(),"solve":solution.report,"field":retained}))
+            };
+            remaining.samples=remaining.samples.checked_sub(evidence.samples.len().max(evidence.rays.len())).ok_or("E_LIMIT: retained depth evidence rows")?;
+            remaining.vertices=remaining.vertices.checked_sub(array(&extracted["component"]["vertices"])?.len()).ok_or("E_LIMIT: retained explicit depth surface vertices")?;
+            remaining.faces=remaining.faces.checked_sub(array(&extracted["component"]["triangles"])?.len()).ok_or("E_LIMIT: retained explicit depth surface faces")?;
             let requirements=json!({"component":component,"faceLabels":vec![role.clone();array(&extracted["component"]["triangles"])?.len()],
-                "protectedVertices":[],"featureEdges":[],"targetEdgeLength":row["targetEdgeLength"],"connectedComponents":row["connectedComponents"],"boundaryLoops":0,
-                "genusSum":row["genusSum"],"uvMode":"recover"});
+                "protectedVertices":[],"featureEdges":[],"targetEdgeLength":row["targetEdgeLength"],"connectedComponents":row["connectedComponents"],
+                "boundaryLoops":if open{row["boundaryLoops"].clone()}else{json!(0)},"genusSum":row["genusSum"],"uvMode":"recover"});
             output["components"][index]=extracted["component"].clone();
             let requirements_rows=output["surfaceConstruction"]["components"].as_array_mut().ok_or("E_TYPE: existing operative surface requirements")?;
             let wanted=requirements_rows.iter_mut().filter(|r|r["component"].as_str()==Some(component.as_str())).collect::<Vec<_>>();if wanted.len()!=1{return Err("E_SCOPE: reconstructed topology target must replace exactly its own component requirements".into());}
             *wanted.into_iter().next().ok_or("E_INVARIANT: native solid requirements")?=requirements;
-            reports.push(json!({"component":component,"sources":evidence.reports,"domain":row["domain"],"targetCellSize":row["targetCellSize"],
-                "octree":hierarchy.report(),"solve":solution.report,"surface":extracted["report"],"field":solution.retained(&grid),
-                "sourceComponent":original,"sourceRequest":row,"canonicalFactsCreated":false,"independentGeometryAcceptance":"pending"}));
+            let mut report=json!({"component":component,"sources":evidence.reports,"domain":row["domain"],"targetCellSize":row["targetCellSize"],
+                "surface":extracted["report"],"sourceComponent":original,"sourceRequest":row,"canonicalFactsCreated":false,
+                "independentGeometryAcceptance":"pending"});
+            let details=details.as_object().ok_or("E_INVARIANT: actual depth reconstruction detail record")?;
+            report.as_object_mut().ok_or("E_INVARIANT: actual depth reconstruction source receipt")?.extend(details.clone());
+            reports.push(report);
         }
         let unconsumed=(0..array(sources)?.len()).filter(|i|!consumed.contains(i)).collect::<Vec<_>>();
-        Ok(json!({"state":"reconstructed","asset":output,"components":reports,"method":"weighted-screened-poisson-conforming-FEM","unconsumedDepthSources":unconsumed,
+        Ok(json!({"state":"reconstructed","asset":output,"components":reports,"method":if open_only{"registered-open-depth-patches"}else if rows.iter().any(|v|v["mode"]=="open-depth-patch"){
+                "per-component-closed-solid-or-open-depth-patch"}else{"weighted-screened-poisson-conforming-FEM"},"unconsumedDepthSources":unconsumed,
             "observedVersusCompleted":"actual source samples retained; all extracted surfaces are fits or constructed completions","empiricalAcceptance":"pending"}))
     })();b.live_bytes=baseline;if let Ok(v)=&result{let n=crate::native_program::value_bytes(v,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(n.div_ceil(16)+1,c)?;b.reserve(n)?;}result
 }

@@ -46,12 +46,15 @@ def solid_schema(base,policy):
     scalar={"type":"number","maxDigits":24}
     positive={**scalar,"exclusiveMinimum":0}
     array=lambda item,maximum,minimum=0:{"type":"array","items":item,"minItems":minimum,"maxItems":maximum}
-    component=object_schema({"component":label,"surfaceRole":label,
+    shared={"component":label,"surfaceRole":label,
         "depthSources":array({**count,"maximum":p["maximumSources"]-1},p["maximumSources"],1),
-        "domain":object_schema({"origin":array(scalar,3,3),"size":positive}),"targetCellSize":positive,"targetEdgeLength":positive,
-        "connectedComponents":{**count,"minimum":1},"genusSum":{"oneOf":[{"type":"null"},count]}})
+        "domain":object_schema({"origin":array(scalar,3,3),"size":positive}),"targetEdgeLength":positive,
+        "connectedComponents":{**count,"minimum":1},"genusSum":{"oneOf":[{"type":"null"},count]}}
+    closed=object_schema({**shared,"targetCellSize":positive})
+    open_patch=object_schema({**shared,"mode":{"const":"open-depth-patch"},"boundaryLoops":{**count,"minimum":1},
+        "topologySource":{**count,"maximum":p["maximumSources"]-1},"maximumPatchEdgeMetres":positive,"maximumHeldoutRayErrorSigma":positive})
     out=deepcopy(base)
-    out["properties"]["solidReconstruction"]={"oneOf":[{"type":"null"},object_schema({"components":array(component,p["maximumComponents"],1)})]}
+    out["properties"]["solidReconstruction"]={"oneOf":[{"type":"null"},object_schema({"components":array({"oneOf":[closed,open_patch]},p["maximumComponents"],1)})]}
     out["required"]=sorted([*out["required"],"solidReconstruction"])
     return out
 
@@ -63,9 +66,11 @@ def poisson_functions(namespace,plan,entries):
     read=function(["handles"],bind([
         ("bounded",require(compare("le",length(var("handles")),const(p["maximumSources"])),const(True),"actual-depth-source-count-bound")),
     ],map_(var("handles"),"handle",bind([
-        ("raw",call("read_resource",var("handle"))),
+        ("raw",call("read_animation_original",var("handle"))),
         ("decoded",get(native_invocation(namespace,entries["depth_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result")),
-    ],record(handle=var("handle"),sha256=get(var("decoded"),"/sourceSha256"),value=get(var("decoded"),"/value"))))))
+        ("bound",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("raw"),"/resourcePin/sha256")),
+            get(var("raw"),"/resourcePin"),"actual-decoded-depth-must-match-the-signed-original-resource")),
+    ],record(handle=var("handle"),resourcePin=var("bound"),sha256=get(var("decoded"),"/sourceSha256"),value=get(var("decoded"),"/value"))))))
     count,width=plan["depth_context_count"],plan["context_width"]
     positions=[[(math.sin if channel%2==0 else math.cos)(view*math.exp(-math.log(10000.)*(channel//2*2)/width))
         for channel in range(width)] for view in range(p["maximumSources"])]
