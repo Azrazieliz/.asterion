@@ -70,6 +70,26 @@ class FrozenExperimentAuthority(unittest.TestCase):
                 operation_capability({**request, "target": {**request["target"], "candidateFile": str(root / "other")}},
                     {"evaluation": capability}, {}, root)
 
+    def test_native_original_import_requires_host_path_and_frozen_bytes(self):
+        with TemporaryDirectory() as directory:
+            source = str(Path(directory).resolve() / "independent-plate.png")
+            capability = ExperimentCapability("nativeImport", None, {"/path": source}, 1)
+            request = {"method": "nativeImport", "hostBinding": "original", "mime": "image/png",
+                "filename": "independent-plate.png", "expectedBytes": 123,
+                "maximumBytes": 1024, "expectedSha256": "a" * 64}
+            call, binding = operation_capability(request, {"original": capability}, {}, None)
+            self.assertEqual(call["path"], source)
+            self.assertEqual(call["expectedSha256"], request["expectedSha256"])
+            self.assertEqual(binding, "original")
+            self.assertFalse(capability.mutates)
+            for change in ({"path": "/not-authorized"}, {"sourceReceipt": {}},
+                    {"params": {"sourceReceipt": {}}}, {"expectedSha256": "not-a-digest"},
+                    {"expectedBytes": True}, {"expectedBytes": 0}, {"maximumBytes": 122}):
+                with self.assertRaises(OwnedFault):
+                    operation_capability({**request, **change}, {"original": capability}, {}, None)
+            with self.assertRaises(OwnedFault):
+                ExperimentCapability("nativeImport", None, {}, 1).validate(None)
+
     def test_mutation_destination_cannot_escape_the_disposable_owner_root(self):
         with TemporaryDirectory() as granted, TemporaryDirectory() as outside:
             capability = ExperimentCapability("nativeConstruct", None, {"/path": str(Path(outside).resolve() / "target")}, 1)
