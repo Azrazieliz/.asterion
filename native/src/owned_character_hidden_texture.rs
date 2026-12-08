@@ -546,7 +546,7 @@ mod tests{
             "sourceWork":format!("work-{root}"),"captureLineage":[format!("capture-{root}")],"observationRevision":"signed-independent-fixture",
             "observationCharacterForm":"canonical-cloak-form","observationComponent":"cloak","observationFrame":"part",
             "observationState":"measured-metric","observationRegisteredState":"e".repeat(64),
-            "measurementRole":if role=="revealed"{"revealed-counterpart"}else if role=="check"{"independent-check"}else{"boundary"}}));
+            "measurementRole":if role=="revealed"{"revealed-counterpart"}else if role=="check"{"independent-check"}else{"boundary"}});
         let root=10f64.sqrt();
         let denominator=2./root+1./2f64.sqrt()+1.;
         let expected=[(4./root+2.)/denominator,(4./root+4./2f64.sqrt()+2.)/denominator,1.];
