@@ -21,10 +21,25 @@ def when(condition, value):
     return branch(condition, array(value), const([]))
 
 
+def semantic_source_functions(calibration):
+    """Shared literal-coverage and calibrated reading mechanics."""
+    f = {}
+    f["semantic.blank"] = function(["text"], all_({"op": "text.chars", "value": var("text")}, "character", compare("in", var("character"), const(list(WHITE_SPACE)))))
+    f["semantic.span"] = function(["text", "span"], branch(both(compare("ge", get(var("span"), "/start"), const(0)), compare("le", get(var("span"), "/start"), get(var("span"), "/end")),
+        compare("le", get(var("span"), "/end"), length(var("text")))), compare("eq", get(var("span"), "/text"), text_slice(var("text"), get(var("span"), "/start"), get(var("span"), "/end"))), const(False)))
+    f["semantic.actual-span"] = function(["text", "start", "end"], record(start=var("start"), end=var("end"), text=text_slice(var("text"), var("start"), var("end"))))
+    intercept, slope = calibration["length_normalized_log_probability_coefficients"]
+    f["semantic.probability"] = function(["proposal"], bind([
+        ("score", arithmetic("div", get(var("proposal"), "/log_probability"), arithmetic("max", const(1), length(get(var("proposal"), "/tokens"))))),
+        ("logit", arithmetic("max", const(-700), arithmetic("min", const(700), arithmetic("add", const(intercept), arithmetic("mul", const(slope), var("score")))))),
+    ], arithmetic("div", const(1), arithmetic("add", const(1), arithmetic("exp", arithmetic("neg", var("logit")))))))
+    return f
+
+
 def semantic_functions(namespace, entries, plan):
     limits = semantic_limits(plan["semantic_limits"])
     calibration = parser_calibration(plan["semantic_parser_calibration"])
-    f = {}
+    f = semantic_source_functions(calibration)
     label = const({"type": "string", "minLength": 1, "maxLength": limits["maximum_label_bytes"]})
     scalar = record(oneOf=array(label, const({"type": "number", "maxDigits": 20}), const({"type": "boolean"}), const({"type": "null"})))
     position = record(type=const("integer"), minimum=const(0), maximum=length(var("text")), maxDigits=const(20))
@@ -43,10 +58,6 @@ def semantic_functions(namespace, entries, plan):
         "speaker": optional_enum(entities), "claims": bounded_array(claim, const(limits["maximum_claims"])), "mentions": bounded_array(mention, const(limits["maximum_references"]))})
     f["semantic.schema"] = function(["text", "memory"],require(compare("le",{"op":"text.byte-length","value":var("text")},const(limits["maximum_text_bytes"])),
         schema_object({"clauses": bounded_array(clause, const(limits["maximum_clauses"]))}),"complete-semantic-source-byte-extent"))
-    f["semantic.blank"] = function(["text"], all_({"op": "text.chars", "value": var("text")}, "character", compare("in", var("character"), const(list(WHITE_SPACE)))))
-    f["semantic.span"] = function(["text", "span"], branch(both(compare("ge", get(var("span"), "/start"), const(0)), compare("le", get(var("span"), "/start"), get(var("span"), "/end")),
-        compare("le", get(var("span"), "/end"), length(var("text")))), compare("eq", get(var("span"), "/text"), text_slice(var("text"), get(var("span"), "/start"), get(var("span"), "/end"))), const(False)))
-    f["semantic.actual-span"] = function(["text", "start", "end"], record(start=var("start"), end=var("end"), text=text_slice(var("text"), var("start"), var("end"))))
     f["semantic.mention"] = function(["mention", "clause", "text", "memory", "permissions"], bind([
         ("span", get(var("mention"), "/span")), ("choices", get(var("mention"), "/alternatives")),
         ("literal", require(both(call("semantic.span", var("text"), var("span")), compare("ge", get(var("span"), "/start"), get(var("clause"), "/span/start")),
@@ -108,11 +119,6 @@ def semantic_functions(namespace, entries, plan):
         ("errors", concat(get(var("state"), "/errors"), when(negate(call("semantic.blank", get(var("suffix"), "/text"))), failure("unparsed-source-content", var("suffix"))))),
     ], record(compatible=compare("eq", length(var("errors")), const(0)), counterexamples=var("errors"), witnesses=get(var("state"), "/witnesses"),
         completeLiteralCoverage=all_(var("errors"), "error", compare("ne", get(var("error"), "/code"), const("unparsed-source-content"))), canonicalWrite=const(False))))
-    intercept, slope = calibration["length_normalized_log_probability_coefficients"]
-    f["semantic.probability"] = function(["proposal"], bind([
-        ("score", arithmetic("div", get(var("proposal"), "/log_probability"), arithmetic("max", const(1), length(get(var("proposal"), "/tokens"))))),
-        ("logit", arithmetic("max", const(-700), arithmetic("min", const(700), arithmetic("add", const(intercept), arithmetic("mul", const(slope), var("score")))))),
-    ], arithmetic("div", const(1), arithmetic("add", const(1), arithmetic("exp", arithmetic("neg", var("logit")))))))
     f["semantic.parse-step"] = function(["state", "text", "memory", "instruction", "permissions"], branch(compare("gt", length(get(var("state"), "/readings")), const(0)), var("state"), bind([
         ("decoded", get(native_invocation(namespace, entries["semantic_parser"], record(captured_context=record(text=var("text"), nativeMemory=var("memory"),
             instruction=var("instruction"), permittedAmbiguities=var("permissions"), counterexamples=get(var("state"), "/counterexamples")), value_schema=call("semantic.schema", var("text"), var("memory")))), "/result")),

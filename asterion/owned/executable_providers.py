@@ -986,6 +986,19 @@ class ExecutableNativeConstructor:
                     assets["semantic_limits"]["context_capacity"],dynamic_schema="value_schema",captured=True)
                 native_entries["source_decode"]=codec(prefix+"source-document","text",kernel="media.decode")
                 language_acquisition(plan,label,native_entries["source_decode"])
+                if "factual_source_observation" in profile:
+                    from .factual_source_native import factual_policy
+                    factual=factual_policy(profile["factual_source_observation"],assets["semantic_limits"],actual)
+                    factual_operation="interpret/factual-source/"+label
+                    factual_contract=contract(factual_operation,["source","sourceSha256","locale","startScalar","endScalar","linguisticContext"],
+                        ["schema","source","sourceSha256","locale","literalWindow","alternatives","complete","resolution","rejectedAlternatives",
+                         "calibration","canonicalWrite","externalTruthAsserted"],nullable=("linguisticContext",))
+                    factual_contract["inputs"]["source"].update(semantic_id="asterion:linguistics/pinned-factual-source",
+                        native_type="asterion:native-resource-handle")
+                    factual_contract["outputs"]["alternatives"].update(semantic_id="asterion:linguistics/attributed-source-readings",
+                        native_type="asterion:factual-readings")
+                    plans.append({**plan,"operation":factual_operation,"kind":"native-factual-source","mode":"deterministic",
+                        "factual_source_observation":factual,"input_defaults":{"linguisticContext":{}},"contract":factual_contract})
                 native_entries["claim_tokens"]=prefix+"claim-tokens"
                 entries.append({"operation":native_entries["claim_tokens"],"entry":"sequence.tokenize","tokenizer":tokenizer,
                     "token_capacity":profile["entailment_token_capacity"],"max_input_bytes":maximum_input,"input_name":"captured","text_only":False,
@@ -1341,6 +1354,8 @@ class ExecutableNativeConstructor:
             assembly.data["musicAlignmentOperations"]=audio_alignment_operations
         if item.derivative in ("E07","E09"):
             assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]
+        if item.derivative=="E07":
+            assembly.data["factualSourceInterpretationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-factual-source"]
         if item.derivative in ("E08","E09"):
             assembly.data["recognitionCalibrationOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-recognition-calibration"]
         if item.derivative in ("E06","E09"):
