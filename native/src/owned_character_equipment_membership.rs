@@ -40,7 +40,7 @@ fn source_pins<'a>(row:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&At
 }
 struct Settings{
     floor:usize,min_fit:usize,min_check:usize,cells:usize,band:usize,
-    shell_error:f64,interval_width:f64,same:f64,differ:f64,max_pixel_error:f64,
+    shell_error:f64,interval_width:f64,same:f64,differ:f64,max_pixel_error:f64,complementary_pairs:bool,
 }
 impl Settings{
     fn read(policy:&Value)->Result<Self>{
@@ -48,7 +48,10 @@ impl Settings{
             min_check:size(&policy["minimumHeldoutPairs"])?,cells:size(&policy["coverageSubdivisions"])?,
             band:size(&policy["maximumRowsPerTraceBand"])?,shell_error:positive(&policy["maximumShellDepthMismatchMetres"])?,interval_width:positive(&policy["maximumFirstHitDepthIntervalMetres"])?,
             same:positive(&policy["maximumSameSurfaceSeparationMetres"])?,differ:positive(&policy["minimumEquipmentDepthDifferenceMetres"])?,
-            max_pixel_error:positive(&policy["maximumPixelLocalizationError"])?};
+            max_pixel_error:positive(&policy["maximumPixelLocalizationError"])?,
+            complementary_pairs:match policy.get("allowComplementaryIndependentPairCoverage"){
+                None=>false,Some(v)=>v.as_bool().ok_or("E_TYPE: signed complementary body and equipment coverage")?
+            }};
         if !(2..=10).contains(&s.cells)||s.floor>16||s.min_fit>8||s.min_check>8||s.band>256||s.shell_error>0.05||s.interval_width>0.05
             ||s.same>0.05||s.differ>1.||s.differ<=s.same||s.max_pixel_error>0.499{
             return Err("E_TYPE: separate bounded calibrated body matching, equipment difference and sampling uncertainty".into());
@@ -172,6 +175,46 @@ struct Comparison{receipt:Value,bare_rays:BareRays}
 #[derive(Default)]
 struct FaceDecision{
     observed:[bool;2],contradicted:bool,fit:[usize;2],heldout:[usize;2],
+    // One count per actual triangular subdivision and source partition.
+    // The class need not be duplicated here: any pair observing both
+    // classes anywhere on a facet prevents publication of that facet.
+    every_cell:Option<Vec<[u8;2]>>,
+}
+fn all_subcells(n:usize)->impl Iterator<Item=usize>{
+    (0..n).flat_map(move |i|(0..(n-i)).flat_map(move |j|{
+        let k=2*(i*n+j);
+        [Some(k),(i+j+1<n).then_some(k+1)].into_iter().flatten()
+    }))
+}
+impl FaceDecision{
+    fn accumulate(&mut self,vote:&Votes,s:&Settings,heldout:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        self.contradicted|=vote.counts[CONFLICT]>0;
+        for k in [BODY,EQUIPMENT]{
+            self.observed[k]|=vote.counts[k]>0;
+            if vote.seen_cells[k]==s.cells*s.cells{
+                if heldout{self.heldout[k]+=1;}else{self.fit[k]+=1;}
+            }
+        }
+        if let Some(ledger)=&mut self.every_cell{
+            for cell in all_subcells(s.cells){
+                b.charge(12,c)?;
+                if vote.cells[cell][BODY]>=s.floor||vote.cells[cell][EQUIPMENT]>=s.floor{
+                    let count=&mut ledger[cell][usize::from(heldout)];
+                    *count=count.checked_add(1).ok_or("E_LIMIT: exact controlled pair counts per native cell")?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn restricted_counts(&self,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<[u8;2]>>{
+        let Some(ledger)=&self.every_cell else{return Ok(None);};
+        let mut floor=[u8::MAX;2];
+        for cell in all_subcells(s.cells){
+            b.charge(8,c)?;
+            for k in 0..2{floor[k]=floor[k].min(ledger[cell][k]);}
+        }
+        Ok(Some(floor))
+    }
 }
 fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&Settings,decision:&mut [FaceDecision],
     bytes:&mut usize,retain_bare:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<Comparison>{
@@ -254,16 +297,16 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
         for (face,vote) in votes{
             b.charge(48,c)?;b.reserve(4096)?;
             let out=decision.get_mut(face).ok_or("E_INTEGRITY: actual paired-state face incidence")?;
-            out.contradicted|=vote.counts[CONFLICT]>0;
-            for k in [BODY,EQUIPMENT]{
-                out.observed[k]|=vote.counts[k]>0;
-                if vote.seen_cells[k]==cells{
-                    if pair.heldout{out.heldout[k]+=1;}else{out.fit[k]+=1;}
-                }
-            }
+            out.accumulate(&vote,s,pair.heldout,b,c)?;
+            let covered_cells=if s.complementary_pairs{
+                b.charge(u64::try_from(cells)?.checked_mul(16).ok_or("E_LIMIT: effective per-pair coverage work")?,c)?;
+                b.reserve(u64::try_from(cells)?.checked_mul(128).ok_or("E_LIMIT: retained exact per-pair covered cells")?)?;
+                Some([BODY,EQUIPMENT].map(|k|all_subcells(s.cells).filter(|&cell|vote.cells[cell][k]>=s.floor).collect::<Vec<_>>()))
+            }else{None};
             receipts.push(json!({"sourceFace":face,"sharedBodyRays":vote.counts[BODY],"equippedNearerThanBareRays":vote.counts[EQUIPMENT],
                 "unknownRays":vote.counts[UNKNOWN],"contradictoryRays":vote.counts[CONFLICT],
                 "bodyFullyCoveredCells":vote.seen_cells[BODY],"equipmentFullyCoveredCells":vote.seen_cells[EQUIPMENT],
+                "sourceVerifiedBodyAndEquipmentSubcellIndices":covered_cells,
                 "firstBodyWitness":vote.example[BODY].as_ref().map(RayWitness::json),
                 "firstSeparableEquipmentWitness":vote.example[EQUIPMENT].as_ref().map(RayWitness::json)}));
         }
@@ -279,13 +322,17 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
     b.reserve(retained)?;Ok(result)
 }
 
-fn classification(vote:&FaceDecision,s:&Settings)->(Option<usize>,&'static str){
+fn classification(vote:&FaceDecision,s:&Settings,complementary:Option<[u8;2]>)->(Option<usize>,&'static str){
     if vote.contradicted{return (None,"unresolved-contradicts-equipped-shell-or-configuration");}
     if vote.observed[BODY]&&vote.observed[EQUIPMENT]{return (None,"unresolved-mixed-body-equipment-facet");}
     for k in [BODY,EQUIPMENT]{
         if vote.fit[k]>=s.min_fit&&vote.heldout[k]>=s.min_check{
             return (Some(k),if k==BODY{"heldout-supported-shared-body-surface"}else{"heldout-supported-separable-equipped-surface"});
         }
+    }
+    if complementary.is_some_and(|cell|usize::from(cell[0])>=s.min_fit&&usize::from(cell[1])>=s.min_check){
+        if vote.observed[BODY]{return (Some(BODY),"heldout-supported-complementary-body-subcells");}
+        if vote.observed[EQUIPMENT]{return (Some(EQUIPMENT),"heldout-supported-complementary-equipment-subcells");}
     }
     (None,"unresolved-insufficient-independent-paired-spatial-coverage")
 }
@@ -416,6 +463,12 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         b.reserve(u64::try_from(triangles.len())?.checked_mul(1280)
             .ok_or("E_LIMIT: actual body/equipment assignments and editable incidence")?)?;
         let mut votes=(0..triangles.len()).map(|_|FaceDecision::default()).collect::<Vec<_>>();
+        if s.complementary_pairs{
+            let extent=s.cells*s.cells*2;
+            b.reserve(u64::try_from(triangles.len())?.checked_mul(u64::try_from(extent*2+96)?)
+                .ok_or("E_LIMIT: retained independently witnessed equipment subcell counts")?)?;
+            for vote in &mut votes{b.charge(u64::try_from(extent)?,c)?;vote.every_cell=Some(vec![[0;2];extent]);}
+        }
         let counterpart=if request["reconstructBareBodyCounterpart"]==true{
             Some(bare_counterpart::Settings::read(&policy["bareCounterpart"],&pairs)?)
         }else{None};
@@ -429,11 +482,12 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         let mut labels=Vec::new();let mut assignments=Vec::new();let mut resolved=[0usize;2];
         for (face,vote) in votes.into_iter().enumerate(){
             b.charge(32,c)?;
-            let (label,state)=classification(&vote,&s);
+            let subcell_floor=vote.restricted_counts(&s,b,c)?;
+            let (label,state)=classification(&vote,&s,subcell_floor);
             if let Some(label)=label{resolved[label]+=1;}
             labels.push(label);
             assignments.push(json!({"sourceFace":face,"class":label.map(|v|if v==BODY{"body"}else{"separable-equipment"}),
-                "state":state,"body":{"fitPairs":vote.fit[BODY],"heldoutPairs":vote.heldout[BODY],"witnessed":vote.observed[BODY]},
+                "state":state,"minimumIndependentFitAndHeldoutPairsAtAnyNativeSubcell":subcell_floor,"body":{"fitPairs":vote.fit[BODY],"heldoutPairs":vote.heldout[BODY],"witnessed":vote.observed[BODY]},
                 "equipment":{"fitPairs":vote.fit[EQUIPMENT],"heldoutPairs":vote.heldout[EQUIPMENT],"witnessed":vote.observed[EQUIPMENT]}}));
         }
         let regions=extract_regions(&labels,vertices,triangles,policy,&request["frame"],b,c)?;
@@ -463,7 +517,7 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             "unresolvedFaces":triangles.len()-resolved[0]-resolved[1],"characterForm":policy["characterForm"],
             "frame":request["frame"],"component":request["component"],"registeredPoseSha256":policy["registeredPoseSha256"],
             "bareConfigurationSha256":policy["bareConfigurationSha256"],"equippedConfigurationSha256":policy["equippedConfigurationSha256"],
-             "actualTraceBandRowsMaximum":s.band,"coverageSubdivisions":s.cells,"minimumSamplesPerCell":s.floor,"existingEquipment":policy["existingEquipment"],
+             "actualTraceBandRowsMaximum":s.band,"coverageSubdivisions":s.cells,"minimumSamplesPerCell":s.floor,"complementaryIndependentPairCoverage":s.complementary_pairs,"existingEquipment":policy["existingEquipment"],
             "scope":"Actual equipped shell facets observed from separately fit and held-out controlled body/equipment depth pairs. Mixed, missing and contradictory evidence remains unresolved. Hidden bare body was not fabricated.",
             "canonicalMutation":false});
         result["faceAssignments"]=Value::Array(assignments);result["regions"]=regions;
@@ -478,6 +532,34 @@ mod tests{
     use super::*;
     use image::ImageEncoder;
     use sha2::{Digest,Sha256};
+
+    #[test]
+    fn partial_independent_pairs_can_cover_each_subcell_but_missing_and_mixed_support_still_fail(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<22);
+        let p=json!({"minimumSamplesPerCell":2,"minimumFitPairs":1,"minimumHeldoutPairs":1,
+            "coverageSubdivisions":2,"maximumRowsPerTraceBand":8,"maximumShellDepthMismatchMetres":0.01,
+            "maximumFirstHitDepthIntervalMetres":0.005,"maximumSameSurfaceSeparationMetres":0.01,
+            "minimumEquipmentDepthDifferenceMetres":0.02,"maximumPixelLocalizationError":0.002,
+            "allowComplementaryIndependentPairCoverage":true});
+        let s=Settings::read(&p).unwrap();
+        let mut actual=FaceDecision{every_cell:Some(vec![[0;2];8]),..FaceDecision::default()};
+        let cells=all_subcells(s.cells).collect::<Vec<_>>();
+        assert_eq!(cells.len(),4);
+        for heldout in [false,true]{for batch in 0..2{
+            let mut vote=Votes::new(4);vote.counts[EQUIPMENT]=4;
+            for cell in cells.iter().skip(batch*2).take(2){vote.cells[*cell][EQUIPMENT]=s.floor;}
+            vote.seen_cells[EQUIPMENT]=2;
+            actual.accumulate(&vote,&s,heldout,&mut b,&c).unwrap();
+            let counts=actual.restricted_counts(&s,&mut b,&c).unwrap();
+            if !heldout||batch==0{assert!(classification(&actual,&s,counts).0.is_none());}
+        }}
+        let counts=actual.restricted_counts(&s,&mut b,&c).unwrap();
+        assert_eq!(counts,Some([1,1]));
+        assert_eq!(classification(&actual,&s,counts),(Some(EQUIPMENT),"heldout-supported-complementary-equipment-subcells"));
+        assert!(classification(&actual,&s,None).0.is_none());
+        actual.observed[BODY]=true;
+        assert_eq!(classification(&actual,&s,counts),(None,"unresolved-mixed-body-equipment-facet"));
+    }
 
     fn encoded_depth(codes:impl IntoIterator<Item=u16>,w:u32,h:u32)->Vec<u8>{
         let bytes=codes.into_iter().flat_map(u16::to_ne_bytes).collect::<Vec<_>>();

@@ -2627,3 +2627,17 @@ The region contains only admitted edge-connected faces, and its native
 correspondence retains a real measured source ray. Unobserved features
 are not assigned. Source fixtures cover admission, absent authorization
 and lineage reuse. No build, test or acquisition was performed.
+
+### Complementary independent equipment/body pair coverage
+
+In `owned_character_equipment_membership.rs`, the controlled depth
+membership solver can now combine separately signed, actual paired
+first-hit evidence under `allowComplementaryIndependentPairCoverage`.
+Every triangular subcell needs its own required number of independent
+fit **and** held-out pair observations, each meeting the existing ray
+floor. Multiple camera views may supply different subcells. Mixed body
+and equipment rays still veto the whole facet; unseen or contradictory
+cells never count. The emitted regions continue through native element
+isolation and the measured bare-body composition. The receipt retains
+the actual pair/subcell incidence. Authored source cases cover genuinely
+complementary, incomplete and conflicting support. No product or tests run.
