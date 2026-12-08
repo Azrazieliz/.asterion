@@ -95,6 +95,7 @@ public final class NativePackage implements Closeable {
         }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: native Library binding capabilities",error);}
         nexusLibrary=library;
     }
+    boolean hasEmbeddedLibrary(){return nexusLibrary!=null;}
     public NexusCorpusClient nexusLibrary()throws IOException {
         NexusCorpusClient library=nexusLibrary;
         NexusCorpusClient.require(handle.get()!=0&&library!=null,"E_UNAVAILABLE: no embedded Nexus Library bound");return library;

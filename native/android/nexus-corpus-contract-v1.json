@@ -1,6 +1,6 @@
 {
   "contract": "asterion.nexus-corpus/1",
-  "status": "Asterion consumer source implemented; Nexus partner implementation and interoperability unverified",
+  "status": "Optional external exchange and same-APK source-only consumer APIs implemented in source; actual owner archive, Nexus host integration and runtime interoperability remain unqualified.",
   "transport": {
     "endpoint": "Owner-configured content URI belonging to the explicitly pinned Nexus package and signing certificate. No authority name is assumed.",
     "request": "ContentProviderClient.call(method, null, Bundle{protocol_version:1, request_json:UTF8_JSON, maximum_reply_bytes:integer})",
@@ -20,19 +20,22 @@
       "reason"
     ],
     "maximumBinderReplyBytes": 524288,
-    "authorization": "Every call and original descriptor opening authenticates Binder UID and installed certificate. A snapshot grant attenuates query, purposes, original read rights, lifetime and output retention. A separate canonical authority grant authorizes effects. Caller-supplied names are not authentication."
+    "authorization": "Each provider call and descriptor opening authenticates Binder UID and installed certificate. Same-APK embedded read uses inherited Library permission and never delegates canonical effects. Optional external exchange alone uses separate scoped grants and optional external authority."
   },
   "methods": {
     "asterion.corpus.v1.capabilities": {
       "request": [],
       "reply": [
         "operations",
-        "canonicalMode=single-authority",
         "canonicalAuthority",
         "authorityEpoch",
-        "immutableSnapshots=true",
-        "idempotentCanonicalTransactions=true"
-      ]
+        "profile-specific capability fields"
+      ],
+      "externalProfileRequired": {
+        "canonicalMode": "single-authority",
+        "immutableSnapshots": true,
+        "idempotentCanonicalTransactions": true
+      }
     },
     "asterion.corpus.v1.begin": {
       "request": [
@@ -77,7 +80,7 @@
         "recognitionOrder",
         "taxonomySemantics"
       ],
-      "scope": "All actual Core/Nexus namespaces, CH and SE selections, existing IDs, definitions, aliases, hierarchy, relationships, applicability, canonical versus image scope, family precedence, source corrections, high-water marks and retired identities. No replacement identifiers or omitted applicable families.",
+      "scope": "Optional external canonical exchange only. The provider sends taxonomySemantics; disposable consumer cache retains that name, and the native snapshot header receives it as taxonomy. Embedded native K07 migration uses the separate legacy migration contract.",
       "namespaceDefinition": {
         "fields": [
           "code",
@@ -118,7 +121,7 @@
         "purpose",
         "expiresAtEpochMs"
       ],
-      "bytes": "openFile(uri, r, cancellationSignal) returns an exact immutable seekable descriptor with zero offset. Original SHA-256 and length match the pinned asset. Thumbnails or converted bytes cannot silently replace originals. Proxy descriptors may serve connected storage ranges."
+      "bytes": "Exact immutable seekable descriptor or sequential original stream at zero offset, as provided by Nexus. No thumbnail/converted substitution. Native exact length and SHA-256 verification before evidence admission."
     },
     "asterion.corpus.v1.renew": {
       "request": [
@@ -289,12 +292,9 @@
   ],
   "canonicalDigest": "UTF-8 JSON with object keys sorted by Unicode UTF-16 code-unit order, arrays retained in order, compact separators and JSON number/string encoding as NexusCorpusClient.canonical. SHA-256 covers the complete mutation including ownerAuthorization. Opaque native canonical payloads are not normalized or renumbered.",
   "requiredPartnerWork": [
-    "Implement the advertised provider calls and seekable original grants",
-    "Export complete immutable corpus metadata and canonical snapshots",
-    "Retain/reissue scoped grants without changing pinned sources",
-    "Implement exact idempotent canonical CAS and writeback receipts",
-    "Supply actual source-group, ratings, taxonomy and owner-correction provenance",
-    "Exercise revocation, provider death, crash recovery, concurrency and full-population acceptance against Asterion's consumer"
+    "Adopt supported same-APK source-only host binding and bounded native intelligence job lifecycle in Nexus; do not delegate canonical writes",
+    "Supply original exact owner archive and authoritative subsequent corrections, with owner-approved complete population, semantics, historical ID exceptions and allocation evidence",
+    "Qualify actual source reads, streaming, provider death/revocation, restart, exact migration, native K07 recognition/effects and owner-reviewed replacement on Samsung SM-S948B; optional external exchange separately"
   ],
   "sourceConsumers": [
     "NexusCorpusClient.java",
@@ -307,5 +307,326 @@
     "native/src/canonical_series_external.rs"
   ],
   "productExecuted": false,
-  "partnerEndpointsVerified": false
+  "partnerEndpointsVerified": false,
+  "embeddedProfile": {
+    "requiredCapabilities": {
+      "embeddedHost": true,
+      "libraryRead": "inherited-full-library",
+      "requiresCollectionApproval": false,
+      "canonicalMode": "migration-source-only",
+      "idempotentCanonicalTransactions": false,
+      "canonicalOperations": []
+    },
+    "endpoint": "content://<same installed applicationId>.corpus; nonexported, same UID, installed signing certificate",
+    "requiredOperations": [
+      "collections",
+      "libraryChildren",
+      "libraryMetadata",
+      "libraryOriginal",
+      "begin",
+      "page",
+      "original",
+      "renew",
+      "changes",
+      "release",
+      "inventoryBegin",
+      "inventoryStatus",
+      "inventoryPage",
+      "inventoryMetadata",
+      "inventoryOriginal",
+      "inventoryVerify",
+      "inventoryResume",
+      "inventoryCancel",
+      "migration"
+    ],
+    "forbiddenCanonicalOperations": [
+      "canonical",
+      "mutationStatus",
+      "taxonomy as canonical mirror"
+    ],
+    "readPurpose": "library_read",
+    "maximumReplyBytes": 262144,
+    "hostOpening": [
+      "NexusCorpusClient.embedded(Context)",
+      "NativePackage.openEmbedded(File,ownerOptionsJson,client)",
+      "DocumentPackage.openEmbedded(Context,Uri,ownerOptionsJson,client,maximumStagingBytes,CancellationSignal)"
+    ],
+    "neutralInspection": "DocumentPackage.open/openBounded uses no implicit compute or edit grant; a read-only URI cannot grant native mutation.",
+    "ownedRead": {
+      "operation": "native.query embeddedLibraryRead",
+      "fields": {
+        "collections": [
+          "operation"
+        ],
+        "children": [
+          "operation",
+          "collectionId",
+          "folderToken",
+          "cursor",
+          "limit"
+        ],
+        "metadata": [
+          "operation",
+          "assetToken"
+        ],
+        "originalRange": [
+          "operation",
+          "assetToken",
+          "assetId",
+          "contentPin",
+          "offset",
+          "length"
+        ],
+        "originalStreamOpen": [
+          "operation",
+          "assetToken",
+          "assetId",
+          "contentPin",
+          "maximumBytes"
+        ],
+        "originalStreamNext": [
+          "operation",
+          "stream",
+          "assetId",
+          "contentPin",
+          "offset",
+          "length"
+        ],
+        "originalStreamClose": [
+          "operation",
+          "stream",
+          "assetId",
+          "contentPin"
+        ]
+      },
+      "maximumReadBlockBytes": 32768,
+      "reply": [
+        "operation",
+        "data",
+        "claimsCanonicalTruth=false",
+        "authorityWrite=false",
+        "observationDigest"
+      ],
+      "streamScope": "One opaque token and descriptor per package session; exact next offset and content pin, finite total extent, cancellation and close. A read does not itself verify the entire original or authorize learning."
+    },
+    "acquisition": {
+      "prepare": "NexusAcquisition.prepareEmbeddedSelection",
+      "retainedKeys": [
+        "inventoryKey",
+        "snapshotRequestId"
+      ],
+      "stages": [
+        "inventory-verification",
+        "verified-snapshot-pending",
+        "selection-admission",
+        "selection-admitted"
+      ],
+      "open": "NexusAcquisition.openObserved",
+      "bindingPerCorpus": [
+        "inventoryId",
+        "snapshotId"
+      ],
+      "nativeIndexOperations": [
+        "index-start",
+        "index-status",
+        "index-page",
+        "index-seal"
+      ],
+      "advance": "nativeAcquisition/advance; bounded source-index-pending frontier before intelligence execution",
+      "selectionChain": {
+        "seed": "hex(SHA256(UTF8('ASTERION/observed-selection/1')))",
+        "step": "hex(SHA256(UTF8('ASTERION/observed-selection/1:'+previous+':'+assetRevision+':'+metadataRevision+':'+originalSha256+':'+assetId)))",
+        "order": "observed selected ordinal order; native independent verification before index seal"
+      },
+      "rights": "Separate explicit native owner acquisition/preparation/learning grant. Provider original-read purpose remains library_read. Discovery and metadata cannot manufacture canonical truth."
+    }
+  },
+  "nativeLegacyMigration": {
+    "contract": "asterion.fusion-legacy-json/1",
+    "api": "nativeCanonicalMigrate (FusionArchiveMigration host adapter)",
+    "sourcePinRequired": [
+      "contract",
+      "id",
+      "revision",
+      "taxonomyRevision",
+      "canonicalAuthority",
+      "authorityEpoch",
+      "archiveSha256",
+      "headerDigest",
+      "projectionChain",
+      "completeEnumeration",
+      "entryCount"
+    ],
+    "headerRequired": [
+      "namespaces",
+      "taxonomy",
+      "recognitionOrder",
+      "legacyMembers",
+      "authorityEvidence"
+    ],
+    "originalMember": {
+      "required": [
+        "sha256",
+        "bytes",
+        "role",
+        "precedence",
+        "populations"
+      ],
+      "container": "original-zip (default)",
+      "populations": {
+        "required": [
+          "pointer",
+          "kind",
+          "idField",
+          "count"
+        ],
+        "kind": [
+          "array",
+          "object"
+        ]
+      },
+      "authorityValues": "Optional exact source JSON pointer/value map; every declared value independently parsed and compared."
+    },
+    "correctionMember": {
+      "container": "correction-file",
+      "role": [
+        "owner-correction",
+        "legacy-retained",
+        "supporting-evidence"
+      ],
+      "note": "Supporting evidence has no canonical populations; explicit raw authorityValues can provide exact counter, definition or recognition evidence."
+    },
+    "authorityEvidence": {
+      "target": "Header RFC 6901 pointer",
+      "binding": [
+        "member",
+        "pointer",
+        "transform (optional)"
+      ],
+      "requiredTargets": [
+        "/taxonomy/families",
+        "/recognitionOrder",
+        "/namespaces/<index>/definition",
+        "/namespaces/<index>/highWater",
+        "/namespaces/<index>/branchHighWater"
+      ],
+      "transform": [
+        "exact",
+        "next-ordinal",
+        "next-canonical-id"
+      ]
+    },
+    "projectionEntry": [
+      "canonicalNamespace",
+      "canonicalId",
+      "revision",
+      "payload",
+      "aliases",
+      "relationships",
+      "legacyOrigins"
+    ],
+    "legacyOrigin": [
+      "member",
+      "pointer",
+      "record"
+    ],
+    "pinDigests": {
+      "nativeDomainDigest": "operative::digest: SHA256('ASTERION/request/v1\\0' || LE64(domain UTF8 length) || domain UTF8 || LE64(canonical JSON length) || native NFC canonical JSON)",
+      "headerDomain": "canonical-snapshot-header/v1",
+      "pageHash": "SHA256 of exact UTF-8 pageJson",
+      "projectionChainDomain": "fusion-json-canonical-projection-chain/v1",
+      "chainInput": {
+        "prior": "null for first page; previous chain digest subsequently",
+        "first": "exact ordinal",
+        "pageSha256": "exact page hash"
+      }
+    },
+    "openingHost": "taskRuntime.canonicalMigration",
+    "openingRequired": [
+      "migrationGrant=true",
+      "namespace",
+      "source",
+      "baseline",
+      "edit=true",
+      "actual owner signing capability"
+    ],
+    "operations": {
+      "status": [],
+      "begin": [
+        "expected",
+        "source",
+        "header"
+      ],
+      "retain-member": [
+        "expected",
+        "source",
+        "member",
+        "memberFd or memberJson"
+      ],
+      "page": [
+        "expected",
+        "source",
+        "ordinal",
+        "pageJson",
+        "sha256"
+      ],
+      "verify": [
+        "expected",
+        "source",
+        "pageSize"
+      ],
+      "activate": [
+        "expected",
+        "source",
+        "freezeReceipt"
+      ],
+      "abort": [
+        "expected",
+        "source"
+      ],
+      "rollback": [
+        "expected",
+        "source"
+      ],
+      "reactivate": [
+        "expected",
+        "source",
+        "recoveryReceipt",
+        "reconciliationReceipt"
+      ],
+      "pause-native": [
+        "expected",
+        "source",
+        "recoveryReceipt"
+      ],
+      "resume-native": [
+        "expected",
+        "source",
+        "recoveryReceipt",
+        "reconciliationReceipt"
+      ]
+    },
+    "activationHostRequired": [
+      "activationGrant=true",
+      "legacyWriterFrozen=true",
+      "freezeReceipt",
+      "baseline"
+    ],
+    "rollbackHostRequired": [
+      "rollbackGrant=true",
+      "legacyWriterFrozen=true",
+      "activationRevision",
+      "freezeReceipt"
+    ],
+    "recoveryHostRequired": [
+      "recoveryGrant=true",
+      "legacyWriterFrozen=true",
+      "recoveryRevision",
+      "freezeReceipt",
+      "recoveryReceipt",
+      "resumeGrant=true and reconciliationReceipt for resume/reactivate"
+    ],
+    "recovery": "Immediate exact signed rollback only. Reactivate from its retained signed activation. Later decisions require pause/resume of the same view, not historical destructive replacement. All actual reconciliation inputs require owner approval.",
+    "retainedEvidence": "Original ZIP remains untouched; exact JSON raw chunks, member and projection roots, independently enumerated row bindings, exact semantics/counters and signed historical views remain retained. No inferred missing fields. A migration is not qualified merely by staging."
+  }
 }

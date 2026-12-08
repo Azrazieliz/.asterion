@@ -392,7 +392,7 @@ public final class NexusCorpusStore implements Closeable {
             ContentValues values=new ContentValues();values.put(prefix+"_cursor",new JSONObject().put("cursor",page.get("next")).toString());
             values.put(prefix+"_count",Math.addExact(first,rows.length()));values.put(prefix+"_complete",page.getBoolean("complete")?1:0);
             if(taxonomy&&first==0)values.put("taxonomy_header",new JSONObject().put("namespaces",page.getJSONArray("namespaces"))
-                .put("families",page.getJSONArray("families")).put("recognitionOrder",page.getJSONArray("recognitionOrder")).put("taxonomy",page.getJSONObject("taxonomySemantics")).toString());
+                .put("families",page.getJSONArray("families")).put("recognitionOrder",page.getJSONArray("recognitionOrder")).put("taxonomySemantics",page.getJSONObject("taxonomySemantics")).toString());
             db.update("snapshots",values,"id=?",new String[]{id});checkStorage();db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
@@ -426,6 +426,11 @@ public final class NexusCorpusStore implements Closeable {
                 NexusCorpusClient.require(cursor.moveToFirst()&&!cursor.isNull(0),"E_INCOMPLETE: canonical family definitions");header=new JSONObject(cursor.getString(0));}
             JSONArray rows=new JSONArray();try(Cursor cursor=db.rawQuery("SELECT payload FROM taxonomy WHERE snapshot=? AND ordinal>=? ORDER BY ordinal LIMIT ?",new String[]{snapshot,Long.toString(first),Integer.toString(limit)})){
                 while(cursor.moveToNext())rows.put(new JSONObject(cursor.getString(0)));}
+            // Read the established disposable cache without re-enumerating
+            // an immutable external snapshot admitted before this key fix.
+            if(!header.has("taxonomySemantics")){
+                header.put("taxonomySemantics",header.getJSONObject("taxonomy"));header.remove("taxonomy");
+            }
             return header.put("entries",rows).put("first",first).put("snapshot",snapshot(snapshot)).put("localAllocationAllowed",false).put("localCanonicalEditsAllowed",false);
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_STORAGE: complete canonical mirror page",error);}
     }

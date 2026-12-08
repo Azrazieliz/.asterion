@@ -26,6 +26,55 @@ public final class FusionArchiveMigration {
     private static final int BUFFER=64*1024;
     private FusionArchiveMigration(){}
 
+    private static JSONObject invoke(NativePackage runtime,String operation,String expected,JSONObject source,JSONObject fields)throws IOException{
+        try{
+            JSONObject request=fields==null?new JSONObject():NexusCorpusClient.copy(fields);
+            request.put("method","nativeCanonicalMigrate").put("operation",operation);
+            if(expected!=null)request.put("expected",expected);
+            if(source!=null)request.put("source",source);
+            return new JSONObject(runtime.request(request.toString()));
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: native K07 migration operation",e);}
+    }
+    public static JSONObject status(NativePackage runtime)throws IOException{
+        return invoke(runtime,"status",null,null,null);
+    }
+    public static JSONObject begin(NativePackage runtime,String expected,JSONObject source,JSONObject header)throws IOException{
+        try{return invoke(runtime,"begin",expected,source,new JSONObject().put("header",header));}
+        catch(org.json.JSONException e){throw new IOException("E_SCHEMA: owner-pinned migration header",e);}
+    }
+    public static JSONObject projectionPage(NativePackage runtime,String expected,JSONObject source,long ordinal,String exactPageJson)throws IOException{
+        try{
+            NexusCorpusClient.require(ordinal>=0&&exactPageJson!=null,"E_SCHEMA: exact owner projection page");
+            return invoke(runtime,"page",expected,source,new JSONObject().put("ordinal",ordinal).put("pageJson",exactPageJson)
+                .put("sha256",NexusCorpusClient.sha256Text(exactPageJson)));
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: original projection page",e);}
+    }
+    public static JSONObject verify(NativePackage runtime,String expected,JSONObject source,int pageSize)throws IOException{
+        try{return invoke(runtime,"verify",expected,source,new JSONObject().put("pageSize",pageSize));}
+        catch(org.json.JSONException e){throw new IOException("E_SCHEMA: bounded verification page",e);}
+    }
+    public static JSONObject activate(NativePackage runtime,String expected,JSONObject source,String freezeReceipt)throws IOException{
+        try{return invoke(runtime,"activate",expected,source,new JSONObject().put("freezeReceipt",freezeReceipt));}
+        catch(org.json.JSONException e){throw new IOException("E_SCHEMA: actual legacy writer freeze receipt",e);}
+    }
+    public static JSONObject abort(NativePackage runtime,String expected,JSONObject source)throws IOException{
+        return invoke(runtime,"abort",expected,source,null);
+    }
+    public static JSONObject rollback(NativePackage runtime,String expected,JSONObject source)throws IOException{
+        return invoke(runtime,"rollback",expected,source,null);
+    }
+    /** Recovery is never implied by opening a file. The native session
+     * independently enforces the exact owner grant and signed current head. */
+    public static JSONObject recover(NativePackage runtime,String operation,String expected,JSONObject source,String recoveryReceipt,
+            String reconciliationReceipt)throws IOException{
+        try{
+            NexusCorpusClient.require("pause-native".equals(operation)||"resume-native".equals(operation)||"reactivate".equals(operation),
+                "E_PERMISSION: typed native recovery operation");
+            return invoke(runtime,operation,expected,source,new JSONObject().put("recoveryReceipt",recoveryReceipt)
+                .put("reconciliationReceipt",reconciliationReceipt==null?JSONObject.NULL:reconciliationReceipt));
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_SCHEMA: native recovery receipt",e);}
+    }
+
     private static void check(CancellationSignal signal)throws IOException{
         NexusCorpusClient.require(!Thread.currentThread().isInterrupted(),"E_CANCELLED: original Fusion archive");
         if(signal!=null)signal.throwIfCanceled();

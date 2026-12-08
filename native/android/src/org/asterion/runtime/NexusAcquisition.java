@@ -67,8 +67,8 @@ public final class NexusAcquisition {
             String providerPackage,String providerSigner,int pageSize,long sourceChunkBytes,long maximumCacheBytes,long maximumSourceWork,int maximumOpenOriginals)throws IOException {
         NexusCorpusClient.require(client!=null&&client.matchesProvider(providerPackage,providerSigner),"E_AUTHORITY: exact acquisition provider binding");
         JSONObject options=openingOptions(ownerOptions,store,corpusSnapshots,providerPackage,providerSigner,pageSize,sourceChunkBytes,maximumCacheBytes,maximumSourceWork,client.isEmbedded());
-        NativePackage runtime=new NativePackage(file,options.toString());
-        try{if(client.isEmbedded())runtime.bindNexusLibrary(client);runtime.bindNexusAcquisition(new NexusAcquisition(client,store,corpusSnapshots,pageSize,maximumOpenOriginals,maximumCacheBytes));return runtime;}
+        NativePackage runtime=client.isEmbedded()?NativePackage.openEmbedded(file,options.toString(),client):new NativePackage(file,options.toString());
+        try{runtime.bindNexusAcquisition(new NexusAcquisition(client,store,corpusSnapshots,pageSize,maximumOpenOriginals,maximumCacheBytes));return runtime;}
         catch(IOException failure){runtime.close();throw failure;}
     }
     /** Admit the exact selected observed population, including arbitrary
@@ -92,10 +92,10 @@ public final class NexusAcquisition {
                     .put("observedSelection",new JSONObject().put("inventoryId",selected.getString("inventoryId")).put("count",selected.getLong("count")).put("digest",selected.getString("digest")));
                 declaration.put("count",selected.getLong("count"));
             }
-            NativePackage runtime=new NativePackage(file,options.toString());
+            NativePackage runtime=NativePackage.openEmbedded(file,options.toString(),client);
             try{
                 NexusAcquisition acquisition=new NexusAcquisition(client,store,snapshots,pageSize,maximumOpenOriginals,maximumCacheBytes);
-                acquisition.observedSelections=selections;runtime.bindNexusLibrary(client);runtime.bindNexusAcquisition(acquisition);return runtime;
+                acquisition.observedSelections=selections;runtime.bindNexusAcquisition(acquisition);return runtime;
             }catch(IOException failure){runtime.close();throw failure;}
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: admitted observed acquisition opening",e);}
     }
@@ -112,6 +112,30 @@ public final class NexusAcquisition {
             JSONObject verified=store.verifyObserved(client,inventory,maximumVerifications,signal);
             return verified.put("awaitingMore",enumerated.optBoolean("awaitingMore"));
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: observed Nexus acquisition remains resumable",e);}
+    }
+
+    /** Host worker activation for an entire observed selection, including
+     * independent verification, snapshot capture and bounded admission. The
+     * host persists both keys unchanged across process death. No intelligence
+     * task runs until admission is complete and owner learning rights exist. */
+    public static JSONObject prepareEmbeddedSelection(NexusCorpusClient client,NexusCorpusStore store,String collection,String inventoryKey,
+            JSONArray mediaTypes,String snapshotRequestId,int pageSize,int maximumPages,int maximumVerifications,CancellationSignal signal)throws IOException{
+        try{
+            JSONObject inventory=prepareEmbeddedInventory(client,store,collection,inventoryKey,mediaTypes,pageSize,maximumPages,maximumVerifications,signal);
+            JSONObject result=new JSONObject().put("protocol","asterion.embedded-selection-frontier/1").put("inventory",inventory)
+                .put("snapshotRequestId",snapshotRequestId).put("complete",false).put("intelligenceExecuted",false);
+            if(!inventory.getBoolean("compatibleOriginalsVerified"))return result.put("stage","inventory-verification");
+            NexusCorpusClient.require(inventory.getJSONObject("counts").optLong("verified")>0,"E_INCOMPLETE: no compatible verified originals");
+            JSONObject snapshot;
+            try{snapshot=retainEmbeddedVerifiedSnapshot(client,store,inventory.getString("inventoryId"),snapshotRequestId,null);}
+            catch(IOException pending){
+                if(pending.getMessage()!=null&&pending.getMessage().startsWith("E_PARTNER_PENDING:"))return result.put("stage","verified-snapshot-pending");
+                throw pending;
+            }
+            JSONObject admission=store.admitObservedSnapshot(client,inventory.getString("inventoryId"),snapshot.getString("id"),pageSize,maximumPages,signal);
+            return result.put("stage",admission.getBoolean("complete")?"selection-admitted":"selection-admission")
+                .put("snapshotId",snapshot.getString("id")).put("admission",admission).put("complete",admission.getBoolean("complete"));
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: durable embedded selection remains resumable",e);}
     }
 
     /** Opens the future immutable verified view for the same source. The host

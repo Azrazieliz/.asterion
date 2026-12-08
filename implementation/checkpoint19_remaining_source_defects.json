@@ -250,9 +250,9 @@
     "issue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "completed_source_slice": "Same-APK read-only source admission, ordinary Library and discovery/verification APIs, bounded exact descriptor range and sequential streaming, trusted NativePackage binding, explicit rejection of external canonical delegation for embedded source. Reuses signed K07 staging for owner-pinned raw JSON evidence, verified normalized pages, and separately authorized local activation without external delegation.",
     "remaining": [
-      "Connect restricted native mechanism host dispatch, decoded content and acquisition/sealing to embedded original and discovery APIs.",
-      "Obtain actual Fusion archive and authoritative corrections; implement exact archive-to-projection mapping, historical exceptions, complete inventory reconciliation and oversized member streaming.",
-      "Complete coordinated post-activation rollback, production host wiring and native Character association/recovery; no actual migration has run."
+      "Actual original owner Fusion ZIP and authoritative subsequent corrections are unavailable here. Obtain exact member inventory, owner-reviewed source mapping, historical exceptions, complete namespace/family semantics, counters, ratings/decisions and recognition precedence; bind them to the migration pins. No fabricated data or claim of migration completion.",
+      "Native Android source-only host APIs are implemented; actual Nexus production host adoption and its operational effect routing must be performed in Nexus by the authorized owner/specialist, outside this repository's read-only Nexus scope.",
+      "Independent compilation, runtime/device qualification, real migration/recovery/cancellation, full-population acceptance and owner-reviewed recognition quality are prohibited in this source-only phase. Oversized members are atomically retryable; mid-member durable resumption is not demonstrated."
     ],
     "paths": [
       "native/android/src/org/asterion/runtime/NexusCorpusClient.java",
@@ -273,12 +273,30 @@
     "originalArchiveInput": "Android host can verify the exact original ZIP and stream bounded raw JSON members through a private descriptor into signed K07 staging. Actual archive bytes, schema-specific mappings and oversized incremental parsing remain open.",
     "ownedLibraryRead": "Actual owned native query can use same-APK read-only collections, children, metadata and source-pinned bounded seekable ranges. Whole-original capture, nonseekable continuous decode, derivative UI/task binding and actual host qualification are separate.",
     "sequentialVerifiedInputs": "Existing native input preparation reads a live Android Nexus original pipe under exact independently verified length and SHA-256, without mandatory pre-spooling. Provider interruption and physical acceptance remain deferred.",
-    "sourceCheckpointParent": "82503dbc98e1a4c1d36ca8020071e097950048ed",
+    "sourceCheckpointParent": "d5b1321dd2ee0e0f3887b34f3e974af5ff4d878d",
     "observedPopulationAdmission": "Durable exact selected-subset admission in existing NexusCorpusStore; all observed compatible verified rows are independently matched against a pinned immutable snapshot, other verified rows excluded. Native acquisition validates the ordered SHA-256 chain before sealing. No execution; production automatic dispatch and empirical qualification remain open.",
     "streamedArchive": "Exact large-member streaming strict JSON enumeration, ordered raw native chunk retention, per-record and open-key working grants, independent retained raw-record equality, and checksum/EOF guards; existing small staged histories remain readable. Deferred source qualification and interruption within one oversized member remains atomic/retryable, not yet mid-member resumable.",
     "directLegacyProjection": "Native source now reconciles actual historical tag/series/Character JSON fields into the staged K07 payload, preserves known relations through owner-declared roles, validates imported tag references and exact canonical Character attributes, supports explicit owner-reviewed bindings for additional semantic fields; unknown source semantics and complete archive/counter evidence remain input dependencies.",
     "authorityEvidence": "Actual retained raw JSON authority values independently checked during streamed member admission; header definitions, exact counters and branch counters, family semantics, and recognition order require matching evidence bindings. Supports explicitly sourced next-ordinal/next-canonical-ID transformations, separate correction JSON files and source precedence. Actual source values not invented.",
     "nativeCharacterAssociation": "Existing collection CAS and canonical-index publication now reject external, pending-migration and rolled-back authority for changed Character pointers; owner edits and indexed maintenance verify an actual selected signed independent K01 profile, exact manifest and canonical CH identity. No execution.",
-    "embeddedHostOpening": "Public same-APK NativePackage and read-only bounded DocumentPackage opening APIs, explicit owner options, no embedded canonical delegation, session-local single sequential Library descriptor with bounded blocks and exact offsets/content pins, cancellation/close, bounded automatic acquisition metadata frontiers. Host adoption and provider/device qualification remain deferred."
+    "embeddedHostOpening": "Public same-APK NativePackage and read-only bounded DocumentPackage opening APIs, explicit owner options, no embedded canonical delegation, session-local single sequential Library descriptor with bounded blocks and exact offsets/content pins, cancellation/close, bounded automatic acquisition metadata frontiers. Host adoption and provider/device qualification remain deferred.",
+    "hostContract": "Machine-readable same-APK source-only, native migration/recovery, observed acquisition and typed owned read contract; public host selection frontier and migration adapters. Corrected external cache taxonomySemantics naming while retaining prior disposable cache compatibility; embedded canonical mirror rejected. Actual host and source data qualification remain blocked.",
+    "source_paths": [
+      "native/android/src/org/asterion/runtime/NexusCorpusClient.java",
+      "native/android/src/org/asterion/runtime/NexusLibraryOriginal.java",
+      "native/android/src/org/asterion/runtime/NativePackage.java",
+      "native/src/native_canonical_session.rs",
+      "native/src/canonical_external.rs",
+      "native/src/native_corpus_acquisition.rs",
+      "native/src/canonical_legacy_evidence.rs",
+      "native/src/canonical_catalog.rs",
+      "implementation/checkpoint19_wp01_continuation.md",
+      "native/android/nexus-corpus-contract-v1.json",
+      "native/android/src/org/asterion/runtime/NexusLibraryPort.java",
+      "native/android/src/org/asterion/runtime/FusionArchiveMigration.java",
+      "native/src/canonical_legacy_stream.rs",
+      "native/src/canonical_legacy_projection.rs",
+      "native/src/native_registration.rs"
+    ]
   }
 }

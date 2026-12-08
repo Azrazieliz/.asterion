@@ -31,6 +31,7 @@ public final class NexusCanonicalMirror {
      * no repeated full-corpus import is imposed. No original media is copied. */
     public synchronized JSONObject advance(NativePackage file,String snapshotId,int pageSize,int maximumPages,CancellationSignal cancelled)throws IOException {
         try{
+            NexusCorpusClient.require(!file.hasEmbeddedLibrary(),"E_PERMISSION: embedded canonical migration uses the native K07 authority, not a mirror");
             NexusCorpusClient.require(pageSize>0&&pageSize<=512&&maximumPages>0,"E_RESOURCE: native canonical page activation");
             JSONObject progress=store.progress(snapshotId);NexusCorpusClient.require(progress.getBoolean("taxonomyComplete"),"E_PENDING: enumerate the complete immutable authoritative taxonomy first");
             JSONObject first=store.taxonomy(snapshotId,0,1),source=NexusCorpusClient.copy(first.getJSONObject("snapshot"));
@@ -45,7 +46,15 @@ public final class NexusCanonicalMirror {
             if(active!=null&&active.optBoolean("completeSnapshot")&&source.getString("taxonomyRevision").equals(active.optString("revision")))return state.put("complete",true);
             for(int step=0;step<maximumPages;step++){
                 if(cancelled!=null)cancelled.throwIfCanceled();String revision=state.getString("revision");JSONObject pending=state.optJSONObject("pending");JSONObject request=new JSONObject().put("expected",revision).put("source",pin);
-                if(pending==null){JSONObject header=new JSONObject().put("namespaces",first.getJSONArray("namespaces")).put("taxonomy",first.getJSONObject("taxonomy"))
+                if(pending==null){
+                    // Store accepts the provider's taxonomySemantics under
+                    // that exact contract, then maps it to the native
+                    // snapshot header's taxonomy key. Never infer semantics
+                    // from the separate family ID enumeration.
+                    JSONObject semantics=first.getJSONObject("taxonomySemantics");
+                    NexusCorpusClient.require("asterion.canonical-taxonomy-semantics/1".equals(semantics.getString("schema")),
+                        "E_SCHEMA: retained provider taxonomy semantics");
+                    JSONObject header=new JSONObject().put("namespaces",first.getJSONArray("namespaces")).put("taxonomy",semantics)
                         .put("recognitionOrder",first.getJSONArray("recognitionOrder"));request.put("operation","begin").put("header",header);
                 }else{
                     NexusCorpusClient.require(NexusCorpusClient.canonical(pin).equals(NexusCorpusClient.canonical(pending.getJSONObject("source"))),"E_CONFLICT: a different canonical snapshot is already staged; preserve or explicitly abort it");
@@ -65,7 +74,8 @@ public final class NexusCanonicalMirror {
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: canonical synchronization retained its exact signed progress",error);}
     }
     public synchronized JSONObject abort(NativePackage file,JSONObject exactStagedSource)throws IOException {
-        try{JSONObject state=invoke(file,new JSONObject().put("operation","status"));return invoke(file,new JSONObject().put("operation","abort").put("expected",state.getString("revision")).put("source",exactStagedSource));}
+        try{NexusCorpusClient.require(!file.hasEmbeddedLibrary(),"E_PERMISSION: embedded canonical mirror disabled");
+            JSONObject state=invoke(file,new JSONObject().put("operation","status"));return invoke(file,new JSONObject().put("operation","abort").put("expected",state.getString("revision")).put("source",exactStagedSource));}
         catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_CONFLICT: canonical snapshot abort did not complete",error);}
     }
 }
