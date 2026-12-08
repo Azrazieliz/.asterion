@@ -1598,7 +1598,7 @@ def compile_methodology_integration(methodology):
         fail("invalid_variable_discovery_page", "Native variable search needs a positive bounded page")
     variable_discovery = {"op": "intervention.discover", "rows": I("/counterfactuals"),
         "concepts": I("/requiredConcepts"), "declared": C([path for _, path, _, _, _ in channels]),
-        "policy": R(maximumPaths=C(variable_page), after=C(None))}
+        "policy": R(maximumPaths=C(variable_page), after=C(None), observePaths=C(methodology_observed_parameter_paths(methodology)))}
     all_masks = Fold(Filter(V("spectra"), G(V("item"), "/allObserved")), C([]),
         Concat(V("acc"), G(V("item"), "/coupledMasks")))
     # Significant hyperedges from complete independently scoped channels give
@@ -1660,6 +1660,18 @@ def compile_methodology_integration(methodology):
             "complete-same-seed-ordered-native-intervention-lattice")), "finite-nonempty-native-intervention-domain"), functions)
 
 
+def methodology_observed_parameter_paths(methodology):
+    # Invariant measured parameters are useful negative evidence; they
+    # are not promoted to newly discovered variable candidates.
+    paths = []
+    for parameter in methodology.get("archiveSearch",{}).get("mutations",{}).get("parameters",()):
+        if parameter.get("semanticAlignment"):
+            paths.extend(row["path"] for row in parameter["semanticAlignment"]["variants"])
+        else:
+            paths.append(parameter["path"])
+    return sorted(set(paths))
+
+
 def compile_methodology_variable_discovery(methodology):
     integration = methodology["integration"]
     page = integration.get("variableDiscoveryPageSize", 128)
@@ -1669,6 +1681,7 @@ def compile_methodology_variable_discovery(methodology):
         channel["statisticPath"] for _, channel in sorted(keyed(integration.get("interactionMeasurements", {})).items())]
     return Program({"op": "intervention.discover", "rows": I("/counterfactuals"), "concepts": I("/requiredConcepts"),
         "declared": C(paths), "policy": R(maximumPaths=C(page), after=G(I("/cursor"), "/after", C(None)),
+            observePaths=C(methodology_observed_parameter_paths(methodology)),
             latticeDigest=G(I("/cursor"), "/latticeDigest", C(None)))})
 
 
