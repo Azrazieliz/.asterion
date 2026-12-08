@@ -76,6 +76,8 @@ impl Journal{
              CREATE TABLE IF NOT EXISTS collection_sweep_census(run TEXT NOT NULL PRIMARY KEY,revision TEXT NOT NULL,record TEXT NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS collection_rebases(run TEXT NOT NULL,identity TEXT NOT NULL,previous_task TEXT NOT NULL,next_task TEXT UNIQUE NOT NULL,record TEXT NOT NULL,retained_workspace INTEGER NOT NULL,
                 PRIMARY KEY(run,identity,previous_task)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS collection_association_rebases(task TEXT NOT NULL,checkpoint TEXT NOT NULL,record TEXT NOT NULL,
+                PRIMARY KEY(task,checkpoint)) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS collection_stage_fairness ON tasks(status,stage,ordinal);
              INSERT OR IGNORE INTO statistics(key,value) VALUES('collection_workspace',0),('collection_reserved_publication',0),('collection_target_bytes',0),('collection_active',0);")?;Ok(())})
     }
@@ -246,17 +248,28 @@ impl Journal{
                 successor["body"]["rebaseCheckpoint"]!=expected{
                 return Err("E_INTEGRITY: successor is not bound to the exact stopped association".into());
             }
-            if current.status=="queued"&&item["status"]=="active"{return Ok(item);}
+            let retained:Option<String>=db.query_row("SELECT record FROM collection_association_rebases WHERE task=?1 AND checkpoint=?2",
+                params![task,expected],|r|r.get(0)).optional()?;
+            if let Some(record)=retained.as_ref(){
+                if read_record(db,record,p,b)?!=*successor{return Err("E_CONFLICT: different signed successor already activated".into());}
+                if current.status=="queued"&&item["status"]=="active"{return Ok(item);}
+            }
             if !matches!(current.status.as_str(),"queued"|"paused")||!matches!(item["status"].as_str(),Some("active"|"conflict"))||
-                item["attempt"].as_u64().unwrap_or(u64::MAX)>=maximum_attempts||item["workspace"].as_u64().unwrap_or(0)==0{
+                (retained.is_none()&&item["attempt"].as_u64().unwrap_or(u64::MAX)>=maximum_attempts)||item["workspace"].as_u64().unwrap_or(0)==0{
                 return Err("E_STATE: stopped association has no remaining authorized attempt or workspace".into());
             }
             if dependency_health(db,task,p,b)?.is_some(){return Err("E_REBASE_REQUIRED: invalidated independent publication dependencies".into());}
+            let first=retained.is_none();
             let record=put_record(db,successor,p,b)?;
-            event(db,task,"collection_association_rebased",json!({"checkpoint":expected,"successor":record,"independentPublicationRetained":true}),p,b)?;
+            if first{
+                charge_row(db,1024,p,b)?;
+                db.execute("INSERT INTO collection_association_rebases(task,checkpoint,record) VALUES(?1,?2,?3)",params![task,expected,record])?;
+            }
+            event(db,task,if first{"collection_association_rebased"}else{"collection_association_recovered"},
+                json!({"checkpoint":expected,"successor":record,"independentPublicationRetained":true}),p,b)?;
             counts(db,id,item["status"].as_str(),"active",1,p,b)?;
             db.execute("UPDATE tasks SET status='queued',worker=NULL,claim=NULL,reason=NULL,work=0,memory=0,read_bytes=0,output_bytes=0,wall=0,cpu=0 WHERE id=?1",[task])?;
-            db.execute("UPDATE collection_entries SET status='active',attempt=attempt+1,result=NULL,audit=NULL,swept_revision=NULL WHERE run=?1 AND identity=?2",params![id,identity])?;
+            db.execute("UPDATE collection_entries SET status='active',attempt=attempt+?3,result=NULL,audit=NULL,swept_revision=NULL WHERE run=?1 AND identity=?2",params![id,identity,if first{1i64}else{0i64}])?;
             db.execute("UPDATE collection_runs SET sweep_revision=NULL,sweep_after=NULL,sweep_verified=0 WHERE id=?1",[id])?;
             entry(db,id,identity,p,b)
         })
