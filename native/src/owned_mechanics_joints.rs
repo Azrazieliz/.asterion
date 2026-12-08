@@ -151,7 +151,48 @@ fn velocity_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'_>,b
     Ok(verdict)
 }
 
-fn evaluate_joint(joint:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
+fn acceleration_envelope(envelope:&Value,joint:&Value,q:[Range;4],state:&State<'_>,
+    acceleration:&dyn Fn(usize)->Result<Range>,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
+    let mut verdict=Verdict::Proved;
+    // Direct native TRS coordinates or constants have an exact derivative
+    // of the retained path. Do not extrapolate a nonlinear authored AST
+    // using the stored endpoint velocity or finite differences.
+    let second=State{coordinate:state.coordinate,velocity:acceleration,time:state.time};
+    if !envelope["maximumTranslationAccelerationMetresPerSecondSquared"].is_null(){
+        let limit=real(&envelope["maximumTranslationAccelerationMetresPerSecondSquared"])?;
+        if limit<=0.{return Err("E_TYPE: positive authored joint translation acceleration".into());}
+        let bounded=if let Some(value)=source_derivatives::<3>(&joint["translation"],&second,b,c)?{
+            inside(norm_sq(value).sub(Range::exact(limit).square()),f64::NEG_INFINITY,0.)
+        }else{Verdict::Unresolved};
+        verdict=verdict.add(bounded);
+    }
+    if !envelope["maximumAngularAccelerationRadiansPerSecondSquared"].is_null(){
+        let limit=real(&envelope["maximumAngularAccelerationRadiansPerSecondSquared"])?;
+        if limit<=0.{return Err("E_TYPE: positive authored joint angular acceleration".into());}
+        let velocity=source_derivatives::<4>(&joint["rawRotation"],state,b,c)?;
+        let second_derivative=source_derivatives::<4>(&joint["rawRotation"],&second,b,c)?;
+        let bounded=if let (Some(dq),Some(ddq))=(velocity,second_derivative){
+            b.charge(96,c)?;
+            let norm=norm_sq(q);
+            if !norm.defined||norm.low<=1e-24{Verdict::Unresolved}else{
+                let (spin,_)=conjugate_product(q,dq);
+                let (spin_rate,_)=conjugate_product(q,ddq); // conjugate(dq)*dq is purely real.
+                let norm_rate=Range::exact(2.).mul(dot(q,dq));
+                let numerator=std::array::from_fn::<_,3,_>(|k|spin_rate[k].mul(norm).sub(spin[k].mul(norm_rate)));
+                let squared=norm_sq(numerator).mul(Range::exact(4.));
+                // Omega = 2*spin/norm. Comparing the derivative's squared
+                // magnitude cross-multiplies the positive denominator.
+                let bound=Range::exact(limit).square().mul(norm.square().square());
+                inside(squared.sub(bound),f64::NEG_INFINITY,0.)
+            }
+        }else{Verdict::Unresolved};
+        verdict=verdict.add(bounded);
+    }
+    Ok(verdict)
+}
+
+fn evaluate_joint(joint:&Value,state:&State<'_>,acceleration:&dyn Fn(usize)->Result<Range>,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
     let quaternion=expression::<4>(&joint["rawRotation"],state,program,b,c)?;
     let scale=expression::<3>(&joint["scale"],state,program,b,c)?;
     let translation=expression::<3>(&joint["translation"],state,program,b,c)?;
@@ -180,6 +221,7 @@ fn evaluate_joint(joint:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:&
         if !envelope["swingTwist"].is_null(){result=result.add(swing_twist(&envelope["swingTwist"],quaternion,b,c)?);}
         if !envelope["ellipticalSwing"].is_null(){result=result.add(elliptical_swing(&envelope["ellipticalSwing"],quaternion,b,c)?);}
         result=result.add(velocity_envelope(envelope,joint,quaternion,state,b,c)?);
+        result=result.add(acceleration_envelope(envelope,joint,quaternion,state,acceleration,b,c)?);
     }
     if !joint["hingeLimits"].is_null(){
         // Signed hinge limits are not interchangeable with a quaternion cone.
@@ -234,7 +276,8 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,start:f64,b:&mu
                 used+=1;let u=Range::interval(a,z);
                 let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
                 let state=State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(path.dt))))};
-                evaluate_joint(joint,&state,program,b,c)?
+                let acceleration=|i|path.acceleration(i,u);
+                evaluate_joint(joint,&state,&acceleration,program,b,c)?
             };
             if bound==Verdict::Unresolved&&used<maximum&&level<depth&&z-a>width{
                 let middle=a+(z-a)*0.5;
@@ -249,7 +292,8 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,start:f64,b:&mu
         reports.push(json!({"joint":id,"state":result.text(),"intervals":intervals}));
     }
     Ok(Some(json!({"state":total.text(),"joints":reports,"scope":"all supplied native joint envelopes on the full retained coordinate path",
-        "coverageComplete":true,"independentAuthorityBinding":"native scene playback joint enumeration"})))
+        "coverageComplete":true,"independentAuthorityBinding":"native scene playback joint enumeration",
+        "accelerationScope":"per-segment one-sided retained-path derivatives; no cross-knot impulse or load proof"})))
 }
 
 #[cfg(test)]
@@ -279,6 +323,40 @@ mod tests{
 #[cfg(test)]
 mod anatomical_envelope_tests{
     use super::*;
+    #[test]
+    fn actual_quaternion_acceleration_differs_from_raw_linear_coordinate_acceleration(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[1.],
+            current_velocity:&[0.],dt:1.,cubic:false};
+        let u=Range::exact(1.);
+        let position=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+        let acceleration=|i|path.acceleration(i,u);
+        let state=State{coordinate:&position,velocity:&velocity,time:Some(u)};
+        let joint=json!({"rawRotation":[0.,0.,{"op":"coordinate","index":0},1.],"translation":[0.,0.,0.]});
+        let q=[Range::exact(0.),Range::exact(0.),Range::exact(1.),Range::exact(1.)];
+        assert_eq!(acceleration(0).unwrap().low,0.);
+        let permissive=json!({"maximumAngularAccelerationRadiansPerSecondSquared":1.1});
+        let strict=json!({"maximumAngularAccelerationRadiansPerSecondSquared":0.9});
+        assert!(acceleration_envelope(&permissive,&joint,q,&state,&acceleration,&mut b,&c).unwrap()==Verdict::Proved);
+        assert!(acceleration_envelope(&strict,&joint,q,&state,&acceleration,&mut b,&c).unwrap()==Verdict::Violating);
+    }
+
+    #[test]
+    fn derived_joint_envelope_applies_to_between_key_physical_translation_acceleration(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[1.],
+            current_velocity:&[0.],dt:1.,cubic:true};
+        let program=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":8,
+            "continuous":{"maximumIntervals":128,"maximumDepth":8,"minimumParameterWidth":0.001}});
+        let mut inputs=json!({"collisionGeometry":{"jointEnvelopes":[{"id":"wrist",
+            "rawRotation":[0.,0.,0.,1.],"translation":[{"op":"coordinate","index":0},0.,0.],
+            "scale":[1.,1.,1.],"authoredEnvelope":{"schema":"asterion.native-joint-envelope/1",
+                "maximumTranslationAccelerationMetresPerSecondSquared":3.}}]}});
+        assert_eq!(verify(&program,&inputs,&path,0.,&mut b,&c).unwrap().unwrap()["state"],"violating");
+        inputs["collisionGeometry"]["jointEnvelopes"][0]["authoredEnvelope"]["maximumTranslationAccelerationMetresPerSecondSquared"]=json!(7.);
+        assert_eq!(verify(&program,&inputs,&path,0.,&mut b,&c).unwrap().unwrap()["state"],"proved");
+    }
+
     #[test]
     fn relative_swing_and_twist_are_independently_admitted_and_quaternion_sign_invariant(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);

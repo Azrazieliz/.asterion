@@ -38,6 +38,19 @@ impl Path<'_>{
                 .add(u3.sub(u2).mul(dt).mul(v1))
         })
     }
+    pub fn acceleration(&self,index:usize,u:Range)->Result<Range>{
+        let q0=Range::exact(*self.previous.get(index).ok_or("E_TYPE: actual trajectory coordinate")?);
+        let q1=Range::exact(*self.current.get(index).ok_or("E_TYPE: actual trajectory coordinate")?);
+        if !self.cubic{return Ok(Range::exact(0.));}
+        let v0=Range::exact(*self.previous_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);
+        let v1=Range::exact(*self.current_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);
+        let dt=Range::exact(self.dt);
+        let six_u=Range::exact(6.).mul(u);
+        let offset=if q0.low==q1.low{Range::exact(0.)}else{q1.sub(q0)};
+        Ok(Range::exact(6.).sub(Range::exact(12.).mul(u)).mul(offset).div(dt.square())
+            .add(six_u.sub(Range::exact(4.)).mul(v0).div(dt))
+            .add(six_u.sub(Range::exact(2.)).mul(v1).div(dt)))
+    }
 }
 #[derive(Clone,Copy)]struct Segment{low:f64,high:f64,depth:usize}
 #[derive(Clone,Copy)]struct Enclosed{segment:Segment,bound:Range,class:&'static str}

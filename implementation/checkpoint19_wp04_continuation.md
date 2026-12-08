@@ -1039,6 +1039,14 @@ continuation. No other branch is merged or changed.
   angular bounds are separate; no ordinary material, general continuously
   skinned, or lighting-equivalence claim. Fixtures authored, not run.
 
+- E04 joint verification now independently enforces authored physical
+  translational and angular acceleration limits over each retained solver
+  interval. Acceleration is derived analytically from exact interpolation
+  and normalized quaternion kinematics; a linear raw quaternion is not
+  assumed to have zero physical angular acceleration. Unsupported nonlinear
+  joint expressions abstain. Knot impulses are a separate obligation.
+  Future positive and violating fixtures were authored, not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
