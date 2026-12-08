@@ -38,7 +38,7 @@ impl Package {
     }
     pub(crate) fn compatibility_copy_limits()->crate::operative::Limits{
         let mut limits=crate::operative::Limits::default();
-        limits.work=1<<34;limits.read_bytes=1<<34;limits.output_bytes=1<<34;
+        limits.work=1<<34;limits.read_bytes=1<<34;limits.output_bytes=1<<34;limits.branches=4_000_000;
         limits
     }
     pub(crate) fn duplicate_bounded(&self,destination:&Path,expected:&str,maximum:u64,b:&mut crate::operative::Budget<'_>)->Result<String>{
@@ -119,83 +119,156 @@ impl Package {
     /// Publish an independently edited copy to a host-authorized native file.
     /// This is a SQLite transaction, never a truncating file copy. Only a
     /// descendant of the exact destination head may be published.
-    pub fn publish_from(&self,source:&Package,base:&str,revision:&str,
-        cancel:&std::sync::atomic::AtomicBool)->Result<String>{
-        use std::{collections::BTreeSet,sync::atomic::Ordering};
-        let check=||->Result<()>{
-            if cancel.load(Ordering::Relaxed){Err("E_CANCELLED".into())}else{Ok(())}
-        };
-        check()?;
+    pub fn publish_from(&self,source:&Package,base:&str,revision:&str,cancel:&std::sync::atomic::AtomicBool)->Result<String>{
+        self.publish_from_bounded(source,base,revision,&mut crate::operative::Budget::new(Self::compatibility_copy_limits(),cancel))
+    }
+    fn publication_manifest(&self,pin:&str,b:&mut crate::operative::Budget<'_>)->Result<Value>{
+        b.charge(1,0)?;
+        let bytes:u64=self.0.query_row("SELECT length(manifest) FROM snapshots WHERE hash=?",[pin],|r|r.get(0))?;
+        let limit=b.limits.memory_bytes/5;
+        if bytes>limit/4{return Err("E_RESOURCE_EXHAUSTED: publication manifest and retained history".into());}
+        b.charge(bytes.checked_mul(4).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: historical manifest admission work")?,bytes)?;
+        self.manifest_bounded(pin,limit)
+    }
+    fn publication_block(&self,key:&str,b:&mut crate::operative::Budget<'_>)->Result<Vec<u8>>{
+        let maximum=(b.limits.memory_bytes/16).min(META as u64);
+        b.charge(1,0)?;
+        let (raw,stored):(u64,u64)=self.0.query_row(
+            "SELECT size,length(payload) FROM blocks WHERE hash=?1 AND size BETWEEN 0 AND ?2 AND length(payload)<=?2",
+            params![key,maximum],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        b.charge(raw.checked_add(stored).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: historical codec/hash admission work")?,stored)?;
+        self.block_with_extent(key,usize::try_from(maximum)?,Some((raw,stored)))
+    }
+    pub(crate) fn publish_from_bounded(&self,source:&Package,base:&str,revision:&str,b:&mut crate::operative::Budget<'_>)->Result<String>{
+        use std::collections::BTreeSet;
+        b.check()?;
         if self.1.is_some()||source.1.is_some(){return Err("E_COMPATIBILITY: migrate before publication".into());}
         if source.head("main")?!=revision{return Err("E_CONFLICT: source revision changed".into());}
-        let before=self.manifest(base)?;
-        let incoming=source.manifest(revision)?;
+        let before=self.publication_manifest(base,b)?;
+        let incoming=source.publication_manifest(revision,b)?;
         let same_identity=|m:&Value|m["id"]==before["id"]&&m["profile"]==before["profile"];
-        if !same_identity(&incoming)||source.manifest(base)?!=before{return Err("E_CONFLICT: publication identity or base".into());}
-        // Prove ancestry independently of any declared reason or provenance.
-        let mut at=revision.to_owned();let mut lineage=BTreeSet::new();let mut compared=0usize;
+        if !same_identity(&incoming)||source.publication_manifest(base,b)?!=before{return Err("E_CONFLICT: publication identity or base".into());}
+        drop(incoming);
+        // Keep exact revision pins and the source's native byte/address
+        // identities, not re-encoded copies of every historical object.
+        let mut at=revision.to_owned();let mut lineage=BTreeSet::new();
         while at!=base{
-            check()?;
-            if !lineage.insert(at.clone())||lineage.len()>100000{return Err("E_LIMIT: publication ancestry".into());}
-            let m=source.manifest(&at)?;
+            b.charge(1,0)?;
+            if lineage.len()as u64>=b.limits.memory_bytes/2048||!lineage.insert(at.clone()){
+                return Err("E_LIMIT: publication ancestry frontier".into());
+            }
+            let m=source.publication_manifest(&at,b)?;
             if !same_identity(&m){return Err("E_CONFLICT: publication lineage identity".into());}
             let parent=m["parent"].as_str().ok_or("E_CONFLICT: not a descendant")?.to_owned();
-            let previous=source.manifest(&parent)?;
+            let previous=source.publication_manifest(&parent,b)?;
             if !same_identity(&previous){return Err("E_CONFLICT: publication lineage identity".into());}
-            // Validate every imported root transition, not just the final state.
             for (id,hash) in previous["objects"].as_object().ok_or("E_SCHEMA")?{
-                check()?;
-                compared=compared.checked_add(1).filter(|n|*n<=4_000_000).ok_or("E_LIMIT: publication history comparisons")?;
+                b.branch()?;
                 if m["objects"].get(id)==Some(hash){continue;}
-                let old=source.object(&parent,id)?;
+                let old_key=hash.as_str().ok_or("E_INDEX: historical object hash")?;
+                let new_key=m["objects"][id].as_str().ok_or("E_AUTHORITY: a previously published object cannot be deleted here")?;
+                let raw=source.publication_block(old_key,b)?;
+                let old=crate::legacy_metadata::parse(&raw,Some(old_key),b.limits.memory_bytes/8)?;
+                drop(raw);
                 if old["authority"]!="editable"{return Err(format!("E_AUTHORITY: protected publication object {id}").into());}
-                let next=source.object(&at,id)?;
+                let raw=source.publication_block(new_key,b)?;
+                let next=crate::legacy_metadata::parse(&raw,Some(new_key),b.limits.memory_bytes/8)?;
                 for field in ["id","type","authority","schema"]{
                     if old.get(field)!=next.get(field){return Err(format!("E_AUTHORITY: changed {field} for {id}").into());}
                 }
             }
             at=parent;
         }
+        drop(lineage);drop(before);
         let mut db=self.writer()?;
+        let kind:String=db.pragma_query_value(None,"journal_mode",|r|r.get(0))?;
+        if !kind.eq_ignore_ascii_case("delete"){return Err("E_INCOMPATIBLE: legacy checked publication needs the existing DELETE rollback profile".into());}
+        db.execute_batch("PRAGMA cache_spill=OFF; PRAGMA synchronous=EXTRA; PRAGMA mmap_size=0; PRAGMA cache_size=-2048;")?;
+        let page:u64=db.pragma_query_value(None,"page_size",|r|r.get(0))?;
+        let existing:u64=db.pragma_query_value(None,"page_count",|r|r.get(0))?;
+        if !(512..=65536).contains(&page)||!page.is_power_of_two(){return Err("E_INTEGRITY: publication target page size".into());}
+        let directory=Path::new(self.0.path().ok_or("E_IO")?).parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let available=fs2::available_space(directory)?/2;
+        let rollback=existing.checked_mul(page+8).and_then(|n|n.checked_add(2<<16)).ok_or("E_LIMIT: legacy rollback extent")?;
+        let growth=available.checked_sub(rollback).ok_or("E_RESOURCE_EXHAUSTED: simultaneous legacy pages and rollback storage")?
+            .min(b.limits.output_bytes.saturating_sub(b.output_bytes));
+        let maximum_pages=existing.checked_add(growth/page).ok_or("E_LIMIT: legacy publication pager growth")?;
+        db.pragma_update(None,"max_page_count",maximum_pages)?;
+        if db.pragma_query_value(None,"max_page_count",|r|r.get::<_,u64>(0))?>maximum_pages{
+            return Err("E_RESOURCE_EXHAUSTED: legacy publication physical pager bound".into());
+        }
         let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::guard(&tx,"main",Some(base))?;
-        let mut pending=vec![revision.to_owned()];let mut visited=BTreeSet::new();
+        Self::copy_compatibility_closure(&tx,source,revision,Some(base),b)?;
+        b.check()?;
+        if source.head("main")?!=revision{return Err("E_CONFLICT: source revision changed during publication".into());}
+        b.charge(128,0)?;
+        tx.execute("UPDATE heads SET hash=? WHERE name='main'",[revision])?;
+        b.check()?;tx.commit()?;
+        Ok(revision.to_owned())
+    }
+    fn copy_compatibility_closure(tx:&rusqlite::Transaction,source:&Package,root:&str,skip:Option<&str>,b:&mut crate::operative::Budget<'_>)->Result<()>{
+        use std::collections::BTreeSet;
+        let mut pending=vec![root.to_owned()];let mut visited=BTreeSet::new();
+        let write_raw=|raw:&[u8],expected:&str,b:&mut crate::operative::Budget<'_>|->Result<()>{
+            b.charge((raw.len()as u64).div_ceil(8)+1,0)?;
+            if hash(raw)!=expected{return Err("E_INTEGRITY: copied native block digest".into());}
+            let retained=tx.query_row("SELECT 1 FROM blocks WHERE hash=?",[expected],|r|r.get::<_,i64>(0)).optional()?;
+            if retained.is_none(){
+                crate::native_storage::retain(b,raw.len()as u64)?;
+                tx.execute("INSERT INTO blocks VALUES(?, 'raw', ?, ?)",params![expected,raw.len(),raw])?;
+            }
+            Ok(())
+        };
         while let Some(pin)=pending.pop(){
-            check()?;
-            if pin==base||!visited.insert(pin.clone()){continue;}
-            if visited.len()>100000{return Err("E_LIMIT: publication graph".into());}
-            let m=source.manifest(&pin)?;
-            for id in m["objects"].as_object().ok_or("E_SCHEMA")?.keys(){
-                check()?;
-                let object=source.object(&pin,id)?;
-                Self::block_into(&tx,canonical(&object)?.as_bytes())?;
+            b.branch()?;
+            if skip==Some(pin.as_str())||visited.contains(&pin){continue;}
+            if visited.len().saturating_add(pending.len())as u64>=b.limits.memory_bytes/2048{
+                return Err("E_LIMIT: legacy publication graph retention".into());
+            }
+            visited.insert(pin.clone());
+            let m=source.publication_manifest(&pin,b)?;
+            for (id,key) in m["objects"].as_object().ok_or("E_SCHEMA")?{
+                let key=key.as_str().ok_or("E_INDEX: staged object extent")?;
+                let raw=source.publication_block(key,b)?;
+                let object=crate::legacy_metadata::parse(&raw,Some(key),b.limits.memory_bytes/8)?;
+                if object["id"]!=*id{return Err("E_INTEGRITY: staged object identity".into());}
+                crate::schema::object(&object)?;drop(object);
+                write_raw(&raw,key,b)?;
             }
             for resource in m["resources"].as_object().ok_or("E_SCHEMA")?.values(){
                 let size=resource["size"].as_u64().ok_or("E_INDEX")?;
                 for (i,key) in resource["chunks"].as_array().ok_or("E_INDEX")?.iter().enumerate(){
-                    check()?;
-                    let raw=source.block(key.as_str().ok_or("E_INDEX")?,crate::CHUNK)?;
-                    if raw.len() as u64!=(size-i as u64*crate::CHUNK as u64).min(crate::CHUNK as u64){return Err("E_INTEGRITY: resource extent".into());}
-                    Self::block_into(&tx,&raw)?;
+                    let digest=key.as_str().ok_or("E_INDEX")?;
+                    let raw=source.publication_block(digest,b)?;
+                    let offset=(i as u64).checked_mul(crate::CHUNK as u64).ok_or("E_LIMIT: legacy resource page offset")?;
+                    if raw.len()as u64!=size.checked_sub(offset).ok_or("E_INTEGRITY: legacy resource position")?.min(crate::CHUNK as u64){
+                        return Err("E_INTEGRITY: legacy resource extent".into());
+                    }
+                    write_raw(&raw,digest,b)?;
                 }
             }
             if let Some(parent)=m["parent"].as_str(){
-                let previous=source.manifest(parent)?;
+                let previous=source.publication_manifest(parent,b)?;
                 if previous["id"]!=m["id"]||previous["profile"]!=m["profile"]{return Err("E_INTEGRITY: parent identity".into());}
+                if pending.len().saturating_add(visited.len())as u64>=b.limits.memory_bytes/2048{return Err("E_LIMIT: publication parent queue".into());}
                 pending.push(parent.to_owned());
             }
             for (id,key) in m["embedded"].as_object().ok_or("E_SCHEMA")?{
                 let child=key.as_str().ok_or("E_INDEX")?;
-                if source.manifest(child)?["id"]!=*id{return Err("E_INTEGRITY: embedded identity".into());}
+                if source.publication_manifest(child,b)?["id"]!=*id{return Err("E_INTEGRITY: embedded identity".into());}
+                if pending.len().saturating_add(visited.len())as u64>=b.limits.memory_bytes/2048{return Err("E_LIMIT: publication embedded queue".into());}
                 pending.push(child.to_owned());
             }
-            tx.execute("INSERT OR IGNORE INTO snapshots VALUES(?,?)",params![pin,canonical(&m)?.into_bytes()])?;
+            let length:u64=source.0.query_row("SELECT length(manifest) FROM snapshots WHERE hash=?",[&pin],|r|r.get(0))?;
+            if length>b.limits.memory_bytes/20{return Err("E_LIMIT: staged legacy manifest wire size".into());}
+            b.charge(length.div_ceil(8)+1,length)?;
+            let raw:Vec<u8>=source.0.query_row("SELECT manifest FROM snapshots WHERE hash=?1 AND length(manifest)=?2",params![&pin,length],|r|r.get(0))?;
+            if hash(&raw)!=pin{return Err("E_INTEGRITY: exact historical manifest wire".into());}
+            crate::native_storage::retain(b,length)?;
+            tx.execute("INSERT OR IGNORE INTO snapshots VALUES(?,?)",params![pin,raw])?;
         }
-        check()?;
-        if source.head("main")?!=revision{return Err("E_CONFLICT: source revision changed during publication".into());}
-        tx.execute("UPDATE heads SET hash=? WHERE name='main'",[revision])?;
-        tx.commit()?;
-        Ok(revision.to_owned())
+        Ok(())
     }
     pub fn create_compiled(
         path: &Path,
@@ -253,8 +326,10 @@ impl Package {
             tx.execute(sql, [])?;
         }
         let mut m = json!({"version":2,"id":id,"profile":profile,"objects":{},"resources":{},"dependencies":{},"embedded":{},"entrypoints":[],"metadata":{},"parent":null,"reason":reason});
-        Self::apply_delta(&tx, &mut m, delta)?;
-        let rev = Self::record(&tx, "main", &m)?;
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut budget=crate::operative::Budget::new(Self::compatibility_copy_limits(),&cancel);
+        Self::apply_delta(&tx,&mut m,delta,&mut budget)?;
+        let rev=Self::record(&tx,"main",&m,&mut budget)?;
         tx.commit()?;
         drop(db);
         {
@@ -265,38 +340,57 @@ impl Package {
         tmp.persist_noclobber(path)?;
         Ok(rev)
     }
-    fn put_object(tx: &rusqlite::Transaction, m: &mut Value, o: &Value) -> Result<()> {
-        crate::schema::object(o)?;
-        let data = canonical(o)?.into_bytes();
-        if data.len() > META {
-            return Err("E_LIMIT: object size".into());
-        }
-        let key = hash(&data);
-        tx.execute(
-            "INSERT OR IGNORE INTO blocks VALUES(?1,'raw',?2,?3)",
-            params![key, data.len(), data],
-        )?;
-        m["objects"][o["id"].as_str().ok_or("E_SCHEMA")?] = json!(key);
+    fn put_object(tx:&rusqlite::Transaction,m:&mut Value,o:&Value,b:&mut crate::operative::Budget<'_>)->Result<()>{
+        let retained=crate::native_program::value_bytes(m,b.limits.memory_bytes,0)?;
+        let free=b.limits.memory_bytes.checked_sub(retained).ok_or("E_LIMIT: staged compatibility objects")?;
+        let data=b.with_memory_cap(free,|b|{
+            crate::schema::object(o)?;
+            crate::legacy_metadata::encode(o,b)
+        })?;
+        let key=Self::block_into(tx,&data,b)?;
+        m["objects"][o["id"].as_str().ok_or("E_SCHEMA")?]=json!(key);
         Ok(())
     }
-    fn block_into(tx: &rusqlite::Transaction, data: &[u8]) -> Result<String> {
+    fn block_into(tx:&rusqlite::Transaction,data:&[u8],b:&mut crate::operative::Budget<'_>)->Result<String>{
         use std::io::Write;
-        let key = hash(data);
-        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
-        encoder.write_all(data)?;
-        let compressed = encoder.finish()?;
-        let (codec, encoded) = if compressed.len() < data.len() {
-            ("zlib", compressed.as_slice())
-        } else {
-            ("raw", data)
+        if data.len()>META||(data.len()as u64).checked_mul(4).is_none_or(|n|n>b.limits.memory_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: compatibility codec and staged block workspace".into());
+        }
+        b.charge((data.len()as u64).div_ceil(8)+1,0)?;
+        let key=hash(data);
+        if tx.query_row("SELECT 1 FROM blocks WHERE hash=?",[&key],|r|r.get::<_,i64>(0)).optional()?.is_some(){
+            return Ok(key);
+        }
+        b.charge((data.len()as u64).checked_mul(2).ok_or("E_LIMIT: compatibility compression work")?,0)?;
+        // A compressed result is useful only if it is smaller than the raw
+        // bytes. Stop compression at that exact cap rather than grow a
+        // second incompressible copy without bound.
+        struct Encoded{bytes:Vec<u8>,maximum:usize,overflow:bool}
+        impl Write for Encoded{
+            fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+                if self.bytes.len().checked_add(bytes.len()).is_none_or(|n|n>self.maximum){
+                    self.overflow=true;return Err(std::io::Error::other("not smaller"));
+                }
+                self.bytes.extend_from_slice(bytes);Ok(bytes.len())
+            }
+            fn flush(&mut self)->std::io::Result<()>{Ok(())}
+        }
+        // The raw source is already borrowed; reserve the complete admitted
+        // smaller-buffer capacity before entering the codec.
+        let maximum=data.len().saturating_sub(1);
+        let mut candidate=Vec::new();candidate.try_reserve_exact(maximum)?;
+        let mut encoder=flate2::write::ZlibEncoder::new(Encoded{bytes:candidate,maximum,overflow:false},flate2::Compression::new(6));
+        let compressed=match encoder.write_all(data){
+            Ok(())=>encoder.finish().ok().map(|value|value.bytes),
+            Err(_)if encoder.get_ref().overflow=>None,
+            Err(error)=>return Err(error.into()),
         };
-        tx.execute(
-            "INSERT OR IGNORE INTO blocks VALUES(?,?,?,?)",
-            params![key, codec, data.len(), encoded],
-        )?;
+        let (codec,encoded)=compressed.as_ref().map_or(("raw",data),|value|("zlib",value.as_slice()));
+        crate::native_storage::retain(b,encoded.len()as u64)?;
+        tx.execute("INSERT OR IGNORE INTO blocks VALUES(?,?,?,?)",params![key,codec,data.len(),encoded])?;
         Ok(key)
     }
-    fn apply_delta(tx: &rusqlite::Transaction, m: &mut Value, delta: Delta<'_>) -> Result<()> {
+    fn apply_delta(tx:&rusqlite::Transaction,m:&mut Value,delta:Delta<'_>,b:&mut crate::operative::Budget<'_>) -> Result<()> {
         use std::collections::BTreeSet;
         use std::io::Read;
         let mut seen = BTreeSet::new();
@@ -304,7 +398,7 @@ impl Package {
             if !seen.insert(o["id"].as_str().ok_or("E_SCHEMA")?) {
                 return Err("E_COLLISION: duplicate object".into());
             }
-            Self::put_object(tx, m, o)?;
+            b.branch()?;Self::put_object(tx,m,o,b)?;
         }
         let mut names = BTreeSet::new();
         for (name, stream) in delta.resources {
@@ -313,18 +407,34 @@ impl Package {
             }
             let mut chunks = vec![];
             let mut size = 0u64;
-            let mut raw = Vec::with_capacity(crate::CHUNK);
-            loop {
-                raw.clear();
-                stream.take(crate::CHUNK as u64).read_to_end(&mut raw)?;
-                if raw.is_empty() {
-                    break;
+            if b.limits.memory_bytes<8*crate::CHUNK as u64{return Err("E_RESOURCE_EXHAUSTED: staged compatibility stream workspace".into());}
+            let mut raw=vec![0;crate::CHUNK];
+            loop{
+                let mut filled=0;let mut eof=false;
+                while filled<raw.len(){
+                    b.check()?;
+                    let available=usize::try_from(b.limits.read_bytes.saturating_sub(b.read_bytes).min(65536))?;
+                    let request=available.min(raw.len()-filled);
+                    if request==0{return Err("E_RESOURCE_EXHAUSTED: compatibility stream missing verified end".into());}
+                    // Preserve the submitted window on error; otherwise
+                    // retain only the observed input bytes before staging.
+                    b.charge(1,0)?;
+                    match stream.read(&mut raw[filled..filled+request]){
+                        Ok(0)=>{eof=true;break;},
+                        Ok(count)if count<=request=>{b.record_observed(count as u64,count as u64,false)?;filled+=count;},
+                        Ok(_)=>return Err("E_INTEGRITY: oversized compatibility read receipt".into()),
+                        Err(error)=>{b.record_observed(1,request as u64,false)?;return Err(error.into());},
+                    }
                 }
-                size = size
-                    .checked_add(raw.len() as u64)
-                    .filter(|n| *n <= 9_007_199_254_740_991)
-                    .ok_or("E_LIMIT")?;
-                chunks.push(Self::block_into(tx, &raw)?);
+                if filled>0{
+                    size=size.checked_add(filled as u64).filter(|n|*n<=9_007_199_254_740_991).ok_or("E_LIMIT")?;
+                    b.branch()?;
+                    if (chunks.len()as u64+1).checked_mul(256).is_none_or(|n|n>b.limits.memory_bytes/8){
+                        return Err("E_RESOURCE_EXHAUSTED: retained compatibility chunk index".into());
+                    }
+                    chunks.push(Self::block_into(tx,&raw[..filled],b)?);
+                }
+                if eof{break;}
             }
             m["resources"][name] = json!({"chunks":chunks,"size":size});
         }
@@ -332,51 +442,10 @@ impl Package {
             if source.1.is_some() {
                 return Err("E_COMPATIBILITY: migrate historical snapshot before embedding".into());
             }
-            let child = source.manifest(pin)?;
-            let id = child["id"].as_str().ok_or("E_TYPE")?;
-            if m["id"] == id {
-                return Err("E_DEP: self-embedding".into());
-            }
-            let mut pending = vec![pin.to_owned()];
-            let mut visited = BTreeSet::new();
-            while let Some(rev) = pending.pop() {
-                if !visited.insert(rev.clone()) {
-                    continue;
-                }
-                let manifest = source.manifest(&rev)?;
-                for id in manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys() {
-                    let obj = source.object(&rev, id)?;
-                    let raw = canonical(&obj)?.into_bytes();
-                    Self::block_into(tx, &raw)?;
-                }
-                for desc in manifest["resources"]
-                    .as_object()
-                    .ok_or("E_SCHEMA")?
-                    .values()
-                {
-                    for k in desc["chunks"].as_array().ok_or("E_INDEX")? {
-                        let raw = source.block(k.as_str().ok_or("E_INDEX")?, crate::CHUNK)?;
-                        Self::block_into(tx, &raw)?;
-                    }
-                }
-                if let Some(parent) = manifest["parent"].as_str() {
-                    if source.manifest(parent)?["id"] != manifest["id"] {
-                        return Err("E_INTEGRITY: parent identity".into());
-                    }
-                    pending.push(parent.into())
-                }
-                for (id, k) in manifest["embedded"].as_object().ok_or("E_SCHEMA")? {
-                    let key = k.as_str().ok_or("E_INDEX")?;
-                    if source.manifest(key)?["id"] != *id {
-                        return Err("E_INTEGRITY: nested identity".into());
-                    }
-                    pending.push(key.into())
-                }
-                tx.execute(
-                    "INSERT OR IGNORE INTO snapshots VALUES(?,?)",
-                    params![rev, canonical(&manifest)?.into_bytes()],
-                )?;
-            }
+            let child=source.publication_manifest(pin,b)?;
+            let id=child["id"].as_str().ok_or("E_TYPE")?;
+            if m["id"]==id{return Err("E_DEP: self-embedding".into());}
+            Self::copy_compatibility_closure(tx,source,pin,None,b)?;
             m["embedded"][id] = json!(pin);
         }
         for (key, value) in [
@@ -390,12 +459,14 @@ impl Package {
         }
         crate::schema::manifest(m)
     }
-    fn record(tx: &rusqlite::Transaction, branch: &str, m: &Value) -> Result<String> {
-        let raw = canonical(m)?.into_bytes();
+    fn record(tx:&rusqlite::Transaction,branch:&str,m:&Value,b:&mut crate::operative::Budget<'_>)->Result<String>{
+        let raw=crate::legacy_metadata::encode(m,b)?;
         if raw.len() > META {
             return Err("E_LIMIT".into());
         }
-        let key = hash(&raw);
+        b.charge((raw.len()as u64).div_ceil(8)+1,0)?;
+        let key=hash(&raw);
+        crate::native_storage::retain(b,raw.len()as u64)?;
         tx.execute(
             "INSERT OR IGNORE INTO snapshots VALUES(?,?)",
             params![key, raw],
@@ -469,10 +540,12 @@ impl Package {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::guard(&tx, branch, Some(expected))?;
         let mut m = self.manifest(expected)?;
-        Self::apply_delta(&tx, &mut m, delta)?;
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut budget=crate::operative::Budget::new(Self::compatibility_copy_limits(),&cancel);
+        Self::apply_delta(&tx,&mut m,delta,&mut budget)?;
         m["parent"] = json!(expected);
         m["reason"] = json!(reason);
-        let rev = Self::record(&tx, branch, &m)?;
+        let rev=Self::record(&tx,branch,&m,&mut budget)?;
         tx.commit()?;
         Ok(rev)
     }

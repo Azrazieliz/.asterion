@@ -175,7 +175,7 @@ impl Package {
     pub fn manifest(&self,rev:&str)->Result<Value>{
         self.manifest_bounded(rev,crate::operative::Limits::default().memory_bytes)
     }
-    fn manifest_bounded(&self,rev:&str,maximum:u64)->Result<Value>{
+    pub(crate) fn manifest_bounded(&self,rev:&str,maximum:u64)->Result<Value>{
         if let Some(l)=&self.1{
             if rev!=l.id{return Err("E_INTEGRITY: historical pin".into());}
             let extent=crate::native_program::value_bytes(&l.manifest,maximum,0)?;
@@ -191,7 +191,7 @@ impl Package {
         Ok(m)
     }
     fn block(&self,key:&str,max:usize)->Result<Vec<u8>>{self.block_with_extent(key,max,None)}
-    fn block_with_extent(&self,key:&str,max:usize,extent:Option<(u64,u64)>)->Result<Vec<u8>>{
+    pub(crate) fn block_with_extent(&self,key:&str,max:usize,extent:Option<(u64,u64)>)->Result<Vec<u8>>{
         let (codec,size,data):(String,usize,Vec<u8>)=self.0.query_row(
             "SELECT codec,size,payload FROM blocks WHERE hash=?1 AND size BETWEEN 0 AND ?2 AND length(payload)<=?2
              AND (?3 IS NULL OR (size=?3 AND length(payload)=?4))",

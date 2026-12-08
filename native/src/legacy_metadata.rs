@@ -10,12 +10,28 @@ pub(crate) fn free_after(value:&Value)->Result<u64>{
         .ok_or_else(||"E_RESOURCE_EXHAUSTED: retained compatibility manifest".into())
 }
 
-struct Canonical<'a>{source:&'a [u8],cursor:usize}
+enum Canonical<'a>{
+    Compare{source:&'a [u8],cursor:usize},
+    Count{bytes:usize,maximum:usize},
+    Encode{bytes:Vec<u8>,maximum:usize},
+}
 impl Canonical<'_>{
     fn exact(&mut self,bytes:&[u8])->Result<()>{
-        let end=self.cursor.checked_add(bytes.len()).ok_or("E_LIMIT: compatibility JSON cursor")?;
-        if self.source.get(self.cursor..end)!=Some(bytes){return Err("E_ENCODING: noncanonical compatibility metadata".into());}
-        self.cursor=end;Ok(())
+        match self{
+            Self::Compare{source,cursor}=>{
+                let end=cursor.checked_add(bytes.len()).ok_or("E_LIMIT: compatibility JSON cursor")?;
+                if source.get(*cursor..end)!=Some(bytes){return Err("E_ENCODING: noncanonical compatibility metadata".into());}
+                *cursor=end;
+            },
+            Self::Count{bytes:count,maximum}=>{
+                *count=count.checked_add(bytes.len()).filter(|n|*n<=*maximum).ok_or("E_RESOURCE_EXHAUSTED: bounded compatibility encoding")?;
+            },
+            Self::Encode{bytes:target,maximum}=>{
+                if target.len().checked_add(bytes.len()).is_none_or(|n|n>*maximum){return Err("E_INTEGRITY: compatibility encoding exceeded the admitted count".into());}
+                target.extend_from_slice(bytes);
+            },
+        }
+        Ok(())
     }
     fn text(&mut self,value:&str,b:&mut Budget<'_>)->Result<()>{
         b.charge((value.len()as u64).div_ceil(4)+1,0)?;
@@ -93,9 +109,27 @@ pub(crate) fn parse(raw:&[u8],digest:Option<&str>,maximum:u64)->Result<Value>{
         b.charge((raw.len()as u64).div_ceil(16)+1,0)?;
         if format!("{:x}",Sha256::digest(raw))!=expected{return Err("E_INTEGRITY: compatibility metadata digest".into());}
     }
-    let mut encoding=Canonical{source:raw,cursor:0};encoding.value(&value,&mut b,0,free)?;
-    if encoding.cursor!=raw.len(){return Err("E_ENCODING: trailing compatibility metadata".into());}
+    let mut encoding=Canonical::Compare{source:raw,cursor:0};encoding.value(&value,&mut b,0,free)?;
+    if !matches!(encoding,Canonical::Compare{cursor,..}if cursor==raw.len()){return Err("E_ENCODING: trailing compatibility metadata".into());}
     Ok(value)
+}
+
+pub(crate) fn encode(value:&Value,b:&mut Budget<'_>)->Result<Vec<u8>>{
+    let retained=native_program::value_bytes(value,b.limits.memory_bytes,0)?;
+    let free=b.limits.memory_bytes.checked_sub(retained).and_then(|n|n.checked_sub(4096))
+        .ok_or("E_RESOURCE_EXHAUSTED: live compatibility value and encoding workspace")?;
+    let maximum=usize::try_from((free/2).min(crate::META as u64))?;
+    let mut counter=Canonical::Count{bytes:0,maximum};
+    counter.value(value,b,0,free)?;
+    let Canonical::Count{bytes:extent,..}=counter else{return Err("E_INTERNAL: compatibility count".into());};
+    let mut bytes=Vec::new();bytes.try_reserve_exact(extent)?;
+    if bytes.capacity()>extent{return Err("E_RESOURCE_EXHAUSTED: compatibility encoding capacity".into());}
+    let mut encoded=Canonical::Encode{bytes,maximum:extent};
+    encoded.value(value,b,0,free-extent as u64)?;
+    match encoded{
+        Canonical::Encode{bytes,..}if bytes.len()==extent=>Ok(bytes),
+        _=>Err("E_INTEGRITY: compatibility encoding differs from admitted count".into()),
+    }
 }
 
 #[cfg(test)]

@@ -273,3 +273,7 @@ The Asterion-owned disposable metadata store reserves its platform pager/cursor 
 ### Collection child budgets and durable checkpoint reporting
 
 A collection item now uses the live bounded child read meter before I/O, accounts simultaneous captured/source/worker state, and settles observed work and bytes even after revocation. Failed attempts retain their observed prefix in the journal and use only already available cleanup grants. Once a checkpoint actually commits, a failed index refresh or rich report returns its exact durable checkpoint and task IDs rather than implying the stage did not run. The ordinary C/JNI wire admits that reporting path before dispatch. No collection task ran.
+
+### Compatibility authoring and history reuse the admitted walker
+
+The legacy metadata writer now measures and encodes canonical bytes without recursively building full intermediate strings. Actual authoring and embedding share the bounded raw history walker instead of re-encoding verified objects. Append and publication debit resource ingress, retained chunk/catalog growth and SQLite staging work; legacy publication checks the destination rollback/pager profile and publishes its exact head only after ancestry validation. This is compatibility source work, not a migration or a Nexus repository modification.

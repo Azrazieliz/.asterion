@@ -602,8 +602,11 @@ impl Session {
                 // The path is authorized exclusively by the native host, not
                 // by package content or an external provider's raw URI.
                 let destination=Package::open(string(q,"path")?)?;
-                let revision=destination.publish_from(&self.package,string(q,"base")?,expected,cancel)?;
-                Ok(json!({"revision":revision,"base":q["base"],"published":true}))
+                let mut limits=Package::compatibility_copy_limits();
+                if let Some(request)=q.get("budget"){limits=limits.intersection(&<crate::operative::Limits as serde::Deserialize>::deserialize(request)?);}
+                let mut budget=crate::operative::Budget::new(limits,cancel);
+                let revision=destination.publish_from_bounded(&self.package,string(q,"base")?,expected,&mut budget)?;
+                Ok(json!({"revision":revision,"base":q["base"],"published":true,"budget":budget.receipt()}))
             }
             "saveAs" => {
                 // A request from the trusted host, not a document operation or component import.
