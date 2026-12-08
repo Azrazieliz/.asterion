@@ -61,6 +61,11 @@ def validate(specification):
     else:
         positive(spec, "lossNormalization")
     measure = spec["measure"]
+    if measure == "protected-rgba":
+        if spec.get("sampleFormat", "rgba8") not in ("rgba8", "rgba16"):
+            fail("Protected pixels require a frozen exact integer RGBA sample domain")
+        if "requireColorAuthority" in spec and type(spec["requireColorAuthority"]) is not bool:
+            fail("Protected source color authority must be an explicit Boolean policy")
     if measure == "owner-review":
         from uuid import UUID
         try:
