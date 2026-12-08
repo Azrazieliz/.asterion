@@ -192,6 +192,7 @@ def functions(namespace, operation, policy):
         return T(T(Q("eq",values,C(None)),C(False),Both(Q("ge",step,G(values,"/firstStep")),
             Q("le",step,G(values,"/lastStep")))),
             At(G(values,"/values"),Z("sub",step,G(values,"/firstStep"))),Map(Range(C(0),extent),C(0.0)))
+    define("actual-correction-load-at-step",["loads","step","extent"],active_load(V("loads"),V("step"),V("extent")))
     def admit_loads(loads):
         return Both(Q("ge",G(loads,"/firstStep"),C(1)),Q("ge",G(loads,"/lastStep"),G(loads,"/firstStep")),
             Q("lt",G(loads,"/lastStep"),Len(G(V("sampled"),"/times"))),
@@ -300,13 +301,17 @@ def functions(namespace, operation, policy):
     define("dynamic-solve", ["artwork", "sampled", "receiver"], L([
         ("prepared",call("dynamic-plan",V("artwork"),V("sampled"),V("receiver"))),
         ("cycle",G(native_invocation(namespace,operation,G(V("prepared"),"/cycleInput")),"/result"))],
-        call("dynamic-realize",V("artwork"),V("sampled"),G(V("prepared"),"/constraints"),V("cycle"))))
-    define("dynamic-realize",["artwork","sampled","constraints","cycle"],L([("states",states)],
+        call("dynamic-realize",V("artwork"),V("sampled"),G(V("prepared"),"/constraints"),V("cycle"),G(V("prepared"),"/loads"))))
+    define("dynamic-realize",["artwork","sampled","constraints","cycle","loads"],L([("states",states),
+        ("externalForceObservation",T(Both(G(V("cycle"),"/converged"),G(V("sampled"),"/externalForcePlacement",C(False))),
+            Call("artwork.placeForce.verify-cycle",V("sampled"),V("cycle"),Z("mul",G(V("artwork"),"/pointCount"),C(2)),
+                G(V("artwork"),"/dynamics/forceScale"),V("loads")),C(None)))],
         R(frames=Map(V("states"), Merge(V("state"), R(constraints=V("constraints"),points=Map(Range(C(0), G(V("artwork"), "/pointCount")),
             Map(C([0, 1]), At(G(V("state"), "/coordinates"), Z("add", Z("mul", V("point"), C(2)), V("axis"))), "axis"), "point"),
             converged=G(V("cycle"), "/converged"))), "state"),
             converged=Both(G(V("cycle"), "/converged"), Q("eq", Len(V("states")), Len(G(V("sampled"), "/times")))),
             nativeMechanicalCycle=V("cycle"),observationFrames=G(V("cycle"),"/frames"), sourceClock=G(V("sampled"), "/times"), continuousContacts=G(V("cycle"), "/continuousVerification"),
+            externalForcePlacementObservation=V("externalForceObservation"),
             trajectory=C("actual-native-generalized-planar-cubic-hermite"), physicalModelValidity=C("requires-independent-material-and-force-evidence"),
             endpointIsObservation=C(True), empiricalAcceptance=C("required"))))
     return result

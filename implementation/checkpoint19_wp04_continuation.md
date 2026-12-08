@@ -1652,6 +1652,14 @@ continuation. No other branch is merged or changed.
   directions and continuous loads remain separate. Future source
   fixtures were not executed.
 
+- Authorized full-cycle time-only planar external-force clips can
+  now retime their phases through their own period intervals without
+  changing physical amplitude. The actual coupled solver receives the
+  retimed force law and an independent owner-source comparison verifies
+  the resulting generalized-force vector and signed local actuator
+  contributions per step. Contact, hidden-state and unsupported force
+  fades/trim remain unresolved. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

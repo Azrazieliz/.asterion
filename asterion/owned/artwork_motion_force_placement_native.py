@@ -1,0 +1,119 @@
+"""Time-only, full-cycle external-force transport and independent readback."""
+from __future__ import annotations
+
+from ..knowledge_motion import _rational
+from ..knowledge_providers import (
+    A, At, Both, C, Call, Filter, Fold, G, L, Len, List, Map, Merge, Q, R, Range, Require, T, V, Z,
+)
+
+
+EXTERNAL="time-only-external-force"
+DISPLACEMENT="additive-displacement"
+SAFE_TIME_OPERATORS=("add","sub","mul","div","neg","sin","cos","min","max")
+
+
+def all_(values, test, index="item"):
+    return Q("eq",Len(Filter(values,test,index)),Len(values))
+
+
+def external_force(field):
+    driver=G(field,"/nativeDriver")
+    return Both(Q("eq",G(field,"/effect"),C("force")),Q("eq",G(driver,"/composition",C("exclusive")),C("additive")),
+        Q("in",G(driver,"/basis"),C(["harmonic","periodic-cubic"])),Q("eq",G(driver,"/stateLaw",C(None)),C(None)),
+        Q("eq",G(field,"/observationPlan",C(None)),C(None)))
+
+
+def force_placement_functions():
+    f={}
+    define=lambda name,args,body:f.update({"artwork.placeForce."+name:{"parameters":args,"body":body}})
+    call=lambda name,*args:Call("artwork.placeForce."+name,*args)
+    e=V("expression")
+    shift=V("shift")
+    number=lambda value:R(op=C("constant"),value=value)
+    add=lambda *args:R(op=C("add"),args=List(*args))
+    is_number=G({"op":"match","value":e,"pattern":{"$var":"scalar","$type":"number"}},"/matched")
+    # The source provides the actual retimed force tree. Substitute only the
+    # independent clock leaf, never q/v or a sampled approximation.
+    define("shift",["expression","shift"],T(is_number,e,
+        T(Q("eq",G(e,"/op"),C("constant")),e,T(Q("eq",G(e,"/op"),C("time")),
+            add(e,number(shift)),Require(Q("in",G(e,"/op"),C(list(SAFE_TIME_OPERATORS))),
+                Merge(e,R(args=Map(G(e,"/args"),call("shift",V("item"),shift)))),
+                "external-force-tree-must-be-time-only-and-use-owned-continuous-basis")))))
+    field,placement,times=map(V,("field","placement","times"))
+    phase=G(field,"/phaseExpressions")
+    definition=V("part")
+    translated=Map(phase,Merge(definition,R(value=call("shift",G(definition,"/value"),shift),
+        derivative=call("shift",G(definition,"/derivative"),shift),
+        domain=R(start=C(0.0),end=_rational(At(times,Z("sub",Len(times),C(1))),floating=True)))),"part")
+    index=V("sampleIndex")
+    raw=At(G(field,"/samples"),index)
+    define("project",["field","placement","times"],L([
+        ("authority",Require(Both(external_force(field),Q("eq",G(field,"/coordinateBinding/scope"),C("receiver-native")),
+            Q("gt",Len(phase),C(0)),Q("eq",Len(phase),Len(G(field,"/coordinateBinding/indices"))),
+            Q("eq",G(field,"/forceExpressions"),Map(phase,G(V("item"),"/value"))),
+            Q("eq",Len(G(field,"/samples")),Len(times))),C(True),
+            "exact-receiver-native-exogenous-force-tree-and-owned-sample-clock")),
+        ("shift",_rational(G(placement,"/sourceTimeShift"),floating=True)),
+        ("translated",translated),
+    ],Merge(field,R(placement=placement,phaseExpressions=V("translated"),
+        nativeDriver=Merge(G(field,"/nativeDriver"),R(phaseExpressions=V("translated"))),
+        forceExpressions=Map(V("translated"),G(V("item"),"/value")),physicalTimeLawAvailable=C(True),
+        sampleProjection=C("owner-enrolled-external-force-with-affine-phase-clock-and-unchanged-amplitude"),
+        samples=Map(Range(C(0),Len(times)),L([
+            ("sample",raw),("time",At(times,index)),
+        ],Require(Q("eq",G(V("sample"),"/time"),_rational(V("time"),offset=G(placement,"/sourceTimeShift"))),
+            Merge(V("sample"),R(time=V("time"),sourceTime=G(V("sample"),"/time"),gain=C(1.0),gainDerivative=C(0.0))),
+            "externally-retimed-force-sample-must-keep-its-actual-source-phase")),"sampleIndex")))))
+
+    cycle=V("cycle")
+    sampled=V("sampled")
+    fields=G(sampled,"/fields")
+    times=G(sampled,"/times")
+    count_=V("coordinates")
+    k=V("coordinate")
+    driver_channels=G(At(fields,V("fieldIndex")),"/coordinateBinding/indices")
+    bindings=Fold(Range(C(0),Len(fields)),C([]),L([
+        ("own",driver_channels),
+        ("entries",Map(Range(C(0),Len(V("own"))),R(field=V("fieldIndex"),local=V("local"),coordinate=At(V("own"),V("local"))),"local")),
+    ],Require(Both(Q("gt",Len(V("own")),C(0)),Q("eq",Len({"op":"unique","value":V("own")}),Len(V("own"))),
+        all_(V("own"),Both(Q("ge",V("item"),C(0)),Q("lt",V("item"),count_)))),
+        {"op":"concat","args":[V("acc"),V("entries")]},"unique-independent-external-force-coordinate-incidence")),"fieldIndex")
+    by_coordinate=Map(Range(C(0),count_),Filter(V("bindings"),Q("eq",G(V("item"),"/coordinate"),k)),"coordinate")
+    placed_sample=At(G(At(fields,G(V("contribution"),"/field")),"/samples"),V("step"))
+    contribution=L([("sample",placed_sample)],Require(Q("eq",G(V("sample"),"/time"),At(times,V("step"))),
+        At(G(V("sample"),"/value"),G(V("contribution"),"/local")),
+        "owner-force-sample-must-share-the-actual-step-clock"))
+    expected=Map(Range(C(0),count_),L([
+        ("summands",Map(At(V("byCoordinate"),k),contribution,"contribution")),
+        ("base",At(V("signedActuation"),k)),
+        ("total",Fold(V("summands"),V("base"),A("add",V("acc"),V("item")))),
+        ("scale",Fold(V("summands"),A("max",At(V("forceScales"),k),A("abs",V("base"))),
+            A("add",V("acc"),A("abs",V("item"))))),
+        ("residual",A("div",A("abs",A("sub",At(V("evaluated"),k),V("total"))),V("scale"))),
+    ],R(generalizedCoordinate=k,scaledDifference=V("residual"))),"coordinate")
+    actuation=Call("artwork.actual-correction-load-at-step",V("loads"),V("step"),count_)
+    step=L([
+        ("frame",At(G(cycle,"/frames"),Z("sub",V("step"),C(1)))),
+        ("evaluated",Require(Both(Q("eq",G(V("frame"),"/step"),Z("sub",V("step"),C(1))),
+            Q("eq",G(V("frame"),"/forceVerification/state"),C("converged")),
+            Q("eq",Len(G(V("frame"),"/forceVerification/evaluatedForces")),count_)),
+            G(V("frame"),"/forceVerification/evaluatedForces"),"actual-native-coupled-force-balance-before-exogenous-readback")),
+        ("signedActuation",actuation),
+        ("channels",expected),
+    ],Fold(V("channels"),C(0.0),A("max",V("acc"),G(V("item"),"/scaledDifference"))))
+    define("verify-cycle",["sampled","cycle","coordinates","forceScales","loads"],L([
+        ("shape",Require(Both(Q("eq",Len(G(cycle,"/frames")),Z("sub",Len(times),C(1))),
+            Q("eq",Len(V("forceScales")),count_),Q("gt",Len(fields),C(0)),all_(fields,external_force(V("item")))),C(True),
+            "actual-physical-retimed-source-fields-full-cycle-and-positive-force-grant")),
+        ("bindings",bindings),("byCoordinate",by_coordinate),
+        ("errors",Map(Range(C(1),Len(times)),step,"step")),
+        ("largest",Fold(V("errors"),C(0.0),A("max",V("acc"),V("item")))),
+        # Relative arithmetic allowance for mechanically evaluated trig and
+        # source-clock rational-to-f64 ordering, not a physical tolerance or
+        # substitute for the native balance/convergence checks above.
+        ("verified",Require(Q("le",V("largest"),C(2e-10)),C(True),
+            "coupled-forces-must-match-independently-source-sampled-external-forces")),
+    ],R(state=C("checked-native-force-at-every-solved-step"),sourcePins=Map(G(sampled,"/calls"),G(V("item"),"/pin")),
+        maximumScaledDifference=V("largest"),perStepMaximumScaledDifference=V("errors"),
+        actuatorLoadsRetained=Q("ne",V("loads"),C(None)),continuousDiscretizationErrorProved=C(False))))
+    return f

@@ -117,3 +117,67 @@ def test_frozen_two_clipped_motions_use_native_shifted_phase_and_actual_product_
             _same(goal["value"],v);_same(goal["velocity"],w)
         candidates.append(sum(any(abs(v)>1e-6 for v in goal["value"]) for goal in matching))
     assert 2 in candidates  # real simultaneous contribution at the same actual native point
+
+
+def test_frozen_independent_external_forces_reach_the_actual_coupled_native_solver():
+    filename = os.environ.get("ASTERION_WP04_EXTERNAL_FORCE_PLACEMENT_QUALIFICATION_CASE")
+    if not filename:
+        raise OwnedFault("unacquired_acceptance_case","Freeze the actual signed independently retimed native external-force composition")
+    case = json.loads(Path(filename).read_text("utf-8"))
+    if case.get("schema")!="asterion.e04-external-force-placement-qualification/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied","Native force-phase qualification requires the separately authorized execution phase")
+    library = NativeLibrary(case["nativeLibrary"])
+    source = case["produced"]
+    with library.open(source["package"],**source["openOptions"]) as session:
+        motion = _value(session,source,"/payload/motionConstruction")
+        proof = _value(session,source,"/payload/motionVerification")
+    assert proof["complete"] is True and proof["coherent"] is True
+    inputs = motion["sampled"]
+    assert inputs["externalForcePlacement"] is True
+    times = list(map(_time,inputs["times"]))
+    periods = [call["placement"] for call in inputs["calls"] if call["placement"] is not None]
+    assert len(periods) >= 2 and any(_time(p["speed"]) != 1 for p in periods)
+    assert all(p["strength"]==1 and p["effectScope"]=="time-only-external-force" and
+               p["firstFrame"]==p["fadeInFrames"]==p["fadeOutFrames"]==0 and
+               p["lastFrameExclusive"]==len(times)-1 for p in periods)
+    solved = motion["solved"]
+    assert solved["converged"] is True
+    cycle = solved["nativeMechanicalCycle"]
+    assert cycle["forceVerification"]["state"] == "converged"
+    assert cycle["forceVerification"]["integrationTruncationErrorBounded"] is False
+    witness = solved["externalForcePlacementObservation"]
+    assert witness["state"] == "checked-native-force-at-every-solved-step"
+    assert witness["continuousDiscretizationErrorProved"] is False
+    n = 2*motion["artwork"]["pointCount"]
+    actual_scales = motion["artwork"]["dynamics"]["forceScale"]
+    assert len(actual_scales)==n
+    local_loads = (solved.get("physicalCorrection") or {}).get("loads")
+    assert witness["actuatorLoadsRetained"] == (local_loads is not None)
+    delivered = []
+    for step,(frame,time) in enumerate(zip(cycle["frames"],times[1:],strict=True),start=1):
+        baseline = [0.0]*n
+        if local_loads is not None and local_loads["firstStep"] <= step <= local_loads["lastStep"]:
+            baseline = local_loads["values"][step-local_loads["firstStep"]]
+        terms = [[x] for x in baseline]
+        for call in inputs["calls"]:
+            assert call["pin"] in witness["sourcePins"]
+            original = {f["id"]:f for f in call["invocation"]["result"]["fields"]}
+            for placed in call["fields"]:
+                raw = original[placed["id"]]
+                source_time = time+(_time(call["placement"]["sourceTimeShift"]) if call["placement"] is not None else 0)
+                expected_force,expected_derivative = _harmonic(raw["nativeDriver"],source_time)
+                _same(raw["samples"][step]["value"],expected_force)
+                if call["placement"] is not None:
+                    assert placed["physicalTimeLawAvailable"] is True and placed["phaseExpressions"] != raw["phaseExpressions"]
+                    assert _time(placed["samples"][step]["sourceTime"]) == source_time
+                    assert placed["samples"][step]["gain"] == 1 and placed["samples"][step]["gainDerivative"] == 0
+                    _same(placed["samples"][step]["derivative"],expected_derivative)
+                for k,force in zip(placed["coordinateBinding"]["indices"],expected_force,strict=True):
+                    terms[k].append(force)
+        assert frame["step"] == step-1 and frame["forceVerification"]["state"] == "converged"
+        actual = frame["forceVerification"]["evaluatedForces"]
+        expected = [math.fsum(term) for term in terms]
+        _same(actual,expected)
+        delivered.append(max(abs(value) for value in expected))
+        assert witness["perStepMaximumScaledDifference"][step-1] <= 2e-10
+    assert len(delivered) == len(times)-1 and max(delivered)-min(delivered) > 1e-6

@@ -449,7 +449,7 @@ def window_program(namespace, plan, entries, functions):
             ("trial",invoke("artwork_cycle_stage",Merge(G(V("setup"),"/cycleInput"),R(frontier=G(state,"/shooting")))))],
             T(Q("eq",G(V("trial"),"/state"),C("completed")),L([
                 ("actual",Call("artwork.dynamic-realize",G(pending,"/artwork"),G(pending,"/sampled"),
-                    G(V("setup"),"/constraints"),G(V("trial"),"/solution"))),
+                    G(V("setup"),"/constraints"),G(V("trial"),"/solution"),G(V("setup"),"/loads"))),
             ],T(Q("eq",inverse,C(None)),commit_planar_solve(V("actual")),call("finish-inverse-trial",state,defer,V("actual")))),
             Merge(state,R(shooting=G(V("trial"),"/frontier")))))))
     define("prepare-next-motion-frame",["state","captured"],L([
