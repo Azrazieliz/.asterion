@@ -77,9 +77,9 @@ fn mobius(values:&mut [Option<f64>],slots:usize,b:&mut Budget<'_>)->Result<()>{
     }
     Ok(())
 }
-fn strongest(values:&[Option<f64>],minimum_order:u32)->Option<(usize,f64)>{
+fn strongest(values:&[Option<f64>],minimum_order:u32,maximum_order:u32)->Option<(usize,f64)>{
     values.iter().enumerate().filter_map(|(mask,x)|{
-        if mask.count_ones()<minimum_order{return None;}
+        if mask.count_ones()<minimum_order||mask.count_ones()>maximum_order{return None;}
         x.filter(|x|*x!=0.0).map(|x|(mask,x))
     }).max_by(|a,b|a.1.abs().total_cmp(&b.1.abs()).then_with(||b.0.cmp(&a.0)))
 }
@@ -99,7 +99,7 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
     // Reserve room for bounded paths, reusable lattice vectors and result.
     let cap=b.limits.memory_bytes;
     let max_path=4096usize.min(usize::try_from(cap/64)?);
-    let work_memory=(count as u64).checked_mul(96).and_then(|n|n.checked_add((limit as u64).checked_mul((max_path as u64).saturating_add(8192))?))
+    let work_memory=(count as u64).checked_mul(192).and_then(|n|n.checked_add((limit as u64).checked_mul((max_path as u64).saturating_add(8192))?))
         .ok_or("E_RESOURCE_EXHAUSTED: variable discovery workspace")?;
     if max_path==0||work_memory>cap/2||after.is_some_and(|p|p.len()>max_path){return Err("E_RESOURCE_EXHAUSTED: variable discovery workspace".into());}
     let declared=declared.as_array().ok_or("E_TYPE: declared measurement paths")?;
@@ -114,9 +114,17 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
             return Err("E_INTEGRITY: intervention mask, active slots or seed changed".into());
         }
     }
+    let mut row_digests=Vec::with_capacity(count);
+    for row in rows{
+        b.charge(super::value_bytes(row,cap,0)?.div_ceil(8)+1,0)?;
+        row_digests.push(operative::digest("native-intervention-discovery/row-v1",row)?);
+    }
     let lattice_digest=operative::digest("native-intervention-discovery/lattice-v1",&json!({
-        "concepts":concepts,"seed":seed,"receipts":rows.iter().map(|row|&row["receipt"]).collect::<Vec<_>>()
+        "concepts":concepts,"seed":seed,"rowDigests":row_digests,"declared":declared
     }))?;
+    if after.is_some()&&policy["latticeDigest"]!=lattice_digest{
+        return Err("E_INTEGRITY: variable discovery continuation changed its actual observation lattice".into());
+    }
     let mut paths=BTreeSet::new();let mut more=false;
     for row in rows{
         if observed(row){collect(&row["native"],"",after,&mut paths,limit,&mut more,max_path,b,0)?;}
@@ -157,11 +165,32 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
                 if a!=c{direct_change.push(slot);}
             }
         }
+        // Examine all matched one-slot interventions, not just removal from
+        // the full conjunction. A categorical or structural variable can
+        // respond in one context and remain unchanged in another.
+        let mut contextual=Vec::new();
+        for slot in 0..slots{
+            let bit=1usize<<slot;
+            let mut changed_pair=None;let mut unchanged_pair=None;let mut unknown=0usize;
+            b.charge(count as u64,0)?;
+            for mask in 0..count{
+                if mask&bit!=0{continue;}
+                match (&digests[mask],&digests[mask|bit]){
+                    (Some(a),Some(c)) if a!=c=>{if changed_pair.is_none(){changed_pair=Some(mask);}},
+                    (Some(_),Some(_))=>{if unchanged_pair.is_none(){unchanged_pair=Some(mask);}},
+                    _=>unknown+=1,
+                }
+            }
+            if changed_pair.is_some(){
+                contextual.push(json!({"slot":slot,"changedWithoutMask":changed_pair,"unchangedWithoutMask":unchanged_pair,
+                    "unknownPairs":unknown,"contextDependent":unchanged_pair.is_some()}));
+            }
+        }
         let numeric_support=numeric.iter().filter(|v|v.is_some()).count();
         let numeric_effect=if same_scope&&numeric_support>=2{
             mobius(&mut numeric,slots,b)?;
-            json!({"strongestMain":term_json(strongest(&numeric,1)),
-                "strongestMixed":term_json(strongest(&numeric,2)),
+            json!({"strongestMain":term_json(strongest(&numeric,1,1)),
+                "strongestMixed":term_json(strongest(&numeric,2,u32::MAX)),
                 "unknownCoefficients":numeric.iter().filter(|x|x.is_none()).count(),
                 "numericallyComparable":true,"independentSemanticAlignment":false})
         }else{Value::Null};
@@ -170,7 +199,8 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
         let witness=json!({"path":path,"declaredMeasurement":is_declared,"presentObservations":support,
             "unavailableInterventions":unavailable,"scopeMetadataConsistent":same_scope,
             "numericObservations":numeric_support,"numericResponse":numeric_effect,
-            "presenceResponse":term_json(strongest(&presence,2)),"directChangeSlots":direct_change,
+            "presenceResponse":term_json(strongest(&presence,2,u32::MAX)),"directChangeSlots":direct_change,
+            "contextualResponses":contextual,
             "structuralVariation":present_variation||numeric_support!=support,
             "provenance":"same-seed-native-interventions","independentAcceptance":false});
         bytes=bytes.checked_add(super::value_bytes(&witness,cap,0)?).and_then(|n|n.checked_add(path.len()as u64+256)).ok_or("E_RESOURCE_EXHAUSTED: variable result extent")?;
@@ -191,7 +221,7 @@ mod tests{
     #[test]
     fn mixed_unmeasured_field_discovered_and_missing_row_remains_unknown(){
         let cancel=std::sync::atomic::AtomicBool::new(false);
-        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
         let rows=json!([
             {"mask":0,"seed":1,"active":[],"receipt":"r0","state":"constructed","subsetValidation":{"valid":true},"native":{"a":0,"b":0}},
             {"mask":1,"seed":1,"active":["x"],"receipt":"r1","state":"constructed","subsetValidation":{"valid":true},"native":{"a":1,"b":1}},
