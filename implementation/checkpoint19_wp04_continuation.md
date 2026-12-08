@@ -2443,10 +2443,11 @@ continuation. No other branch is merged or changed.
   rebind. Provably transparent triangle blockers can be skipped; a
   geometric hit on unresolved alpha can no longer establish a definite
   rendered obstruction. For an admitted exact static face UV footprint,
-  bounded clamped base-level taps can now prove a face even if the
-  rest of its inline texture mixes transparency. Animated UVs, unavailable
-  originals, unsupported mip/wrap laws and heterogeneous admitted taps
-  still abstain rather than claiming pixel parity.
+  bounded base-level taps can now prove a face even if the rest of its
+  inline texture mixes transparency. Actual UV transforms, wrap modes
+  and signed animated UV offset envelopes determine the filter taps.
+  Unavailable originals, unadmitted mip laws and heterogeneous admitted
+  taps still abstain rather than claiming pixel parity.
 
 ## Open entry points
 

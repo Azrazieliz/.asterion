@@ -154,17 +154,53 @@ fn alpha_source<'a>(material:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Boun
         else{[1.,1.]};
     Ok(BoundAlpha::Threshold{factor,texture,inline,cutoff:f64::from(cutoff as f32)})
 }
-fn localized_texture_alpha(owner:&Value,face:usize,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<[f64;2]>>{
-    // The admitted scope uses actual base-level nearest/bilinear filtering
-    // with clamp-to-edge and unanimated, identity UV transform. Other
-    // samplers retain the safe full-texture alpha interval.
+#[derive(Clone,Copy)]
+enum Wrap{Clamp,Repeat,Mirror}
+fn wrap(v:&Value)->Result<Wrap>{
+    match (v.as_str(),v.as_u64()){
+        (Some("clamp"|"clamp-to-edge"),_)|(_,Some(33071))=>Ok(Wrap::Clamp),
+        (Some("repeat"),_)|(_,Some(10497))=>Ok(Wrap::Repeat),
+        (Some("mirror"|"mirrored-repeat"),_)|(_,Some(33648))=>Ok(Wrap::Mirror),
+        _ if v.is_null()=>Ok(Wrap::Repeat),
+        _=>Err("E_TYPE: exact localized alpha sampler wrapping".into()),
+    }
+}
+fn possible_indices(uv:Range,size:usize,mode:Wrap,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<usize>>>{
+    if !uv.defined||uv.low.abs().max(uv.high.abs())>1e5{return Ok(None);}
+    let n=i64::try_from(size)?;
+    // The admitted width and UV bounds keep this exact integer range
+    // away from Rust's saturating float casts. Widen for raster f32
+    // perspective arithmetic, both base-level filter supports and wrap.
+    let guard=256.*f64::from(f32::EPSILON)*(1.+uv.low.abs().max(uv.high.abs()))*size as f64+2.;
+    let lo=(uv.low*size as f64-0.5-guard).floor()as i64;
+    let hi=(uv.high*size as f64+0.5+guard).floor()as i64;
+    let map=|index:i64|match mode{
+        Wrap::Clamp=>index.clamp(0,n-1),
+        Wrap::Repeat=>index.rem_euclid(n),
+        Wrap::Mirror=>{let index=index.rem_euclid(2*n);if index<n{index}else{2*n-index-1}},
+    };
+    let mut values=BTreeSet::new();
+    if matches!(mode,Wrap::Clamp){
+        let a=map(lo);let z=map(hi);
+        if z-a>=4096{return Ok(None);}
+        for i in a..=z{b.charge(4,c)?;b.reserve(64)?;values.insert(i as usize);}
+    }else if hi-lo>=2*n{
+        if size>4096{return Ok(None);}
+        for i in 0..size{b.charge(4,c)?;b.reserve(64)?;values.insert(i);}
+    }else{
+        if hi-lo>=8192{return Ok(None);}
+        for raw in lo..=hi{
+            b.charge(8,c)?;
+            let index=map(raw)as usize;
+            if !values.contains(&index){b.reserve(64)?;values.insert(index);}
+        }
+    }
+    Ok(Some(values.into_iter().collect()))
+}
+fn localized_texture_alpha(owner:&Value,face:usize,source:&Value,animated_offset:Option<[Range;2]>,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<[f64;2]>>{
     let sampler=&source["sampler"];
-    let clamp=|v:&Value|matches!(v.as_str(),Some("clamp"|"clamp-to-edge"))||v.as_u64()==Some(33071);
-    let same2=|v:&Value,expected:f64|v.is_null()||v.as_array().is_some_and(|x|x.len()==2&&x.iter().all(|v|v.as_f64()==Some(expected)));
-    if !matches!(sampler["min"].as_str(),Some("nearest"|"linear"))||!clamp(&sampler["wrapS"])||!clamp(&sampler["wrapT"])||
-        !same2(&source["offset"],0.)||!same2(&source["scale"],1.)||
-        (!source["rotation"].is_null()&&source["rotation"].as_f64()!=Some(0.))||
-        source.get("resource").is_some()||source.get("bytes").is_some(){
+    if !matches!(sampler["min"].as_str(),Some("nearest"|"linear"))||source.get("resource").is_some()||source.get("bytes").is_some(){
         return Ok(None);
     }
     let Some(shape)=source["shape"].as_array().filter(|v|v.len()==3&&v[2].as_u64()==Some(4))else{return Ok(None)};
@@ -179,31 +215,38 @@ fn localized_texture_alpha(owner:&Value,face:usize,source:&Value,b:&mut Budget,c
     let Some(uv)=uv.and_then(Value::as_array)else{return Ok(None)};
     let faces=owner["faces"].as_array().ok_or("E_BINDING: actual retained localized-mask face incidence")?;
     let tri=faces.get(face).and_then(Value::as_array).filter(|v|v.len()==3).ok_or("E_BINDING: actual localized alpha triangle")?;
+    let pair=|name:&str,default:[f32;2]|->Result<[f32;2]>{
+        let Some(v)=source.get(name)else{return Ok(default)};
+        let row=v.as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: actual sampled UV transform pair")?;
+        Ok([real(&row[0])? as f32,real(&row[1])? as f32])
+    };
+    let extent=pair("scale",[1.;2])?;
+    let angle=source.get("rotation").map(real).transpose()?.unwrap_or(0.)as f32;
+    if !angle.is_finite()||extent.iter().any(|x|!x.is_finite()){return Ok(None);}
+    let (cos,sin)=(angle.cos(),angle.sin());
+    let transform=[[cos*extent[0],-sin*extent[1]],[sin*extent[0],cos*extent[1]]];
+    let offset=if let Some(value)=animated_offset{value}else{pair("offset",[0.;2])?.map(|v|Range::exact(f64::from(v)))};
     let mut low=[f64::INFINITY;2];let mut high=[f64::NEG_INFINITY;2];
     for v in tri{
-        b.charge(16,c)?;
+        b.charge(32,c)?;
         let source=uv.get(size(v)?).and_then(Value::as_array).filter(|v|v.len()==2).ok_or("E_BINDING: actual texture UV corner")?;
+        let data=[real(&source[0])? as f32,real(&source[1])? as f32].map(|v|Range::exact(f64::from(v)));
         for k in 0..2{
-            let point=f64::from(real(&source[k])? as f32);
-            if !(0. ..=1.).contains(&point){return Ok(None);}
-            low[k]=low[k].min(point);high[k]=high[k].max(point);
+            let [a,z]=transform[k].map(|v|Range::exact(f64::from(v)));
+            let magnitude=a.low.abs()*data[0].low.abs()+z.low.abs()*data[1].low.abs()+offset[k].low.abs().max(offset[k].high.abs());
+            if !magnitude.is_finite()||magnitude>1e8{return Ok(None);}
+            let round=256.*f64::from(f32::EPSILON)*(1.+magnitude);
+            let point=a.mul(data[0]).add(z.mul(data[1])).add(offset[k]).add(Range::interval(-round,round));
+            if !point.defined{return Ok(None);}
+            low[k]=low[k].min(point.low);high[k]=high[k].max(point.high);
         }
     }
-    let dimensions=[width,height];
-    let mut bounds=[[0usize;2];2];
-    for i in 0..2{
-        let n=dimensions[i];
-        // Bilinear taps are at floor(uv*size-0.5) and the next index.
-        // Also cover widened native f32 interpolation and nearest taps.
-        let guard=256.*f64::from(f32::EPSILON)*(n as f64)+2.;
-        let endpoint=|v:f64|v.floor().clamp(0.,(n-1)as f64)as usize;
-        bounds[i]=[endpoint(low[i]*(n as f64)-0.5-guard),endpoint(high[i]*(n as f64)+0.5+guard)];
-    }
-    let [x,y]=bounds;
-    let pixels=(x[1]-x[0]+1).checked_mul(y[1]-y[0]+1).ok_or("E_LIMIT: bounded local texture alpha")?;
-    if pixels>4096{return Ok(None);}
+    let Some(x)=possible_indices(Range::interval(low[0],high[0]),width,wrap(&sampler["wrapS"])?,b,c)?else{return Ok(None)};
+    let Some(y)=possible_indices(Range::interval(low[1],high[1]),height,wrap(&sampler["wrapT"])?,b,c)?else{return Ok(None)};
+    let pixels=x.len().checked_mul(y.len()).ok_or("E_LIMIT: bounded local texture alpha")?;
+    if pixels>4096||pixels==0{return Ok(None);}
     let mut extrema=[255f64,0f64];
-    for row in y[0]..=y[1]{for col in x[0]..=x[1]{
+    for row in y{for &col in &x{
         b.charge(12,c)?;
         let value=real(&all[(row*width+col)*4+3])?;
         if !(0. ..=255.).contains(&value)||value.fract()!=0.{return Err("E_RANGE: actual local RGBA alpha octet".into());}
@@ -211,7 +254,7 @@ fn localized_texture_alpha(owner:&Value,face:usize,source:&Value,b:&mut Budget,c
     }}
     Ok(Some(extrema.map(|a|f64::from((a as f32)/255.))))
 }
-fn face_alpha(owner:&Value,face:usize,alpha:BoundAlpha<'_>,editable_uv:bool,b:&mut Budget,c:&AtomicBool)->Result<AlphaSupport>{
+fn face_alpha(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Option<[Range;2]>,b:&mut Budget,c:&AtomicBool)->Result<AlphaSupport>{
     let BoundAlpha::Threshold{factor,mut texture,inline,cutoff}=alpha else{return Ok(AlphaSupport::Solid)};
     let mut vertex=[1.;2];
     let colors=owner.get("colors").filter(|v|!v.is_null()).and_then(|v|if v.is_object(){v.get("0")}else{Some(v)});
@@ -230,9 +273,10 @@ fn face_alpha(owner:&Value,face:usize,alpha:BoundAlpha<'_>,editable_uv:bool,b:&m
             vertex[0]=vertex[0].min(alpha);vertex[1]=vertex[1].max(alpha);
         }
     }
-    if texture[0]!=texture[1]&&!editable_uv{
+    if texture[0]!=texture[1]{
         if let Some(inline)=inline{
-            if let Some(local)=localized_texture_alpha(owner,face,inline,b,c)?{texture=local;}
+            let local=b.with_live_scope(|b|localized_texture_alpha(owner,face,inline,animated_offset,b,c))?;
+            if let Some(local)=local{texture=local;}
         }
     }
     let low=factor*vertex[0]*texture[0];let high=factor*vertex[1]*texture[1];
@@ -249,7 +293,7 @@ impl<'a> MaskTimeline<'a>{
     pub(super) fn read(timeline:&'a Value,appearance:&'a Value,geometry:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let authored=&timeline["materialChannels"];
         let channels=authored["channels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        let changing=channels.iter().any(|row|row["property"]=="surface-visibility");
+        let changing=channels.iter().any(|row|matches!(row["property"].as_str(),Some("surface-visibility"|"base-color-uv-offset")));
         let material_scope=appearance["materials"].as_array().is_some_and(|rows|rows.iter().any(|row|
             row["alphaMode"]=="MASK"||row["gltf"]["alphaMode"]=="MASK"));
         if !changing&&!material_scope{return Ok(None);}
@@ -265,11 +309,28 @@ impl<'a> MaskTimeline<'a>{
         b.reserve(bytes(materials.len(),128)?)?;
         let alpha_sources=materials.iter().map(|m|alpha_source(m,b,c)).collect::<Result<Vec<_>>>()?;
         let mut curves=BTreeMap::new();let mut applicable=BTreeSet::new();
-        let mut moved_uv=BTreeSet::new();
+        let mut moved_uv=BTreeMap::new();
         for row in channels.iter().filter(|row|row["property"]=="base-color-uv-offset"){
             b.charge(32,c)?;b.reserve(128)?;
             let id=row["component"].as_str().ok_or("E_BINDING: actual sampled UV component")?;
-            moved_uv.insert((id,size(&row["material"])?));
+            if !matches!(row["interpolation"].as_str(),Some("linear"|"smooth-c1")){
+                return Err("E_SCOPE: actual local alpha needs known interpolation of UV offsets".into());
+            }
+            let mut low=[f64::INFINITY;2];let mut high=[f64::NEG_INFINITY;2];
+            let offsets=row["values"].as_array().filter(|v|v.len()==times.len()).ok_or("E_CLOCK: sampled native UV offset keys")?;
+            for pair in offsets{
+                b.charge(12,c)?;
+                let pair=pair.as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: actual signed UV offset")?;
+                for k in 0..2{
+                    let value=f64::from(real(&pair[k])? as f32);
+                    if !value.is_finite(){return Err("E_RANGE: actual native UV offset".into());}
+                    low[k]=low[k].min(value);high[k]=high[k].max(value);
+                }
+            }
+            let extent=std::array::from_fn(|k|Range::interval(low[k],high[k]));
+            if moved_uv.insert((id,size(&row["material"])?),extent).is_some(){
+                return Err("E_BINDING: conflicting actual native UV-offset authorship".into());
+            }
         }
         b.reserve(bytes(times.len(),std::mem::size_of::<bool>())?)?;
         let mut changes=vec![false;times.len()];
@@ -318,7 +379,7 @@ impl<'a> MaskTimeline<'a>{
             };
             let target=optional_material(material)?;
             let bound=if let Some(slot)=target{*alpha_sources.get(slot).ok_or("E_BINDING: actual alpha material slot")?}else{BoundAlpha::Solid};
-            alpha.push(face_alpha(owner,face,bound,target.is_some_and(|slot|moved_uv.contains(&(name,slot))),b,c)?);
+            alpha.push(face_alpha(owner,face,bound,target.and_then(|slot|moved_uv.get(&(name,slot)).copied()),b,c)?);
             let curve=target.and_then(|slot|curves.get(&(name,slot)).map(|&keys|(slot,keys)));
             if let Some((slot,_))=curve{
                 if applicable.insert((name,slot)){b.reserve(144)?;}
@@ -619,12 +680,12 @@ mod tests{
         let ranges=[[0,0],[255,255],[0,255]];
         for (range,expected) in ranges.into_iter().zip([AlphaSupport::Hidden,AlphaSupport::Solid,AlphaSupport::Unresolved]){
             let bound=alpha_source(&material(range),&mut b,&c).unwrap();
-            assert_eq!(face_alpha(&owner,0,bound,false,&mut b,&c).unwrap(),expected);
+            assert_eq!(face_alpha(&owner,0,bound,None,&mut b,&c).unwrap(),expected);
         }
         let mut transparent=owner.clone();
         for i in 0..3{transparent["colors"][i][3]=json!(0.);}
         let bound=alpha_source(&material([255;2]),&mut b,&c).unwrap();
-        assert_eq!(face_alpha(&transparent,0,bound,false,&mut b,&c).unwrap(),AlphaSupport::Hidden);
+        assert_eq!(face_alpha(&transparent,0,bound,None,&mut b,&c).unwrap(),AlphaSupport::Hidden);
     }
 
     #[test]
@@ -636,9 +697,9 @@ mod tests{
         let part=json!({"faces":[[0,1,2],[3,4,5]],"uv":[[0.05,0.2],[0.125,0.3],[0.1,0.4],
             [0.8,0.2],[0.9,0.3],[0.85,0.4]]});
         let source=alpha_source(&mat,&mut b,&c).unwrap();
-        assert_eq!(face_alpha(&part,0,source,false,&mut b,&c).unwrap(),AlphaSupport::Hidden);
-        assert_eq!(face_alpha(&part,1,source,false,&mut b,&c).unwrap(),AlphaSupport::Solid);
-        assert_eq!(face_alpha(&part,0,source,true,&mut b,&c).unwrap(),AlphaSupport::Unresolved);
+        assert_eq!(face_alpha(&part,0,source,None,&mut b,&c).unwrap(),AlphaSupport::Hidden);
+        assert_eq!(face_alpha(&part,1,source,None,&mut b,&c).unwrap(),AlphaSupport::Solid);
+        assert_eq!(face_alpha(&part,0,source,Some([Range::interval(0.,0.75),Range::exact(0.)]),&mut b,&c).unwrap(),AlphaSupport::Unresolved);
     }
 
 }
