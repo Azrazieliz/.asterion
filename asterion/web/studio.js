@@ -1044,6 +1044,17 @@ async function durableTask(result, box, owner, expanded, automaticallyRun = true
     if (task.status === "completed" && renderedCheckpoint !== task.checkpoint) {
       const restored = await request("result"); if (!live) return; output.replaceChildren();
       const rendered = await operationOutputs(restored, output, owner, expanded); if (!rendered) output.append(valueView(restored));
+      if(restored.variation?.scope==="same-native-request-fresh-seed"&&restored.variation.task===id){
+        output.append(button("Generate another variation from the same inputs",async node=>{
+          node.disabled=true;
+          try{
+            const submitted=await request("variation");
+            if(submitted.protocol!=="asterion.action-task/1"||!submitted.task?.id)throw new Error("No actual variation task was admitted.");
+            // Preserve the original output alongside the new durable task.
+            await durableTask(submitted,box,owner,expanded,true);
+          }finally{if(live)node.disabled=false;}
+        }));
+      }
       renderedCheckpoint = task.checkpoint; detail.textContent = "The complete output and its original execution evidence are retained. Canonical publication is a separate action.";
     }
   };

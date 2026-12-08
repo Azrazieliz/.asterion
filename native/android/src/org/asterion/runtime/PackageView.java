@@ -456,12 +456,17 @@ public final class PackageView extends View implements AutoCloseable {
         return new JSONObject(file.request(new JSONObject().put("method","derivativeTask").put("task",id).put("operation",operation).toString()));
     }
     private void showTask(JSONObject reply,boolean run){
-        if(closed)return;try{new TaskPanel(reply).open(run);}catch(Exception e){taskError(e);}
+        showTask(reply,run,null);
+    }
+    private void showTask(JSONObject reply,boolean run,JSONObject comparisonBase){
+        if(closed)return;try{new TaskPanel(reply,comparisonBase).open(run);}catch(Exception e){taskError(e);}
     }
     private final class TaskPanel{
         final String id;final android.widget.TextView text;final AlertDialog dialog;final android.widget.Button proceed,pause,cancel;
         volatile boolean continuing=false,active=true,running=false;String rendered="";
-        TaskPanel(JSONObject initial)throws Exception{
+        final JSONObject comparisonBase;
+        TaskPanel(JSONObject initial,JSONObject comparisonBase)throws Exception{
+            this.comparisonBase=comparisonBase;
             id=initial.getJSONObject("task").getString("id");android.widget.LinearLayout layout=new android.widget.LinearLayout(getContext());layout.setOrientation(1);
             text=conversationText("");layout.addView(text);proceed=taskButton("Continue",layout);pause=taskButton("Pause",layout);cancel=taskButton("Cancel task",layout);
             dialog=new AlertDialog.Builder(getContext()).setTitle("Retained production task").setView(layout).setNegativeButton("Close",null).create();
@@ -474,7 +479,9 @@ public final class PackageView extends View implements AutoCloseable {
             String state=task.optString("status");text.setText(state+" · retained stage "+task.optLong("stage")+(checkpoint==null?"":"\n"+checkpoint.optString("phase")));
             boolean terminal=state.equals("completed")||state.equals("cancelled")||state.equals("invalidated")||state.equals("failed");
             proceed.setEnabled(!running&&!terminal);pause.setEnabled(!terminal);cancel.setEnabled(!terminal);
-            if(state.equals("completed")&&!rendered.equals(task.optString("checkpoint"))){rendered=task.optString("checkpoint");worker.execute(()->{try{JSONObject output=taskRequest(id,"result");post(()->showTaskOutputs(output));}catch(Exception e){post(()->taskError(e));}});}
+            if(state.equals("completed")&&!rendered.equals(task.optString("checkpoint"))){rendered=task.optString("checkpoint");worker.execute(()->{try{JSONObject output=taskRequest(id,"result");
+                JSONObject displayed=comparisonBase==null?output:new JSONObject().put("previousResult",comparisonBase).put("currentResult",output);
+                post(()->showTaskOutputs(displayed));}catch(Exception e){post(()->taskError(e));}});}
         }
         void advance(boolean resume){if(running||closed||!active)return;continuing=true;running=true;proceed.setEnabled(false);
             worker.execute(()->{try{
@@ -500,7 +507,8 @@ public final class PackageView extends View implements AutoCloseable {
             }catch(Exception e){post(()->taskError(e));}finally{audio.close();}});
             resultPane=new NativeResultPane(getContext(),file,worker,this::taskError,
                 (mime,name,selection)->{if(outputPicker==null){taskError(new IOException("The opening host has not connected its granted export destination picker."));return;}outputPicker.choose(mime,name,selection);},
-                ()->{resultPane=null;if(!closed)refresh();},textPane::show);
+                ()->{resultPane=null;if(!closed)refresh();},textPane::show,
+                (variation,previous)->showTask(variation,true,previous));
             resultPane.open(output);
         }catch(Exception e){if(resultPane!=null)resultPane.close();resultPane=null;taskError(e);}
     }

@@ -193,6 +193,99 @@ impl NativeSession{
             if reader.manifest().chunk_digest()?.to_string()!=pin.manifest{return Err("E_STALE: task source manifest changed".into());}}
         Ok(())
     }
+    // A variation is a new creative operation with its own immutable task
+    // identity and seed stream. It is not a resume, mutation or promotion of
+    // the previous result, and does not inherit withdrawn source authority.
+    fn submit_action_variation(&self,journal:&mut Journal,mut spec:TaskSpec,host:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        self.action_task_scope(&spec)?;
+        if journal.state(&spec.id,b)?["task"]["status"]!="completed"{return Err("E_STATE: variation requires completed source work".into());}
+        if spec.entry.namespace!=self.source.namespace()||spec.entry.revision!=self.source.revision()||spec.rebase.is_some(){
+            return Err("E_PERMISSION: variation requires the same locally owned creative action revision".into());
+        }
+        let binding=json!({"namespace":spec.entry.namespace,"revision":spec.entry.revision,
+            "object":spec.context["object"],"action":spec.context["action"]});
+        let(source,object,action,mechanism,name)=self.action_task_binding(&binding,b)?;
+        let payload=&mechanism["payload"];
+        let contract:operative::contracts::Contract=serde_json::from_value(payload.get("requestContract").or_else(||action.get("requestContract"))
+            .ok_or("E_INCOMPLETE: actual variation request contract")?.clone())?;
+        let export=source.reader.manifest().manifest.exports.get(&name).ok_or("E_UNAVAILABLE: actual creative export")?;
+        if name!=spec.entry.operation||export.object.to_string()!=spec.entry.mechanism||export.contract.to_string()!=spec.entry.contract||
+            export.closure.to_string()!=spec.entry.closure||payload["body"]["chunk"]!=spec.entry.body||
+            !(action["mode"]=="creative"||payload["mode"]=="creative")||!contract.effects.is_empty()||
+            !contract.inputs.contains_key("seed")||action["inputs"].get("seed").is_some()||spec.request["seed"].is_null(){
+            return Err("E_CAPABILITY: this exact action does not authorize a fresh creative seed".into());
+        }
+        let actual=spec.request.as_object().ok_or("E_TYPE: captured creative inputs")?;
+        if actual.keys().ne(contract.inputs.keys()){return Err("E_INTEGRITY: captured variation input roles changed".into());}
+        for(name,value)in action["inputs"].as_object().into_iter().flatten(){
+            if actual.get(name)!=Some(value){return Err("E_INTEGRITY: captured variation signed input differs".into());}
+        }
+        // Never restore withdrawn leases for a newly requested operation.
+        // Every original clip must still have its exact current policy.
+        {
+            let clips=self.clips.lock().map_err(|_|"E_INTERNAL: current variation clip registry")?;
+            for clip in spec.context["clips"].as_array().ok_or("E_INTEGRITY: captured creative clips")?{
+                let key=(self.source.namespace().to_owned(),self.source.revision().to_owned(),
+                    operative::field(clip,"namespace")?.to_owned(),operative::field(clip,"revision")?.to_owned());
+                if clips.get(&key)!=Some(&clip["policy"]){return Err("E_REVOKED: reselect authorized Knowledge before requesting another variation".into());}
+            }
+        }
+        self.validate_action_cooperation(&object["payload"],actual,&contract,b,cancel)?;
+        let router=self.router(cancel.clone());
+        for clip in spec.context["clips"].as_array().into_iter().flatten(){
+            let namespace=operative::field(clip,"namespace")?;let revision=operative::field(clip,"revision")?;
+            let active=clip["policy"]["leases"].as_array().and_then(|chain|chain.iter().find(|signed|signed["lease"]["id"]==clip["policy"]["activeLease"]))
+                .ok_or("E_PERMISSION: original clip has no active signed lease")?;
+            let operation=active["lease"]["operations"].as_array().and_then(|rows|rows.first()).and_then(Value::as_str)
+                .ok_or("E_PERMISSION: original clip has no granted operation")?;
+            router.foreign_lease_for(self.source.namespace(),self.source.revision(),namespace,revision,operation,"")?;
+        }
+        for record in spec.context["transientInputs"]["records"].as_object().ok_or("E_INTEGRITY: captured creative evidence")?.values(){
+            self.check_output_retention(&record["payload"]["consumption"],"local",cancel)?;
+        }
+        let(descriptors,available)=self.task_source_inputs(b)?;
+        let mut files=Vec::new();
+        for original in spec.context["inputFiles"].as_array().ok_or("E_INTEGRITY: captured original source list")?{
+            if !descriptors.as_array().is_some_and(|rows|rows.contains(original)){
+                return Err("E_STALE: original native evidence is not currently bound to this exact captured pin".into());
+            }
+            let name=operative::field(original,"name")?;
+            let current=available.iter().find(|file|file.name==name).ok_or("E_UNAVAILABLE: original evidence bytes")?;
+            // SourceFile is a descriptor for an already admitted local file;
+            // the journal reads and hashes it under the current budget.
+            files.push(SourceFile{name:current.name.clone(),role:current.role.clone(),media_type:current.media_type.clone(),
+                path:current.path.clone(),bytes:current.bytes,receipt:current.receipt.clone()});
+        }
+        let prior=journal.state(&spec.id,b)?;
+        let old_id=spec.id.clone();
+        let mut fresh=[0u8;32];getrandom::fill(&mut fresh).map_err(|error|format!("E_ENTROPY: {error}"))?;
+        let seed=json!(fresh);
+        if seed==spec.request["seed"]{return Err("E_ENTROPY: fresh creative seed repeated".into());}
+        spec.request["seed"]=seed.clone();
+        operative::contracts::require_all(&contract.preconditions,&spec.request,b)?;
+        // Keep the exact task request and original evidence; no previous
+        // generated state or continuation is submitted as the new initial state.
+        let mut unique=[0u8;16];getrandom::fill(&mut unique).map_err(|error|format!("E_ENTROPY: {error}"))?;
+        spec.id=format!("action-{}",hex(&unique));
+        spec.context["variationOf"]=json!({"task":old_id,"spec":prior["task"]["spec"],"checkpoint":prior["task"]["checkpoint"],
+            "scope":"same-native-request-fresh-seed","protectedInputsUnchanged":true});
+        spec.context["variationAllowed"]=json!(true);
+        // Keep outcome-related evidence in its prior preassigned partition.
+        // A new task may not silently change the original learning assignment.
+        if spec.context.get("learning").is_some(){
+            let original=spec.context["learning"].clone();
+            self.bind_experience_assignment(&mut spec.context,host,b)?;
+            if spec.context["learning"]!=original{return Err("E_PERMISSION: variation learning assignment changed".into());}
+        }
+        spec.streams=BTreeMap::from([("entry".into(),SeedStream{seed:operative::digest("native-action-task-stream",&seed)?,counter:0})]);
+        let policy=host.get("schedulerPolicy").map(|v|serde_json::from_value::<Policy>(v.clone())).transpose()?.unwrap_or_default();
+        let mut requested=spec.resources.limits();requested.depth=requested.depth.min(self.host_limits.depth);requested.branches=requested.branches.min(self.host_limits.branches);
+        self.limits_for(&json!({"budget":requested}))?;
+        if !spec.resources.within(&policy.capacity){return Err("E_PERMISSION: variation exceeds current scheduler grant".into());}
+        let id=spec.id.clone();
+        journal.submit_with_inputs(spec,&files,&crate::native_tasks::NativeAdmission::new(host)?,b)?;
+        progress(journal,&id,b)
+    }
     pub(super) fn action_task(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let operation=q["operation"].as_str().unwrap_or("start");
         if operation=="prepare"{
@@ -235,7 +328,7 @@ impl NativeSession{
             b.output(&value)?;return Ok(value);
         }
         let mut host=self.action_task_host(b)?;
-        let writable=matches!(operation,"start"|"run"|"pause"|"resume"|"cancel"|"recover");
+        let writable=matches!(operation,"start"|"variation"|"run"|"pause"|"resume"|"cancel"|"recover");
         if writable&&host["taskGrant"]!=true{return Err("E_PERMISSION: host durable task write grant".into());}
         if operation=="run"&&(!self.compute||host["executionAuthorized"]!=true){return Err("E_PERMISSION: host has not authorized this execution phase".into());}
         let policy=host.get("schedulerPolicy").map(|v|serde_json::from_value::<Policy>(v.clone())).transpose()?.unwrap_or_default();
@@ -273,6 +366,8 @@ impl NativeSession{
             let mut context=json!({"schema":"asterion.action-task-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
                 "object":q["object"],"action":q["action"],"selection":q.get("selection").unwrap_or(&self.view_state["selected"]),"task":q["taskContext"]});
             let creative=action["mode"]=="creative"||payload["mode"]=="creative";
+            context["variationAllowed"]=json!(creative&&source.namespace()==self.source.namespace()&&source.revision()==self.source.revision()&&
+                contract.inputs.contains_key("seed")&&action["inputs"].get("seed").is_none());
             let seed=if let Some(seed)=supplied.get("seed").filter(|v|!v.is_null()){seed.clone()}else if creative{
                 let mut seed=[0u8;32];getrandom::fill(&mut seed).map_err(|e|format!("E_ENTROPY: {e}"))?;json!(seed)
             }else{json!(operative::digest("native-action-task-seed",&json!({"request":supplied,"context":context}))?)};
@@ -309,6 +404,12 @@ impl NativeSession{
         }
         let id=operative::field(q,"task")?;
         let spec=journal.specification(id,b)?;self.action_task_owner_scope(&spec)?;
+        if operation=="variation"{
+            if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"task"|"namespace"|"revision"|"expected"|"budget"))){
+                return Err("E_PERMISSION: variation accepts only the completed task identity, not replacement inputs".into());
+            }
+            return self.submit_action_variation(&mut journal,spec,&host,b,&cancel);
+        }
         if operation=="state"{return progress(&journal,id,b);}
         if matches!(operation,"pause"|"cancel"){
             journal.interrupt(id,operation,&json!({"source":"authorized derivative action","caller":self.caller}),operation=="cancel",b)?;
@@ -331,7 +432,12 @@ impl NativeSession{
     }
     fn restore_action_task(&mut self,journal:&Journal,spec:&TaskSpec,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         let restored=self.restore_task_invocation(journal,spec,q,b,cancel)?;
-        self.accept_restored_production_metered(&restored,b,cancel)
+        let mut result=self.accept_restored_production_metered(&restored,b,cancel)?;
+        if spec.context["variationAllowed"]==true{
+            result["variation"]=json!({"task":spec.id,"namespace":self.source.namespace(),"revision":self.source.revision(),
+                "scope":"same-native-request-fresh-seed","selectedFeatureCorrection":false});
+        }
+        Ok(result)
     }
     pub(super) fn restore_task_invocation(&self,journal:&Journal,spec:&TaskSpec,q:&Value,b:&mut Budget<'_>,_cancel:&AtomicBool)->Result<RestoredProduction>{
         let state=journal.state(&spec.id,b)?;

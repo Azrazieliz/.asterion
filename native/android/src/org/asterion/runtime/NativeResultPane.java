@@ -32,13 +32,15 @@ final class NativeResultPane {
     private AlertDialog dialog;
     private final Runnable dismissed;
     private final java.util.function.Consumer<JSONObject> openText;
+    private final java.util.function.BiConsumer<JSONObject,JSONObject> startVariation;
     private final ArrayList<Slot> slots=new ArrayList<>();
     private Slot playing;
     private CheckBox linked;
     private boolean compareVisible=false;
 
-    NativeResultPane(Context context,NativePackage file,ExecutorService worker,Failure failure,PackageView.OutputPicker picker,Runnable dismissed,java.util.function.Consumer<JSONObject> openText){
-        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.dismissed=dismissed;this.openText=openText;
+    NativeResultPane(Context context,NativePackage file,ExecutorService worker,Failure failure,PackageView.OutputPicker picker,Runnable dismissed,java.util.function.Consumer<JSONObject> openText,
+                     java.util.function.BiConsumer<JSONObject,JSONObject> startVariation){
+        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.dismissed=dismissed;this.openText=openText;this.startVariation=startVariation;
     }
     private static JSONObject pin(JSONObject h,String method)throws Exception{
         JSONObject q=new JSONObject().put("method",method).put("namespace",h.getString("namespace"))
@@ -67,7 +69,10 @@ final class NativeResultPane {
     }
     private Button action(String title,Runnable run){Button b=new Button(context);b.setAllCaps(false);b.setText(title);b.setOnClickListener(v->run.run());return b;}
     void open(JSONObject output)throws Exception{
-        collect(output);
+        JSONObject previous=output.optJSONObject("previousResult"),latest=output.optJSONObject("currentResult");
+        final JSONObject current=latest==null?output:latest;
+        if(previous!=null)collect(previous);
+        collect(current);
         if(objects.isEmpty()&&artifacts.isEmpty())throw new IOException("No actual native result is available.");
         LinearLayout form=new LinearLayout(context);form.setOrientation(1);
         ScrollView scroll=new ScrollView(context);scroll.addView(form);
@@ -87,6 +92,19 @@ final class NativeResultPane {
         }
         for(JSONObject artifact:artifacts){
             form.addView(action("Export "+artifact.optString("filename",artifact.optString("mime","native artifact")),()->prepareExport(artifact)));
+        }
+        JSONObject variation=current.optJSONObject("variation");
+        if(variation!=null&&"same-native-request-fresh-seed".equals(variation.optString("scope"))){
+            Button again=new Button(context);again.setAllCaps(false);again.setText("Generate another variation from the same inputs");form.addView(again);
+            again.setOnClickListener(v->{
+                if(!open)return;again.setEnabled(false);if(playing!=null)playing.pause();
+                worker.execute(()->{try{
+                    JSONObject q=pin(variation,"derivativeTask").put("operation","variation").put("task",variation.getString("task"));
+                    JSONObject submitted=new JSONObject(file.request(q.toString()));
+                    if(!"asterion.action-task/1".equals(submitted.optString("protocol"))||submitted.optJSONObject("task")==null)throw new IOException("No actual variation task was admitted.");
+                    ui.post(()->{if(open){close();startVariation.accept(submitted,current);}});
+                }catch(Exception e){ui.post(()->{if(open){again.setEnabled(true);failure.report(e);}});}});
+            });
         }
         dialog=new AlertDialog.Builder(context).setTitle("Retained native production").setView(scroll).setPositiveButton("Close",null).create();
         dialog.setOnDismissListener(d->close());dialog.show();
