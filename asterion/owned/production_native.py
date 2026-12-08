@@ -486,6 +486,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-original-sample-bank-observation":
         from .music_acquisition_native import original_fingerprint_program
         return original_fingerprint_program(namespace,plan,operations)
+    if plan.get("kind") == "native-original-mix-level-observation":
+        from .music_mix_native import observe_program
+        return observe_program(namespace,plan,operations)
     if plan.get("kind") == "native-original-sound-decomposition":
         from .music_decompose_native import decompose_program
         return decompose_program(namespace,plan,operations)

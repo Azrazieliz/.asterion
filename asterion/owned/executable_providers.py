@@ -647,6 +647,19 @@ class ExecutableNativeConstructor:
                         "mode":"deterministic","input_defaults":{"track":None},
                         "contract":contract(fingerprint_observation,["resource","originalSha256","track","geometry","amplitudeFloor"],
                             ["fingerprint","source"],nullable=("track",))})
+                    if "native_music_mix_observation" in profile:
+                        from .music_mix_native import policy as mix_observation_policy
+                        mixing=mix_observation_policy(profile["native_music_mix_observation"],profile["source_audio"])
+                        math_operation=prefix+"observe-native-mix-levels"
+                        codecs.append({"operation":math_operation,"kernel":"signal.program","max_input_bytes":maximum_input,
+                            "program":{"schema":"asterion.signal/1","operation":"music-observe-mix-levels","numericPolicy":"strict-reference-v1",**mixing},
+                            "contract":contract(math_operation,["mix","stems","sampleRate","windows"],["state","gains","measurement"])})
+                        observe_mix="observe/original-mix-levels/"+label
+                        plans.append({**plan,"operation":observe_mix,"kind":"native-original-mix-level-observation","mode":"deterministic",
+                            "entries":{"decode":native_entries["impulse_decode"],"measure":math_operation},"input_defaults":{},
+                            "maximum_mix_stems":mixing["maximumStems"],
+                            "contract":contract(observe_mix,["mix","stems","windows"],
+                                ["state","gains","measurement","source","independentlyCalibratedAcrossWorks","requiresIndependentEnrollment"])})
                     if "source_decomposition" in profile:
                         from .music_decompose_native import policy as decomposition_policy
                         split=decomposition_policy(profile["source_decomposition"],profile["source_audio"])
@@ -1279,6 +1292,8 @@ class ExecutableNativeConstructor:
             assembly.data["musicObservationOperations"]=audio_observation_operations
             assembly.data["sampleFingerprintObservationOperations"]=[
                 plan["operation"] for plan in plans if plan.get("kind")=="native-original-sample-bank-observation"]
+            assembly.data["musicMixObservationOperations"]=[
+                plan["operation"] for plan in plans if plan.get("kind")=="native-original-mix-level-observation"]
             assembly.data["musicAlignmentOperations"]=audio_alignment_operations
         if item.derivative in ("E07","E09"):
             assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]

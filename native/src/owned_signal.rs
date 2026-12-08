@@ -18,6 +18,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_vocal_correction.rs"]mod vocal_correction;
 #[path="owned_vocal_splice.rs"]mod vocal_splice;
 #[path="owned_music_observation.rs"]mod music_observation;
+#[path="owned_music_mix_fit.rs"]mod music_mix_fit;
 #[path="owned_music_decompose.rs"]mod music_decompose;
 #[path="owned_music_alignment.rs"]mod music_alignment;
 
@@ -702,6 +703,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     if operation=="music-fingerprint-observe"{return music_fingerprint::observe(program,inputs,budget,cancel);}
     if operation=="music-fingerprint-verify"{return music_fingerprint::verify(program,inputs,budget,cancel);}
     if operation=="music-observe-original"{return music_observation::observe(program,inputs,budget,cancel);}
+    if operation=="music-observe-mix-levels"{return music_mix_fit::observe(program,inputs,budget,cancel);}
     if operation=="music-align-anchors"{return music_alignment::align(program,inputs,budget,cancel);}
     let rate=size(&inputs["sampleRate"])?;if rate==0{return Err("E_TYPE: positive native signal sample rate".into());}
     let mut state=Value::Null;let mut measurement=Value::Null;
