@@ -3,7 +3,8 @@
 //! A file sees content references; only the host knows the authorized directory.
 use super::*;
 use crate::owned_inference::{Budget as NumericBudget,Tensor,extent,integers};
-use crate::owned_training::CheckpointStorage;
+use crate::owned_training::{CheckpointStorage,AdjointWorkspace};
+use std::io::{Seek,SeekFrom,Write};
 use sha2::{Digest as HashDigest,Sha256};
 use std::{fs::File,sync::atomic::AtomicU64};
 
@@ -80,6 +81,12 @@ impl Storage{
             let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: learning-work file name")?;
             if let Some(sha)=name.strip_prefix("acquisition-scratch-"){
                 if Digest::from_str(sha)?.to_string()!=sha{return Err("E_INTEGRITY: scratch content identity".into());}
+                std::fs::remove_file(entry.path())?;files-=1;continue;
+            }
+            // The exclusive learning-work lock also protects disposable
+            // mutable adjoints. They never enter a signed checkpoint.
+            if let Some(id)=name.strip_prefix("acquisition-adjoint-"){
+                if id.len()!=24||!id.bytes().all(|v|v.is_ascii_alphanumeric()){return Err("E_INTEGRITY: private adjoint scratch name".into());}
                 std::fs::remove_file(entry.path())?;files-=1;continue;
             }
             used=used.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: retained acquisition storage")?;
@@ -161,6 +168,64 @@ impl Storage{
             .map_err(|_|"E_RESOURCE_EXHAUSTED: immutable acquisition spans and staging storage")?;
         operative::durable::create_immutable(&scratch,raw)?;
         self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.insert(sha);Ok(reference)
+    }
+    // Read only overlapping immutable spans. Each overlapping span is
+    // authenticated in full; the enclosing record is verified before a paged
+    // reader starts. No mmap or untrusted offset enters the vendor runtime.
+    fn read_range(&self,record:&Value,width:usize,dtype:&str,start:usize,count:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<u8>>{
+        let shape=integers(&record["shape"])?;
+        let total=extent(&shape)?;
+        if record["dtype"]!=dtype||count==0||start.checked_add(count).is_none_or(|z|z>total)||
+            record["bytes"].as_u64()!=Some((total as u64).checked_mul(width as u64).ok_or("E_LIMIT: ranged extent")?){
+            return Err("E_INTEGRITY: ranged tensor representation".into());
+        }
+        let begin=(start as u64).checked_mul(width as u64).ok_or("E_LIMIT: ranged offset")?;
+        let length=count.checked_mul(width).ok_or("E_LIMIT: ranged buffer")?;
+        let end=begin.checked_add(length as u64).ok_or("E_LIMIT: ranged end")?;
+        let mut result=Vec::new();result.try_reserve_exact(length)?;
+        let mut offset=0u64;
+        for span in record["nativeSpans"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: ranged native spans")?{
+            b.charge(1,c)?;let n=size(span)?;
+            if n>1<<20||n%width as u64!=0{return Err("E_INTEGRITY: aligned bounded span".into());}
+            let next=offset.checked_add(n).ok_or("E_LIMIT: ranged span offset")?;
+            if offset<end&&next>begin{
+                let mut pos=offset;
+                self.read_span(span,b,c,|raw|{
+                    let finish=pos.checked_add(raw.len()as u64).ok_or("E_LIMIT: ranged chunk")?;
+                    let lo=begin.max(pos);let hi=end.min(finish);
+                    if lo<hi{result.extend_from_slice(&raw[(lo-pos)as usize..(hi-pos)as usize]);}
+                    pos=finish;Ok(())
+                })?;
+                if pos!=next{return Err("E_INTEGRITY: ranged native span coverage".into());}
+            }
+            offset=next;
+        }
+        if offset!=record["bytes"].as_u64().unwrap_or(0)||result.len()!=length{return Err("E_INTEGRITY: ranged tensor coverage".into());}
+        Ok(result)
+    }
+    fn charge_scratch_write(&self,n:u64,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        b.charge(n.checked_mul(2).and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: private adjoint write work")?,c)?;
+        let maximum=self.grants.lock().map_err(|_|"E_INTERNAL: acquisition scratch grant")?.as_ref().ok_or("E_PERMISSION: private adjoint I/O capability")?.output;
+        self.written.fetch_update(Ordering::AcqRel,Ordering::Acquire,|v|v.checked_add(n).filter(|z|*z<=maximum)).map_err(|_|"E_RESOURCE_EXHAUSTED: bounded acquisition scratch writes")?;
+        Ok(())
+    }
+    fn write_blocks<T>(&self,shape:&[usize],width:usize,dtype:&str,fill:&mut dyn FnMut(usize,usize,&mut NumericBudget,&AtomicBool)->Result<Vec<T>>,encode:impl Fn(T,&mut Vec<u8>)->Result<()>,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        let count=extent(shape)?;if count==0||shape.len()>16{return Err("E_TYPE: blocked numerical extent".into());}
+        // Room for the returned values, their bytes, and the Builder's fixed
+        // native span buffer. The caller separately admits its own caches.
+        let block=((b.max_bytes.saturating_sub(b.live_bytes).saturating_sub(2<<20)/4)/(width as u64)).min(65536)as usize;
+        if block==0{return Err("E_RESOURCE_EXHAUSTED: blocked numerical output buffer".into());}
+        b.reserve((1<<20)+(block as u64)*(width as u64)*3+65536)?;
+        let mut builder=Builder::new();
+        for start in (0..count).step_by(block){
+            let n=(count-start).min(block);
+            let values=b.with_live_scope(|b|fill(start,n,b,c))?;
+            if values.len()!=n{return Err("E_INVARIANT: incomplete blocked numerical output".into());}
+            let mut raw=Vec::new();raw.try_reserve_exact(n.checked_mul(width).ok_or("E_LIMIT: blocked encoded span")?)?;
+            for value in values{encode(value,&mut raw)?;}
+            builder.push(self,&raw,b,c)?;
+        }
+        builder.finish(self,shape,dtype,b,c)
     }
     fn save(&self,count:usize,width:usize,shape:&[usize],dtype:&str,work_per_element:u64,b:&mut NumericBudget,c:&AtomicBool,mut element:impl FnMut(usize,&mut Vec<u8>)->Result<()>)->Result<Value>{
         if extent(shape)?!=count||shape.contains(&0)||shape.len()>16{return Err("E_TYPE: exact native acquisition tensor extent".into());}
@@ -273,7 +338,126 @@ impl Drop for Storage{
     }
 }
 
+// A paged mutable workspace is scoped to the already exclusive learning
+// journal. Its logical disk extent and actual transfers are charged before
+// access. Page eviction is write-through to a private file, never publication.
+const ADJOINT_PAGE:usize=8192;
+const ADJOINT_CACHE:usize=4;
+struct GradientPage{index:usize,data:Vec<f64>,dirty:bool,age:u64}
+struct PrivateGradient<'a>{
+    storage:&'a Storage,file:tempfile::NamedTempFile,shape:Vec<usize>,count:usize,bytes:u64,
+    pages:Vec<GradientPage>,clock:u64,
+}
+impl Drop for PrivateGradient<'_>{
+    fn drop(&mut self){self.storage.used.fetch_sub(self.bytes,Ordering::AcqRel);}
+}
+impl<'a> PrivateGradient<'a>{
+    fn new(storage:&'a Storage,shape:&[usize],prior:Option<&Value>,b:&mut NumericBudget,c:&AtomicBool)->Result<Self>{
+        let count=extent(shape)?;let bytes=(count as u64).checked_mul(8).ok_or("E_LIMIT: private adjoint extent")?;
+        if bytes==0{return Err("E_MODEL: empty adjoint workspace".into());}
+        b.reserve((ADJOINT_CACHE*ADJOINT_PAGE*8+ADJOINT_PAGE*8+65536)as u64)?;
+        storage.used.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|*n<=storage.maximum))
+            .map_err(|_|"E_RESOURCE_EXHAUSTED: private adjoint disk residency")?;
+        let file=match tempfile::Builder::new().prefix("acquisition-adjoint-").rand_bytes(24).tempfile_in(&storage.root){
+            Ok(f)=>f,Err(e)=>{storage.used.fetch_sub(bytes,Ordering::AcqRel);return Err(e.into());}
+        };
+        let mut state=Self{storage,file,shape:shape.to_vec(),count,bytes,pages:Vec::new(),clock:0};
+        state.file.as_file().set_len(bytes)?;
+        if let Some(record)=prior{
+            storage.validate_record(record,false,b,c)?;
+            if integers(&record["shape"])?!=shape||record["dtype"]!="f64le"{return Err("E_INTEGRITY: prior exact adjoint topology".into());}
+            let mut written=0u64;
+            for span in record["nativeSpans"].as_array().ok_or("E_INTEGRITY: prior adjoint spans")?{
+                let n=size(span)?;storage.charge_scratch_write(n,b,c)?;
+                let file=state.file.as_file_mut();
+                storage.read_span(span,b,c,|raw|{file.write_all(raw)?;Ok(())})?;
+                written=written.checked_add(n).ok_or("E_LIMIT: prior adjoint coverage")?;
+            }
+            if written!=bytes{return Err("E_INTEGRITY: prior adjoint extent".into());}
+        }
+        Ok(state)
+    }
+    fn page_count(&self,index:usize)->Result<usize>{
+        let start=index.checked_mul(ADJOINT_PAGE).filter(|n|*n<self.count).ok_or("E_MODEL: adjoint page index")?;
+        Ok((self.count-start).min(ADJOINT_PAGE))
+    }
+    fn flush(&mut self,slot:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        let p=&mut self.pages[slot];if !p.dirty{return Ok(());}
+        let start=(p.index as u64).checked_mul((ADJOINT_PAGE*8)as u64).ok_or("E_LIMIT: adjoint scratch seek")?;
+        let mut raw=Vec::new();raw.try_reserve_exact(p.data.len()*8)?;
+        for v in &p.data{if !v.is_finite(){return Err("E_NUMERIC: paged adjoint overflow".into());}raw.extend_from_slice(&v.to_le_bytes());}
+        self.storage.charge_scratch_write(raw.len()as u64,b,c)?;
+        self.file.as_file_mut().seek(SeekFrom::Start(start))?;self.file.as_file_mut().write_all(&raw)?;p.dirty=false;Ok(())
+    }
+    fn get_page(&mut self,index:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<usize>{
+        self.clock=self.clock.checked_add(1).ok_or("E_LIMIT: gradient page clock")?;
+        if let Some(slot)=self.pages.iter().position(|p|p.index==index){self.pages[slot].age=self.clock;return Ok(slot);}
+        let count=self.page_count(index)?;
+        let slot=if self.pages.len()<ADJOINT_CACHE{self.pages.len()}else{
+            let slot=self.pages.iter().enumerate().min_by_key(|(_,p)|p.age).ok_or("E_INVARIANT: paged gradient cache")?.0;
+            self.flush(slot,b,c)?;slot
+        };
+        let mut raw=vec![0u8;count*8];
+        self.storage.charge_read(raw.len()as u64,b,c)?;
+        self.file.as_file_mut().seek(SeekFrom::Start((index as u64)*(ADJOINT_PAGE*8)as u64))?;
+        self.file.as_file_mut().read_exact(&mut raw)?;
+        let mut data=Vec::new();data.try_reserve_exact(count)?;
+        for word in raw.chunks_exact(8){let v=f64::from_le_bytes(word.try_into()?);if !v.is_finite(){return Err("E_INTEGRITY: finite private adjoint page".into());}data.push(v);}
+        let p=GradientPage{index,data,dirty:false,age:self.clock};
+        if slot==self.pages.len(){self.pages.push(p);}else{self.pages[slot]=p;}Ok(slot)
+    }
+    fn add(&mut self,index:usize,value:f64,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        if index>=self.count||!value.is_finite(){return Err("E_NUMERIC: exact paged adjoint contribution".into());}
+        let slot=self.get_page(index/ADJOINT_PAGE,b,c)?;
+        let p=&mut self.pages[slot];let v=&mut p.data[index%ADJOINT_PAGE];*v+=value;
+        if !v.is_finite(){return Err("E_NUMERIC: paged adjoint accumulation overflow".into());}p.dirty=true;Ok(())
+    }
+    fn finish(mut self,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        for slot in 0..self.pages.len(){self.flush(slot,b,c)?;}self.pages.clear();
+        // Keep the scratch reservation until the complete immutable record is
+        // finalized. Both generations really coexist during this copy.
+        let shape=self.shape.clone();let storage=self.storage;
+        let file=self.file.as_file_mut();file.seek(SeekFrom::Start(0))?;
+        storage.write_f64_blocks(&shape,&mut |_,count,b,c|{
+            let mut raw=vec![0u8;count*8];storage.charge_read(raw.len()as u64,b,c)?;file.read_exact(&mut raw)?;
+            raw.chunks_exact(8).map(|w|Ok(f64::from_le_bytes(w.try_into()?))).collect::<Result<Vec<_>>>()
+        },b,c)
+    }
+}
+struct PrivateAdjoints<'a>{groups:Vec<PrivateGradient<'a>>}
+impl AdjointWorkspace for PrivateAdjoints<'_>{
+    fn add(&mut self,group:usize,index:usize,value:f64,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        self.groups.get_mut(group).ok_or("E_INVARIANT: paged gradient group")?.add(index,value,b,c)
+    }
+    fn finish(self:Box<Self>,b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<Value>>{
+        let Self{groups}=*self;let mut result=Vec::new();
+        for g in groups{
+            let record=b.with_live_scope(|b|g.finish(b,c))?;
+            b.reserve(crate::native_program::value_bytes(&record,b.max_bytes,0)?.checked_add(512).ok_or("E_LIMIT: paged adjoint result metadata")?)?;
+            result.push(record);
+        }Ok(result)
+    }
+}
 impl CheckpointStorage for Storage{
+    fn read_f32_range(&self,record:&Value,start:usize,count:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<f32>>{
+        let raw=self.read_range(record,4,"f32le",start,count,b,c)?;
+        raw.chunks_exact(4).map(|w|{let v=f32::from_le_bytes(w.try_into()?);if !v.is_finite(){return Err("E_NUMERIC: finite ranged parameter".into());}Ok(v)}).collect()
+    }
+    fn read_f64_range(&self,record:&Value,start:usize,count:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<f64>>{
+        let raw=self.read_range(record,8,"f64le",start,count,b,c)?;
+        raw.chunks_exact(8).map(|w|{let v=f64::from_le_bytes(w.try_into()?);if !v.is_finite(){return Err("E_NUMERIC: finite ranged adjoint".into());}Ok(v)}).collect()
+    }
+    fn write_f32_blocks(&self,shape:&[usize],fill:&mut dyn FnMut(usize,usize,&mut NumericBudget,&AtomicBool)->Result<Vec<f32>>,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        self.write_blocks(shape,4,"f32le",fill,|v,raw|{if !v.is_finite(){return Err("E_NUMERIC: blocked f32 output".into());}raw.extend_from_slice(&v.to_le_bytes());Ok(())},b,c)
+    }
+    fn write_f64_blocks(&self,shape:&[usize],fill:&mut dyn FnMut(usize,usize,&mut NumericBudget,&AtomicBool)->Result<Vec<f64>>,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        self.write_blocks(shape,8,"f64le",fill,|v,raw|{if !v.is_finite(){return Err("E_NUMERIC: blocked f64 output".into());}raw.extend_from_slice(&v.to_le_bytes());Ok(())},b,c)
+    }
+    fn adjoint_workspace<'a>(&'a self,groups:&[(Vec<usize>,Option<&Value>)],b:&mut NumericBudget,c:&AtomicBool)->Result<Box<dyn AdjointWorkspace+'a>>{
+        let mut output=Vec::new();
+        for(shape,prior)in groups{output.push(PrivateGradient::new(self,shape,*prior,b,c)?);}
+        Ok(Box::new(PrivateAdjoints{groups:output}))
+    }
     fn save_f32(&self,tensor:&Tensor,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{self.save(tensor.values.len(),4,&tensor.shape,"f32le",0,b,c,|i,raw|{
         if !tensor.values[i].is_finite(){return Err("E_NUMERIC: finite actual acquired parameter required".into());}raw.extend_from_slice(&tensor.values[i].to_le_bytes());Ok(())})}
     fn save_f64(&self,values:&[f64],shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{self.save(values.len(),8,shape,"f64le",0,b,c,|i,raw|{

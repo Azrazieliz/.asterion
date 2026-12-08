@@ -13,7 +13,19 @@ mod streamed;
 /// A host capability bound to one private acquisition checkpoint directory.
 /// Implementations must meter actual streaming I/O, verify complete immutable
 /// spans and return no ambient filesystem paths to the invoking file.
+/// Private, invocation-scoped writable adjoints. Only finalized immutable
+/// records may enter the signed checkpoint. Contributions are accumulated in
+/// the order supplied by the reference algebra, even for aliased graph edges.
+pub trait AdjointWorkspace {
+    fn add(&mut self,group:usize,index:usize,value:f64,b:&mut Budget,c:&AtomicBool)->Result<()>;
+    fn finish(self:Box<Self>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>;
+}
 pub trait CheckpointStorage{
+    fn read_f32_range(&self,record:&Value,start:usize,count:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f32>>;
+    fn read_f64_range(&self,record:&Value,start:usize,count:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>;
+    fn write_f32_blocks(&self,shape:&[usize],fill:&mut dyn FnMut(usize,usize,&mut Budget,&AtomicBool)->Result<Vec<f32>>,b:&mut Budget,c:&AtomicBool)->Result<Value>;
+    fn write_f64_blocks(&self,shape:&[usize],fill:&mut dyn FnMut(usize,usize,&mut Budget,&AtomicBool)->Result<Vec<f64>>,b:&mut Budget,c:&AtomicBool)->Result<Value>;
+    fn adjoint_workspace<'a>(&'a self,groups:&[(Vec<usize>,Option<&Value>)],b:&mut Budget,c:&AtomicBool)->Result<Box<dyn AdjointWorkspace+'a>>;
     fn save_f32(&self,tensor:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<Value>;
     fn save_f64(&self,values:&[f64],shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>;
     fn load_f32(&self,record:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>;

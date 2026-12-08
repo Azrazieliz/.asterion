@@ -330,6 +330,15 @@ fn generated(op:&str,attrs:&Value)->Result<Tensor>{
 /// The caller admits output storage before invoking this primitive.
 pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<usize>>{
     for arg in args{if arg.shape.len()>16||arg.shape.contains(&0)||extent(&arg.shape)?!=arg.values.len(){return Err("E_MODEL: admitted tensor shape/extent".into());}}
+    let shapes=args.iter().map(|arg|arg.shape.as_slice()).collect::<Vec<_>>();
+    primitive_shape_only(op,&shapes,attrs)
+}
+/// The exact same topology admission for resident and storage-backed operands.
+pub(crate) fn primitive_shape_only(op:&str,shapes:&[&[usize]],attrs:&Value)->Result<Vec<usize>>{
+    struct Shape {shape:Vec<usize>}
+    let owned=shapes.iter().map(|s|Shape{shape:s.to_vec()}).collect::<Vec<_>>();
+    let args=owned.iter().collect::<Vec<_>>();
+    for arg in &args{if arg.shape.len()>16||arg.shape.contains(&0){return Err("E_MODEL: admitted tensor shape".into());}extent(&arg.shape)?;}
     let valid=match op{
         "constant"|"position_grid"=>args.is_empty(),"linear"|"conv"|"conv_transpose"=>(2..=3).contains(&args.len()),
         "rms_norm"|"embedding"|"batch_matmul"=>args.len()==2,"group_norm"=>args.len()==3,"attention"=>(3..=4).contains(&args.len()),
@@ -372,7 +381,7 @@ pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<
         "batch_matmul"=>{let z=&args[1].shape;if x.len()!=3||z.len()!=3||x[0]!=z[0]||x[2]!=z[1]{return Err("E_MODEL: batch matrix extent".into());}vec![x[0],x[1],z[2]]},
         "transpose"=>{let p=integers(&attrs["permutation"])?;let mut ordered=p.clone();ordered.sort();if ordered!=(0..x.len()).collect::<Vec<_>>(){return Err("E_MODEL: permutation".into());}p.iter().map(|i|x[*i]).collect()},
         "concat"=>{let axis=integer(attrs,"axis")?;if axis>=x.len(){return Err("E_MODEL: concatenation axis".into());}let mut shape=x.to_vec();shape[axis]=0;
-            for arg in args{if arg.shape.len()!=shape.len()||arg.shape.iter().enumerate().any(|(i,n)|i!=axis&&*n!=x[i]){return Err("E_MODEL: concatenation shape".into());}
+            for arg in &args{if arg.shape.len()!=shape.len()||arg.shape.iter().enumerate().any(|(i,n)|i!=axis&&*n!=x[i]){return Err("E_MODEL: concatenation shape".into());}
                 shape[axis]=shape[axis].checked_add(arg.shape[axis]).ok_or("E_LIMIT: concatenation extent")?;}shape},
         "embedding"=>{let w=&args[1].shape;if w.len()!=2{return Err("E_MODEL: embedding table rank".into());}let mut shape=x.to_vec();shape.push(w[1]);shape},
         "adaptive_avg_pool"=>{if x.len()!=3{return Err("E_MODEL: pooling rank".into());}vec![x[0],integer(attrs,"length")?,x[2]]},
