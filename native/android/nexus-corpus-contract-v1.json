@@ -349,7 +349,8 @@
     "hostOpening": [
       "NexusCorpusClient.embedded(Context)",
       "NativePackage.openEmbedded(File,ownerOptionsJson,client)",
-      "DocumentPackage.openEmbedded(Context,Uri,ownerOptionsJson,client,maximumStagingBytes,CancellationSignal)"
+      "DocumentPackage.openEmbedded(Context,Uri,ownerOptionsJson,client,maximumStagingBytes,CancellationSignal)",
+      "DocumentWorkspaceActivity.embeddedWorkspaceLibrary() and embeddedWorkspaceOwnerOptions(localFile,selectedUri,componentAllowed)"
     ],
     "neutralInspection": "DocumentPackage.open/openBounded uses no implicit compute or edit grant; a read-only URI cannot grant native mutation.",
     "ownedRead": {

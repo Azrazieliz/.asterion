@@ -34,6 +34,50 @@ public class DocumentWorkspaceActivity extends Activity {
     private static final int OPEN=1, EXPORT=2, PRODUCTION_INPUT=3;
     private PackageView.InputSelection productionSelection;
 
+    /** Embedding hosts can return their existing, same-APK Library client.
+     * The Activity never derives access from an incoming Intent or URI and
+     * never owns/closes the shared client returned by the host. */
+    protected NexusCorpusClient embeddedWorkspaceLibrary() throws IOException {return null;}
+
+    /** Called per actual open/reopen on the file worker, not copied from the
+     * previous package. A host may supply independent owner grants such as
+     * native compute for this exact open; Library read alone grants none. */
+    protected JSONObject embeddedWorkspaceOwnerOptions(File localFile,Uri selectedUri,boolean componentAllowed) throws Exception {
+        return new JSONObject().put("edit",localFile!=null).put("wasm",componentAllowed);
+    }
+
+    protected long embeddedWorkspaceStagingBytes(){return 64L*1024*1024;}
+
+    static JSONObject checkedWorkspaceOpening(JSONObject options,boolean local,boolean componentAllowed)throws Exception{
+        if(options==null)throw new IOException("E_SCHEMA: explicit workspace owner options");
+        JSONObject admitted=NexusCorpusClient.copy(options);
+        if(admitted.has("create")||(!local&&(admitted.optBoolean("edit")||admitted.has("signingKeyFile"))))
+            throw new IOException("E_PERMISSION: unexpected package creation or URI mutation grant");
+        if(!componentAllowed)admitted.remove("wasm");
+        return admitted;
+    }
+
+    private NativePackage openWorkspaceLocal(File local,boolean componentAllowed,JSONObject create)throws Exception{
+        NexusCorpusClient library=embeddedWorkspaceLibrary();
+        if(library==null){
+            if(create!=null)return NativePackage.create(local,create.getString("id"),create.getString("profile"));
+            return new NativePackage(local,new JSONObject().put("edit",true).put("wasm",componentAllowed).toString());
+        }
+        JSONObject options=checkedWorkspaceOpening(embeddedWorkspaceOwnerOptions(local,null,componentAllowed),true,componentAllowed);
+        if(create!=null){
+            NexusCorpusClient.require(!local.exists()&&options.optBoolean("edit"),"E_PERMISSION: authorized new local workspace file required");
+            options.put("create",create);
+        }
+        return NativePackage.openEmbedded(local,options.toString(),library);
+    }
+
+    private DocumentPackage openWorkspaceUri(Uri selected,boolean componentAllowed)throws Exception{
+        NexusCorpusClient library=embeddedWorkspaceLibrary();
+        if(library==null)return DocumentPackage.open(this,selected,componentAllowed);
+        JSONObject options=checkedWorkspaceOpening(embeddedWorkspaceOwnerOptions(null,selected,componentAllowed),false,componentAllowed);
+        return DocumentPackage.openEmbedded(this,selected,options.toString(),library,embeddedWorkspaceStagingBytes(),null);
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         scroll=new ScrollView(this);
@@ -111,7 +155,7 @@ public class DocumentWorkspaceActivity extends Activity {
                     closeFile();
                     File destination=unusedDocument(title,extensionForProfile(profile));
                     String id="Document"+java.util.UUID.randomUUID().toString().replace("-","");
-                    file=NativePackage.create(destination,id,profile);
+                    file=openWorkspaceLocal(destination,false,new JSONObject().put("id",id).put("profile",profile));
                     workingFile=destination;
                     showEditor();
                 });
@@ -131,7 +175,7 @@ public class DocumentWorkspaceActivity extends Activity {
                 java.util.Arrays.sort(files,java.util.Comparator.comparing(File::getName,String.CASE_INSENSITIVE_ORDER));
                 for(File f:files)action(f.getName(),()->{
                     releaseViews();
-                    work(()->{closeFile();file=new NativePackage(f,"{\"edit\":true}");workingFile=f;showReader(false);});
+                    work(()->{closeFile();file=openWorkspaceLocal(f,false,null);workingFile=f;showReader(false);});
                 });
             });
         });
@@ -158,7 +202,7 @@ public class DocumentWorkspaceActivity extends Activity {
                         transfer(in,out);
                     }
                 }
-                NativePackage copy=new NativePackage(destination,"{\"edit\":true}");
+                NativePackage copy=openWorkspaceLocal(destination,false,null);
                 try{
                     JSONObject copied=new JSONObject(copy.request("{\"method\":\"inspect\"}"));
                     if(!originalRevision.equals(copied.getString("revision")))
@@ -212,7 +256,7 @@ public class DocumentWorkspaceActivity extends Activity {
         JSONObject result=query(method("instantiateTemplate").put("expected",expected).put("id",id).put("path",destination.getCanonicalPath()));
         NativePackage next=null;boolean adopted=false;
         try{
-            next=new NativePackage(destination,"{\"edit\":true}");
+            next=openWorkspaceLocal(destination,false,null);
             JSONObject reopened=new JSONObject(next.request("{\"method\":\"inspect\"}"));
             if(!result.getString("revision").equals(reopened.getString("revision"))||
                 !id.equals(reopened.getJSONObject("manifest").getString("id")))throw new IOException("Template identity mismatch");
@@ -244,7 +288,7 @@ public class DocumentWorkspaceActivity extends Activity {
         try{
             query(method("saveAs").put("expected",expected).put("path",destination.getCanonicalPath()));
             created=true;
-            copy=new NativePackage(destination,"{\"edit\":true}");
+            copy=openWorkspaceLocal(destination,false,null);
             JSONObject reopened=new JSONObject(copy.request("{\"method\":\"inspect\"}"));
             if(!expected.equals(reopened.getString("revision")))throw new IOException("Copy revision does not match the source");
             closeFile();file=copy;workingFile=destination;adopted=true;
@@ -323,7 +367,7 @@ public class DocumentWorkspaceActivity extends Activity {
         releaseViews();showSurface(scroll);panel.removeAllViews();label("Opening document…");
         work(()->{
             closeFile();
-            document=DocumentPackage.open(this,uri);
+            document=openWorkspaceUri(uri,false);
             file=document.runtime();sourceUri=uri;
             showReader(false);
         });
@@ -444,8 +488,8 @@ public class DocumentWorkspaceActivity extends Activity {
             DocumentPackage nextDocument=null;NativePackage next=null;
             boolean transferred=false;
             try{
-                if(local!=null)next=new NativePackage(local,new JSONObject().put("edit",true).put("wasm",enable).toString());
-                else if(uri!=null){nextDocument=DocumentPackage.open(this,uri,enable);next=nextDocument.runtime();}
+                if(local!=null)next=openWorkspaceLocal(local,enable,null);
+                else if(uri!=null){nextDocument=openWorkspaceUri(uri,enable);next=nextDocument.runtime();}
                 else throw new IOException("No open document");
                 JSONObject opened=new JSONObject(next.request("{\"method\":\"inspect\"}"));
                 if(!expected.equals(opened.getString("revision")))throw new IOException("Document changed. Reopen it before granting computation.");
