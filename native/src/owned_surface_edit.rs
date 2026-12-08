@@ -7,6 +7,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_local_collapse.rs"]mod local_collapse;
 #[path="owned_surface_edge_split.rs"]mod edge_split;
 #[path="owned_surface_boundary_weld.rs"]mod boundary_weld;
+#[path="owned_surface_halfspace_trim.rs"]mod halfspace_trim;
 
 fn rows<'a>(v:&'a Value,k:&str)->Result<&'a[Value]>{
     Ok(v[k].as_array().ok_or("E_TYPE: actual scoped surface array")?)
@@ -353,6 +354,10 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if scope["mode"]=="simplify-patch"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: local geometric simplification cannot import replacement geometry".into());}
         return local_collapse::simplify(source,scope,&request["surfaceRequirements"],b,c);
+    }
+    if scope["mode"]=="trim-halfspace"{
+        if !request["proposal"].is_null(){return Err("E_SCOPE: exact half-space trim cannot import replacement geometry".into());}
+        return halfspace_trim::apply(source,scope,&request["surfaceRequirements"],&request["rigRequirements"],b,c);
     }
     if scope["mode"]=="weld-boundaries"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: exact boundary welding cannot import replacement geometry".into());}

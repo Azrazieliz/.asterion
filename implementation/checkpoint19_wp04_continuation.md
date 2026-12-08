@@ -1223,6 +1223,14 @@ continuation. No other branch is merged or changed.
   unresolved. Caller data cannot replace the signed prototype catalog.
   No taxonomy or canonical identity changes. Future fixtures not run.
 
+- E03 now trims an authorized native component against an exact local
+  axis-aligned half-space. It clips real faces, verifies independently
+  encoded representability and re-enumerates the resulting ordered open
+  cut, without fabricating a cap. Existing UV/material/source incidence and
+  supported rigging survive; decoded E03 verification uses only authorized
+  topology changes. Arbitrary Boolean operations remain distinct. Future
+  fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

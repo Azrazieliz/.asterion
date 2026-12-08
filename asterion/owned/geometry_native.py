@@ -47,11 +47,12 @@ def surface_program(namespace,plan,operations):
     edited=compare("ne",prior,const(None))
     scope=var("edit_scope")
     scope_operation=lambda proposal, point_support=None: {"op":"geometry.scope-surface-edit","request":record(source=get(prior,"/asset"),
-        scope=scope,proposal=proposal,surfaceRequirements=branch(compare("in",get(scope,"/mode",None),const(["retriangulate","simplify-patch","split-edge","weld-boundaries"])),get(prior,"/surfaceRequirements",None),const(None)),pointSupport=const([]) if point_support is None else point_support)}
+        scope=scope,proposal=proposal,surfaceRequirements=branch(compare("in",get(scope,"/mode",None),const(["retriangulate","simplify-patch","split-edge","weld-boundaries","trim-halfspace"])),get(prior,"/surfaceRequirements",None),const(None)),
+        rigRequirements=branch(compare("eq",get(scope,"/mode",None),const("trim-halfspace")),get(prior,"/rigRequirements",None),const(None)),pointSupport=const([]) if point_support is None else point_support)}
     values=[
         ("edit_scope",get(inputs,"/nativeSurfaceCorrection",None)),
         ("prior_surface",branch(compare("eq",scope,const(None)),const(None),call("surface.edit.source",scope))),
-        ("non_position_edit",and_(edited,compare("in",get(scope,"/mode",None),const(["material","refine","retriangulate","simplify-patch","split-edge","weld-boundaries"])))),
+        ("non_position_edit",and_(edited,compare("in",get(scope,"/mode",None),const(["material","refine","retriangulate","simplify-patch","split-edge","weld-boundaries","trim-halfspace"])))),
         ("geometric_edit",and_(edited,compare("eq",var("non_position_edit"),const(False)))),
         ("non_position_source_scope",require(branch(var("non_position_edit"),
             and_(compare("eq",length(get(inputs,"/nativeInputs/source",[])),const(0)),compare("eq",get(inputs,"/surfaceFit",None),const(None)),
@@ -119,7 +120,8 @@ def surface_program(namespace,plan,operations):
             get(var("surface_fit"),"/pointSupport",[])),const(None))),
         ("fitted_asset",branch(edited,get(var("native_edit"),"/asset"),
             branch(compare("eq",get(var("surface_fit"),"/state"),const("fitted")),get(var("surface_fit"),"/asset"),var("proposed_asset")))),
-        ("rig_requirements",branch(edited,get(prior,"/rigRequirements"),
+        ("rig_requirements",branch(edited,
+            branch(compare("eq",get(scope,"/mode",None),const("trim-halfspace")),get(var("native_edit"),"/rigRequirements"),get(prior,"/rigRequirements")),
             branch(compare("eq",length(get(var("fitted_asset"),"/joints")),const(0)),const({"components":[],"jointAnchors":[],"poses":[]}),
             branch(compare("ne",get(inputs,"/rigAcquisition",None),const(None)),
                 require(compare("eq",get(inputs,"/rigAcquisition/assetDigest"),{"op":"digest","value":var("fitted_asset")}),get(inputs,"/rigAcquisition"),"explicit-skin-support-must-bind-the-actual-fitted-surface"),bind([
@@ -130,7 +132,7 @@ def surface_program(namespace,plan,operations):
             {"op":"geometry.fit-skin","asset":var("fitted_asset"),"requirements":var("rig_requirements"),"policy":const(rig_policy)})),
         ("rigged_asset",get(var("rig_acquisition"),"/asset")),
         ("surface_requirements",branch(edited,
-            branch(compare("eq",get(scope,"/mode",None),const("weld-boundaries")),get(var("native_edit"),"/surfaceRequirements"),get(prior,"/surfaceRequirements")),
+            branch(compare("in",get(scope,"/mode",None),const(["weld-boundaries","trim-halfspace"])),get(var("native_edit"),"/surfaceRequirements"),get(prior,"/surfaceRequirements")),
             call("skin.protect",call("surface.requirements",var("rigged_asset"),get(inputs,"/surfaceConstruction",None),var("fit_request")),var("rig_requirements")))),
         ("surface_preparation",branch(edited,record(state=const("scoped-surface-with-retained-topology"),asset=var("rigged_asset")),
             {"op":"geometry.prepare-surface","asset":var("rigged_asset"),"requirements":var("surface_requirements"),"policy":const(preparation)})),

@@ -1,0 +1,475 @@
+//! E03 explicit local-frame axis-plane clipping. A candidate is admitted only
+//! if its edge intersection is exact both before and after conventional
+//! binary32 encoding. A declared ambiguity band never snaps a measurement.
+use super::{boundary_weld,id,rows,topology_edit,vertex};
+use crate::{native_geometry::{exact_barycentric_point,orientation_2d},owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+type Point=[f64;3];
+type Edge=[u64;2];
+fn uid(v:&Value)->Result<u64>{v.as_u64().ok_or_else(||"E_TYPE: actual immutable surface index".into())}
+fn count(v:&Value)->Result<usize>{Ok(usize::try_from(uid(v)?)?)}
+fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&v.abs()<=f32::MAX as f64).ok_or_else(||"E_TYPE: representable finite trim attribute".into())}
+fn vector<const N:usize>(v:&Value)->Result<[f64;N]>{
+    let array=v.as_array().filter(|r|r.len()==N).ok_or("E_SHAPE: actual retained trim attribute extent")?;
+    let mut result=[0.;N];for k in 0..N{result[k]=finite(&array[k])?;}Ok(result)
+}
+fn nonempty(v:&Value)->bool{!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty())}
+fn edge(a:u64,z:u64)->Edge{[a.min(z),a.max(z)]}
+fn f32d(p:Point)->Point{p.map(|x|f64::from(x as f32))}
+fn interpolation(a:Point,z:Point,w:[f64;3],forced:Option<(usize,f64)>,b:&mut Budget,c:&AtomicBool)->Result<Point>{
+    let mut p=std::array::from_fn(|k|a[k]*w[0]+z[k]*w[1]);
+    if let Some((axis,value))=forced{p[axis]=value;}
+    if !exact_barycentric_point(p,[a,z,[0.;3]],w,b,c)?||!exact_barycentric_point(f32d(p),[f32d(a),f32d(z),[0.;3]],w,b,c)?{
+        return Err("E_UNIDENTIFIED: exact native and conventional cut intersection not representable".into());
+    }
+    Ok(p)
+}
+fn ancestry(a:&Value,z:&Value,w:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut result=BTreeMap::<u64,[f64;2]>::new();
+    for (i,row) in [a,z].into_iter().enumerate(){
+        let mut seen=BTreeSet::new();let mut sum=0.;
+        let array=row.as_array().filter(|r|!r.is_empty()).ok_or("E_EVIDENCE: original trim vertex provenance")?;
+        for term in array{
+            b.charge(16,c)?;b.reserve(64)?;
+            let t=term.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual source vertex ID and coefficient")?;
+            let origin=uid(&t[0])?;let weight=finite(&t[1])?;
+            if !seen.insert(origin)||!(0. ..=1.).contains(&weight){return Err("E_TYPE: exact nonnegative ancestral weight".into());}
+            sum+=weight;result.entry(origin).or_default()[i]=weight;
+        }
+        if (sum-1.).abs()>1e-8{return Err("E_EVIDENCE: source vertex provenance is not normalized".into());}
+    }
+    let mut out=Vec::new();
+    for (id,[first,last]) in result{
+        let combined=w[0]*first+w[1]*last;
+        if !exact_barycentric_point([combined,0.,0.],[[first,0.,0.],[last,0.,0.],[0.;3]],w,b,c)?{
+            return Err("E_UNIDENTIFIED: cannot retain the exact affine source-origin weight".into());
+        }
+        if combined>0.{out.push((id,combined));}
+    }
+    Ok(json!(out))
+}
+fn normalized_skin(part:&Value,v:usize,joints:usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<u64,f64>>{
+    let indices=part["joint_indices"][v].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: existing trim vertex joint palette")?;
+    let weights=part["weights"][v].as_array().filter(|v|v.len()==indices.len()).ok_or("E_EVIDENCE: aligned existing trim vertex skin weights")?;
+    let mut skin=BTreeMap::new();let mut sum=0.;
+    for (i,w) in indices.iter().zip(weights){
+        b.charge(16,c)?;b.reserve(64)?;let i=uid(i)?;let w=finite(w)?;
+        if !(0. ..=1.).contains(&w)||usize::try_from(i)?>=joints||w>0.&&skin.insert(i,w).is_some(){
+            return Err("E_INTEGRITY: actual existing skin field is incomplete".into());
+        }
+        sum+=w;
+    }
+    if (sum-1.).abs()>1e-8{return Err("E_EVIDENCE: actual skin is not a partition".into());}
+    Ok(skin)
+}
+fn orient(parent:[Point;3],child:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for encoded in [false,true]{
+        let cast=|p:Point|if encoded{f32d(p)}else{p};
+        let parent=parent.map(cast);let child=child.map(cast);let mut accepted=false;
+        for axis in 0..3{
+            let project=|p:Point|[p[(axis+1)%3],p[(axis+2)%3]];
+            let sign=orientation_2d(parent.map(project),b,c)?;
+            if sign==Ordering::Equal{continue;}
+            if orientation_2d(child.map(project),b,c)?!=sign{return Err("E_TOPOLOGY: trim replacement changes oriented parent surface".into());}
+            accepted=true;break;
+        }
+        if !accepted{return Err("E_TOPOLOGY: actual trimmed parent facet is degenerate".into());}
+    }
+    Ok(())
+}
+fn ordered_paths(edges:&[[u64;2]],b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let mut next=BTreeMap::new();let mut previous=BTreeSet::new();
+    for &e in edges{
+        b.charge(48,c)?;
+        if e[0]==e[1]||next.insert(e[0],e[1]).is_some()||!previous.insert(e[1]){
+            return Err("E_TOPOLOGY: trim cut cannot produce repeated or branching native paths".into());
+        }
+    }
+    let mut visited=BTreeSet::new();let mut out=Vec::new();
+    for root in next.keys().copied().filter(|v|!previous.contains(v)).chain(next.keys().copied()){
+        if visited.contains(&root){continue;}
+        let mut current=root;let mut path=vec![root];let mut closed=false;
+        while let Some(&v)=next.get(&current){
+            b.charge(16,c)?;
+            if !visited.insert(current){return Err("E_TOPOLOGY: computed cut paths merge".into());}
+            path.push(v);current=v;
+            if current==root{closed=true;break;}
+        }
+        if path.len()<2||closed&&path.len()<4{return Err("E_TOPOLOGY: malformed actual native cut contour".into());}
+        out.push(json!({"closed":closed,"topologyVerticesInOrder":path,"capCreated":false}));
+    }
+    if visited.len()!=edges.len(){return Err("E_INVARIANT: incomplete independently ordered cut edges".into());}
+    Ok(out)
+}
+
+pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,rig:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(1,c)?;
+    let cut=&scope["halfspace"];let name=id(cut,"component")?;
+    let regions=rows(scope,"regions")?;
+    if source["lengthUnit"]!="m"||cut["coordinateFrame"]!="component-local-metric"||regions.len()!=1||regions[0]["component"]!=name{
+        return Err("E_SCOPE: exact trim needs one explicitly selected metric native component".into());
+    }
+    let axis=match cut["axis"].as_str(){Some("x")=>0,Some("y")=>1,Some("z")=>2,_=>return Err("E_TYPE: exact axis-plane trim".into())};
+    let side=match cut["keep"].as_str(){Some("below")=>1.,Some("above")=>-1.,_=>return Err("E_TYPE: exact chosen half-space side".into())};
+    let bound=finite(&cut["planeMetres"])?;let band=finite(&cut["ambiguityBandMetres"])?;
+    if band<0.||f64::from(bound as f32)!=bound{return Err("E_UNIDENTIFIED: trim needs a nonnegative ambiguity band and a conventionally exact plane".into());}
+    let max_new=count(&scope["maximumInsertedVertices"])?;
+    let mut faces_authorized=BTreeSet::new();
+    for index in rows(cut,"affectedFaces")?{
+        b.charge(10,c)?;b.reserve(64)?;
+        if !faces_authorized.insert(count(index)?){return Err("E_SCOPE: repeated authorized trim face index".into());}
+    }
+    let mut authorized_roles=BTreeSet::new();
+    for label in rows(&regions[0],"faceLabels")?{
+        b.charge(10,c)?;
+        let label=label.as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: exact trim face role")?;
+        if !authorized_roles.insert(label){return Err("E_SCOPE: repeated authorized trim role".into());}
+    }
+    if max_new==0||faces_authorized.is_empty()||authorized_roles.is_empty(){return Err("E_SCOPE: explicit trim vertices, faces, and face roles required".into());}
+    let mut target=None;
+    for (i,p) in rows(source,"components")?.iter().enumerate(){
+        b.charge(4,c)?;
+        if p["id"]==name&&target.replace((i,p)).is_some(){return Err("E_INTEGRITY: ambiguous trim component".into());}
+    }
+    let (pi,part)=target.ok_or("E_SCOPE: actual component for trim is absent")?;
+    for (v,keys) in [(source,&["timeline","animations","motion","poseChannels","semanticBindings"][..]),
+        (part,&["morphTargets","morph_targets","morphWeights","morph_weights","poses","poseChannels","poseSamples","vertexDeltas","semanticBindings",
+            "finalWorldDeformation","mechanicalTrajectory","tangents","colors","texcoords","uvSets","vertexFaces"][..])]{
+        for key in keys{
+            if nonempty(&v[*key]){return Err("E_CAPABILITY: exact trim does not approximate a retained dynamic, indexed or extended attribute field".into());}
+        }
+    }
+    let positions=rows(part,"vertices")?;let n=positions.len();let source_faces=rows(part,"triangles")?;
+    let topology=rows(part,"topologyVertices")?;let actual_topology=rows(part,"topologyFaces")?;let uv_ids=rows(part,"uvVertices")?;
+    let normals=rows(part,"normals")?;let uvs=rows(part,"uv")?;let origins=rows(part,"sourceVertexWeights")?;
+    let labels=rows(part,"faceLabels")?;let face_sources=rows(part,"sourceFaces")?;
+    if [topology,uv_ids,normals,uvs,origins].iter().any(|v|v.len()!=n)
+        ||[actual_topology,labels,face_sources].iter().any(|v|v.len()!=source_faces.len()){
+        return Err("E_INTEGRITY: exact native mesh, atlas and source provenance incidence required".into());
+    }
+    if part.get("faces").is_some_and(|v|v!=&part["triangles"]){return Err("E_INTEGRITY: competing original native triangle aliases".into());}
+    let workspace=u64::try_from(n)?.checked_mul(384)
+        .and_then(|v|v.checked_add(u64::try_from(source_faces.len()).ok()?.checked_mul(4096)?))
+        .and_then(|v|v.checked_add(u64::try_from(max_new).ok()?.checked_mul(4096)?)).ok_or("E_LIMIT: actual admitted trim workspaces")?;
+    b.reserve(workspace)?;
+    let skinned=nonempty(&part["weights"])||nonempty(&part["joint_indices"]);
+    if skinned&&(rows(part,"weights")?.len()!=n||rows(part,"joint_indices")?.len()!=n){
+        return Err("E_EVIDENCE: complete exact original skin rows".into());
+    }
+    let revised_rig=rig.clone();
+    if !rig.is_object(){return Err("E_SCOPE: exact prior rig scope must be retained".into());}
+    for anchor in rows(rig,"jointAnchors")?{
+        if anchor["component"]==name{return Err("E_CAPABILITY: selected trim component has an attached dense original joint anchor".into());}
+    }
+    let joint_count=source["joints"].as_array().map_or(0,Vec::len);
+    if joint_count>0{
+        let mut found=false;
+        for row in rows(rig,"components")?{
+            if row["component"]!=name{continue;}
+            if found||nonempty(&row["support"])||nonempty(&row["seeds"]){
+                return Err("E_CAPABILITY: immutable selected component has dense original rig supports not remapped by trim".into());
+            }
+            if skinned&&row["mode"]!="articulated"||!skinned&&row["mode"]!="rigid-independent"{
+                return Err("E_SCOPE: native rig applicability conflicts with actual local surface".into());
+            }
+            found=true;
+        }
+        if !found{return Err("E_SCOPE: selected component has no actual retained rig applicability".into());}
+    }else if skinned{return Err("E_EVIDENCE: actual trim rig palette is absent".into());}
+    // Prior rig catalog and independently acquired pose bank are shared as-is.
+    // The existing ordinary E03 gates recheck the new actual skin and geometry.
+    let mut points=Vec::new();let mut decoded_uv=Vec::new();let mut topology_ids=Vec::new();let mut native_uv=Vec::new();let mut keep=Vec::new();
+    for i in 0..n{
+        b.charge(64,c)?;
+        let p=vector::<3>(&positions[i])?;
+        let native=(p[axis]-bound)*side;let encoded=(f64::from(p[axis]as f32)-bound)*side;
+        let uncertainty=(p[axis].abs()+bound.abs()+1.)*16.*f64::EPSILON;
+        if native.abs()<=band+uncertainty||encoded.abs()<=band+uncertainty||(native<0.)!=(encoded<0.){
+            return Err("E_UNIDENTIFIED: a native or encoded endpoint lies within the authorized trim ambiguity band".into());
+        }
+        points.push(p);decoded_uv.push(vector::<2>(&uvs[i])?);
+        keep.push(native<0.);topology_ids.push(uid(&topology[i])?);native_uv.push(uid(&uv_ids[i])?);
+    }
+    let mut new_top=topology_ids.iter().copied().max().and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: fresh native cut topology identity")?;
+    let mut new_uv=native_uv.iter().copied().max().and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: fresh native cut texture identity")?;
+    let mut retained_source_requirement=None;
+    for (i,row) in rows(requirements,"components")?.iter().enumerate(){
+        if row["component"]==name&&retained_source_requirement.replace((i,row)).is_some(){
+            return Err("E_INTEGRITY: ambiguous pinned original trim requirements".into());
+        }
+    }
+    let (requirement_index,prior)=retained_source_requirement.ok_or("E_SCOPE: actual pinned original feature scope")?;
+    let mut protected=BTreeSet::new();
+    for vertex in rows(prior,"protectedVertices")?{protected.insert(uid(vertex)?);}
+    if let Some(fields)=part.get("surfaceFeatures"){
+        let mut removed=BTreeSet::new();
+        for (i,&id) in topology_ids.iter().enumerate(){if !keep[i]{removed.insert(id);}}
+        for edge in fields.as_array().ok_or("E_INTEGRITY: actual existing surface features")?{
+            b.charge(8,c)?;
+            if rows(edge,"vertices")?.iter().any(|v|v.as_u64().is_none_or(|id|removed.contains(&id))){
+                return Err("E_SCOPE: trim cannot remove existing protected topological feature endpoints".into());
+            }
+        }
+    }
+    let optional_face=|key:&str|->Result<Option<&[Value]>>{
+        part.get(key).filter(|v|!v.is_null()).map(|v|v.as_array().filter(|v|v.len()==source_faces.len())
+            .map(Vec::as_slice).ok_or_else(||"E_INTEGRITY: complete retained material/owner incidence".into())).transpose()
+    };
+    let material=optional_face("faceMaterials")?;let ownership=optional_face("faceOwnership")?;
+    let mut cut_vertices=BTreeMap::<[usize;2],usize>::new();
+    let mut cut_topology=BTreeMap::<Edge,(u64,Point,Value,Option<BTreeMap<u64,f64>>)>::new();
+    let mut cut_uv=BTreeMap::<Edge,(u64,[f64;2])>::new();
+    let mut replacement=part.clone();
+    let mut output_faces=Vec::<[usize;3]>::new();let mut output_labels=Vec::new();let mut output_lineage=Vec::new();let mut output_materials=Vec::new();let mut output_owners=Vec::new();
+    let mut original=Vec::new();let mut output_charts=Vec::new();let mut observed_faces=BTreeSet::new();let mut observed_roles=BTreeSet::new();
+    let mut directed_cut=Vec::<[u64;2]>::new();let mut retained_receipts=Vec::new();let mut removed=Vec::new();let mut child_receipts=Vec::new();
+    let mut expected_first=0usize;
+    for chart in rows(part,"uvCharts")?{
+        b.charge(8,c)?;
+        let first=count(&chart["firstFace"])?;let extent=count(&chart["faceCount"])?;
+        let last=first.checked_add(extent).filter(|v|*v<=source_faces.len()&&extent>0&&first==expected_first).ok_or("E_INTEGRITY: exact prior UV chart partition")?;
+        expected_first=last;
+        let old_chart=rows(chart,"sourceFaces")?;
+        if old_chart.len()!=extent{return Err("E_INTEGRITY: complete chart source provenance".into());}
+        let new_first=output_faces.len();let mut chart_sources=Vec::new();
+        for fi in first..last{
+            b.charge(64,c)?;
+            let row=source_faces[fi].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual prior trim triangle")?;
+            let tri=[vertex(&row[0],n)?,vertex(&row[1],n)?,vertex(&row[2],n)?];
+            let topology_face=tri.map(|i|topology_ids[i]);
+            if actual_topology[fi]!=json!(topology_face){return Err("E_INTEGRITY: actual prior trim topology mismatch".into());}
+            original.push(topology_face);
+            let kept=tri.iter().filter(|&&i|keep[i]).count();
+            if kept!=3{
+                let label=labels[fi].as_str().ok_or("E_TYPE: actual trimmed face role")?;
+                if !faces_authorized.contains(&fi)||!authorized_roles.contains(label){
+                    return Err("E_SCOPE: every actual face removed or crossed by the trim must be explicitly selected".into());
+                }
+                observed_faces.insert(fi);observed_roles.insert(label);
+                for i in 0..3{
+                    let a=tri[i];let z=tri[(i+1)%3];
+                    if !keep[a]||!keep[z]{topology_edit::protect_feature_edge(part,name,a,z,requirements,b,c)?;}
+                }
+            }
+            let start=output_faces.len();
+            if kept==0{removed.push(fi);continue;}
+            if kept==3{
+                output_faces.push(tri);retained_receipts.push([fi,start]);
+            }else{
+                let mut clip=Vec::new();let mut intersections=0usize;
+                for i in 0..3{
+                    let a=tri[i];let z=tri[(i+1)%3];
+                    if keep[a]{clip.push((a,false));}
+                    if keep[a]==keep[z]{continue;}
+                    intersections+=1;
+                    let pair=if topology_ids[a]<topology_ids[z]{[a,z]}else{[z,a]};
+                    let render=if let Some(&v)=cut_vertices.get(&pair){v}else{
+                        if cut_vertices.len()>=max_new{return Err("E_LIMIT: exact trim exceeds admitted render seam vertices".into());}
+                        let [a,z]=pair;
+                        let p=points[a];let q=points[z];
+                        let t=(bound-p[axis])/(q[axis]-p[axis]);let w=[1.-t,t,0.];
+                        if !t.is_finite()||t<=0.||t>=1.{return Err("E_UNIDENTIFIED: actual affine crossing fraction not representable".into());}
+                        let x=interpolation(p,q,w,Some((axis,bound)),b,c)?;
+                        let source_ancestry=ancestry(&origins[a],&origins[z],w,b,c)?;
+                        let e=edge(topology_ids[a],topology_ids[z]);
+                        let skin=if skinned{
+                            let u=normalized_skin(part,a,joint_count,b,c)?;
+                            let v=normalized_skin(part,z,joint_count,b,c)?;
+                            if u!=v{return Err("E_CAPABILITY: trim crossing edge has incompatible posed influence fields".into());}
+                            Some(u)
+                        }else{None};
+                        let top=if let Some((id,old,origins,previous_skin))=cut_topology.get(&e){
+                            if *old!=x||*origins!=source_ancestry||previous_skin!=&skin{
+                                return Err("E_INTEGRITY: atlas aliases disagree on the actual native cut point, source ancestry or skin".into());
+                            }
+                            *id
+                        }else{
+                            let id=new_top;new_top=new_top.checked_add(1).ok_or("E_LIMIT: new actual trim topology")?;
+                            cut_topology.insert(e,(id,x,source_ancestry.clone(),skin.clone()));id
+                        };
+                        let [u,v]=[decoded_uv[a],decoded_uv[z]];
+                        let x_uv=interpolation([u[0],u[1],0.],[v[0],v[1],0.],w,None,b,c)?;
+                        let x_uv=[x_uv[0],x_uv[1]];
+                        let uv_pair=[native_uv[a],native_uv[z]];
+                        let uv=if let Some((id,old))=cut_uv.get(&uv_pair){
+                            if *old!=x_uv{return Err("E_INTEGRITY: one retained UV edge yields differing trim coordinates".into());}
+                            *id
+                        }else{
+                            let id=new_uv;new_uv=new_uv.checked_add(1).ok_or("E_LIMIT: new actual trim UV identity")?;
+                            cut_uv.insert(uv_pair,(id,x_uv));id
+                        };
+                        if vector::<3>(&normals[a])?!=vector::<3>(&normals[z])?{
+                            return Err("E_CAPABILITY: differing endpoint normal frames cannot preserve exact affine shading".into());
+                        }
+                        if let Some(skin)=skin{
+                            replacement["joint_indices"].as_array_mut().ok_or("E_EVIDENCE: editable exact joints")?.push(json!(skin.keys().collect::<Vec<_>>()));
+                            replacement["weights"].as_array_mut().ok_or("E_EVIDENCE: editable exact skin")?.push(json!(skin.values().collect::<Vec<_>>()));
+                        }
+                        let v=points.len();
+                        points.push(x);decoded_uv.push(x_uv);topology_ids.push(top);native_uv.push(uv);keep.push(true);
+                        for (key,value) in [("vertices",json!(x)),("uv",json!(x_uv)),("normals",normals[a].clone()),
+                            ("topologyVertices",json!(top)),("uvVertices",json!(uv)),("sourceVertexWeights",source_ancestry)]{
+                            replacement[key].as_array_mut().ok_or("E_INTEGRITY: editable retained trim array")?.push(value);
+                        }
+                        cut_vertices.insert(pair,v);v
+                    };
+                    clip.push((render,true));
+                }
+                if intersections!=2||!(3..=4).contains(&clip.len()){return Err("E_INVARIANT: actual half-space triangle clip incidence".into());}
+                let mut seam_count=0usize;
+                for i in 0..clip.len(){
+                    let a=clip[i];let z=clip[(i+1)%clip.len()];
+                    if a.1&&z.1{directed_cut.push([topology_ids[a.0],topology_ids[z.0]]);seam_count+=1;}
+                }
+                if seam_count!=1{return Err("E_INVARIANT: each crossed face contributes exactly one actual cut edge".into());}
+                for corner in 1..clip.len()-1{
+                    let child=[clip[0].0,clip[corner].0,clip[corner+1].0];
+                    orient(tri.map(|i|points[i]),child.map(|i|points[i]),b,c)?;
+                    let uv_parent=tri.map(|i|decoded_uv[i]);let uv_child=child.map(|i|decoded_uv[i]);
+                    let uv_sign=orientation_2d(uv_parent,b,c)?;
+                    let uv_cast=|p:[f64;2]|p.map(|x|f64::from(x as f32));
+                    if uv_sign==Ordering::Equal||orientation_2d(uv_child,b,c)?!=uv_sign
+                        ||orientation_2d(uv_parent.map(uv_cast),b,c)?!=uv_sign||orientation_2d(uv_child.map(uv_cast),b,c)?!=uv_sign{
+                        return Err("E_UV: trim must preserve actual source and encoded atlas orientation".into());
+                    }
+                    output_faces.push(child);
+                }
+                child_receipts.push(json!({"sourceFace":fi,"derivedFaces":(start..output_faces.len()).collect::<Vec<_>>()}));
+            }
+            for _ in start..output_faces.len(){
+                output_labels.push(labels[fi].clone());output_lineage.push(face_sources[fi].clone());chart_sources.push(old_chart[fi-first].clone());
+                if let Some(material)=material{output_materials.push(material[fi].clone());}
+                if let Some(ownership)=ownership{output_owners.push(ownership[fi].clone());}
+            }
+        }
+        let count=output_faces.len()-new_first;
+        if count>0{
+            let mut retained_chart=chart.clone();retained_chart["firstFace"]=json!(new_first);retained_chart["faceCount"]=json!(count);
+            retained_chart["sourceFaces"]=Value::Array(chart_sources);output_charts.push(retained_chart);
+        }
+    }
+    if expected_first!=source_faces.len()||observed_faces!=faces_authorized||observed_roles!=authorized_roles||directed_cut.is_empty(){
+        return Err("E_SCOPE: actual topology and complete closed scope do not establish an expressly selected half-space trim".into());
+    }
+    let final_topology=output_faces.iter().map(|tri|tri.map(|i|topology_ids[i])).collect::<Vec<_>>();
+    let original_edges=boundary_weld::incidence(&original,b,c)?;
+    let derived_edges=boundary_weld::incidence(&final_topology,b,c)?;
+    let (before,_)=boundary_weld::topology_numbers(&original_edges,original.len(),b,c)?;
+    let (after,_)=boundary_weld::topology_numbers(&derived_edges,final_topology.len(),b,c)?;
+    // Trace an exactly ordered path only from independently re-enumerated
+    // exposed edges in the output, not merely from construction requests.
+    let cut_ids=cut_topology.values().map(|(i,_,_,_)|*i).collect::<BTreeSet<_>>();
+    let mut actual_cut=Vec::new();
+    for (&e,rows) in &derived_edges{
+        b.charge(12,c)?;
+        if cut_ids.contains(&e[0])&&cut_ids.contains(&e[1]){
+            if rows.len()!=1{return Err("E_TOPOLOGY: new trim-plane edge was filled or capped".into());}
+            actual_cut.push(if rows[0].1{e}else{[e[1],e[0]]});
+        }
+    }
+    actual_cut.sort_unstable();directed_cut.sort_unstable();
+    if actual_cut!=directed_cut{return Err("E_INVARIANT: independently enumerated oriented trim edges differ from the actual clip".into());}
+    let paths=ordered_paths(&actual_cut,b,c)?;
+    let mut updated_requirement=requirements.clone();
+    for (i,key) in ["connectedComponents","boundaryLoops","genusSum"].into_iter().enumerate(){
+        if (!prior[key].is_null()||i==0)&&prior[key].as_u64()!=Some(u64::try_from(before[i])?){
+            return Err("E_INTEGRITY: actual prior topology differs from pinned accepted source".into());
+        }
+        if cut["expectedResultTopology"][key].as_u64()!=Some(u64::try_from(after[i])?){
+            return Err("E_SCOPE: actual trim topology differs from explicitly authorized result".into());
+        }
+        updated_requirement["components"][requirement_index][key]=json!(after[i]);
+    }
+    let used=output_faces.iter().flat_map(|v|v.iter().copied()).collect::<BTreeSet<_>>();
+    let mut prior_to_output=Vec::new();
+    let mut new_index=BTreeMap::new();
+    for (index,&v) in used.iter().enumerate(){
+        b.charge(24,c)?;
+        if !keep[v]||side*(points[v][axis]-bound)>0.||side*(f32d(points[v])[axis]-bound)>0.{
+            return Err("E_INVARIANT: a retained triangle crossed the actual trim plane".into());
+        }
+        new_index.insert(v,index);if v<n{prior_to_output.push([v,index]);}
+    }
+    for (v,row) in origins.iter().enumerate(){
+        if used.contains(&v){continue;}
+        for term in row.as_array().ok_or("E_INTEGRITY: actual removed source-vertex ancestry")?{
+            b.charge(8,c)?;
+            if term[1].as_f64().is_some_and(|w|w>0.)&&protected.contains(&uid(&term[0])?){
+                return Err("E_SCOPE: trim removes provenance supporting a protected original vertex".into());
+            }
+        }
+    }
+    for key in ["vertices","uv","normals","topologyVertices","uvVertices","sourceVertexWeights","weights","joint_indices"]{
+        if !nonempty(&replacement[key]){continue;}
+        let rows=rows(&replacement,key)?;
+        replacement[key]=json!(used.iter().map(|&i|&rows[i]).collect::<Vec<_>>());
+    }
+    replacement["triangles"]=json!(output_faces.iter().map(|f|(*f).map(|i|new_index[&i])).collect::<Vec<_>>());
+    if part.get("faces").is_some(){replacement["faces"]=replacement["triangles"].clone();}
+    replacement["topologyFaces"]=json!(final_topology);
+    replacement["faceLabels"]=Value::Array(output_labels);replacement["sourceFaces"]=Value::Array(output_lineage);replacement["uvCharts"]=Value::Array(output_charts);
+    if material.is_some(){replacement["faceMaterials"]=Value::Array(output_materials);}
+    if ownership.is_some(){replacement["faceOwnership"]=Value::Array(output_owners);}
+    let mut result=source.clone();result["components"][pi]=replacement;
+    if !result["extras"].is_null()&&!result["extras"].is_object(){return Err("E_TYPE: retained audit extras object".into());}
+    result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":
+        rows(&result,"components")?.iter().map(|p|json!({"id":p["id"],"topologyVertices":p["topologyVertices"],"uvVertices":p["uvVertices"],
+            "sourceVertexWeights":p["sourceVertexWeights"],"sourceFaces":p["sourceFaces"],"charts":p["uvCharts"]})).collect::<Vec<_>>()});
+    Ok(json!({"asset":result,"surfaceRequirements":updated_requirement,"rigRequirements":revised_rig,"changedVertices":0,"insertedVertices":cut_vertices.len(),
+        "topologyChanges":[{"component":name,"operation":"exact-metric-axis-halfspace-trim","axis":cut["axis"],"keep":cut["keep"],"planeMetres":bound,
+            "ambiguousVerticesAdmitted":0,"retainedFacesBeforeAfter":retained_receipts,"retiredSourceFaces":removed,"clippedFaces":child_receipts,
+            "retainedRenderIndicesBeforeAfter":prior_to_output,"cutPaths":paths,"originalTopology":before,"revisedTopology":after,"capCreated":false}],
+        "untargetedState":"extant render coordinates, topology/UV identities and covering source evidence preserved","authority":"pinned-prior-native-surface"}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn request()->Value{
+        json!({"source":{"lengthUnit":"m","joints":[{"id":"seam-root"}],"materials":[{"id":"outside"},{"id":"lining"}],"components":[{
+                "id":"surface","vertices":[[-1,-1,0],[1,-1,0],[1,1,0],[-1,1,0]],"normals":[[0,0,1],[0,0,1],[0,0,1],[0,0,1]],
+                "triangles":[[0,1,2],[0,2,3]],"topologyFaces":[[10,11,12],[10,12,13]],"topologyVertices":[10,11,12,13],
+                "uvVertices":[0,1,2,3],"uv":[[0,0],[1,0],[1,1],[0,1]],"weights":[[1],[1],[1],[1]],"joint_indices":[[0],[0],[0],[0]],
+                "sourceVertexWeights":[[[20,1]],[[21,1]],[[22,1]],[[23,1]]],
+                "sourceFaces":[[50],[51]],"faceLabels":["outside","lining"],"faceMaterials":[0,1],
+                "uvCharts":[{"firstFace":0,"faceCount":2,"sourceFaces":[100,101]}]}]},
+            "scope":{"schema":"asterion.surface-correction/1","mode":"trim-halfspace","maximumInsertedVertices":3,
+                "regions":[{"component":"surface","faceLabels":["outside","lining"]}],
+                "halfspace":{"component":"surface","coordinateFrame":"component-local-metric","axis":"x","keep":"below","planeMetres":0.0,
+                    "ambiguityBandMetres":0.001,"affectedFaces":[0,1],"expectedResultTopology":{"connectedComponents":1,"boundaryLoops":1,"genusSum":0}}},
+            "proposal":null,"surfaceRequirements":{"components":[{"component":"surface","protectedVertices":[],"featureEdges":[],
+                "connectedComponents":1,"boundaryLoops":1,"genusSum":0}]},
+            "rigRequirements":{"components":[{"component":"surface","mode":"articulated","support":[],"seeds":[]}],"jointAnchors":[],"poses":[]}})
+    }
+    #[test]
+    fn exact_affine_metric_trim_creates_ordered_open_cut_and_keeps_source_material_skin(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);let request=request();
+        let reply=super::super::apply(&request,&mut b,&c).unwrap();
+        let mesh=&reply["asset"]["components"][0];
+        let proof=&reply["topologyChanges"][0];
+        assert_eq!(proof["capCreated"],false);
+        assert_eq!(proof["cutPaths"].as_array().unwrap().len(),1);
+        assert_eq!(proof["cutPaths"][0]["closed"],false);
+        assert_eq!(proof["cutPaths"][0]["topologyVerticesInOrder"].as_array().unwrap().len(),3);
+        assert_eq!(mesh["vertices"].as_array().unwrap().len(),5);
+        assert!(mesh["vertices"].as_array().unwrap().iter().all(|v|v[0].as_f64().unwrap()<=0.));
+        assert_eq!(mesh["triangles"].as_array().unwrap().len(),3);
+        assert_eq!(mesh["faceMaterials"],json!([0,1,1]));
+        assert_eq!(mesh["sourceFaces"],json!([[50],[51],[51]]));
+        assert_eq!(mesh["sourceVertexWeights"][2],json!([[20,0.5],[21,0.5]]));
+        assert_eq!(mesh["uv"][2],json!([0.5,0.0]));assert_eq!(mesh["joint_indices"][2],json!([0]));
+    }
+    #[test]
+    fn halfspace_never_guesses_exact_intersections_or_ignores_signed_scopes(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        let mut partial=request();partial["scope"]["halfspace"]["affectedFaces"]=json!([0]);
+        assert!(super::super::apply(&partial,&mut b,&c).unwrap_err().to_string().contains("explicitly selected"));
+        let mut near=request();near["scope"]["halfspace"]["ambiguityBandMetres"]=json!(1.0);
+        assert!(super::super::apply(&near,&mut b,&c).unwrap_err().to_string().contains("ambiguity band"));
+        let mut irrational_binary=request();irrational_binary["source"]["components"][0]["vertices"][1][0]=json!(2.0);
+        assert!(super::super::apply(&irrational_binary,&mut b,&c).unwrap_err().to_string().contains("not representable"));
+        let mut protected=request();protected["surfaceRequirements"]["components"][0]["protectedVertices"]=json!([21]);
+        assert!(super::super::apply(&protected,&mut b,&c).unwrap_err().to_string().contains("protected original vertex"));
+    }
+}

@@ -6,11 +6,11 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 type Edge=[u64;2];
 type Triangle=[u64;3];
-type Incidence=BTreeMap<Edge,Vec<(usize,bool)>>;
+pub(super) type Incidence=BTreeMap<Edge,Vec<(usize,bool)>>;
 fn identity(v:&Value)->Result<u64>{v.as_u64().ok_or_else(||"E_TYPE: actual stable topology identity".into())}
 fn edge(a:u64,z:u64)->Edge{[a.min(z),a.max(z)]}
 fn nonempty(v:&Value)->bool{!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty())}
-fn incidence(faces:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Incidence>{
+pub(super) fn incidence(faces:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Incidence>{
     let mut result=Incidence::new();let mut unique=BTreeSet::new();
     for (index,face) in faces.iter().enumerate(){
         b.charge(96,c)?;
@@ -29,7 +29,7 @@ fn incidence(faces:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Incidence>{
     }
     Ok(result)
 }
-fn topology_numbers(edges:&Incidence,faces:usize,b:&mut Budget,c:&AtomicBool)->Result<([usize;3],i128)>{
+pub(super) fn topology_numbers(edges:&Incidence,faces:usize,b:&mut Budget,c:&AtomicBool)->Result<([usize;3],i128)>{
     fn connect(graph:&mut BTreeMap<u64,Vec<u64>>,[a,z]:Edge){
         graph.entry(a).or_default().push(z);graph.entry(z).or_default().push(a);
     }
