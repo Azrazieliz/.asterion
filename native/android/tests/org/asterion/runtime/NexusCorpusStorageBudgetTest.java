@@ -1,0 +1,95 @@
+package org.asterion.runtime;
+
+import android.database.sqlite.SQLiteDatabase;
+import android.test.AndroidTestCase;
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Future fixtures: dedicated metadata only; no Nexus provider or originals. */
+public final class NexusCorpusStorageBudgetTest extends AndroidTestCase {
+    private static final long GRANT=2L*1024*1024;
+    private File file;
+
+    @Override protected void setUp()throws Exception{
+        super.setUp();
+        file=File.createTempFile("asterion-corpus-budget-", ".db",getContext().getCacheDir());
+    }
+
+    @Override protected void tearDown()throws Exception{
+        try{
+            if(file!=null){
+                SQLiteDatabase.deleteDatabase(file);
+                new File(file.getPath()+".asterion-owner").delete();
+            }
+        }finally{super.tearDown();}
+    }
+
+    private static JSONObject snapshot(String id,String padding)throws Exception{
+        return new JSONObject().put("id",id).put("queryDigest","query").put("revision","revision")
+            .put("taxonomyRevision","taxonomy").put("canonicalAuthority","authority").put("authorityEpoch","epoch")
+            .put("assetCount",1).put("purposes",new JSONArray().put("library_read")).put("fixturePadding",padding);
+    }
+
+    public void testGrantCoversMainPlusRollbackNotOnlyLogicalPages()throws Exception{
+        for(long page:new long[]{512,4096,65536}){
+            long admitted=NexusCorpusStore.admittedPages(GRANT,page);
+            assertTrue(admitted*page+2L*65536+admitted*(page+8)<=GRANT);
+            assertTrue((admitted+1)*(2*page+8)+2L*65536>GRANT);
+        }
+    }
+
+    public void testGrowthRefusalRetainsPriorSnapshotAndAllowsSmallerRetry()throws Exception{
+        char[] chars=new char[(int)(GRANT*3/4)];java.util.Arrays.fill(chars,'x');
+        try(NexusCorpusStore store=new NexusCorpusStore(getContext(),file,GRANT)){
+            store.retain(snapshot("prior","prior-row"));
+            long before=file.length();
+            try{
+                store.retain(snapshot("candidate",new String(chars)));
+                fail("A main extent within the raw grant cannot consume the rollback reserve");
+            }catch(IOException expected){
+                assertEquals(before,file.length());
+            }
+            assertEquals("prior-row",store.snapshot("prior").getString("fixturePadding"));
+            store.retain(snapshot("candidate","small-retry"));
+        }
+        try(NexusCorpusStore reopened=new NexusCorpusStore(getContext(),file,GRANT)){
+            assertEquals("small-retry",reopened.snapshot("candidate").getString("fixturePadding"));
+        }
+    }
+
+    public void testOversizedRecoveryOverlapRejectedWithoutOpeningOrDeletingEvidence()throws Exception{
+        try(NexusCorpusStore ignored=new NexusCorpusStore(getContext(),file,GRANT)){}
+        File journal=new File(file.getPath()+"-journal");
+        try(RandomAccessFile abandoned=new RandomAccessFile(journal,"rw")){
+            abandoned.setLength(4096);
+            abandoned.writeLong(0xd9d505f920a163d7L);
+            abandoned.seek(16);
+            abandoned.writeInt(511); // 511 * 4096 + 4096 is exactly grant
+            abandoned.writeInt(4096);
+            abandoned.writeInt(4096);
+            abandoned.setLength(4097); // one byte too large while replaying
+        }
+        long mainBytes=file.length();
+        try(NexusCorpusStore unexpected=new NexusCorpusStore(getContext(),file,GRANT)){
+            fail("Rollback's possible restored main extent must count before SQLite opens");
+        }catch(IOException expected){
+            assertTrue(expected.getMessage().contains("database plus rollback journal"));
+            assertEquals(mainBytes,file.length());
+            assertEquals(4097,journal.length());
+        }
+    }
+
+    public void testSamePathCannotOpenUnderSecondGrantWhileOwned()throws Exception{
+        try(NexusCorpusStore ignored=new NexusCorpusStore(getContext(),file,GRANT)){
+            try(NexusCorpusStore unexpected=new NexusCorpusStore(getContext(),file,GRANT*2)){
+                fail("The active pager cannot admit a second writer under another grant");
+            }catch(IOException expected){
+                assertTrue(expected.getMessage().contains("already owned"));
+            }
+        }
+        try(NexusCorpusStore reopened=new NexusCorpusStore(getContext(),file,GRANT)){}
+    }
+}

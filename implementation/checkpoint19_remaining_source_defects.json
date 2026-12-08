@@ -322,7 +322,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "4728d00ae6e0ab167d6c25d3663c522d4078b1fc",
+    "sourceCheckpointParent": "75a38305f5535e7aefe67901ae5c89bd6ce346ea",
+    "androidRollbackBudget": "Metadata transactions admit main database and rollback extents before writes.",
     "symbolicCopySettlement": "Symbolic copy and allocation work is settled on failed nested scopes.",
     "viewDecoderAdmission": "Ordinary still and Ugoira decodes preserve submitted work through failure.",
     "glbRigRetainedState": "GLB rig allocation and each typed accessor read share remaining work and memory.",

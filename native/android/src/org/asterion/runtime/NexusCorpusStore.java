@@ -4,47 +4,196 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteOpenHelper;
+import android.database.sqlite.SQLiteFullException;
+import android.os.Build;
 import android.os.CancellationSignal;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.channels.FileLock;
+import java.util.HashSet;
+import java.util.Set;
 
 /** Durable, disposable metadata/cursor replica and exact canonical outbox.
  * It never allocates canonical identities or owns independently editable
  * canonical facts, and stores no original media. All updates are snapshot
  * pages or receipts returned by the one configured authority. */
 public final class NexusCorpusStore implements Closeable {
-    private final SQLiteOpenHelper helper;
+    private static final long JOURNAL_HEADER_RESERVE=2L*65536;
+    private static final long ROLLBACK_MAGIC=0xd9d505f920a163d7L;
+    private static final Set<File> OWNED_PATHS=new HashSet<>();
     private final SQLiteDatabase db;
-    private final long maximumBytes;
+    private final File databaseFile,journalFile;
+    private final RandomAccessFile ownership;
+    private final long maximumBytes,maximumPages,pageSize;
+    private boolean closed;
+
     public NexusCorpusStore(Context context,File file,long maximumBytes)throws IOException {
-        NexusCorpusClient.require(file!=null&&maximumBytes>0,"E_RESOURCE: metadata storage grant required");this.maximumBytes=maximumBytes;
-        helper=new SQLiteOpenHelper(context,file.getAbsolutePath(),null,5){
-            @Override public void onCreate(SQLiteDatabase database){
-                database.execSQL("CREATE TABLE snapshots(id TEXT PRIMARY KEY,pin TEXT NOT NULL,query_digest TEXT NOT NULL,asset_cursor TEXT,asset_count INTEGER NOT NULL DEFAULT 0,asset_complete INTEGER NOT NULL DEFAULT 0,taxonomy_cursor TEXT,taxonomy_count INTEGER NOT NULL DEFAULT 0,taxonomy_complete INTEGER NOT NULL DEFAULT 0,taxonomy_header TEXT)");
-                database.execSQL("CREATE TABLE assets(snapshot TEXT NOT NULL,id TEXT NOT NULL,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(snapshot,id),UNIQUE(snapshot,ordinal))");
-                database.execSQL("CREATE TABLE taxonomy(snapshot TEXT NOT NULL,namespace TEXT NOT NULL,id TEXT NOT NULL,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(snapshot,namespace,id),UNIQUE(snapshot,ordinal))");
-                database.execSQL("CREATE TABLE mutations(id TEXT PRIMARY KEY,digest TEXT NOT NULL,request TEXT NOT NULL,state TEXT NOT NULL,response TEXT)");
-                database.execSQL("CREATE TABLE prepared(snapshot TEXT NOT NULL,asset TEXT NOT NULL,recipe TEXT NOT NULL,source_revision TEXT NOT NULL,observation TEXT NOT NULL,PRIMARY KEY(snapshot,asset,recipe))");
-                createObservedTables(database);
-                createObservedAdmissions(database);
-                createVerificationFrontier(database);
-                createObservedQueryBindings(database);
+        NexusCorpusClient.require(file!=null&&maximumBytes>JOURNAL_HEADER_RESERVE,
+            "E_RESOURCE_EXHAUSTED: metadata grant cannot hold a rollback header");
+        this.maximumBytes=maximumBytes;
+        databaseFile=file.getCanonicalFile();
+        journalFile=sidecar("-journal");
+        // All writers through this dedicated store share the same lifetime lock.
+        // Leave the zero-byte lock inode in place to avoid two locks after unlink.
+        // On POSIX, closing a second descriptor for an already locked inode
+        // can drop this process's lock. Reject duplicate local opens first.
+        synchronized(OWNED_PATHS){
+            NexusCorpusClient.require(OWNED_PATHS.add(databaseFile),"E_CONFLICT: metadata store is already owned");
+        }
+        SQLiteDatabase opened=null;
+        RandomAccessFile owner=null;
+        try{
+            owner=new RandomAccessFile(sidecar(".asterion-owner"),"rw");
+            ownership=owner;
+            FileLock lock=ownership.getChannel().tryLock();
+            NexusCorpusClient.require(lock!=null,"E_CONFLICT: metadata store is already owned");
+            checkExistingFiles();
+            // The helper would run schema transactions before imposing the cap.
+            // No localized-collator metadata writes or auto-delete-on-corruption
+            // may precede admission. This file is not a shared Library database.
+            int flags=SQLiteDatabase.CREATE_IF_NECESSARY|SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+            android.database.DatabaseErrorHandler preserve=database->{
+                throw new IllegalStateException("E_INTEGRITY: preserve corrupt metadata for recovery");
+            };
+            if(Build.VERSION.SDK_INT>=28){
+                opened=SQLiteDatabase.openDatabase(databaseFile,new SQLiteDatabase.OpenParams.Builder()
+                    .setOpenFlags(flags).setJournalMode("DELETE").setSynchronousMode("EXTRA")
+                    .setErrorHandler(preserve).build());
+            }else{
+                opened=SQLiteDatabase.openDatabase(databaseFile.getPath(),null,flags,preserve);
+                opened.disableWriteAheadLogging();
+                opened.execSQL("PRAGMA synchronous=EXTRA");
             }
-            @Override public void onUpgrade(SQLiteDatabase database,int oldVersion,int newVersion){
-                if(oldVersion<1||oldVersion>4||newVersion!=5)throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");
-                if(oldVersion==1)createObservedTables(database);
-                if(oldVersion<3)createObservedAdmissions(database);
-                if(oldVersion<4)createVerificationFrontier(database);
-                createObservedQueryBindings(database);
-            }
-        };
-        db=helper.getWritableDatabase();db.execSQL("PRAGMA foreign_keys=ON");db.execSQL("PRAGMA journal_mode=DELETE");db.execSQL("PRAGMA synchronous=FULL");
-        checkStorage();
+            requireDeleteJournal(opened);
+            // EXTRA also synchronizes the directory after DELETE-mode journal
+            // removal; a successful outbox save must not restore on power loss
+            // merely because the journal deletion was not persistent.
+            opened.setForeignKeyConstraintsEnabled(true);
+            pageSize=scalar(opened,"PRAGMA page_size");
+            maximumPages=admittedPages(maximumBytes,pageSize);
+            db=opened;
+            beginStorageTransaction();
+            try{
+                int version=db.getVersion();
+                if(version==0)createSchema(db);
+                else if(version!=5)upgradeSchema(db,version);
+                if(version!=5)db.setVersion(5);
+                checkStorage();
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }catch(IOException|RuntimeException error){
+            if(opened!=null)try{opened.close();}catch(RuntimeException close){error.addSuppressed(close);}
+            if(owner!=null)try{owner.close();}catch(IOException close){error.addSuppressed(close);}
+            releasePath();
+            if(error instanceof IOException)throw (IOException)error;
+            if(error instanceof SQLiteFullException)throw new IOException(
+                "E_RESOURCE_EXHAUSTED: metadata schema and rollback cannot fit the admitted pager ceiling",error);
+            throw storageFailure("E_STORAGE: open bounded corpus metadata",error);
+        }
     }
+
+    private static void createSchema(SQLiteDatabase database){
+        database.execSQL("CREATE TABLE snapshots(id TEXT PRIMARY KEY,pin TEXT NOT NULL,query_digest TEXT NOT NULL,asset_cursor TEXT,asset_count INTEGER NOT NULL DEFAULT 0,asset_complete INTEGER NOT NULL DEFAULT 0,taxonomy_cursor TEXT,taxonomy_count INTEGER NOT NULL DEFAULT 0,taxonomy_complete INTEGER NOT NULL DEFAULT 0,taxonomy_header TEXT)");
+        database.execSQL("CREATE TABLE assets(snapshot TEXT NOT NULL,id TEXT NOT NULL,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(snapshot,id),UNIQUE(snapshot,ordinal))");
+        database.execSQL("CREATE TABLE taxonomy(snapshot TEXT NOT NULL,namespace TEXT NOT NULL,id TEXT NOT NULL,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(snapshot,namespace,id),UNIQUE(snapshot,ordinal))");
+        database.execSQL("CREATE TABLE mutations(id TEXT PRIMARY KEY,digest TEXT NOT NULL,request TEXT NOT NULL,state TEXT NOT NULL,response TEXT)");
+        database.execSQL("CREATE TABLE prepared(snapshot TEXT NOT NULL,asset TEXT NOT NULL,recipe TEXT NOT NULL,source_revision TEXT NOT NULL,observation TEXT NOT NULL,PRIMARY KEY(snapshot,asset,recipe))");
+        createObservedTables(database);
+        createObservedAdmissions(database);
+        createVerificationFrontier(database);
+        createObservedQueryBindings(database);
+    }
+
+    private static void upgradeSchema(SQLiteDatabase database,int oldVersion){
+        if(oldVersion<1||oldVersion>4)throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");
+        if(oldVersion==1)createObservedTables(database);
+        if(oldVersion<3)createObservedAdmissions(database);
+        if(oldVersion<4)createVerificationFrontier(database);
+        createObservedQueryBindings(database);
+    }
+
+    private void releasePath(){synchronized(OWNED_PATHS){OWNED_PATHS.remove(databaseFile);}}
+
+    private File sidecar(String suffix){return new File(databaseFile.getPath()+suffix);}
+
+    // One main database; no ATTACH, SAVEPOINT, VACUUM, page-size change or WAL.
+    // With cache spill disabled, DELETE/EXTRA rollback has one sector header
+    // and at most one original image per original page (page no. + checksum).
+    // Two maximum SQLite sectors reserve header and alignment conservatively.
+    static long admittedPages(long grant,long page)throws IOException{
+        NexusCorpusClient.require(page>=512&&page<=65536&&(page&(page-1))==0,"E_INTEGRITY: invalid SQLite page size");
+        long count=grant>JOURNAL_HEADER_RESERVE?(grant-JOURNAL_HEADER_RESERVE)/(2*page+8):0;
+        NexusCorpusClient.require(count>0,"E_RESOURCE_EXHAUSTED: metadata grant cannot hold a page and rollback image");
+        return count;
+    }
+
+    private static void requireDeleteJournal(SQLiteDatabase database)throws IOException{
+        try(Cursor row=database.rawQuery("PRAGMA journal_mode=DELETE",null)){
+            NexusCorpusClient.require(row.moveToFirst()&&"delete".equalsIgnoreCase(row.getString(0)),
+                "E_UNSUPPORTED: metadata storage requires a single DELETE rollback journal");
+        }
+    }
+
+    private void checkExistingFiles()throws IOException{
+        NexusCorpusClient.require(!sidecar("-wal").exists()&&!sidecar("-shm").exists(),
+            "E_UNSUPPORTED: preserve metadata WAL and recover it before bounded reopening");
+        long main=databaseFile.length(),rollback=journalFile.length();
+        if(main>=20)try(RandomAccessFile header=new RandomAccessFile(databaseFile,"r")){
+            header.seek(18);
+            NexusCorpusClient.require(header.readUnsignedByte()!=2&&header.readUnsignedByte()!=2,
+                "E_UNSUPPORTED: metadata WAL format requires explicit recovery before reopening");
+        }
+        // A hot journal may restore an older, longer image. Admit that
+        // footprint before the platform opens SQLite and performs recovery.
+        if(rollback>=28)try(RandomAccessFile header=new RandomAccessFile(journalFile,"r")){
+            if(header.readLong()==ROLLBACK_MAGIC){
+                header.seek(16);
+                long originalPages=Integer.toUnsignedLong(header.readInt());
+                header.readInt();
+                long originalPage=Integer.toUnsignedLong(header.readInt());
+                NexusCorpusClient.require(originalPage>=512&&originalPage<=65536&&(originalPage&(originalPage-1))==0,
+                    "E_INTEGRITY: invalid metadata rollback page geometry");
+                main=Math.max(main,originalPages*originalPage);
+            }
+        }
+        checkOverlap(main,rollback);
+    }
+
+    private void checkOverlap(long main,long rollback)throws IOException{
+        NexusCorpusClient.require(main<=maximumBytes&&rollback<=maximumBytes-main,
+            "E_RESOURCE_EXHAUSTED: metadata database plus rollback journal exceeds storage grant");
+    }
+
+    private static IOException storageFailure(String operation,Exception error){
+        if(error instanceof SQLiteFullException)return new IOException(
+            "E_RESOURCE_EXHAUSTED: metadata and rollback pager ceiling reached",error);
+        return new IOException(operation,error);
+    }
+
+    private void beginStorageTransaction()throws IOException{
+        // A transaction pins the writable primary connection. Reapply these
+        // connection-local settings to cover Android closing an idle connection.
+        db.beginTransaction();
+        boolean admitted=false;
+        try{
+            db.execSQL("PRAGMA cache_spill=OFF");
+            db.execSQL("PRAGMA temp_store=MEMORY");
+            NexusCorpusClient.require(scalar(db,"PRAGMA cache_spill")==0&&scalar(db,"PRAGMA synchronous")==3
+                &&scalar(db,"PRAGMA temp_store")==2,
+                "E_UNSUPPORTED: bounded metadata pager settings unavailable");
+            long requestedMaximum=maximumPages*pageSize;
+            long actualMaximum=db.setMaximumSize(requestedMaximum);
+            NexusCorpusClient.require(actualMaximum<=requestedMaximum&&databaseFile.length()<=requestedMaximum,
+                "E_RESOURCE_EXHAUSTED: retained metadata leaves insufficient rollback capacity");
+            checkStorage();
+            admitted=true;
+        }finally{if(!admitted)db.endTransaction();}
+    }
+
     private static void createObservedTables(SQLiteDatabase db){
         db.execSQL("CREATE TABLE observed_runs(id TEXT PRIMARY KEY,collection_id TEXT NOT NULL,collection_policy TEXT NOT NULL,authority_epoch TEXT NOT NULL,cursor TEXT,next_ordinal INTEGER NOT NULL DEFAULT 0,enumerated INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE observed_assets(run TEXT NOT NULL,asset TEXT NOT NULL,ordinal INTEGER NOT NULL,source_revision TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,verification TEXT,PRIMARY KEY(run,asset),UNIQUE(run,ordinal),FOREIGN KEY(run) REFERENCES observed_runs(id) ON DELETE CASCADE)");
@@ -87,13 +236,13 @@ public final class NexusCorpusStore implements Closeable {
             validateObservedQuery(observedProgress(inventory),pin,verifiedQuery);
             String snapshot=pin.getString("id"),encoded=NexusCorpusClient.canonical(verifiedQuery);
             retain(pin);
-            db.beginTransaction();try{
+            beginStorageTransaction();try{
                 db.execSQL("INSERT OR IGNORE INTO observed_queries(run,snapshot,query) VALUES(?,?,?)",
                     new Object[]{inventory,snapshot,encoded});
                 validateStoredObservedQuery(inventory,snapshot,observedProgress(inventory),pin);
                 checkStorage();db.setTransactionSuccessful();
             }finally{db.endTransaction();}
-        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_INTEGRITY: exact embedded snapshot query",e);}
+        }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_INTEGRITY: exact embedded snapshot query",e);}
     }
 
     private void validateStoredObservedQuery(String inventory,String snapshot,JSONObject observed,JSONObject pin)throws Exception{
@@ -120,7 +269,7 @@ public final class NexusCorpusStore implements Closeable {
             JSONObject inventory=client.inventoryBegin(collection,"library_read",inventoryKey);
             String id=NexusCorpusClient.nonempty(inventory,"inventoryId");
             NexusCorpusClient.require(collection.equals(inventory.getString("collectionId"))&&"library_read".equals(inventory.getString("purpose")),"E_AUTHORITY: acquired inventory retargeted");
-            db.beginTransaction();try{
+            beginStorageTransaction();try{
                 try(Cursor cursor=db.rawQuery("SELECT collection_id,collection_policy,authority_epoch FROM observed_runs WHERE id=?",new String[]{id})){
                     if(cursor.moveToFirst()){
                         NexusCorpusClient.require(collection.equals(cursor.getString(0))&&policy.equals(cursor.getString(1))&&epoch.equals(cursor.getString(2)),"E_CONFLICT: exact observed inventory scope changed");
@@ -131,7 +280,7 @@ public final class NexusCorpusStore implements Closeable {
                 checkStorage();db.setTransactionSuccessful();
             }finally{db.endTransaction();}
             return observedProgress(id);
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: observed acquisition inventory enrollment",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_PENDING: observed acquisition inventory enrollment",error);}
     }
 
     public synchronized JSONObject observedProgress(String id)throws IOException{
@@ -147,7 +296,7 @@ public final class NexusCorpusStore implements Closeable {
                 .put("enumerated",enumerated).put("counts",counts).put("originalMediaCopied",false)
                 .put("compatibleOriginalsVerified",enumerated&&counts.optLong("unrequested")==0&&counts.optLong("pending")==0&&counts.optLong("failed")==0&&counts.optLong("unavailable")==0)
                 .put("claimsAtomicProviderRevision",false);
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_STORAGE: observed acquisition progress",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_STORAGE: observed acquisition progress",error);}
     }
 
     private static boolean accepts(JSONArray mimes,String mime)throws Exception{
@@ -177,7 +326,7 @@ public final class NexusCorpusStore implements Closeable {
                 JSONObject discoveryFailure=NexusCorpusClient.inventoryDiscoveryFailure(page,assets.length());
                 if(assets.length()==0&&discoveryFailure!=null)return state.put("discoveryFailure",discoveryFailure);
                 if(assets.length()==0&&page.getBoolean("awaitingMore"))return state.put("awaitingMore",true);
-                db.beginTransaction();try{
+                beginStorageTransaction();try{
                     for(int i=0;i<assets.length();i++){
                         JSONObject asset=assets.getJSONObject(i);
                         db.execSQL("INSERT INTO observed_assets(run,asset,ordinal,source_revision,payload,state) VALUES(?,?,?,?,?,?)",
@@ -195,7 +344,7 @@ public final class NexusCorpusStore implements Closeable {
                 if(discoveryFailure!=null)return state.put("discoveryFailure",discoveryFailure);
             }
             return state;
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: embedded inventory retained its last committed metadata page",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_PENDING: embedded inventory retained its last committed metadata page",error);}
     }
 
     /** Starts/polls the real provider worker under a bounded existing caller
@@ -223,12 +372,15 @@ public final class NexusCorpusStore implements Closeable {
                     // Do not skip the original or mark it failed: the provider
                     // allocated no slot. Let a one-row activation poll next.
                     ContentValues frontier=new ContentValues();frontier.put("prefer_pending",1);
-                    NexusCorpusClient.require(db.update("observed_runs",frontier,"id=?",new String[]{id})==1,
-                        "E_CONFLICT: observed verification frontier removed");
+                    beginStorageTransaction();try{
+                        NexusCorpusClient.require(db.update("observed_runs",frontier,"id=?",new String[]{id})==1,
+                            "E_CONFLICT: observed verification frontier removed");
+                        checkStorage();db.setTransactionSuccessful();
+                    }finally{db.endTransaction();}
                 }
             }
             return observedProgress(id).put("verificationQueueFull",queueFull);
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: earlier source verification receipts remain committed",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_PENDING: earlier source verification receipts remain committed",error);}
     }
 
     /** Select both lanes before provider calls so a newly started original
@@ -281,7 +433,7 @@ public final class NexusCorpusStore implements Closeable {
                 NexusCorpusClient.require(c.moveToFirst(),"E_SCOPE: only an explicitly failed observed original may retry");row=new JSONObject(c.getString(0));
             }
             return advanceVerification(client,id,row,"failed",-1);
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: exact observed retry",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_PENDING: exact observed retry",error);}
     }
 
     private JSONObject advanceVerification(NexusCorpusClient client,String inventory,JSONObject observed,String previousState,long ordinal)throws Exception{
@@ -297,7 +449,7 @@ public final class NexusCorpusStore implements Closeable {
             case "PENDING": case "VERIFYING": state="pending";break;
             default: throw new IOException("E_SCHEMA: original verification state");
         }
-        db.beginTransaction();try{
+        beginStorageTransaction();try{
             ContentValues values=new ContentValues();values.put("state",state);values.put("verification",receipt.toString());
             NexusCorpusClient.require(db.update("observed_assets",values,"run=? AND asset=? AND source_revision=? AND state=?",
                 new String[]{inventory,id,source,previousState})==1,"E_CONFLICT: observed verification already advanced");
@@ -346,7 +498,7 @@ public final class NexusCorpusStore implements Closeable {
             NexusCorpusClient.require(observed.getString("authorityEpoch").equals(pin.getString("authorityEpoch"))&&
                 pin.getString("authorityEpoch").equals(client.capabilities().getString("authorityEpoch")),"E_STALE: observed admission source authority changed");
             validateStoredObservedQuery(inventory,snapshotId,observed,pin);
-            db.beginTransaction();try{
+            beginStorageTransaction();try{
                 db.execSQL("INSERT OR IGNORE INTO observed_admissions(run,snapshot,revision,chain) VALUES(?,?,?,?)",new Object[]{inventory,snapshotId,revision,NexusCorpusClient.sha256Text("ASTERION/observed-selection/1")});
                 checkStorage();db.setTransactionSuccessful();
             }finally{db.endTransaction();}
@@ -360,7 +512,7 @@ public final class NexusCorpusStore implements Closeable {
                 if(!progress(snapshotId).getBoolean("assetComplete")){advance(client,snapshotId,pageSize,1,false,cancelled);continue;}
                 String chain=state.getString("digest");
                 long next=first;boolean complete=false;
-                db.beginTransaction();try{
+                beginStorageTransaction();try{
                     try(Cursor rows=db.rawQuery("SELECT ordinal,asset,state FROM observed_assets WHERE run=? AND ordinal>=? ORDER BY ordinal LIMIT ?",new String[]{inventory,Long.toString(first),Integer.toString(pageSize)})){
                         while(rows.moveToNext()){
                             if(cancelled!=null)cancelled.throwIfCanceled();
@@ -388,7 +540,7 @@ public final class NexusCorpusStore implements Closeable {
                 if(complete)return admission(inventory,snapshotId);
             }
             return admission(inventory,snapshotId);
-        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: exact observed acquisition admission remains resumable",e);}
+        }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_PENDING: exact observed acquisition admission remains resumable",e);}
     }
 
     public synchronized JSONObject requireObservedAdmission(NexusCorpusClient client,String inventory,String snapshotId)throws IOException{
@@ -402,7 +554,7 @@ public final class NexusCorpusStore implements Closeable {
                 "E_PENDING: exact observed selection admission not current or incomplete");
             validateStoredObservedQuery(inventory,snapshotId,observed,pin);
             return state;
-        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: observed acquisition admission",e);}
+        }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_PENDING: observed acquisition admission",e);}
     }
 
     public synchronized JSONArray selectedAssets(String inventory,String snapshotId,long first,int limit)throws IOException{
@@ -417,7 +569,7 @@ public final class NexusCorpusStore implements Closeable {
             }
             NexusCorpusClient.require(result.length()==Math.min((long)limit,state.getLong("count")-first),"E_INTEGRITY: incomplete admitted observed selection page");
             return result;
-        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_STORAGE: selected source metadata",e);}
+        }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_STORAGE: selected source metadata",e);}
     }
 
     public synchronized JSONObject reconcileObservedOriginal(String inventory,String id,String snapshotId)throws IOException{
@@ -453,16 +605,25 @@ public final class NexusCorpusStore implements Closeable {
                 "E_STALE: verified source revision differs from observed identity");
             return new JSONObject().put("observed",observed).put("verification",receipt).put("verifiedAsset",actual)
                 .put("snapshotId",snapshotId).put("snapshotRevision",pin.getString("revision")).put("claimsCanonicalTruth",false);
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: exact observed-original promotion to verified snapshot",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_PENDING: exact observed-original promotion to verified snapshot",error);}
     }
 
-    private long scalar(String query){try(Cursor cursor=db.rawQuery(query,null)){if(!cursor.moveToFirst())throw new IllegalStateException("E_INTEGRITY: SQLite page accounting");return cursor.getLong(0);}}
-    private void checkStorage()throws IOException {
-        long pages=scalar("PRAGMA page_count"),page=scalar("PRAGMA page_size");
-        NexusCorpusClient.require(page>0&&pages<=maximumBytes/page,"E_RESOURCE_EXHAUSTED: metadata and cursor storage grant exhausted");
+    private static long scalar(SQLiteDatabase database,String query){
+        try(Cursor cursor=database.rawQuery(query,null)){
+            if(!cursor.moveToFirst())throw new IllegalStateException("E_INTEGRITY: SQLite page accounting");
+            return cursor.getLong(0);
+        }
+    }
+    private void checkStorage()throws IOException{
+        long pages=scalar(db,"PRAGMA page_count"),rollback=journalFile.length();
+        NexusCorpusClient.require(pages>=0&&pages<=maximumPages,
+            "E_RESOURCE_EXHAUSTED: metadata main pager ceiling reached");
+        // page_count includes unflushed growth; file length also sees any
+        // retained old allocation. The commit reserves both potential peaks.
+        checkOverlap(Math.max(pages*pageSize,databaseFile.length()),rollback);
     }
     public synchronized void retain(JSONObject snapshot)throws IOException {
-        try{String id=NexusCorpusClient.nonempty(snapshot,"id");String encoded=snapshot.toString();db.beginTransaction();
+        try{String id=NexusCorpusClient.nonempty(snapshot,"id");String encoded=snapshot.toString();beginStorageTransaction();
             try{try(Cursor cursor=db.rawQuery("SELECT pin FROM snapshots WHERE id=?",new String[]{id})){
                 if(cursor.moveToFirst()){JSONObject prior=new JSONObject(cursor.getString(0));
                     for(String key:new String[]{"revision","taxonomyRevision","queryDigest","canonicalAuthority","authorityEpoch","assetCount"})
@@ -471,12 +632,12 @@ public final class NexusCorpusStore implements Closeable {
                     ContentValues values=new ContentValues();values.put("pin",encoded);db.update("snapshots",values,"id=?",new String[]{id});
                 }else{ContentValues values=new ContentValues();values.put("id",id);values.put("pin",encoded);values.put("query_digest",snapshot.getString("queryDigest"));db.insertOrThrow("snapshots",null,values);}
             }checkStorage();db.setTransactionSuccessful();}finally{db.endTransaction();}
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_STORAGE: retain exact corpus snapshot",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_STORAGE: retain exact corpus snapshot",error);}
     }
     public synchronized JSONObject snapshot(String id)throws IOException {
         try(Cursor cursor=db.rawQuery("SELECT pin FROM snapshots WHERE id=?",new String[]{id})){
             NexusCorpusClient.require(cursor.moveToFirst(),"E_UNAVAILABLE: actual retained corpus snapshot");return new JSONObject(cursor.getString(0));
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_STORAGE: corpus snapshot read",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_STORAGE: corpus snapshot read",error);}
     }
     public synchronized JSONObject progress(String id)throws IOException {
         try(Cursor cursor=db.rawQuery("SELECT asset_cursor,asset_count,asset_complete,taxonomy_cursor,taxonomy_count,taxonomy_complete FROM snapshots WHERE id=?",new String[]{id})){
@@ -486,12 +647,12 @@ public final class NexusCorpusStore implements Closeable {
                 .put("taxonomyCursor",cursor.isNull(3)?JSONObject.NULL:new JSONObject(cursor.getString(3)).get("cursor"))
                 .put("taxonomyCount",cursor.getLong(4)).put("taxonomyComplete",cursor.getInt(5)!=0)
                 .put("canonicalAuthority","external-read-only-snapshot").put("originalMediaCopied",false);
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_STORAGE: corpus cursor read",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_STORAGE: corpus cursor read",error);}
     }
     private synchronized void accept(String id,JSONObject prior,JSONObject page,boolean taxonomy)throws Exception {
         String prefix=taxonomy?"taxonomy":"asset",table=taxonomy?"taxonomy":"assets";
         JSONArray rows=page.getJSONArray(taxonomy?"entries":"assets");long first=page.getLong("first");
-        db.beginTransaction();try{
+        beginStorageTransaction();try{
             JSONObject current=progress(id);NexusCorpusClient.require(current.getLong(prefix+"Count")==prior.getLong(prefix+"Count")&&
                 NexusCorpusClient.canonical(current.get(prefix+"Cursor")).equals(NexusCorpusClient.canonical(prior.get(prefix+"Cursor")))&&
                 !current.getBoolean(prefix+"Complete")&&first==current.getLong(prefix+"Count"),"E_CONFLICT: another corpus worker advanced this cursor");
@@ -520,18 +681,18 @@ public final class NexusCorpusStore implements Closeable {
                 JSONObject page=taxonomy?client.taxonomy(pin,state.get(prefix+"Cursor"),pageSize):client.page(pin,state.get(prefix+"Cursor"),pageSize);
                 accept(id,state,page,taxonomy);
             }return progress(id);
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: enumeration paused at its last committed exact page",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_PENDING: enumeration paused at its last committed exact page",error);}
     }
     public synchronized JSONObject asset(String snapshot,String id)throws IOException {
         try(Cursor cursor=db.rawQuery("SELECT payload FROM assets WHERE snapshot=? AND id=?",new String[]{snapshot,id})){
             NexusCorpusClient.require(cursor.moveToFirst(),"E_UNAVAILABLE: exact snapshot asset");return new JSONObject(cursor.getString(0));
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_STORAGE: snapshot asset",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_STORAGE: snapshot asset",error);}
     }
     public synchronized JSONArray assets(String snapshot,long first,int limit)throws IOException {
         NexusCorpusClient.require(first>=0&&limit>0,"E_RESOURCE: bounded metadata page");JSONArray rows=new JSONArray();
         try(Cursor cursor=db.rawQuery("SELECT payload FROM assets WHERE snapshot=? AND ordinal>=? ORDER BY ordinal LIMIT ?",new String[]{snapshot,Long.toString(first),Integer.toString(limit)})){
             while(cursor.moveToNext())rows.put(new JSONObject(cursor.getString(0)));return rows;
-        }catch(Exception error){throw new IOException("E_STORAGE: indexed source metadata page",error);}
+        }catch(Exception error){throw storageFailure("E_STORAGE: indexed source metadata page",error);}
     }
     public synchronized JSONObject taxonomy(String snapshot,long first,int limit)throws IOException {
         try{NexusCorpusClient.require(first>=0&&limit>0&&progress(snapshot).getBoolean("taxonomyComplete"),"E_PENDING: canonical replica must be completely enumerated before use");
@@ -545,13 +706,13 @@ public final class NexusCorpusStore implements Closeable {
                 header.put("taxonomySemantics",header.getJSONObject("taxonomy"));header.remove("taxonomy");
             }
             return header.put("entries",rows).put("first",first).put("snapshot",snapshot(snapshot)).put("localAllocationAllowed",false).put("localCanonicalEditsAllowed",false);
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_STORAGE: complete canonical mirror page",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_STORAGE: complete canonical mirror page",error);}
     }
     /** Freeze before the first remote effect. Retrying always sends exactly
      * the same operation bytes; crashes cannot allocate a second CH/SE ID. */
     public synchronized JSONObject mutate(NexusCorpusClient client,JSONObject mutation)throws IOException {
         try{NexusCorpusClient.require(!client.isEmbedded(),"E_AUTHORITY: embedded canonical writes belong to native K07");NexusCorpusClient.validateMutation(mutation);String id=mutation.getString("idempotencyKey"),digest=NexusCorpusClient.sha256(mutation);boolean retry=false;
-            db.beginTransaction();try{try(Cursor cursor=db.rawQuery("SELECT digest,state,response FROM mutations WHERE id=?",new String[]{id})){
+            beginStorageTransaction();try{try(Cursor cursor=db.rawQuery("SELECT digest,state,response FROM mutations WHERE id=?",new String[]{id})){
                 if(cursor.moveToFirst()){NexusCorpusClient.require(digest.equals(cursor.getString(0)),"E_CONFLICT: canonical idempotency key already binds different effects");
                     if(!cursor.isNull(2)&&!"pending".equals(cursor.getString(1)))return new JSONObject(cursor.getString(2));retry=true;
                 }else{ContentValues value=new ContentValues();value.put("id",id);value.put("digest",digest);value.put("request",mutation.toString());value.put("state","pending");db.insertOrThrow("mutations",null,value);}
@@ -560,10 +721,10 @@ public final class NexusCorpusStore implements Closeable {
             // The partner's pending state means no decision yet; replay is
             // safe only under its advertised exact idempotency contract.
             if(retry&&"pending".equals(response.getString("state")))response=client.canonical(mutation);
-            db.beginTransaction();try{ContentValues value=new ContentValues();value.put("state",response.getString("state"));value.put("response",response.toString());
+            beginStorageTransaction();try{ContentValues value=new ContentValues();value.put("state",response.getString("state"));value.put("response",response.toString());
                 NexusCorpusClient.require(db.update("mutations",value,"id=? AND digest=?",new String[]{id,digest})==1,"E_INTEGRITY: canonical outbox changed");checkStorage();db.setTransactionSuccessful();
             }finally{db.endTransaction();}return response;
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: canonical outbox retained for exact idempotent recovery",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_PENDING: canonical outbox retained for exact idempotent recovery",error);}
     }
     /** Execute the existing file-owned native preparation mechanism on exact
      * provider bytes. The cached observation is recipe/revision/source pinned;
@@ -588,13 +749,18 @@ public final class NexusCorpusStore implements Closeable {
                 JSONObject result=new JSONObject().put("schema","asterion.nexus-prepared-observation/1").put("asset",asset).put("recipeDigest",recipe)
                     .put("producerRevision",executableRevision).put("operation",operation).put("observation",observed).put("execution",output.getJSONObject("receipt"))
                     .put("originalReceipt",original.receipt).put("claimsCanonicalTruth",false).put("inputLifetime","released-after-preparation");
-                db.beginTransaction();try{ContentValues value=new ContentValues();value.put("snapshot",snapshotId);value.put("asset",assetId);value.put("recipe",recipe);
+                beginStorageTransaction();try{ContentValues value=new ContentValues();value.put("snapshot",snapshotId);value.put("asset",assetId);value.put("recipe",recipe);
                     value.put("source_revision",asset.getString("assetRevision"));value.put("observation",result.toString());db.insertOrThrow("prepared",null,value);checkStorage();db.setTransactionSuccessful();
                 }finally{db.endTransaction();}return result;
             }
-        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_EVIDENCE: exact native corpus preparation incomplete",error);}
+        }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_EVIDENCE: exact native corpus preparation incomplete",error);}
         finally{if(input!=null)try{file.request(new JSONObject().put("method","nativeReleaseInput").put("namespace",input.getString("namespace")).put("revision",input.getString("revision")).toString());}
             catch(Exception release){/* The session still owns the bounded temporary file; close releases it. No original library bytes are affected. */}}
     }
-    @Override public synchronized void close(){helper.close();}
+    @Override public synchronized void close()throws IOException{
+        if(closed)return;
+        db.close(); // keep ownership if the platform could not close the DB
+        closed=true;
+        try{ownership.close();}finally{releasePath();}
+    }
 }

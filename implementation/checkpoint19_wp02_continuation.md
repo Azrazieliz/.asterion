@@ -171,3 +171,7 @@ Ordinary live viewer callers now pre-admit header inspection and exact decode ta
 ## ASRC-010: failed symbolic copies and scope work
 
 Live-memory rejection does not charge a reserve that never occurred; admitted copy work is settled even when a nested operation, rewrite, final encoder or cancellation returns an error. Observed work is not double-debited. A future fixture covers three admitted units followed by a denied copy and cancellation.
+
+## ASRC-010/011: owned Android metadata rollback storage
+
+The Asterion-owned Android metadata database uses an exact file lease, checks existing recovery files before opening, sets a pager cap before schema initialization and writes, and admits compatible DELETE/no-spill rollback storage together with the main file and journal. Durable journal unlink uses synchronous EXTRA. Future storage/reopen/concurrent ownership fixtures remain unexecuted. Android VFS filesystem blocks/opaque temporary memory and foreign non-cooperating writers are outside this logical store grant.
