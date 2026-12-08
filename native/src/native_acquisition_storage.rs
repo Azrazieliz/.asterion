@@ -22,7 +22,7 @@ struct Grants{reads:Arc<operative::ReadMeter>,output:u64}
 pub(super) struct Storage{
     root:PathBuf,maximum:u64,used:AtomicU64,written:AtomicU64,
     metadata:AtomicU64,metadata_limit:AtomicU64,
-    references:Mutex<BTreeMap<String,Value>>,grants:Mutex<Option<Grants>>,result:Mutex<Option<String>>,
+    references:Mutex<BTreeMap<String,Value>>,pinned:BTreeSet<String>,created:Mutex<BTreeSet<String>>,grants:Mutex<Option<Grants>>,result:Mutex<Option<String>>,
 }
 impl Storage{
     /// The caller holds the existing learning-work exclusive lock throughout
@@ -46,7 +46,8 @@ impl Storage{
             }
         }
         let mut metadata=8192u64;for(key,value)in &references{metadata=metadata.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?+key.len()as u64+512).ok_or("E_LIMIT: actual acquisition span index")?;}
-        Ok(Self{root:root.into(),maximum,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),grants:Mutex::new(None),result:Mutex::new(None)})
+        let pinned=references.keys().cloned().collect();
+        Ok(Self{root:root.into(),maximum,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),pinned,created:Mutex::new(BTreeSet::new()),grants:Mutex::new(None),result:Mutex::new(None)})
     }
     pub(super) fn admit_metadata(&self,maximum:u64)->Result<()> {
         if self.metadata.load(Ordering::Acquire)>maximum||self.metadata_limit.compare_exchange(0,maximum,Ordering::AcqRel,Ordering::Acquire).is_err(){
@@ -106,7 +107,8 @@ impl Storage{
         self.written.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|*n<=maximum)).map_err(|_|"E_RESOURCE_EXHAUSTED: actual retained acquisition output grant")?;
         self.used.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|n.checked_add(bytes).is_some_and(|peak|peak<=self.maximum)))
             .map_err(|_|"E_RESOURCE_EXHAUSTED: immutable acquisition spans and staging storage")?;
-        operative::durable::create_immutable(&path,raw)?;Ok(reference)
+        operative::durable::create_immutable(&path,raw)?;
+        self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.insert(sha);Ok(reference)
     }
     fn save(&self,count:usize,width:usize,shape:&[usize],dtype:&str,b:&mut NumericBudget,c:&AtomicBool,mut element:impl FnMut(usize,&mut Vec<u8>)->Result<()>)->Result<Value>{
         if extent(shape)?!=count||shape.contains(&0)||shape.len()>16{return Err("E_TYPE: exact native acquisition tensor extent".into());}
@@ -160,6 +162,57 @@ impl Storage{
         Ok((json!({"dtype":if dtype=="f32le"{"<f4"}else{dtype},"shape":shape,"bytes":expected,"sha256":sha,"chunks":chunks}),emitted))
     }
 }
+
+/// Sequential cursor: verify each span and the complete record digest, even
+/// when the consumer takes sub-span batches. Never expose a mutable file view.
+struct Cursor<'a>{storage:&'a Storage,record:&'a Value,spans:&'a [Value],index:usize,offset:usize,buffer:Vec<u8>,full:Sha256,read:u64,expected:u64,width:usize}
+impl<'a> Cursor<'a>{
+    fn new(storage:&'a Storage,record:&'a Value,shape:&[usize],width:usize,dtype:&str)->Result<Self>{
+        if record["dtype"]!=dtype||integers(&record["shape"])?!=shape{return Err("E_INTEGRITY: streamed optimizer representation".into());}
+        let expected=(extent(shape)? as u64).checked_mul(width as u64).ok_or("E_LIMIT: streamed optimizer extent")?;
+        let spans=record["nativeSpans"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: streamed optimizer spans")?;
+        if expected==0||record["bytes"].as_u64()!=Some(expected){return Err("E_INTEGRITY: streamed optimizer coverage".into());}
+        let mut total=0u64;for span in spans{let n=size(span)?;if n>1<<20||n%width as u64!=0{return Err("E_INTEGRITY: bounded aligned checkpoint span".into());}total=total.checked_add(n).ok_or("E_LIMIT: optimizer spans")?;}
+        if total!=expected{return Err("E_INTEGRITY: streamed optimizer total extent".into());}
+        Ok(Self{storage,record,spans,index:0,offset:0,buffer:Vec::new(),full:Sha256::new(),read:0,expected,width})
+    }
+    fn take(&mut self,n:usize,b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<u8>>{
+        let bytes=n.checked_mul(self.width).ok_or("E_LIMIT: optimizer slice")?;let mut out=Vec::with_capacity(bytes);
+        while out.len()<bytes{
+            if self.offset==self.buffer.len(){
+                self.buffer.clear();self.offset=0;
+                let span=self.spans.get(self.index).ok_or("E_INTEGRITY: streamed optimizer truncation")?;
+                self.storage.read_span(span,b,c,|v|{self.buffer.extend_from_slice(v);Ok(())})?;
+                self.index+=1;
+            }
+            let n=(bytes-out.len()).min(self.buffer.len()-self.offset);let part=&self.buffer[self.offset..self.offset+n];
+            self.full.update(part);out.extend_from_slice(part);self.offset+=n;self.read=self.read.checked_add(n as u64).ok_or("E_LIMIT: optimizer cursor")?;
+        }Ok(out)
+    }
+    fn finish(self)->Result<()>{
+        if self.read!=self.expected||self.index!=self.spans.len()||self.offset!=self.buffer.len()||format!("{:x}",self.full.finalize())!=operative::field(self.record,"sha256")?{return Err("E_INTEGRITY: streamed optimizer full digest".into());}Ok(())
+    }
+}
+struct Builder{spans:Vec<Value>,full:Sha256,bytes:u64}
+impl Builder{
+    fn new()->Self{Self{spans:Vec::new(),full:Sha256::new(),bytes:0}}
+    fn push(&mut self,store:&Storage,raw:&[u8],b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        if raw.is_empty()||raw.len()>1<<20{return Err("E_LIMIT: optimizer output span".into());}
+        b.reserve(2048)?;self.full.update(raw);self.bytes=self.bytes.checked_add(raw.len()as u64).ok_or("E_LIMIT: optimizer output extent")?;
+        self.spans.push(store.save_span(raw,b,c)?);Ok(())
+    }
+    fn finish(self,shape:&[usize],dtype:&str)->Value{json!({"dtype":dtype,"shape":shape,"bytes":self.bytes,"sha256":format!("{:x}",self.full.finalize()),"nativeSpans":self.spans})}
+}
+impl Drop for Storage{
+    fn drop(&mut self){
+        // A failed private invocation never authorized a new generation.
+        // Old signed input spans and pre-existing files are never removed.
+        if self.result.get_mut().map(|v|v.is_none()).unwrap_or(false){
+            if let Ok(created)=self.created.get_mut(){for sha in created{let _=std::fs::remove_file(self.root.join(format!("acquisition-span-{sha}")));}}
+        }
+    }
+}
+
 impl CheckpointStorage for Storage{
     fn save_f32(&self,tensor:&Tensor,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{self.save(tensor.values.len(),4,&tensor.shape,"f32le",b,c,|i,raw|{
         if !tensor.values[i].is_finite(){return Err("E_NUMERIC: finite actual acquired parameter required".into());}raw.extend_from_slice(&tensor.values[i].to_le_bytes());Ok(())})}
@@ -173,6 +226,80 @@ impl CheckpointStorage for Storage{
     fn load_f64(&self,record:&Value,shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<f64>>{
         let mut values=Vec::new();values.try_reserve_exact(extent(shape)?)?;
         self.read(record,8,shape,"f64le",b,c,|word|{let value=f64::from_le_bytes(word.try_into()?);if !value.is_finite(){return Err("E_NUMERIC: retained native optimizer".into());}values.push(value);Ok(())})?;Ok(values)
+    }
+    fn zero_f64(&self,shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        self.save(extent(shape)?,8,shape,"f64le",b,c,|_,raw|{raw.extend_from_slice(&0.0f64.to_le_bytes());Ok(())})
+    }
+    fn accumulate_squares(&self,record:&Value,sum:&mut f64,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        let shape=integers(&record["shape"])?;
+        self.read(record,8,&shape,"f64le",b,c,|word|{
+            let x=f64::from_le_bytes(word.try_into()?);*sum+=x*x;
+            if !sum.is_finite(){return Err("E_NUMERIC: exact streamed gradient norm overflow".into());}Ok(())
+        })
+    }
+    fn update_adamw(&self,row:&Value,gradient:&Value,coefficients:[f64;9],b:&mut NumericBudget,c:&AtomicBool)->Result<[Value;3]>{
+        let shape=integers(&row["tensor"]["shape"])?;let n=extent(&shape)?;
+        const BLOCK:usize=65536;
+        // Fixed block geometry across interruptions. Four authenticated span
+        // cursors, scalar vectors and output encoding coexist, never all slots.
+        b.reserve((4<<20)+(BLOCK as u64)*64+8192)?;
+        let mut w=Cursor::new(self,&row["tensor"],&shape,4,"f32le")?;
+        let mut m=Cursor::new(self,&row["first"],&shape,8,"f64le")?;
+        let mut v=Cursor::new(self,&row["second"],&shape,8,"f64le")?;
+        let mut g=Cursor::new(self,gradient,&shape,8,"f64le")?;
+        let mut out=[Builder::new(),Builder::new(),Builder::new()];
+        let [rate,decay,beta1,beta2,epsilon,_,scale,c1,c2]=coefficients;
+        for start in (0..n).step_by(BLOCK){
+            let count=(n-start).min(BLOCK);b.charge(count as u64,c)?;
+            let mut weight=w.take(count,b,c)?.chunks_exact(4).map(|x|f32::from_le_bytes(x.try_into().expect("f32 span word"))).collect::<Vec<_>>();
+            let decode=|raw:Vec<u8>|raw.chunks_exact(8).map(|x|f64::from_le_bytes(x.try_into().expect("f64 span word"))).collect::<Vec<_>>();
+            let mut first=decode(m.take(count,b,c)?);let mut second=decode(v.take(count,b,c)?);let grad=decode(g.take(count,b,c)?);
+            if weight.iter().any(|x|!x.is_finite())||first.iter().chain(&second).chain(&grad).any(|x|!x.is_finite())||second.iter().any(|x|*x<0.0){return Err("E_INTEGRITY: actual optimizer slot values".into());}
+            // Only an explicitly admitted numerical policy may use the GPU.
+            // This block is independently checked under the existing route
+            // qualification machinery; exact f64 reference is the fallback.
+            let accelerated=crate::native_acceleration::adamw(&mut weight,&mut first,&mut second,&grad,coefficients,b,c)?;
+            if !accelerated{
+                let started=std::time::Instant::now();
+                for i in 0..count{if i%16384==0{b.charge(1,c)?;}let g=grad[i]*scale;
+                    first[i]=beta1*first[i]+(1.0-beta1)*g;
+                    second[i]=beta2*second[i]+(1.0-beta2)*g*g;
+                    weight[i]=(weight[i]as f64*(1.0-rate*decay)-rate*(first[i]/c1)/(libm::sqrt(second[i]/c2)+epsilon))as f32;
+                }
+                b.acceleration.record_reference("adamw","update",started.elapsed().as_nanos().min(u64::MAX as u128)as u64,count as u64*32);
+            }
+            b.charge(count as u64*32,c)?;
+            if weight.iter().any(|x|!x.is_finite())||first.iter().chain(&second).any(|x|!x.is_finite())||second.iter().any(|x|*x<0.0){return Err("E_NUMERIC: actual streamed parameter update".into());}
+            let raw=weight.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();out[0].push(self,&raw,b,c)?;drop(raw);
+            let raw=first.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();out[1].push(self,&raw,b,c)?;drop(raw);
+            let raw=second.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();out[2].push(self,&raw,b,c)?;
+        }
+        w.finish()?;m.finish()?;v.finish()?;g.finish()?;
+        let [w,m,v]=out;Ok([w.finish(&shape,"f32le"),m.finish(&shape,"f64le"),v.finish(&shape,"f64le")])
+    }
+    fn retain_live(&self,records:&[&Value],b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        b.with_live_scope(|b|{
+            let mut keep=BTreeSet::<String>::new();
+            for record in records{
+                for span in record["nativeSpans"].as_array().ok_or("E_INTEGRITY: actual live record spans")?{
+                    b.charge(1,c)?;self.authorize(span)?;let key=operative::field(span,"sha256")?;
+                    if !keep.contains(key){b.reserve(256)?;keep.insert(key.to_owned());}
+                }
+            }
+            let mut refs=self.references.lock().map_err(|_|"E_INTERNAL: private scratch references")?;
+            let mut created=self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?;
+            let dead=refs.keys().filter(|key|!self.pinned.contains(*key)&&!keep.contains(*key)).cloned().collect::<Vec<_>>();
+            b.reserve((dead.len()as u64).checked_mul(128).ok_or("E_LIMIT: scratch reclamation index")?)?;
+            for key in dead{
+                b.charge(1,c)?;let reference=refs.get(&key).ok_or("E_INVARIANT: scratch span")?;
+                if created.contains(&key){
+                    let path=span_path(&self.root,reference)?;
+                    std::fs::remove_file(path)?;self.used.fetch_sub(size(reference)?,Ordering::AcqRel);created.remove(&key);
+                }
+                let extra=crate::native_program::value_bytes(reference,b.max_bytes,0)?.checked_add(key.len()as u64+512).ok_or("E_LIMIT: span index reclamation")?;
+                refs.remove(&key);self.metadata.fetch_sub(extra,Ordering::AcqRel);
+            }Ok(())
+        })
     }
     fn observed_result(&self,result:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
         let memory=crate::native_program::value_bytes(result,b.max_bytes,0)?;b.reserve(memory.checked_mul(4).ok_or("E_LIMIT: numerical acquisition result fingerprint")?)?;

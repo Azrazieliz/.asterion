@@ -7,6 +7,8 @@ use crate::{owned_inference::{self as forward,Tensor,ParameterSource,Budget,exte
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 use sha2::{Digest as HashDigest,Sha256};
+#[path="owned_training_streamed.rs"]
+mod streamed;
 
 /// A host capability bound to one private acquisition checkpoint directory.
 /// Implementations must meter actual streaming I/O, verify complete immutable
@@ -17,6 +19,12 @@ pub trait CheckpointStorage{
     fn load_f32(&self,record:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>;
     fn load_f64(&self,record:&Value,shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>;
     fn observed_result(&self,result:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>;
+    fn zero_f64(&self,shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>;
+    fn accumulate_squares(&self,record:&Value,sum:&mut f64,b:&mut Budget,c:&AtomicBool)->Result<()>;
+    fn update_adamw(&self,row:&Value,gradient:&Value,coefficients:[f64;9],b:&mut Budget,c:&AtomicBool)->Result<[Value;3]>;
+    /// Keep the signed input generation and explicitly live private records.
+    /// The capability may reclaim only scratch spans it created itself.
+    fn retain_live(&self,records:&[&Value],b:&mut Budget,c:&AtomicBool)->Result<()>;
 }
 
 /// A bounded admitted window of a larger immutable corpus. The host resolves
@@ -274,7 +282,8 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
         if start>=steps{return Err("E_STALE: acquisition checkpoint already exhausted its exact recipe".into());}
         let end=start.saturating_add(call_steps).min(steps);
         let mut parameters=BTreeMap::new();
-        for name in &needed{
+        let mut disk=if let Some(store)=storage{Some(streamed::Parameters::open(store,&needed,&trainable,declarations,checkpoint,&recipe["seed"],source,parse,b,c)?)}else{None};
+        if disk.is_none(){for name in &needed{
             let descriptor=declarations.get(name).ok_or("E_INCOMPLETE: actual selected parameter descriptor")?;
             b.charge(1,c)?;let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;
             let active=trainable.contains(name);b.reserve(bytes(n,if active{20}else{4})?.checked_add(2048).ok_or("E_LIMIT: parameters and optimizer residency")?)?;
@@ -294,7 +303,7 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
             if acquisition["updates"].as_u64().is_none()||!acquisition["evidence"].is_array()||!acquisition["objectives"].is_array(){return Err("E_INTEGRITY: actual parameter acquisition lineage".into());}
             b.reserve(crate::native_program::value_bytes(&acquisition,b.max_bytes,0)?)?;
             parameters.insert(name.clone(),Parameter{tensor,first,second,step,acquisition});
-        }
+        }}
         if !checkpoint.is_null()&&checkpoint["parameters"].as_object().is_none_or(|rows|rows.len()!=trainable.len()){
             return Err("E_INTEGRITY: exact continued parameter identity set".into());
         }
@@ -341,6 +350,10 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
             let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;
             let sample=if let Some(bank)=batch{bank.rows.get(&(name.to_owned(),ordinal)).ok_or("E_PENDING: the exact next immutable corpus sample is not admitted in this bounded window")?}
                 else{&samples[rows[usize::try_from(ordinal)?]]};
+            if let Some(disk)=disk.as_mut(){
+                last=disk.step(graph,stage,sample,step,ordinal,&trainable,declarations,source,parse,[rate,decay,beta1,beta2,epsilon,clipping],&mut changed,b,c)?;
+                cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);continue;
+            }
             let frame=b.live_bytes;let mut retained_growth=0u64;
             let result=(||->Result<Value>{
                 let mut data=BTreeMap::new();for(input,location)in stage["inputs"].as_object().ok_or("E_MODEL: stage input bindings")?{
@@ -402,9 +415,9 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
             })();b.live_bytes=frame;b.reserve(retained_growth)?;last=result?;cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);
         }
         let complete=end==steps;
-        if complete&&trainable.iter().any(|name|parameters[name].step==0){return Err("E_INCOMPLETE: declared acquisition never updated every selected parameter".into());}
-        if complete{changed=parameters.iter().filter(|(name,parameter)|trainable.contains(*name)&&parameter.step>0).map(|(name,_)|name.clone()).collect();}
-        let mut saved=serde_json::Map::new();
+        if complete&&trainable.iter().any(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)==0}else{parameters[name].step==0}){return Err("E_INCOMPLETE: declared acquisition never updated every selected parameter".into());}
+        if complete{changed=trainable.iter().filter(|name|if let Some(disk)=disk.as_ref(){disk.step_count(name)>0}else{parameters[*name].step>0}).cloned().collect();}
+        let mut saved=if let Some(disk)=disk.take(){disk.into_rows()}else{serde_json::Map::new()};
         for(name,parameter)in &parameters{
             if !trainable.contains(name){continue;}
             let tensor=if let Some(storage)=storage{storage.save_f32(&parameter.tensor,b,c)?}else{tensor_record(&parameter.tensor,b,c)?};
@@ -421,7 +434,8 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
         checkpoint["parameters"]=Value::Object(saved);
         let mut output=json!({"sourceRevision":inputs["revision"],"canonicalWrite":false,"acquisitionPerformed":end>start,"complete":complete,
             "changedParameters":changed,"last":last,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false,
-            "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt()});
+            "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
+            "residency":if storage.is_some(){"immutable-spill-single-node-f64-adjoint-streamed-adamw-v1"}else{"bounded-in-memory-reference"}});
         output["checkpoint"]=checkpoint;
         if let Some(storage)=storage{storage.observed_result(&output,b,c)?;}Ok(output)
     })();b.live_bytes=baseline;outcome
