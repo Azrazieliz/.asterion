@@ -1590,6 +1590,15 @@ def compile_methodology_integration(methodology):
         channel_rows.append(Merge(R(id=C(identity), path=C(path), scope=C(authority),
             minimumEffect=C(channel_effect), minimumMixedInteraction=C(channel_mixed_effect)),
             Call(spectrum_name, I("/requiredConcepts"), measurements, C(channel_effect), C(channel_mixed_effect))))
+    # Discover native fields outside the pre-authored measurement channels.
+    # This is an examination of actual interventions, not a new taxonomy,
+    # scoring rule, or authorization to change the Methodology.
+    variable_page = integration.get("variableDiscoveryPageSize", 128)
+    if type(variable_page) is not int or variable_page < 1:
+        fail("invalid_variable_discovery_page", "Native variable search needs a positive bounded page")
+    variable_discovery = {"op": "intervention.discover", "rows": V("rows"),
+        "concepts": I("/requiredConcepts"), "declared": C([path for _, path, _, _, _ in channels]),
+        "policy": R(maximumPaths=C(variable_page), after=C(None))}
     all_masks = Fold(Filter(V("spectra"), G(V("item"), "/allObserved")), C([]),
         Concat(V("acc"), G(V("item"), "/coupledMasks")))
     # Significant hyperedges from complete independently scoped channels give
@@ -1645,7 +1654,7 @@ def compile_methodology_integration(methodology):
           effects=V("effects"), mixedInteraction=V("mixed"), jointWitness=V("joint"), interactionSpectrum=V("spectrum"), counterfactuals=V("rows"),
           incompleteCounterfactuals=Filter(V("rows"), {"op": "not", "value": Either(observed, G(V("row"), "/scopedInfeasibility"))}, "row"),
           allSubsetsResolved=V("complete"), counterfactualIntegrity=C(True), properSubsetExclusions=V("exclusions"),
-          independentArtisticEvaluation=C("required")))
+          variableDiscovery=variable_discovery, independentArtisticEvaluation=C("required")))
     return Program(Require(Both(Q("gt", Len(I("/requiredConcepts")), C(0)), Q("lt", Len(I("/requiredConcepts")), C(64))),
         L([("rows", rows), ("count", Z("shl", C(1), Len(I("/requiredConcepts"))))], Require(integrity, body,
             "complete-same-seed-ordered-native-intervention-lattice")), "finite-nonempty-native-intervention-domain"), functions)
@@ -1724,7 +1733,8 @@ def compile_methodology_production(methodology, operation_ids, namespace=None):
         ("proposal", T(G(V("reproduction"), "/available"), G(V("reproduction"), "/native"), G(V("candidate"), "/native"))),
         ("child", Call("methodology.candidate", G(V("candidate"), "/bindings"), G(V("candidate"), "/index"), V("controls"),
             Z("add", V("repair"), C(1)), V("proposal"),
-            R(population=V("population"), failures=V("failures"), archiveReproduction=V("reproduction")))),
+            R(population=V("population"), failures=V("failures"), archiveReproduction=V("reproduction"),
+                observedVariableFrontier=G(V("candidate"), "/integrationEvidence/variableDiscovery", C(None))))),
         ("child", Merge(V("child"), R(reproduction=V("reproduction")))),
         ("archive", archive("observe", G(V("allocation"), "/archive"), V("child"), I("/context")))],
         R(archive=V("archive"), population=Concat(G(V("generation"), "/population"), List(V("child")))))
@@ -3850,7 +3860,7 @@ class KnowledgeProvider:
         if not assembly.has_operation("methodology.integration"):
             assembly.program("methodology.integration", compile_methodology_integration(method), ordinary_contract("methodology", "integration", ["native", "counterfactuals", "requiredConcepts"],
                 ["valid", "effects", "mixedInteraction", "jointWitness", "interactionSpectrum", "counterfactuals", "incompleteCounterfactuals", "allSubsetsResolved",
-                    "counterfactualIntegrity", "properSubsetExclusions", "independentArtisticEvaluation"]))
+                    "counterfactualIntegrity", "properSubsetExclusions", "variableDiscovery", "independentArtisticEvaluation"]))
         assembly.program("methodology.population", compile_methodology_population(method), ordinary_contract("methodology", "population", ["candidates", "requested"],
             ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"]))
         operation_ids = {name: assembly.operation(name) for name in ("methodology.construct", "methodology.literal", "methodology.controls", "methodology.select",
