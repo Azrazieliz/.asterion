@@ -1143,6 +1143,8 @@ def d26_learned_visual_trial(action_object, *, knowledge, instruction, seed, ext
         fail("D26 requires actual independent learned-body, parameter and optional-cache digests")
     prefix = [{"id": "owned-" + role, "kind": "closure", "file": role}
               for role in ("visual", "visual-original", "character", "style")]
+    prefix.append({"id": "flow-coordinate", "kind": "flowTrainingCoordinate", "file": "visual",
+                   "target": .8, "noise": -.2, "time": .25})
     prefix.extend({"id": key, "kind": "closureVariant", "file": role, "variant": key, "omittedDigest": value,
                    **({"executionFileRole": "visual"} if key == "missing-cache" else {})}
                   for key, role, value in omissions)
@@ -1196,3 +1198,11 @@ def d26_visual_instruments(*, extent, regions, export_policy, max_input_bytes, m
         *[eq("/regions/" + name(key).replace("~", "~0").replace("/", "~1") + "/paletteCriterionMet", True)
           for key in regions]], **args))
     return result
+
+
+def d26_worked_instruments(*, export_policy, max_input_bytes, maximum_elements, maximum_checks):
+    """Compare the actual shared training arithmetic with the independent rational reference."""
+    return compile_worked_fixture("D26",
+        selectors={"flow_training_coordinate_velocity": result_path("flow-coordinate", "/values")},
+        tolerances={"flow_training_coordinate_velocity": 1e-12}, export_policy=export_policy,
+        max_input_bytes=max_input_bytes, maximum_elements=maximum_elements, maximum_checks=maximum_checks)["independent_measurements"]

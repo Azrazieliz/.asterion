@@ -2,7 +2,6 @@
 from copy import deepcopy
 from fractions import Fraction
 from pathlib import Path
-from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import Mock
@@ -160,6 +159,7 @@ class FrozenVisualRecipes(unittest.TestCase):
         self.assertEqual(steps["missing-cache"]["executionFileRole"], "visual")
         self.assertEqual(steps["start"]["file"], "visual")
         self.assertIn("visual-original", exp["immutableReceivers"])
+        self.assertEqual(steps["flow-coordinate"]["kind"], "flowTrainingCoordinate")
         self.assertEqual(steps["missing-style-body"]["omittedDigest"], "b" * 64)
 
 
@@ -234,7 +234,7 @@ class PublicationRecovery(unittest.TestCase):
 
 class ActualTrainingCoordinate(unittest.TestCase):
     def test_d26_actual_training_helper_matches_independent_rational_reference(self):
-        from asterion.owned.training import flow_training_coordinates
+        from asterion.owned.flow_objective import flow_training_coordinates
         state, velocity = flow_training_coordinates(Fraction(4, 5), Fraction(-1, 5), Fraction(1, 4))
         self.assertEqual(state, Fraction(1, 20))
         self.assertEqual(velocity, Fraction(1, 1))

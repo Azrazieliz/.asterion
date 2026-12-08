@@ -707,7 +707,7 @@ class NativeExperimentSession:
         # and clip policies; its independently observed preparation prefix
         # is retained before the native journal admits that task.
         for step in steps[:position]:
-            if step.get("kind", "request") in {"closure", "closureVariant"}:
+            if step.get("kind", "request") in {"closure", "closureVariant", "flowTrainingCoordinate"}:
                 continue
             method = step.get("request", {}).get("method")
             if step.get("kind", "request") != "request" or method not in INSPECTION | {"nativeImport", "clipAttach", "clipDetach"}:
@@ -1145,6 +1145,21 @@ class NativeExperimentSession:
                     elif kind == "closure":
                         result = self.closure_observation(role, include_replay=step.get("includeReplay", False))
                         observation = {"operation": "independent_closure_read", "implementation": "asterion.independent-python-reader/1"}
+                    elif kind == "flowTrainingCoordinate":
+                        # D26 observes the actual shared training objective
+                        # arithmetic, not a second implementation or training.
+                        from .flow_objective import flow_training_coordinates
+                        if set(step) != {"id", "kind", "file", "target", "noise", "time"} or self.files[role].profile not in {"E01", "E02"}:
+                            fail("invalid_experiment", "Flow coordinate observation requires the allocated visual closure and scalar operands")
+                        operands = [step["target"], step["noise"], step["time"]]
+                        if any(type(value) not in (int, float) or not math.isfinite(value) for value in operands) or not 0 <= operands[2] <= 1:
+                            fail("invalid_experiment", "Flow objective scalar operands must be finite and time bounded")
+                        self.budget.charge(work=16)
+                        state, velocity = flow_training_coordinates(*operands)
+                        if not math.isfinite(state) or not math.isfinite(velocity):
+                            fail("invalid_observation", "Actual objective arithmetic is nonfinite")
+                        result = {"values": [state, velocity], "operands": operands, "trainingExecuted": False}
+                        observation = {"operation": "actual_shared_flow_training_coordinate", "trainingExecuted": False}
                     elif kind == "closureVariant":
                         fields = {"id", "kind", "file", "variant", "omittedDigest"}
                         if set(step) not in (fields, fields | {"executionFileRole"}):

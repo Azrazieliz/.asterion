@@ -12,6 +12,7 @@ import torch
 from torch.nn import functional as F
 
 from .contracts import OwnedFault, digest
+from .flow_objective import flow_training_coordinates
 from .bundle import save_candidate, read_record, hashlib_file
 
 
@@ -56,11 +57,6 @@ class TrainingPlan:
             raise OwnedFault("invalid_training_plan", "Actual source observation acquisition must select its owned modality/sequence path")
         if type(self.audio_prefix_samples) is not int or self.audio_prefix_samples<0 or self.audio_prefix_samples and (self.objective!="flow" or self.media_root!="audio" or self.audio_prefix_samples<2):
             raise OwnedFault("invalid_training_plan","Acoustic continuation acquisition needs an actual positive prior-audio prefix and the owned audio field")
-
-
-def flow_training_coordinates(target, noise, time):
-    """The actual rectified-flow interpolation and velocity target (D26)."""
-    return (1 - time) * noise + time * target, target - noise
 
 
 def spectral_loss(actual, expected):
