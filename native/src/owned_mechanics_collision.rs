@@ -184,6 +184,23 @@ fn independently_common_plane(ids:[usize;6],sources:&[Value],maximum_depth:usize
     b.live_bytes=baseline;result
 }
 
+fn invariant_parallel_basis(ids:[usize;6],sources:&[Value],maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<[[f64;3];6]>>{
+    let baseline=b.live_bytes;
+    let result=(||->Result<Option<[[f64;3];6]>>{
+        let mut basis=Vec::new();let mut base=[[0.;3];6];
+        for (row,id) in ids.into_iter().enumerate(){for axis in 0..3{
+            if !plane_terms(&sources[id]["position"][axis],1.,row,axis,0,maximum_depth,&mut base,&mut basis,b,c)?{
+                return Ok(None);
+            }
+        }}
+        if basis.is_empty(){return Ok(None);}
+        for (_,coefficients,_) in basis{
+            if !crate::native_geometry::common_plane_shift(base,coefficients,b,c)?{return Ok(None);}
+        }
+        Ok(Some(base))
+    })();
+    b.live_bytes=baseline;result
+}
 // Recognize the actual surface.transform lowering, including a common
 // skin palette, from the world expressions themselves. A declaration that two
 // triangles move together, or agreement at sampled times, is insufficient.
@@ -437,6 +454,26 @@ fn coplanar_contact(a:[Point;3],z:[Point;3],common:[bool;3],projected_axis:Optio
     }
     Ok(None)
 }
+// A plane-normal signed in-plane edge function is unchanged by
+// subtracting the normal component of the tested point. These strict
+// interior centroid enclosures prove overlap of the actual finite sheets,
+// not just overlap of their infinite support planes.
+fn opposed_projected_area(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(896,c)?;
+    let normal=|p:[Point;3]|cross(subtract(p[1],p[0]),subtract(p[2],p[0]));
+    let (a_normal,z_normal)=(normal(a),normal(z));
+    let opposing=dot(a_normal,z_normal);
+    let toward_z=dot(a_normal,subtract(z[0],a[0]));
+    if !opposing.defined||opposing.high>=0.||!toward_z.defined||toward_z.low<=0.{return Ok(false);}
+    let inside=|source:[Point;3],target:[Point;3],n:Point|{
+        let centroid=std::array::from_fn(|i|source[0][i].add(source[1][i]).add(source[2][i]).div(Range::exact(3.)));
+        (0..3).all(|edge|{
+            let side=dot(n,cross(subtract(target[(edge+1)%3],target[edge]),subtract(centroid,target[edge])));
+            side.defined&&side.low>0.
+        })
+    };
+    Ok(inside(a,z,z_normal)||inside(z,a,a_normal))
+}
 fn singleton_contact(a:[Point;3],a_ids:[usize;3],z:[Point;3],z_ids:[usize;3],b:&mut Budget,c:&AtomicBool)->Result<Option<&'static str>>{
     if a.iter().chain(&z).flatten().any(|v|!v.defined||v.low!=v.high){return Ok(None);}
     crate::native_geometry::singleton_boundary_contact(a.map(|p|p.map(|v|v.low)),a_ids,
@@ -599,8 +636,8 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
     let affine=if local.is_none()&&triangles[first].radius==0.&&triangles[second].radius==0.{
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut admitted_thick=false;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut admitted_thick=false;let mut moving_thick=false;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -662,10 +699,30 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                 }
             }
             if axis.is_none()&&moving.is_none()&&topological.is_none()&&crossing.is_none()&&common_frame.is_none()&&
-                (triangles[first].radius>0.||triangles[second].radius>0.)&&
-                a.iter().chain(&z).flatten().all(|v|v.defined&&v.low==v.high){
+                (triangles[first].radius>0.||triangles[second].radius>0.){
                 let radii=[triangles[first].radius,triangles[second].radius];
-                thick=crate::native_geometry::parallel_envelope(a.map(|p|p.map(|v|v.low)),z.map(|p|p.map(|v|v.low)),radii,contact,b,c)?;
+                if a.iter().chain(&z).flatten().all(|v|v.defined&&v.low==v.high){
+                    thick=crate::native_geometry::parallel_envelope(a.map(|p|p.map(|v|v.low)),z.map(|p|p.map(|v|v.low)),radii,contact,b,c)?;
+                }else if all_defined(&a)&&all_defined(&z){
+                    let basis=match parallel_basis{
+                        Some(value)=>value,
+                        None=>{
+                            let value=invariant_parallel_basis([a0,a1,a2,z0,z1,z2],sources,size(&program["maximumExpressionDepth"])?,b,c)?;
+                            parallel_basis=Some(value);value
+                        }
+                    };
+                    if let Some([a0,a1,a2,z0,z1,z2])=basis{
+                        thick=crate::native_geometry::parallel_envelope([a0,a1,a2],[z0,z1,z2],radii,contact,b,c)?;
+                        if let Some(found)=&mut thick{
+                            // Clear the stationary finite-face witness: it
+                            // cannot stand in for currently sliding faces.
+                            let overlap=opposed_projected_area(a,z,b,c)?;
+                            found.projected_open_area=overlap;
+                            if !overlap{found.metric_threshold=found.metric_threshold.filter(|order|*order==Ordering::Greater);}
+                            moving_thick=true;
+                        }
+                    }
+                }
                 admitted_thick=thick.as_ref().is_some_and(|proof|proof.thickness==Ordering::Equal&&proof.projected_open_area)&&
                     admitted_constraint.is_some()&&exact_sum(radii[0],radii[1]).is_some();
             }
@@ -735,7 +792,8 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
             "parallelThicknessEnvelope":thick.map(|p|json!({
                 "gapVersusExactThicknessSum":match p.thickness{Ordering::Less=>"less",Ordering::Equal=>"equal",Ordering::Greater=>"greater"},
                 "positiveProjectedOverlap":p.projected_open_area,"admittedConstraint":if admitted_thick{admitted_constraint}else{None},
-                "scope":"exact posed or co-translated outward-facing parallel centre sheets with isotropic thickness; not a volume solid",
+                "scope":if moving_thick{"invariant normal gap plus directed finite overlap for moving tangential parallel centre sheets"}
+                    else{"exact posed or co-translated outward-facing parallel centre sheets with isotropic thickness; not a volume solid"},
                 "continuousLoadTransferProved":false})),
             "surfaceProximity":near.or_else(||contact.map(|_|json!({"state":"unresolved"}))),"paddingRule":"sum-of-actual-triangle-thicknesses-times-axis-L1-upper-bound-or-exact-parallel-gap"}));
     }
@@ -1023,6 +1081,29 @@ mod translated_contact_tests{
         sources[3]["position"][2]["args"][2]["args"][0]=json!(1.125);
         assert!(independently_common_plane([0,1,2,3,4,5],&sources,12,&mut b,&c).unwrap().is_none());
         assert_eq!(exact_sum(1.,f64::EPSILON/2.),None);
+    }
+
+    #[test]
+    fn tangent_sliding_thick_contact_checks_current_finite_faces_not_base_projection(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let point=|[x,y,z]:[f64;3],moving:bool|{
+            let x=if moving{json!({"op":"add","args":[x,{"op":"coordinate","index":0}]})}else{json!(x)};
+            json!({"position":[x,y,z]})
+        };
+        let mut sources=[point([0.,0.,0.],false),point([3.,0.,0.],false),point([0.,3.,0.],false),
+            point([0.25,0.25,0.25],true),point([0.25,1.,0.25],true),point([1.,0.25,0.25],true)];
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.125,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.125,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.03125],current_velocity:&[0.],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some("signed-normal-law"),&mut b,&c).unwrap();
+        assert_eq!(result["state"],"proved");
+        assert_eq!(result["intervals"][0]["parameter"],json!([0.,1.]));
+        assert_eq!(result["intervals"][0]["parallelThicknessEnvelope"]["scope"],
+            "invariant normal gap plus directed finite overlap for moving tangential parallel centre sheets");
+        sources[3]["position"][2]=json!({"op":"add","args":[0.25,{"op":"coordinate","index":0}]});
+        assert!(invariant_parallel_basis([0,1,2,3,4,5],&sources,12,&mut b,&c).unwrap().is_none());
     }
 
     #[test]

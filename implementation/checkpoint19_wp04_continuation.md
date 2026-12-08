@@ -827,6 +827,14 @@ continuation. No other branch is merged or changed.
   admission remain active. See `native/src/owned_character_mask.rs`.
   General unsupervised raw-photo semantics are not implied. Fixture not run.
 
+- E04's thickness-observer now also checks actual parallel sheets
+  sliding/deforming tangentially. Every exact source basis must preserve
+  the common normal gap; independent directed orientation and strict
+  projected interior tests prove the finite faces overlap over the cell.
+  A stationary counterpart no longer substitutes for moving overlap.
+  Contact authorization and continuous load transfer remain separate.
+  Future source fixture covers tangential and off-plane laws; not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

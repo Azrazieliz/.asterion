@@ -51,6 +51,30 @@ pub(crate) fn affine_common_plane(base:[Point;6],slope:[Point;6],b:&mut Budget,c
     b.release(EXACT_SCRATCH);result
 }
 
+/// Every per-vertex coefficient stays tangent to the independently fixed
+/// base normal, apart from one common normal translation across both sheets.
+pub(crate) fn common_plane_shift(base:[Point;6],slope:[Point;6],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if base.iter().chain(&slope).flatten().any(|v|!v.is_finite()){return Ok(false);}
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<bool>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let exponent=exponent(base.into_iter().chain(slope).flatten());
+        let origin=a.vector(base[0],exponent)?;
+        let second=a.vector(base[1],exponent)?;let third=a.vector(base[2],exponent)?;
+        let ab=a.vector_sub(&second,&origin)?;let ac=a.vector_sub(&third,&origin)?;
+        let normal=a.cross(&ab,&ac)?;
+        if normal.iter().all(|v|v.sign()==Sign::NoSign){return Ok(false);}
+        let reference=a.vector(slope[0],exponent)?;
+        for vector in slope{
+            let v=a.vector(vector,exponent)?;
+            let difference=a.vector_sub(&v,&reference)?;
+            if a.dot(&normal,&difference)?.sign()!=Sign::NoSign{return Ok(false);}
+        }
+        Ok(true)
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 /// Compare two strictly outward-facing parallel triangle planes under a
 /// spherical thickness envelope. Strict inclusion of an orthogonally
 /// projected centroid establishes positive projected area and that the
