@@ -7,13 +7,15 @@ extern "C" {
 #endif
 typedef struct { uint8_t *data; size_t len; int32_t status; } AstBuffer;
 uint32_t ast_abi_version(void);
-/* Optional trusted host grant shared by native C/JNI package handles, C
- * standalone operations, and their ABI transfers. Call once before either
- * first use. Zero means success. Existing scoped limits still apply.
- * Configured mode rejects legacy opens/creation. On exhausted capacity a
- * rejected standalone call may return nonzero status and no error buffer.
- * Direct Rust APIs and other host memory are outside this grant. */
+/* Trusted override set once before native operation. Android has a
+ * default process grant; portable hosts may configure one explicitly.
+ * The grant covers admitted registered/typed runtime work, owned backend
+ * memory and returned ABI buffers. Explicit mode is neutral-only.
+ * Out-of-scope host and opaque vendor/OS bytes are not reported as measured. */
 int32_t ast_configure_process_memory(uint64_t maximum_bytes);
+/* Host observation: [maximum, live, peak] admitted bytes, not RSS. Returns
+ * 2 before configuration, 1 for invalid arguments and 0 on success. */
+int32_t ast_process_memory_usage(uint64_t* out, size_t count);
 AstBuffer ast_open(const uint8_t *options_json, size_t length);
 AstBuffer ast_request(uint64_t handle, const uint8_t *request_json, size_t length);
 /* Host-only construction. No file-originated kernel can call this boundary. */

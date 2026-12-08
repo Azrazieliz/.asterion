@@ -48,7 +48,7 @@ public final class AndroidProductProbe implements AutoCloseable,PackageView.Fram
     private final int maximumSteps,maximumTreeBytes;
     private final boolean interaction;
     private final Object frameLock=new Object();
-    private long generation,drawnAt,peakNative,peakJava,peakPss,samples;
+    private long generation,drawnAt,peakNative,peakJava,peakPss,samples,admittedLimit,admittedPeak;
     private JSONObject frame;
     private String failure;
     private volatile boolean closed;
@@ -111,10 +111,15 @@ public final class AndroidProductProbe implements AutoCloseable,PackageView.Fram
             return new JSONObject(frame.toString()).put("drawnAtElapsedNanoseconds",drawnAt);
         }
     }
-    private synchronized void sampleResources(){
+    private synchronized void sampleResources()throws IOException{
         Runtime runtime=Runtime.getRuntime();Debug.MemoryInfo memory=new Debug.MemoryInfo();Debug.getMemoryInfo(memory);
         peakNative=Math.max(peakNative,Debug.getNativeHeapAllocatedSize());peakJava=Math.max(peakJava,runtime.totalMemory()-runtime.freeMemory());
-        peakPss=Math.max(peakPss,Math.multiplyExact((long)memory.getTotalPss(),1024));samples++;
+        peakPss=Math.max(peakPss,Math.multiplyExact((long)memory.getTotalPss(),1024));
+        long[] admission=NativePackage.processMemoryUsage();
+        if(admission.length!=3||admission[0]<=0||admission[1]<0||admission[2]<admission[1]||admission[2]>admission[0]||
+            (admittedLimit!=0&&admittedLimit!=admission[0])||admission[2]<admittedPeak)
+            throw new IOException("E_INTEGRITY: active Android process admission receipt");
+        admittedLimit=admission[0];admittedPeak=admission[2];samples++;
     }
     private static String hex(byte[] bytes){StringBuilder value=new StringBuilder(bytes.length*2);for(byte b:bytes)value.append(String.format(java.util.Locale.ROOT,"%02x",b&255));return value.toString();}
     private static String hash(String value) throws Exception {return hex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}
@@ -287,6 +292,8 @@ public final class AndroidProductProbe implements AutoCloseable,PackageView.Fram
             .put("candidate",capabilities).put("observations",observations).put("wallNanoseconds",SystemClock.elapsedRealtimeNanos()-start)
             .put("processCpuMilliseconds",android.os.Process.getElapsedCpuTime()-cpu).put("sampledNativeHeapPeak",peakNative).put("sampledJavaHeapPeak",peakJava)
             .put("sampledPssPeak",peakPss).put("resourceSamples",samples).put("resourceScope","actual process including acceptance instrumentation; sampled peaks")
+            .put("nativeAdmission",new JSONObject().put("maximumBytes",admittedLimit).put("admittedPeakBytes",admittedPeak)
+                .put("measuresOpaqueVendorHeap",false).put("measuresWholeProcessPss",false))
             .put("networkConfinementObserved",false).put("ownerQualityReview","uncollected").put("releaseAccepted",false);
         persist(report);return report;
     }

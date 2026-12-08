@@ -2,7 +2,7 @@
 use crate::{host, Result};
 use jni::{
     objects::{JClass, JObject, JString, JValue},
-    sys::{jbyteArray, jint, jintArray, jlong, jstring},
+    sys::{jbyteArray, jint, jintArray, jlong, jlongArray, jstring},
     JNIEnv,
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -67,6 +67,16 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_configureProcessM
     env:JNIEnv,_:JClass,maximum_bytes:jlong,
 ){
     boundary(env,|_|host::configure_process_memory(u64::try_from(maximum_bytes)?))
+}
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_NativePackage_processMemoryUsage0(env:JNIEnv,_:JClass)->jlongArray{
+    boundary(env,|env|{
+        let values=host::process_memory_usage()?.ok_or("E_STATE: no active native process grant")?;
+        let values=values.map(|value|i64::try_from(value).unwrap_or(i64::MAX));
+        let result=env.new_long_array(3)?;
+        env.set_long_array_region(&result,0,&values)?;
+        Ok(result.into_raw())
+    })
 }
 #[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_NativePackage_open0(

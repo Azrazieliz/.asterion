@@ -22,6 +22,9 @@ public final class NativePackage implements Closeable {
         if(maximumBytes<=0)throw new IOException("E_TYPE: positive native host process memory grant required");
         configureProcessMemory0(maximumBytes);
     }
+    /** Exact shared admission counters [maximum, live, peak]. This does
+     * not claim that private driver or operating-system memory is included. */
+    public static long[] processMemoryUsage()throws IOException{return processMemoryUsage0();}
     public NativePackage(File file) throws IOException { this(file, "{}"); }
     public NativePackage(File file, String hostOptionsJson) throws IOException {
         this(file.getCanonicalPath(),hostOptionsJson);
@@ -164,6 +167,7 @@ public final class NativePackage implements Closeable {
         finally{NexusLibraryPort port=nexusPort;if(port!=null)port.close();}
     }
     private static native void configureProcessMemory0(long maximumBytes) throws IOException;
+    private static native long[] processMemoryUsage0()throws IOException;
     private static native long open0(String path, String options) throws IOException;
     private static native void bindEmbeddedLibrary0(long handle, NexusLibraryPort library) throws IOException;
     private static native String request0(long handle, String request) throws IOException;

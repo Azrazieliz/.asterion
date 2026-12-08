@@ -60,21 +60,6 @@
       "runtime_verified": false
     },
     {
-      "id": "ASRC-010",
-      "scope": "shared",
-      "defect": "Complete aggregate host/parser/codec/FFI and legacy materialization/staging/signing/closure/history accounting at actual connected call sites; preserve resource charges on errors and interruptions.",
-      "paths": [
-        "native/src/native_memory.rs",
-        "native/src/native_registration.rs",
-        "native/src/native_edit.rs",
-        "native/src/native_wire.rs",
-        "native/src/neutral/container.rs"
-      ],
-      "state": "open",
-      "source_complete": false,
-      "runtime_verified": false
-    },
-    {
       "id": "ASRC-012",
       "scope": "K01/K02/E06/E07/E09",
       "defect": "Complete outstanding mechanism induction, decomposition and general semantic/artistic/linguistic acquisition mechanisms identified in individual requirement and Annex source_audit records. Do not equate existing provider declarations or learned topology with acquired competence. Explicit independently operational K01 body extraction/actual region paint and acquired E03 joint-envelope/cross-component deformation checks are being completed next.",
@@ -243,6 +228,29 @@
       "source_complete": true,
       "runtime_verified": false,
       "repair": "Durable common decisions require exact independently attested prepares and addressed signed delivery. Existing journals preserve retained preparation before voting, actual interruption/completion state and exact historical vectors. First commit revalidates live authority; rollback is a newly signed child, not a head rewind. Added independent two-owner future fixtures covering forged recipient/owner, partial visibility, offline replay, revoked authority and retained common history."
+    },
+    {
+      "id": "ASRC-010",
+      "scope": "shared",
+      "defect": "Complete aggregate host/parser/codec/FFI and legacy materialization/staging/signing/closure/history accounting at actual connected call sites; preserve resource charges on errors and interruptions.",
+      "paths": [
+        "native/src/native_memory.rs",
+        "native/src/native_registration.rs",
+        "native/src/native_edit.rs",
+        "native/src/native_wire.rs",
+        "native/src/neutral/container.rs",
+        "native/src/host.rs",
+        "native/src/owned_decode.rs",
+        "native/src/native_tasks.rs",
+        "native/src/persistence.rs",
+        "native/acceleration/visible_memory.h",
+        "native/android/src/org/asterion/runtime/ForeignMemory.java",
+        "native/android/src/org/asterion/runtime/HostStaging.java"
+      ],
+      "state": "bounded-source-defect-addressed-unexecuted",
+      "source_complete": true,
+      "runtime_verified": false,
+      "repair": "Connected Android-default shared admission covers live native sessions, escaping FFI results, Android media/staging, known HTP/Vulkan lifetimes, bundled SQLite heap, codecs and active compatibility paths. Closure, signing, history and collection/task workers debit their actual or explicitly admitted work and allocations through interruption. Independent physical, vendor-private and full runtime proof remain deferred."
     }
   ],
   "wp01": {
@@ -323,8 +331,8 @@
     "boundedOriginalZipDirectory": "The exact retained descriptor is checked for its single-disk ZIP/ZIP64 directory extent and admitted directory scratch before Java constructs an index; original file bytes, member and directory grants are distinct."
   },
   "wp02": {
-    "state": "asrc011-source-complete-asrc010-open",
-    "sourceCheckpointParent": "befead809474f3d6805c678720f1f5880762df9b",
+    "state": "source-complete-runtime-qualification-deferred",
+    "sourceCheckpointParent": "991bf3f85280527fc434aa59f717f486297039ca",
     "standaloneProcessGrant": "Configured process mode includes standalone C dispatch and escaped bytes.",
     "processHostMemoryGrant": "Trusted host opts into one aggregate ledger spanning live native handles and escaped outputs.",
     "authoredTimelineWork": "Authored timelines, cloth and coordinate paths meter admitted stages before work.",
@@ -392,6 +400,9 @@
     "frameworkMetadataAdmission": "The Asterion-owned Android metadata store withholds a platform DB workspace for its full lifetime and admits retained indexed JSON before Java projection. Target-gated JNI exports no longer participate in compiling the portable runtime.",
     "collectionChildMeterAndDurableTail": "Collection stages now debit the live parent before I/O, withhold captured/per-file worker state during nested operations, preserve interrupted consumption and return exact durable task/checkpoint identifiers when postcommit indexing or rich reporting is interrupted.",
     "legacyAuthoringAndPublicationAdmission": "Checked compatibility encoding, streamed authoring and verified history/embedded copies now share bounded admission at the actual writer and publish an exact revision only after the authenticated ancestry and staging checks.",
-    "remainingASRC010": "Android now uses shared process admission by default, including supported driver and JNI allocations. Explicit portable hosts also share this grant; unconfigured desktop compatibility still uses per-handle limits. The legacy Android host charges a complete compatibility envelope, not a byte-precise heap census. Vulkan or HTP memory not passed through host callbacks, platform SQLite physical block usage and opaque codec scratch are not directly measured. Device-side pressure and qualification are deferred and must not be represented as passed."
+    "source_complete": true,
+    "runtime_verified": false,
+    "finalSourceBoundary": "ASRC-010 and ASRC-011 are closed in source at the documented runtime admission and authority boundary. The owner directed a hard stop before WP03.",
+    "deferredQualification": "Run independently authorized exact-head builds and future fault/recovery suites, mixed live handle and callback/FFI pressure, physical filesystem/mixer/driver work-set and crash/reopen observations. Vendor-private heap/cycles and OS block allocation are not counted as exact Asterion allocations."
   }
 }

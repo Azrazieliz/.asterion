@@ -54,11 +54,14 @@ fn get(id: u64) -> Result<Arc<Host>> {
         .ok_or_else(|| "E_HANDLE: closed".into())
 }
 const PROCESS_CONTROL_BYTES:u64=4096;
-struct ProcessCapacity{maximum:u64,held:AtomicU64,require_neutral:bool}
+struct ProcessCapacity{maximum:u64,held:AtomicU64,peak:AtomicU64,require_neutral:bool}
 impl ProcessCapacity{
     fn claim(&self,bytes:u64)->bool{
-        self.held.fetch_update(Ordering::AcqRel,Ordering::Acquire,|held|
-            held.checked_add(bytes).filter(|sum|*sum<=self.maximum)).is_ok()
+        if let Ok(previous)=self.held.fetch_update(Ordering::AcqRel,Ordering::Acquire,|held|
+            held.checked_add(bytes).filter(|sum|*sum<=self.maximum)){
+            self.peak.fetch_max(previous+bytes,Ordering::AcqRel);
+            true
+        }else{false}
     }
     fn release(&self,bytes:u64){
         // Callbacks must not unwind across FFI; impossible underflow is fail
@@ -82,6 +85,7 @@ impl ProcessReservation{
             (next>held).then_some(next)
         }).map_err(|_|"E_RESOURCE_EXHAUSTED: host process opening memory")?;
         let bytes=(capacity.maximum-prior).min(maximum);
+        capacity.peak.fetch_max(prior+bytes,Ordering::AcqRel);
         Ok(Self{capacity,bytes})
     }
     fn resize(&mut self,bytes:u64)->Result<()>{
@@ -103,7 +107,7 @@ impl ProcessGate{
     fn configure(&mut self,maximum:u64)->Result<()>{
         if maximum==0{return Err("E_TYPE: positive native host process memory grant required".into());}
         if self.started||self.capacity.is_some(){return Err("E_CONFLICT: host process grant must be configured once before the first ABI open or standalone call".into());}
-        self.capacity=Some(Arc::new(ProcessCapacity{maximum,held:AtomicU64::new(0),require_neutral:true}));Ok(())
+        self.capacity=Some(Arc::new(ProcessCapacity{maximum,held:AtomicU64::new(0),peak:AtomicU64::new(0),require_neutral:true}));Ok(())
     }
     fn start(&mut self)->Option<Arc<ProcessCapacity>>{self.started=true;self.capacity.clone()}
     #[cfg(test)]
@@ -217,7 +221,7 @@ fn start_process_admission()->Result<Option<Arc<ProcessCapacity>>>{
     if gate.capacity.is_none(){
         let (available,total)=android_observed_capacity()?;
         let maximum=android_initial_grant(available,total)?;
-        let capacity=Arc::new(ProcessCapacity{maximum,held:AtomicU64::new(0),require_neutral:false});
+        let capacity=Arc::new(ProcessCapacity{maximum,held:AtomicU64::new(0),peak:AtomicU64::new(0),require_neutral:false});
         install_process_capacity(&capacity)?;
         gate.capacity=Some(capacity);
     }
@@ -917,6 +921,28 @@ pub extern "C" fn ast_abi_version() -> u32 {
 pub extern "C" fn ast_configure_process_memory(maximum_bytes:u64)->i32{
     match catch_unwind(AssertUnwindSafe(||configure_process_memory(maximum_bytes))){
         Ok(Ok(()))=>0,_=>1,
+    }
+}
+pub(crate) fn process_memory_usage()->Result<Option<[u64;3]>>{
+    let capacity=process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.capacity.clone();
+    Ok(capacity.map(|owner|{
+        let live=owner.held.load(Ordering::Acquire);
+        // The allocating thread may not yet have published the same step
+        // to the peak counter. Never report a peak below observed live.
+        let peak=owner.peak.load(Ordering::Acquire).max(live);
+        [owner.maximum,live,peak]
+    }))
+}
+/// Host-only observation. These are admitted bytes (including conservative
+/// envelopes), not RSS, physical pages, opaque vendor/mixer bytes or proof
+/// that an independent runtime qualification was executed.
+#[no_mangle]
+pub unsafe extern "C" fn ast_process_memory_usage(out:*mut u64,count:usize)->i32{
+    if out.is_null()||count!=3{return 1;}
+    match catch_unwind(AssertUnwindSafe(process_memory_usage)){
+        Ok(Ok(Some(values)))=>{std::ptr::copy_nonoverlapping(values.as_ptr(),out,3);0},
+        Ok(Ok(None))=>2,
+        _=>1,
     }
 }
 /// On success returns UTF-8 JSON with the handle. All C allocations use ast_free.

@@ -21067,8 +21067,8 @@
     "boundedOriginalZipDirectory": "The exact retained descriptor is checked for its single-disk ZIP/ZIP64 directory extent and admitted directory scratch before Java constructs an index; original file bytes, member and directory grants are distinct."
   },
   "wp02": {
-    "state": "asrc011-source-complete-asrc010-open",
-    "sourceCheckpointParent": "befead809474f3d6805c678720f1f5880762df9b",
+    "state": "source-complete-runtime-qualification-deferred",
+    "sourceCheckpointParent": "991bf3f85280527fc434aa59f717f486297039ca",
     "standaloneProcessGrant": "Configured process mode includes standalone C dispatch and escaped bytes.",
     "processHostMemoryGrant": "Trusted host opts into one aggregate ledger spanning live native handles and escaped outputs.",
     "authoredTimelineWork": "Authored timelines, cloth and coordinate paths meter admitted stages before work.",
@@ -21136,6 +21136,8 @@
     "frameworkMetadataAdmission": "The Asterion-owned Android metadata store withholds a platform DB workspace for its full lifetime and admits retained indexed JSON before Java projection. Target-gated JNI exports no longer participate in compiling the portable runtime.",
     "collectionChildMeterAndDurableTail": "Collection stages now debit the live parent before I/O, withhold captured/per-file worker state during nested operations, preserve interrupted consumption and return exact durable task/checkpoint identifiers when postcommit indexing or rich reporting is interrupted.",
     "legacyAuthoringAndPublicationAdmission": "Checked compatibility encoding, streamed authoring and verified history/embedded copies now share bounded admission at the actual writer and publish an exact revision only after the authenticated ancestry and staging checks.",
-    "remainingASRC010": "Android now uses shared process admission by default, including supported driver and JNI allocations. Explicit portable hosts also share this grant; unconfigured desktop compatibility still uses per-handle limits. The legacy Android host charges a complete compatibility envelope, not a byte-precise heap census. Vulkan or HTP memory not passed through host callbacks, platform SQLite physical block usage and opaque codec scratch are not directly measured. Device-side pressure and qualification are deferred and must not be represented as passed."
+    "source_complete": true,
+    "runtime_verified": false,
+    "finalSourceBoundary": "Both WP02 source defects are closed after static connected-path review. Shared process grants are enforced automatically on Android, with explicit portable overrides. No device or empirical acceptance is claimed. WP03 was not started."
   }
 }

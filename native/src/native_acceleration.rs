@@ -263,7 +263,10 @@ fn dispatch(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor)->Result<Receipt>
             receipt.process_rss_after=after.process_rss_after;if after.system_available_bytes>0{receipt.system_available_bytes=if receipt.system_available_bytes==0{after.system_available_bytes}else{receipt.system_available_bytes.min(after.system_available_bytes)};}}
         return Ok(receipt);
     }
-    #[cfg(target_os="android")]{let _=unsafe{asterion_accel_dispatch_v1(r,&mut receipt)};}
+    #[cfg(target_os="android")]{
+        crate::host::ensure_acceleration_process_admission()?;
+        let _=unsafe{asterion_accel_dispatch_v1(r,&mut receipt)};
+    }
     #[cfg(not(target_os="android"))]{receipt.status=1;}
     if receipt.abi!=1||receipt.backend!=r.backend||receipt.precision!=r.precision{return Err("E_INTEGRITY: actual backend receipt identity mismatch".into());}Ok(receipt)
 }
