@@ -926,6 +926,14 @@ continuation. No other branch is merged or changed.
   unchanged; optional held-out raster membership checks both versions.
   Result is a private candidate, not canon or publication. Fixture not run.
 
+- E04 now keeps the original artwork's exact signed namespace, revision,
+  object and digest separate from renewable transport leases. Checked
+  native ranges and actual decoder digest preserve authorization while
+  the receiver and later short/long correction state bind stable source
+  identity. Equal bytes at another source revision do not silently become
+  the same authority. Source-backed predecessors without the exact old pin
+  fail closed; qualification source not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -165,7 +165,10 @@ def artwork_functions(namespace, plan, entries):
                 Map(Range(C(0), V("extent")), C(0.0)), G(V("artwork"), "/dynamics/initialVelocity")),
                 coordinateUnits=Map(Range(C(0), V("extent")), C("px")), velocityUnits=Map(Range(C(0), V("extent")), C("px/s")),
                 forceUnits=Map(Range(C(0), V("extent")), C("image-coordinate-load")), frame=G(V("artwork"), "/frame")),
-            provenance=R(sourceImage=G(source, "/handle"), sourceSha256=G(source, "/sourceSha256"),
+            # The live handle remains on the source read, never in the
+            # correspondence identity. Lease renewal does not change the
+            # pixels, exact source revision or receiver-native coordinates.
+            provenance=R(sourceImage=G(source,"/resourcePin"), sourceSha256=G(source, "/sourceSha256"),
                 sourcePins=Map(V("sources"), G(V("item"), "/pin")), nativePlanDigest={"op": "digest", "domain": "owned-artwork-plan/v1", "value": V("artwork")},
                 canonicalAuthority=C(False)))))
     region_index = Filter(Range(C(0), Len(G(V("artwork"), "/regions"))), Q("eq", G(At(G(V("artwork"), "/regions"), V("item")), "/id"), G(V("binding"), "/region")))
@@ -260,14 +263,14 @@ def artwork_plan(namespace, plan, entries, inputs, prior_controls=None, prior_an
     observation_context = R(source=R(handle=G(V("source_state"), "/handle"), sha256=G(V("source_state"), "/sourceSha256"),
         extent=G(V("source_state"), "/pixels/shape")), motionSources=V("sources"), nativeConstruction=G(inputs, "/nativeConstruction", C(None)))
     source_context = G(native_invocation(namespace, entries["artwork_source"], R(media=G(V("source_state"), "/pixels"))), "/result/outputs/context")
-    proposal = L([("decoded", G(native_invocation(namespace, entries["artwork_plan"], R(
+    proposal = L([("observations", Call("construction.context", observation_context, G(V("original_encoded"), "/context"), G(V("original_encoded"), "/mask"))),
+        ("visual",source_context),("decoded", G(native_invocation(namespace, entries["artwork_plan"], R(
         context_tensor=R(shape=C([1, native_count + source_count, width]), values=Concat(G(V("observations"), "/context/values"), G(V("visual"), "/values"))),
         context_mask=R(shape=C([1, 1, 1, native_count + source_count]), values=Concat(G(V("observations"), "/mask/values"), C([1.0] * source_count))))), "/result"))],
         G(Call("choose", V("decoded"), G(inputs, "/seed"), G(inputs, "/deterministic")), "/value"))
     return L([("sources", Call("artwork.sources", G(inputs, "/motionSources", C([])))),
         ("sourceRequired", Require(Q("ne", V("source_state"), C(None)), C(True), "actual-source-artwork-for-direct-Motion-consumption")),
-        ("observations", Call("construction.context", observation_context, G(V("original_encoded"), "/context"), G(V("original_encoded"), "/mask"))),
-        ("visual", source_context), ("proposal", T(Q("eq", G(inputs, "/nativeArtwork", C(None)), C(None)), proposal, G(inputs, "/nativeArtwork"))),
+        ("proposal", T(Q("eq", G(inputs, "/nativeArtwork", C(None)), C(None)), proposal, G(inputs, "/nativeArtwork"))),
         ("artwork", Call("artwork.admit", V("proposal"), V("source_state"), V("sources"))),
         ("receiver", Call("artwork.receiver", V("artwork"), V("source_state"), V("sources"))),
         ("sampled", Call("artwork.sample-clock", V("artwork"), V("receiver"), V("sources"), G(inputs, "/duration"),

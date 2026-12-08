@@ -128,6 +128,23 @@ class NativeArtworkAlgebra(unittest.TestCase):
         self.assertAlmostEqual(raster[32], .6)  # Codec padding, not a purported motion observation.
         self.assertTrue(result["inspection"]["pixels"][0]["inferred"])
 
+    def test_artwork_receiver_identity_is_exact_original_but_not_its_live_lease(self):
+        from copy import deepcopy
+        artwork={"frame":"original-pixels","regions":[{"id":"ink","points":[{"position":[0.,0.]}]}],
+            "dynamics":None}
+        pin={"namespace":"artwork-authority","revision":"exact-artwork-revision","object":"original-resource","sha256":"a"*64}
+        first={"resourcePin":pin,"sourceSha256":pin["sha256"],
+            "handle":{**pin,"lease":"initial-live-grant","lease_epoch":1,"generation":1}}
+        renewed={**first,"handle":{**pin,"lease":"new-live-grant","lease_epoch":2,"generation":29}}
+        initial=self.evaluate("artwork.receiver",{"artwork":artwork,"source":first,"sources":[]})
+        actual=self.evaluate("artwork.receiver",{"artwork":artwork,"source":renewed,"sources":[]})
+        self.assertEqual(initial,actual)
+        self.assertEqual(actual["provenance"]["sourceImage"],pin)
+        other=deepcopy(renewed)
+        other["resourcePin"]["revision"]="different-artwork-revision"
+        alternate=self.evaluate("artwork.receiver",{"artwork":artwork,"source":other,"sources":[]})
+        self.assertNotEqual(alternate,initial)
+
 
     def test_subsequent_correction_replaces_only_the_same_native_point_and_clock(self):
         old = [{"frame": 2, "globalPoint": 0, "position": [1., 0.]},

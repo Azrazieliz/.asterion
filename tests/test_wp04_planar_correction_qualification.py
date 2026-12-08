@@ -198,6 +198,11 @@ def test_frozen_signed_short_physical_planar_correction_readback():
             assert struct.pack("<d", original) == struct.pack("<d", actual)
         assert old["schema"] == new["schema"] == "asterion.native-animation-state/1"
         assert old["motionBound"] is True and new["motionBound"] is True
+        assert old["sourceBinding"] == new["sourceBinding"]
+        assert old["sourceBinding"]["kind"] == "original-artwork"
+        original_pin = old["sourceBinding"]["resource"]
+        assert set(original_pin) == {"namespace", "revision", "object", "sha256"}
+        assert original_pin["revision"] != "self"
         assert old["durations"] == new["durations"]
         correction = new["correction"]
         assert correction["source"]["revision"] == prior["revision"]

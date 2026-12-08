@@ -56,17 +56,42 @@ def resource_functions():
     handle = var("handle")
     def request(operation, **fields):
         return {"op": "native.query", "request": scoped_request(handle, operation=const(operation), id=get(handle, "/object"), **fields)}
-    return {"read_resource": function(["handle"], bind([
-        ("info", get(request("resourceInfo"), "/info")),
-        ("size", get(var("info"), "/size")),
-        ("count", integer("div", integer("add", var("size"), const((1 << 20) - 1)), const(1 << 20))),
-        ("bytes", {"op": "fold", "value": {"op": "range", "start": const(0), "end": var("count")},
-            "itemName": "index", "initial": const({"nativeBytes": []}), "body": bind([
-                ("start", integer("mul", var("index"), const(1 << 20))),
-                ("end", branch(compare("lt", integer("add", var("start"), const(1 << 20)), var("size")),
-                               integer("add", var("start"), const(1 << 20)), var("size"))),
-            ], {"op": "bytes.concat", "args": [var("acc"), get(request("readResource", start=var("start"), end=var("end")), "/bytes")]} )}),
-    ], record(bytes=var("bytes"), metadata=var("info"), handle=handle)))}
+    def reader(pinned):
+        from .construction_native import and_
+        page=request("readResource",start=var("start"),end=var("end"))
+        checked=[]
+        if pinned:
+            page_id=var("page")
+            pin=var("resource_pin")
+            checked=[("page",page),("verified",require(and_(
+                compare("eq",get(page_id,"/namespace"),get(pin,"/namespace")),
+                compare("eq",get(page_id,"/revision"),get(pin,"/revision")),
+                compare("eq",get(page_id,"/resource"),get(pin,"/object")),
+                compare("eq",get(page_id,"/sha256"),get(pin,"/sha256")),
+                compare("eq",get(page_id,"/start"),var("start")),compare("eq",get(page_id,"/end"),var("end")),
+                compare("eq",{"op":"bytes.length","bytes":get(page_id,"/bytes")},integer("sub",var("end"),var("start")))),
+                get(page_id,"/bytes"),"exact-authorized-original-resource-page"))]
+        result=record(bytes=var("bytes"),metadata=var("info"),handle=handle)
+        if pinned:
+            result=merge(result,record(resourcePin=var("resource_pin")))
+        return function(["handle"],bind([
+            ("reply",request("resourceInfo")),("info",get(var("reply"),"/info")),("size",get(var("info"),"/size")),
+            *([("resource_pin",require(and_(compare("eq",get(var("reply"),"/namespace"),get(handle,"/namespace")),
+                compare("ne",get(var("reply"),"/revision"),const("self")),
+                branch(compare("eq",get(handle,"/revision"),const("self")),const(True),
+                    compare("eq",get(var("reply"),"/revision"),get(handle,"/revision")))),
+                record(namespace=get(var("reply"),"/namespace"),revision=get(var("reply"),"/revision"),
+                    object=get(handle,"/object"),sha256=get(var("info"),"/sha256")),
+                "resolved-exact-signed-original-resource-locator"))] if pinned else []),
+            ("count",integer("div",integer("add",var("size"),const((1<<20)-1)),const(1<<20))),
+            ("bytes",{"op":"fold","value":{"op":"range","start":const(0),"end":var("count")},
+                "itemName":"index","initial":const({"nativeBytes":[]}),"body":bind([
+                    ("start",integer("mul",var("index"),const(1<<20))),
+                    ("end",branch(compare("lt",integer("add",var("start"),const(1<<20)),var("size")),
+                        integer("add",var("start"),const(1<<20)),var("size"))),*checked],
+                    {"op":"bytes.concat","args":[var("acc"),var("verified") if pinned else get(page,"/bytes")]})}),
+        ],result))
+    return {"read_resource":reader(False),"read_animation_original":reader(True)}
 
 
 def length(value):
@@ -377,17 +402,20 @@ def visual_program(profile, namespace, plan, operations):
         ("initial", initial),
         ("source_state", branch(compare("gt", {"op": "length", "value": var("source")}, const(0)), bind([
             ("selected", require(compare("eq", {"op": "length", "value": var("source")}, const(1)), at(var("source"), const(0)), "select-exact-native-image")),
-            ("resource", call("read_resource", var("selected"))),
+            ("resource", call("read_animation_original" if profile=="E04" else "read_resource", var("selected"))),
             ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
+            *([("resource_pin",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("resource"),"/resourcePin/sha256")),
+                get(var("resource"),"/resourcePin"),"actual-decoded-short-artwork-binds-signed-original-bytes"))] if profile=="E04" else []),
             ("localization",get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs")),
             ("locality",call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None))),
             ("source_latent", branch(var("short_kinematic"),const(None),
                 get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent"))
                 if profile=="E04" else get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
-        ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"))), const(None))),
+        ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"),
+            sourceSha256=get(var("decoded"), "/sourceSha256"),**({"resourcePin":var("resource_pin")} if profile=="E04" else {}))),const(None))),
         *([("short_source_binding",branch(compare("eq",var("source_state"),const(None)),
                 record(kind=const("standalone")),
-                record(kind=const("original-artwork"),sha256=get(var("source_state"),"/sourceSha256")))),
+                record(kind=const("original-artwork"),resource=get(var("source_state"),"/resourcePin")))),
            ("short_source_authority",branch(compare("eq",var("time_edit"),const(None)),const(True),
                 require(compare("eq",get(var("prior_animation"),"/sourceBinding",None),var("short_source_binding")),
                     const(True),"short-correction-requires-the-signed-original-artwork-or-standalone-basis"))),
