@@ -62,7 +62,7 @@ def validate(specification):
         positive(spec, "lossNormalization")
     measure = spec["measure"]
     if measure == "protected-rgba":
-        if spec.get("sampleFormat", "rgba8") not in ("rgba8", "rgba16"):
+        if spec.get("sampleFormat", "rgba8") not in ("rgba8", "rgba16", "rgba16-expanded"):
             fail("Protected pixels require a frozen exact integer RGBA sample domain")
         if "requireColorAuthority" in spec and type(spec["requireColorAuthority"]) is not bool:
             fail("Protected source color authority must be an explicit Boolean policy")
