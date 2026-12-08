@@ -51,7 +51,7 @@ fn crc_update(crc:&mut u32,bytes:&[u8]){
 /// TIFF IFD0 and ExifIFD presentation metadata, read by bounded offsets.
 /// Only declared orientation and standard sRGB authority are interpreted;
 /// unsupported or conflicting colorimetric fields remain explicit blockers.
-pub(super) fn exif_presentation(source:&mut impl ImageByteSource,start:usize,length:usize,b:&mut Budget,c:&AtomicBool)->Result<(u16,Option<u8>,bool)>{
+pub(super) fn exif_presentation_details(source:&mut impl ImageByteSource,start:usize,length:usize,b:&mut Budget,c:&AtomicBool)->Result<(u16,Option<u8>,bool,bool)>{
     let mut prefix=[0u8;6];
     if length<8{return Err("E_TRUNCATED: EXIF TIFF header".into());}
     read_at(source,start,&mut prefix,b,c)?;
@@ -94,8 +94,17 @@ pub(super) fn exif_presentation(source:&mut impl ImageByteSource,start:usize,len
         if directory==0{if let Some(next)=exif_ifd{if next==offset{return Err("E_TYPE: cyclic EXIF directory".into());}offset=next;}else{break;}}
     }
     let intent=if color==Some(1){Some(0)}else{None};
-    unsupported|=color.is_some_and(|v|v!=1);
-    Ok((orientation.unwrap_or(1),intent,unsupported))
+    // 0xffff explicitly says EXIF has no calibrated color-space claim.
+    // It is not a contradictory transform when the container supplies a
+    // separately authenticated complete ICC or PNG color declaration.
+    let uncalibrated=color==Some(65535);
+    unsupported|=color.is_some_and(|v|v!=1&&v!=65535);
+    Ok((orientation.unwrap_or(1),intent,unsupported,uncalibrated))
+}
+
+pub(super) fn exif_presentation(source:&mut impl ImageByteSource,start:usize,length:usize,b:&mut Budget,c:&AtomicBool)->Result<(u16,Option<u8>,bool)>{
+    let(orientation,intent,unsupported,uncalibrated)=exif_presentation_details(source,start,length,b,c)?;
+    Ok((orientation,intent,unsupported||uncalibrated))
 }
 
 pub(super) fn exif_orientation(source:&mut impl ImageByteSource,start:usize,length:usize,b:&mut Budget,c:&AtomicBool)->Result<u16>{
@@ -114,7 +123,7 @@ impl Header{
         let mut hash=Sha256::new();hash.update(signature);
         let(mut palette,mut transparency):(Option<Vec<u8>>,Option<Vec<u8>>)=(None,None);
         let(mut idat,mut closed,mut ended)=(false,false,false);
-        let mut exif=None;let mut exif_intent=None;let mut srgb_intent=None;let mut other_color_metadata=false;
+        let mut exif=None;let mut exif_intent=None;let mut exif_uncalibrated=false;let mut srgb_intent=None;let mut other_color_metadata=false;
         let mut gamma=None;let mut chromaticities=None;let mut icc_present=false;
         let mut compressed=0u64;let mut pos=8usize;
         let mut dimensions=None;
@@ -201,8 +210,8 @@ impl Header{
                 b"cICP"|b"sBIT"|b"mDCv"|b"cLLi"=>{other_color_metadata=true;},
                 b"eXIf"=>{
                     if exif.is_some(){return Err("E_CONFLICT: actual PNG orientation sources".into());}
-                    let(orientation,intent,unsupported)=exif_presentation(source,start,n,b,c)?;
-                    exif_intent=intent;
+                    let(orientation,intent,unsupported,uncalibrated)=exif_presentation_details(source,start,n,b,c)?;
+                    exif_intent=intent;exif_uncalibrated=uncalibrated;
                     exif=Some(orientation);other_color_metadata|=unsupported;
                 },
                 b"IDAT"=>{
@@ -236,6 +245,7 @@ impl Header{
         if !icc_present&&png_color.is_none(){other_color_metadata|=gamma.is_some_and(|v|srgb_intent.is_none()||v!=45455)||
             chromaticities.is_some_and(|v|srgb_intent.is_none()||v!=SRGB_CHRM);}
         if icc_present&&exif_intent.is_some(){other_color_metadata=true;}
+        if exif_uncalibrated&&!icc_present&&png_color.is_none()&&srgb_intent.is_none(){other_color_metadata=true;}
         Ok(Self{width,height,depth,color,samples,interlaced,orientation:exif.unwrap_or(1),palette,transparency,compressed,digest:format!("{:x}",hash.finalize()),srgb_intent,icc_present,png_color,other_color_metadata})
     }
     fn display_extent(&self)->(usize,usize){
@@ -711,6 +721,13 @@ mod future_tests{
             assert_eq!(tile.srgb_intent,Some(1));
             assert_eq!(tile.other_color_metadata,unsupported);
             assert_eq!(tile.pixels,vec![[3084,8738,14392,65535]]);
+            let mut production=Budget::new(1<<24,1<<30);
+            let result=super::super::image_color::condition_slice(&raw,"png",10,None,[1,1],&mut production,&c);
+            assert_eq!(result.is_err(),unsupported);
+            // Raw code observations remain available, including conflicting
+            // metadata; that is not permission to interpret them as sRGB.
+            let mut raw_budget=Budget::new(1<<20,1<<30);
+            assert!(decode_png_conditioning(&raw,10,None,[1,1],&mut raw_budget,&c).is_ok());
         }
     }
     #[test]
@@ -744,6 +761,14 @@ mod future_tests{
             exif.extend_from_slice(&0u32.to_le_bytes());
             let mut b=Budget::new(1<<20,1<<30);
             assert_eq!(exif_presentation(&mut SliceSource(&exif),0,exif.len(),&mut b,&c).unwrap(),expected);
+            let details=exif_presentation_details(&mut SliceSource(&exif),0,exif.len(),&mut b,&c).unwrap();
+            assert_eq!(details,(6,if space==1{Some(0)}else{None},false,space==65535));
+            let gamma=45455u32.to_be_bytes();
+            let chromaticities=[31270u32,32900,64000,33000,30000,60000,15000,6000].iter().flat_map(|v|v.to_be_bytes()).collect::<Vec<_>>();
+            let raw=png(1,1,8,6,0,&[(b"eXIf",&exif),(b"gAMA",&gamma),(b"cHRM",&chromaticities)],&[0,12,34,56,255]);
+            let mut production=Budget::new(1<<24,1<<30);
+            let managed=super::super::image_color::condition_slice(&raw,"png",10,None,[1,1],&mut production,&c).unwrap();
+            assert_eq!(managed.5.is_some(),space==65535);
         }
     }
     #[test]

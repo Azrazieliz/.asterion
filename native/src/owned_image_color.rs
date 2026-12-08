@@ -189,7 +189,11 @@ pub(crate) fn read_png_color(source:&mut impl ImageByteSource,b:&mut Budget,c:&A
         if next>source.len(){return Err("E_TRUNCATED: original PNG color chunk".into());}
         match &header[4..]{
             b"iCCP"|b"sRGB"=>return Ok(None),
-            b"IDAT"=>break,
+            b"IEND"=>break,
+            b"eXIf"=>{
+                let(_,intent,_,_)=super::png_conditioning::exif_presentation_details(source,start,n,b,c)?;
+                if intent.is_some(){return Ok(None);}
+            },
             b"gAMA"=>{if n!=4||gamma.is_some(){return Err("E_TYPE: unique original gamma".into());}
                 let mut raw=[0;4];read(source,start,&mut raw,b,c)?;gamma=Some(u32::from_be_bytes(raw));},
             b"cHRM"=>{if n!=32||chromaticities.is_some(){return Err("E_TYPE: unique original chromaticities".into());}

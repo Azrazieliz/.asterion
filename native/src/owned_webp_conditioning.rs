@@ -3,7 +3,7 @@
 //! https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification
 //! VP8L uses bounded entropy history and transform maps; VP8 uses rolling
 //! macroblock rows, bounded arithmetic partitions and synchronized alpha.
-use super::{amount,image_color::ColorTransform,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation}};
+use super::{amount,image_color::ColorTransform,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation_details}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -39,7 +39,7 @@ fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&Atomic
     let mut riff=[0u8;12];read(source,0,&mut riff,b,c)?;
     if &riff[..4]!=b"RIFF"||&riff[8..]!=b"WEBP"||add(u32::from_le_bytes(riff[4..8].try_into()?)as usize,8)?!=source.len(){
         return Err("E_TYPE: complete WebP RIFF extent".into());}
-    let mut at=12usize;let mut image=None;let mut extended=None;let mut exif=None;let mut srgb_intent=None;let mut other_color_metadata=false;let mut icc_present=false;
+    let mut at=12usize;let mut image=None;let mut extended=None;let mut exif=None;let mut srgb_intent=None;let mut other_color_metadata=false;let mut exif_uncalibrated=false;let mut icc_present=false;
     let mut alpha=None;
     while at<source.len(){
         let mut chunk=[0u8;8];read(source,at,&mut chunk,b,c)?;
@@ -76,8 +76,8 @@ fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&Atomic
             b"ALPH"=>{if alpha.is_some()||image.is_some()||size==0{return Err("E_TYPE: unique WebP alpha before lossy image".into());}alpha=Some((start,end));}
             b"EXIF"=>{
                 if exif.is_some(){return Err("E_CONFLICT: WebP orientation sources".into());}
-                let(orientation,intent,unsupported)=exif_presentation(source,start,size,b,c)?;
-                exif=Some(orientation);srgb_intent=intent;other_color_metadata|=unsupported;
+                let(orientation,intent,unsupported,uncalibrated)=exif_presentation_details(source,start,size,b,c)?;
+                exif=Some(orientation);srgb_intent=intent;other_color_metadata|=unsupported;exif_uncalibrated=uncalibrated;
             }
             b"ICCP"=>{if !icc_present{return Err("E_CONFLICT: actual WebP ICC feature flag".into());}}
             b"ANIM"|b"ANMF"=>return Err("E_CAPABILITY: independent still WebP cannot conceal animation".into()),
@@ -88,6 +88,7 @@ fn layout(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&Atomic
     let(width,height,body,end,lossless)=image.ok_or("E_TYPE: actual WebP picture chunk")?;
     if width==0||height==0||amount(width,height)?>maximum{return Err("E_BUDGET: actual original WebP extent".into());}
     if extended.is_some_and(|v|v!=(width,height)){return Err("E_CONFLICT: WebP canvas/coded extent".into());}
+    other_color_metadata|=exif_uncalibrated&&!icc_present;
     Ok(Layout{width,height,orientation:exif.unwrap_or(1),body,end,lossless,alpha,srgb_intent,icc_present,other_color_metadata})
 }
 struct Bits<'a,S:ImageByteSource>{source:&'a mut S,at:usize,end:usize,start:usize,len:usize,buffer:[u8;8192],value:u64,count:u8}

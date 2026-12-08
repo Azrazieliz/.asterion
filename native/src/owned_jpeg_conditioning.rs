@@ -2,7 +2,7 @@
 //! strips, the shared destination projection and bounded entropy metadata
 //! are retained. The immutable compressed original is never replaced.
 //! Arithmetic and lossless coding processes are not advertised as supported.
-use super::{amount,image_color::ColorTransform,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation,ExactPngTile}};
+use super::{amount,image_color::ColorTransform,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation_details,ExactPngTile}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -161,7 +161,7 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
     let mut quant:[Option<[u16;64]>;4]=[None;4];
     let mut dc:[Option<Huff>;4]=std::array::from_fn(|_|None);
     let mut ac:[Option<Huff>;4]=std::array::from_fn(|_|None);
-    let mut exif=None;let mut adobe=None;let mut jfif=false;let mut restart=0usize;let mut progressive=false;let mut srgb_intent=None;let mut other_color_metadata=false;let mut icc_present=false;
+    let mut exif=None;let mut adobe=None;let mut jfif=false;let mut restart=0usize;let mut progressive=false;let mut srgb_intent=None;let mut other_color_metadata=false;let mut exif_uncalibrated=false;let mut icc_present=false;
     loop{
         b.charge(1,c)?;let marker=reader.marker(b,c)?;
         if marker==1{continue;}
@@ -197,8 +197,8 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
             0xe0 if data.starts_with(b"JFIF\0")=>{jfif=true;}
             0xe1 if data.starts_with(b"Exif\0\0")=>{
                 if exif.is_some(){return Err("E_CONFLICT: actual JPEG orientation sources".into());}
-                let(orientation,intent,unsupported)=exif_presentation(&mut SliceSource(&data),0,data.len(),b,c)?;
-                exif=Some(orientation);srgb_intent=intent;other_color_metadata|=unsupported;
+                let(orientation,intent,unsupported,uncalibrated)=exif_presentation_details(&mut SliceSource(&data),0,data.len(),b,c)?;
+                exif=Some(orientation);srgb_intent=intent;other_color_metadata|=unsupported;exif_uncalibrated=uncalibrated;
             }
             0xe2 if data.starts_with(b"ICC_PROFILE\0")=>{icc_present=true;}
             0xee if data.starts_with(b"Adobe")=>{
@@ -217,6 +217,7 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
                     None=>return Err("E_CAPABILITY: ambiguous JPEG component color interpretation".into())
                 }};
                 if icc_present&&components.len()!=3{return Err("E_CAPABILITY: RGB ICC requires an actual three-component JPEG source".into());}
+                other_color_metadata|=exif_uncalibrated&&!icc_present;
                 return Ok(Frame{width,height,orientation:exif.unwrap_or(1),components,quant,dc,ac,scan,restart,rgb,progressive,spectral,srgb_intent,icc_present,other_color_metadata})
             }
             0xc0..=0xcf|0xdc|0xde|0xdf=>return Err("E_CAPABILITY: unsupported bounded JPEG coding process".into()),
