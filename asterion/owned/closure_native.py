@@ -74,10 +74,17 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
     # Only the actual signed evidence context supplies candidate induction
     # scopes. A provider cannot invent a measured mechanism identity.
     source=var("source")
-    observed=get(source,"/native/payload/mechanismEvidence",{})
+    functions["closure.measurement-declaration"]=function(["source"],bind([
+        ("direct",get(source,"/native/payload/mechanismEvidence",None)),
+        ("plan",get(source,"/native/payload/mechanismMeasurementPlan",None)),
+    ],require(or_(compare("eq",var("direct"),const(None)),compare("eq",var("plan"),const(None))),
+        branch(compare("ne",var("direct"),const(None)),var("direct"),
+            branch(compare("ne",var("plan"),const(None)),var("plan"),const({}))),
+        "unambiguous-signed-mechanism-observation")))
+    observed=call("closure.measurement-declaration",source)
     observed_sources={"op":"filter","value":get(invocation_inputs,"/evidence"),"itemName":"source",
         "body":and_(compare("eq",get(source,"/epistemic",None),const("retained-signed-native-source")),
-            compare("eq",get(observed,"/schema",None),const("asterion.mechanism-observation/1")),
+            compare("in",get(observed,"/schema",None),const(["asterion.mechanism-observation/1","asterion.mechanism-measurement-plan/1"])),
             compare("eq",get(observed,"/derivative",None),const(derivative)))}
     functions["closure.induction-catalog"]=function([],{"op":"unique","value":map_(observed_sources,"source",record(
         mechanism=get(observed,"/mechanism"),contract=get(observed,"/contract"),
@@ -189,8 +196,14 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
         compare("eq",get(var("row"),"/contract/effects"),const([]))),bind([
             ("mechanism",get(var("row"),"/program/nativeInduction")),
             ("checkpoints",get(invocation_inputs,"/inductionCheckpoints",{})),
-            ("measurements",{"op":"filter","value":observed_sources,"itemName":"source",
+            ("declarations",{"op":"filter","value":observed_sources,"itemName":"source",
                 "body":compare("eq",get(observed,"/mechanism"),var("mechanism"))}),
+            ("measurementRoots",concat(map_(var("declarations"),"source",get(source,"/root")),
+                flat(map_(var("declarations"),"source",branch(
+                    compare("eq",get(observed,"/schema"),const("asterion.mechanism-measurement-plan/1")),
+                    get(observed,"/sourceRoots"),const([])))))),
+            ("measurements",{"op":"filter","value":get(invocation_inputs,"/evidence"),"itemName":"source",
+                "body":compare("in",get(source,"/root"),var("measurementRoots"))}),
         ],{"op":"mechanism.induce","evidence":var("measurements"),
             "mechanism":var("mechanism"),"derivative":const(derivative),
             "contract":get(var("row"),"/contract"),
