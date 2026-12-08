@@ -375,24 +375,13 @@ def _reproduction_functions(functions, methodology, namespace, call, define, pol
     parameters = policy["mutations"]["parameters"]
     for index in reversed(range(len(parameters))):
         parameter = parameters[index]
-        lower, upper = finite(parameter["minimum"]), finite(parameter["maximum"])
         random = At(G({"op": "random", "seed": V("seed"), "shape": C([1]), "distribution": "uniform",
             "stream": "methodology-parameter-mutation/" + str(index)}, "/values"), C(0))
-        value = A("add", C(lower), A("mul", C(upper - lower), V("random"))) if parameter["mode"] == "resample" else \
-            A("max", C(lower), A("min", C(upper), A("add", V("old"),
-                A("mul", C(finite(parameter["maximumStep"])), A("sub", A("mul", C(2.0), V("random")), C(1.0))))))
-        patched = {"op": "patch", "value": V("native"), "changes": [
-            {"path": parameter["path"], "expected": V("old"), "replacement": V("new")}]}
-        body = L([("old", G(V("native"), parameter["path"], C(None)))],
-            T(G({"op": "match", "value": V("old"), "pattern": {"$var": "value", "$type": "number"}}, "/matched"), L([
-                ("random", random), ("new", value)], R(native=patched,
-                    trace=R(kind=C("owned-native-parameter-mutation"), parameter=C(parameter["role"]), path=C(parameter["path"]),
-                        before=V("old"), after=V("new"), interval=C([lower, upper]), law=C(parameter["mode"]), applied=C(True)))),
-                R(native=V("native"), trace=R(kind=C("owned-native-parameter-mutation"), parameter=C(parameter["role"]),
-                    path=C(parameter["path"]), applied=C(False), state=C("native-numeric-parameter-unavailable")))))
-        if parameter.get("semanticAlignment") is not None:
-            body = L([("random",random)], {"op":"intervention.mutate-aligned","native":V("native"),
-                "parameters":C(parameter),"input":V("random")})
+        # The retained profile supplies only independently released learning.
+        # Native mutation handles explicit authored alignments, independently
+        # observed nonlinear correspondences, and ordinary scalar fallback.
+        body = L([("random",random)], {"op":"intervention.mutate-aligned","native":V("native"),
+            "parameters":C(parameter),"input":V("random"),"learned":V("learned")})
         parameter_dispatch = T(Q("eq", V("parameter"), C(index)), body, parameter_dispatch)
     # Reuse an observed variable frontier to explore a previously unmeasured
     # mutable native field. The allowed mutation laws and intervals still
