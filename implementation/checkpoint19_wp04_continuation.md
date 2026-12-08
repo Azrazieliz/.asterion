@@ -127,6 +127,13 @@ continuation. No other branch is merged or changed.
   proximity. This does not turn a close surface pair into an authorized
   load-bearing manifold or waive penetration checks.
 
+- K01 now owns a typed independent plate-construction operation when its
+  acquisition policy is enrolled. It fits editable cubic paths in the plate's
+  own frame, preserves declared region incidence, and withholds a plate when
+  held-out visible observations disagree. Hidden samples stay explicit; no
+  mesh render or raster crop is substituted. Broad contour/material
+  acquisition and initial K01 assembly integration remain open.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

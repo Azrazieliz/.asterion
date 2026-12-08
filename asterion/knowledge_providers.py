@@ -3686,6 +3686,8 @@ class KnowledgeProvider:
             specification["rules"][rule_name] = rule
         from .knowledge_character_studies import install_studies
         install_studies(assembly, character, representations, feature_ids, vocal_evidence)
+        from .knowledge_character_plate_fit import install_plate_fit
+        install_plate_fit(assembly, character, vocal_evidence)
         profile_id = assembly.identity("asterion.profile")
         assembly.program("character.correspondence", compile_correspondence(character, profile_id),
                          ordinary_contract("character", "correspondence", ["feature", "representation"],

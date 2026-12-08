@@ -217,6 +217,30 @@ class PortableKnowledgeTests(unittest.TestCase):
             self.assertAlmostEqual(actual,desired,places=7)
         self.assertEqual(fit((1.2,1,4))["state"],"underdetermined")
 
+    def test_independent_character_plate_recovers_editable_cubic_and_rejects_bad_holdout(self):
+        from asterion.knowledge_character_plate_fit import compile_plate_fit
+        policy={"evidence":["fit","check"],"maximumRegions":2,"maximumSegments":4,"maximumSamples":8,
+            "minimumNormalDeterminant":1e-10,"maximumHoldoutError":1e-8}
+        def sample(t,partition):
+            return {"parameter":t,"point":[3*t,3*t*(1-t)],"sigma":.1,"visibility":"visible",
+                "partition":partition,"evidence":partition,"frame":"study"}
+        segment={"start":[0.,0.],"end":[3.,0.],"startEvidence":"fit","endEvidence":"fit",
+            "samples":[sample(.25,"fit"),sample(.75,"fit"),sample(.5,"check")]}
+        request={"width":4,"height":3,"frame":"study","units":"px","palette":["black"],"legend":["profile"],
+            "regions":[{"id":"outline","role":"profile","fill":None,"closed":False,"segments":[segment]}]}
+        def invoke():
+            return self.invoke(compile_plate_fit(policy),{"request":request},["representation","diagnostics","canonicalMutation"])
+        result=invoke()
+        self.assertFalse(result["canonicalMutation"])
+        curve=result["representation"]["paths"][0]["commands"][1]
+        for field,needed in [("control1",[1.,1.]),("control2",[2.,1.])]:
+            for actual,desired in zip(curve[field],needed):
+                self.assertAlmostEqual(actual,desired,places=7)
+        segment["samples"][-1]["point"][1]+=.2
+        bad=invoke()
+        self.assertIsNone(bad["representation"])
+        self.assertEqual(bad["diagnostics"][0]["checks"][0]["state"],"heldout-disagreement")
+
     def test_owned_skinning_preserves_bind_geometry_and_updates_surface_and_anchor(self):
         mesh_id = self.assembly.identity("body")
         bind = {"vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "faces": [[0, 1, 2]],

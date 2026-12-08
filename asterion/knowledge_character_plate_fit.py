@@ -1,0 +1,133 @@
+"""Fit independently authored 2-D Character contours to pinned observations.
+
+The source is a planar construction with native region IDs, explicit curve
+incidence, per-observation support and material roles. No mesh, projection
+render, original-image crop or raster resource enters this operation.
+"""
+from __future__ import annotations
+
+from .knowledge_providers import (A, At, Both, C, Call, Concat, Filter, Fold, G, I, L, Len, List, Map,
+    Merge, Program, Q, R, Range, Require, T, V, Z, finite, fail, ordinary_contract)
+
+
+def plate_policy(source, allowed):
+    if not isinstance(source, dict) or source.get("schema") != "asterion.character-plate-acquisition/1":
+        fail("invalid_character_plate_fit", "The plate construction needs a native acquisition policy")
+    result = {"evidence": list(source["evidence"])}
+    if not result["evidence"] or not set(result["evidence"]) <= set(allowed):
+        fail("unscoped_character_plate_fit", "Plate fitting needs authorized evidence pins")
+    for key in ("maximumRegions", "maximumSegments", "maximumSamples"):
+        if type(source.get(key)) is not int or source[key] <= 0:
+            fail("invalid_character_plate_fit", "The plate contour domain needs explicit work bounds")
+        result[key] = source[key]
+    result["minimumNormalDeterminant"] = finite(source["minimumNormalDeterminant"])
+    result["maximumHoldoutError"] = finite(source["maximumHoldoutError"])
+    if min(result["minimumNormalDeterminant"], result["maximumHoldoutError"]) <= 0:
+        fail("invalid_character_plate_fit", "The plate fit needs explicit positive numerical and evidence tolerances")
+    return result
+
+
+def compile_plate_fit(policy):
+    functions = {}
+    define = lambda name, args, body: functions.update({"plate."+name: {"parameters": args, "body": body}})
+    call = lambda name, *args: Call("plate."+name, *args)
+    sq = lambda value: A("mul", value, value)
+    total = lambda values: G({"op":"numeric.sum","values":values}, "/value")
+    s = V("s")
+    t = G(s,"/parameter")
+    one = A("sub",C(1.),t)
+    basis = List(A("mul",one,one,one), A("mul",C(3.),one,one,t),
+                 A("mul",C(3.),one,t,t), A("mul",t,t,t))
+    define("basis", ["s"], basis)
+    sample_valid = Both(Q("in",G(s,"/evidence"),C(policy["evidence"])),
+        Q("in",G(s,"/partition"),C(["fit","check"])), Q("ge",t,C(0.)), Q("le",t,C(1.)),
+        Q("gt",G(s,"/sigma"),C(0.)), Q("eq",Len(G(s,"/point")),C(2)),
+        Q("eq",G(s,"/frame"),V("frame")))
+    observed = Filter(V("samples"),Q("eq",G(V("item"),"/visibility"),C("visible")))
+    define("row", ["s","segment"], L([("basis",call("basis",s))],R(
+        x=List(At(V("basis"),C(1)),At(V("basis"),C(2))),
+        y=Map(C([0,1]), A("sub",At(G(s,"/point"),V("axis")),
+            A("add",A("mul",At(V("basis"),C(0)),At(G(V("segment"),"/start"),V("axis"))),
+                     A("mul",At(V("basis"),C(3)),At(G(V("segment"),"/end"),V("axis"))))),"axis"),
+        weight=A("div",C(1.),sq(G(s,"/sigma"))))))
+    def cross(a,b):
+        return total(Map(V("fitRows"),A("mul",G(V("item"),"/weight"),
+            At(G(V("item"),"/x"),C(a)),At(G(V("item"),"/x"),C(b)))))
+    matrix = List(List(cross(0,0),cross(0,1)),List(cross(0,1),cross(1,1)))
+    def rhs(i):
+        return total(Map(V("fitRows"),A("mul",G(V("item"),"/weight"),
+            At(G(V("item"),"/x"),C(i)),At(G(V("item"),"/y"),V("axis")))))
+    prediction = Map(C([0,1]),total(List(*[
+        A("mul",At(V("basis"),C(i)),At(point,V("axis"))) for i,point in enumerate(
+            (G(V("segment"),"/start"),V("control1"),V("control2"),G(V("segment"),"/end")))])),"axis")
+    error_axis = sq(A("sub",At(V("predicted"),V("axis")),At(G(s,"/point"),V("axis"))))
+    error = L([("basis",call("basis",s)),("predicted",prediction)], R(
+        evidence=G(s,"/evidence"),parameter=t,error=A("sqrt",total(Map(C([0,1]),error_axis,"axis")))))
+    solved = L([
+        ("axes",Map(C([0,1]),{"op":"linear.solve","matrix":V("matrix"),"right":List(rhs(0),rhs(1))},"axis")),
+        ("control1",Map(V("axes"),At(V("item"),C(0)))),
+        ("control2",Map(V("axes"),At(V("item"),C(1)))),
+        ("errors",Map(V("check"),error,"s")),
+        ("verified",Q("eq",Len(Filter(V("errors"),Q("le",G(V("item"),"/error"),C(policy["maximumHoldoutError"])))),Len(V("check")))),
+    ],R(valid=V("verified"),state=T(V("verified"),C("fitted-independent-contour"),C("heldout-disagreement")),
+        command=T(V("verified"),R(op=C("cubic"),control1=V("control1"),control2=V("control2"),point=G(V("segment"),"/end")),C(None)),
+        verification=V("errors"),unobservedSamples=V("unobserved")))
+    solve = L([("fitRows",Map(V("fit"),call("row",V("item"),V("segment")))),("matrix",matrix),
+        ("determinant",A("sub",A("mul",At(At(V("matrix"),C(0)),C(0)),At(At(V("matrix"),C(1)),C(1))),sq(At(At(V("matrix"),C(0)),C(1)))))],
+        T(Q("ge",V("determinant"),C(policy["minimumNormalDeterminant"])), solved,
+            R(valid=C(False),state=C("unidentified-contour"),unobservedSamples=V("unobserved"))))
+    reused = Filter(V("check"),Q("in",G(V("item"),"/evidence"),V("fitEvidence")))
+    define("segment",["segment","frame"], L([("samples",G(V("segment"),"/samples")),("observed",observed),
+        ("fit",Filter(V("observed"),Q("eq",G(V("item"),"/partition"),C("fit")))),
+        ("check",Filter(V("observed"),Q("eq",G(V("item"),"/partition"),C("check")))),
+        ("unobserved",Filter(V("samples"),Q("ne",G(V("item"),"/visibility"),C("visible")))),
+        ("fitEvidence",Map(V("fit"),G(V("item"),"/evidence"))),
+    ],Require(Both(Q("le",Len(V("samples")),C(policy["maximumSamples"])),
+        Q("eq",Len(Filter(V("observed"),sample_valid,"s")),Len(V("observed"))),
+        Q("eq",Len(G(V("segment"),"/start")),C(2)),Q("eq",Len(G(V("segment"),"/end")),C(2)),
+        Q("in",G(V("segment"),"/startEvidence"),C(policy["evidence"])),
+        Q("in",G(V("segment"),"/endEvidence"),C(policy["evidence"])),
+        Q("eq",Len(reused),C(0))),
+        T(Both(Q("ge",Len(V("fit")),C(2)),Q("gt",Len(V("check")),C(0))),solve,
+            R(valid=C(False),state=C("missing-independent-contour-evidence"),unobservedSamples=V("unobserved"))),
+        "actual-independent-contour-evidence-scope")))
+    connected = Map(Range(C(1),Len(V("segments"))),Q("eq",G(At(V("segments"),V("item")),"/start"),
+        G(At(V("segments"),Z("sub",V("item"),C(1))),"/end")))
+    region = V("region")
+    define("region",["region","frame"],L([("segments",G(region,"/segments"))],
+        Require(Both(Q("gt",Len(V("segments")),C(0)),Q("le",Len(V("segments")),C(policy["maximumSegments"]))),
+        L([("connected",connected),
+           ("closed",Q("eq",G(At(V("segments"),C(0)),"/start"),G(At(V("segments"),Z("sub",Len(V("segments")),C(1))),"/end"))),
+           ("fitted",Map(V("segments"),call("segment",V("item"),V("frame")))),
+           ("valid",Both(Q("eq",Len(Filter(V("fitted"),G(V("item"),"/valid"))),Len(V("segments"))),
+               Q("eq",Len(Filter(V("connected"),Q("eq",V("item"),C(True)))),Len(V("connected"))),
+               Q("eq",G(region,"/closed"),V("closed"))))],
+           R(valid=V("valid"),region=G(region,"/id"),checks=V("fitted"),contour=T(V("valid"),
+              R(id=G(region,"/id"),role=G(region,"/role"),fill=G(region,"/fill"),
+                commands=Concat(List(R(op=C("move"),point=G(At(V("segments"),C(0)),"/start"))),
+                    Map(V("fitted"),G(V("item"),"/command")),T(V("closed"),List(R(op=C("close"))),C([])))),C(None)))),
+        "bounded-independent-character-contour")))
+    request=I("/request")
+    output=L([("source",request),("frame",G(V("source"),"/frame")),("regions",G(V("source"),"/regions")),
+        ("fitted",Require(Both(Q("gt",Len(V("regions")),C(0)),Q("le",Len(V("regions")),C(policy["maximumRegions"])),
+             Q("gt",Len(V("frame")),C(0)),Q("gt",Len(G(V("source"),"/units")),C(0)),
+             Q("gt",G(V("source"),"/width"),C(0)),Q("gt",G(V("source"),"/height"),C(0)),
+             Q("gt",Len(G(V("source"),"/palette")),C(0)),Q("gt",Len(G(V("source"),"/legend")),C(0)),
+             Q("eq",Len({"op":"unique","value":Map(V("regions"),G(V("item"),"/id"))}),Len(V("regions")))),
+             Map(V("regions"),call("region",V("item"),V("frame"))),"bounded-independent-character-plate")),
+        ("usable",Filter(V("fitted"),G(V("item"),"/valid"))),
+    ],R(representation=T(Q("eq",Len(V("usable")),Len(V("regions"))),
+        R(kind=C("native-illustration"),frame=V("frame"),units=G(V("source"),"/units"),
+          width=G(V("source"),"/width"),height=G(V("source"),"/height"),
+          paths=Map(V("usable"),G(V("item"),"/contour")),palette=G(V("source"),"/palette"),
+          legend=G(V("source"),"/legend"),authority=C("independently-fit-candidate")),C(None)),
+        diagnostics=V("fitted"),canonicalMutation=C(False)))
+    return Program(output,functions)
+
+
+def install_plate_fit(assembly, character, evidence):
+    source=character.get("nativePlateAcquisition")
+    if source is not None:
+        policy=plate_policy(source,evidence)
+        assembly.program("character.plate.construct",compile_plate_fit(policy),
+            ordinary_contract("character","plate-construct",["request"],["representation","diagnostics","canonicalMutation"]))
