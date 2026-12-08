@@ -2,7 +2,7 @@
   "schema": "asterion.wp07-source-reconciliation/1",
   "date": "2026-12-08",
   "branch": "implementation/wp08-06-intelligence",
-  "inspectedImplementationHead": "67f79633ff264cc74be2783d56f0142e23d52d27",
+  "inspectedImplementationHead": "75e7861324cbaf2d991c20df7d59a6a1f0a01852",
   "startingHead": "2494809a2dfa6d625ba87042b4b4031973466e4b",
   "specification": {
     "file": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
@@ -19,7 +19,7 @@
     "wp09": "not-started",
     "otherBranchesModified": false,
     "fullSourceCompletionClaimed": false,
-    "notes": "Partial source audit of the newer mechanism-discovery checkpoint and the new research transport/capture/recovery/phone adapter. No source closure or final WP09 handoff; complete specification and cross-WP source obligations still require exhaustive reconciliation."
+    "notes": "Partial source audit of mechanism discovery, original research transport/capture/recovery, independent original Character inventory/exercise selection/admission, and K02 native variable discovery, paging and repair. No source closure or final WP09 handoff; complete specification and cross-WP obligations require exhaustive reconciliation."
   },
   "qualification": {
     "build": false,
@@ -44,7 +44,12 @@
       "state": "partial-source",
       "entryPoints": [
         "asterion/knowledge_methodology.py::compile_role_fitting",
-        "asterion/knowledge_providers.py::compile_methodology_integration"
+        "asterion/knowledge_providers.py::compile_methodology_integration",
+        "native/src/native_intervention_discovery.rs::discover",
+        "native/src/native_program.rs::intervention.discover",
+        "asterion/knowledge_providers.py::compile_methodology_variable_discovery",
+        "asterion/knowledge_laboratory.py::compile_laboratory (discover-variables/finalize-candidate)",
+        "asterion/knowledge_methodology_archive.py::_reproduction_functions (mutate-parameter)"
       ],
       "existingCommits": [
         "039057d400857b0df2ba06146dda5d92faa7982e",
@@ -54,14 +59,30 @@
       "mechanisms": [
         "bounded native joint alternatives",
         "observed intervention lattice and higher-order interaction coefficients",
-        "unknown propagation and coalition connectivity"
+        "unknown propagation and coalition connectivity",
+        "bounded union of actual native intervention field pointers; numeric and structural/context-dependent response witnesses without assumed array-index identity",
+        "exact row/lattice digest binds resumable pages, unknown observations propagate; no automatic causal or artistic significance or taxonomy mutation",
+        "owned variable-discovery export and durable Laboratory page checkpoints; retained results feed existing authorized mutation ranges and repair while preserving seeded ordinary exploration"
       ],
       "remainingSource": [
-        "complete source-level audit across K02 construction/evaluation",
-        "general variable discovery and evidence-driven reusable methodology revision across modalities"
+        "complete source-level audit across K02 construction/evaluation and all modalities",
+        "cross-work semantic alignment of discovered variables and independently supported reusable methodology revision/publication using existing signed experience and independent learning cycle; enroll actual K02 learning provider",
+        "validate durable discovery/repair continuation and native resource bounds; inspect compatibility of all compiler/runtime paths including previously authored custom integration exports"
       ],
       "qualification": [
         "independent artistic evaluation and genuinely differentiated native constructions"
+      ],
+      "commits": [
+        "2d7116623d9ac905c7a601c55ce830afdfba40fd",
+        "d2cd32a782b0bae5fb7de1e106c027ac80f6b553",
+        "00b4d9151fb9412425813aa39eeb0b9eaed07680",
+        "f418f20a12a3703ac49ae8196ffc0424feb0d11c",
+        "4b7ccbf016d43c4665a0c7ba71069fcfe86046ca",
+        "68809da5498693953168b9dbdd7a618cb17f803e",
+        "75e7861324cbaf2d991c20df7d59a6a1f0a01852"
+      ],
+      "futureFixtures": [
+        "mixed_unmeasured_field_discovered_and_missing_row_remains_unknown"
       ]
     },
     {
@@ -141,23 +162,50 @@
         "asterion/owned/closure_native.py::retainedOriginal",
         "native/src/native_creator_verify.rs",
         "native/src/native_creator.rs",
-        "native/src/native_collection.rs"
+        "native/src/native_collection.rs",
+        "native/src/native_creator_verify.rs::original_inventory",
+        "native/src/native_creator_verify.rs::original_source_coverage",
+        "native/src/native_creator_verify.rs::creator_select_original_plan",
+        "native/src/native_creator_action.rs::original_character_action",
+        "native/src/native_creator_source.rs::creator_fit"
       ],
       "mechanisms": [
         "retained source pointer and identity relocation",
         "original preservation exercise and exact staged revision witness",
         "independent K01 constructor and association path",
-        "retained vocal closure corrected previously"
+        "retained vocal closure corrected previously",
+        "derive exact available intrinsic native fragment inventory and actual realized E03 native asset; conservative role hints, unfamiliar structures remain reviewable",
+        "independent source-specific pure selector against approved reviewer template; exact source and template digest and invocation receipt retained before fitting; merge selected exercises without changing owner policy",
+        "require full available source coverage and exact intrinsic/context dispositions; reject unavailable claims for observed intrinsic fragment and source-as-answer circular exercises",
+        "admission bound to exact candidate revision and complete source coverage with resolved reviewer plan"
       ],
       "remainingSource": [
-        "source-specific fragment selection and full representation coverage",
-        "independent preservation exercise selection",
-        "actual specialist interoperability with WP04 without duplicate geometry",
-        "owner-authorized original admission and association audit"
+        "enroll actual signed independent source-specific selector and verify independently authored exercise coverage across all required representation types, including semantically heterogeneous sources",
+        "source-specific K01 constructive preservation/operative representation audit including all WP04 specialist interfaces and applicable WP03 producers",
+        "owner-authorized original admission and association audit; stale previous incomplete plans require explicit reconciliation"
       ],
       "dependencies": [
         "WP04 K01 geometry/material/anatomy/motion contracts",
         "WP03 applicable native production mechanisms"
+      ],
+      "commits": [
+        "2d45d211a5cc576d8eaf66eb99f25b69987da84c",
+        "76f959f54f2031c34abe6c3a7e1145016eb476c3",
+        "f166087d586837b0433b622cfb76bb7e173fceaf",
+        "660b0d836e4ea45d4e84fd33ac04c185dc8a2a25",
+        "8e49c9bd64d0396b6bf3f0bc5f8208d811dc2322",
+        "7d71b303799a79a040cb19af7c210a1c0ab6c90",
+        "0170e4257cf85353150c2bbc069d29329273d4e9",
+        "64046798831dfa036eacc37e5ad92ebdca1e86c1",
+        "5f9d06c29de9b6d73d30a6896e2e8cc4f6136f4c",
+        "a4309572f6141ed9a502cb08cb8f9232b25034f1",
+        "901f9533ec4b31becdc3f6d81d12395f0284f6ad"
+      ],
+      "futureFixtures": [
+        "present_material_and_geometry_cannot_be_hidden_by_unavailable_role",
+        "original_inventory_retains_actual_realized_editable_asset",
+        "preservation_exercise_cannot_receive_its_structured_expected_output",
+        "typed_material_nested_in_context_is_not_disposable"
       ]
     },
     {
@@ -400,8 +448,8 @@
   ],
   "handoff": {
     "wp09Ready": false,
-    "reason": "WP07 has substantive new source paths but remains open: full methodology revision, generalized discovery and succession audit, specialist K01 original construction and admission, authorized Internet source retrieval/product enrollment, calibration, population lifecycle and complete source reconciliation remain; no final WP09 handoff.",
-    "latestImplementationHead": "67f79633ff264cc74be2783d56f0142e23d52d27",
+    "reason": "WP07 has substantive new source paths but remains open: cross-work methodology revision and independent learning-provider enrollment, generalized discovery and succession audit, specialist K01 construction and signed selector enrollment/admission, authorized Internet source retrieval/product enrollment, calibration, population lifecycle and complete source reconciliation remain; no final WP09 handoff.",
+    "latestImplementationHead": "75e7861324cbaf2d991c20df7d59a6a1f0a01852",
     "qualificationDeferred": true
   }
 }
