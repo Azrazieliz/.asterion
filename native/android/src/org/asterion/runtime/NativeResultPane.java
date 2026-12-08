@@ -276,7 +276,8 @@ final class NativeResultPane {
         final Button structure=action("Correct native feature",()->correctStructure());
         final Button animationEdit=action("Correct selected frames and region",()->correctAnimation());
         final Button surfaceEdit=action("Correct selected native surface",()->correctSurface());
-        JSONObject correction,structural,animationCorrection,surfaceCorrection;
+        final Button spatialEdit=action("Correct selected mechanical intervals",()->correctSpatialAnimation());
+        JSONObject correction,structural,animationCorrection,surfaceCorrection,spatialCorrection;
         JSONObject audioHandle,phraseRange;
         long mixDuration,waveStart=-1,waveEnd;
         final TextView audioSource=new TextView(context),waveLabel=new TextView(context);
@@ -305,7 +306,7 @@ final class NativeResultPane {
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
             root.addView(view,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
             root.addView(detail);root.addView(selectedTarget);read.setVisibility(View.GONE);root.addView(read);
-            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);surfaceEdit.setVisibility(View.GONE);root.addView(surfaceEdit);
+            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);surfaceEdit.setVisibility(View.GONE);root.addView(surfaceEdit);spatialEdit.setVisibility(View.GONE);root.addView(spatialEdit);
             orbit.setOrientation(1);
             LinearLayout rotation=new LinearLayout(context), tilt=new LinearLayout(context), magnify=new LinearLayout(context);
             rotation.addView(action("Rotate left",()->{yaw-=.35;draw();}));rotation.addView(action("Rotate right",()->{yaw+=.35;draw();}));
@@ -425,7 +426,7 @@ final class NativeResultPane {
             if(!open||i<0||i>=objects.size())return;
             pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
-            correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
+            correction=null;structural=null;animationCorrection=null;surfaceCorrection=null;spatialCorrection=null;spatialEdit.setVisibility(View.GONE);surfaceEdit.setVisibility(View.GONE);animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
             audioHandle=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
             worker.execute(()->{try{
@@ -446,17 +447,26 @@ final class NativeResultPane {
                     try{animationOffer=new JSONObject(file.request(pin(handle,"nativeRetainedAnimationCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}
                     catch(Exception unavailable){if(correctionError==null)correctionError=unavailable.getMessage();}
                 }
+                JSONObject spatialOffer=null;
+                if(!handle.optBoolean("outputView")&&!handle.optBoolean("hostView")&&"animation".equals(info.optString("medium"))){
+                    try{
+                        JSONObject q=pin(handle,"nativeRetainedSpatialAnimationCorrection").put("operation","prepare").put("object",handle.getString("object"));
+                        if(currentOutput.optJSONObject("taskCheckpoint")!=null)q.put("sourceTask",currentOutput.getJSONObject("taskCheckpoint"));
+                        spatialOffer=new JSONObject(file.request(q.toString()));
+                    }catch(Exception unavailable){if(correctionError==null)correctionError=unavailable.getMessage();}
+                }
                 JSONObject surfaceOffer=null;
                 if(info.optBoolean("mesh")&&!handle.optBoolean("outputView")&&!handle.optBoolean("hostView")){
                     try{surfaceOffer=new JSONObject(file.request(pin(handle,"nativeRetainedSurfaceCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}
                     catch(Exception unavailable){if(correctionError==null)correctionError=unavailable.getMessage();}
                 }
-                final JSONObject available=prepared,structuralAvailable=structuralOffer,animationAvailable=animationOffer,surfaceAvailable=surfaceOffer;final String unavailableCorrection=correctionError;
+                final JSONObject available=prepared,structuralAvailable=structuralOffer,animationAvailable=animationOffer,surfaceAvailable=surfaceOffer,spatialAvailable=spatialOffer;final String unavailableCorrection=correctionError;
                 ui.post(()->{if(!open||g!=generation)return;
                     correction=available;correct.setVisibility(available!=null&&available.optBoolean("available")?View.VISIBLE:View.GONE);
                     structural=structuralAvailable;structure.setVisibility(structural!=null&&structural.optBoolean("available")?View.VISIBLE:View.GONE);
                     animationCorrection=animationAvailable;animationEdit.setVisibility(animationAvailable!=null&&animationAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
                     surfaceCorrection=surfaceAvailable;surfaceEdit.setVisibility(surfaceAvailable!=null&&surfaceAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
+                    spatialCorrection=spatialAvailable;spatialEdit.setVisibility(spatialAvailable!=null&&spatialAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
                     presentation=info;mesh=info.optBoolean("mesh");playable=info.optBoolean("playable");audible="audio".equals(info.optString("medium"));
                     duration=info.optLong("durationMs",0);animation=info.optInt("animation",-1);clipStart=info.optDouble("startSeconds",0);
                     detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native")+(unavailableCorrection==null?"":"\nCorrection unavailable: "+unavailableCorrection));
@@ -698,6 +708,66 @@ final class NativeResultPane {
                     JSONObject comparison=new JSONObject().put("previousResult",original).put("currentResult",result);ui.post(()->{edit.dismiss();if(open){close();openCorrection.accept(comparison);}});
                 }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.setCancelable(true);edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);pick.setEnabled(true);producer.setEnabled(true);imported.setText(String.valueOf(e.getMessage()));}});}});
             }catch(Exception e){failure.report(e);}}));edit.show();
+        }
+        void correctSpatialAnimation(){
+            if(!open||spatialCorrection==null||!spatialCorrection.optBoolean("available")||currentHandle==null)return;
+            pause();final JSONObject offer=spatialCorrection,handle=currentHandle,original=currentOutput;
+            final int count=offer.optInt("intervalCount");final JSONArray choices=offer.optJSONArray("choices");
+            if(count<=0||choices==null||choices.length()==0)return;
+            LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
+            TextView guidance=new TextView(context);guidance.setText("Choose actual mechanical intervals, not video frame numbers. The producer preserves the original scene, camera, Motion source revisions, unselected intervals and exact cut states.");panel.addView(guidance);
+            TextView scopeText=new TextView(context);scopeText.setText(count+" actual mechanical intervals · "+offer.optInt("frameCount")+" rendered frames");panel.addView(scopeText);
+            EditText first=new EditText(context),last=new EditText(context);
+            for(EditText field:new EditText[]{first,last}){field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);field.setText("1");}
+            first.setContentDescription("First mechanical interval, one based");last.setContentDescription("Last mechanical interval, inclusive");
+            TextView fLabel=new TextView(context);fLabel.setText("First mechanical interval");panel.addView(fLabel);panel.addView(first);
+            TextView lLabel=new TextView(context);lLabel.setText("Last mechanical interval (inclusive)");panel.addView(lLabel);panel.addView(last);
+            TextView clock=new TextView(context);panel.addView(clock);
+            Button observe=action("Read selected native interval clocks",()->{});panel.addView(observe);
+            Spinner producer=new Spinner(context);ArrayList<String> labels=new ArrayList<>();
+            for(int i=0;i<choices.length();i++)labels.add(choices.optJSONObject(i).optString("title","Spatial Animation"));
+            producer.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));panel.addView(producer);
+            EditText instruction=new EditText(context);instruction.setHint("Describe the change within the selected mechanical intervals");instruction.setMinLines(2);panel.addView(instruction);
+            TextView note=new TextView(context);panel.addView(note);
+            ScrollView scroll=new ScrollView(context);scroll.addView(panel);
+            AlertDialog edit=new AlertDialog.Builder(context).setTitle("Protected spatial trajectory correction").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Correct",null).create();
+            final int[] version={0},observed={-1,-1};
+            final Runnable inspect=()->{
+                final int a,z;
+                try{a=Integer.parseInt(first.getText().toString())-1;z=Integer.parseInt(last.getText().toString());if(a<0||a>=z||z>count)throw new NumberFormatException();}
+                catch(NumberFormatException e){note.setText("Choose an actual bounded mechanical interval.");return;}
+                final int ticket=++version[0];observed[0]=-1;observe.setEnabled(false);clock.setText("Reading exact native clock boundaries…");
+                worker.execute(()->{try{
+                    JSONObject left=new JSONObject(file.request(pin(handle,"nativeRetainedSpatialAnimationCorrection").put("operation","intervals").put("object",handle.getString("object")).put("after",a).put("limit",1).toString()));
+                    JSONObject right=a==z-1?left:new JSONObject(file.request(pin(handle,"nativeRetainedSpatialAnimationCorrection").put("operation","intervals").put("object",handle.getString("object")).put("after",z-1).put("limit",1).toString()));
+                    for(JSONObject page:new JSONObject[]{left,right})if(!offer.getString("namespace").equals(page.getString("namespace"))||!offer.getString("revision").equals(page.getString("revision"))||!offer.getString("object").equals(page.getString("object"))||page.getInt("intervalCount")!=count)throw new IOException("Mechanical clock source changed.");
+                    JSONObject begin=left.getJSONArray("rows").getJSONObject(0),end=right.getJSONArray("rows").getJSONObject(0);
+                    if(begin.getInt("index")!=a||end.getInt("index")!=z-1)throw new IOException("Actual mechanical interval differs.");
+                    String text="First interval: "+begin.getJSONObject("clock")+"\nLast interval: "+end.getJSONObject("clock");
+                    ui.post(()->{if(open&&edit.isShowing()&&ticket==version[0]){observed[0]=a;observed[1]=z;clock.setText(text);observe.setEnabled(true);note.setText("");}});
+                }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()&&ticket==version[0]){observe.setEnabled(true);note.setText(String.valueOf(e.getMessage()));}});}});
+            };
+            observe.setOnClickListener(v->inspect.run());edit.setOnDismissListener(d->version[0]++);
+            edit.setOnShowListener(d->{inspect.run();edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                final int a,z;
+                try{a=Integer.parseInt(first.getText().toString())-1;z=Integer.parseInt(last.getText().toString());if(a<0||a>=z||z>count)throw new NumberFormatException();}
+                catch(NumberFormatException e){note.setText("Choose an actual mechanical interval.");return;}
+                String requested=instruction.getText().toString().trim();
+                if(observed[0]!=a||observed[1]!=z||requested.isEmpty()){note.setText("Read these exact interval clocks and describe the intended change.");return;}
+                JSONObject choice=choices.optJSONObject(producer.getSelectedItemPosition());if(choice==null)return;
+                edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);observe.setEnabled(false);edit.setCancelable(false);
+                worker.execute(()->{try{
+                    JSONObject q=pin(handle,"nativeRetainedSpatialAnimationCorrection").put("operation","invoke").put("object",handle.getString("object"))
+                        .put("productionObject",choice.getString("object")).put("action",choice.getString("action")).put("firstStep",a).put("lastStepExclusive",z).put("instruction",requested);
+                    if(original.optJSONObject("taskCheckpoint")!=null)q.put("sourceTask",original.getJSONObject("taskCheckpoint"));
+                    JSONObject result=new JSONObject(file.request(q.toString()));
+                    if(result.optJSONObject("correction")==null||!handle.getString("object").equals(result.getJSONObject("correction").optString("source")))throw new IOException("No actual scoped trajectory correction admitted.");
+                    boolean durable="asterion.action-task/1".equals(result.optString("protocol"));
+                    if("task".equals(choice.optString("execution"))!=durable||durable&&result.optJSONObject("task")==null||!durable&&result.optJSONObject("spatialCorrectionEvidence")==null)throw new IOException("Actual correction execution or verification differs.");
+                    JSONObject comparison=new JSONObject().put("previousResult",original).put("currentResult",result);
+                    ui.post(()->{edit.dismiss();if(open){close();if(durable)startVariation.accept(result,original);else openCorrection.accept(comparison);}});
+                }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.setCancelable(true);edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);observe.setEnabled(true);note.setText(String.valueOf(e.getMessage()));}});}});
+            });});edit.show();
         }
         void correctAnimation(){
             if(!open||animationCorrection==null||!animationCorrection.optBoolean("available")||currentHandle==null)return;
