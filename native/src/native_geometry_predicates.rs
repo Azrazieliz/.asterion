@@ -232,6 +232,37 @@ pub(crate) fn exact_metric_plane_crossing(normal:Point,offset:f64,edge:[Point;2]
     b.release(EXACT_SCRATCH);result
 }
 
+/// Exact coplanar nonnegative barycentric coordinates, projected only
+/// after proving the actual finite input has a nonzero signed area.
+pub(crate) fn exact_triangle_weights(point:Point,triangle:Triangle,b:&mut Budget,c:&AtomicBool)->Result<Option<[[f64;2];3]>>{
+    if point.iter().chain(triangle.iter().flatten()).any(|x|!x.is_finite()){
+        return Err("E_TYPE: finite actual material interpolation domain".into());
+    }
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<Option<[[f64;2];3]>>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        if orient3([triangle[0],triangle[1],triangle[2],point],&mut a)?.sign()!=Sign::NoSign{return Ok(None);}
+        let power=exponent(triangle.into_iter().flatten().chain(point));
+        let p=a.vector(point,power)?;let x=a.vector(triangle[0],power)?;
+        let y=a.vector(triangle[1],power)?;let z=a.vector(triangle[2],power)?;
+        let e=a.vector_sub(&y,&x)?;let f=a.vector_sub(&z,&x)?;let n=a.cross(&e,&f)?;
+        let Some(axis)=(0..3).filter(|i|n[*i].sign()!=Sign::NoSign).max_by_key(|i|n[*i].bits())else{return Ok(None);};
+        let deltas=[a.vector_sub(&x,&p)?,a.vector_sub(&y,&p)?,a.vector_sub(&z,&p)?];
+        let sign=n[axis].sign();let positive=sign==Sign::Plus;
+        let divisor=if positive{n[axis].clone()}else{-n[axis].clone()};
+        let mut weights=[[0.;2];3];
+        for i in 0..3{
+            let area=a.cross(&deltas[(i+1)%3],&deltas[(i+2)%3])?;
+            let value=&area[axis];
+            if value.sign()!=Sign::NoSign&&value.sign()!=sign{return Ok(None);}
+            let numerator=if positive{value.clone()}else{-value.clone()};
+            weights[i]=a.display(&numerator,&divisor)?.bounds();
+        }
+        Ok(Some(weights))
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 /// Exact affine incidence for the admitted nonnegative binary64 barycentric
 /// law. A near-one weight sum, or a rounded point sum, is not exact incidence.
 pub(crate) fn exact_barycentric_point(actual:Point,targets:Triangle,weights:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<bool>{

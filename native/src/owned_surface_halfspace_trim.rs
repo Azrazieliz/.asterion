@@ -97,6 +97,8 @@ fn ancestry(a:&Value,z:&Value,w:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<Val
     }
     Ok(json!(out))
 }
+#[path="owned_surface_trim_normal.rs"]mod normal_preservation;
+
 fn normalized_skin(part:&Value,v:usize,joints:usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<u64,f64>>{
     let indices=part["joint_indices"][v].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: existing trim vertex joint palette")?;
     let weights=part["weights"][v].as_array().filter(|v|v.len()==indices.len()).ok_or("E_EVIDENCE: aligned existing trim vertex skin weights")?;
@@ -270,6 +272,10 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
         return Err("E_SCOPE: exact trim needs one explicitly selected metric native component".into());
     }
     let plane=Plane::parse(cut)?;
+    let normal_policy=normal_preservation::allowed(cut)?;
+    if normal_policy.is_some()&&!require_final_topology{
+        return Err("E_CAPABILITY: composite trim requires an independently enrolled per-stage smooth normal history".into());
+    }
     let retained_side=match cut["keep"].as_str(){Some("below")=>Ordering::Less,Some("above")=>Ordering::Greater,
         _=>return Err("E_TYPE: exact chosen half-space side".into())};
     let band=finite(&cut["ambiguityBandMetres"])?;
@@ -473,16 +479,17 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
                             let id=new_uv;new_uv=new_uv.checked_add(1).ok_or("E_LIMIT: new actual trim UV identity")?;
                             cut_uv.insert(uv_pair,(id,x_uv));id
                         };
-                        if vector::<3>(&normals[a])?!=vector::<3>(&normals[z])?{
-                            return Err("E_CAPABILITY: differing endpoint normal frames cannot preserve exact affine shading".into());
-                        }
+                        let a_normal=vector::<3>(&normals[a])?;let z_normal=vector::<3>(&normals[z])?;
+                        let new_normal=if a_normal==z_normal{normals[a].clone()}
+                            else if normal_policy.is_some(){json!(normal_preservation::interpolated([a_normal,z_normal],w)?)}
+                            else{return Err("E_CAPABILITY: differing endpoint normal frames need an explicitly authorized bounded preservation law".into());};
                         if let Some(skin)=skin{
                             replacement["joint_indices"].as_array_mut().ok_or("E_EVIDENCE: editable exact joints")?.push(json!(skin.keys().collect::<Vec<_>>()));
                             replacement["weights"].as_array_mut().ok_or("E_EVIDENCE: editable exact skin")?.push(json!(skin.values().collect::<Vec<_>>()));
                         }
                         let v=points.len();
                         points.push(x);decoded_uv.push(x_uv);topology_ids.push(top);native_uv.push(uv);keep.push(true);
-                        for (key,value) in [("vertices",json!(x)),("uv",json!(x_uv)),("normals",normals[a].clone()),
+                        for (key,value) in [("vertices",json!(x)),("uv",json!(x_uv)),("normals",new_normal),
                             ("topologyVertices",json!(top)),("uvVertices",json!(uv)),("sourceVertexWeights",source_ancestry)]{
                             replacement[key].as_array_mut().ok_or("E_INTEGRITY: editable retained trim array")?.push(value);
                         }
@@ -669,12 +676,25 @@ fn apply_internal(source:&Value,scope:&Value,requirements:&Value,rig:&Value,requ
     replacement["faceLabels"]=Value::Array(output_labels);replacement["sourceFaces"]=Value::Array(output_lineage);replacement["uvCharts"]=Value::Array(output_charts);
     if material.is_some()||cap.is_some(){replacement["faceMaterials"]=Value::Array(output_materials);}
     if ownership.is_some(){replacement["faceOwnership"]=Value::Array(output_owners);}
+    let mut normal_witness=Value::Null;
+    if normal_policy.is_some(){
+        let flat=rows(&replacement,"triangles")?.iter().flat_map(|f|f.as_array().into_iter().flatten().cloned()).collect::<Vec<_>>();
+        let observed=normal_preservation::observe(part,&replacement,cut,&child_receipts,rows(&replacement,"vertices")?,
+            rows(&replacement,"normals")?,&flat,false,b,c)?;
+        let bytes=crate::native_program::value_bytes(part,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(bytes,c)?;
+        let digest=crate::operative::digest("E03-retained-before-normal-trim/v1",part)?;
+        normal_witness=json!({"schema":"asterion.native-trim-normal-witness/1","originalComponentSha256":digest,
+            "component":name,"actualClippedSideTriangles":child_receipts,"sourceBound":observed});
+    }
     let mut result=source.clone();result["components"][pi]=replacement;
     if !result["extras"].is_null()&&!result["extras"].is_object(){return Err("E_TYPE: retained audit extras object".into());}
     result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":
         rows(&result,"components")?.iter().map(|p|json!({"id":p["id"],"topologyVertices":p["topologyVertices"],"uvVertices":p["uvVertices"],
             "sourceVertexWeights":p["sourceVertexWeights"],"sourceFaces":p["sourceFaces"],"charts":p["uvCharts"]})).collect::<Vec<_>>()});
+    if !normal_witness.is_null(){result["extras"]["asterionSmoothTrimNormal"]=normal_witness.clone();}
     Ok(json!({"asset":result,"surfaceRequirements":updated_requirement,"rigRequirements":revised_rig,"changedVertices":0,"insertedVertices":cut_vertices.len()+cap_vertices,
+        "normalPreservationWitness":normal_witness,
         "topologyChanges":[{"component":name,"operation":plane.operation(),"axis":cut["axis"],"keep":cut["keep"],"planeMetres":cut["planeMetres"],"nativePlane":plane.frame(),
             "ambiguousVerticesAdmitted":0,"retainedFacesBeforeAfter":retained_receipts,"retiredSourceFaces":removed,"clippedFaces":child_receipts,
             "retainedRenderIndicesBeforeAfter":prior_to_output,"cutPaths":paths,"originalTopology":before,"revisedTopology":after,"capCreated":cap.is_some()&&!shell_exclusion,
@@ -719,6 +739,21 @@ pub(super) fn observe_decoded_cap_skin(cut:&Value,part:&Value,positions:&[Value]
     Ok(())
 }
 
+pub(super) fn observe_decoded_normal_preservation(cut:&Value,part:&Value,positions:&[Value],normals:&[Value],indices:&[Value],
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if normal_preservation::allowed(cut)?.is_none(){return Ok(None);}
+    let witness=&cut["normalWitness"];
+    let old=&cut["originalSurface"];
+    if witness["schema"]!="asterion.native-trim-normal-witness/1"||witness["component"]!=part["id"]||old["id"]!=part["id"]{
+        return Err("E_BINDING: independent smooth trim needs the original signed native surface".into());
+    }
+    let bytes=crate::native_program::value_bytes(old,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.charge(bytes,c)?;
+    if witness["originalComponentSha256"]!=crate::operative::digest("E03-retained-before-normal-trim/v1",old)?{
+        return Err("E_BINDING: independently reopened smooth source does not match the retained geometry digest".into());
+    }
+    Ok(Some(normal_preservation::observe(old,part,cut,rows(witness,"actualClippedSideTriangles")?,positions,normals,indices,true,b,c)?))
+}
 /// Re-enumerate the cut from independently decoded positions and indices.
 /// Native topology IDs identify duplicated render vertices across UV seams,
 /// but no proposed path or solver receipt serves as an observation.
@@ -893,6 +928,32 @@ mod tests{
           "proposal":null,"surfaceRequirements":{"components":[{"component":"surface","protectedVertices":[],"featureEdges":[],
             "connectedComponents":1,"boundaryLoops":0,"genusSum":0}]},"rigRequirements":{"components":[],"jointAnchors":[],"poses":[]}})
     }
+    #[test]
+    fn exact_trim_preserves_supported_smooth_normal_fields_under_an_independent_signed_bound(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<27);let mut request=request();
+        let original=&mut request["source"]["components"][0];
+        original["normals"]=json!([[0.,0.,1.],[0.,0.6,0.8],[0.,0.6,0.8],[0.,0.,1.]]);
+        assert!(super::super::apply(&request,&mut b,&c).is_err());
+        request["scope"]["halfspace"]["normalPreservation"]=json!({
+            "schema":"asterion.native-trim-normal-preservation/1","maximumUnitVectorError":0.2});
+        let reply=super::super::apply(&request,&mut b,&c).unwrap();
+        let mesh=&reply["asset"]["components"][0];
+        let mut cut=request["scope"]["halfspace"].clone();
+        cut["normalWitness"]=reply["normalPreservationWitness"].clone();
+        cut["originalSurface"]=request["source"]["components"][0].clone();
+        let pos=rows(mesh,"vertices").unwrap().iter().map(|p|json!(f32d(vector::<3>(p).unwrap()))).collect::<Vec<_>>();
+        let mut normals=rows(mesh,"normals").unwrap().iter().map(|a|json!(f32d(vector::<3>(a).unwrap()))).collect::<Vec<_>>();
+        let indices=rows(mesh,"triangles").unwrap().iter().flat_map(|f|f.as_array().unwrap().iter().cloned()).collect::<Vec<_>>();
+        let proof=observe_decoded_normal_preservation(&cut,mesh,&pos,&normals,&indices,&mut b,&c).unwrap().unwrap();
+        assert_eq!(proof["decodedPortableSourceDomain"],true);
+        assert!(proof["maximumContinuousUnitVectorErrorBound"].as_f64().unwrap()<0.2);
+        let fringe=pos.iter().position(|v|v[0].as_f64()==Some(0.)).unwrap();
+        normals[fringe]=json!([1.,0.,0.]);
+        assert!(observe_decoded_normal_preservation(&cut,mesh,&pos,&normals,&indices,&mut b,&c).is_err());
+        request["scope"]["halfspace"]["normalPreservation"]["maximumUnitVectorError"]=json!(0.02);
+        assert!(super::super::apply(&request,&mut b,&c).is_err());
+    }
+
     #[test]
     fn exact_solid_intersection_adds_authorized_outward_disk_and_rechecks_actual_decoded_faces(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);let request=rigid_closed_cube();

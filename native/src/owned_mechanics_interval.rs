@@ -128,7 +128,7 @@ fn unary(op:&str,value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     })
 }
 
-pub(super) fn sqrt_range(value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{unary("sqrt",value,b,c)}
+pub(crate) fn sqrt_range(value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{unary("sqrt",value,b,c)}
 pub(super) fn atan2_range(y:Range,x:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if !x.defined||!y.defined||x.low<=0.&&x.high>=0.&&y.low<=0.&&y.high>=0.{return Ok(Range::unknown());}
     if x.low<0.&&y.low<=0.&&y.high>=0.{return Ok(Range::interval(-pi().high,pi().high));}

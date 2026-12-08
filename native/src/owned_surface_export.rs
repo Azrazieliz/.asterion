@@ -458,7 +458,15 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 drop((vertices,faces));b.release(extra);result?
             }else{Value::Null};
             let trim_observation=if trim_pending&&component["id"]==trim["component"]{
-                let proof=crate::owned_surface_edit::verify_reopened_trim(trim,component,positions,&indices,b,c)?;
+                let mut proof=crate::owned_surface_edit::verify_reopened_trim(trim,component,positions,&indices,b,c)?;
+                if let Some(normal)=crate::owned_surface_edit::verify_decoded_cut_normals(trim,component,positions,
+                    array(&part["normals"])?,&indices,b,c)?{
+                    if expected.pointer("/extras/asterionSmoothTrimNormal")!=Some(&trim["normalWitness"])
+                        ||decoded.pointer("/document/extras/asterionSmoothTrimNormal")!=Some(&trim["normalWitness"]){
+                        return Err("E_EXPORT: conventional smooth trim lost its actual source correspondence witness".into());
+                    }
+                    proof["normalPreservation"]=normal;
+                }
                 trim_pending=false;proof
             }else{Value::Null};
             let edit=actual_edit(&mesh,&check,policy,b,c)?;

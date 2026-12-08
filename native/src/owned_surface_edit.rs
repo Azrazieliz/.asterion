@@ -352,6 +352,11 @@ pub(crate) fn verify_decoded_cut_attachments(cut:&Value,part:&Value,positions:&[
     Ok(())
 }
 
+pub(crate) fn verify_decoded_cut_normals(cut:&Value,part:&Value,positions:&[Value],normals:&[Value],indices:&[Value],
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    halfspace_trim::observe_decoded_normal_preservation(cut,part,positions,normals,indices,b,c)
+}
+
 pub(crate) fn verify_reopened_trim(cut:&Value,component:&Value,positions:&[Value],indices:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if cut["schema"]==contained_void::rectilinear::SCHEMA{
         contained_void::rectilinear::verify(cut,component,positions,indices,b,c)

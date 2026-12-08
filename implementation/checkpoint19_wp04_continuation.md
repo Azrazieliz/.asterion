@@ -1864,6 +1864,23 @@ continuation. No other branch is merged or changed.
   intersecting input remains open. Future source fixtures were
   authored, not executed.
 
+- Exact geometric half-space cuts can now retain smoothly varying
+  original normals under a separately signed direction-error bound.
+  The native edit interpolates and normalizes new cut attributes;
+  independent reopening rebinds each actual cut child to its pinned
+  original triangle with exact barycentric containment, then bounds
+  normalized error over the full child, not only its vertices. A
+  common nonsingular normal hemisphere is required. This is not a
+  final lighting/pixel guarantee or a multi-plane bound history.
+  Future source fixtures were not executed.
+
+- The continuous E04 force observer now also verifies separately
+  declared cyclic-cubic source value and derivative trees against
+  actual pinned controls. Algebraic wrapped joins and authored
+  exact-support cutoffs precede independent force/rate interval
+  bounds. Inexact cutoffs, contact, integration and device arithmetic
+  remain separate. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
