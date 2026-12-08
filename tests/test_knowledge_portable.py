@@ -34,6 +34,8 @@ from asterion.knowledge_music import musical_math, compile_form, compile_origina
 from asterion.knowledge_music_form import fit_form_history
 from asterion.knowledge_music_orchestration import fit_performance_responses
 from asterion.knowledge_music_placement import fit_section_placements
+from asterion.knowledge_music_evidence import grounded_artist_observations
+from asterion.knowledge_music_mix import fit_artist_mix
 from asterion.knowledge_style import style_math, contour_functions
 from asterion.knowledge_style_acquisition import robust_regression, induce_rule_tree, acquire_style_rules
 
@@ -926,6 +928,63 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertFalse(result["arrangement"]["search"]["globalOptimumClaimed"])
         self.assertFalse(result["arrangement"]["signalChainsRealized"])
         self.assertEqual(result["arrangement"]["originality"]["perceptualOriginality"], "unverified")
+
+    def test_artist_enrolls_only_measured_heldout_mix_gains_and_preserves_owned_effects(self):
+        artist = authored_musical_factors()
+        era = artist["eras"]["authored"]
+        chain = era["signalChains"]["roles"]["lead"]
+        chain.insert(0, {"operation":"biquad", "coefficients":[1.,0.,0.,0.,0.], "state":None})
+        originals, selected = [], []
+        from hashlib import sha256
+
+        def enroll(work, partition, gain):
+            root, stem_root = "mix-" + work, "stem-" + work
+            mix_sha, stem_sha = [sha256(label.encode()).hexdigest() for label in (root, stem_root)]
+            timing = {"sampleRate":48000, "frames":128, "channels":2}
+            actual = {"id":"observed-" + work, "era":"authored", "sourceWork":work, "session":"session-" + work,
+                "evidence":[root,stem_root], "gains":[{"role":"lead","gain":gain}],
+                "source":{"mix":{"sha256":mix_sha,**timing},"stems":[{"role":"lead","sha256":stem_sha,"startSample":0,**timing}],
+                    "windows":[{"startSample":0,"endSample":64,"partition":"fit"},
+                               {"startSample":64,"endSample":128,"partition":"selection"}]},
+                "measurement":{"state":"measured","scope":"aligned-original-mix-and-isolated-stems","sampleRate":48000,
+                    "fitFrames":64,"selectionFrames":64,"selectionNormalizedRms":0.02,"baselineNormalizedRms":0.3}}
+            measurement = {"schema":"asterion.artist-mix-observation/1","sourceWork":work, "extractorRevision":"pinned-signal-solver",
+                "sourceRoots":[root,stem_root], "observation":deepcopy(actual)}
+            originals.extend([{"root":root,"sha256":mix_sha,"nativeMeasurements":{actual["id"]:measurement}},
+                              {"root":stem_root,"sha256":stem_sha}])
+            actual.update(partition=partition,measurementProvenance={"sourceRoot":root,"nativeObject":actual["id"],
+                "extractorRevision":"pinned-signal-solver"})
+            selected.append(actual)
+
+        enroll("a","fit",0.5)
+        enroll("b","fit",0.7)
+        enroll("c","selection",0.65)
+        provision = Budget(4 << 20, 1_000_000, 1 << 20)
+        grounded = grounded_artist_observations({"mixObservations":selected}, originals, context=None,budget=provision)
+        outcomes = fit_artist_mix(artist,grounded["mixObservations"],originals,budget=provision)
+        fitted = outcomes["authored"]
+        self.assertEqual(chain[1]["gain"],1.0)
+        self.assertEqual(fitted["roles"]["lead"][0],chain[0])
+        self.assertAlmostEqual(fitted["roles"]["lead"][1]["gain"],0.6)
+        self.assertEqual(fitted["roles"]["upper"],era["signalChains"]["roles"]["upper"])
+        self.assertEqual(fitted["mixAcquisition"]["lead"]["selectionWorks"],["c"])
+        self.assertEqual(len(fitted["mixAcquisition"]["lead"]["sourceMeasurements"]),3)
+        replica = deepcopy(artist)
+        replica["eras"]["authored"]["signalChains"] = fitted
+        score = self.invoke(compile_artist(replica),{"era":"authored","bars":2,"tonic":60,"ticksPerBeat":4,"seed":13},
+            ["era","sections","events","ticksPerBeat","metre","arrangement","signalChains","seed","sourceFingerprints","acceptance"])
+        self.assertEqual(score["signalChains"],fitted)
+        bad = deepcopy(grounded["mixObservations"])
+        bad[-1]["source"]["stems"][0]["sha256"] = "0"*64
+        with self.assertRaisesRegex(Exception,"differs from selected actual original evidence"):
+            fit_artist_mix(artist,bad,originals,budget=provision)
+        leaked = deepcopy(grounded["mixObservations"])
+        leaked[-1]["session"] = leaked[0]["session"]
+        with self.assertRaisesRegex(Exception,"recording session cannot cross"):
+            fit_artist_mix(artist,leaked,originals,budget=provision)
+        incomparable = deepcopy(grounded["mixObservations"])
+        incomparable[-1]["gains"][0]["gain"] = 1.0
+        self.assertEqual(fit_artist_mix(artist,incomparable,originals,budget=provision),{})
 
     def test_artist_learns_heldout_role_motion_and_velocity_into_actual_native_voicing(self):
         era = authored_musical_factors()["eras"]["authored"]

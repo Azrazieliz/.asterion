@@ -15,6 +15,7 @@ SCHEMAS = {
     "structureObservations": "asterion.artist-structure-observation/1",
     "instrumentObservations": "asterion.artist-acoustic-observation/1",
     "fingerprintObservations": "asterion.artist-fingerprint-observation/1",
+    "mixObservations": "asterion.artist-mix-observation/1",
 }
 
 

@@ -4239,6 +4239,11 @@ class KnowledgeProvider:
                     fail("conflicting_originality_calibration", "A native source fingerprint has conflicting calibration or evidence", fingerprint=record["id"])
                 existing[record["id"]] = record
             artist["sourceFingerprints"] = [existing[identity] for identity in sorted(existing)]
+        if artist.get("mixObservations"):
+            from .knowledge_music_mix import fit_artist_mix
+            revised = fit_artist_mix(artist, artist["mixObservations"], evidence, budget=budget)
+            for era, chains in revised.items():
+                artist["eras"][era]["signalChains"] = chains
         assembly.object("artist/identity", "artist:identity", artist["identity"], role="artist.identity", binding="/identity")
         for role, labels in (("artist.examples", artist["examples"]), ("artist.demonstrations", artist["demonstrations"])):
             if not labels:
