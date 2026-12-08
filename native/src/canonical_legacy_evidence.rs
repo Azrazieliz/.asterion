@@ -57,6 +57,67 @@ pub(super) fn manifest(value: &Value) -> Result<()> {
     Ok(())
 }
 
+// A source-bound layout, not a taxonomy or a substitute archive. It carries
+// only integrity pins, population locations and observed counts from the
+// owner-provided original ZIP. It contains no rows, inferred counters, family
+// semantics or allocation rules. Different archives use the general manifest.
+const OWNER_ORIGINAL_LAYOUT: &str = include_str!("fusion_original_layout_v1.json");
+
+pub(super) fn pinned_original_layout(source:&Value, header:&Value,
+    budget:&RefCell<&mut Budget<'_>>)->Result<()> {
+    // Match before parsing the layout so unrelated owner-approved input stays
+    // on the general manifest path. The included metadata is immutable code.
+    const OWNER_ARCHIVE_SHA:&str="f895e4ee3083f91203205f1d4269cdfb7da81b4648408078f643bf5f67dd9bf3";
+    if source["archiveSha256"]!=OWNER_ARCHIVE_SHA{return Ok(());}
+    budget.borrow_mut().charge(OWNER_ORIGINAL_LAYOUT.len() as u64/8+1,0)?;
+    let layout=parse(OWNER_ORIGINAL_LAYOUT.as_bytes())?;
+    if layout["archiveSha256"]!=OWNER_ARCHIVE_SHA{
+        return Err("E_INTEGRITY: compiled Fusion original layout does not match its pin".into());
+    }
+    require_pinned_layout(source,header,&layout)
+}
+
+fn require_pinned_layout(source:&Value,header:&Value,layout:&Value)->Result<()>{
+    let original=layout["members"].as_object().ok_or("E_SCHEMA: original layout members")?;
+    let submitted=header["legacyMembers"].as_object().ok_or("E_SCHEMA: exact Fusion JSON member manifest")?;
+    for (name,expected) in original{
+        let member=submitted.get(name).ok_or("E_INCOMPLETE: original Fusion ZIP member missing from signed header")?;
+        if member["role"]!="original"||member.get("container").and_then(Value::as_str).unwrap_or("original-zip")!="original-zip"||
+            member["sha256"]!=expected["sha256"]||member["bytes"]!=expected["bytes"]{
+            return Err(format!("E_INTEGRITY: original Fusion member pin changed: {name}").into());
+        }
+        let groups=member["populations"].as_array().ok_or("E_SCHEMA: original Fusion member populations")?;
+        let expected_groups=expected["populations"].as_array().ok_or("E_SCHEMA: compiled Fusion member populations")?;
+        if groups.len()!=expected_groups.len()||!expected_groups.iter().all(|group|groups.contains(group)){
+            return Err(format!("E_INTEGRITY: original Fusion member layout or population changed: {name}").into());
+        }
+    }
+    if submitted.iter().any(|(name,member)|!original.contains_key(name)
+        &&member.get("container").and_then(Value::as_str).unwrap_or("original-zip")=="original-zip"){
+        return Err("E_INTEGRITY: another member cannot be attributed to the pinned original ZIP".into());
+    }
+    let last_original=original.keys().filter_map(|name|submitted.get(name).and_then(|entry|entry["precedence"].as_u64())).max()
+        .ok_or("E_SCHEMA: original Fusion member precedence")?;
+    if submitted.values().any(|entry|entry["role"]=="owner-correction"&&
+        entry["precedence"].as_u64().is_none_or(|rank|rank<=last_original)){
+        return Err("E_INTEGRITY: a subsequent owner correction cannot precede original Fusion evidence".into());
+    }
+    let count=source["entryCount"].as_u64().ok_or("E_SCHEMA: signed final population extent")?;
+    if count<layout["entryCount"].as_u64().ok_or("E_SCHEMA: original Fusion population extent")?{
+        return Err("E_INCOMPLETE: signed final population omits original Fusion identities".into());
+    }
+    let namespaces=header["namespaces"].as_array().ok_or("E_SCHEMA: signed native canonical namespaces")?;
+    for (code,floor) in layout["namespaceCounts"].as_object().ok_or("E_SCHEMA: original Fusion namespace counts")?{
+        let minimum=floor.as_u64().ok_or("E_SCHEMA: original Fusion namespace count")?;
+        if !namespaces.iter().any(|entry|entry["code"]==code.as_str()&&entry["count"].as_u64().is_some_and(|n|n>=minimum)){
+            return Err(format!("E_INCOMPLETE: signed population omits original Fusion {code} identities").into());
+        }
+    }
+    // A correction can add independently witnessed identities and definitions
+    // in a separate member. It cannot change the pins/shape of this archive.
+    Ok(())
+}
+
 /// The owner-approved semantic header is independently bound to actual
 /// retained JSON values (including separate authoritative correction files).
 /// A population maximum is not evidence of an exact allocation counter.
@@ -310,6 +371,29 @@ mod future_legacy_evidence_fixtures {
         assert_eq!(visit_population(&doc,&member,|p,row,f|{rows.push((p.to_owned(),row[f].clone()));Ok(())}).unwrap(),2);
         assert_eq!(rows,vec![("/eye_states/0".to_owned(),json!("EY001")),("/mouth_states/0".to_owned(),json!("MO001"))]);
         assert!(visit_population(&json!({"eye_states":[],"mouth_states":[{"tag_id":"MO001"}]}),&member,|_,_,_|Ok(())).is_err());
+    }
+    #[test] fn known_owner_layout_cannot_omit_a_group_or_replace_a_member(){
+        let layout=parse(OWNER_ORIGINAL_LAYOUT.as_bytes()).unwrap();
+        let mut members=layout["members"].as_object().unwrap().clone();
+        for (i,entry) in members.values_mut().enumerate(){
+            entry["role"]=json!("original");entry["precedence"]=json!(i);
+        }
+        let namespaces=layout["namespaceCounts"].as_object().unwrap().iter()
+            .map(|(code,count)|json!({"code":code,"count":count})).collect::<Vec<_>>();
+        let source=json!({"entryCount":2899});
+        let mut header=json!({"legacyMembers":members,"namespaces":namespaces});
+        require_pinned_layout(&source,&header,&layout).unwrap();
+        let key="Jsons/Eye_and_Mouth_States_50_Entries-1.json";
+        header["legacyMembers"][key]["populations"].as_array_mut().unwrap().pop();
+        assert!(require_pinned_layout(&source,&header,&layout).is_err());
+        header["legacyMembers"][key]["populations"]=layout["members"][key]["populations"].clone();
+        header["legacyMembers"]["correction.json"]=json!({"role":"owner-correction","container":"correction-file","precedence":30});
+        require_pinned_layout(&source,&header,&layout).unwrap();
+        header["legacyMembers"]["correction.json"]["precedence"]=json!(1);
+        assert!(require_pinned_layout(&source,&header,&layout).is_err());
+        header["legacyMembers"]["correction.json"]["precedence"]=json!(30);
+        header["legacyMembers"][key]["sha256"]=json!("0".repeat(64));
+        assert!(require_pinned_layout(&source,&header,&layout).is_err());
     }
     #[test] fn exact_original_records_and_page_order() {
         assert!(parse(br#"{"id":"CH000001","id":"CH000002"}"#).is_err());

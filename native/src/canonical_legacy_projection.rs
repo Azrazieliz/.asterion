@@ -176,7 +176,9 @@ fn merge_tag(source:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,id
     }
     for(field,role)in [("primary_eye_state","primary-eye-state"),("primary_mouth_state","primary-mouth-state"),("related_species","related-species")]{
         if source.get(field).is_some(){
-            exact.record(def,taxonomy,field,role,id,ids(&source[field])?,false)?;
+            // Concrete cross-record links from the original are operative.
+            // A raw copy in attributes alone is not a native relationship.
+            exact.record(def,taxonomy,field,role,id,ids(&source[field])?,true)?;
         }
     }
     exact.apply(payload)
@@ -381,5 +383,22 @@ mod future_projection_fixtures{
         merge_tag(&json!({"related_species":["SP004"]}),&def,&taxonomy,&mut fallback,"SP003").unwrap();
         assert_eq!(fallback["relationships"][0]["target"]["canonicalId"],"SP004");
     }
+
+    #[test]fn archive_expression_relationships_cannot_remain_only_raw_attributes(){
+        let mut def:Definition=serde_json::from_value(json!({"code":"EX","kind":"tag","minimumDigits":3,"allocationDigits":3,
+            "maxDepth":0,"names":["Expression"],"authorityContract":{},"relationships":{
+                "primary-eye-state":{"targetKinds":["tag"],"minimum":0,"maximum":1,"acyclic":false}
+            }})).unwrap();
+        let taxonomy=json!({"canonicalIndex":{"namespaces":{"EY":{},"MO":{}}}});
+        let source=json!({"primary_eye_state":"EY001","primary_mouth_state":"MO001"});
+        let mut payload=json!({"relationships":[]});
+        assert!(merge_tag(&source,&def,&taxonomy,&mut payload,"EX001").is_err());
+        let rule=def.relationships.get("primary-eye-state").unwrap().clone();
+        def.relationships.insert("primary-mouth-state".into(),rule);
+        merge_tag(&source,&def,&taxonomy,&mut payload,"EX001").unwrap();
+        assert_eq!(payload["relationships"][0]["target"]["canonicalId"],"EY001");
+        assert_eq!(payload["relationships"][1]["target"]["canonicalId"],"MO001");
+    }
+
 
 }

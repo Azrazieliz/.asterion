@@ -98,6 +98,7 @@ fn begin(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Valu
     if is_legacy(actual){
         if actual["headerDigest"]!=header_digest{return Err("E_INTEGRITY: owner-approved legacy projection header changed".into());}
         legacy::manifest(&header["legacyMembers"])?;
+        legacy::pinned_original_layout(actual,header,&store.budget)?;
         legacy::authority_bindings(header)?;
     }
     let definitions=header["namespaces"].as_array().filter(|entries|entries.len()<=MAX_NAMESPACE+1).ok_or("E_SCHEMA: bounded complete authority-defined namespaces")?;
