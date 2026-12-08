@@ -2466,8 +2466,10 @@ continuation. No other branch is merged or changed.
   the actual prior cycle's wet state under one aggregate substep budget,
   retaining original volume and tracer and independently checking both
   visible surface height and the opening/closing geometric slope. This
-  covers an owned uniform reflecting/periodic shallow
-  channel, not dry-bed evolution, arbitrary fluid-solid dynamics, or
+  covers an owned uniform-width reflecting/periodic shallow channel
+  with actual mapped uneven bed levels. Shared mass and tracer fluxes
+  retain independently balanced hydrostatic pressure on raised/low beds.
+  It does not claim dry-bed evolution, arbitrary fluid-solid dynamics, or
   general three-dimensional liquids. An optional owned material map now
   shows the same transported tracer in actual native linear RGB channels
   and conventional material exports, using the exact verified scene clock. Staged render consumes the checked

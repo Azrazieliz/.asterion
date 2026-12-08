@@ -25,6 +25,27 @@ fn interface(a:State,z:State,g:f64,floor:f64)->Result<State>{
     let wave=lw.max(rw);
     Ok(std::array::from_fn(|k|0.5*(l[k]+r[k]-wave*(z[k]-a[k]))))
 }
+/// Hydrostatic reconstruction assigns actual uneven-bed pressure sources
+/// on each side of a single shared mass/tracer face; equal free-surface
+/// heads with zero motion have no artificial flow down a bed step.
+fn bed_interface(a:State,z:State,beds:[f64;2],g:f64,floor:f64)->Result<[State;2]>{
+    if beds[0]==beds[1]{let flux=interface(a,z,g,floor)?;return Ok([flux;2]);}
+    let crown=beds[0].max(beds[1]);
+    let recover=|q:State,bed:f64|->Result<State>{
+        let h=(q[0]+(bed-crown)).max(0.);
+        let scale=h/q[0];
+        let values=[h,q[1]*scale,q[2]*scale];
+        primitive(values,g,floor)?;
+        Ok(values)
+    };
+    let left=recover(a,beds[0])?;let right=recover(z,beds[1])?;
+    let common=interface(left,right,g,floor)?;
+    let mut side=[common;2];
+    side[0][1]+=0.5*g*(a[0]*a[0]-left[0]*left[0]);
+    side[1][1]+=0.5*g*(z[0]*z[0]-right[0]*right[0]);
+    if side.iter().flatten().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual hydrostatic bed pressure split".into());}
+    Ok(side)
+}
 fn reflect(mut value:State)->State{value[1]=-value[1];value}
 fn ledger(values:&[State],area:f64,b:&mut Budget,c:&AtomicBool)->Result<[interval::Range;2]>{
     let mut result=[interval::Range::exact(0.);2];
@@ -46,9 +67,10 @@ fn check_conserved(initial:[interval::Range;2],current:[interval::Range;2],bound
     }
     Ok(maximum)
 }
-fn integrate(initial:&[State],clock:&[Value],max_steps:usize,config:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Value>,Vec<State>,[f64;2],usize)>{
+fn integrate(initial:&[State],bed:&[f64],clock:&[Value],max_steps:usize,config:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Value>,Vec<State>,[f64;2],usize)>{
     let mut water=initial.to_vec();
     let cells=water.len();
+    if bed.len()!=cells||bed.iter().any(|v|!v.is_finite()){return Err("E_BINDING: exact actual liquid cell bed heights".into());}
     let mut stepped=0usize;
     let depth_floor=real(&config["minimumDepthMetres"])?;
     let dx=real(&config["cellLengthMetres"])?;
@@ -65,7 +87,7 @@ fn integrate(initial:&[State],clock:&[Value],max_steps:usize,config:&Value,b:&mu
     let first=ledger(&water,area,b,c)?;
     let mut worst=[0.;2];
     let mut frames=Vec::new();
-    let mut flux=vec![[0.;3];cells+1];
+    let mut flux=vec![[[0.;3];2];cells+1];
     let mut updated=vec![[0.;3];cells];
     for (key,clock_cell) in clock.windows(2).enumerate(){
         let (_,width)=cycle::clock_projection(&clock_cell[0],&clock_cell[1])?;
@@ -82,19 +104,19 @@ fn integrate(initial:&[State],clock:&[Value],max_steps:usize,config:&Value,b:&mu
             let remaining=width-elapsed;
             let dt=(cfl*dx/(maximum+driver.abs()*remaining)).min(remaining);
             if !dt.is_finite()||dt<=0.||elapsed+dt<=elapsed{return Err("E_NUMERIC: admitted actual liquid CFL time".into());}
-            flux[0]=if periodic{interface(water[cells-1],water[0],gravity,depth_floor)?}
-                else{let mut f=interface(reflect(water[0]),water[0],gravity,depth_floor)?;f[0]=0.;f[2]=0.;f};
+            flux[0]=if periodic{bed_interface(water[cells-1],water[0],[bed[cells-1],bed[0]],gravity,depth_floor)?}
+                else{let mut f=interface(reflect(water[0]),water[0],gravity,depth_floor)?;f[0]=0.;f[2]=0.;[f;2]};
             for i in 1..cells{
-                b.charge(96,c)?;
-                flux[i]=interface(water[i-1],water[i],gravity,depth_floor)?;
+                b.charge(192,c)?;
+                flux[i]=bed_interface(water[i-1],water[i],[bed[i-1],bed[i]],gravity,depth_floor)?;
             }
             flux[cells]=if periodic{flux[0]}else{
-                let mut f=interface(water[cells-1],reflect(water[cells-1]),gravity,depth_floor)?;f[0]=0.;f[2]=0.;f
+                let mut f=interface(water[cells-1],reflect(water[cells-1]),gravity,depth_floor)?;f[0]=0.;f[2]=0.;[f;2]
             };
             let ratio=dt/dx;let attenuation=libm::exp(-drag*dt);
             for i in 0..cells{
                 b.charge(96,c)?;
-                let mut next=std::array::from_fn(|k|water[i][k]+ratio*(flux[i][k]-flux[i+1][k]));
+                let mut next=std::array::from_fn(|k|water[i][k]+ratio*(flux[i][1][k]-flux[i+1][0][k]));
                 next[1]=attenuation*next[1]+dt*driver*next[0];
                 primitive(next,gravity,depth_floor)?;
                 updated[i]=next;
@@ -155,6 +177,16 @@ pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         .ok_or("E_BINDING: actual liquid-to-visible coordinate map")?;
     let mut seen=std::collections::BTreeSet::new();
     b.reserve(bytes(cells.len(),512)?.checked_add(bytes(channels.len(),1024)?).ok_or("E_LIMIT: retained liquid grid and coordinate binding")?)?;
+    let mut bed=vec![None;cells.len()];
+    for target in channels{
+        b.charge(24,c)?;
+        let cell=size(&target["cell"])?;
+        let entry=bed.get_mut(cell).ok_or("E_BINDING: actual liquid bed cell")?;
+        let level=real(&target["bedLevelMetres"])?;
+        if entry.is_some_and(|v|v!=level){return Err("E_BINDING: actual mapped liquid cell has conflicting bed heights".into());}
+        *entry=Some(level);
+    }
+    let bed=bed.into_iter().map(|v|v.ok_or_else(||"E_BINDING: exactly one original bed height per actual liquid cell".into())).collect::<Result<Vec<_>>>()?;
     let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
     let periodic=input["periodic"]==true;
     let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
@@ -170,7 +202,7 @@ pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     let (mut frames,error,residual)=loop{
         let remaining=max_substeps.checked_sub(total_steps).ok_or("E_LIMIT: actual aggregate liquid warm work")?;
         let (frames,after,residual,steps,error)=b.with_live_scope(|b|->Result<_>{
-            let (frames,after,residual,steps)=integrate(&initial,clock,remaining,config,b,c)?;
+            let (frames,after,residual,steps)=integrate(&initial,&bed,clock,remaining,config,b,c)?;
             let mut error=[0f64;3];
             for (a,z) in initial.iter().zip(&after){for i in 0..3{
                 b.charge(12,c)?;
@@ -221,7 +253,7 @@ pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     Ok(json!({"state":"native-conserved-channel-dynamics","initialState":initial_state,"dyeMaterialChannels":dye,
         "initialTargets":initial_targets,"frames":frames,"exactSourceClock":clock,
         "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":error,
-        "closureRequired":periodic,"warmCycles":cycles,"verifiedSubsteps":total_steps,"wetOnly":true,"geometryMutated":false}))
+        "closureRequired":periodic,"actualCellBedLevelsMetres":bed,"wellBalancedBedPressureSource":true,"warmCycles":cycles,"verifiedSubsteps":total_steps,"wetOnly":true,"geometryMutated":false}))
 }
 
 pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -339,7 +371,7 @@ mod future_liquid_source_fixtures{
             "maximumTracerResidualCubicMetres":1e-8,"courantLimit":0.4,"accelerationMetresPerSecondSquared":[0.]});
         let before=[[0.2,0.,0.1],[0.16,0.,0.05],[0.1,0.,0.]];
         let clock=[a,z];
-        let (frames,after,residual,steps)=integrate(&before,&clock,32,&config,&mut b,&c).unwrap();
+        let (frames,after,residual,steps)=integrate(&before,&[0.;3],&clock,32,&config,&mut b,&c).unwrap();
         assert!(steps>0&&after[0][0]<before[0][0]&&after[2][2]>0.);
         assert!(residual.into_iter().all(|v|v<1e-8));
         let palette=json!({"component":"water","dyeMaterialTargets":[{"cell":2,"material":0,
@@ -349,4 +381,16 @@ mod future_liquid_source_fixtures{
         assert!(effect["channels"][0]["values"][1][2].as_f64().unwrap()>0.);
         assert!(interface([0.,0.,0.],before[1],9.81,0.001).is_err());
     }
+    #[test]
+    fn unequal_bed_with_equal_head_keeps_a_real_lake_at_rest(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<24);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":8});
+        let config=json!({"boundary":"reflecting","minimumDepthMetres":0.001,"cellLengthMetres":1.,"channelWidthMetres":1.,
+            "gravityMetresPerSecondSquared":8.,"linearDragPerSecond":0.,"maximumVolumeResidualCubicMetres":1e-8,
+            "maximumTracerResidualCubicMetres":1e-8,"courantLimit":0.4,"accelerationMetresPerSecondSquared":[0.]});
+        let before=[[1.,0.,0.5],[0.75,0.,0.375],[0.875,0.,0.4375]];
+        let (_,after,_,_)=integrate(&before,&[0.,0.25,0.125],&[a,z],32,&config,&mut b,&c).unwrap();
+        assert_eq!(after,before);
+    }
+
 }
