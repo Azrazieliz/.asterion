@@ -988,6 +988,32 @@ class ExecutableNativeConstructor:
                         "producerRole":"asterion:sound/source-performance","parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
         if item.derivative in ("E01","E02"):
             for source_plan in tuple(plans):
+                if source_plan.get("kind")=="native-tiled-image-task":
+                    production_operation=source_plan["operation"]
+                    study_operation="study/visual/"+production_operation.removeprefix("produce/")
+                    study_request=contract(study_operation+"/request",["instruction","seed","revision",
+                        "baselineInputs","candidateInputs","changedInputRoles"],["artifacts","objects","outputs","construction","state"])
+                    plans.append({**source_plan,"operation":study_operation,"kind":"native-tiled-image-study-task",
+                        "production_operation":production_operation,
+                        "production_request_defaults":source_plan["request_defaults"],
+                        "production_request_contract":source_plan["request_contract"],
+                        "request_contract":study_request,"request_defaults":{},"input_defaults":{},
+                        "contract":contract(study_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                            ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                    assembly.object("production/"+study_operation,"owned:production-interface",{
+                        "title":"Matched high-resolution production study",
+                        "description":"Construct both complete images in one recoverable native task, preserving actual tiles, PNG exports and constructions under matched controls.",
+                        "actions":{"compare":{"operation":study_operation,"taskOperation":study_operation,
+                            "continuationProtocol":"asterion.continuation/1","mode":"creative"}},
+                        "actionLabels":{"compare":"Create matched high-resolution study"},
+                        "inputSlots":[],"parameterControls":[],"nativeStateRetained":True,
+                        "contextualOperations":{"baselineInputs":{"input":"baselineInputs","contract":source_plan["request_contract"],
+                                "defaults":source_plan["request_defaults"]},
+                            "candidateInputs":{"input":"candidateInputs","contract":source_plan["request_contract"],
+                                "defaults":source_plan["request_defaults"]},
+                            "changedInputRoles":{"input":"changedInputRoles","choices":sorted(set(source_plan["request_contract"]["inputs"])-{"seed","revision","namespace"})}}
+                        },role="executable.production")
+                    continue
                 if source_plan.get("continuation_protocol") or source_plan.get("kind") not in (
                         "native-visual-flow","native-analytic-drawing","native-spectral-image","native-inverse-image"):
                     continue
