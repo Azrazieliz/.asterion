@@ -1934,6 +1934,14 @@ continuation. No other branch is merged or changed.
   not a claim of resumable interruption inside its dense solve.
   Future source fixtures were not executed.
 
+- The measured stitched Character body now has an explicit independent
+  conventional reopen and an exact native rig-binding port. Recorded
+  source lineage stays on the native mesh; the conventional fallback
+  is withheld if binary32 positions or geometry checks lose fidelity.
+  A selected stitched rig must match the signed alternate body poses
+  and exact geometry digest, never the older unstitched weights.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

@@ -453,7 +453,7 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             }
         }else{Value::Null};
         let body_binding=if request["bindIndependentBodyRig"]==true{
-            body_rig::bind(&body["nativeBody"],request,&policy["independentBody"]["rigBinding"],policy,&seen,b,c)?
+            body_rig::bind_composed(&body,request,&policy["independentBody"]["rigBinding"],policy,&seen,b,c)?
         }else{Value::Null};
         let mut result=json!({"schema":"asterion.character-controlled-body-equipment-membership/1",
             "state":if resolved[0]+resolved[1]>0{"independent-partial-native-body-equipment-representations"}else{"unresolved-controlled-membership"},

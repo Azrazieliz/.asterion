@@ -300,15 +300,62 @@ fn export(mesh:&Value,parts:&[Part],sources:&[Piece],scope:&Value,b:&mut Budget,
     b.reserve(ext)?;Ok(result)
 }
 
+fn export_stitched(mesh:&Value,s:&Settings,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    // Adapt the exact already checked native stitched component domain to
+    // the same encoder + independent reopened-byte geometry proof. Its
+    // source-lineage maps stay with the native result, never with the GLB.
+    let result=b.with_live_scope(|b|->Result<(Value,Value)>{
+        let components=mesh["components"].as_array().filter(|v|!v.is_empty()&&v.len()<=s.outputs)
+            .ok_or("E_INTEGRITY: exact native stitched components for conventional export")?;
+        let mut sources=Vec::new();let mut parts=Vec::new();let mut remaining_vertices=s.vertices;let mut remaining_faces=s.faces;
+        for (ordinal,part) in components.iter().enumerate(){
+            b.charge(32,c)?;
+            let name=part["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_INTEGRITY: exact native stitched component identity")?;
+            let n=part["triangles"].as_array().map(Vec::len).ok_or("E_INTEGRITY: actual oriented stitched triangles")?;
+            b.reserve(u64::try_from(n)?.checked_mul(96).and_then(|v|v.checked_add(1024))
+                .ok_or("E_LIMIT: admitted conventional stitched primitive incidence")?)?;
+            let bytes=crate::native_program::value_bytes(part,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(bytes.checked_add(512).ok_or("E_LIMIT: exact stitched conventional adapter input")?)?;
+            let source=Piece::read("checked-stitched-body",ordinal,ordinal,
+                &json!({"frame":mesh["frame"],"units":mesh["units"],"vertices":part["vertices"],"triangles":part["triangles"]}),
+                None,(0..n).collect(),&mesh["frame"],&mut remaining_vertices,&mut remaining_faces,b,c)?;
+            b.release(bytes+512);
+            parts.push(Part{piece:ordinal,name:name.to_string(),vertices:(0..source.vertices.len()).collect(),
+                faces:source.faces.clone(),source_local_faces:Vec::new(),boundary:Vec::new()});
+            sources.push(source);
+        }
+        let (artifact,mut verification)=export(mesh,&parts,&sources,scope,b,c)?;
+        verification["sourceSurface"]=json!("exact-measured-seam");Ok((artifact,verification))
+    })?;
+    let retained=crate::native_program::value_bytes(&result.0,b.max_bytes.saturating_sub(b.live_bytes),0)?
+        .checked_add(crate::native_program::value_bytes(&result.1,b.max_bytes.saturating_sub(b.live_bytes),0)?)
+        .ok_or("E_LIMIT: retained conventional stitched bytes and independent reopen proof")?;
+    b.reserve(retained)?;Ok(result)
+}
+
 pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let result=b.with_live_scope(|b|->Result<Value>{
         let s=Settings::read(policy)?;
         let frame=&request["frame"];
         let pieces=pieces(regions,bare,frame,&s,b,c)?;
-        let stitched=if policy["exactSeamJoining"].is_null(){Value::Null}else{
+        let mut stitched=if policy["exactSeamJoining"].is_null(){Value::Null}else{
             exact_seam::assemble(&pieces,frame,membership,&policy["exactSeamJoining"],s.outputs,b,c)?
         };
+        if !stitched["nativeBody"].is_null(){
+            let fingerprint=super::body_rig::body_geometry_digest(&stitched["nativeBody"],b,c)?;
+            b.reserve(256)?;
+            stitched["bindingGeometryDigest"]=json!(fingerprint);
+        }
+        if request["includeExactSeamJoinedBodyGlb"]==true{
+            if policy["glb"].is_null()||policy["exactSeamJoining"].is_null(){
+                return Err("E_SCOPE: separately request and enroll exact stitched Character geometry conventional export".into());
+            }
+            let (artifact,proof)=if stitched["nativeBody"].is_null(){
+                (Value::Null,json!({"state":"unavailable-no-exact-measured-seam-surface","sourceSurface":"exact-measured-seam"}))
+            }else{export_stitched(&stitched["nativeBody"],&s,&policy["glb"],b,c)?};
+            stitched["glb"]=artifact;stitched["glbVerification"]=proof;
+        }
         let dispute=conflicts(&pieces,&s,b,c)?;
         let mut invalid=BTreeSet::new();let mut pairs=Vec::new();
         for indices in dispute.pairs.iter().take(s.conflicts){
@@ -402,7 +449,7 @@ mod tests{
         let bare=bare(6,[z,a,[1.,-1.,1.25]]);
         let mut enrolled=policy();
         enrolled["exactSeamJoining"]=json!({"maximumSeamEdges":16,"maximumVerificationPairs":64});
-        let result=compose(&visible,&bare,&json!({"frame":"world"}),
+        let result=compose(&visible,&bare,&json!({"frame":"world","includeExactSeamJoinedBodyGlb":true}),
             &json!({"characterForm":"fixture","registeredPoseSha256":"a".repeat(64),"bareConfigurationSha256":"b".repeat(64)}),
             &enrolled,&mut Budget::new(1<<28,1<<28),&AtomicBool::new(false)).unwrap();
         assert_eq!(result["facesExcludedForExactCrossDomainFindings"],2);
@@ -411,8 +458,29 @@ mod tests{
         assert_eq!(joined["nativeBody"]["schema"],"asterion.character-independent-observed-body-mesh/1");
         assert_eq!(joined["nativeBody"]["components"][0]["triangles"],json!([[0,1,2],[1,0,3]]));
         assert_eq!(joined["nativeBody"]["characterForm"],"fixture");
+        assert_eq!(joined["bindingGeometryDigest"].as_str().unwrap().len(),64);
+        assert_eq!(joined["glbVerification"]["state"],"geometry-only-body-glb-independently-reopened");
+        assert_eq!(joined["glbVerification"]["sourceSurface"],"exact-measured-seam");
+        assert!(joined["glb"]["bytes"]["nativeBytes"].as_array().is_some_and(|v|!v.is_empty()));
+        assert!(result["glb"].is_null());
+
         assert_eq!(visible[0]["sourceFaceIndices"],json!([3]));
         assert_eq!(bare["patches"][0]["actualFaceEvidence"][0]["sourceCandidateFace"],6);
+    }
+    #[test]
+    fn stitched_glb_does_not_replace_exact_native_shape_if_f32_cannot_hold_the_seam(){
+        let a=[10000000.,0.,1.];let z=[10000000.125,0.,1.];
+        let visible=json!([visible(3,[a,z,[10000000.,1.,1.]])]);
+        let bare=bare(6,[z,a,[10000000.,-1.,1.25]]);
+        let mut enrolled=policy();
+        enrolled["exactSeamJoining"]=json!({"maximumSeamEdges":16,"maximumVerificationPairs":64});
+        let result=compose(&visible,&bare,&json!({"frame":"world","includeExactSeamJoinedBodyGlb":true}),
+            &json!({"characterForm":"fixture"}),&enrolled,&mut Budget::new(1<<28,1<<28),&AtomicBool::new(false)).unwrap();
+        let stitched=&result["exactSeamJoinedBody"];
+        assert_eq!(stitched["state"],"independently-checked-exact-from-measured-body-seams");
+        assert_eq!(stitched["nativeBody"]["components"][0]["vertices"][1],json!(z));
+        assert_eq!(stitched["glbVerification"]["state"],"unavailable-body-glb-coordinate-shift");
+        assert!(stitched["glb"].is_null());
     }
     #[test]
     fn conventional_binary32_loss_never_mutates_or_invalidates_the_exact_editable_source_body(){

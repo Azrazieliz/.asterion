@@ -21,6 +21,17 @@ pub(super) fn digest(domain:&str,value:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         Ok(format!("{:x}",hash.finalize()))
     })
 }
+pub(super) fn body_geometry_digest(body:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    b.with_live_scope(|b|{
+        let components=body["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual editable assembled body components")?;
+        let source_size=crate::native_program::value_bytes(&body["components"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(source_size.checked_add(1024).ok_or("E_LIMIT: exact measured editable body geometry digest extent")?)?;
+        b.charge(source_size.div_ceil(16)+1,c)?;
+        let shape=json!({"frame":body["frame"],"units":body["units"],"components":components.iter().map(|part|
+            json!({"id":part["id"],"vertices":part["vertices"],"triangles":part["triangles"]})).collect::<Vec<_>>()});
+        digest("K01-measured-body-bind-geometry/v1",&shape,b,c)
+    })
+}
 struct Settings{
     excitation:f64,measurement:f64,fit:f64,heldout:f64,width:f64,vertices:usize,samples:usize,pairs:usize,
 }
@@ -179,6 +190,22 @@ fn measured_collision(parts:&[Part],pose:&Pose<'_>,s:&Settings,b:&mut Budget,c:&
     })
 }
 
+pub(super) fn bind_composed<'a>(composition:&Value,request:&'a Value,policy:&Value,membership:&Value,
+    occupied:&BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let stitched=request["useExactSeamJoinedBodyForRig"]==true;
+    let surface=if stitched{&composition["exactSeamJoinedBody"]["nativeBody"]}else{&composition["nativeBody"]};
+    if stitched&&(composition["exactSeamJoinedBody"]["state"]!="independently-checked-exact-from-measured-body-seams"||surface.is_null()){
+        b.reserve(1024)?;
+        return Ok(json!({"state":"unresolved-no-independently-verified-exact-seam-for-rig","bodySurface":"exact-measured-seam",
+            "unstitchedFallbackAutomaticallySubstituted":false,"canonicalMutation":false}));
+    }
+    let mut binding=bind(surface,request,policy,membership,occupied,b,c)?;
+    b.reserve(256)?;
+    binding["bodySurface"]=json!(if stitched{"exact-measured-seam"}else{"unstitched-independently-observed"});
+    Ok(binding)
+}
+
 pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,occupied:&BTreeSet<&str>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
         let s=Settings::read(policy)?;
@@ -201,10 +228,8 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
         })?;
         b.reserve(source_size.checked_add(catalog_bytes).and_then(|v|v.checked_mul(4))
             .ok_or("E_LIMIT: actual native body binding incidence hash representation")?)?;
-        let shape=json!({"frame":body["frame"],"units":body["units"],"components":components.iter().map(|part|
-            json!({"id":part["id"],"vertices":part["vertices"],"triangles":part["triangles"]})).collect::<Vec<_>>()});
         let exact_rig=json!({"joints":rig["joints"],"inverse_bind_matrices":rig["inverse_bind_matrices"],"matrixConvention":rig["matrixConvention"]});
-        if digest("K01-measured-body-bind-geometry/v1",&shape,b,c)?!=digest_pin(&policy["bindingGeometryDigest"])?
+        if body_geometry_digest(body,b,c)?!=digest_pin(&policy["bindingGeometryDigest"])?
             ||digest("K01-measured-body-rig-catalog/v1",&exact_rig,b,c)?!=digest_pin(&policy["rigCatalogDigest"])?{
             return Err("E_EVIDENCE: signed measured poses must bind actual stable editable body geometry and retained rig bytes".into());
         }
@@ -416,6 +441,27 @@ mod tests{
     }
     fn run(body:&Value,request:&Value,policy:&Value,membership:&Value)->Result<Value>{
         bind(body,request,policy,membership,&BTreeSet::new(),&mut Budget::new(1<<29,1<<28),&AtomicBool::new(false))
+    }
+    #[test]
+    fn exact_seam_rig_port_rechecks_signed_shape_and_never_uses_unstitched_fallback_implicitly(){
+        let (body,mut request,policy,membership)=fixtures(false,false);
+        request["useExactSeamJoinedBodyForRig"]=json!(true);
+        let mut composition=json!({"nativeBody":body,"exactSeamJoinedBody":{
+            "state":"independently-checked-exact-from-measured-body-seams","nativeBody":body}});
+        let resolve=|composition:&Value|{
+            bind_composed(composition,&request,&policy,&membership,&BTreeSet::new(),
+                &mut Budget::new(1<<28,1<<28),&AtomicBool::new(false))
+        };
+        let verified=resolve(&composition).unwrap();
+        assert_eq!(verified["bodySurface"],"exact-measured-seam");
+        assert!(verified["nativeRiggedBody"].is_object());
+        composition["exactSeamJoinedBody"]["nativeBody"]["components"][0]["id"]=json!("new-unpinned-stitch-topology");
+        assert!(resolve(&composition).unwrap_err().to_string().contains("stable editable body geometry"));
+        composition["exactSeamJoinedBody"]=Value::Null;
+        let unavailable=resolve(&composition).unwrap();
+        assert_eq!(unavailable["state"],"unresolved-no-independently-verified-exact-seam-for-rig");
+        assert_eq!(unavailable["unstitchedFallbackAutomaticallySubstituted"],false);
+        assert!(composition["nativeBody"].is_object());
     }
     #[test]
     fn actual_known_rest_geometry_fits_only_measured_alternate_poses_and_returns_native_weights_and_a_retained_rig(){

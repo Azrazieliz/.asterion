@@ -318,6 +318,10 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
         ||request["reconstructBareBodyCounterpart"]==true&&(!separate||pair_policy["bareCounterpart"].is_null())
         ||request["composeIndependentBody"]==true&&(!separate||pair_policy["independentBody"].is_null())
         ||request["includeIndependentBodyGlb"]==true&&(!separate||request["composeIndependentBody"]!=true||pair_policy["independentBody"]["glb"].is_null())
+        ||request["includeExactSeamJoinedBodyGlb"]==true&&(!separate||request["composeIndependentBody"]!=true
+            ||pair_policy["independentBody"]["exactSeamJoining"].is_null()||pair_policy["independentBody"]["glb"].is_null())
+        ||request["useExactSeamJoinedBodyForRig"]==true&&(request["bindIndependentBodyRig"]!=true
+            ||pair_policy["independentBody"]["exactSeamJoining"].is_null())
         ||request["bindIndependentBodyRig"]==true&&(!separate||request["composeIndependentBody"]!=true||pair_policy["independentBody"]["rigBinding"].is_null())
         ||request["bindIndependentBodyRig"]!=true&&!request["bodyRigBinding"].is_null()
         ||request["transferIndependentBodyAppearance"]==true&&(!separate||request["composeIndependentBody"]!=true

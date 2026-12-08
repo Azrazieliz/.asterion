@@ -107,6 +107,13 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             T(Q("eq",G(V("request"),"/independentBodyTexturePreviewSubdivisions",C(None)),C(None)),C(True),
                 Both(bind_appearance,C("preview" in enrollment.get("independentBody",{}).get("retainedAppearance",{}))))),C(True),
             "actual-enrolled-body-field-and-independent-registered-originals")),
+        ("exactSeamPortScope",Require(Both(
+            T(Q("eq",G(V("request"),"/includeExactSeamJoinedBodyGlb",C(False)),C(True)),
+                Both(infer_membership,Q("eq",G(V("request"),"/composeIndependentBody",C(False)),C(True)),
+                    C(all(k in enrollment.get("independentBody",{}) for k in ("glb","exactSeamJoining")))),C(True)),
+            T(Q("eq",G(V("request"),"/useExactSeamJoinedBodyForRig",C(False)),C(True)),
+                Both(bind_rig,C("exactSeamJoining" in enrollment.get("independentBody",{}))),C(True))),C(True),
+            "require-enrolled-exact-measured-seam-and-compatible-body-port")),
         ("rigBindingScope",Require(T(bind_rig,Both(infer_membership,
             Q("eq",G(V("request"),"/composeIndependentBody",C(False)),C(True)),C(membership_rig is not None)),C(True)),C(True),
             "actual-enrolled-body-rest-rig-and-independent-measured-pose-sources")),
