@@ -188,7 +188,17 @@ impl NativeSession{
             if role=="asterion:character/feature"{
                 if !row["native"].is_object()&&row["native"].is_null(){continue;}
                 let label=row["title"].as_str().or_else(||row["canonicalLabel"].as_str()).or_else(||row["role"].as_str()).unwrap_or(id);
-                let choice=json!({"id":id,"label":label,"role":row["role"]});
+                let character=&record["payload"]["data"]["character"];
+                let labels=character["identity"]["representations"].as_object();
+                let mut representations=BTreeMap::new();
+                for edge in character["correspondences"].as_array().into_iter().flatten(){
+                    b.charge(1,0)?;if edge["feature"]!=*id{continue;}
+                    let representation=operative::field(edge,"representation")?;
+                    let label=labels.and_then(|rows|rows.iter().find(|(_,value)|*value==representation).map(|(name,_)|name.as_str())).unwrap_or(representation);
+                    representations.entry(representation.to_owned()).or_insert_with(||label.to_owned());
+                }
+                let representations=representations.into_iter().map(|(id,label)|json!({"id":id,"label":label})).collect::<Vec<_>>();
+                let choice=json!({"id":id,"label":label,"role":row["role"],"representations":representations});
                 b.output(&choice)?;choices.push(choice);
             }else{
                 let label=row.pointer("/identity/title").and_then(Value::as_str).unwrap_or(id);
@@ -380,15 +390,18 @@ impl NativeSession{
                 for chosen in selections{
                     b.charge(1,0)?;
                     if chosen.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"feature"|"representation"|"conditioningPaths")))||
-                        !chosen["representation"].is_null()||chosen["conditioningPaths"].as_array().is_some_and(|v|!v.is_empty()){
+                        chosen["conditioningPaths"]!=json!([]){
                         return Err("E_SCOPE: this feature selector admits complete exact Character correspondences".into());
                     }
                     let handle=sources.iter().find(|handle|handle["namespace"]==chosen["namespace"]&&handle["revision"]==chosen["revision"]).ok_or("E_SCOPE: feature selection requires its exact chosen Character source")?;
                     let offer=offer_for(handle).ok_or("E_REVOKED: exact Character feature scope")?;
                     let feature=operative::field(chosen,"feature")?;
-                    if !seen.insert((operative::field(chosen,"namespace")?,operative::field(chosen,"revision")?,feature))||
-                        offer["knowledgeChoices"].as_array().is_none_or(|rows|!rows.iter().any(|row|row["id"]==feature)){
-                        return Err("E_REFERENT: unknown or repeated actual Character feature".into());
+                    if !seen.insert((operative::field(chosen,"namespace")?,operative::field(chosen,"revision")?,feature)){
+                        return Err("E_REFERENT: repeated actual Character feature".into());
+                    }
+                    let row=offer["knowledgeChoices"].as_array().and_then(|rows|rows.iter().find(|row|row["id"]==feature)).ok_or("E_REFERENT: actual Character feature")?;
+                    if !chosen["representation"].is_null()&&row["representations"].as_array().is_none_or(|rows|!rows.iter().any(|r|r["id"]==chosen["representation"])){
+                        return Err("E_REFERENT: selected representation has no actual feature correspondence".into());
                     }
                 }
                 if sources.iter().any(|handle|!selections.iter().any(|row|row["namespace"]==handle["namespace"]&&row["revision"]==handle["revision"])){
