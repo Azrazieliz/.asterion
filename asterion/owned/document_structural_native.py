@@ -59,33 +59,57 @@ def structural_functions(namespace,plan,entries):
         ("b",branch(compare("lt",get(guard,"/end"),get(passage,"/end")),get(guard,"/end"),get(passage,"/end")))],
         record(start=integer("sub",var("a"),get(passage,"/start")),end=integer("sub",var("b"),get(passage,"/start")),
             source=text_slice(get(source,"/text"),var("a"),var("b")),originalStart=var("a"),originalEnd=var("b"),guardId=get(guard,"/guardId")))))
+    # An insertion point at either real passage edge belongs to that passage;
+    # a point wholly inside a generated separator does not.
+    selected_point=both(compare("eq",get(guard,"/start"),get(guard,"/end")),
+        compare("ge",get(guard,"/start"),get(passage,"/start")),compare("le",get(guard,"/start"),get(passage,"/end")))
+    f["structure.local-selection"]=function(["source","passage","selected"],map_(
+        filter_(var("selected"),"guard",any_(intersect,selected_point)),"guard",bind([
+            ("a",branch(compare("gt",get(guard,"/start"),get(passage,"/start")),get(guard,"/start"),get(passage,"/start"))),
+            ("z",branch(compare("lt",get(guard,"/end"),get(passage,"/end")),get(guard,"/end"),get(passage,"/end"))),
+        ],record(start=integer("sub",var("a"),get(passage,"/start")),end=integer("sub",var("z"),get(passage,"/start")),
+            source=text_slice(get(source,"/text"),var("a"),var("z"))))))
     f["structure.initialize"]=function(["request"],bind([
         ("source",call("structure.source",request)),
-        ("guards",map_(call("revision.guards",get(source,"/text"),get(request,"/protectedSpans",[])),"guard",merge(guard,record(guardId=var("index"))))),
+        ("edit_scope",call("revision.selection",get(source,"/text"),get(request,"/revisionEditSpans",[]))),
+        ("scoped",compare("gt",length(get(var("edit_scope"),"/selected")),const(0))),
+        ("editable_passages",map_(filter_(get(source,"/passages"),"passage",compare("gt",length(call(
+            "structure.local-selection",source,passage,get(var("edit_scope"),"/selected"))),const(0))),"passage",get(passage,"/id"))),
+        ("guards",map_(concat(call("revision.guards",get(source,"/text"),get(request,"/protectedSpans",[])),get(var("edit_scope"),"/guards")),
+            "guard",merge(guard,record(guardId=var("index"))))),
         ("memory",get(source,"/narrativeMemory")),
-        ("outline",branch(compare("eq",get(request,"/documentPlan",None),const(None)),bind([
+        ("outline",branch(var("scoped"),require(both(compare("gt",length(var("editable_passages")),const(0)),
+            any_(compare("eq",get(request,"/documentPlan",None),const(None)),compare("eq",get(request,"/documentPlan"),get(source,"/documentPlan")))),
+            get(source,"/documentPlan"),"selected-text-edit-cannot-change-document-structure-or-separator"),
+            branch(compare("eq",get(request,"/documentPlan",None),const(None)),bind([
             ("decoded",get(native_invocation(namespace,entries["document_outline"],record(captured_context=record(instruction=get(request,"/instruction"),
                 nativeCatalog=call("document.catalog",var("memory")),sourceOutline=get(source,"/documentPlan"),
                 sourceUnits=map_(get(source,"/passages"),"passage",record(id=get(passage,"/id"),characters=length(get(passage,"/text")),references=get(passage,"/references"))),
                 protected=get(request,"/protectedAssertions",[]),revisionUnits=get(request,"/documentRevisionUnits",[]),
                 semantics=const("retain-existing-unit-identities; change-unit-instruction-for-local-revision; new-id-inserts; omitted-id-removes")))),"/result"))],
-            get(call("choose",var("decoded"),get(request,"/seed"),get(request,"/deterministic",False)),"/value")),get(request,"/documentPlan"))),
+            get(call("choose",var("decoded"),get(request,"/seed"),get(request,"/deterministic",False)),"/value")),get(request,"/documentPlan")))),
         ("outline",call("document.validate-outline",var("outline"),var("memory"))),
         ("scope_ids",require(all_(keys(get(request,"/narrativePerspectives",{})),"id",
             compare("in",var("id"),map_(get(var("outline"),"/units"),"unit",get(unit,"/id")))),const(True),
             "authored-revised-perspectives-bind-actual-document-units")),
         ("requested",require(all_(get(request,"/documentRevisionUnits",[]),"id",compare("in",var("id"),map_(get(var("outline"),"/units"),"unit",get(unit,"/id")))),
             get(request,"/documentRevisionUnits",[]),"selected-revision-units-belong-to-target-document")),
-        ("dirty",map_(filter_(get(var("outline"),"/units"),"unit",any_(compare("in",get(unit,"/id"),var("requested")),
+        ("dirty",branch(var("scoped"),require(both(
+            all_(var("requested"),"id",compare("in",var("id"),var("editable_passages"))),
+            all_(keys(get(request,"/narrativePerspectives",{})),"id",compare("in",var("id"),var("editable_passages")))),
+            var("editable_passages"),"selected-scalar-edit-may-only-revise-its-actual-passage-units"),
+            map_(filter_(get(var("outline"),"/units"),"unit",any_(compare("in",get(unit,"/id"),var("requested")),
             compare("in",get(unit,"/id"),keys(get(request,"/narrativePerspectives",{}))),
-            negate(compare("in",unit,get(source,"/documentPlan/units"))))),"unit",get(unit,"/id"))),
+            negate(compare("in",unit,get(source,"/documentPlan/units"))))),"unit",get(unit,"/id")))),
         ("progress",require(any_(compare("gt",length(var("dirty")),const(0)),compare("ne",var("outline"),get(source,"/documentPlan"))),const(True),
             "owned-structural-revision-proposal-makes-no-requested-change")),
         ("passages",map_(filter_(get(source,"/passages"),"passage",compare("in",get(passage,"/id"),map_(get(var("outline"),"/units"),"unit",get(unit,"/id")))),"passage",
-            merge(passage,record(originSpan=array(get(passage,"/start"),get(passage,"/end")),sourceGuards=call("structure.local-guards",source,passage,var("guards")),revisionHistory=const([]))))),
+            merge(passage,record(originSpan=array(get(passage,"/start"),get(passage,"/end")),sourceGuards=call("structure.local-guards",source,passage,var("guards")),
+                editableSpans=call("structure.local-selection",source,passage,get(var("edit_scope"),"/selected")),revisionHistory=const([]))))),
     ],record(schema=const("asterion.document-state/1"),mode=const("structural-revision"),outline=var("outline"),sourceDocument=source,
         sourceMemory=_hash("owned-long-document-source-memory/v1",var("memory")),memory=var("memory"),temporal=get(source,"/temporal"),
-        passages=var("passages"),dirty=var("dirty"),guards=var("guards"),history=const([]),round=const(0),cursor=const(0),pending=const([]),fulfilled=const([]),text=const(""))))
+        passages=var("passages"),dirty=var("dirty"),guards=var("guards"),scoped=var("scoped"),editablePassages=var("editable_passages"),
+        history=const([]),round=const(0),cursor=const(0),pending=const([]),fulfilled=const([]),text=const(""))))
 
     # Recheck literal semantic readings after every actual graph mutation.
     # This is deliberately separate from the writer and its scoring model.
@@ -114,7 +138,9 @@ def structural_functions(namespace,plan,entries):
         ("seed",_hash("owned-document-structural-revision/v1",record(seed=get(request,"/seed"),unit=var("identity"),round=get(state,"/round"),source=get(state,"/sourceMemory")))),
         ("local_request",merge(request,record(nativeMemory=get(var("cut"),"/memory"),memoryHandle=const(None),originalText=get(var("old"),"/text",None),
             narrativePerspective=var("perspective"),
-            nativeInputs=const({}),documentSource=const(None),documentPlan=const(None),seed=var("seed"),instruction=get(unit,"/instruction"),
+            revisionEditSpans=get(var("old"),"/editableSpans",[]),
+            nativeInputs=const({}),documentSource=const(None),documentPlan=const(None),seed=var("seed"),
+            instruction=branch(get(state,"/scoped",False),get(request,"/instruction"),get(unit,"/instruction")),
             protectedSpans=get(var("old"),"/sourceGuards",[]),semanticProtectedSpans=const([]),permittedAmbiguities=get(var("old"),"/permissions",[]),
             realizationMode=branch(compare("eq",var("old"),const(None)),get(request,"/realizationMode"),const("learned")),
             documentContext=record(instruction=get(request,"/instruction"),unit=unit,sourceMemory=get(state,"/sourceMemory"),
@@ -127,7 +153,7 @@ def structural_functions(namespace,plan,entries):
         ("global",call("narrative.apply",get(state,"/memory"),merge(get(var("generated"),"/plan"),record(temporal=var("temporal"))),get(request,"/protectedAssertions",[]))),
         ("created",filter_(call("document.references",get(var("global"),"/memory")),"reference",negate(compare("in",var("reference"),call("document.references",get(state,"/memory")))))),
         ("replacement",record(id=var("identity"),parent=get(unit,"/parent"),kind=get(unit,"/kind"),title=get(unit,"/title"),index=var("position"),
-            narrativePerspective=var("perspective"),
+            narrativePerspective=var("perspective"),editableSpans=get(var("generated"),"/duplexSemantics/selection",[]),
             text=get(var("generated"),"/text"),semantic=get(var("generated"),"/duplexSemantics/semantic"),permissions=get(var("generated"),"/duplexSemantics/permissions"),
             references=get(var("cut"),"/references"),created=_unique(concat(get(var("old"),"/created",[]),var("created"))),plan=get(var("generated"),"/plan"),
             causalTrace=var("global"),contextDigest=get(var("cut"),"/digest"),seed=var("seed"),originSpan=get(var("old"),"/originSpan",None),
@@ -140,7 +166,11 @@ def structural_functions(namespace,plan,entries):
         ("invalid",map_(filter_(var("checks"),"check",negate(get(var("check"),"/valid"))),"check",get(var("check"),"/passage/id"))),
         ("dependent",branch(compare("eq",get(var("old"),"/text",None),get(var("replacement"),"/text")),const([]),map_(filter_(get(state,"/outline/units"),"unit",
             compare("in",var("identity"),get(unit,"/dependsOn"))),"unit",get(unit,"/id")))),
-        ("dirty",_unique(concat(filter_(get(state,"/dirty"),"id",compare("ne",var("id"),var("identity"))),var("invalid"),var("dependent")))),
+        ("scoped",get(state,"/scoped",False)),
+        ("invalid",require(branch(var("scoped"),all_(var("invalid"),"id",compare("in",var("id"),get(state,"/editablePassages"))),const(True)),
+            var("invalid"),"selected-revision-would-invalidate-unselected-content")),
+        ("dirty",_unique(concat(filter_(get(state,"/dirty"),"id",compare("ne",var("id"),var("identity"))),var("invalid"),
+            branch(var("scoped"),filter_(var("dependent"),"id",compare("in",var("id"),get(state,"/editablePassages"))),var("dependent"))))),
         ("dirty",map_(filter_(get(state,"/outline/units"),"unit",compare("in",get(unit,"/id"),var("dirty"))),"unit",get(unit,"/id"))),
         ("passages",map_(var("checks"),"check",get(var("check"),"/passage"))),
         ("identity",_hash("owned-structural-revision-state/v1",record(memory=get(var("global"),"/memory"),passages=map_(var("passages"),"passage",record(

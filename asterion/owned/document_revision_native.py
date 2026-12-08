@@ -40,6 +40,41 @@ def revision_functions(namespace, entries, bounds):
         ("actual",text_slice(source,get(var("guard"),"/start"),get(var("guard"),"/end"))),
     ],require(branch(compare("in",const("source"),keys(var("guard"))),compare("eq",get(var("guard"),"/source"),var("actual")),const(True)),
         merge(var("guard"),record(source=var("actual"))),"pinned-protected-source-text"))))
+    selection=var("selection")
+    cursor=get(var("acc"),"/cursor")
+    edge=get(selection,"/start")
+    right=get(selection,"/end")
+    def immutable_slice(a,z):
+        return record(start=a,end=z,source=text_slice(source,a,z),protection=const("outside-explicit-revision-selection"))
+    functions["revision.selection"] = function(["source","selected"],branch(compare("eq",length(var("selected")),const(0)),
+        record(selected=const([]),guards=const([])),bind([
+            ("extent",require(compare("le",length(var("selected")),const(limits["maximum_edits"])),const(True),
+                "bounded-actual-selected-edit-ranges")),
+            ("scope",{"op":"fold","value":var("selected"),"itemName":"selection",
+                "initial":record(cursor=const(0),lastStart=const(-1),guards=const([])),"body":bind([
+                    ("ordered",require({"op":"and","items":[branch(compare("eq",get(var("acc"),"/lastStart"),const(-1)),compare("ge",edge,cursor),compare("gt",edge,cursor)),
+                        compare("le",edge,right),compare("le",right,length(source)),
+                        compare("eq",get(selection,"/source"),text_slice(source,edge,right))]},const(True),
+                        "fresh-exact-selected-text-and-nonoverlapping-scalar-windows")),
+                ],record(cursor=right,lastStart=edge,guards=concat(get(var("acc"),"/guards"),
+                    branch(compare("gt",edge,cursor),array(immutable_slice(cursor,edge)),const([])))))}),
+        ],record(selected=var("selected"),guards=concat(get(var("scope"),"/guards"),
+            branch(compare("lt",get(var("scope"),"/cursor"),length(source)),
+                array(immutable_slice(get(var("scope"),"/cursor"),length(source))),const([])))))))
+    functions["revision.in-selection"] = function(["proposal","selection"],branch(compare("eq",length(var("selection")),const(0)),
+        const(True),all_(get(var("proposal"),"/edits"),"edit",compare("gt",length(filter_(var("selection"),"span",{"op":"and","items":[
+            compare("le",get(var("span"),"/start"),get(edit,"/start")),compare("le",get(edit,"/end"),get(var("span"),"/end"))]})),const(0)))))
+    local_edit=var("local_edit")
+    in_span={"op":"and","items":[compare("le",edge,get(local_edit,"/start")),compare("le",get(local_edit,"/end"),right)]}
+    difference=integer("sub",length(get(local_edit,"/replacement")),integer("sub",get(local_edit,"/end"),get(local_edit,"/start")))
+    functions["revision.shift-selection"]=function(["selection","revision"],map_(var("selection"),"selection",bind([
+        ("edits",get(var("revision"),"/edits")),
+        ("offsets",{"op":"fold","value":var("edits"),"itemName":"local_edit","initial":record(before=const(0),inside=const(0)),
+            "body":branch(in_span,merge(var("acc"),record(inside=integer("add",get(var("acc"),"/inside"),difference))),
+                branch(compare("le",get(local_edit,"/end"),edge),merge(var("acc"),record(before=integer("add",get(var("acc"),"/before"),difference))),var("acc")))}),
+        ("a",integer("add",edge,get(var("offsets"),"/before"))),
+        ("z",integer("add",integer("add",right,get(var("offsets"),"/before")),get(var("offsets"),"/inside"))),
+    ],record(start=var("a"),end=var("z"),source=text_slice(get(var("revision"),"/text"),var("a"),var("z"))))))
     valid_span = {"op": "and", "items": [compare("ge", get(edit, "/start"), const(0)), compare("le", get(edit, "/start"), get(edit, "/end")), compare("le", get(edit, "/end"), length(source))]}
     overlaps = {"op": "or", "items": [
         {"op": "and", "items": [compare("lt", get(edit, "/start"), get(var("guard"), "/end")), compare("gt", get(edit, "/end"), get(var("guard"), "/start"))]},
@@ -92,17 +127,21 @@ def revision_functions(namespace, entries, bounds):
         ("mime", require(compare("in", get(var("loaded"), "/metadata/mime"), const(["text/plain", "text/markdown"])), const(True), "owned-text-source-codec")),
         ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("loaded"), "/bytes"))), "/result")),
     ], record(text=get(var("decoded"), "/text"), source=var("loaded"))))))
-    functions["revision.realize"] = function(["source", "memory", "plan", "protected", "instruction", "seed", "deterministic"], bind([
+    functions["revision.realize"] = function(["source", "memory", "plan", "protected", "selected", "instruction", "seed", "deterministic"], bind([
         ("references", call("revision.references", var("memory"), var("plan"))),
         ("source_encoded", get(native_invocation(namespace, entries["export"], record(text=source)), "/result")),
         ("scope", require({"op": "and", "items": [compare("le", length(source), const(limits["maximum_source_scalars"])),
             compare("le", {"op":"bytes.length", "bytes":get(var("source_encoded"), "/bytes")}, const(limits["maximum_source_bytes"])),
             compare("le", length(references), const(limits["maximum_references"])),
             all_(references, "reference", compare("le", {"op":"bytes.length", "bytes":get(native_invocation(namespace, entries["export"], record(text=var("reference"))), "/result/bytes")}, const(limits["maximum_reference_bytes"])))]}, const(True), "revision-complete-source-resource-profile")),
-        ("protected",call("revision.guards",source,protected)),
+        ("edit_scope",call("revision.selection",source,var("selected"))),
+        ("protected",concat(call("revision.guards",source,protected),get(var("edit_scope"),"/guards"))),
         ("decoded", get(native_invocation(namespace, entries["revision"], record(captured_context=record(instruction=var("instruction"), source=source,
-            nativeMemory=var("memory"), plan=var("plan"), protected=protected, nativeReferences=references), value_schema=call("revision.schema", source, references))), "/result")),
-        ("values", filter_(get(var("decoded"), "/values"), "proposal", call("revision.valid", source, get(var("proposal"), "/value"), references, protected))),
+            nativeMemory=var("memory"), plan=var("plan"), protected=protected, nativeReferences=references,allowedSpans=get(var("edit_scope"),"/selected")),
+            value_schema=call("revision.schema", source, references))), "/result")),
+        ("values", filter_(get(var("decoded"), "/values"), "proposal", {"op":"and","items":[
+            call("revision.valid",source,get(var("proposal"),"/value"),references,protected),
+            call("revision.in-selection",get(var("proposal"),"/value"),get(var("edit_scope"),"/selected"))]})),
         ("selected", call("choose", merge(var("decoded"), record(values=var("values"))), var("seed"), var("deterministic"))),
         ("revised", call("revision.apply", source, get(var("selected"), "/value"), references, protected)),
     ], merge(var("revised"), record(sourceSha256=get(var("source_encoded"), "/sha256"), tokens=get(var("selected"), "/tokens"), alternatives=map_(filter_(var("values"), "proposal", compare("ne", var("proposal"), var("selected"))), "proposal",

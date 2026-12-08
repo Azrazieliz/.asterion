@@ -281,6 +281,8 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
     functions["document.request"] = function([], merge(captured, record(**normalized)))
     request = call("document.request")
     functions["document.initialize"] = function(["request"], bind([
+        ("selection",require(compare("eq",length(get(var("request"),"/revisionEditSpans",[])),const(0)),const(True),
+            "long-existing-text-selection-requires-its-retained-document-source")),
         ("request", require(both(compare("eq", get(var("request"), "/originalText", None), const(None)),
             compare("eq", length(get(var("request"), "/nativeInputs/source", [])), const(0))), var("request"), "long-document-creation-has-no-unresolved-source-revision")),
         ("handle", get(var("request"), "/memoryHandle", None)),

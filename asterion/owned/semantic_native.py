@@ -204,6 +204,7 @@ def repair_functions(namespace, entries, limits):
             counterexamples=var("counterexamples"), allowedSpans=get(var("scope"), "/allowed"), protected=var("guards")), value_schema=call("revision.schema", var("text"), var("references")))), "/result")),
         ("eligible", filter_(get(var("decoded"), "/values"), "proposal", both(compare("gt", length(get(var("proposal"), "/value/edits")), const(0)),
             call("revision.valid", var("text"), get(var("proposal"), "/value"), var("references"), var("guards")),
+            call("revision.in-selection",get(var("proposal"),"/value"),get(var("state"),"/selection",[])),
             all_(get(var("proposal"), "/value/edits"), "edit", compare("gt", length(filter_(get(var("scope"), "/allowed"), "span", both(
                 compare("le", get(var("span"), "/start"), get(var("edit"), "/start")), compare("ge", get(var("span"), "/end"), get(var("edit"), "/end"))))), const(0)))))),
         ("selected", call("semantic.choose-repair", merge(var("decoded"), record(values=var("eligible"))))),
@@ -213,14 +214,16 @@ def repair_functions(namespace, entries, limits):
         ("protected", call("semantic.rebase", get(var("state"), "/protected"), get(var("revised"), "/correspondence"))),
         ("reparsed", call("semantic.parse", get(var("revised"), "/text"), var("memory"), var("instruction"), var("permissions"))),
     ], record(text=get(var("revised"), "/text"), semantic=var("reparsed"), permissions=var("permissions"), protected=var("protected"),
+        selection=call("revision.shift-selection",get(var("state"),"/selection",[]),var("revised")),
         history=concat(get(var("state"),"/history"),array(var("stateIdentity"))),
         repairs=concat(get(var("state"), "/repairs"), array(record(source=var("text"), counterexamples=var("counterexamples"), revision=var("revised"), tokens=get(var("selected"), "/tokens")))))))
-    f["semantic.correct"] = function(["text", "memory", "instruction", "permissions", "protected", "seed"], bind([
+    f["semantic.correct"] = function(["text", "memory", "instruction", "permissions", "protected", "selection", "seed"], bind([
         ("protected", concat(call("revision.guards",var("text"),var("protected")), map_(var("permissions"), "permission", require(call("semantic.span", var("text"), var("permission")),
             record(start=get(var("permission"), "/start"), end=get(var("permission"), "/end"), source=get(var("permission"), "/text")), "actual-deliberately-ambiguous-source")))),
         ("initial", call("semantic.parse", var("text"), var("memory"), var("instruction"), var("permissions"))),
         ("state", {"op": "fold", "value": {"op": "range", "start": const(0), "end": const(limits["maximum_repairs"])}, "itemName": "iteration",
-            "initial": record(text=var("text"), semantic=var("initial"), permissions=var("permissions"), protected=var("protected"), repairs=const([]),history=const([])),
+            "initial": record(text=var("text"), semantic=var("initial"), permissions=var("permissions"), protected=var("protected"),
+                selection=var("selection"),repairs=const([]),history=const([])),
             "body": branch(get(var("acc"), "/semantic/compatible"), var("acc"), call("semantic.repair", var("acc"), var("memory"), var("instruction"), var("seed")))}),
     ], require(get(var("state"), "/semantic/compatible"), merge(var("state"), record(originalText=var("text"), canonicalAcceptance=const(False), state=const("native-consistent-calibrated-language-candidate"))),
         "bounded-owned-semantic-correction-remains-unresolved")))

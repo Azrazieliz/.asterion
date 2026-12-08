@@ -211,6 +211,30 @@ class NativeDocumentContinuationTests(unittest.TestCase):
         self.assertTrue(all(row["span"]==literal for row in ambiguous["counterexamples"]))
         self.assertEqual(compare(first,other,[{**literal,"entities":["sol","mira"]}])["distinctMeanings"],1)
 
+    def test_selected_unicode_literal_only_admits_scoped_edits_and_rebases_growth(self):
+        from asterion.owned.document_revision_native import revision_functions
+        from asterion.owned.resolver_native import bind,var
+        limits={"maximum_edits":8,"maximum_source_scalars":128,"maximum_source_bytes":512,"maximum_result_bytes":512,
+            "maximum_replacement_bytes":512,"maximum_references":8,"maximum_reference_bytes":128,"context_capacity":128}
+        functions=revision_functions(self.namespace,{"source_decode":"unused","export":"unused","revision":"unused"},limits)
+        original="Áda 雪 stayed."
+        spans=[{"start":5,"end":6,"source":"雪"}]
+        edit={"start":5,"end":6,"source":"雪","replacement":"風雨","references":[]}
+        outside={"start":0,"end":0,"source":"","replacement":"changed ","references":[]}
+        result=self.invoke(bind([
+            ("scope",call("revision.selection",const(original),const(spans))),
+            ("revised",call("revision.apply",const(original),const({"edits":[edit]}),const([]),get(var("scope"),"/guards"))),
+        ],record(
+            outside=call("revision.in-selection",const({"edits":[outside]}),const(spans)),
+            text=get(var("revised"),"/text"),
+            shifted=call("revision.shift-selection",const(spans),var("revised")))),extra_functions=functions)
+        self.assertEqual(result["text"],"Áda 風雨 stayed.")
+        self.assertEqual(result["shifted"],[{"start":5,"end":7,"source":"風雨"}])
+        self.assertFalse(result["outside"])
+        with self.assertRaises(Exception) as failed:
+            self.invoke(call("revision.selection",const(original),const([{**spans[0],"source":"wrong"}])),extra_functions=functions)
+        self.assertIn("fresh-exact-selected-text",str(failed.exception))
+
 class NativeDocumentStructuralTests(NativeDocumentContinuationTests):
     """Independent literal/correspondence checks; not literary acceptance."""
     def structure(self, expression):

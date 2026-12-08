@@ -215,7 +215,7 @@ class ExecutableNativeConstructor:
                 defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True,deliveryMode="auto",locale=None,pronunciationContext=[])
             elif item.derivative=="E07":
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
-                                memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],
+                                memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],revisionEditSpans=[],
                                 permittedAmbiguities=[],semanticProtectedSpans=[],realizationMode="learned",documentContext=None,documentPlan=None,
                                 narrativePerspective=None,narrativePerspectives={},
                                 documentSource=None,documentSourcePointer="/payload",documentRevisionUnits=[],documentAction="create",outputFormat="txt")
