@@ -720,7 +720,7 @@ async function invoke(card, action, inputs = {}) {
   const declaration = native(action.declaration) || {}, creative = (action.mode || action.binding?.mode || declaration.mode) === "creative",
     resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
   const availableInputs = { ...(card.native?.inputDefaults || {}), ...(declaration.inputDefaults || {}), ...(declaration.requestDefaults || {}), ...(action.binding?.requestDefaults || {}), ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs,
-    selections: state.task.selections, controls: state.task.controls, nativeInputs: state.task.inputs, task: state.task };
+    selections: state.task.selections, controls: state.task.controls, nativeInputs: state.task.inputs, task: state.task, ...inputs };
   if (resumable) {
     const name = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
     if (!name) throw new Error("This task action is not bound to the selected native object.");
@@ -1062,23 +1062,90 @@ async function operationOutputs(result, box, owner, expanded) {
   }
   return count;
 }
+function methodologySelection(descriptor, defaults = {}) {
+  const box = el("section", null, "card-body"), search = el("input"), picker = el("select"), selected = el("div", null, "actions"), count = el("output");
+  const choices = [], slots = [], scores = {};
+  const walk = (id, parent, active) => {
+    if (active.has(id)) throw new Error("Cyclic Methodology branch.");
+    const node = descriptor.nodes[id]; if (!node) throw new Error("Unavailable Methodology branch.");
+    const path = parent + node.name, insertion = choices.length, next = new Set(active); next.add(id);
+    let leaves = 0;
+    for (const leaf of node.leaves || []) {
+      const row = descriptor.entries[leaf]; if (!row) throw new Error("Unavailable Methodology leaf.");
+      if (row.eligible) { choices.push({ kind: "fixed", value: leaf, label: path + " / " + row.name }); leaves++; }
+    }
+    for (const child of node.children || []) leaves += walk(child, path + " / ", next);
+    if (leaves) choices.splice(insertion, 0, { kind: "constrained", value: id, label: path + " · any eligible concept" });
+    return leaves;
+  };
+  for (const id of descriptor.roots) walk(id, "", new Set());
+  const wildcard = { kind: "wildcard", value: "X", label: "Wildcard ×" };
+  for (const row of defaults.selections || []) {
+    const choice = row.kind === "wildcard" ? wildcard : choices.find(c => c.kind === row.kind && c.value === row.value);
+    if (choice) slots.push(choice);
+  }
+  let visible = [];
+  search.type = "search"; search.placeholder = "Find a branch or leaf"; search.setAttribute("aria-label", "Find a Methodology concept");
+  picker.setAttribute("aria-label", "Choose a Methodology branch or leaf");
+  const filter = () => {
+    const query = search.value.trim().toLocaleLowerCase();
+    visible = choices.filter(c => (c.label + " " + c.value).toLocaleLowerCase().includes(query));
+    picker.replaceChildren(...visible.map((c, i) => { const option = el("option", c.label); option.value = String(i); return option; }));
+  };
+  const refresh = () => {
+    count.textContent = slots.length + " selected concept slots";
+    selected.replaceChildren(...slots.map((choice, index) => button(choice.label + " · Remove", () => { slots.splice(index, 1); refresh(); })));
+  };
+  search.oninput = filter;
+  const addWildcard = button("Add wildcard ×", () => { slots.push(wildcard); refresh(); }); addWildcard.disabled = !choices.length;
+  box.append(el("h3", "Concept selection"), search, picker, button("Add selected concept or branch", () => {
+    if (picker.value !== "" && visible[Number(picker.value)]) { slots.push(visible[Number(picker.value)]); refresh(); }
+  }), addWildcard, count, selected);
+  filter(); refresh();
+  for (const [id, declaration] of Object.entries(descriptor.controls || {})) {
+    const row = el("label", declaration.label || id, "control"), slider = el("input"), readout = el("output");
+    const initial = defaults.controls?.[id] ?? declaration.default;
+    if (!Number.isInteger(initial) || initial < -100 || initial > 100) throw new Error("Saved score is outside the signed visual control range.");
+    slider.type = "range"; slider.min = -100; slider.max = 100; slider.step = 1; slider.value = initial;
+    slider.setAttribute("aria-label", declaration.label || id);
+    const change = () => { scores[id] = Number(slider.value); readout.textContent = slider.value; };
+    slider.oninput = change; change(); row.append(slider, readout); box.append(row);
+    if (declaration.description) box.append(el("p", declaration.description, "copy"));
+  }
+  return { box, bind() {
+    if (!slots.length) throw new Error("Select at least one concept, branch or wildcard.");
+    return { selections: slots.map(({kind, value}) => ({kind, value})), controls: {...scores},
+      ...(descriptor.fixedCount == null ? {} : {count:descriptor.fixedCount}) };
+  }};
+}
 async function production(card, expanded) {
   const box = el("div", null, "card-body"), v = card.native; if (v.description || v.purpose) box.append(el("p", v.description || display(v.purpose), "copy"));
   const instructions = el("textarea", null, "task-instructions"); instructions.placeholder = v.instructionPlaceholder || "Describe the result you want."; instructions.setAttribute("aria-label", "Production request");
   const output = el("div", null, "operation-result"), actions = el("div", null, "actions"), bound = Object.entries(card.actions || {}).filter(([, a]) => a.state === "bound");
-  let cooperation = v.cooperationSlots || [];
-  if (bound.length && cooperation.length) {
+  let cooperation = v.cooperationSlots || [], method = null, parameterDeclarations = v.parameterControls || [];
+  if (bound.length && (cooperation.length || v.producerRole)) {
     const [name, action] = bound[0], declaration = native(action.declaration) || {}, resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
     const prepared = await rpc(resumable ? "derivativeTask" : "derivativeAction", { ...nativePin(card), operation: "prepare", object: card.id, action: name });
-    cooperation = (prepared.taskPrompt || prepared.actionPrompt).cooperationSlots || [];
+    const descriptor = prepared.taskPrompt || prepared.actionPrompt;
+    cooperation = descriptor.cooperationSlots || [];
+    if (descriptor.methodologySelection) {
+      method = methodologySelection(descriptor.methodologySelection, descriptor.inputDefaults || {});
+      parameterDeclarations = parameterDeclarations.filter(p => p.id !== "count" || descriptor.methodologySelection.fixedCount == null);
+      box.append(method.box);
+    }
   }
-  if (bound.length) { if (v.producerRole) box.append(nativeProducer(card)); card.taskCooperation = {}; for (const slot of cooperation) box.append(nativeCooperation(card, slot)); for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card)); box.append(taskParameters(v.parameterControls), instructions); for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
+  if (bound.length) { if (v.producerRole) box.append(nativeProducer(card)); card.taskCooperation = {}; for (const slot of cooperation) box.append(nativeCooperation(card, slot)); for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card));
+    box.append(taskParameters(parameterDeclarations));
+    const optional = el("details", null, "native-details"); optional.append(el("summary", "Add a written instruction (optional)"), instructions); box.append(optional);
+    for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
     try { for (const slot of v.inputSlots || []) if (slot.required && !state.task.inputs[slot.id]?.length) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
-      const inputs = { instruction: instructions.value, ...cooperationInputs(card) };
+      const inputs = { instruction: optional.open ? instructions.value : "", ...cooperationInputs(card), ...(method ? method.bind() : {}) };
       if (v.producerRole) { const offer = card.taskProducer; if (!offer) throw new Error("Choose an attached executable with the required native construction role.");
         inputs.producer = { namespace: offer.namespace, revision: offer.revision, operation: offer.operation, constructionRole: offer.constructionRole, inputs: producerInputs(offer, state.task),
           ...(offer.lease ? { lease: offer.lease, lease_epoch: offer.lease_epoch, generation: offer.generation } : {}), ...(offer.binding ? { binding: offer.binding } : {}) };
-        inputs.context = { ...(action.binding?.inputs?.context || {}), nativeInputs: state.task.inputs, selection: state.selection, parameters: state.task.parameters };
+        // The signed task context is not a writable form field. Native
+        // evidence is bound to the producer's actual nativeInputs role.
+        if (!method && !action.binding?.inputs?.context) inputs.context = { nativeInputs: state.task.inputs, selection: state.selection, parameters: state.task.parameters };
       }
       const result = await invoke(card, action, inputs); output.replaceChildren(); const rendered = await operationOutputs(result, output, card, expanded); if (!rendered) output.append(valueView(result.observation || result.answer || { state: result.state, reason: result.reason, validation: result.validation })); } finally { node.disabled = false; }
   }, "primary")); box.append(actions, output); } else box.append(el("p", v.unavailabilityReason || "The file has no available production operation in this revision.", "copy"));

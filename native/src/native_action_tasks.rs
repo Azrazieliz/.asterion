@@ -22,6 +22,53 @@ fn progress(journal:&Journal,id:&str,b:&mut Budget<'_>)->Result<Value>{
     b.output(&result)?;Ok(result)
 }
 
+// Present only the selectable portion of the signed Methodology; the
+// operative concept fragments and rules remain in the owning file.
+fn methodology_choices(value:&Value, branches:bool, excluded:&BTreeSet<&str>, b:&mut Budget<'_>)->Result<Value>{
+    let entries:Vec<(&str,&Value)>=if let Some(map)=value.as_object(){map.iter().map(|(id,row)|(id.as_str(),row)).collect()}
+        else if let Some(rows)=value.as_array(){rows.iter().map(|row|Ok((operative::field(row,"id")?,row))).collect::<Result<_>>()?}
+        else{return Err("E_TYPE: actual Methodology selector registry".into());};
+    let mut result=serde_json::Map::new();
+    for(id,row)in entries{
+        let name=operative::field(row,"name")?;
+        let mut option=json!({"name":name});
+        if branches{
+            for key in ["children","leaves"]{
+                let values=row.get(key).cloned().unwrap_or(json!([]));
+                if values.as_array().is_none_or(|rows|rows.iter().any(|entry|entry.as_str().is_none())){
+                    return Err("E_TYPE: actual Methodology branch relationship".into());
+                }
+                option[key]=values;
+            }
+        }else{option["eligible"]=json!(!excluded.contains(id)&&row["eligible"]!=false);}
+        b.charge(crate::native_program::value_bytes(&option,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
+        if result.insert(id.into(),option).is_some(){return Err("E_IDENTITY: duplicate Methodology presentation identity".into());}
+    }
+    Ok(Value::Object(result))
+}
+fn methodology_form(method:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let taxonomy=&method["taxonomy"];
+    let excluded: BTreeSet<&str>=taxonomy["excludedLeaves"].as_array().into_iter().flatten()
+        .map(|row|row.as_str().ok_or_else(||"E_TYPE: excluded Methodology identity".into())).collect::<Result<_>>()?;
+    let nodes=methodology_choices(&taxonomy["nodes"],true,&excluded,b)?;
+    let entries=methodology_choices(&taxonomy["entries"],false,&excluded,b)?;
+    let roots=taxonomy["roots"].as_array().ok_or("E_TYPE: Methodology roots")?;
+    if roots.iter().any(|id|id.as_str().is_none_or(|id|nodes.get(id).is_none())){return Err("E_REFERENT: Methodology root".into());}
+    let mut controls=serde_json::Map::new();
+    let declared=&method["controls"];
+    let rows:Vec<(&str,&Value)>=if let Some(map)=declared.as_object(){map.iter().map(|(id,row)|(id.as_str(),row)).collect()}
+        else if let Some(rows)=declared.as_array(){rows.iter().map(|row|Ok((operative::field(row,"id")?,row))).collect::<Result<_>>()?}
+        else{return Err("E_TYPE: actual Methodology control registry".into());};
+    for(id,row)in rows{
+        let title=row["title"].as_str().or_else(||row["name"].as_str()).unwrap_or(id);
+        let control=json!({"label":title,"description":row["description"],"units":row["units"],"minimum":-100,"maximum":100,"default":0});
+        b.charge(crate::native_program::value_bytes(&control,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
+        if controls.insert(id.into(),control).is_some(){return Err("E_IDENTITY: duplicate Methodology control".into());}
+    }
+    Ok(json!({"nodes":nodes,"entries":entries,"roots":roots,"controls":controls,
+        "fixedCount":method["selectionPolicy"]["phaseOnePopulation"].as_u64().filter(|n|*n==15)}))
+}
+
 impl NativeSession{
     pub(super) fn task_source_inputs(&self,b:&mut Budget<'_>)->Result<(Value,Vec<SourceFile>)>{
         let mut descriptors=Vec::new();let mut files=Vec::new();
@@ -149,12 +196,40 @@ impl NativeSession{
     pub(super) fn action_task(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let operation=q["operation"].as_str().unwrap_or("start");
         if operation=="prepare"{
-            let(source,object,action,mechanism,_)=self.action_task_binding(q,b)?;
-            let payload=&object["payload"];let defaults=mechanism["payload"].get("requestDefaults").or_else(||action.get("requestDefaults")).unwrap_or(&payload["inputDefaults"]);
+            let(source,object,action,mechanism,name)=self.action_task_binding(q,b)?;
+            let mut method_form=Value::Null;
+            let mut laboratory=None;
+            if source.reader.manifest().manifest.profile==Some(Profile::Knowledge(2))&&name=="methodology.produce-task"{
+                // Read the same pinned local profile that the owned constructor
+                // consumes. A contextual clip is not a grant to read its whole
+                // profile; open that Methodology itself for Laboratory use.
+                if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision(){
+                    return Err("E_PERMISSION: open the pinned Methodology for its complete Laboratory selection".into());
+                }
+                let export=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Methodology profile")?;
+                let profile=source.record("objects",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: Methodology profile record")?;
+                let profile_bytes=crate::native_program::value_bytes(&profile,b.limits.memory_bytes,0)?;
+                let _profile=self.reserve_external(profile_bytes)?;
+                method_form=methodology_form(&profile["payload"]["data"]["methodology"],b)?;
+                if object["payload"]["producerRole"].is_null(){
+                    let ids=profile["payload"]["content"]["methodology.laboratory"].as_array().filter(|ids|ids.len()==1)
+                        .ok_or("E_INCOMPLETE: unique actual Methodology Laboratory")?;
+                    let id=ids[0].as_str().ok_or("E_TYPE: Methodology Laboratory identity")?;
+                    laboratory=Some(source.record("objects",id,b)?.ok_or("E_INCOMPLETE: Methodology Laboratory record")?);
+                }
+            }
+            let payload=&laboratory.as_ref().unwrap_or(&object)["payload"];
+            // Mirror the precedence of the actual start operation, including
+            // signed inputs. A form must not silently replace those inputs.
+            let mut defaults=serde_json::Map::new();
+            for fields in [&object["payload"]["inputDefaults"],&mechanism["payload"]["requestDefaults"],&action["requestDefaults"],&action["inputs"]]{
+                if let Some(fields)=fields.as_object(){for(name,value)in fields{defaults.insert(name.clone(),value.clone());}}
+            }
             let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
             let value=json!({"taskPrompt":{"namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":defaults,
-                "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,"selection":self.view_state["selected"]}});
+                "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,
+                "cooperationSlots":cooperation,"methodologySelection":method_form,"selection":self.view_state["selected"]}});
             b.output(&value)?;return Ok(value);
         }
         let mut host=self.action_task_host(b)?;

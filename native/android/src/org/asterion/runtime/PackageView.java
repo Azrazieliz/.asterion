@@ -172,9 +172,21 @@ public final class PackageView extends View implements AutoCloseable {
             android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(form);
             EditText instruction=new EditText(getContext());instruction.setMinLines(3);instruction.setContentDescription("Production request");
             instruction.setHint(descriptor.optString("instructionPlaceholder","Describe the result you want."));form.addView(instruction);
-            if(descriptor.optBoolean("hideInstruction"))instruction.setVisibility(View.GONE);
+            final boolean hiddenInstruction=descriptor.optBoolean("hideInstruction");
+            if(hiddenInstruction)instruction.setVisibility(View.GONE);
             JSONObject inputs=descriptor.optJSONObject("inputDefaults")==null?new JSONObject():new JSONObject(descriptor.getJSONObject("inputDefaults").toString());
             if(inputs.has("instruction")&&!inputs.isNull("instruction"))instruction.setText(inputs.getString("instruction"));
+            if(!hiddenInstruction){
+                android.widget.CheckBox optional=new android.widget.CheckBox(getContext());
+                optional.setText("Add a written instruction (optional)");
+                optional.setChecked(instruction.length()>0);
+                instruction.setVisibility(optional.isChecked()?View.VISIBLE:View.GONE);
+                optional.setOnCheckedChangeListener((button,checked)->instruction.setVisibility(checked?View.VISIBLE:View.GONE));
+                form.addView(optional,0);
+            }
+            JSONObject method=descriptor.optJSONObject("methodologySelection");
+            final NativeMethodologyPane methodology=method==null?null:new NativeMethodologyPane(getContext(),method,inputs);
+            if(methodology!=null)form.addView(methodology.view());
             JSONObject originals=new JSONObject();JSONArray slots=descriptor.optJSONArray("inputSlots");
             if(slots!=null)for(int i=0;i<slots.length();i++){
                 final JSONObject slot=slots.getJSONObject(i);final String id=slot.getString("id");final android.widget.TextView selection=new android.widget.TextView(getContext());
@@ -245,10 +257,12 @@ public final class PackageView extends View implements AutoCloseable {
                         if(value instanceof Number){double number=((Number)value).doubleValue();if(!Double.isFinite(number)||field.has("minimum")&&number<field.getDouble("minimum")||field.has("maximum")&&number>field.getDouble("maximum"))throw new IOException(field.optString("label",id)+": outside the native control range");}}
                     inputs.put(id,value);
                 }
-                inputs.put("instruction",instruction.getText().toString());
+                inputs.put("instruction",instruction.getVisibility()==View.VISIBLE?instruction.getText().toString():"");
+                if(methodology!=null)methodology.bind(inputs);
                 if(!"nativeCollection".equals(descriptor.optString("hostOperation")))inputs.put("nativeInputs",originals);
                 if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){
                     if(offers==null||offers.length()==0)throw new IOException("Attach a compatible native executable before construction.");
+                    if(producers.getSelectedItemPosition()<0)throw new IOException("Choose a compatible native executable.");
                     JSONObject offer=offers.getJSONObject(producers.getSelectedItemPosition()),producer=new JSONObject(),values=new JSONObject();
                     for(String key:new String[]{"namespace","revision","operation","constructionRole","lease","lease_epoch","generation","binding"})if(offer.has(key))producer.put(key,offer.get(key));
                     JSONObject roles=offer.getJSONObject("contract").getJSONObject("inputs"),defaults=offer.optJSONObject("inputs");
