@@ -104,7 +104,7 @@ impl InferenceScratchGrant{
                 b.charge(1,0)?;entries=entries.checked_add(1).ok_or("E_LIMIT: abandoned inference spans")?;
                 if entries>100_000{return Err("E_RESOURCE_EXHAUSTED: abandoned inference span count".into());}
                 let child=child?;let file=child.file_name();let name=file.to_str().ok_or("E_ENCODING: inference scratch span name")?;
-                if !child.file_type()?.is_file()||name.strip_prefix("acquisition-scratch-").is_none_or(|sha|sha.len()!=64||!sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))){
+                if !child.file_type()?.is_file()||name.strip_prefix("acquisition-scratch-").or_else(||name.strip_prefix("acquisition-stage-")).is_none_or(|sha|sha.len()!=64||!sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))){
                     return Err("E_PERMISSION: unknown abandoned inference span".into());
                 }
                 std::fs::remove_file(child.path())?;
@@ -151,7 +151,7 @@ impl Storage{
             // never published in a signed state. A killed process may leave
             // scratch behind; canonical spans and old signed states stay intact.
             let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: learning-work file name")?;
-            if let Some(sha)=name.strip_prefix("acquisition-scratch-"){
+            if let Some(sha)=name.strip_prefix("acquisition-scratch-").or_else(||name.strip_prefix("acquisition-stage-")){
                 if Digest::from_str(sha)?.to_string()!=sha{return Err("E_INTEGRITY: scratch content identity".into());}
                 std::fs::remove_file(entry.path())?;files-=1;continue;
             }
@@ -238,7 +238,16 @@ impl Storage{
         self.written.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|*n<=maximum)).map_err(|_|"E_RESOURCE_EXHAUSTED: actual retained acquisition output grant")?;
         self.used.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|n.checked_add(bytes).is_some_and(|peak|peak<=self.maximum)))
             .map_err(|_|"E_RESOURCE_EXHAUSTED: immutable acquisition spans and staging storage")?;
-        operative::durable::create_immutable(&scratch,raw)?;
+        // A recognizable private staging name is recoverable after process
+        // death; the final scratch name is visible only after a complete write.
+        let staging=self.root.join(format!("acquisition-stage-{sha}"));
+        let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(&staging)?;
+        let result=(||->Result<()>{
+            for block in raw.chunks(64<<10){b.charge(1,c)?;output.write_all(block)?;}
+            output.sync_all()?;drop(output);
+            operative::durable::replace(&staging,&scratch)
+        })();
+        if let Err(e)=result{let _=std::fs::remove_file(&staging);return Err(e);}
         self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.insert(sha);Ok(reference)
     }
     // Read only overlapping immutable spans. Each overlapping span is

@@ -88,37 +88,37 @@ impl ParameterSource for NativeParameters<'_>{
                 if actual.kind!=ChunkKind::NATIVE||reference["kind"].as_u64()!=Some(u64::from(actual.kind.0))||reference["bytes"].as_u64()!=Some(actual.raw_bytes){
                     return Err("E_INTEGRITY: parameter descriptor differs from actual bounded native chunk".into());
                 }
-                // The neutral reader authenticates every chunk and accounts
-                // decoder work; no whole parameter allocation is needed.
-                let scratch=actual.raw_bytes.checked_add(4).ok_or("E_LIMIT: parameter scratch")?;
-                let peak=budget.live_bytes.checked_add(scratch).filter(|n|*n<=budget.max_bytes).ok_or("E_RESOURCE_EXHAUSTED: parameter decode scratch")?;
-                let decode_memory=budget.max_bytes.saturating_sub(budget.live_bytes).saturating_sub(4);
-                let chunk={
-                    let charged=RefCell::new(&mut *budget);
-                    let debit=|work:u64,read:u64|->Result<()>{
-                        let mut budget=charged.borrow_mut();
-                        let next_work=budget.work.checked_add(work).filter(|n|*n<=budget.max_work).ok_or("E_RESOURCE_EXHAUSTED: parameter read work")?;
-                        let next_read=self.read_bytes.get().checked_add(read).filter(|n|*n<=self.read_limit.get()).ok_or("E_RESOURCE_EXHAUSTED: parameter read grant")?;
-                        if let Some(reads)=&self.reads{reads.reserve(read)?;}
-                        budget.work=next_work;self.read_bytes.set(next_read);Ok(())
-                    };
-                    self.source.reader.get_metered(actual.digest,decode_memory,cancelled,&debit)?
-                };
-                budget.peak_bytes=budget.peak_bytes.max(peak);
-                if chunk.kind!=ChunkKind::NATIVE||chunk.bytes.len()as u64!=actual.raw_bytes{return Err("E_INTEGRITY: parameter native reference".into());}
-                total=total.checked_add(chunk.bytes.len()).filter(|n|*n<=bytes).ok_or("E_INTEGRITY: parameter overrun")?;
+                // The actual neutral record is streamed with an independent
+                // digest and bounded decoder. No full raw/compressed chunk
+                // or full parameter tensor is required by this path.
+                let scratch=(budget.max_bytes.saturating_sub(budget.live_bytes)/2).min(40<<20);
+                if scratch<256<<10{return Err("E_RESOURCE_EXHAUSTED: parameter decode workspace".into());}
                 budget.reserve(scratch)?;
-                let result=(||->Result<()>{
-                    budget.charge(chunk.bytes.len()as u64,cancelled)?;hash.update(&chunk.bytes);
-                    for octet in &chunk.bytes{
+                let charged=RefCell::new(&mut *budget);
+                let debit=|work:u64,read:u64|->Result<()>{
+                    let mut budget=charged.borrow_mut();
+                    let next_work=budget.work.checked_add(work).filter(|n|*n<=budget.max_work).ok_or("E_RESOURCE_EXHAUSTED: parameter read work")?;
+                    let next_read=self.read_bytes.get().checked_add(read).filter(|n|*n<=self.read_limit.get()).ok_or("E_RESOURCE_EXHAUSTED: parameter read grant")?;
+                    if let Some(reads)=&self.reads{reads.reserve(read)?;}
+                    budget.work=next_work;self.read_bytes.set(next_read);Ok(())
+                };
+                let mut received=0u64;
+                let result=self.source.reader.visit_native_metered(actual.digest,scratch,cancelled,&debit,&mut |part|{
+                    let mut budget=charged.borrow_mut();
+                    received=received.checked_add(part.len()as u64).filter(|n|*n<=actual.raw_bytes).ok_or("E_INTEGRITY: native parameter chunk overrun")?;
+                    total=total.checked_add(part.len()).filter(|n|*n<=bytes).ok_or("E_INTEGRITY: parameter overrun")?;
+                    budget.charge(part.len()as u64,cancelled)?;hash.update(part);
+                    for octet in part{
                         carry[carry_len]=*octet;carry_len+=1;
                         if carry_len==4{
                             let v=f32::from_le_bytes(carry);if !v.is_finite(){return Err("E_NUMERIC: parameter finite representation".into());}
                             block.push(v);carry_len=0;
-                            if block.len()==16384{budget.charge(1,cancelled)?;consume(&block,budget,cancelled)?;block.clear();}
+                            if block.len()==16384{budget.charge(1,cancelled)?;consume(&block,&mut **budget,cancelled)?;block.clear();}
                         }
                     }Ok(())
-                })();budget.release(scratch);result?;
+                });
+                drop(charged);budget.release(scratch);result?;
+                if received!=actual.raw_bytes{return Err("E_INTEGRITY: native parameter chunk extent".into());}
             }
             if carry_len!=0||total!=bytes||format!("{:x}",hash.finalize())!=operative::field(descriptor,"sha256")?{return Err("E_INTEGRITY: parameter extent/hash".into());}
             if !block.is_empty(){consume(&block,budget,cancelled)?;}Ok(())
