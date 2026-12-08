@@ -24,6 +24,45 @@ impl CollectionAdmission{
         let mut q=trust_value(&trust);q["files"]=json!(files.values().collect::<Vec<_>>());crate::native_tasks::NativeAdmission::new(&q)
     }
 }
+fn renewal_projection(spec:&TaskSpec)->Result<Value>{
+    let mut row=serde_json::to_value(spec)?;
+    row["rebase"]=Value::Null;row["context"]["hostAuthority"]=Value::Null;
+    Ok(row)
+}
+fn renewal_body(previous:&TaskSpec,prior:&Checkpoint,prior_digest:&str,next:&TaskSpec)->Result<Value>{
+    Ok(json!({"schema":"asterion.collection-source-renewal/1","previousTask":previous.id,"previousSpec":prior.task_spec,
+        "previousCheckpoint":prior_digest,"nextTask":next.id,"nextSpecDigest":operative::digest("collection-renewed-task",&renewal_projection(next)?)?,
+        "identity":previous.context["collection"]["identity"],"run":previous.context["collection"]["run"],"sourceDigest":previous.context["collection"]["sourceDigest"],
+        "reason":"expired-original-grant","reuseUnadmittedOutput":false}))
+}
+fn same_collection_renewal(previous:&TaskSpec,next:&TaskSpec)->Result<()>{
+    let old=task_body(previous);let new=task_body(next);
+    for key in ["run","scope","identity","sourceDigest","entry","requestDigest","targetAuthority"]{
+        if old[key]!=new[key]{return Err(format!("E_REBASE_REQUIRED: renewed grant changed frozen collection {key}").into());}
+    }
+    if previous.entry.namespace!=next.entry.namespace||previous.entry.revision!=next.entry.revision||
+        previous.entry.operation!=next.entry.operation||previous.entry.mechanism!=next.entry.mechanism||
+        previous.entry.body!=next.entry.body||previous.entry.closure!=next.entry.closure||
+        previous.entry.contract!=next.entry.contract||previous.request!=next.request||
+        previous.numeric_policy!=next.numeric_policy||serde_json::to_value(&previous.pins)?!=serde_json::to_value(&next.pins)?||
+        serde_json::to_value(&previous.streams)?!=serde_json::to_value(&next.streams)?||
+        serde_json::to_value(&previous.resources)?!=serde_json::to_value(&next.resources)?{
+        return Err("E_REBASE_REQUIRED: renewed original rights cannot change computation, source pins, seeds or construction request".into());
+    }
+    let old_rows=old["evidenceHandoffs"].as_array().ok_or("E_INTEGRITY: previous original source grants")?;
+    let new_rows=new["evidenceHandoffs"].as_array().ok_or("E_INTEGRITY: renewed original source grants")?;
+    if old_rows.len()!=new_rows.len()||old_rows.is_empty(){return Err("E_REBASE_REQUIRED: renewed source set differs from admitted originals".into());}
+    for (a,z) in old_rows.iter().zip(new_rows){
+        if ["owner","root","sourceDigest","dependency","claimsCanonicalTruth"].iter().any(|key|a[*key]!=z[*key])||
+            super::source::stable_descriptor(&a["source"])!=super::source::stable_descriptor(&z["source"]){
+            return Err("E_REBASE_REQUIRED: renewed original descriptor or signed native byte root changed".into());
+        }
+    }
+    let mut a=old["construction"].clone();let mut z=new["construction"].clone();
+    a["evidence"]=Value::Null;z["evidence"]=Value::Null;
+    if a!=z{return Err("E_REBASE_REQUIRED: a source-rights renewal cannot change Creator policy or independent reviewer".into());}
+    Ok(())
+}
 impl Admission for CollectionAdmission{
     fn validate(&self,spec:&TaskSpec,prior:Option<&Checkpoint>,b:&mut Budget<'_>)->Result<()>{
         if spec.continuation_protocol.as_deref()!=Some(tasks::HOST_COLLECTION_PROTOCOL)||spec.entry.namespace!=self.owner||spec.entry.revision!=self.revision||
@@ -39,8 +78,23 @@ impl Admission for CollectionAdmission{
         // closure. Only this host coordinator owns the inter-phase journal.
         native.validate(&inference,prior,b)
     }
-    fn rebase(&self,_previous:&TaskSpec,_checkpoint:&Checkpoint,_next:&TaskSpec,_b:&mut Budget<'_>)->Result<()>{
-        Err("E_REBASE_REQUIRED: changed collection facts/policy require a fresh immutable run and independent re-admission".into())
+    fn rebase(&self,previous:&TaskSpec,checkpoint:&Checkpoint,next:&TaskSpec,b:&mut Budget<'_>)->Result<()>{
+        let rebase=next.rebase.as_ref().ok_or("E_REBASE: explicit collection renewal")?;
+        if rebase.reason!="expired-original-grant"||rebase.task!=previous.id||rebase.spec!=checkpoint.task_spec||
+            matches!(checkpoint.phase.as_str(),"association"|"cleanup"|"complete"|"rejected"|"conflict")||
+            previous.id==next.id||task_body(previous)["run"]!=self.run||task_body(previous)["scope"]!=self.scope{
+            return Err("E_REBASE_REQUIRED: renewal applies only to unfinished independently scoped construction".into());
+        }
+        let mut previous_body=serde_json::to_value(previous)?;previous_body["context"]["hostAuthority"]=Value::Null;
+        if verify(&previous.context["hostAuthority"],&self.owner,"native-collection-task",&self.trust,b)?!=previous_body{
+            return Err("E_INTEGRITY: previous collection task lost authenticated scope".into());
+        }
+        same_collection_renewal(previous,next)?;
+        let expected=renewal_body(previous,checkpoint,&rebase.checkpoint,next)?;
+        if verify(&rebase.authorization,&self.owner,"native-collection-source-renewal",&self.trust,b)?!=expected{
+            return Err("E_AUTHORITY: renewed task requires the exact owner-signed predecessor and next specification".into());
+        }
+        self.validate(next,None,b)
     }
     fn outcome(&self,call:&StageCall,outcome:&StageOutcome,b:&mut Budget<'_>)->Result<()>{
         let receipt=verify(&outcome.receipt,&self.owner,"native-collection-stage",&self.trust,b)?;
@@ -285,6 +339,72 @@ impl NativeSession{
             self.collection_record_problem(journal,&json!({"id":context["run"]}),&item,operative::field(&checkpoint.native_state,"phase")?,
                 "The actual independent candidate did not satisfy the frozen obligations; its private candidate and evidence remain retained within the granted workspace.",false,b)?;
         }Ok(())
+    }
+    /// Recover an expired capability by an explicit new immutable task, not
+    /// by altering historical source authority or a signed task checkpoint.
+    /// No construction is executed by this operation. The old work is fenced
+    /// and retained; the fresh task performs independent re-admission.
+    pub(super) fn collection_renew_entry(&self,configuration:&Value,journal:&mut Journal,run:&Value,q:&Value,
+        b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        if run["status"]!="active"||configuration["evidenceHandoffGrant"]!=true{
+            return Err("E_PERMISSION: active collection and current owner-granted original handoff required".into());
+        }
+        let id=operative::field(run,"id")?;let identity=operative::field(q,"identity")?;
+        let _lock=journal.collection_lock(id,identity)?.ok_or("E_PENDING: collection entry renewal lock")?;
+        let item=journal.collection_entry(id,identity,b)?;
+        let previous_id=operative::field(q,"task")?;
+        if item["task"]!=previous_id{
+            // The caller can inspect the new signed task after a crash. Never
+            // apply one renewal request to an already replaced task.
+            return Err("E_STALE: collection entry no longer names the requested prior task".into());
+        }
+        if !matches!(item["taskStatus"].as_str(),Some("paused"|"cancelled"))||
+            item["attempt"].as_u64().unwrap_or(u64::MAX)>=integer(configuration,"maximumRetries")?{
+            return Err("E_STATE: recover or pause the stopped task before explicit renewal".into());
+        }
+        let previous=journal.specification(previous_id,b)?;
+        let (checkpoint_digest,checkpoint)=journal.historical_checkpoint(previous_id,None,b)?;
+        if q["expected"]!=checkpoint_digest||matches!(checkpoint.phase.as_str(),"association"|"cleanup"|"complete"|"rejected"|"conflict"){
+            return Err("E_REBASE_REQUIRED: exact unfinished predecessor checkpoint required".into());
+        }
+        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+        let prior_rows=task_body(&previous)["evidenceHandoffs"].as_array().ok_or("E_INTEGRITY: actual old source grants")?;
+        if !prior_rows.iter().any(|row|row["source"]["expires"].as_u64().is_some_and(|n|n<=now)){
+            return Err("E_PERMISSION: use ordinary recovery when no original grant has expired".into());
+        }
+        let(current,_memory)=self.collection_taxonomy(configuration,None,false,b)?;
+        let row=current.source.record("objects",operative::field(&item["source"],"object")?,b)?.ok_or("E_UNAVAILABLE: current canonical Character entry")?;
+        if row["type"]!="taxonomy:candidate"||row["payload"]!=source_entry(&item["source"])?{
+            return Err("E_REBASE_REQUIRED: current canonical entry changed; a new population scope is required".into());
+        }
+        drop(current);drop(_memory);
+        let mut next=self.collection_prepare(configuration,journal,run,&item,b,cancel)?;
+        same_collection_renewal(&previous,&next)?;
+        let locator=operative::digest("native-collection-renewed-job",&json!({"previous":previous_id,"checkpoint":checkpoint_digest,
+            "originalGrants":next.context["collection"]["evidenceHandoffs"]}))?;
+        next.id=format!("collection-{}",&locator[..48]);next.context["collection"]["job"]=json!(next.id);
+        next.context["hostAuthority"]=Value::Null;
+        let key=self.signing.as_ref().ok_or("E_AUTHORITY: owner collection renewal")?;
+        let body=renewal_body(&previous,&checkpoint,&checkpoint_digest,&next)?;
+        let authorization=sign(key,"native-collection-source-renewal",&body,b)?;
+        next.rebase=Some(tasks::Rebase{task:previous_id.into(),spec:checkpoint.task_spec.clone(),checkpoint:checkpoint_digest.clone(),
+            reason:"expired-original-grant".into(),authorization:authorization.clone()});
+        let signed=sign(key,"native-collection-task",&serde_json::to_value(&next)?,b)?;next.context["hostAuthority"]=signed;
+        let admission=CollectionAdmission::new(self,run)?;
+        admission.rebase(&previous,&checkpoint,&next,b)?;
+        let replacement=journal.submit(next,&admission,b)?;
+        if replacement.status!="queued"{return Err("E_PENDING: renewed source grants not yet admitted".into());}
+        // No running task can be replaced: the exact old checkpoint is
+        // immutable, and cancellation revokes promotion before binding.
+        if item["taskStatus"]!="cancelled"{
+            journal.interrupt(previous_id,"cancel",&authorization,true,b)?;
+        }
+        let bound=journal.collection_bind_rebase(id,identity,previous_id,&replacement.id,&authorization,
+            integer(configuration,"maximumWorkingBytes")?,integer(configuration,"maximumRetries")?,b)?;
+        let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"identity":identity,"task":replacement.id,
+            "previousTask":previous_id,"previousCheckpoint":checkpoint_digest,"status":bound["status"],"rebase":authorization,
+            "originalSourcesUnchanged":true,"privateHistoryRetained":true,"populationComplete":false});
+        b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }
     pub(super) fn collection_recover(&self,configuration:&Value,_authority:&Value,journal:&mut Journal,run:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let admission=CollectionAdmission::new(self,run)?;let id=operative::field(run,"id")?;
