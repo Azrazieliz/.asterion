@@ -207,3 +207,32 @@ pub(crate) fn png_chunk_data(raw:&[u8])->Result<Vec<u8>>{
     let mut compressed=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::fast());
     compressed.write_all(raw)?;out.extend_from_slice(&compressed.finish()?);Ok(out)
 }
+
+
+/// Ordinary acquisition uses the exact same conventional source-profile
+/// projection as resource-backed production. Profile and transform workspace
+/// are released before returning the requested bounded output.
+pub(crate) fn condition_slice(raw:&[u8],codec:&str,maximum:usize,window:Option<[u32;4]>,output:[u32;2],
+    b:&mut Budget,c:&AtomicBool)->Result<(image::RgbaImage,(u32,u32),[u32;4],String,Option<String>)>{
+    let before=b.live_bytes;
+    let result=(||->Result<_>{
+        let mut source=super::SliceSource(raw);
+        let profile=read_profile(&mut source,codec,b,c)?;
+        let transform=if let Some(raw)=&profile{
+            b.reserve(PROFILE_WORKSPACE)?;
+            b.charge(u64::try_from(raw.len())?.checked_mul(64).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: actual ICC initialization")?,c)?;
+            Some(ColorTransform::new(raw)?)
+        }else{None};
+        let profile_digest=profile.as_ref().map(|raw|format!("{:x}",Sha256::digest(raw)));
+        let(image,extent,selected,digest)=match codec{
+            "png"=>super::decode_png_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),b,c)?,
+            "jpeg"=>super::decode_jpeg_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),b,c)?,
+            "webp"=>super::decode_webp_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),b,c)?,
+            _=>return Err("E_TYPE: actual original still-image codec".into())
+        };
+        Ok((image,extent,selected,digest,profile_digest))
+    })();
+    let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: managed image output bytes")?}else{0};
+    b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: managed source projection memory")?);
+    result
+}
