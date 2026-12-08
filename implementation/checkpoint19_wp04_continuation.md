@@ -1024,6 +1024,13 @@ continuation. No other branch is merged or changed.
   these two vertices. No continuous load transfer claimed; positive and
   wrong-anchor future fixtures not run.
 
+- K01 modern component isolation preserves the active joint palette,
+  exact inverse bind records and influencing ancestors, including named
+  parent bindings and source topology, skin and morph provenance. Both
+  authoring and independently reopened native extraction consume the actual
+  retained faces. Flat modern conventional export is a separate path under
+  correction. Future fixtures were authored, not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

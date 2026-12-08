@@ -14,87 +14,139 @@ fn attributes(native:&Value,names:&[&str])->Value{let mut result=serde_json::Map
 // Only the influencing joints and their true ancestors are scaffolding for
 // the isolated element. Keep their rest/inverse-bind payloads verbatim and
 // reindex actual positive skinning influences, never infer a body mesh.
-fn isolate_skin(native:&mut Value,vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
-    if native["joints"].as_array().is_none_or(|v|v.is_empty()){
-        if native["weights"].as_array().is_some_and(|v|!v.is_empty()){
-            return Err("E_TYPE: actual independent skin weights lack joint identities".into());
-        }
-        native.as_object_mut().ok_or("E_TYPE: independent native element")?.remove("skeleton");
-        return Ok(Vec::new());
+fn isolate_skin(native:&Value,out:&mut Value,used:&[usize],vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+    let authored=native.get("joints").map(rows).transpose()?;
+    let skeleton=native.get("skeleton").map(rows).transpose()?;
+    let modern=native.get("joint_indices").map(rows).transpose()?;
+    let weights=native.get("weights").map(rows).transpose()?;
+    let joint_records=authored.and_then(|rows|rows.first()).is_some_and(Value::is_object);
+    if let Some(authored)=authored{
+        b.charge(authored.len() as u64,c)?;
+        if authored.iter().any(|row|row.is_object()!=joint_records){return Err("E_TYPE: mixed actual joint records and palette rows".into());}
     }
-    let skeleton=rows(&native["skeleton"])?;
-    if skeleton.is_empty(){return Err("E_TYPE: actual isolated skin source skeleton".into());}
-    let joints=rows(&native["joints"])?;let weights=rows(&native["weights"])?;
-    if joints.len()!=vertices||weights.len()!=vertices{return Err("E_SHAPE: complete isolated native skin rows".into());}
-    let mut positive=BTreeSet::<usize>::new();
-    for (ids,measures)in joints.iter().zip(weights){
-        let ids=rows(ids)?;let measures=rows(measures)?;
+    let records=if joint_records{authored}else{skeleton};
+    let alias=if joint_records{None}else{authored};
+    if joint_records&&skeleton.is_some(){
+        b.charge(crate::native_program::value_bytes(&native["skeleton"],b.max_bytes,0)?,c)?;
+        if skeleton!=records{return Err("E_CONFLICT: actual native joint record authorities".into());}
+    }
+    if let (Some(a),Some(m))=(alias,modern){
+        b.charge(crate::native_program::value_bytes(&native["joint_indices"],b.max_bytes,0)?,c)?;
+        if a!=m{return Err("E_CONFLICT: actual native per-vertex palette aliases".into());}
+    }
+    let Some(refs)=modern.or(alias).filter(|v|!v.is_empty()) else{
+        if weights.is_some_and(|v|!v.is_empty()){return Err("E_TYPE: actual independent skin weights lack joint identities".into());}
+        // Absent skin, not empty matrices falsely advertising a skin.
+        return Ok(Vec::new());
+    };
+    if native["space"]=="world"&&native["deformation"]=="final"{return Err("E_CONFLICT: already deformed equipment has unapplied skin influences".into());}
+    let records=records.filter(|v|!v.is_empty()).ok_or("E_TYPE: actual native rig records")?;
+    let weights=weights.ok_or("E_TYPE: actual native skin weights")?;
+    if refs.len()!=vertices||weights.len()!=vertices{return Err("E_SHAPE: complete isolated native skin rows".into());}
+    let mut names=BTreeMap::new();
+    for(i,row)in records.iter().enumerate(){
+        b.charge(32,c)?;
+        let row=row.as_object().ok_or("E_TYPE: actual native joint record")?;
+        if let Some(name)=row.get("id").filter(|v|!v.is_null()){
+            let name=name.as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual native joint ID")?;
+            if names.insert(name,i).is_some(){return Err("E_CONFLICT: repeated native joint ID".into());}
+        }
+    }
+    let matrices=native.get("inverse_bind_matrices").map(rows).transpose()?;
+    if joint_records&&matrices.is_none(){return Err("E_INCOMPLETE: actual native inverse bind matrices".into());}
+    if let Some(matrices)=matrices{
+        if matrices.len()!=records.len()||!matches!(native["matrixConvention"].as_str(),Some("row-major"|"column-major")){
+            return Err("E_SHAPE: aligned native inverse binds and explicit matrix convention".into());
+        }
+        for matrix in matrices{
+            b.charge(16,c)?;
+            if rows(matrix)?.len()!=4{return Err("E_SHAPE: actual native 4-by-4 inverse bind".into());}
+            for row in rows(matrix)?{
+                if rows(row)?.len()!=4||rows(row)?.iter().any(|v|v.as_f64().is_none_or(|v|!v.is_finite()||v.abs()>f32::MAX as f64)){
+                    return Err("E_TYPE: representable finite inverse bind entries".into());
+                }
+            }
+        }
+    }
+    let parent=|i:usize|->Result<Option<usize>>{
+        let Some(p)=records[i].get("parent").filter(|p|!p.is_null()) else{return Ok(None);};
+        if let Some(name)=p.as_str(){
+            return names.get(name).copied().map(Some).ok_or_else(||"E_SCOPE: actual native parent identity".into());
+        }
+        index(p,records.len()).map(Some)
+    };
+    let mut positive=BTreeSet::<usize>::new();let mut selected=Vec::new();
+    selected.try_reserve_exact(used.len())?;
+    for &vertex in used{
+        let ids=rows(&refs[vertex])?;let measures=rows(&weights[vertex])?;
         if ids.is_empty()||ids.len()!=measures.len(){return Err("E_SHAPE: paired actual native skin influences".into());}
-        let mut sum=0.;
+        let mut sum=0.;let mut row=Vec::new();
         for (reference,weight)in ids.iter().zip(measures){
-            b.charge(16,c)?;let joint=index(reference,skeleton.len())?;
-            let weight=weight.as_f64().filter(|w|w.is_finite()&&*w>=0.).ok_or("E_TYPE: actual nonnegative skin weight")?;
-            sum+=weight;if weight>0.{positive.insert(joint);}
+            b.charge(16,c)?;let joint=index(reference,records.len())?;
+            let w=weight.as_f64().filter(|w|w.is_finite()&&(0. ..=1.).contains(w)).ok_or("E_TYPE: actual nonnegative skin weight")?;
+            sum+=w;if w>0.{positive.insert(joint);row.push((joint,weight));}
         }
         if !sum.is_finite()||(sum-1.).abs()>1e-6{return Err("E_PREDICATE: actual isolated skin weights do not form a partition".into());}
+        selected.push(row);
     }
     let mut closure=BTreeSet::<usize>::new();
     for joint in positive{
-        let mut path=BTreeSet::<usize>::new();
-        let mut current=Some(joint);
+        let mut path=BTreeSet::<usize>::new();let mut current=Some(joint);
         while let Some(i)=current{
             b.charge(16,c)?;
             if closure.contains(&i){break;}
             if !path.insert(i){return Err("E_TOPOLOGY: cyclic native skeleton ancestry".into());}
-            let row=skeleton[i].as_object().ok_or("E_TYPE: actual native joint record")?;
-            current=match row.get("parent"){None|Some(Value::Null)=>None,Some(v)=>Some(index(v,skeleton.len())?)};
+            current=parent(i)?;
         }
         closure.extend(path);
     }
     let source=closure.into_iter().collect::<Vec<_>>();
     let map=source.iter().enumerate().map(|(i,j)|(*j,i)).collect::<BTreeMap<_,_>>();
     let mut bones=Vec::new();bones.try_reserve_exact(source.len())?;
-    for joint in &source{
-        let value=&skeleton[*joint];
-        let size=crate::native_program::value_bytes(value,b.max_bytes,0)?;
-        b.charge(size,c)?;
-        let mut isolated=value.clone();
-        let parent=value.get("parent").filter(|p|!p.is_null()).map(|p|->Result<usize>{
-            map.get(&index(p,skeleton.len())?).copied().ok_or_else(||"E_INVARIANT: actual retained parent".into())
-        }).transpose()?;
-        isolated["parent"]=json!(parent);bones.push(isolated);
+    for &joint in &source{
+        let value=&records[joint];
+        b.charge(crate::native_program::value_bytes(value,b.max_bytes,0)?,c)?;
+        let mut retained=value.clone();
+        let p=parent(joint)?.map(|p|map.get(&p).copied().ok_or("E_INVARIANT: actual retained parent")).transpose()?;
+        retained["parent"]=json!(p);bones.push(retained);
     }
-    let mut isolated_joints=Vec::new();let mut isolated_weights=Vec::new();
-    for (ids,measures)in joints.iter().zip(weights){
-        let mut row=Vec::new();let mut selected=Vec::new();
-        for (reference,weight)in rows(ids)?.iter().zip(rows(measures)?){
-            b.charge(16,c)?;
-            if weight.as_f64().filter(|w|*w>0.).is_some(){
-                row.push(*map.get(&index(reference,skeleton.len())?).ok_or("E_INVARIANT: actual retained joint remap")?);
-                selected.push(weight.clone());
-            }
+    let mut weights=Vec::new();let mut indices=Vec::new();
+    for row in selected{
+        let mut refs=Vec::new();let mut measures=Vec::new();
+        for (joint,weight)in row{
+            b.charge(16,c)?;refs.push(*map.get(&joint).ok_or("E_INVARIANT: positive native joint remap")?);
+            measures.push(weight);
         }
-        isolated_joints.push(row);isolated_weights.push(selected);
+        indices.push(refs);weights.push(measures);
     }
-    native["skeleton"]=Value::Array(bones);
-    native["joints"]=json!(isolated_joints);native["weights"]=json!(isolated_weights);
+    if modern.is_some(){out["joint_indices"]=json!(&indices);}
+    if alias.is_some(){out["joints"]=json!(&indices);}
+    if skeleton.is_some(){out["skeleton"]=json!(&bones);}
+    if joint_records{out["joints"]=Value::Array(bones);}
+    if let Some(matrices)=matrices{b.charge(source.len() as u64*16,c)?;out["inverse_bind_matrices"]=json!(source.iter().map(|i|&matrices[*i]).collect::<Vec<_>>());}
+    out["weights"]=json!(weights);
     Ok(source)
 }
 
-fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{let vertices=rows(&native["vertices"])?;let faces=rows(&native["faces"])?;
+fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{let vertices=rows(&native["vertices"])?;let faces=rows(native.get("faces").or_else(||native.get("triangles")).ok_or("E_TYPE: actual independent faces")?)?;
+    if let (Some(a),Some(t))=(native.get("faces"),native.get("triangles")){
+        b.charge(crate::native_program::value_bytes(t,b.max_bytes,0)?,c)?;
+        if a!=t{return Err("E_CONFLICT: actual face and triangle aliases".into());}
+    }
     if vertices.is_empty()||faces.is_empty(){return Err("E_TYPE: actual nonempty independent geometry".into());}
     for point in vertices{b.charge(3,c)?;if rows(point)?.len()!=3||rows(point)?.iter().any(|v|v.as_f64().is_none_or(|v|!v.is_finite())){return Err("E_TYPE: actual finite native positions".into());}}
     for face in faces{b.charge(3,c)?;let face=rows(face)?;if face.len()!=3{return Err("E_TYPE: actual triangle incidence".into());}let ids=face.iter().map(|i|index(i,vertices.len())).collect::<Result<BTreeSet<_>>>()?;if ids.len()!=3{return Err("E_TOPOLOGY: degenerate actual isolated face".into());}}
     let selected=annotations(&native["faceOwnership"],faces.len(),owner,b,c)?;if selected.is_empty(){return Err("E_EMPTY: no actually owned element surface".into());}
     let mut active=BTreeSet::new();for &face in &selected{for i in rows(&faces[face])?{active.insert(index(i,vertices.len())?);}}
     let source=active.into_iter().collect::<Vec<_>>();let mapping=source.iter().enumerate().map(|(i,j)|(*j,i)).collect::<BTreeMap<_,_>>();
-    let mut result=attributes(native,&["frame","units","material","materials","skeleton","morphWeights","name","skin","skinConvention","matrixConvention","transform","space","deformation"]);
+    let mut result=attributes(native,&["frame","units","material","materials","morphWeights","morph_weights","name","skin","skinConvention","matrixConvention","transform","space","deformation","uvMode","surfaceFeatureIndexSpace"]);
     result["vertices"]=json!(source.iter().map(|i|&vertices[*i]).collect::<Vec<_>>());
     result["faces"]=json!(selected.iter().map(|i|rows(&faces[*i]).and_then(|row|row.iter().map(|v|Ok(mapping[&index(v,vertices.len())?])).collect::<Result<Vec<_>>>())).collect::<Result<Vec<_>>>()?);
+    if native.get("triangles").is_some(){result["triangles"]=result["faces"].clone();}
     result["faceOwnership"]=json!(vec![vec![owner];selected.len()]);
-    for name in ["normals","tangents","uv","joints","weights","topologyVertices","uvVertices"]{if let Some(value)=native.get(name){let values=rows(value)?;if !values.is_empty()&&values.len()!=vertices.len(){return Err("E_TYPE: complete isolated native attribute incidence".into());}
+    for name in ["normals","tangents","uv","topologyVertices","uvVertices","sourceVertexWeights"]{if let Some(value)=native.get(name){let values=rows(value)?;if !values.is_empty()&&values.len()!=vertices.len(){return Err("E_TYPE: complete isolated native attribute incidence".into());}
         result[name]=if values.is_empty(){json!([])}else{json!(source.iter().map(|i|&values[*i]).collect::<Vec<_>>())};}}
-    for name in ["faceLabels","faceMaterials"]{if let Some(value)=native.get(name){
+    for name in ["faceLabels","faceMaterials","sourceFaces","topologyFaces"]{if let Some(value)=native.get(name){
         let values=rows(value)?;if values.len()!=faces.len(){return Err("E_TYPE: complete isolated face attribute incidence".into());}
         b.charge(selected.len()as u64,c)?;result[name]=json!(selected.iter().map(|i|&values[*i]).collect::<Vec<_>>());
     }}
@@ -108,8 +160,29 @@ fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Val
             out.insert(key.clone(),attribute(value,b)?);
         }result[name]=Value::Object(out);
     }}
-    if let Some(targets)=native.get("morphTargets"){let mut out=Vec::new();for target in rows(targets)?{let mut row=target.clone();for name in ["positions","normals","tangents"]{if let Some(values)=target.get(name){let values=rows(values)?;if values.len()!=vertices.len(){return Err("E_TYPE: actual isolated morph incidence".into());}row[name]=json!(source.iter().map(|i|&values[*i]).collect::<Vec<_>>());}}out.push(row);}result["morphTargets"]=json!(out);}
-    let source_joints=isolate_skin(&mut result,source.len(),b,c)?;
+    for (a,b_alias) in [("morphTargets","morph_targets"),("morphWeights","morph_weights")]{
+        if let (Some(a),Some(alias))=(native.get(a),native.get(b_alias)){
+            b.charge(crate::native_program::value_bytes(alias,b.max_bytes,0)?,c)?;
+            if a!=alias{return Err("E_CONFLICT: incompatible native morph aliases".into());}
+        }
+    }
+    for key in ["morphTargets","morph_targets"]{
+        if let Some(targets)=native.get(key){
+            let mut out=Vec::new();
+            for target in rows(targets)?{
+                let target=target.as_object().ok_or("E_TYPE: actual isolated native morph target")?;
+                let mut row=serde_json::Map::new();
+                for (name,value) in target{
+                    row.insert(name.clone(),if matches!(name.as_str(),"positions"|"normals"|"tangents"){
+                        attribute(value,b)?
+                    }else{b.charge(crate::native_program::value_bytes(value,b.max_bytes,0)?,c)?;value.clone()});
+                }
+                out.push(Value::Object(row));
+            }
+            result[key]=Value::Array(out);
+        }
+    }
+    let source_joints=isolate_skin(native,&mut result,&source,vertices.len(),b,c)?;
     // No original scene/mesh/document or byte-resource reference is copied.
     Ok((result,json!({"kind":"actual-face-and-vertex-extraction","sourceVertices":source,"sourceFaces":selected,"sourceVertexCount":vertices.len(),"sourceFaceCount":faces.len(),
         "sourceJoints":source_joints})))
@@ -164,4 +237,41 @@ mod independent_skin_extraction_tests{
         assert_eq!(answer["skeleton"][2]["inverseBind"],json!([1,2,3]));
         assert_eq!(answer["joints"],json!([[2],[2],[2]]));
     }
+    #[test]
+    fn native_element_roundtrip_preserves_modern_ancestor_palette_and_actual_incidence(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<22);
+        let matrices=(0..4).map(|i|json!([[1,0,0,-i],[0,1,0,0],[0,0,1,0],[0,0,0,1]])).collect::<Vec<_>>();
+        let mut asset=json!({"vertices":[[0,0,0],[1,0,0],[0,1,0],[3,0,0],[4,0,0],[3,1,0]],
+            "triangles":[[0,1,2],[3,4,5]],"faceOwnership":[["body"],["garment"]],
+            "joints":[{"id":"root"},{"id":"body","parent":"root"},{"id":"mount","parent":0,"translation":[1,0,0]},
+                      {"id":"hinge","parent":"mount","translation":[0,1,0]}],
+            "matrixConvention":"row-major","inverse_bind_matrices":matrices,
+            "joint_indices":[[1],[1],[1],[3,1],[2,3],[3,1]],"weights":[[1],[1],[1],[1,0],[0.25,0.75],[1,0]],
+            "topologyVertices":[20,21,22,10,11,12],"topologyFaces":[[20,21,22],[10,11,12]],
+            "sourceFaces":[[43],[19,20]],"sourceVertexWeights":[[[0,1]],[[1,1]],[[2,1]],[[3,1]],[[4,1]],[[5,1]]],
+            "morph_targets":[{"id":"hem","positions":[[0,0,0],[0,0,0],[0,0,0],[0,0,1],[0,0,0],[0,0,0]]}],
+            "morph_weights":[0.2]});
+        let answer=isolate(&asset,&json!("garment"),&mut b,&cancel).unwrap();
+        assert_eq!(answer["isolation"]["sourceJoints"],json!([0,2,3]));
+        assert_eq!(answer["isolation"]["sourceFaces"],json!([1]));
+        assert_eq!(answer["sourceFaces"],json!([[19,20]]));
+        assert_eq!(answer["topologyFaces"],json!([[10,11,12]]));
+        assert_eq!(answer["sourceVertexWeights"],json!([[[3,1]],[[4,1]],[[5,1]]]));
+        assert_eq!(answer["triangles"],answer["faces"]);
+        assert_eq!(answer["joints"][0]["id"],"root");
+        assert_eq!(answer["joints"][1]["translation"],json!([1,0,0]));
+        assert_eq!(answer["joints"][2]["parent"],1);
+        assert_eq!(answer["joint_indices"],json!([[2],[1,2],[2]]));
+        assert_eq!(answer["weights"],json!([[1],[0.25,0.75],[1]]));
+        assert_eq!(answer["inverse_bind_matrices"],json!([&matrices[0],&matrices[2],&matrices[3]]));
+        assert_eq!(answer["morph_targets"][0]["positions"],json!([[0,0,1],[0,0,0],[0,0,0]]));
+        let reopened=isolate(&answer,&json!("garment"),&mut b,&cancel).unwrap();
+        for field in ["vertices","triangles","joints","joint_indices","weights","inverse_bind_matrices","sourceFaces","topologyFaces","morph_targets"]{
+            assert_eq!(reopened[field],answer[field]);
+        }
+        asset["inverse_bind_matrices"][2].as_array_mut().unwrap().pop();
+        assert!(isolate(&asset,&json!("garment"),&mut b,&cancel).is_err());
+    }
+
 }

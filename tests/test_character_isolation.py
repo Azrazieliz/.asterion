@@ -51,6 +51,59 @@ class IndependentElementIncidence(unittest.TestCase):
         with self.assertRaises(OwnedFault):
             isolate_descriptor(source,"coat","coat",self.budget())
 
+    def test_modern_cut_retains_real_bind_palette_canonical_indices_and_morphs(self):
+        descriptor=self.source()
+        native=descriptor["native"]
+        native["triangles"]=native.pop("faces")
+        native.update(
+            joints=[{"id":"root"},{"id":"body","parent":"root"},{"id":"equipment-mount","parent":"root","translation":[1,2,3]},
+                    {"id":"button","parent":"equipment-mount","translation":[0,1,0]}],
+            inverse_bind_matrices=[[[1,0,0,-i],[0,1,0,0],[0,0,1,0],[0,0,0,1]] for i in range(4)],
+            matrixConvention="row-major",
+            joint_indices=[[1],[1],[1],[3,1],[2,3],[3,1]],
+            weights=[[1],[1],[1],[1,0],[.25,.75],[1,0]],
+            topologyVertices=[20,21,22,10,11,12],
+            topologyFaces=[[20,21,22],[10,11,12]],
+            sourceFaces=[[50],[70,71]],
+            sourceVertexWeights=[[[i,1]] for i in range(6)],
+            morph_targets=[{"id":"hem-flex","positions":[[0,i/10,0] for i in range(6)]}],
+            morph_weights=[.2],
+        )
+        result,witness=isolate_descriptor(descriptor,"coat","coat",self.budget())
+        actual=result["native"]
+        self.assertEqual(witness["sourceJoints"],[0,2,3])
+        self.assertEqual(witness["sourceFaces"],[1])
+        self.assertEqual(actual["joints"],[
+            {"id":"root","parent":None},{"id":"equipment-mount","parent":0,"translation":[1,2,3]},
+            {"id":"button","parent":1,"translation":[0,1,0]},
+        ])
+        self.assertEqual(actual["joint_indices"],[[2],[1,2],[2]])
+        self.assertEqual(actual["weights"],[[1],[.25,.75],[1]])
+        self.assertEqual(actual["inverse_bind_matrices"],[native["inverse_bind_matrices"][i] for i in (0,2,3)])
+        self.assertEqual(actual["triangles"],actual["faces"])
+        self.assertEqual(actual["topologyFaces"],[[10,11,12]])
+        self.assertEqual(actual["sourceFaces"],[[70,71]])
+        self.assertEqual(actual["sourceVertexWeights"],native["sourceVertexWeights"][3:])
+        self.assertEqual(actual["morph_targets"][0]["positions"],native["morph_targets"][0]["positions"][3:])
+        self.assertEqual(actual["morph_weights"],[.2])
+        character={"articulation":{"rules":{"socket":{"representation":"coat","kind":"matrix-box","joint":3}}},
+                   "nativeShape":{"models":{"coat":{"representation":"coat","baseNative":deepcopy(native)}}}}
+        remap_correspondences(character,"coat",witness)
+        self.assertEqual(character["articulation"]["rules"]["socket"]["joint"],2)
+        self.assertEqual(character["nativeShape"]["models"]["coat"]["baseNative"]["faces"],[[0,1,2]])
+        native["inverse_bind_matrices"].pop()
+        with self.assertRaises(OwnedFault):
+            isolate_descriptor(descriptor,"coat","coat",self.budget())
+
+    def test_unskinned_uv_geometry_does_not_create_skin_and_alias_divergence_fails(self):
+        descriptor=self.source();native=descriptor["native"]
+        native.update(joint_indices=[],weights=[])
+        actual=isolate_descriptor(descriptor,"coat","coat",self.budget())[0]["native"]
+        self.assertFalse({"weights","joint_indices"}&actual.keys())
+        native["triangles"]=[[0,1,2],[3,5,4]]
+        with self.assertRaises(OwnedFault):
+            isolate_descriptor(descriptor,"coat","coat",self.budget())
+
     def test_shared_body_primitive_and_removed_intrinsic_reference_are_unresolved(self):
         source=self.source();source["native"]["faceOwnership"][1]=["body","coat"]
         with self.assertRaises(OwnedFault):isolate_descriptor(source,"coat","coat",self.budget())
