@@ -1194,14 +1194,19 @@ function nativeCooperation(card, slot) {
     }
     if(slot.id==="characterSources"&&Array.isArray(offer.knowledgeChoices)){
       driverPanel.append(el("legend","Character features"));
-      const picked=new Set();knowledgeSelections.set(index,picked);
+      const picked=new Map();knowledgeSelections.set(index,picked);
       const filter=el("input");filter.type="search";filter.placeholder="Find a feature";filter.setAttribute("aria-label","Find actual Character features");
       const entries=el("div",null,"knowledge-feature-list"),count=el("p","0 selected","caption");
       for(const feature of offer.knowledgeChoices){
         const label=el("label"),check=el("input");check.type="checkbox";
-        check.onchange=()=>{if(check.checked)picked.add(feature.id);else picked.delete(feature.id);count.textContent=picked.size+" selected";};
+        const representation=el("select");representation.setAttribute("aria-label","Representation of "+(feature.label||feature.id));
+        const all=el("option","All corresponding representations");all.value="";representation.append(all);
+        for(const row of feature.representations||[]){const option=el("option",row.label||row.id);option.value=row.id;representation.append(option);}
+        representation.disabled=true;
+        check.onchange=()=>{if(check.checked)picked.set(feature.id,representation.value||null);else picked.delete(feature.id);representation.disabled=!check.checked;count.textContent=picked.size+" selected";};
+        representation.onchange=()=>{if(check.checked)picked.set(feature.id,representation.value||null);};
         label.dataset.search=[feature.label,feature.role,feature.id].filter(Boolean).join(" ").toLowerCase();
-        label.append(check,el("span",feature.label||feature.id));entries.append(label);
+        label.append(check,el("span",feature.label||feature.id),representation);entries.append(label);
       }
       filter.oninput=()=>{const q=filter.value.trim().toLowerCase();for(const row of entries.children)row.hidden=!row.dataset.search.includes(q);};
       driverPanel.append(filter,count,entries);
@@ -1259,9 +1264,9 @@ function cooperationInputs(card) {
       result.characterSelections=[];
       for(const index of selected){
         const offer=offers[index],picked=knowledgeSelections?.get(index);
-        if(!(picked instanceof Set)||!picked.size)throw new Error("Choose actual features of each selected Character.");
+        if(!(picked instanceof Map)||!picked.size)throw new Error("Choose actual features of each selected Character.");
         for(const feature of offer.knowledgeChoices)if(picked.has(feature.id))
-          result.characterSelections.push({namespace:offer.namespace,revision:offer.revision,feature:feature.id,representation:null,conditioningPaths:[]});
+          result.characterSelections.push({namespace:offer.namespace,revision:offer.revision,feature:feature.id,representation:picked.get(feature.id),conditioningPaths:[]});
       }
     }else if(slot.id==="themeSource"){
       result.themeSelection=null;
