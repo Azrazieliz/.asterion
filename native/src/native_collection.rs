@@ -9,6 +9,7 @@ use fs2::FileExt;
 
 #[path="native_collection_source.rs"]mod source;
 #[path="native_collection_runner.rs"]mod runner;
+#[path="native_collection_external.rs"]mod external;
 #[path="native_collection_action.rs"]mod action;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
@@ -111,7 +112,7 @@ impl NativeSession{
         }Ok(body)
     }
     pub(super) fn collection(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
-        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"run"|"identity"|"after"|"limit"|"worker"|"keys"|"budget"|"expected"|"consumerRevision"))){
+        if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"run"|"identity"|"after"|"limit"|"worker"|"keys"|"budget"|"expected"|"consumerRevision"|"task"|"proof"|"receipt"))){
             return Err("E_PERMISSION: native collection selects granted work, never host paths, keys, corpus endpoints or canonical facts".into());
         }
         let configuration=self.collection_configuration()?;let policy:Policy=serde_json::from_value(configuration["schedulerPolicy"].clone())?;
@@ -144,6 +145,7 @@ impl NativeSession{
         let authority=self.collection_authorize(&configuration,&run,b)?;
         match operation{
             "start"|"inspect"=>{},
+            "externalAssociationPreflight"|"externalAssociationReceiptDigest"|"externalAssociationHandoff"=>return self.collection_external_handoff(&configuration,&mut journal,&run,q,b),
             "enumerate"=>{self.collection_enumerate(&configuration,&authority,&mut journal,&run,b,&cancel)?;run=journal.collection_run(id,b)?;},
             "advance"=>{if run["status"]!="active"{return Err("E_STATE: paused/cancelled native collection cannot advance".into());}
                 return self.collection_advance(&configuration,&authority,&mut journal,&run,q,b,&cancel);},
