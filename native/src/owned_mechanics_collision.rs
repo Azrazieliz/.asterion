@@ -796,6 +796,7 @@ fn joined_collar(a:[Point;3],z:[Point;3],one:&Triangle,two:&Triangle,fraction:f6
 }
 #[cfg(test)]
 #[path="owned_mechanics_edge_contact.rs"]mod anchored_edge_contact;
+#[path="owned_mechanics_rigid_reference.rs"]mod rigid_reference;
 
 fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
     law:Option<BoundaryLaw<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -813,19 +814,26 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
     let zero_thickness=triangles[first].radius==0.&&triangles[second].radius==0.;
     let local=translated_local([a0,a1,a2,z0,z1,z2],sources,b,c)?;
     let edge_anchors=if zero_thickness{law.map(|law|anchored_edge_contact::anchors(law,b,c)).transpose()?.flatten()}else{None};
-    let affine=if local.is_none()&&zero_thickness{
+    let affine=if local.is_none(){
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut thick=None;let mut exact_envelope=None;let mut strict_moving_overlap=None;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut strict_moving_overlap=None;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
                 if let Some([a0,a1,a2,z0,z1,z2])=local{
                     common_translation=true;([a0,a1,a2],[z0,z1,z2])
                 }else if let Some(frame)=&affine{
-                    common_frame=nonsingular(&frame.matrix,path,time,u,program,b,c)?;
-                    if common_frame.is_some(){
+                    if zero_thickness{common_frame=nonsingular(&frame.matrix,path,time,u,program,b,c)?;}
+                    else{
+                        let position=|index|path.value(index,u,false);
+                        let velocity=|index|path.value(index,u,true);
+                        let state=interval::State{coordinate:&position,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+                        let mut evaluate=|term:&Value,b:&mut Budget|interval::evaluate(term,&state,program,b,c);
+                        common_metric_frame=rigid_reference::prove(frame.matrix,size(&program["maximumExpressionDepth"])?,&mut evaluate,b,c)?;
+                    }
+                    if common_frame.is_some()||common_metric_frame{
                         let [a0,a1,a2,z0,z1,z2]=frame.local;
                         ([a0,a1,a2],[z0,z1,z2])
                     }else{(a,z)}
@@ -836,8 +844,8 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
             // when both triangles belong to the same apparent shell.
             if zero_thickness{topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;}
             if topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;
-                let am=if common_translation||common_frame.is_some(){midpoint(a)}else{midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?)};
-                let zm=if common_translation||common_frame.is_some(){midpoint(z)}else{midpoint(vertices(&triangles[second],sources,path,time,Range::exact(middle),program,b,c)?)};
+                let am=if common_translation||common_frame.is_some()||common_metric_frame{midpoint(a)}else{midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?)};
+                let zm=if common_translation||common_frame.is_some()||common_metric_frame{midpoint(z)}else{midpoint(vertices(&triangles[second],sources,path,time,Range::exact(middle),program,b,c)?)};
                 if let(Some(am),Some(zm))=(am,zm){let padding=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius)).high;if !padding.is_finite(){return Err("E_NUMERIC: actual collision thickness sum".into());}
                     let mut shared=None;let mut count=0;for ai in 0..3{for zi in 0..3{if triangles[first].vertices[ai]==triangles[second].vertices[zi]{shared=Some((ai,zi));count+=1;}}}if count!=1||!zero_thickness{shared=None;}
                     if let Some((direction,vertex_only))=separating_axis(a,z,am,zm,padding,shared,b,c)?{
@@ -845,7 +853,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                         if vertex_only{topological=Some("shared-vertex-separating-halfspaces");}
                     }}
             }
-            if axis.is_none()&&topological.is_none()&&common_frame.is_none()&&!common_translation{
+            if axis.is_none()&&topological.is_none()&&common_frame.is_none()&&!common_translation&&!common_metric_frame{
                 let radius=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
                 if radius.defined{moving=moving_axis(a,z,radius.high,b,c)?;}
             }
@@ -1080,7 +1088,9 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 }else{"unresolved-overlap"},
             "commonTranslationCancelled":common_translation,
             "commonAffineDeterminantBound":common_frame.map(|v|[v.low,v.high]),
-            "axisFrame":if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},"axis":axis,
+            "commonExactMetricReference":common_metric_frame,
+            "axisFrame":if common_frame.is_some(){"proved-common-affine-reference"}
+                else if common_metric_frame{"proved-common-isometric-reference"}else{"world-aligned"},"axis":axis,
             "movingAxis":moving.map(|proof|json!({"actualAxisIndex":proof.index,
                 "worldDirectionEnclosure":proof.direction.map(|v|[v.low,v.high]),"signedGapLower":proof.signed_lower,
                 "physicalThicknessProjectionUpper":proof.thickness_upper,"predicate":"strict actual time-varying face or edge axis in directed world bounds"})),
@@ -1117,6 +1127,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 "gapVersusExactThicknessSum":match p.thickness{Ordering::Less=>"less",Ordering::Equal=>"equal",Ordering::Greater=>"greater"},
                 "minimumSquaredSquareMetresEnclosure":p.square_metres,"nearestFeature":p.feature,"featureIndices":p.indices,
                 "admittedConstraint":if admitted_thick{admitted_constraint}else{None},"authorAnchorsAtMinimum":p.author_anchors_at_minimum,
+                "frame":if common_metric_frame{"exact-source-common-orthogonal-transform"}else{"fixed-relative-world-metric"},
                 "scope":"complete fixed-relative finite triangle distance; isotropic thickness; no continuous load transfer"})),
             "strictMovingEnvelopeOverlap":strict_moving_overlap,
             "parallelThicknessEnvelope":thick.map(|p|json!({
@@ -1535,6 +1546,35 @@ mod translated_contact_tests{
         assert_eq!(overlap["intervals"][0]["classification"],"proved-thickness-envelope-overlap");
     }
 
+    #[test]
+    fn exact_skew_thick_anchored_contact_survives_actual_common_rotation_not_an_arbitrary_affine(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let x=json!({"op":"coordinate","index":0});
+        let sine=json!({"op":"sin","args":[x]});let cosine=json!({"op":"cos","args":[x]});
+        let matrix=[[cosine.clone(),json!({"op":"neg","args":[sine]}),json!(0.)],
+            [sine,cosine,json!(0.)],[json!(0.),json!(0.),json!(1.)]];
+        let emit=|point:[f64;3],matrix:&[[Value;3];3]|json!({"position":matrix.iter().map(|row|{
+            let mut terms=row.iter().zip(point).map(|(coefficient,value)|json!({"op":"mul","args":[coefficient,value]})).collect::<Vec<_>>();
+            terms.push(json!(0.));json!({"op":"add","args":terms})
+        }).collect::<Vec<_>>()});
+        let local=[[-1.,0.,0.],[1.,0.,0.],[0.,0.,-1.],[0.,-1.,0.25],[0.,1.,0.25],[0.,0.,1.]];
+        let sources=local.map(|v|emit(v,&matrix));
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.125,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.125,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[1.],current_velocity:&[0.],dt:1.,cubic:false};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001});
+        let program=json!({"maximumExpressionNodes":300,"maximumExpressionDepth":20});
+        let law=BoundaryLaw{id:"signed-rotating-skew-thick",vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
+        let proof=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert_eq!(proof["state"],"proved");
+        let row=&proof["intervals"][0];
+        assert_eq!(row["commonExactMetricReference"],true);
+        assert_eq!(row["exactFiniteEnvelope"]["frame"],"exact-source-common-orthogonal-transform");
+        let mut scaled=matrix;scaled[2][2]=json!(2.);
+        let stretched=local.map(|v|emit(v,&scaled));
+        let proof=pair(0,1,&triangles,&stretched,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert!(proof["intervals"].as_array().unwrap().iter().all(|row|row["commonExactMetricReference"]==false));
+    }
     #[test]
     fn exact_persistent_point_requires_two_surfaces_and_an_admitted_law(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);

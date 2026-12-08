@@ -1524,6 +1524,14 @@ continuation. No other branch is merged or changed.
   distance of real material points throughout a cell. It does not infer
   general thick grazing or forces. Future fixtures were not executed.
 
+- E04 now distinguishes exact shared isometric motion from generic
+  affine motion before transferring a metric distance. Independently
+  rebound source quaternion normalization, fixed-axis trigonometry
+  and supported rigid composition can carry certified finite thickness
+  contact through co-rotation. Nonunit scales and unsupported skin
+  blends cannot borrow this metric result. Future source fixtures
+  were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
