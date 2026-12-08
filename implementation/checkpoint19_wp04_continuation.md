@@ -2208,7 +2208,10 @@ continuation. No other branch is merged or changed.
   missing requested cap role in any enrolled pose. Different held-outs cannot
   reuse the same original SHA-256. These are sample-level checks using retained
   independently registered evidence; they do not prove source reacquisition,
-  introduce fitted interior motion or qualify the unsampled surface.
+  introduce fitted interior motion or qualify the unsampled surface. Complete
+  decoded incident topology now also admits internal triangulation seams
+  and interior refinement vertices as one material point while continuing
+  to reject true cap boundaries, unrelated roles or ambiguous overlapping faces.
 
 ## Open entry points
 

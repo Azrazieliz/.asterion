@@ -356,7 +356,7 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                     return Err("E_EXPORT: decoded posed cap intersects the actual shell or changes its signed volume orientation".into());
                 }
                 tested_pairs=tested_pairs.checked_add(tested).ok_or("E_LIMIT: total decoded posed-cap pair work")?;
-                let interior=cap_measurements::observe(component,pose,&source_faces,&posed,&cap_faces,face_labels,required_measured_caps,b,c)?;
+                let interior=cap_measurements::observe(component,pose,&source_faces,&posed,&mesh.faces,&cap_faces,face_labels,required_measured_caps,b,c)?;
                 Ok(json!({"pose":id,"capFaces":cap_faces.len(),"wholeShellFacePairs":tested,"minimumCapAreaRatio":minimum_ratio,
                     "maximumCapAreaRatio":maximum_ratio,"minimumCapEdgeRatio":minimum_edge,"maximumCapEdgeRatio":maximum_edge,
                     "signedVolumeOrientationRetained":true,"registeredInteriorObservation":interior}))

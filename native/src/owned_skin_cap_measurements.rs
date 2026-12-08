@@ -8,7 +8,7 @@ use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 
 pub(super) const SCHEMA:&str="asterion.registered-trim-cap-interior-pose/1";
 pub(super) fn observe(component:&Value,pose:&Value,source_faces:&[[Point;3]],posed_faces:&[[Point;3]],
-    cap_faces:&[usize],face_labels:&[Value],required:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    actual_triangles:&[[usize;3]],cap_faces:&[usize],face_labels:&[Value],required:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let mut matched=BTreeSet::<(&str,&str)>::new();
     let mut materials=BTreeSet::<[u64;3]>::new();
     let mut measured_labels=BTreeSet::new();
@@ -41,6 +41,9 @@ pub(super) fn observe(component:&Value,pose:&Value,source_faces:&[[Point;3]],pos
             let limit=positive(&row["maximumTotalErrorMeters"])?;
             if uncertainty<0.||uncertainty>=limit{return Err("E_EVIDENCE: cap registration uncertainty exhausts the admitted residual".into());}
             let mut found=None;
+            let mut support=[usize::MAX;3];
+            let mut support_len=0usize;
+            let mut bound_faces=BTreeSet::new();
             for &face in cap_faces{
                 b.charge(32,c)?;
                 if face_labels[face]!=role{continue;}
@@ -49,12 +52,39 @@ pub(super) fn observe(component:&Value,pose:&Value,source_faces:&[[Point;3]],pos
                     ||bind[axis]>tri.iter().map(|p|p[axis]).fold(f64::NEG_INFINITY,f64::max)){continue;}
                 probes=probes.checked_add(1).ok_or("E_LIMIT: original interior exact cap probes")?;
                 if let Some(weights)=exact_triangle_weights(bind,tri,b,c)?{
-                    if weights.iter().any(|w|w[0]<=0.)||found.replace((face,weights)).is_some(){
-                        return Err("E_EVIDENCE: original cap measurement must resolve to one strict interior of decoded material".into());
+                    let mut actual=[usize::MAX;3];let mut len=0usize;
+                    for (corner,w) in weights.iter().enumerate(){
+                        if w[1]==0.{continue;}
+                        if w[0]<=0.{return Err("E_UNIDENTIFIED: unresolved strictly positive cap material coordinate".into());}
+                        actual[len]=actual_triangles[face][corner];len+=1;
                     }
+                    actual[..len].sort_unstable();
+                    if len==0||found.is_some()&&(support!=actual||support_len!=len||len==3){
+                        return Err("E_EVIDENCE: ambiguous overlapping material support for original cap interior measurement".into());
+                    }
+                    if found.is_none(){found=Some((face,weights));support=actual;support_len=len;}
+                    b.reserve(64)?;bound_faces.insert(face);
                 }
             }
             let (face,weights)=found.ok_or("E_EVIDENCE: original held-out material point does not lie on an actual decoded cap face")?;
+            // A point on a triangulation edge or an interior inserted
+            // vertex is still cap material. Prove complete active topology
+            // incidence and reject any true cap/exterior material seam.
+            if support_len<3{
+                let domain=&support[..support_len];
+                let mut incident=0usize;
+                for (i,triangle) in actual_triangles.iter().enumerate(){
+                    b.charge(16,c)?;
+                    if !domain.iter().all(|index|triangle.contains(index)){continue;}
+                    if face_labels[i]!=role||!bound_faces.contains(&i){
+                        return Err("E_EVIDENCE: held-out material location lies on the outer cap seam or spans unrelated faces".into());
+                    }
+                    incident+=1;
+                }
+                if incident!=bound_faces.len()||support_len==2&&incident!=2||support_len==1&&incident<3{
+                    return Err("E_TOPOLOGY: incomplete actual interior cap material fan".into());
+                }
+            }
             let mut l1=Range::exact(0.);
             let mut prediction=[[0.;2];3];
             for axis in 0..3{
@@ -75,7 +105,8 @@ pub(super) fn observe(component:&Value,pose:&Value,source_faces:&[[Point;3]],pos
             }
             maximum=maximum.max(total.high);measured_labels.insert(role);
             reports.push(json!({"id":id,"originalSha256":source,"faceLabel":role,"actualDecodedFace":face,
-                "bindPointMeters":bind,"evaluatedPredictionBoundsMeters":prediction,"maximumResidualIncludingRegistrationMeters":total.high}));
+                "bindPointMeters":bind,"materialSupportVertices":support_len,"actualIncidentCapFaces":bound_faces.len(),
+                "evaluatedPredictionBoundsMeters":prediction,"maximumResidualIncludingRegistrationMeters":total.high}));
         }
     }
     if required.iter().any(|label|!label.as_str().is_some_and(|label|measured_labels.contains(label))){
@@ -85,4 +116,28 @@ pub(super) fn observe(component:&Value,pose:&Value,source_faces:&[[Point;3]],pos
     Ok(Some(json!({"state":"independently-compared-measured-cap-interior","sampleCount":reports.len(),
         "maximumResidualIncludingRegistrationMeters":maximum,"exactMaterialIncidenceProbes":probes,
         "usedForFitting":false,"unsampledSurfaceAndBetweenPoseAgreementProved":false,"samples":reports})))
+}
+
+#[cfg(test)]
+mod fixtures{
+    use super::*;
+    #[test]
+    fn exact_material_edge_and_interior_fan_do_not_mean_the_outer_seam(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let points=[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.],[0.5,0.5,0.]];
+        let faces=[[0,1,4],[1,2,4],[2,3,4],[3,0,4]];
+        let bind=faces.map(|face|face.map(|i|points[i]));
+        let measured=|bind:[f64;3]|json!({"id":"p","evidence":[{"schema":SCHEMA,"component":"cap-shell",
+            "sourceSha256":"a".repeat(64),"pose":"p","coordinateFrame":"component-local-metric",
+            "registration":"independent-metric-observation","samples":[{"id":"s","faceLabel":"cap",
+                "bindPointMeters":bind,"measuredPointMeters":[bind[0],bind[1],0.25],
+                "registrationRadiusMeters":0.001,"maximumTotalErrorMeters":0.01}]}]});
+        let posed=bind.map(|face|face.map(|p|[p[0],p[1],0.25]));
+        let component=json!({"id":"cap-shell"});let labels:[Value;4]=std::array::from_fn(|_|json!("cap"));
+        for (sample,expected) in [([0.5,0.5,0.],1),([0.25,0.25,0.],2)]{
+            let report=observe(&component,&measured(sample),&bind,&posed,&faces,&[0,1,2,3],&labels,&[],&mut b,&c).unwrap().unwrap();
+            assert_eq!(report["samples"][0]["materialSupportVertices"],expected);
+        }
+        assert!(observe(&component,&measured([0.5,0.,0.]),&bind,&posed,&faces,&[0,1,2,3],&labels,&[],&mut b,&c).is_err());
+    }
 }
