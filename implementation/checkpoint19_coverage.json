@@ -21064,7 +21064,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "d2b74fe53ec32afd583c4853c68a4ef24a604e5b",
+    "sourceCheckpointParent": "47b30893608ed39ef3f97297fee48ecde2cd119b",
+    "remotePrepareAttestations": "Every remote prepare vote now binds its exact participant owner and durable journal.",
     "remoteDecisionDelivery": "Exact addressed remote commit evidence can be staged and replayed through the real journal.",
     "coherentReaderWorkspace": "Coherent reads reserve both encoded response and second-pass comparison vectors.",
     "boundedRecoveryReporting": "Journal recovery meters overlapping envelopes and returns compact deferred-report notices.",

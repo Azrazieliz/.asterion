@@ -95,3 +95,7 @@ ASRC-010: account for remaining helper/accelerator and third-party codec scratch
 ## ASRC-011: authorized remote decision replay
 
 A coordinator durably stages its exact signed participant receipts before exposing the common decision. A recipient verifies both signatures, its address, the full vote set, exact local prepare and its retention before persisting a replayable decision packet. Local recovery checks current admission and never claims all participants are current. Two-store future fixtures cover different recipient, partial visibility, offline recovery and idempotent replay.
+
+## ASRC-011: independent durable prepare votes
+
+The native transaction API creates and retains the actual independently owner-signed prepare vote. Remote outbox admission checks the entire explicit participant-to-owner mapping, current trust and exact voted proposal; an alternate signature cannot impersonate another owner. Replay and common reads recheck the signed vote set. The substituted-owner future fixture was authored only.

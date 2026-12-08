@@ -431,8 +431,6 @@ fn authenticated_remote_outbox_replays_exact_cross_owner_decision_without_coordi
     let mut budget=Budget::new(limits.clone(),&cancel);
     let va=ja.prepare(&pa,&aa,&mut budget)?;let vb=jb.prepare(&pb,&ab,&mut budget)?;
     let votes=BTreeMap::from([("store-a".to_owned(),va.clone()),("store-b".to_owned(),vb.clone())]);
-    let body=json!({"transaction":"remote-common","decision":"commit","proposals":votes,"votes":votes});
-    let common=json!({"coordinator":a.namespace.to_string(),"body":body,"proof":proof(&a.key,"coordinator-decision",&body)?});
     let receipt=|vote:&str|->Result<Value>{
         let mut r=DecisionReceipt{transaction:"remote-common".into(),proposal_digest:vote.into(),coordinator:a.namespace.to_string(),
             decision:Decision::Commit,participants:votes.clone(),signature:Value::Null};
@@ -445,13 +443,29 @@ fn authenticated_remote_outbox_replays_exact_cross_owner_decision_without_coordi
         (b.namespace.to_string(),vec![hex(&b.key.verifying_key().to_bytes())])]);
     let files_a=BTreeMap::from([(a.namespace.to_string(),a.path.clone())]);
     let files_b=BTreeMap::from([(b.namespace.to_string(),b.path.clone())]);
+    let granted=json!({"store-a":a.namespace.to_string(),"store-b":b.namespace.to_string()});
     let base=|operation:&str,journal:&Path,participant:&str,files:Value|json!({
         "operation":operation,"journal":journal,"participant":participant,"files":files,
         "trustedKeys":keys,"coordinators":[a.namespace.to_string()],"transaction":"remote-common",
-        "transactionGrant":true,"budget":limits
+        "participantVoteAuthorities":granted,"transactionGrant":true,"budget":limits
     });
+    let key_a=root.path().join("conformance-a.key");let key_b=root.path().join("conformance-b.key");
+    std::fs::write(&key_a,a.key.to_bytes())?;std::fs::write(&key_b,b.key.to_bytes())?;
+    let mut attest_a=base("attestPrepareVote",&path_a,"store-a",json!(files_a));
+    let mut attest_b=base("attestPrepareVote",&path_b,"store-b",json!(files_b));
+    attest_a["namespace"]=json!(a.namespace.to_string());attest_a["signingKeyFile"]=json!(key_a);
+    attest_b["namespace"]=json!(b.namespace.to_string());attest_b["signingKeyFile"]=json!(key_b);
+    let vote_a=request(&attest_a,&cancel)?;let vote_b=request(&attest_b,&cancel)?;
+    let body=json!({"transaction":"remote-common","decision":"commit","proposals":votes,"votes":votes,
+        "participantVoteAuthorities":granted});
+    let common=json!({"coordinator":a.namespace.to_string(),"body":body,"proof":proof(&a.key,"coordinator-decision",&body)?,
+        "prepareVotes":{"store-a":vote_a,"store-b":vote_b}});
     let mut seal=base("recordCoordinatorOutbox",&coordinator,"store-a",json!({}));
-    seal["record"]=common.clone();seal["receipts"]=json!({"store-a":ra,"store-b":ra});
+    seal["record"]=common.clone();seal["receipts"]=json!({"store-a":ra,"store-b":rb});
+    seal["record"]["prepareVotes"]["store-b"]=vote_a;
+    assert!(request(&seal,&cancel).unwrap_err().to_string().contains("attestation"));
+    assert!(!coordinator.join("coordinator-remote-common.json").exists());
+    seal["record"]=common;seal["receipts"]=json!({"store-a":ra,"store-b":ra});
     assert!(request(&seal,&cancel).unwrap_err().to_string().contains("recipient"));
     assert!(!coordinator.join("coordinator-remote-common.json").exists());
     seal["receipts"]=json!({"store-a":ra,"store-b":rb});

@@ -606,6 +606,20 @@ impl Journal {
         b.with_memory_cap(free,|b|admit_recovery_report(
             json!({"transaction":id,"decision":decision,"vector":vector}),true,b))
     }
+    pub(crate) fn retain_attested_prepare_vote(&self,id:&str,participant:&str,vote:&Value,b:&mut Budget<'_>)->Result<()>{
+        identifier(id)?;identifier(participant)?;
+        self.exclusive(||{
+            let raw=read_json_bounded(&self.root.join(format!("prepare-{id}.json")),64<<20,b)?;
+            self.require_retention(&raw,id,b)?;
+            let body=&vote["body"];
+            if raw["id"]!=id||body["transaction"]!=id||body["participant"]!=participant||
+                body["coordinator"]!=raw["coordinator"]||body["proposalDigest"]!=digest("prepared-proposal",&raw)?{
+                return Err("E_INTEGRITY: attested vote differs from durable participant prepare".into());
+            }
+            let key=digest("transaction-prepare-attestation-entry/v1",&json!([id,participant]))?;
+            durable_new(&self.root.join(format!("vote-{key}.json")),vote,b)
+        })
+    }
     fn outbox_path(&self,id:&str,participant:&str)->Result<PathBuf>{
         identifier(id)?;identifier(participant)?;
         // Hash the framed pair instead of joining untrusted labels with a

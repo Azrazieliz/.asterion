@@ -270,6 +270,9 @@ impl Admission for PackageAdmission{
             return Err("E_INTEGRITY: retained delivery lacks its exact common prepare vote set".into());
         }
         verify_statement(&self.trust,coordinator,"coordinator-decision",body,&common["proof"])?;
+        if body.get("participantVoteAuthorities").is_some(){
+            verify_prepare_attestations(common,self,None,b)?;
+        }
         Ok(())
     }
 
@@ -330,6 +333,81 @@ fn authenticated_delivery(participant:&str,raw:&Value,common:&AuthenticatedCommo
         Ok(receipt)
     })
 }
+const PREPARE_VOTE_SCHEMA:&str="asterion.transaction-prepare-vote/v1";
+
+/// Outbox ingress requires the host's granted participant-authority bindings.
+/// Replay verifies the same set from the exact signed common body retained
+/// after ingress, and rechecks every attestation against current trust.
+fn verify_prepare_attestations(common:&Value,authority:&PackageAdmission,granted:Option<&Value>,b:&mut Budget<'_>)->Result<()>{
+    let body=&common["body"];let coordinator=operative::field(common,"coordinator")?;
+    let transaction=operative::field(body,"transaction")?;
+    let participants=body["participantVoteAuthorities"].as_object().ok_or("E_AUTHORITY: signed participant vote authorities")?;
+    let attestations=common["prepareVotes"].as_object().ok_or("E_EVIDENCE: durable prepare vote attestations")?;
+    let votes=body["votes"].as_object().ok_or("E_TYPE: exact common delivery votes")?;
+    if let Some(granted)=granted{
+        if granted!=&body["participantVoteAuthorities"]{
+            return Err("E_AUTHORITY: signed common participant vote authorities differ from host grants".into());
+        }
+    }
+    if participants.len()!=votes.len()||attestations.len()!=votes.len(){
+        return Err("E_EVIDENCE: every voted participant needs its own attested prepare and authority".into());
+    }
+    for(participant,digest)in votes{
+        b.charge(1,0)?;
+        let issuer=participants.get(participant).and_then(Value::as_str).ok_or("E_AUTHORITY: granted participant vote issuer")?;
+        let attestation=attestations.get(participant).ok_or("E_EVIDENCE: independent participant prepare vote")?;
+        let vote=&attestation["body"];
+        if vote["schema"]!=PREPARE_VOTE_SCHEMA||vote["transaction"]!=transaction||vote["coordinator"]!=coordinator||
+            vote["participant"]!=participant.as_str()||vote["issuer"]!=issuer||&vote["proposalDigest"]!=digest{
+            return Err("E_INTEGRITY: prepare attestation is not for the exact participant/transaction/prepare vote".into());
+        }
+        verify_delivery_signature(authority,issuer,"transaction-prepare-vote",vote,&attestation["proof"],b)?;
+    }
+    Ok(())
+}
+
+fn prepare_attestation(q:&Value,journal:&Journal,authority:&PackageAdmission,b:&mut Budget<'_>)->Result<Value>{
+    use ed25519_dalek::Signer;
+    use std::io::Read;
+    let transaction=operative::field(q,"transaction")?;
+    let issuer=operative::field(q,"namespace")?;let namespace=NamespaceId::from_str(issuer)?;
+    operative::transactions::identifier(&authority.participant)?;
+    let raw=journal.prepared_bounded(transaction,b)?.ok_or("E_PENDING: no exact durable participant prepare to attest")?;
+    let raw_extent=crate::native_program::value_bytes(&raw,b.limits.memory_bytes,0)?;
+    let memory=coherent_free(b.limits.memory_bytes,&[raw_extent,raw_extent])?;
+    let (coordinator,proposal_digest)=b.with_memory_cap(memory,|b|{
+        let p:Proposal=serde_json::from_value(raw.clone())?;
+        if !p.heads.contains_key(issuer){
+            return Err("E_SCOPE: prepare vote signer does not own this participant's prepared write".into());
+        }
+        let coordinator=p.coordinator.clone().ok_or("E_AUTHORITY: prepare lacks its authorized coordinator")?;
+        authority.authorize(&p,b)?;
+        Ok((coordinator,coherent_value_digest("prepared-proposal",&raw,b)?))
+    })?;
+    drop(raw);
+    let mut file=std::fs::File::open(operative::field(q,"signingKeyFile")?)?;
+    let metadata=file.metadata()?;
+    if !metadata.is_file()||metadata.len()!=32{return Err("E_AUTHORITY: prepare vote signing key extent".into());}
+    b.charge(1,32)?;
+    let mut secret=[0u8;32];
+    let read=file.read_exact(&mut secret);
+    if let Err(error)=read{secret.fill(0);return Err(error.into());}
+    let key=ed25519_dalek::SigningKey::from_bytes(&secret);secret.fill(0);
+    let public=key.verifying_key().to_bytes();
+    if authority.trust.revoked.contains(&public)||!authority.trust.keys.get(&namespace).is_some_and(|keys|keys.contains(&public)){
+        return Err("E_AUTHORITY: prepare vote signer is not an allowed current owner".into());
+    }
+    let body=json!({"schema":PREPARE_VOTE_SCHEMA,"transaction":transaction,"participant":authority.participant,
+        "coordinator":coordinator,"issuer":issuer,"proposalDigest":proposal_digest});
+    let digest=coherent_value_digest("transaction-prepare-vote",&body,b)?;
+    b.charge(6_400_000,0)?;
+    let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
+    let vote=json!({"body":body,"proof":{"publicKey":hex(&public),
+        "signature":hex(&key.sign(digest.as_bytes()).to_bytes())}});
+    b.output(&vote)?;
+    journal.retain_attested_prepare_vote(transaction,&authority.participant,&vote,b)?;
+    Ok(vote)
+}
 fn admission(q:&Value)->Result<PackageAdmission>{
     let files=q["files"].as_object().ok_or("E_TYPE: host participant files")?.iter()
         .map(|(namespace,path)|Ok((namespace.clone(),PathBuf::from(path.as_str().ok_or("E_TYPE: participant path")?)))).collect::<Result<_>>()?;
@@ -385,6 +463,7 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
         b.charge(encoded.checked_mul(2).and_then(|n|n.checked_add(proof_size)).and_then(|n|n.checked_add(6_400_000))
             .ok_or("E_LIMIT: coherent decision verification")?,0)?;
         verify_statement(&root.trust,&coordinator,"coordinator-decision",statement,proof)?;
+        if statement.get("participantVoteAuthorities").is_some(){verify_prepare_attestations(&common,root,None,b)?;}
         if statement["transaction"]!=transaction{return Err("E_INTEGRITY: common decision transaction".into());}
         match statement["decision"].as_str(){Some("commit")=>{},Some("abort")=>return Err("E_ABORTED: common transaction has no current candidate publication".into()),_=>return Err("E_INTEGRITY: common decision kind".into())}
         let declared=statement["proposals"].as_object().filter(|entries|!entries.is_empty()).ok_or("E_INTEGRITY: common COMMIT lacks participants")?;
@@ -559,6 +638,7 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
         }
         "recordCoordinatorOutbox"=>{
             let record=&q["record"];let common=authenticated_common(record,&authority,&mut budget)?;
+            verify_prepare_attestations(record,&authority,Some(&q["participantVoteAuthorities"]),&mut budget)?;
             let receipts=q["receipts"].as_object().ok_or("E_TYPE: coordinator delivery receipts")?;
             if receipts.len()!=common.votes.len()||receipts.keys().any(|recipient|!common.votes.contains_key(recipient)){
                 return Err("E_INTEGRITY: coordinator outbox requires every voted participant's exact signed receipt".into());
@@ -583,6 +663,7 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
             budget.with_memory_cap(memory,|b|{
                 let common=authenticated_common(&record,&authority,b)?;
                 if common.transaction!=transaction{return Err("E_INTEGRITY: outbox transaction differs from durable lookup".into());}
+                verify_prepare_attestations(&record,&authority,None,b)?;
                 authenticated_delivery(participant,&receipt,&common,&authority,b)?;
                 Ok(())
             })?;
@@ -590,12 +671,21 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
                 "schema":DECISION_DELIVERY_SCHEMA,"participant":participant,"record":record,"receipt":receipt}});
             budget.output(&result)?;Ok(result)
         }
+        "attestPrepareVote"=>prepare_attestation(q,&journal,&authority,&mut budget),
         "stageDecisionDelivery"=>{
             let delivery=&q["delivery"];
             if delivery["schema"]!=DECISION_DELIVERY_SCHEMA||delivery["participant"]!=authority.participant{
                 return Err("E_SCOPE: decision delivery does not address this authorized participant".into());
             }
             let record=&delivery["record"];let common=authenticated_common(record,&authority,&mut budget)?;
+            if q["participantVoteAuthorities"]!=record["body"]["participantVoteAuthorities"]{
+                return Err("E_AUTHORITY: decision packet participant authorities differ from receiver grants".into());
+            }
+            // record_coordinator_delivery checks every signed prepare again
+            // against the receiver's current trust before making intent durable.
+            if !record["body"]["participantVoteAuthorities"].is_object(){
+                return Err("E_AUTHORITY: a remote packet requires signed participant vote authorities".into());
+            }
             let receipt=authenticated_delivery(&authority.participant,&delivery["receipt"],&common,&authority,&mut budget)?;
             let result=json!({"transaction":common.transaction,"decision":common.decision,
                 "status":"participant_delivery_staged","claimsCommonCurrent":false});
