@@ -49,8 +49,11 @@ def report_functions(namespace, comparison_operation, sample_rate):
                     const("known-sample-comparisons-clear-for-observed-spans")))))
     state=branch(compare("gt",length(var("harmonicReview")),const(0)),const("calibrated-harmonic-source-review-required"),base_state)
     return {"sound.sample-originality":function(["fingerprints", "components"], bind([
+        ("supported", supported),
+        ("reports", branch(compare("gt", length(var("supported")), const(0)), reviews, const([])))],
+        call("sound.originality-report",var("fingerprints"),var("reports")))),
+        "sound.originality-report":function(["fingerprints","reports"],bind([
         ("supported", supported), ("unhandled", unsupported),
-        ("reports", branch(compare("gt", length(var("supported")), const(0)), reviews, const([]))),
         ("comparable", comparable), ("unresolved", unresolved), ("harmonicReview",harmonic_review)],
         require(all_(var("reports"), "report", compare("eq", get(var("report"), "/veto"), const(False))),
             record(state=state, observations=var("reports"),

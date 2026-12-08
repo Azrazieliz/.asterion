@@ -278,17 +278,44 @@ def sound_task_program(namespace,plan,entries,functions):
         return R(schema=C("asterion.audio-blocks/1"),sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
             channels=At(G(state,"/sourceChannels"),G(V("source"),"/id")),gain=G(V("master"),"/measurement/masterGain"),blocks=G(V("source"),"/blocks"))
     score=G(state,"/nativeScore")
-    long_fingerprints=L([("fingerprints",Filter(G(score,"/score/sourceFingerprints",C([])),Q("ne",G(V("item"),"/kind"),C("score")))),
+    define("fingerprints",["state"],L([("fingerprints",Filter(G(score,"/score/sourceFingerprints",C([])),Q("ne",G(V("item"),"/kind"),C("score")))),
         ("bound",Require(Q("eq",V("fingerprints"),G(score,"/score/arrangement/originality/acousticFingerprints",C([]))),
             V("fingerprints"),"exact-retained-long-Artist-acoustic-fingerprint-scope")),
         ("bound",{"op":"unique","value":Concat(C(plan.get("sound_fingerprints",[])),V("bound"))}),
         ("fingerprintIDs",Map(V("bound"),G(V("item"),"/id"))),
         ("uniqueScope",Require(Q("eq",Len(V("fingerprintIDs")),Len({"op":"unique","value":V("fingerprintIDs")})),C(True),
-            "conflicting-protected-long-Sound-and-Artist-fingerprint-authority"))],
-        Call("sound.sample-originality",V("bound"),T(
-            Q("gt",Len(Filter(V("bound"),Q("eq",G(V("item"),"/kind"),C("sample-fingerprint")))),C(0)),
-            Concat(List(R(id=C("mastered-mix"),signal=G(V("master"),"/signal"))),
-                Map(V("sources"),R(id=G(V("source"),"/id"),signal=mastered_stem()),"source")),C([]))))
+            "conflicting-protected-long-Sound-and-Artist-fingerprint-authority"))],V("bound")))
+    define("sources",["state","context"],Map(G(state,"/score/sources"),
+        R(id=G(V("item"),"/id"),blocks=call("blocks",state,G(V("item"),"/id"),V("context")))))
+    define("prepare-finalization",["state","context"],L([
+        ("blocks",call("blocks",state,C(None),V("context"))),
+        ("sources",call("sources",state,V("context"))),
+        ("master",invoke("block_master",R(blocks=V("blocks"),references=V("sources"),sampleRate=C(plan["sample_rate"]),ceiling=C(plan["master_ceiling"])))),
+    ],Merge(state,R(finalization=R(measurement=G(V("master"),"/measurement"),
+        channels=G(V("master"),"/signal/channels"),index=C(0),observations=C([]))))))
+    finalize=G(state,"/finalization")
+    define("mastered",["state","context"],R(measurement=G(finalize,"/measurement"),
+        signal=R(schema=C("asterion.audio-blocks/1"),sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
+            channels=G(finalize,"/channels"),gain=G(finalize,"/measurement/masterGain"),blocks=call("blocks",state,C(None),V("context")))))
+    define("supported-fingerprints",["state"],Filter(call("fingerprints",state),Q("eq",G(V("item"),"/kind"),C("sample-fingerprint"))))
+    audit_count=Z("mul",Z("add",C(1),Len(G(state,"/score/sources"))),Len(V("supported")))
+    if "music_fingerprint_verify_stream" in entries:
+        define("audit-next",["state","context","supported"],L([
+            ("index",G(finalize,"/index")),
+            ("row",Z("div",V("index"),Len(V("supported")))),
+            ("reference",At(V("supported"),Z("rem",V("index"),Len(V("supported"))))),
+            ("master",call("mastered",state,V("context"))),
+            ("source",T(Q("eq",V("row"),C(0)),C(None),L([
+                ("id",G(At(G(state,"/score/sources"),Z("sub",V("row"),C(1))),"/id"))],
+                R(id=V("id"),blocks=call("blocks",state,V("id"),V("context")))))),
+            ("role",T(Q("eq",V("source"),C(None)),C("mastered-mix"),G(V("source"),"/id"))),
+            ("signal",T(Q("eq",V("source"),C(None)),G(V("master"),"/signal"),mastered_stem())),
+            ("observation",G(invoke("music_fingerprint_verify_stream",R(signal=V("signal"),sampleRate=C(plan["sample_rate"]),
+                references=List(V("reference")))),"/measurement")),
+            ("clear",Require(Q("eq",G(V("observation"),"/veto"),C(False)),C(True),
+                "actual-Sound-component-matches-a-calibrated-source-sample"))],
+            Merge(state,R(finalization=Merge(finalize,R(index=Z("add",V("index"),C(1)),
+                observations=Concat(G(finalize,"/observations"),List(Merge(V("observation"),R(role=V("role"),reference=G(V("reference"),"/id")))))))))))
     retained=R(score=G(state,"/score"),soundMode=Call("sound.mode",G(state,"/soundMode",C(None))),nativeScore=G(state,"/nativeScore"),sourceConditioning=G(state,"/sourceConditioning"),selected=G(state,"/selected"),
         chunks=G(state,"/chunks"),graphState=G(state,"/graphState"),physicalState=G(state,"/physicalState"),sourceChannels=G(state,"/sourceChannels"),mastering=G(V("master"),"/measurement"),
         totalSamples=G(state,"/totalSamples"),sameTimeOrigin=C(True),sampleOriginality=V("sampleOriginality"),empiricalAcceptance=C("pending"),canonicalAcceptance=C(False))
@@ -306,10 +333,10 @@ def sound_task_program(namespace,plan,entries,functions):
                 sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),sourceRole=G(V("source"),"/id"),construction=G(V("result"),"/construction"),
                 exports=List(R(format=C("wav"),resource=V("resource"),filename=C("Asterion-complete-stem.wav")))))))
     define("finish",["state","scope","context"],L([
-        ("blocks",call("blocks",state,C(None),V("context"))),
-        ("sources",Map(G(state,"/score/sources"),R(id=G(V("item"),"/id"),blocks=call("blocks",state,G(V("item"),"/id"),V("context"))))),
-        ("master",invoke("block_master",R(blocks=V("blocks"),references=V("sources"),sampleRate=C(plan["sample_rate"]),ceiling=C(plan["master_ceiling"])))),
-        ("sampleOriginality",long_fingerprints if "music_fingerprint_verify_stream" in entries else R(state=C("not-enrolled"),perceptualOriginality=C("unverified"))),
+        ("sources",call("sources",state,V("context"))),
+        ("master",call("mastered",state,V("context"))),
+        ("sampleOriginality",Call("sound.originality-report",call("fingerprints",state),G(finalize,"/observations"))
+            if "music_fingerprint_verify_stream" in entries else R(state=C("not-enrolled"),perceptualOriginality=C("unverified"))),
         ("wav",invoke("blocks_wav",R(media=G(V("master"),"/signal")))),("flac",invoke("blocks_flac",R(media=G(V("master"),"/signal")))),
         ("result",final),("stems",Map(V("sources"),stem_final,"source"))],Merge(V("result"),R(
             artifacts=Concat(G(V("result"),"/artifacts"),Map(V("stems"),G(V("item"),"/artifact")),G(state,"/artifacts")),
@@ -319,18 +346,31 @@ def sound_task_program(namespace,plan,entries,functions):
                 Map(V("stems"),G(V("item"),"/object"))),
             outputs=Concat(G(V("result"),"/outputs"),Map(V("stems"),G(V("item"),"/object/id")))))))
     retained_ids=Map(describe,G(V("item"),"/artifact"))
-    completed=Both({"op":"not","value":first},Q("eq",G(V("state"),"/offset"),G(V("state"),"/totalSamples")))
+    audio_ready=Both({"op":"not","value":first},Q("eq",G(V("state"),"/offset"),G(V("state"),"/totalSamples")))
     progress=R(state=C("incomplete-long-sound-candidate"),sampleOffset=G(V("next"),"/offset"),totalSamples=G(V("next"),"/totalSamples"),
         artifacts=G(V("next"),"/artifacts"),objects=C([]),outputs=C([]),globalForm=G(V("next"),"/score/sections"),independentAcceptance=C("pending"))
     stage=L([("scope",scope),
         ("prior",T(first,C(None),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.long-sound-continuation/1")),Q("eq",G(prior,"/scope"),V("scope")),
             Q("eq",G(prior,"/sound/schema"),C("asterion.long-sound-state/1"))),G(prior,"/sound"),"authenticated-long-sound-state-and-dependency-scope"))),
         ("state",T(first,call("initialize",request),V("prior"))),
-        ("complete",completed),
-        ("next",T(Either(first,V("complete")),V("state"),call("step",V("state"),V("scope"),I("/operationSeed")))),
+        ("audioReady",audio_ready),
+        ("masterReady",Q("ne",G(V("state"),"/finalization",C(None)),C(None))),
+        ("supported",T(V("masterReady"),call("supported-fingerprints",V("state")),C([]))
+            if "music_fingerprint_verify_stream" in entries else C([])),
+        ("finalizationScope",Require(T(V("masterReady"),Both(V("audioReady"),
+            Q("eq",G(V("state"),"/finalization/index"),Len(G(V("state"),"/finalization/observations"))),
+            Q("le",G(V("state"),"/finalization/index"),audit_count)),C(True)),C(True),
+            "exact-contiguous-long-Sound-finalization-journal")),
+        ("complete",Both(V("masterReady"),Q("eq",G(V("state"),"/finalization/index",C(0)),audit_count))),
+        ("next",T(first,V("state"),T(V("audioReady"),T(V("masterReady"),
+            T(V("complete"),V("state"),call("audit-next",V("state"),context,V("supported"))
+                if "music_fingerprint_verify_stream" in entries else V("state")),
+            call("prepare-finalization",V("state"),context)),call("step",V("state"),V("scope"),I("/operationSeed"))))),
         ("result",T(V("complete"),call("finish",V("state"),V("scope"),context),progress))],
         R(protocol=C("asterion.continuation/1"),status=T(V("complete"),C("completed"),C("yielded")),
-            phase=T(V("complete"),C("complete-mastered-long-sound-candidate"),T(first,C("retained-complete-form"),C("retained-continuous-acoustic-window"))),
+            phase=T(V("complete"),C("complete-mastered-long-sound-candidate"),T(first,C("retained-complete-form"),
+                T(V("audioReady"),T(V("masterReady"),C("retained-one-originality-comparison"),C("retained-complete-mastering")),
+                    C("retained-continuous-acoustic-window")))),
             nativeState=V("result"),continuation=T(V("complete"),C(None),R(schema=C("asterion.long-sound-continuation/1"),scope=V("scope"),sound=V("next"))),retainedArtifacts=retained_ids))
     authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),Q("eq",G(context,"/protocol"),C("asterion.task-context/1")),Q("eq",G(context,"/authenticated"),C(True)),
         Q("eq",G(context,"/entry/mechanism"),C(plan["mechanism_identity"])),Q("eq",G(context,"/entry/namespace"),C(namespace)),
