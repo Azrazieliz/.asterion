@@ -1225,7 +1225,7 @@ fn measurement_extract(value:&Value,extract:&Value,b:&mut Budget<'_>)->Result<Va
         }
         v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: finite actual measured number required".into())
     };
-    let sequence=||value.as_array().ok_or_else(||"E_TYPE: measured native sequence required".into());
+    let sequence=||->Result<&Vec<Value>>{value.as_array().ok_or_else(||"E_TYPE: measured native sequence required".into())};
     match kind{
         "length" if exact(&["kind"])=>{
             let count=if let Some(rows)=value.as_array(){rows.len()}else if let Some(text)=value.as_str(){b.charge(text.len()as u64,0)?;text.chars().count()}
