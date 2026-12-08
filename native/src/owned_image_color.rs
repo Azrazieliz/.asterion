@@ -13,6 +13,7 @@ pub(crate) const MAX_PROFILE:usize=512<<10;
 // bounded CLUT/TRC data and the two conventional floating point transforms.
 pub(crate) const PROFILE_WORKSPACE:u64=32<<20;
 const MAX_TAGS:usize=128;
+const PARSE_SCRATCH:u64=(MAX_PROFILE*3+65536)as u64;
 fn add(a:usize,z:usize)->Result<usize>{a.checked_add(z).ok_or_else(||"E_LIMIT: source color metadata extent".into())}
 fn read(source:&mut impl ImageByteSource,at:usize,out:&mut[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
     if add(at,out.len())?>source.len(){return Err("E_TRUNCATED: original color metadata range".into());}
@@ -39,6 +40,7 @@ fn png_profile(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Re
                 if idat||found.is_some()||srgb{return Err("E_CONFLICT: actual PNG ICC profile authority/order".into());}
                 // The exact native decoder also verifies every source chunk
                 // CRC, complete compressed extent and whole-source SHA-256.
+                b.reserve(PARSE_SCRATCH)?;
                 let raw=bytes(source,start,n,MAX_PROFILE+4096,b,c)?;
                 let nul=raw.iter().position(|v|*v==0).filter(|i|(1..=79).contains(i)).ok_or("E_TYPE: PNG ICC profile name")?;
                 if raw.get(nul+1)!=Some(&0)||nul+2>=raw.len(){return Err("E_TYPE: PNG ICC compression method".into());}
@@ -81,6 +83,7 @@ fn jpeg_profile(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->R
                 let seq=prefix[12];let count=prefix[13];
                 if count==0||seq==0||seq>count||expected.is_some_and(|v|v!=count)||parts.contains_key(&seq){
                     return Err("E_CONFLICT: JPEG ICC segment sequence".into());}
+                if expected.is_none(){b.reserve(PARSE_SCRATCH)?;}
                 expected=Some(count);total=add(total,n-14)?;
                 if total>MAX_PROFILE{return Err("E_LIMIT: actual JPEG ICC profile bytes".into());}
                 parts.insert(seq,bytes(source,start+14,n-14,MAX_PROFILE,b,c)?);
@@ -110,6 +113,7 @@ fn webp_profile(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->R
             b"VP8 "|b"VP8L"|b"ANMF"=>picture=true,
             b"ICCP"=>{
                 if !flag||picture||profile.is_some(){return Err("E_CONFLICT: actual WebP ICC profile authority/order".into());}
+                b.reserve(PARSE_SCRATCH)?;
                 profile=Some(bytes(source,start,n,MAX_PROFILE,b,c)?);
             }
             _=>{}
@@ -120,12 +124,11 @@ fn webp_profile(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->R
     Ok(profile)
 }
 pub(crate) fn read_profile(source:&mut impl ImageByteSource,codec:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<u8>>>{
-    let scratch=u64::try_from(MAX_PROFILE*3+65536)?;
-    b.reserve(scratch)?;
+    let before=b.live_bytes;
     let result=match codec{"png"=>png_profile(source,b,c),"jpeg"=>jpeg_profile(source,b,c),"webp"=>webp_profile(source,b,c),
         _=>Err("E_TYPE: actual original ICC codec".into())};
     let retained=result.as_ref().ok().and_then(|v|v.as_ref()).map_or(0,|v|v.capacity())as u64;
-    b.release(scratch.checked_sub(retained).ok_or("E_INVARIANT: original profile scratch")?);
+    b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: original profile scratch")?);
     result
 }
 fn validate(raw:&[u8])->Result<()>{
