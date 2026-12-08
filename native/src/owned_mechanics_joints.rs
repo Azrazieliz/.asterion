@@ -42,6 +42,40 @@ fn ranges(bounds:&Value,values:[Range;3])->Result<Verdict>{
     Ok((0..3).fold(Verdict::Proved,|result,i|result.add(inside(values[i],low[i],high[i]))))
 }
 
+fn swing_twist(profile:&Value,q:[Range;4],b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
+    b.charge(96,c)?;
+    let reference=array::<4>(&profile["referenceQuaternion"])?.map(Range::exact);
+    let direction=array::<3>(&profile["axisInReferenceFrame"])?.map(Range::exact);
+    let limits=array::<2>(&profile["twistRadians"])?;
+    let cutoff=real(&profile["minimumSwingCosHalfAngle"])?;
+    let pi=std::f64::consts::PI;
+    if !(0. ..=1.).contains(&cutoff)||limits[0]>limits[1]||limits[0] < -pi||limits[1]>pi
+        ||norm_sq(reference).low<=1e-24{
+        return Err("E_TYPE: actual authored relative swing and signed twist profile".into());
+    }
+    let direction_norm=super::interval::sqrt_range(norm_sq(direction),b,c)?;
+    if !direction_norm.defined||direction_norm.low<=0.{return Err("E_TYPE: actual swing/twist reference axis".into());}
+    let axis=direction.map(|v|v.div(direction_norm));
+    let p=[reference[0],reference[1],reference[2]];let v=[q[0],q[1],q[2]];
+    let cross=[p[1].mul(v[2]).sub(p[2].mul(v[1])),p[2].mul(v[0]).sub(p[0].mul(v[2])),p[0].mul(v[1]).sub(p[1].mul(v[0]))];
+    let imaginary=std::array::from_fn::<_,3,_>(|k|reference[3].mul(v[k]).sub(q[3].mul(p[k])).sub(cross[k]));
+    let mut scalar=reference[3].mul(q[3]).add(dot(p,v));
+    let mut axial=dot(imaginary,axis);
+    // Relative quaternion = conjugate(reference) * q. The projection of its
+    // imaginary part onto the owned axis, with the scalar part, is the raw
+    // twist. Its squared norm divided by the relative squared norm is the
+    // squared cosine of half the swing; no projection division is needed.
+    let twist_norm=axial.square().add(scalar.square());
+    let relative_norm=norm_sq(q).mul(norm_sq(reference));
+    let swing=inside(twist_norm.sub(Range::exact(cutoff).square().mul(relative_norm)),0.,f64::INFINITY);
+    if swing==Verdict::Violating{return Ok(swing);}
+    if !twist_norm.defined||twist_norm.low<=1e-24{return Ok(swing.add(Verdict::Unresolved));}
+    if scalar.defined&&scalar.high<0.{scalar=scalar.neg();axial=axial.neg();}
+    if !scalar.defined||scalar.low<=0.{return Ok(swing.add(Verdict::Unresolved));}
+    let twist=super::interval::atan2_range(axial,scalar,b,c)?.mul(Range::exact(2.));
+    Ok(swing.add(inside(twist,limits[0],limits[1])))
+}
+
 fn evaluate_joint(joint:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Verdict>{
     let quaternion=expression::<4>(&joint["rawRotation"],state,program,b,c)?;
     let scale=expression::<3>(&joint["scale"],state,program,b,c)?;
@@ -68,6 +102,7 @@ fn evaluate_joint(joint:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:&
             let margin=dot(quaternion,reference).square().sub(Range::exact(cutoff).square().mul(norm).mul(base_norm));
             result=result.add(inside(margin,0.,f64::INFINITY));
         }
+        if !envelope["swingTwist"].is_null(){result=result.add(swing_twist(&envelope["swingTwist"],quaternion,b,c)?);}
     }
     if !joint["hingeLimits"].is_null(){
         // Signed hinge limits are not interchangeable with a quaternion cone.
@@ -161,5 +196,21 @@ mod tests{
         let resting=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.],current_velocity:&[0.],dt:1.,cubic:true};
         let result=verify(&program,&inputs,&resting,0.,&mut b,&c).unwrap().unwrap();
         assert_eq!(result["state"],"proved");
+    }
+}
+
+#[cfg(test)]
+mod anatomical_envelope_tests{
+    use super::*;
+    #[test]
+    fn relative_swing_and_twist_are_independently_admitted_and_quaternion_sign_invariant(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let profile=json!({"referenceQuaternion":[0.,0.,0.,1.],"axisInReferenceFrame":[0.,0.,1.],
+            "twistRadians":[-0.2,0.2],"minimumSwingCosHalfAngle":0.99});
+        let mut observe=|q:[f64;4]|swing_twist(&profile,q.map(Range::exact),&mut b,&c).unwrap();
+        assert_eq!(observe([0.02,0.,0.03,1.]).text(),"proved");
+        assert_eq!(observe([-0.02,0.,-0.03,-1.]).text(),"proved");
+        assert_eq!(observe([0.25,0.,0.,1.]).text(),"violating");
+        assert_eq!(observe([0.,0.,0.25,1.]).text(),"violating");
     }
 }

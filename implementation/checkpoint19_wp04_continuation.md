@@ -393,6 +393,13 @@ continuation. No other branch is merged or changed.
   alternative codec obligations. Future source verifies a fractional frame cut
   and finite playback.
 
+- Authored joint envelopes may now specify relative anatomical swing and
+  signed twist separately. The independent solver observes their native
+  quaternion projection throughout the bounded cells, treats both
+  quaternion signs identically, and keeps singular twist or unresolved
+  branch-cut intervals explicit. Existing hinge and orientation cone rules
+  remain operative.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
