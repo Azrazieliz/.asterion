@@ -199,7 +199,14 @@ fn original_pointer(path:&str)->bool{
 
 // The frozen reviewer authors the source-to-operative-output bindings before
 // construction. No producer-chosen receipt or retained source root suffices.
+fn original_selector(path:&str)->bool{
+    path.starts_with("/candidateProfile/data/constructionIdentityMap/")||
+        path.starts_with("/candidateProfile/content/")||
+        path.starts_with("/candidateProfile/data/character/representations/")||
+        matches!(path,"/candidate/object"|"/candidate/namespace"|"/identity")
+}
 fn original_plan(plan:&Value,b:&mut Budget<'_>)->Result<()>{
+
     let bindings=plan["originalPreservation"]["bindings"].as_array().filter(|v|!v.is_empty()&&v.len()<=256)
         .ok_or("E_PENDING: frozen original preservation needs actual source-to-operation comparisons")?;
     let unavailable=plan["originalPreservation"]["unavailable"].as_object()
@@ -213,7 +220,7 @@ fn original_plan(plan:&Value,b:&mut Budget<'_>)->Result<()>{
         let operation=operative::field(task,"operation")?;
         if !original_role(role)||!original_pointer(source)||!output.starts_with('/')||
             !operation.starts_with("character.")||!seen.insert((role,source,task_id,output))||
-            task["inputBindings"].as_object().is_some_and(|m|m.values().any(|v|v.as_str().is_none_or(|p|p.starts_with("/retained")))){
+            task["inputBindings"].as_object().is_some_and(|m|m.values().any(|v|v.as_str().is_none_or(|p|!original_selector(p)))){
             return Err("E_EVALUATION: original preservation must exercise the independent Character, not echo the original evidence".into());
         }
         if role=="geometry"&&(operation!="character.geometry"||!(output=="/native"||output.starts_with("/native/"))){
@@ -262,6 +269,7 @@ fn original_preservation(state:&Value,profile:&Value,b:&mut Budget<'_>)->Result<
         return Err("E_INTEGRITY: original native evidence digest changed".into());
     }
     let coverage=original_source_coverage(native,resolved,b)?;
+    check_original_exercise_inputs(resolved,native,b)?;
     if state["originalSourceCoverage"]!=coverage{return Err("E_INTEGRITY: original source coverage changed after construction".into());}
     let identity_map=profile.pointer("/payload/data/constructionIdentityMap").and_then(Value::as_object)
         .ok_or("E_INCOMPLETE: actual independent Character local identity map")?;
@@ -333,6 +341,31 @@ fn selector_contract(reviewer:&NativeSession,selector:&Value,b:&mut Budget<'_>)-
     }
     Ok(())
 }
+fn contains_exact_fragment(value:&Value,fragment:&Value,b:&mut Budget<'_>,depth:u32)->Result<bool>{
+    b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: original exercise input inspection depth".into());}
+    if value==fragment{return Ok(true);}
+    match value{
+        Value::Object(fields)=>{for child in fields.values(){if contains_exact_fragment(child,fragment,b,depth+1)?{return Ok(true);}}Ok(false)},
+        Value::Array(values)=>{for child in values{if contains_exact_fragment(child,fragment,b,depth+1)?{return Ok(true);}}Ok(false)},
+        _=>Ok(false)
+    }
+}
+fn check_original_exercise_inputs(plan:&Value,native:&Value,b:&mut Budget<'_>)->Result<()>{
+    let tasks=plan["tasks"].as_array().ok_or("E_EVALUATION: actual original preservation tasks")?;
+    for row in plan["originalPreservation"]["bindings"].as_array().ok_or("E_EVALUATION: original preservation bindings")?{
+        b.branch()?;let original=native.pointer(operative::field(row,"sourcePointer")?).ok_or("E_EVIDENCE: selected original fragment is absent")?;
+        // Numeric test parameters and short names are legitimate independent
+        // probes. Passing the actual nonempty structured expected answer to
+        // the candidate is not independent preservation testing.
+        if (original.is_object()||original.is_array())&&meaningful(original){
+            let task=tasks.iter().find(|t|t["id"]==row["task"]).ok_or("E_EVALUATION: actual preservation task")?;
+            if contains_exact_fragment(&task["inputs"],original,b,0)?{
+                return Err("E_EVALUATION: preservation exercise supplied the original structured answer as an input".into());
+            }
+        }
+    }
+    Ok(())
+}
 fn selected_original_plan(base:&Value,selection:&Value,source_root:&Value,configuration:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value>{
     if selection["schema"]!="asterion.original-character-review-selection/1"||selection["sourceRoot"]!=*source_root||
         selection["templateDigest"]!=operative::digest("owned-construction-plan",base)?||
@@ -365,6 +398,7 @@ impl NativeSession{
             if state["originalSourceCoverage"]["complete"]==true&&state["originalSourceCoverage"]["sourceRoot"]==source["root"]&&
                 state["originalSourceCoverage"]["planDigest"]==state["planDigest"]{return Ok(true);}
             let coverage=original_source_coverage(&source["native"],&state["plan"],b)?;
+            check_original_exercise_inputs(&state["plan"],&source["native"],b)?;
             if state["originalSourceCoverage"].is_object()&&state["originalSourceCoverage"]!=coverage{return Err("E_INTEGRITY: original preservation scope changed".into());}
             state["originalSourceCoverage"]=coverage;return Ok(true);
         }
@@ -396,6 +430,7 @@ impl NativeSession{
         let selection=result["result"].get(operative::field(selector,"resultRole")?).ok_or("E_EVALUATION: original exercise selector result port")?;
         let resolved=selected_original_plan(&state["plan"],selection,&source["root"],configuration,&state["request"],b)?;
         let coverage=original_source_coverage(&source["native"],&resolved,b)?;
+        check_original_exercise_inputs(&resolved,&source["native"],b)?;
         let digest=operative::digest("original-character-resolved-review-plan",&resolved)?;
         let selection_record=json!({"sourceRoot":source["root"],"templateDigest":state["planDigest"],"selector":selector,
             "reviewer":evaluator["revision"],"receipt":result["receipt"],"selectionDigest":operative::digest("original-character-review-selection",selection)?});
@@ -524,11 +559,12 @@ impl NativeSession{
         let tasks=effective_plan(state)["tasks"].as_array().ok_or("E_EVALUATION: actual frozen native tasks")?;
         if completed==tasks.len(){state["phase"]=json!(if state["request"]["derivative"]=="E09"{"succession"}else{"review"});return Ok(());}
         let task=tasks.get(completed).ok_or("E_INTEGRITY: actual native test cursor")?;let candidate=&state["candidate"];
+        let preservation_task=effective_plan(state)["originalPreservation"]["bindings"].as_array().is_some_and(|rows|rows.iter().any(|row|row["task"]==task["id"]));
         let(child,_memory)=self.creator_child(Path::new(operative::field(candidate,"candidateFile")?),operative::field(candidate,"revision")?,configuration,b,None)?;
         let export=child.source.reader.manifest().manifest.exports.get(operative::field(task,"operation")?).ok_or("E_INCOMPLETE: actual candidate does not own the frozen operation")?;
         let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual independently tested mechanism absent")?;
         let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
-        if !contract.effects.is_empty(){return Err("E_EVALUATION: independent construction tasks cannot mutate candidates or external canonical state".into());}
+        if !contract.effects.is_empty()||export.object.namespace.to_string()!=child.source.namespace(){return Err("E_EVALUATION: independent construction tasks must exercise an actually owned pure candidate operation".into());}
         let original=state["sourceEvidence"].as_array().into_iter().flatten().find(|row|row["epistemic"]=="retained-original-native-construction");
         let profile=if task["inputBindings"].as_object().is_some_and(|m|m.values().any(|v|v.as_str().is_some_and(|p|p.starts_with("/candidateProfile/")))){
             let export=child.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: candidate profile")?;
@@ -540,7 +576,16 @@ impl NativeSession{
         if let Some(bindings)=task["inputBindings"].as_object(){for(role,pointer)in bindings{
             if role=="revision"||!contract.inputs.contains_key(role){return Err("E_EVALUATION: frozen task binding is outside the actual input contract".into());}
             let pointer=pointer.as_str().filter(|pointer|pointer.starts_with('/')).ok_or("E_TYPE: actual independent input pointer")?;
-            inputs[role]=captured.pointer(pointer).ok_or("E_EVIDENCE: frozen task requires an unavailable actual input")?.clone();
+            let value=captured.pointer(pointer).ok_or("E_EVIDENCE: frozen task requires an unavailable actual input")?;
+            if preservation_task{
+                let namespace=operative::field(candidate,"namespace")?;
+                let local=|v:&Value|v.as_str().is_some_and(|id|SemanticId::from_str(id).is_ok_and(|id|id.namespace.to_string()==namespace));
+                if !original_selector(pointer)||(!(pointer=="/identity"||pointer=="/candidate/namespace")&&!local(value)&&
+                    !value.as_array().is_some_and(|rows|!rows.is_empty()&&rows.iter().all(local))){
+                    return Err("E_EVALUATION: original preservation exercise may select candidate-owned identities, never feed back source or candidate fragment data".into());
+                }
+            }
+            inputs[role]=value.clone();
         }}
         if contract.inputs.contains_key("revision"){inputs["revision"]=candidate["revision"].clone();}
         let mut call_configuration=configuration.clone();let mut limits:Limits=serde_json::from_value(configuration["perCallBudget"].clone())?;
@@ -653,5 +698,24 @@ impl NativeSession{
         source["realization"]["result"]["objects"]=json!([{"type":"owned:E03-construction","payload":{"asset":{"meshes":[{"vertices":[[0,0,0]]}]}}}]);
         let inventory=original_inventory(&source,&mut b).unwrap();
         assert!(inventory["rows"].as_array().unwrap().iter().any(|r|r["role"]=="geometry"&&r["sourcePointer"]=="/realization/result/objects/0/payload/asset"));
+    }
+}
+
+#[cfg(test)]mod future_source_selected_review{
+    use super::*;
+    #[test]fn preservation_exercise_cannot_receive_its_structured_expected_output(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let source=json!({"candidate":{"native":{"mesh":{"vertices":[[1,2,3]]}}}});
+        let mut plan=json!({"tasks":[{"id":"geometry","inputs":{"mesh":{"vertices":[[1,2,3]]}}}],
+            "originalPreservation":{"bindings":[{"task":"geometry","sourcePointer":"/candidate/native/mesh"}]}});
+        assert!(check_original_exercise_inputs(&plan,&source,&mut b).is_err());
+        plan["tasks"][0]["inputs"]=json!({"mesh":"candidate-local-reference"});
+        assert!(check_original_exercise_inputs(&plan,&source,&mut b).is_ok());
+    }
+    #[test]fn typed_material_nested_in_context_is_not_disposable(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let source=json!({"schema":"asterion.retained-methodology-candidate/1","candidate":{"native":{"context":{"camera":"front","materials":{"skin":0.4}}}},"realization":{"result":{"objects":[]}}});
+        let inventory=original_inventory(&source,&mut b).unwrap();
+        assert!(inventory["rows"].as_array().unwrap().iter().any(|r|r["role"]=="materials"&&r["contextEligible"]==false));
     }
 }
