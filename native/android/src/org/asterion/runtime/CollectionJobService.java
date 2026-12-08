@@ -23,7 +23,7 @@ public final class CollectionJobService extends JobService {
                 host=NativeCollection.host(this);NativeCollection.Plan plan=host.collectionPlan(namespace,revision,run);
                 if(plan==null||plan.jobId!=parameters.getJobId())throw new java.io.IOException("E_PERMISSION: the host no longer grants this exact background collection");
                 if(work.stopped.get())return;
-                try(NativePackage file=new NativePackage(plan.file,plan.options)){
+                try(NativePackage file=host.openCollection(plan,namespace,revision,run)){
                     work.file=file;if(work.stopped.get())return;final NativeCollection.Host owner=host;
                     org.json.JSONObject actual=NativeCollection.request(file,revision,run,"inspect",null);
                     if(!namespace.equals(actual.optString("producer")))throw new java.io.IOException("E_AUTHORITY: background collection producer changed");
