@@ -13,7 +13,9 @@ fn reserve(bytes:u64,b:&mut Budget<'_>)->Result<()>{b.limits.memory_bytes=b.limi
 fn extent(v:&Value)->Result<[usize;2]>{let row=v.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual width/height")?;let result=[count(&row[0])?,count(&row[1])?];if result.contains(&0){return Err("E_TYPE: positive image extent".into());}Ok(result)}
 fn word(bytes:&[u8],offset:usize)->Result<usize>{Ok(usize::try_from(u64::from_le_bytes(bytes.get(offset..offset+8).ok_or("E_INTEGRITY: actual tile header")?.try_into()?))?)}
 pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
-    let media=&inputs["media"];let image=&media["pixels"];let shape=image["shape"].as_array().filter(|s|s.len()==4&&s[0]==1).ok_or("E_TYPE: actual NCHW image tile")?;
+    let media=&inputs["media"];
+    if program["sampleFormat"]=="exact-source-and-candidate-rgba16"{return retain_edit(program,media,binding,namespace,revision,b);}
+    let image=&media["pixels"];let shape=image["shape"].as_array().filter(|s|s.len()==4&&s[0]==1).ok_or("E_TYPE: actual NCHW image tile")?;
     let channels=count(&shape[1])?;let height=count(&shape[2])?;let width=count(&shape[3])?;let origin=media["origin"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: exact global tile origin")?;
     if !matches!(channels,3|4)||width==0||height==0||mul(width,height)?>count(&program["maximumTilePixels"])?{return Err("E_RESOURCE_EXHAUSTED: actual generated image tile extent".into());}
     let x=count(&origin[0])?;let y=count(&origin[1])?;let pixels=mul(width,height)?;let samples=mul(pixels,channels)?;let values=image["values"].as_array().filter(|v|v.len()==samples).ok_or("E_TYPE: complete actual image tile values")?;
@@ -26,6 +28,102 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         if wide{buffer.extend_from_slice(&value.to_le_bytes());}else{buffer.extend_from_slice(&stored.to_le_bytes());}if buffer.len()==CACHE{writer.write(&buffer,b)?;buffer.clear();}}}
     if !buffer.is_empty(){writer.write(&buffer,b)?;}drop(buffer);b.limits.memory_bytes+=CACHE as u64;let reference=writer.finish(b)?;
     Ok(json!({"bytes":reference,"sha256":reference["sha256"],"mime":"application/vnd.asterion.image-tile","format":"asterion-image-tile"}))
+}
+/// Retain immutable source code values alongside the actual constructed
+/// candidate. The final exporter applies the edit selection and checks
+/// agreement of source samples across tile boundaries.
+fn retain_edit(program:&Value,media:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
+    let base=&media["sourcePixels"];let shape=base["shape"].as_array().filter(|s|s.len()==4&&s[0]==1&&s[1]==4)
+        .ok_or("E_TYPE: exact NCHW source RGBA tile")?;
+    if base["sampleFormat"]!="uint16-expanded-rgba"{return Err("E_TYPE: original source code precision".into());}
+    let height=count(&shape[2])?;let width=count(&shape[3])?;let pixels=mul(width,height)?;
+    if pixels==0||pixels>count(&program["maximumTilePixels"])?{return Err("E_RESOURCE_EXHAUSTED: exact source tile extent".into());}
+    let base_samples=mul(pixels,4)?;
+    let base_values=base["values"].as_array().filter(|v|v.len()==base_samples).ok_or("E_TYPE: complete exact source RGBA tile")?;
+    let origin=media["origin"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: exact source tile origin")?;
+    let x=count(&origin[0])?;let y=count(&origin[1])?;
+    let image=&media["pixels"];
+    let candidate=if image.is_null(){None}else{
+        let shape=image["shape"].as_array().filter(|s|s.len()==4&&s[0]==1&&s[2]==height&&s[3]==width).ok_or("E_TYPE: exact correction candidate extent")?;
+        let channels=count(&shape[1])?;
+        if !matches!(channels,3|4){return Err("E_TYPE: correction candidate channels".into());}
+        let samples=mul(pixels,channels)?;
+        Some((channels,image["values"].as_array().filter(|v|v.len()==samples).ok_or("E_TYPE: complete correction candidate")?))
+    };
+    let bytes=mul(pixels,16)?;let mut header=b"ASTILE03".to_vec();
+    for value in [width,height,x,y,8,bytes,0]{header.extend_from_slice(&u64::try_from(value)?.to_le_bytes());}
+    reserve(CACHE as u64,b)?;let mut writer=binding.output_writer(namespace,revision,b)?;
+    writer.write(&header,b)?;let mut buffer=Vec::with_capacity(CACHE);
+    for pixel in 0..pixels{
+        b.charge(16,0)?;
+        let mut original=[0u16;4];let mut proposed=[0u16;4];
+        for channel in 0..4{
+            original[channel]=u16::try_from(base_values[channel*pixels+pixel].as_u64().ok_or("E_TYPE: exact unsigned source sample")?)?;
+            proposed[channel]=if let Some((channels,values))=candidate{
+                if channel<channels{
+                    let v=scalar(&values[channel*pixels+pixel])?;
+                    if !(-1.0..=1.0).contains(&v){return Err("E_NUMERIC: actual correction sample domain".into());}
+                    ((v+1.)*0.5*65535.).round() as u16
+                }else{original[channel]}
+            }else{original[channel]};
+        }
+        for value in original.into_iter().chain(proposed){buffer.extend_from_slice(&value.to_le_bytes());}
+        if buffer.len()==CACHE{writer.write(&buffer,b)?;buffer.clear();}
+    }
+    if !buffer.is_empty(){writer.write(&buffer,b)?;}
+    drop(buffer);b.limits.memory_bytes+=CACHE as u64;let reference=writer.finish(b)?;
+    Ok(json!({"bytes":reference,"sha256":reference["sha256"],"mime":"application/vnd.asterion.image-tile","format":"asterion-image-edit-tile"}))
+}
+
+#[derive(Clone,Copy)]
+struct Rect{x:usize,y:usize,w:usize,h:usize}
+impl Rect{
+    fn contains(self,x:usize,y:usize)->bool{x>=self.x&&y>=self.y&&x-self.x<self.w&&y-self.y<self.h}
+    fn inward(self,x:usize,y:usize)->usize{
+        let dx=x-self.x;let dy=y-self.y;dx.min(self.w-1-dx).min(dy.min(self.h-1-dy))
+    }
+}
+struct EditSelection{regions:Vec<Rect>,protected:Vec<Rect>,feather:usize,source_depth:usize,srgb_intent:Option<u8>}
+impl EditSelection{
+    fn parse(value:&Value,canvas:[usize;2],bitdepth:usize,b:&mut Budget<'_>)->Result<Self>{
+        if value["schema"]!="asterion.image-region-correction/1"{return Err("E_TYPE: explicit native image region correction".into());}
+        let rects=|v:&Value,b:&mut Budget<'_>|->Result<Vec<Rect>>{
+            let rows=v.as_array().ok_or("E_TYPE: native image selection rectangles")?;
+            b.charge(u64::try_from(rows.len())?,0)?;
+            let mut out=Vec::new();out.try_reserve_exact(rows.len())?;
+            for row in rows{
+                let values=row.as_array().filter(|v|v.len()==4).ok_or("E_TYPE: selection rectangle [x,y,width,height]")?;
+                let r=Rect{x:count(&values[0])?,y:count(&values[1])?,w:count(&values[2])?,h:count(&values[3])?};
+                if r.w==0||r.h==0||r.x.checked_add(r.w).is_none_or(|n|n>canvas[0])||r.y.checked_add(r.h).is_none_or(|n|n>canvas[1]){
+                    return Err("E_SCOPE: native image selection outside source canvas".into());
+                }
+                out.push(r);
+            }
+            Ok(out)
+        };
+        let regions=rects(&value["regions"],b)?;let protected=rects(&value["protected"],b)?;
+        if regions.is_empty(){return Err("E_SCOPE: at least one selected correction region required".into());}
+        let feather=count(&value["featherPixels"])?;
+        let source_depth=count(&value["sourceBitDepth"])?;
+        if !matches!(source_depth,1|2|4|8|16)||source_depth>bitdepth||value["otherColorMetadata"]!=false{
+            return Err("E_UNSUPPORTED: exact correction needs supported original color metadata and no sample precision reduction".into());
+        }
+        let srgb_intent=if value["srgbIntent"].is_null(){None}else{
+            let n=u8::try_from(count(&value["srgbIntent"])?)?;
+            if n>3{return Err("E_TYPE: source sRGB rendering intent".into());}Some(n)
+        };
+        Ok(Self{regions,protected,feather,source_depth,srgb_intent})
+    }
+    fn coverage(&self,x:usize,y:usize,b:&mut Budget<'_>)->Result<f64>{
+        b.charge(u64::try_from(self.regions.len().checked_add(self.protected.len()).ok_or("E_LIMIT: selection work")?)?,0)?;
+        if self.protected.iter().any(|r|r.contains(x,y)){return Ok(0.);}
+        let mut coverage=0f64;
+        for r in &self.regions{if r.contains(x,y){
+            let v=if self.feather==0{1.}else{((r.inward(x,y)as f64+0.5)/self.feather as f64).min(1.)};
+            coverage=coverage.max(v);
+        }}
+        Ok(coverage)
+    }
 }
 struct Tile{id:String,x:usize,y:usize,width:usize,height:usize,channels:usize,scalar_bytes:usize,bytes:usize}
 struct Cached{tile:usize,start:usize,bytes:Vec<u8>}
@@ -40,10 +138,10 @@ impl<'a> Source<'a>{
         let mut tiles=Vec::with_capacity(rows.len());for(i,row)in rows.iter().enumerate(){b.charge(1,0)?;let handle=&row["retained"];let actual=binding.actual_handle(handle)?;
             if actual.media_type!="application/vnd.asterion.image-tile"{return Err("E_TYPE: retained artifact is not an exact native image tile".into());}
             let id=crate::operative::field(handle,"artifact")?;let header=binding.read(id,0,64,b)?;
-            let scalar_bytes=match header.get(..8){Some(v)if v==b"ASTILE01"=>4,Some(v)if v==b"ASTILE02"=>8,_=>return Err("E_INTEGRITY: actual retained image tile format".into())};
+            let scalar_bytes=match header.get(..8){Some(v)if v==b"ASTILE01"=>4,Some(v)if v==b"ASTILE02"=>8,Some(v)if v==b"ASTILE03"=>2,_=>return Err("E_INTEGRITY: actual retained image tile format".into())};
             let width=word(&header,8)?;let h=word(&header,16)?;let x=word(&header,24)?;let y=word(&header,32)?;let channels=word(&header,40)?;let data=word(&header,48)?;
             let expected_bytes=data.checked_add(64).ok_or("E_LIMIT: actual retained image byte extent")?;
-            if [width,h]!=tile||x!=mul(i%columns,stride[0])?||y!=mul(i/columns,stride[1])?||!matches!(channels,3|4)||word(&header,56)?!=0||data!=mul(mul(width,h)?,mul(channels,scalar_bytes)?)?||actual.bytes!=expected_bytes as u64{
+            if [width,h]!=tile||x!=mul(i%columns,stride[0])?||y!=mul(i/columns,stride[1])?||!(if scalar_bytes==2{channels==8}else{matches!(channels,3|4)})||word(&header,56)?!=0||data!=mul(mul(width,h)?,mul(channels,scalar_bytes)?)?||actual.bytes!=expected_bytes as u64{
                 return Err("E_INTEGRITY: actual generated tile header differs from the complete native layout".into());}
             tiles.push(Tile{id:id.into(),x,y,width,height:h,channels,scalar_bytes,bytes:expected_bytes});
         }Ok(Self{binding,tiles,cache:VecDeque::with_capacity(slots),slots,columns,rows:height,stride,extent:image,overlap,reserved})
@@ -55,6 +153,19 @@ impl<'a> Source<'a>{
             let actual=if row.scalar_bytes==8{f64::from_le_bytes(entry.bytes.get(at..at+8).ok_or("E_INTEGRITY: actual f64 tile channel bytes")?.try_into()?)}else{f64::from(f32::from_le_bytes(entry.bytes.get(at..at+4).ok_or("E_INTEGRITY: actual f32 tile channel bytes")?.try_into()?))};
             if !actual.is_finite()||!(-1.0..=1.0).contains(&actual){return Err("E_NUMERIC: actual retained tile sample domain".into());}*value=(actual+1.)*.5;}
         if self.cache.len()==self.slots{self.cache.pop_back();}self.cache.push_front(entry);Ok(result)
+    }
+    fn edit_sample(&mut self,tile:usize,x:usize,y:usize,b:&mut Budget<'_>)->Result<([u16;4],[u16;4])>{
+        let row=&self.tiles[tile];if row.scalar_bytes!=2||row.channels!=8{return Err("E_TYPE: paired exact source and correction tile required".into());}
+        let offset=64+((y-row.y)*row.width+x-row.x)*16;let start=64+(offset-64)/CACHE*CACHE;
+        let old=self.cache.iter().position(|v|v.tile==tile&&v.start==start);
+        let entry=if let Some(i)=old{self.cache.remove(i).ok_or("E_INTERNAL: actual edit tile cache")?}else{
+            Cached{tile,start,bytes:self.binding.read(&row.id,start as u64,(start+CACHE+32).min(row.bytes)as u64,b)?}};
+        let mut values=[0u16;8];for(i,value)in values.iter_mut().enumerate(){
+            let at=offset-entry.start+i*2;
+            *value=u16::from_le_bytes(entry.bytes.get(at..at+2).ok_or("E_INTEGRITY: exact correction sample bytes")?.try_into()?);
+        }
+        if self.cache.len()==self.slots{self.cache.pop_back();}self.cache.push_front(entry);
+        Ok((values[..4].try_into()?,values[4..].try_into()?))
     }
     fn contributors(&self,x:usize,y:usize)->Vec<(usize,f64)>{let cx=(x/self.stride[0]).min(self.columns-1);let cy=(y/self.stride[1]).min(self.rows-1);let mut out=Vec::new();
         let nx=self.overlap.div_ceil(self.stride[0])+1;let ny=self.overlap.div_ceil(self.stride[1])+1;
@@ -80,22 +191,71 @@ fn compress(compressor:&mut flate2::Compress,input:&[u8],finish:bool,writer:&mut
 pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     let value=&inputs["media"];if value["schema"]!="asterion.image-tiles/1"||program["format"]!="png"||program["layout"]!="image-tiles"{return Err("E_TYPE: actual complete native image tile export".into());}
     let mut source=Source::read(value,program,binding,b)?;let bitdepth=count(&program["bitDepth"])?;if !matches!(bitdepth,8|16){return Err("E_TYPE: actual PNG precision".into());}
+    let edit=if value["edit"].is_null(){None}else{Some(EditSelection::parse(&value["edit"],source.extent,bitdepth,b)?)};
+    if source.tiles.iter().any(|t|(t.scalar_bytes==2)!=edit.is_some()){return Err("E_TYPE: edit and generation tile layouts cannot mix".into());}
     let tolerance=scalar(&program["maximumOverlapRms"])?;let maximum=scalar(&program["maximumOverlapAbsolute"])?;if tolerance<0.||maximum<0.{return Err("E_TYPE: actual overlap quality tolerance".into());}
-    let mut writer=binding.output_writer(namespace,revision,b)?;writer.write(b"\x89PNG\r\n\x1a\n",b)?;let mut header=Vec::new();header.extend_from_slice(&u32::try_from(source.extent[0])?.to_be_bytes());header.extend_from_slice(&u32::try_from(source.extent[1])?.to_be_bytes());header.extend_from_slice(&[bitdepth as u8,6,0,0,0]);chunk(b"IHDR",&header,&mut writer,b)?;chunk(b"sRGB",&[0],&mut writer,b)?;
+    let mut writer=binding.output_writer(namespace,revision,b)?;writer.write(b"\x89PNG\r\n\x1a\n",b)?;let mut header=Vec::new();header.extend_from_slice(&u32::try_from(source.extent[0])?.to_be_bytes());header.extend_from_slice(&u32::try_from(source.extent[1])?.to_be_bytes());header.extend_from_slice(&[bitdepth as u8,6,0,0,0]);chunk(b"IHDR",&header,&mut writer,b)?;
+    // A correction must not silently relabel an untagged original as sRGB.
+    if let Some(edit)=&edit{if let Some(intent)=edit.srgb_intent{chunk(b"sRGB",&[intent],&mut writer,b)?;}}
+    else{chunk(b"sRGB",&[0],&mut writer,b)?;}
     let compression=count(&program["compressionLevel"])?;if compression>9{return Err("E_TYPE: actual PNG zlib compression level".into());}
-    let mut compressor=flate2::Compress::new(flate2::Compression::new(compression as u32),true);let mut buffer=Vec::with_capacity(CACHE);let mut error=0.;let mut compared=0u64;let mut max_error=0f64;
+    let mut compressor=flate2::Compress::new(flate2::Compression::new(compression as u32),true);let mut buffer=Vec::with_capacity(CACHE);let mut error=0.;let mut compared=0u64;let mut max_error=0f64;let mut preserved=0u64;let mut corrected=0u64;
     for y in 0..source.extent[1]{buffer.push(0);for x in 0..source.extent[0]{let contributors=source.contributors(x,y);b.charge(contributors.len()as u64*64+1,0)?;
         if contributors.is_empty(){return Err("E_INTEGRITY: actual output pixel has no owned generated tile".into());}let mut values=Vec::new();let mut total=0.;let mut color=[0.;4];
-        for(tile,w)in contributors{let mut rgba=source.sample(tile,x,y,b)?;for i in 0..3{rgba[i]=linear(rgba[i])*rgba[3];}for i in 0..4{color[i]+=rgba[i]*w;}total+=w;values.push(rgba);}
-        for v in &mut color{*v/=total;}if values.len()>1{for rgba in &values{for i in 0..4{let delta=(rgba[i]-color[i]).abs();max_error=max_error.max(delta);error+=delta*delta;compared=compared.checked_add(1).ok_or("E_LIMIT: actual overlap measurements")?;}}}
-        for i in 0..4{let actual=if i==3{color[i]}else if color[3]>0.{srgb((color[i]/color[3]).clamp(0.,1.))}else{0.};let limit=if bitdepth==8{255.}else{65535.};let sample=(actual.clamp(0.,1.)*limit).round()as u16;
+        let mut exact=None;let mut coverage=1.;let mut original=None;
+        if let Some(edit)=&edit{
+            coverage=edit.coverage(x,y,b)?;
+            for(tile,w)in contributors{
+                let(base,proposed)=source.edit_sample(tile,x,y,b)?;
+                if original.is_some_and(|p|p!=base){return Err("E_INTEGRITY: exact original samples disagree across correction tiles".into());}
+                original=Some(base);
+                if coverage>0.{
+                    let mut rgba=proposed.map(|n|f64::from(n)/65535.);
+                    if edit.srgb_intent.is_some(){for i in 0..3{rgba[i]=linear(rgba[i]);}}
+                    for i in 0..3{rgba[i]*=rgba[3];}
+                    for i in 0..4{color[i]+=rgba[i]*w;}total+=w;values.push(rgba);
+                }
+            }
+            if coverage==0.{
+                exact=original;preserved=preserved.checked_add(1).ok_or("E_LIMIT: protected source pixel count")?;
+            }else{corrected=corrected.checked_add(1).ok_or("E_LIMIT: selected source pixel count")?;}
+        }else{
+            for(tile,w)in contributors{let mut rgba=source.sample(tile,x,y,b)?;for i in 0..3{rgba[i]=linear(rgba[i])*rgba[3];}for i in 0..4{color[i]+=rgba[i]*w;}total+=w;values.push(rgba);}
+        }
+        if exact.is_none(){for v in &mut color{*v/=total;}}if values.len()>1{for rgba in &values{for i in 0..4{let delta=(rgba[i]-color[i]).abs();max_error=max_error.max(delta);error+=delta*delta;compared=compared.checked_add(1).ok_or("E_LIMIT: actual overlap measurements")?;}}}
+        if let(Some(edit),Some(base))=(&edit,original){
+            if exact.is_none()&&coverage<1.{
+                let mut rgba=base.map(|n|f64::from(n)/65535.);
+                if edit.srgb_intent.is_some(){for i in 0..3{rgba[i]=linear(rgba[i]);}}
+                for i in 0..3{rgba[i]*=rgba[3];}
+                for i in 0..4{color[i]=color[i]*coverage+rgba[i]*(1.-coverage);}
+            }
+        }
+        for i in 0..4{
+            let sample=if let Some(base)=exact{
+                // Preserve actual source code values including RGB under
+                // zero alpha. 16-to-8-bit reduction is never admitted.
+                if bitdepth==8{
+                    if base[i]%257!=0{return Err("E_PRECISION: protected original source sample cannot be represented exactly".into());}
+                    base[i]/257
+                }else{base[i]}
+            }else{
+                let actual=if i==3{color[i]}else if color[3]>0.{
+                    let v=(color[i]/color[3]).clamp(0.,1.);
+                    if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){v}else{srgb(v)}
+                }else{0.};
+                let limit=if bitdepth==8{255.}else{65535.};(actual.clamp(0.,1.)*limit).round()as u16
+            };
             if bitdepth==8{buffer.push(sample as u8);}else{buffer.extend_from_slice(&sample.to_be_bytes());}
             if buffer.len()>=CACHE-8{compress(&mut compressor,&buffer,false,&mut writer,b)?;buffer.clear();}}
     }}if !buffer.is_empty(){compress(&mut compressor,&buffer,false,&mut writer,b)?;}compress(&mut compressor,&[],true,&mut writer,b)?;
     let rms=if compared>0{(error/compared as f64).sqrt()}else{0.};if !rms.is_finite()||rms>tolerance||max_error>maximum{return Err("E_UNACCEPTED: actual independently generated tile overlap exceeds the acquired image fidelity contract".into());}
+    if edit.is_some()&&corrected==0{return Err("E_SCOPE: correction selection contains no unprotected pixels".into());}
     chunk(b"IEND",&[],&mut writer,b)?;let extent=source.extent;let reserved=source.reserved;drop(source);drop(buffer);drop(compressor);b.limits.memory_bytes+=reserved;let reference=writer.finish(b)?;
     Ok(json!({"bytes":reference,"sha256":reference["sha256"],"mime":"image/png","format":"png","metadata":{"extent":extent,"bitDepth":bitdepth,
-        "overlapRms":rms,"maximumOverlapDifference":max_error,"comparedChannels":compared,"blend":"linear-srgb-premultiplied-alpha-partition-of-unity","completePixelCoverage":true,"independentIdentityAndArtisticAcceptance":"pending"}}))
+        "overlapRms":rms,"maximumOverlapDifference":max_error,"comparedChannels":compared,"blend":if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){"untagged-source-code-value-premultiplied-alpha-partition-of-unity"}else{"linear-srgb-premultiplied-alpha-partition-of-unity"},"completePixelCoverage":true,
+        "exactCorrection":edit.as_ref().map(|e|json!({"sourceBitDepth":e.source_depth,"srgbIntent":e.srgb_intent,"protectedOrUnaffectedPixels":preserved,"selectedPixels":corrected,
+            "protectedSourceCodesWrittenDirectly":true,"overlappingSourceCodesCheckedExactly":true,"independentOriginalComparison":"pending"})),"independentIdentityAndArtisticAcceptance":"pending"}}))
 }
 
 #[cfg(test)]
