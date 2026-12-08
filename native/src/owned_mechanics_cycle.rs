@@ -184,6 +184,17 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
     if hybrid&&(clocks.is_none()||!windings.is_empty()){
         return Err("E_SCOPE: exact repeating impact replay requires a complete rational clock and Euclidean phase-space seam".into());
     }
+    let derived_elastic=settings["deriveElasticAffineOrbitSeed"]==true;
+    if derived_elastic{
+        if !hybrid||n!=1||steps.len()!=1{
+            return Err("E_SCOPE: elastic candidate derivation needs one signed scalar hybrid source window".into());
+        }
+        let candidate=super::affine_impact::elastic_orbit_seed(program,&steps[0],b,c)?;
+        if fixed_values.iter().any(|&(i,value)|candidate[i]!=value){
+            return Err("E_BINDING: independently derived elastic phase conflicts with an actual fixed phase coordinate".into());
+        }
+        initial.copy_from_slice(&candidate);
+    }
     let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time,clocks,hybrid,windings};
     let allow_boundary=multiple_shooting::allowed(settings)?&&!hybrid;
     let trial_steps=super::optional(settings,"maximumTrialStepsPerStage").map(size).transpose()?;
@@ -387,7 +398,8 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
             "scope":"every-retained-actual-substep","certificateLocation":"frames/*/continuousVerification","empiricalAcceptance":"pending"}});
     if hybrid{
         output["continuousVerification"]["hybridSeam"]=json!({"state":if hybrid_seam{"exact-same-native-phase"}else{"unresolved"},
-            "interiorImpactReplayEnabled":true,"terminalSeamJumpAllowed":false,"smoothNewtonTrialsUsed":false});
+            "interiorImpactReplayEnabled":true,"terminalSeamJumpAllowed":false,"smoothNewtonTrialsUsed":false,
+            "initialPhaseSource":if derived_elastic{"derived-from-actual-barrier-force-metric-and-period"}else{"supplied-native-phase"}});
     }
     if let Some((_,witness))=winding{output["continuousVerification"]["liftedRotationSeam"]=witness;}
     if !boundary_receipt.is_null(){output["continuousVerification"]["multipleShooting"]=boundary_receipt;}

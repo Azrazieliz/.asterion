@@ -462,6 +462,35 @@ mod fixtures{
     }
 
     #[test]
+    fn derives_an_exact_elastic_orbit_from_the_actual_law_not_the_incidental_seed(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let (mut step,mut program)=restitution_fixture(false);
+        let mut law=step.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
+        law["restitution"]=json!(1.);
+        step["discoverContactImpact"]=law;
+        step["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        step["dt"]=json!(2.);step["damping"]=json!(0.);step["forces"]=json!([-4.]);
+        step["clock"]["end"]=json!({"numerator":2,"denominator":1});
+        program["operation"]=json!("periodic-cycle");
+        program["continuous"]["allowConstantForceBallisticDiscovery"]=json!(true);
+        program["shooting"]=json!({"residualTolerance":1e-8,"differenceStep":1e-5,"pivotTolerance":1e-9,
+            "maximumIterations":4,"maximumLineSearch":4,"allowExactHybridCycle":true,"deriveElasticAffineOrbitSeed":true});
+        let mut input=json!({"initial":{"coordinates":[100.],"velocity":[-17.]},"stateScale":[1.,1.],
+            "fixed":[],"steps":[step]});
+        let result=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(result["converged"],true);
+        assert_eq!(result["initial"],json!({"coordinates":[2.],"velocity":[0.]}));
+        assert_eq!(result["initial"],result["final"]);
+        assert_eq!(result["frames"][0]["segmentFrames"][0]["state"]["coordinates"],json!([1.]));
+        assert_eq!(result["continuousVerification"]["hybridSeam"]["initialPhaseSource"],
+            "derived-from-actual-barrier-force-metric-and-period");
+        input["fixed"]=json!([{"index":0,"value":100.}]);
+        assert!(super::super::execute(&program,&input,&mut b,&c).is_err());
+        input["fixed"]=json!([]);input["steps"][0]["discoverContactImpact"]["restitution"]=json!(0.75);
+        assert!(super::super::execute(&program,&input,&mut b,&c).is_err());
+    }
+
+    #[test]
     fn signed_affine_time_forcing_finds_a_real_cubic_impact_and_restarts_with_actual_acceleration(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
         let (mut input,mut program)=restitution_fixture(false);

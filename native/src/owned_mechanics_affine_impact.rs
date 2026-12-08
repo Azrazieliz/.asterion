@@ -306,6 +306,51 @@ fn selected_law(law:&Value,active:&[&Value],single:bool,b:&mut Budget,c:&AtomicB
         "maximumMomentumResidualNewtonSeconds":law["maximumMomentumResidualNewtonSeconds"],
         "maximumNormalSpeedResidualMetresPerSecond":law["maximumNormalSpeedResidualMetresPerSecond"]}))
 }
+/// Derive the sole free phase gauge of a constant-force elastic orbit
+/// around an independently enrolled finite barrier. This is a candidate
+/// for the actual exact hybrid replay, not an alternate closure authority.
+pub(super) fn elastic_orbit_seed(program:&Value,step:&Value,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
+    b.with_live_scope(|b|{
+        b.reserve(65536)?;b.charge(256,c)?;
+        let law=&step["discoverContactImpact"];
+        let constraints=step["constraints"].as_array().filter(|v|v.len()==1)
+            .ok_or("E_SCOPE: elastic orbit needs exactly one actual signed contact constraint")?;
+        let bound=&constraints[0];
+        if law["schema"]!="asterion.native-initial-frictionless-contact-impact/1"||real(&law["restitution"])?!=1.
+            ||law["constraint"]!=bound["id"]||bound["kind"]!="nonnegative"||real(&bound["compliance"])?!=0.
+            ||real(&step["damping"])?!=0.||optional(step,"forceExpressions").is_some()
+            ||optional(step,"potentialExpression").is_some()||optional(step,"massMatrix").is_some()
+            ||!super::friction::independently_admits_boundary(bound,&step["collisionGeometry"],b,c)?
+            ||program["continuous"]["allowConstantForceBallisticDiscovery"]!=true{
+            return Err("E_SCOPE: actual source is not a constant-force elastic orbit with one independently enrolled finite barrier".into());
+        }
+        let time=&step["clock"];
+        let (start,duration)=cycle::clock_projection(&time["start"],&time["end"])?;
+        let equation=&bound["expression"];
+        let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
+        let mut visited=0;
+        let p=along(equation,&json!({"coordinates":[0.],"velocity":[1.]}),&[0.],&[],limits,2,0,&mut visited,b,c)?;
+        if degree(&p)!=1{return Err("E_SCOPE: exact elastic orbit requires a nonconstant affine material gap".into());}
+        let origin=super::expression::State{coordinates:&[0.],velocity:&[0.],time:Some(start)};
+        let (offset,gradient)=super::expression::sparse(equation,origin,program,b,c)?;
+        let k=gradient.coordinates.first().filter(|_|gradient.coordinates.len()==1)
+            .filter(|row|row.0==0&&row.1!=0.).ok_or("E_BINDING: actual elastic orbit coordinate and gradient")?.1;
+        let contact=-offset/k;
+        if !contact.is_finite()||(p[1].sign()==Sign::Plus)!=(k>0.)||
+            &p[0]*(BigInt::from(1)<<1074usize)+&p[1]*dyadic_scaled(contact)!=BigInt::from(0){
+            return Err("E_UNIDENTIFIED: source elastic barrier zero is not independently represented by this native coordinate".into());
+        }
+        let metric=super::metric::Metric::parse(step,origin,program,b,c)?;
+        let force=super::metric::forces(step,origin,program,b,c)?;
+        let acceleration=metric.inverse(&force,b,c)?[0];
+        let apex=contact-(duration*duration/8.)*acceleration;
+        if !(k*acceleration<0.)||!apex.is_finite()||apex==contact{
+            return Err("E_UNIDENTIFIED: signed constant force does not bring an actual finite apex back to its barrier".into());
+        }
+        Ok([apex,0.])
+    })
+}
+
 pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(law)=optional(inputs,"discoverContactImpact")else{
         let mut output=integration::step(program,inputs,b,c)?;output["segmentFrames"]=Value::Null;return Ok(output);

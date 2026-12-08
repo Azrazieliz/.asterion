@@ -2774,3 +2774,13 @@ changing the existing public direct-light value structure. Alternate
 topology/UV inspection does not run the production shadow solver; the
 authored source configuration is preserved when returning to surface view.
 A future source fixture checks retained view serialization round-trip.
+
+A separately signed `deriveElasticAffineOrbitSeed` option now derives
+a scalar constant-force elastic periodic phase from the actual enrolled
+finite barrier, kinetic metric, force and exact period, instead of
+requiring a supplied already closed initial phase. It must agree with
+any fixed phase coordinates; the normal exact hybrid replay and
+independent contact verification still determine whether the candidate
+actually closes. Future source checks a seed far from the true orbit,
+conflicting fixed input and nonelastic rejection. General changing
+contact-manifold periodic shooting remains open.
