@@ -143,7 +143,7 @@ pub(super) fn observe(part:&serde_json::Value,indices:&[[usize;3]],geometry:Geom
                 for id in ids{for axis in 0..3{area[id][i+j][axis]=area[id][i+j][axis].add(candidate[axis].mul(weight));}}
             }}
         }
-        let mut upper=0f64;let mut unknown=0usize;
+        let mut upper=0f64;let mut unknown=0usize;let mut non_acute=0usize;
         for i in 0..n{
             let shading=if cubic{
                 let (left,right,scale)=encoded_rates.ok_or("E_EXPORT: actual decoded normal derivative controls are absent")?;
