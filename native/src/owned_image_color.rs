@@ -270,11 +270,13 @@ impl ColorTransform{
     }
     pub(crate) fn is_png(&self)->bool{matches!(self,Self::Png{..})}
     pub(crate) fn linear(&self,input:[f64;3])->Result<[f64;3]>{
+        if input.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite original color input".into());}
         let result=match self{Self::Icc{to_linear,..}=>return Self::transform(&**to_linear,input),
-            Self::Png{to_linear,gamma,..}=>apply(*to_linear,input.map(|v|libm::pow(v.clamp(0.,1.),1./gamma)))};
+            Self::Png{to_linear,gamma,..}=>apply(*to_linear,input.map(|v|libm::pow(v.clamp(0.,1.),1. / *gamma)))};
         if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: original PNG color transform".into());}Ok(result)
     }
     pub(crate) fn source(&self,input:[f64;3])->Result<[f64;3]>{
+        if input.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite original color input".into());}
         let result=match self{Self::Icc{from_linear,..}=>return Self::transform(&**from_linear,input),
             Self::Png{from_linear,gamma,..}=>apply(*from_linear,input).map(|v|libm::pow(v.clamp(0.,1.),*gamma))};
         if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: original PNG inverse color transform".into());}Ok(result)
@@ -336,4 +338,27 @@ pub(crate) fn condition_slice(raw:&[u8],codec:&str,maximum:usize,window:Option<[
     let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: managed image output bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: managed source projection memory")?);
     result
+}
+
+#[cfg(test)]
+mod future_png_color_tests{
+    use super::*;
+    #[test]
+    fn actual_png_gamma_primaries_round_trip_and_reject_degenerate_profiles()->Result<()>{
+        let color=PngColor{gamma:50000,chromaticities:[31270,32900,68000,32000,26500,69000,15000,6000]};
+        assert_eq!(PngColor::from_descriptor(&color.descriptor())?,color);
+        let transform=ColorTransform::new_png(color)?;
+        for source in [[0.,0.,0.],[1.,1.,1.],[0.2,0.5,0.8],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]]{
+            let returned=transform.source(transform.linear(source)?)?;
+            for k in 0..3{assert!((returned[k]-source[k]).abs()<1e-6);}
+        }
+        let srgb_primaries=ColorTransform::new_png(PngColor{gamma:50000,chromaticities:SRGB_CHRM})?;
+        let linear=srgb_primaries.linear([0.25,0.5,0.75])?;
+        assert!((linear[1]-0.25).abs()<1e-12);
+        let mut bad=color;bad.chromaticities[4]=bad.chromaticities[2];bad.chromaticities[5]=bad.chromaticities[3];
+        assert!(ColorTransform::new_png(bad).is_err());
+        let mut forged=color.descriptor();forged["gamma"]=json!(90000);
+        assert!(PngColor::from_descriptor(&forged).is_err());
+        Ok(())
+    }
 }
