@@ -28,7 +28,7 @@ fn approved_original(s:&Value,hash:&Value)->bool{
         row["decision"]=="include"&&(
             row["evidence"].as_array().is_some_and(|a|a.iter().any(|v|v==hash))||
             row["candidate"]["evidence"].as_array().is_some_and(|a|a.iter().any(|v|v["sourceSha256"]==*hash&&v["contested"]!=true))||
-            row["portrait"]["sha256"]==*hash)
+            row["identityChoice"]["portraitReview"]["sha256"]==*hash)
     }))||s["admission"]["characters"].as_object().is_some_and(|rows|rows.values().any(|row|
         row["evidence"].as_array().is_some_and(|a|a.contains(hash))))
 }
