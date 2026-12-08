@@ -42,6 +42,7 @@ fn measure_inner(actual:&Value,truth:&Value,spec:&Value,review:&Value,b:&mut Bud
     let trial=signed(&review["trial"],"quality-review-trial",spec,&trust,b)?;
     let judgment=signed(&review["judgment"],"quality-review-judgment",spec,&trust,b)?;
     let digest=operative::digest("quality-review-policy",&trial["policy"])?;
+    if truth.get("reviewPolicy").is_some_and(|policy|policy!=&trial["policy"]){return Err("E_EVIDENCE: independently frozen review policy differs".into());}
     if trial["policyDigest"]!=digest||judgment["policyDigest"]!=digest||truth["policyDigest"]!=digest||
         judgment["trial"]!=operative::digest("quality-review-trial",&trial)?{
         return Err("E_EVIDENCE: owner judgment changed the independently frozen policy or actual trial".into());
@@ -76,6 +77,11 @@ fn measure_inner(actual:&Value,truth:&Value,spec:&Value,review:&Value,b:&mut Bud
         decode_hex::<32>(operative::field(&presentation["screen"],"sha256")?)?;
         if presentation["observedArtifacts"]!=judgment["artifacts"]{
             return Err("E_EVIDENCE: viewed bytes lack their actual independent presentation-time artifact observation".into());
+        }
+        if let Some(scope)=trial["policy"]["deviceScope"].as_object(){
+            if scope.is_empty()||scope.iter().any(|(key,value)|presentation["device"].get(key)!=Some(value)){
+                return Err("E_EVIDENCE: signed actual presentation differs from its frozen device scope".into());
+            }
         }
         if presentation["mode"]=="native"{
             let target=&trial["nativeTargets"][slot];let pin=&presentation["nativePin"];

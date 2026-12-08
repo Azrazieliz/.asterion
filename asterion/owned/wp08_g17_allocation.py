@@ -386,7 +386,7 @@ def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_in
             "protectedTruth": truth, "instruments": instruments, "annexCoverage": coverage, "executed": False}
 
 def bind_g17_trial(*, trial, profile, task_identity, evidence, independent_group, stratum,
-                   observables, worked_observations, annex_clauses, instruments, budget):
+                   observables, worked_observations, annex_clauses, instruments, budget, review_policy=None):
     """Create the actual CompleteProductPlan task and sealed task-reader row.
 
     Each supplied instrument pin is independently enrolled later. The metric
@@ -468,6 +468,43 @@ def bind_g17_trial(*, trial, profile, task_identity, evidence, independent_group
     request = {"experiments": {"candidate": deepcopy(trial["experiment"])},
                "outputObservations": {"candidate": deepcopy(trial.get("outputObservations", {}))}}
     truth = deepcopy(trial["protectedTruth"])
+    review_metrics = {metric for metric in observables.values() if descriptors[metric].get("measure") == "owner-review"}
+    if review_metrics:
+        if len(review_metrics) != 1 or not isinstance(review_policy, dict) or set(review_policy) - {"policy", "policyDigest", "revokedReviewerKeys"}:
+            fail("Each independent native review needs its own exact frozen protected policy")
+        metric = next(iter(review_metrics))
+        policy, policy_digest = review_policy.get("policy"), review_policy.get("policyDigest")
+        target = trial.get("reviewTargets", {}).get(metric)
+        if (not isinstance(policy, dict) or policy.get("schema") != "asterion.quality-review-policy/1"
+                or policy.get("task") != task_identity or policy.get("evidence") != evidence
+                or policy.get("independentGroup") != independent_group or policy.get("metric") != metric
+                or policy.get("reviewerRole") != descriptors[metric]["reviewerRole"]
+                or policy.get("requireNativeInspection") is not True or policy.get("blinded") is not False
+                or policy.get("requiredArtifactIds") != trial.get("reviewArtifactIds")
+                or not isinstance(policy_digest, str) or len(policy_digest) != 64
+                or any(c not in "0123456789abcdef" for c in policy_digest)):
+            fail("Frozen review policy differs from the independently allocated actual trial and artifact scope")
+        scope = policy.get("deviceScope")
+        if (not isinstance(scope, dict) or not target or scope.get("targetProfile") != target
+                or len(scope) < 2 or any(not isinstance(key, str) or not key or value is None or value == ""
+                    for key, value in scope.items())):
+            fail("An actual-device review requires exact independently allocated target observations")
+        criterion = descriptors[metric]["reviewCriterion"]
+        criteria = policy.get("criteria")
+        if (not isinstance(criteria, list) or len([row for row in criteria if isinstance(row, dict)
+                    and row.get("id") == criterion and row.get("kind") == "approval"]) != 1):
+            fail("Native owner review requires its independently frozen actual approval criterion")
+        revoked = review_policy.get("revokedReviewerKeys", [])
+        if not isinstance(revoked, list) or any(not isinstance(key, str) or len(key) != 64
+                or any(c not in "0123456789abcdef" for c in key) for key in revoked):
+            fail("Invalid independently allocated reviewer revocations")
+        # These are frozen policy inputs, not review judgments. The actual
+        # native verifier checks the signed policy digest and device records.
+        truth.update({"policyDigest": policy_digest, "reviewPolicy": deepcopy(policy),
+            "task": task_identity, "evidence": evidence, "independentGroup": independent_group,
+            "metric": metric, "revokedReviewerKeys": deepcopy(revoked)})
+    elif review_policy is not None:
+        fail("No independent owner review is assigned to this trial")
     row = {"identity": identity(task_identity, "task"), "profile": profile, "evidence": identity(evidence, "independent evidence"),
            "independent_group": identity(independent_group, "independent group"), "stratum": identity(stratum, "stratum")}
     task = {**row, "gate": "G17", "observables": sorted(observables), "instruments": bindings, "fixtures": ["D29"],
@@ -476,14 +513,14 @@ def bind_g17_trial(*, trial, profile, task_identity, evidence, independent_group
             "truthDigest": observed_fingerprint(truth, budget)}
     return {"planTask": task, "taskReaderRow": {**row, "request": request, "truth": truth}, "executed": False}
 
-def require_g17_coverage(allocations, *, annex_clauses):
-    """Reject incomplete G17 allocation before the full release plan is frozen."""
-    tasks = [a["planTask"] for a in allocations]
+def validate_g17_plan_tasks(tasks, *, annex_clauses):
+    """Enforce the complete interface gate even for a hand-authored release plan."""
+    tasks = [task for task in tasks if task.get("gate") == "G17"]
     if set(t["profile"] for t in tasks) != set(PROFILES) or len({t["identity"] for t in tasks}) != len(tasks):
         fail("G17 must allocate all sixteen actual derivatives without repeated tasks")
     actual_annex = {clause for t in tasks for clause in t["annexClauses"]}
     required_annex=set(annex_clause_registry())
-    if set(annex_clauses)!=required_annex or actual_annex!=required_annex:
+    if not required_annex <= set(annex_clauses) or not required_annex <= actual_annex:
         fail("G17 omits exact controlling Annex clauses",missing=sorted(required_annex-actual_annex),extra=sorted(actual_annex-required_annex))
     required = {"fixed_layouts", "all_annex_roles", "all_annex_actions", "actual_effects"}
     for profile in PROFILES:
@@ -499,6 +536,26 @@ def require_g17_coverage(allocations, *, annex_clauses):
         fail("D29 behavioral trace allocation is incomplete")
     if {k for t in tasks for k in t["workedEquations"]} != {"D29/" + n for n in numerical_references("D29")}:
         fail("D29 actual arithmetic allocation is incomplete")
+    registry = annex_clause_registry()
+    for task in tasks:
+        for name in task["annexClauses"]:
+            if name not in registry:
+                continue
+            owner, dimension = registry[name]
+            if owner != task["profile"] or dimension not in task["observables"]:
+                fail("A G17 clause is assigned to a different profile or observation", clause=name)
+            if dimension in {"target_devices", "owner_ux_review"}:
+                target = name.rsplit("/", 1)[-1]
+                if task["instruments"][dimension]["identity"] != "D29/owner-review/" + owner + "/" + target:
+                    fail("Native device review is bound to another target", clause=name)
+    return tasks
+
+
+def require_g17_coverage(allocations, *, annex_clauses):
+    """Reject incomplete G17 allocation before the full release plan is frozen."""
+    tasks = validate_g17_plan_tasks([a["planTask"] for a in allocations], annex_clauses=annex_clauses)
+    if len(tasks) != len(allocations):
+        fail("An interface allocation cannot substitute a different gate")
     return {"tasks": tasks, "taskReaderRows": [a["taskReaderRow"] for a in allocations], "executed": False}
 
 def attach_native_device_review(trial, *, profile, target, reviewer_namespace, reviewer_keys,
@@ -516,6 +573,7 @@ def attach_native_device_review(trial, *, profile, target, reviewer_namespace, r
     metric="D29/owner-review/"+profile+"/"+target
     if any(d["specification"]["metric"]==metric for d in out["instruments"]):
         fail("Repeated independent review instrument")
+    out.setdefault("reviewTargets", {})[metric] = target
     out["instruments"].append(native_device_review_instrument(metric=metric,
         reviewer_namespace=reviewer_namespace,reviewer_keys=reviewer_keys,
         criterion="Annex A "+profile+" "+target+" actual native interaction, production quality and owner UX",

@@ -142,6 +142,11 @@ fn screen(authority:&Authority,q:&Value,assigned:&Value,trial:&Value,slot:&str,b
     let blind=trial["policy"]["blinded"]==true;
     if blind&&(p["mode"]!="conventional"||p["producerIdentityShown"]!=false){return Err("E_EVIDENCE: blinded review requires the neutral conventional presentation".into());}
     if trial["policy"]["requireNativeInspection"]==true&&p["mode"]!="native"{return Err("E_EVIDENCE: actual native inspection required".into());}
+    if let Some(scope)=trial["policy"]["deviceScope"].as_object(){
+        if scope.is_empty()||scope.iter().any(|(key,value)|p["device"].get(key)!=Some(value)){
+            return Err("E_EVIDENCE: actual presentation differs from its frozen device scope".into());
+        }
+    }
     let hash=operative::field(&p["screen"],"sha256")?;decode_hex::<32>(hash)?;
     let directory=PathBuf::from(operative::field(assigned,"evidenceDirectory")?);
     let expected=json!({"sha256":hash,"bytes":positive(&p["screen"]["bytes"])?});
