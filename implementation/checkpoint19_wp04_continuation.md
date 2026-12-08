@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:24 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `55e9b05404624420da79c351ce8b83f5a679bb67`.
+this update: `78c5d7ba8e0295fba76bd13c30bc57d32a6cc708`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3091,3 +3091,19 @@ radiance plus the exact consumed ray bound. This is direct sampled
 diffuse environmental light, not indirect or continuous transport and
 not conventional viewer parity. Native-only appearance is not advertised
 as an equivalent portable lighting profile.
+
+### Independent staged liquid energy accounting
+
+An explicitly enrolled energy profile now measures kinetic and
+gravitational potential energy of actual one- and two-dimensional
+liquid states. It distinguishes advection, drag and signed forcing
+using independently directed expressions over each actual intermediate
+state. Positive numerical advection gains have per-substep and cumulative
+authorities and cannot be hidden by subsequent losses. The original
+finite-volume resource grant accounts for the extra observation, and
+nonperiodic stage resumption carries the same cumulative bound and the
+independently observed signed source and drag changes. The future
+fixtures distinguish intentional external work from gain manufactured
+by advection and exercise the same exact stage join. This is a scoped
+mechanical-energy observable, not general fluid coupling or proof of
+all thermodynamic behavior.

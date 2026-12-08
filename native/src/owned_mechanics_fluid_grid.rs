@@ -254,12 +254,14 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
     let vertical=rows.checked_add(1).and_then(|v|v.checked_mul(columns)).ok_or("E_LIMIT: actual grid vertical face count")?;
     let mut xflux=vec![[[0.;4];2];horizontal];let mut zflux=vec![[[0.;4];2];vertical];
     let mut updated=vec![[0.;4];n];
+    let energy_policy=energy::Policy::read(config,bed,gravity,area)?;
     loop{
-        let (final_state,frames,residual,seam,reaction,partition_residual)=b.with_live_scope(|b|->Result<_>{
+        let (final_state,frames,residual,seam,reaction,partition_residual,energy)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(n,64)?)?;
             let mut water=entry.clone();
             let mut frames=Vec::new();
             let mut residual=[0f64;2];
+            let mut energy=energy_policy.map(energy::Policy::ledger);
             let mut reaction=[interval::Range::exact(0.);2];
             let mut partition_residual=[0f64;2];
             for (i,times) in clock.windows(2).enumerate(){
@@ -309,15 +311,19 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                         zflux[rows*columns+col]=if wrapped{zflux[col]}else{wall(water[last],bed[last],1,true,gravity,floor)?};
                     }
                     let (attenuation,impulse)=source_integral(drag,dt)?;
+                    let mut energy_step=energy::Step::empty();
                     for row in 0..rows{for col in 0..columns{
                         b.charge(160,c)?;
                         let at=row*columns+col;let x=row*(columns+1)+col;
-                        let mut q=std::array::from_fn(|k|water[at][k]+dt/dx*(xflux[x][1][k]-xflux[x+1][0][k])+
+                        let advected=std::array::from_fn(|k|water[at][k]+dt/dx*(xflux[x][1][k]-xflux[x+1][0][k])+
                             dt/dz*(zflux[at][1][k]-zflux[at+columns][0][k]));
-                        q[1]=attenuation*q[1]+(impulse*ax)*q[0];q[3]=attenuation*q[3]+(impulse*az)*q[0];
+                        let mut damped=advected;damped[1]*=attenuation;damped[3]*=attenuation;
+                        let mut q=damped;q[1]+=(impulse*ax)*q[0];q[3]+=(impulse*az)*q[0];
+                        if let Some(ledger)=&energy{energy_step.cell(ledger,[water[at],advected,damped,q],bed[at],b,c)?;}
                         primitive(axis(q,0),gravity,floor)?;primitive(axis(q,1),gravity,floor)?;
                         updated[at]=q;
                     }}
+                    if let Some(ledger)=&mut energy{ledger.submit(energy_step)?;}
                     for solid in baffles.values(){
                         let upper=solid.lower+if solid.axis==0{1}else{columns};
                         for i in [solid.lower,upper]{
@@ -351,13 +357,13 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                 if !error.defined{return Err("E_NUMERIC: closed rectangular grid liquid seam".into());}
                 seam[k]=seam[k].max(error.low.abs().max(error.high.abs()));
             }}
-            Ok((water,frames,residual,seam,reaction,partition_residual))
+            Ok((water,frames,residual,seam,reaction,partition_residual,energy.map_or(Value::Null,energy::Ledger::receipt)))
         })?;
         if !periodic||(0..4).all(|k|seam[k]<=tolerance[k]){
             for frame in &frames{let size=super::super::held(frame,b,c)?;b.reserve(size)?;}
             return Ok((json!(entry),frames,json!({"actualGrid":[rows,columns],"warmCycles":cycles,"verifiedSubsteps":total_steps,
                 "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":seam,
-                "stationaryOriginalBaffleFaces":baffles.len(),"independentlyRecountedLiquidCompartments":groups,
+                "mechanicalEnergy":energy,"stationaryOriginalBaffleFaces":baffles.len(),"independentlyRecountedLiquidCompartments":groups,
                 "observedCompartmentVolumeAndTracerResidualCubicMetres":partition_residual,
                 "stationaryBaffleReactionImpulsePerDensity":[[reaction[0].low,reaction[0].high],[reaction[1].low,reaction[1].high]],
                 "baffleReactionScope":"published cycle only; fixed no-through-flow face; no body displacement or overtopping"})));

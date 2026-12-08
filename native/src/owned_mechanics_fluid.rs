@@ -6,6 +6,7 @@ use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
 #[path="owned_mechanics_fluid_grid.rs"]mod grid;
+#[path="owned_mechanics_fluid_energy.rs"]mod energy;
 type State=[f64;3]; // depth, discharge density, passive volume fraction × depth
 fn read(v:&Value)->Result<State>{
     let v=v.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual fluid depth, discharge and tracer mass")?;
@@ -89,7 +90,7 @@ fn check_conserved(initial:[interval::Range;2],current:[interval::Range;2],bound
     }
     Ok(maximum)
 }
-fn integrate(initial:&[State],reference:&[State],bed:&[f64],clock:&[Value],max_steps:usize,config:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Value>,Vec<State>,[f64;2],usize)>{
+fn integrate(initial:&[State],reference:&[State],bed:&[f64],clock:&[Value],max_steps:usize,config:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Value>,Vec<State>,[f64;2],usize,Value)>{
     let mut water=initial.to_vec();
     let cells=water.len();
     if reference.len()!=cells||bed.len()!=cells||bed.iter().any(|v|!v.is_finite()){return Err("E_BINDING: exact actual liquid cell bed heights".into());}
@@ -109,6 +110,7 @@ fn integrate(initial:&[State],reference:&[State],bed:&[f64],clock:&[Value],max_s
     let periodic=config["boundary"]=="periodic";
     if !periodic&&config["boundary"]!="reflecting"{return Err("E_SCOPE: admitted liquid boundary is a periodic channel or a sealed reflecting channel".into());}
     let first=ledger(reference,area,b,c)?;
+    let mut energy=energy::Policy::read(config,bed,gravity,area)?.map(energy::Policy::ledger);
     let mut worst=[0.;2];
     let mut frames=Vec::new();
     let mut flux=vec![[[0.;3];2];cells+1];
@@ -138,13 +140,17 @@ fn integrate(initial:&[State],reference:&[State],bed:&[f64],clock:&[Value],max_s
                 let mut f=interface(water[cells-1],reflect(water[cells-1]),gravity,depth_floor)?;f[0]=0.;f[2]=0.;[f;2]
             };
             let ratio=dt/dx;let (attenuation,impulse)=source_integral(drag,dt)?;
+            let mut energy_step=energy::Step::empty();
             for i in 0..cells{
                 b.charge(96,c)?;
-                let mut next=std::array::from_fn(|k|water[i][k]+ratio*(flux[i][1][k]-flux[i+1][0][k]));
-                next[1]=attenuation*next[1]+(impulse*driver)*next[0];
+                let advected=std::array::from_fn(|k|water[i][k]+ratio*(flux[i][1][k]-flux[i+1][0][k]));
+                let mut damped=advected;damped[1]*=attenuation;
+                let mut next=damped;next[1]+=(impulse*driver)*next[0];
+                if let Some(ledger)=&energy{energy_step.cell(ledger,[water[i],advected,damped,next],bed[i],b,c)?;}
                 primitive(next,gravity,depth_floor)?;
                 updated[i]=next;
             }
+            if let Some(ledger)=&mut energy{ledger.submit(energy_step)?;}
             let residual=check_conserved(first,ledger(&updated,area,b,c)?,[volume,tracer])?;
             for k in 0..2{worst[k]=worst[k].max(residual[k]);}
             std::mem::swap(&mut water,&mut updated);
@@ -153,7 +159,7 @@ fn integrate(initial:&[State],reference:&[State],bed:&[f64],clock:&[Value],max_s
         b.reserve(bytes(cells,256)?.checked_add(2048).ok_or("E_LIMIT: actual retained liquid cells for animation")?)?;
         frames.push(json!({"time":clock_cell[1],"state":water}));
     }
-    Ok((frames,water,worst,stepped))
+    Ok((frames,water,worst,stepped,energy.map_or(Value::Null,energy::Ledger::receipt)))
 }
 fn visual_state(v:&Value)->Result<[f64;3]>{
     let v=v.as_array().filter(|v|matches!(v.len(),3|4)).ok_or("E_SHAPE: actual channel or grid liquid appearance state")?;
@@ -263,10 +269,10 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,reference:Optio
         let original_total=ledger(&reference_state,area,b,c)?;
         let mut initial=original;
         let mut cycles=0usize;let mut total_steps=0usize;
-        let (mut frames,error,residual)=loop{
+        let (mut frames,error,residual,energy)=loop{
             let remaining=max_substeps.checked_sub(total_steps).ok_or("E_LIMIT: actual aggregate liquid warm work")?;
-            let (frames,after,residual,steps,error)=b.with_live_scope(|b|->Result<_>{
-                let (frames,after,residual,steps)=integrate(&initial,&reference_state,&bed,clock,remaining,config,b,c)?;
+            let (frames,after,residual,steps,error,energy)=b.with_live_scope(|b|->Result<_>{
+                let (frames,after,residual,steps,energy)=integrate(&initial,&reference_state,&bed,clock,remaining,config,b,c)?;
                 let mut error=[0f64;3];
                 for (a,z) in initial.iter().zip(&after){for i in 0..3{
                     b.charge(12,c)?;
@@ -275,12 +281,12 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,reference:Optio
                     error[i]=error[i].max(delta.low.abs().max(delta.high.abs()));
                 }}
                 check_conserved(original_total,ledger(&after,area,b,c)?,ledger_tolerance)?;
-                Ok((frames,after,residual,steps,error))
+                Ok((frames,after,residual,steps,error,energy))
             })?;
             total_steps=total_steps.checked_add(steps).ok_or("E_LIMIT: actual aggregate advanced liquid work")?;
             if !periodic||(0..3).all(|i|error[i]<=tolerance[i]){
                 for frame in &frames{let retained=super::held(frame,b,c)?;b.reserve(retained)?;}
-                break (frames,error,residual);
+                break (frames,error,residual,energy);
             }
             if cycles==maximum_warm{
                 return Err("E_UNIDENTIFIED: actual liquid phase did not close in depth, momentum and advected material".into());
@@ -288,7 +294,7 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,reference:Optio
             cycles+=1;drop(frames);initial=after;
         };
         (json!(initial),frames,json!({"observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":error,
-            "warmCycles":cycles,"verifiedSubsteps":total_steps}))
+            "warmCycles":cycles,"verifiedSubsteps":total_steps,"mechanicalEnergy":energy}))
     };
     let n=size(&input["coordinates"])?;
     let mut mapping=Vec::new();let mut used_cells=std::collections::BTreeSet::new();
@@ -506,7 +512,7 @@ mod future_liquid_source_fixtures{
             "maximumTracerResidualCubicMetres":1e-8,"courantLimit":0.4,"accelerationMetresPerSecondSquared":[0.]});
         let before=[[0.2,0.,0.1],[0.16,0.,0.05],[0.1,0.,0.]];
         let clock=[a,z];
-        let (frames,after,residual,steps)=integrate(&before,&before,&[0.;3],&clock,32,&config,&mut b,&c).unwrap();
+        let (frames,after,residual,steps,_)=integrate(&before,&before,&[0.;3],&clock,32,&config,&mut b,&c).unwrap();
         assert!(steps>0&&after[0][0]<before[0][0]&&after[2][2]>0.);
         assert!(residual.into_iter().all(|v|v<1e-8));
         let palette=json!({"component":"water","dyeMaterialTargets":[{"cell":2,"material":0,
@@ -524,7 +530,7 @@ mod future_liquid_source_fixtures{
             "gravityMetresPerSecondSquared":8.,"linearDragPerSecond":0.,"maximumVolumeResidualCubicMetres":1e-8,
             "maximumTracerResidualCubicMetres":1e-8,"courantLimit":0.4,"accelerationMetresPerSecondSquared":[0.]});
         let before=[[1.,0.,0.5],[0.75,0.,0.375],[0.875,0.,0.4375]];
-        let (_,after,_,_)=integrate(&before,&before,&[0.,0.25,0.125],&[a,z],32,&config,&mut b,&c).unwrap();
+        let (_,after,_,_,_)=integrate(&before,&before,&[0.,0.25,0.125],&[a,z],32,&config,&mut b,&c).unwrap();
         assert_eq!(after,before);
     }
 
@@ -538,7 +544,7 @@ mod future_liquid_source_fixtures{
             "accelerationMetresPerSecondSquared":[0.],"component":"water",
             "wetnessMaterialTargets":[{"cell":0,"material":0},{"cell":1,"material":1},{"cell":2,"material":2}]});
         let before=[[0.25,0.,0.125],[0.,0.,0.],[0.,0.,0.]];
-        let (frames,after,_,_)=integrate(&before,&before,&[0.;3],&clock,32,&config,&mut b,&c).unwrap();
+        let (frames,after,_,_,_)=integrate(&before,&before,&[0.;3],&clock,32,&config,&mut b,&c).unwrap();
         assert!(after[1][0]>0.&&after[1][2]>0.);
         let sampled=wetness_material_channels(&config,&json!(before),&frames,&clock,&mut b,&c).unwrap();
         assert_eq!(sampled["channels"][1]["values"],json!([[0.],[1.]]));
@@ -557,7 +563,7 @@ mod future_liquid_source_fixtures{
         assert_eq!(flux[0][2],flux[1][2]);
         let before=[[0.25,0.,0.],[0.0625,0.,0.],[0.125,0.,0.]];
         let clock=[json!({"numerator":0,"denominator":1}),json!({"numerator":1,"denominator":32})];
-        let (_,after,_,_)=integrate(&before,&before,&[0.,0.1875,0.125],&clock,32,&config,&mut b,&c).unwrap();
+        let (_,after,_,_,_)=integrate(&before,&before,&[0.,0.1875,0.125],&clock,32,&config,&mut b,&c).unwrap();
         assert_eq!(after,before);
     }
 

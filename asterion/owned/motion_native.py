@@ -132,6 +132,10 @@ def mechanical_schema(limits):
     schema["properties"]["liquidChannel"]["properties"]["grid"]["properties"]["stationaryBaffles"]=arr(object_schema({
         "axis":{**integer_,"maximum":1},"lowerCell":integer_,"component":label,"triangles":arr(integer_,2,2)
     }),limits["coordinates"],1)
+    schema["properties"]["liquidChannel"]["properties"]["energyVerification"]=object_schema({
+        "schema":{"const":"asterion.native-shallow-liquid-energy-policy/1"},
+        "maximumAdvectionEnergyIncreasePerDensityPerSubstep":positive,
+        "maximumCumulativeAdvectionEnergyIncreasePerDensity":positive})
     schema["properties"]["liquidChannel"]["properties"]["allowDryCells"]={"type":"boolean"}
     schema["properties"]["liquidChannel"]["properties"]["wetnessMaterialTargets"]=arr(object_schema({
         "cell":integer_,"material":integer_}),limits["coordinates"])

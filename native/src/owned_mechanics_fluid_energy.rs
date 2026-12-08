@@ -1,0 +1,125 @@
+//! Directed mechanical-energy observation of actual retained liquid
+//! states, independent of the finite-volume flux and source formulas.
+use super::{interval::Range,real,Budget,Result,Value};
+use serde_json::json;
+use std::sync::atomic::AtomicBool;
+const SCHEMA:&str="asterion.native-shallow-liquid-energy-policy/1";
+const RECEIPT:&str="asterion.native-shallow-liquid-energy-observation/1";
+
+#[derive(Clone,Copy)]
+pub(super) struct Policy{increment:f64,total:f64,gravity:Range,area:Range,datum:f64}
+pub(super) struct Ledger{policy:Policy,numerical:Range,drag:Range,drive:Range,positive:Range,max_increase:f64,observed:usize}
+pub(super) struct Step{before:Range,advected:Range,damped:Range,after:Range}
+impl Policy{
+    pub(super) fn read(config:&Value,bed:&[f64],gravity:f64,area:f64)->Result<Option<Self>>{
+        let Some(value)=config.get("energyVerification")else{return Ok(None)};
+        if value["schema"]!=SCHEMA||value.as_object().is_none_or(|v|v.len()!=3){
+            return Err("E_SCOPE: original typed shallow-liquid mechanical-energy grant".into());
+        }
+        let increment=real(&value["maximumAdvectionEnergyIncreasePerDensityPerSubstep"])?;
+        let total=real(&value["maximumCumulativeAdvectionEnergyIncreasePerDensity"])?;
+        if increment<=0.||total<=0.||bed.is_empty()||bed.iter().any(|v|!v.is_finite()){
+            return Err("E_SCOPE: explicit positive liquid numerical-energy tolerances and finite bed datum".into());
+        }
+        let datum=bed.iter().copied().fold(f64::INFINITY,f64::min);
+        Ok(Some(Self{increment,total,gravity:Range::exact(gravity),area:Range::exact(area),datum}))
+    }
+    pub(super) fn ledger(self)->Ledger{
+        Ledger{policy:self,numerical:Range::exact(0.),drag:Range::exact(0.),drive:Range::exact(0.),positive:Range::exact(0.),
+            max_increase:0.,observed:0}
+    }
+    fn energy<const N:usize>(self,q:[f64;N],bed:f64)->Result<Range>{
+        let depth=Range::exact(q[0]);
+        let x=Range::exact(q[1]);
+        let z=Range::exact(q.get(3).copied().unwrap_or(0.));
+        if depth.low<0.||!depth.defined||!x.defined||!z.defined{return Err("E_NUMERIC: finite actual liquid energy state".into());}
+        let kinetic=if depth.low==0.{
+            if x.low!=0.||z.low!=0.{return Err("E_EVIDENCE: actual dry cell retains liquid momentum".into());}
+            Range::exact(0.)
+        }else if x.low==0.&&z.low==0.{Range::exact(0.)}
+        else{x.square().add(z.square()).div(depth).mul(Range::exact(0.5))};
+        let gravity=self.gravity.mul(depth.mul(depth.mul(Range::exact(0.5)).add(Range::exact(bed).sub(Range::exact(self.datum)))));
+        let result=kinetic.add(gravity).mul(self.area);
+        if !result.defined{return Err("E_NUMERIC: directed actual liquid energy".into());}
+        Ok(result)
+    }
+}
+impl Step{
+    pub(super) fn empty()->Self{Self{before:Range::exact(0.),advected:Range::exact(0.),damped:Range::exact(0.),after:Range::exact(0.)}}
+    pub(super) fn cell<const N:usize>(&mut self,ledger:&Ledger,states:[[f64;N];4],bed:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(256,c)?;
+        self.before=self.before.add(ledger.policy.energy(states[0],bed)?);
+        self.advected=self.advected.add(ledger.policy.energy(states[1],bed)?);
+        self.damped=self.damped.add(ledger.policy.energy(states[2],bed)?);
+        self.after=self.after.add(ledger.policy.energy(states[3],bed)?);
+        Ok(())
+    }
+}
+impl Ledger{
+    pub(super) fn submit(&mut self,step:Step)->Result<()>{
+        let loss=step.advected.sub(step.before);
+        let drag=step.damped.sub(step.advected);let drive=step.after.sub(step.damped);
+        if !loss.defined||!drag.defined||!drive.defined||loss.high>self.policy.increment||drag.low>0.{
+            return Err("E_EVIDENCE: actual liquid advection creates excessive energy or linear damping provably adds energy".into());
+        }
+        self.positive=self.positive.add(Range::interval(loss.low.max(0.),loss.high.max(0.)));
+        self.numerical=self.numerical.add(loss);self.drag=self.drag.add(drag);self.drive=self.drive.add(drive);
+        self.max_increase=self.max_increase.max(loss.high);
+        self.observed=self.observed.checked_add(1).ok_or("E_LIMIT: liquid energy step extent")?;
+        if !self.positive.defined||self.positive.high>self.policy.total||!self.numerical.defined||!self.drag.defined||!self.drive.defined{
+            return Err("E_EVIDENCE: source cumulative native liquid numerical energy tolerance exceeded".into());
+        }
+        Ok(())
+    }
+    pub(super) fn receipt(self)->Value{
+        let interval=|v:Range|[v.low,v.high];
+        json!({"schema":RECEIPT,"units":"m5/s2 per liquid density","observedSubsteps":self.observed,
+            "datumMetres":self.policy.datum,"allowedCumulativePositiveGainPerDensity":self.policy.total,
+            "maximumObservedPositiveAdvectionGainPerDensity":self.max_increase,
+            "positiveAdvectionGainPerDensity":interval(self.positive),"advectionEnergyChangePerDensity":interval(self.numerical),
+            "dragEnergyChangePerDensity":interval(self.drag),"driveEnergyChangePerDensity":interval(self.drive)})
+    }
+}
+
+pub(super) fn merge(first:&mut Value,last:&Value)->Result<()>{
+    if first.is_null()&&last.is_null(){return Ok(());}
+    if first["schema"]!=RECEIPT||last["schema"]!=RECEIPT||first["datumMetres"]!=last["datumMetres"]
+        ||first["allowedCumulativePositiveGainPerDensity"]!=last["allowedCumulativePositiveGainPerDensity"]{
+        return Err("E_BINDING: native liquid energy stage authority disagrees".into());
+    }
+    let count=|v:&Value|->Result<u64>{v["observedSubsteps"].as_u64().ok_or_else(||"E_BINDING: exact independent energy step count".into())};
+    let observed=count(first)?.checked_add(count(last)?).ok_or("E_LIMIT: aggregate observed energy steps")?;
+    first["observedSubsteps"]=json!(observed);
+    let maximum=real(&first["maximumObservedPositiveAdvectionGainPerDensity"])?.max(real(&last["maximumObservedPositiveAdvectionGainPerDensity"])?);
+    first["maximumObservedPositiveAdvectionGainPerDensity"]=json!(maximum);
+    for key in ["positiveAdvectionGainPerDensity","advectionEnergyChangePerDensity","dragEnergyChangePerDensity","driveEnergyChangePerDensity"]{
+        let interval=|v:&Value|->Result<Range>{Ok(Range::interval(real(&v[0])?,real(&v[1])?))};
+        let sum=interval(&first[key])?.add(interval(&last[key])?);
+        if !sum.defined||key=="positiveAdvectionGainPerDensity"&&sum.high>real(&first["allowedCumulativePositiveGainPerDensity"])?{
+            return Err("E_EVIDENCE: cumulative independently observed liquid energy after resume".into());
+        }
+        first[key]=json!([sum.low.max(if key=="positiveAdvectionGainPerDensity"{0.}else{f64::NEG_INFINITY}),sum.high]);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod future_independent_energy_fixtures{
+    use super::*;
+    #[test]
+    fn observed_drive_is_separate_from_unphysical_advection_gain(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<19,1<<20);
+        let config=json!({"energyVerification":{"schema":SCHEMA,"maximumAdvectionEnergyIncreasePerDensityPerSubstep":1e-8,
+            "maximumCumulativeAdvectionEnergyIncreasePerDensity":1e-7}});
+        let policy=Policy::read(&config,&[0.],8.,1.).unwrap().unwrap();
+        let mut actual=policy.ledger();let mut step=Step::empty();
+        step.cell(&actual,[[1.,1.,0.],[1.,1.,0.],[1.,0.5,0.],[1.,2.,0.]],0.,&mut b,&c).unwrap();
+        actual.submit(step).unwrap();
+        let outcome=actual.receipt();
+        assert!(outcome["dragEnergyChangePerDensity"][1].as_f64().unwrap()<0.);
+        assert!(outcome["driveEnergyChangePerDensity"][0].as_f64().unwrap()>0.);
+        let mut created=policy.ledger();let mut step=Step::empty();
+        step.cell(&created,[[1.,1.,0.],[1.,2.,0.],[1.,2.,0.],[1.,2.,0.]],0.,&mut b,&c).unwrap();
+        assert!(created.submit(step).is_err());
+    }
+}
