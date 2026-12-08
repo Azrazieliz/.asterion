@@ -184,7 +184,8 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
-                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|
+                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.pairedStatistics"|
+                    
                     "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"=>{},
@@ -708,6 +709,49 @@ impl Machine<'_,'_,'_>{
                 let mut result=json!({"shape":[1,channels,th,tw],"values":out});
                 if let Some(format)=tensor.get("sampleFormat"){result["sampleFormat"]=self.memory.copy(format)?;}
                 result
+            }
+            "image.pairedStatistics"=>{
+                // Registered repeated capture differences, not spatial texture
+                // variance. Each exact original tensor is evaluated once.
+                let left=self.eval(&e["left"],scope,depth+1)?;
+                let right=self.eval(&e["right"],scope,depth+1)?;
+                let mask=self.eval(&e["mask"],scope,depth+1)?;
+                let encoding=self.eval(&e["encoding"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                let count=list(&mask)?.len();
+                let channels=count.checked_mul(4).ok_or("E_LIMIT: repeated exact RGBA capture extent")?;
+                let a=list(&left["values"])?;let b=list(&right["values"])?;
+                if count==0||a.len()!=channels||b.len()!=channels||left["extent"]!=right["extent"]||left["metadata"]!=right["metadata"]{
+                    return Err("E_TYPE: registered exact repeat captures and mask".into());
+                }
+                let low=numeric(&policy["clippedLow"])?;let high=numeric(&policy["clippedHigh"])?;
+                let minimum=usize::try_from(policy["minimumValidPixels"].as_u64().ok_or("E_TYPE: minimum repeated samples")?)?;
+                let transfer=encoding.as_str().ok_or("E_TYPE: repeat capture transfer")?;
+                if !matches!(transfer,"linear"|"sRGB")||minimum==0||!(0.<=low&&low<high&&high<=1.){
+                    return Err("E_TYPE: admitted repeated capture calibration policy".into());
+                }
+                self.account_memory_work()?;self.budget.charge(u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: paired statistics work")?,0)?;
+                let mut sums=[0.;3];let mut variances=[0.;3];let mut n=[0usize;3];
+                let code=|v:&Value|->Result<u64>{v.as_u64().filter(|v|*v<=65535).ok_or_else(||"E_TYPE: exact unsigned source code".into())};
+                let linear=|x:f64|->f64{if transfer=="linear"{x}else if x<=0.04045{x/12.92}else{libm::pow((x+0.055)/1.055,2.4)}};
+                for (i,selected) in list(&mask)?.iter().enumerate(){
+                    if i%1024==0{self.budget.check()?;}
+                    let selected=selected.as_bool().ok_or("E_TYPE: exact repeated capture Boolean mask")?;
+                    let alpha_a=code(&a[3*count+i])?;let alpha_b=code(&b[3*count+i])?;
+                    for c in 0..3{
+                        let x=code(&a[c*count+i])? as f64/65535.;let y=code(&b[c*count+i])? as f64/65535.;
+                        if selected&&alpha_a==65535&&alpha_b==65535&&x>low&&x<high&&y>low&&y<high{
+                            let x=linear(x);let y=linear(y);let d=x-y;
+                            sums[c]+=(x+y)*0.5;variances[c]+=d*d*0.5;n[c]+=1;
+                        }
+                    }
+                }
+                let mut rows=Vec::with_capacity(3);
+                for c in 0..3{
+                    if n[c]<minimum{return Err("E_SCOPE: insufficient unclipped opaque repeat measurements".into());}
+                    rows.push(json!({"mean":finite(sums[c]/n[c] as f64)?,"variance":finite(variances[c]/n[c] as f64)?,"count":n[c]}));
+                }
+                Value::Array(rows)
             }
             "linear.solve"=>{
                 let matrix=self.eval(&e["matrix"],scope,depth+1)?;let right=self.eval(&e["right"],scope,depth+1)?;
