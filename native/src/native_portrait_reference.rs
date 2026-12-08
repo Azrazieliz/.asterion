@@ -30,6 +30,20 @@ fn validate_pair(pair:&Value)->Result<()>{
     }
     Ok(())
 }
+fn validate_review_mask(mask:&Value,region:&Value,b:&mut Budget<'_>)->Result<()>{
+    let shape=mask["shape"].as_array().filter(|v|v.len()==2).ok_or("E_EVIDENCE: exact original review mask grid")?;
+    let height=shape[0].as_u64().filter(|v|*v>0).ok_or("E_TYPE: review mask height")?;
+    let width=shape[1].as_u64().filter(|v|*v>0).ok_or("E_TYPE: review mask width")?;
+    let size=height.checked_mul(width).filter(|v|*v<=b.limits.memory_bytes/128).ok_or("E_RESOURCE_EXHAUSTED: bounded original review mask")?;
+    let values=mask["values"].as_array().filter(|v|v.len()as u64==size).ok_or("E_EVIDENCE: complete original review mask")?;
+    b.charge(size,0)?;
+    if mask.as_object().is_none_or(|m|m.len()!=4)||mask["frame"]!="E08-perception-grid"||mask["digest"]!=region["maskDigest"]||
+        values.iter().any(|v|!v.is_boolean())||!values.iter().any(|v|v==true)||
+        operative::digest("research-original-subject-mask",&mask["values"])?!=region["maskDigest"]{
+        return Err("E_INTEGRITY: exact assigned original region mask differs".into());
+    }
+    Ok(())
+}
 impl NativeSession{
     fn reference_original(&self,source:&Value,region:&Value,maximum:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let handle=&source["resource"];let namespace=operative::field(handle,"namespace")?;
@@ -101,20 +115,36 @@ impl NativeSession{
         let maximum_file=c["maximumFileBytes"].as_u64().filter(|v|*v>0&&*v<=64<<20).ok_or("E_RESOURCE: reference package grant")?;
         let read_work=c["maximumReadWork"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE: reference clip read grant")?;
         let source_work=operative::field(plan,"sourceWork")?;
-        let decision=operative::field(q,"decision")?;
-        if !matches!(decision,"same"|"distinct"|"unresolved"){return Err("E_TYPE: explicit independent portrait adjudication".into());}
         let left=self.reference_original(&plan["originals"]["left"],&pair["left"],maximum,b,&cancel)?;
         let remaining=maximum.checked_sub(left["bytes"].as_u64().unwrap()).ok_or("E_RESOURCE: reference pair grant")?;
         let right=self.reference_original(&plan["originals"]["right"],&pair["right"],remaining,b,&cancel)?;
         let a=group_set(&left["groups"])?;let z=group_set(&right["groups"])?;
         if !a.is_disjoint(&z){return Err("E_EVIDENCE: reference pair reuses one original work".into());}
         let groups=a.union(&z).cloned().chain(std::iter::once(source_work.to_owned())).collect::<BTreeSet<_>>();
+        let masks=&plan["reviewMasks"];
+        validate_review_mask(&masks["left"],&pair["left"],b)?;validate_review_mask(&masks["right"],&pair["right"],b)?;
+        let presentation=json!({"schema":"asterion.blind-portrait-presentation/1","plan":plan_id,
+            "planDigest":operative::digest("native-portrait-reference-plan",plan)?,
+            "reviewer":reviewer,"reviewerRevision":self.source.revision(),"sourcePair":pair,
+            "originalBindings":[left,right],"reviewMasks":masks,"predictionScoresSupplied":false});
+        let presentation_digest=operative::digest("native-blind-portrait-presentation",&presentation)?;
+        if q["operation"]=="prepare"{
+            let result=json!({"protocol":"asterion.native-portrait-reference/1","state":"awaiting-independent-original-inspection",
+                "presentation":presentation,"presentationDigest":presentation_digest,
+                "originals":{"left":plan["originals"]["left"]["resource"],"right":plan["originals"]["right"]["resource"]},
+                "ownerAdjudicationRequired":true,"labelSupplied":false,"canonicalWrite":false});
+            b.output(&result)?;return Ok(result);
+        }
+        let decision=operative::field(q,"decision")?;
+        if !matches!(decision,"same"|"distinct"|"unresolved"){return Err("E_TYPE: explicit independent portrait adjudication".into());}
+        let inspection=json!({"presentationDigest":presentation_digest,"originalsInspected":true,"regionsInspected":true});
+        if q["previewInspection"]!=inspection{return Err("E_PERMISSION: explicit independent inspection of exact originals and grounded masks required".into());}
         let rationale=operative::field(q,"rationale")?;
         if rationale.trim().is_empty()||rationale.len()>16384{return Err("E_EVIDENCE: explicit independent identity attribution and uncertainty rationale".into());}
         let body=json!({"schema":"asterion.portrait-reference-adjudication/1","reviewer":reviewer,"reviewerRevision":self.source.revision(),
             "plan":plan_id,"planDigest":operative::digest("native-portrait-reference-plan",plan)?,
             "sourcePair":pair,"sourceRoots":[pair["left"]["sha256"],pair["right"]["sha256"]],"sourceGroups":groups,
-            "sourceWork":source_work,"originalBindings":[left,right],"decision":decision,"rationale":rationale,
+            "sourceWork":source_work,"originalBindings":[left,right],"previewInspection":inspection,"decision":decision,"rationale":rationale,
             "partition":plan["partition"],"consumer":consumer,"excludedPredictionProducer":producer,"predictionScoresSupplied":false,
             "canonicalWrite":false,"notBefore":not_before,"expires":expires});
         let digest=operative::digest("native-independent-portrait-adjudication",&body)?;
