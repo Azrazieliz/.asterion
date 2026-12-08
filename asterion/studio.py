@@ -178,6 +178,7 @@ def serve(session,port=0,*,ready=None):
                     return self.body(200,"application/json",b'{"ok":true}')
                 require(0<n<=2**20,"E_LIMIT","Request size")
                 req=json.loads(self.rfile.read(n))
+                require(isinstance(req,dict) and req.get("method") not in ("nativeImport","nativeContextAttach"),"E_PERMISSION","Select local input through the host upload or file chooser")
                 result={"ok":True,"result":session.request(req)}
             except (Fault,KeyError,ValueError,TypeError,OverflowError,RecursionError,OSError,sqlite3.Error) as e:
                 result={"ok":False,"code":getattr(e,"code","E_SCHEMA"),"message":str(e),"context":getattr(e,"context",{})}
