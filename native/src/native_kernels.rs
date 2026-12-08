@@ -335,6 +335,17 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             &&program["layout"]=="animation-phase-production-ab"{
             return crate::owned_animation_phase_adjudication::compare(program,&q["inputs"],&mut numeric,cancelled);
         }
+        if q["kernel"]=="media.encode"&&program["schema"]=="asterion.planar-learned-subframe-kernel/1"{
+            return match program["layout"].as_str(){
+                Some("animation-phase-subframe-noise")=>crate::owned_animation_subframe::interpolate_noise(
+                    program,&q["inputs"],&mut numeric,cancelled),
+                Some("animation-phase-subframe-frame")=>crate::owned_animation_subframe::render_frame(
+                    program,&q["inputs"],&mut numeric,cancelled),
+                Some("animation-phase-subframe-observe")=>crate::owned_animation_subframe::observe(
+                    program,&q["inputs"],&mut numeric,cancelled),
+                _=>Err("E_UNSUPPORTED: native learned subframe numerical instrument".into()),
+            };
+        }
         if q["kernel"]=="media.encode"&&program["layout"]=="native-illustration"{
             if program["format"]!="png"{return Err("E_UNSUPPORTED: native illustration export format".into());}
             let port=program["input"].as_str().unwrap_or("illustration");let native=&q["inputs"][port];

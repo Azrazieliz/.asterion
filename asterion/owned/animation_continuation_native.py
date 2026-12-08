@@ -69,6 +69,14 @@ def window_program(namespace, plan, entries, functions):
         context=G(ctx,"/context"),pins=G(ctx,"/pins"),dependencies=G(ctx,"/dependencyFingerprints"),
         numericPolicy=G(ctx,"/numericPolicy"),policy=C(policy))}
     defer=V("captured")
+    subframe=phase_plan.get("subframe")
+    subframe_construction={}
+    if subframe is not None:
+        from .animation_phase_subframe_native import signed_subframe_source
+        subframe_construction["phaseLearnedSubframe"]=signed_subframe_source(state,defer,producer_operation=plan["operation"],
+            capability=subframe,width=width,height=height,codec_factor=factor)
+        replay_action["nativeLearnedSubframe"]=R(operation=C(subframe["operation"]),sourcePointer=C("/payload/phaseLearnedSubframe"),
+            exactFractionalSample=C(True),learnedContinuousTrajectoryProved=C(False),conventionalRepeatAuthorized=C(False))
     mov=Q("eq",G(defer,"/outputFormat"),C("mov"))
     ugoira=Q("eq",G(defer,"/outputFormat"),C("ugoira"))
     single_pass=Q("ne",G(defer,"/outputFormat"),C("apng"))
@@ -560,6 +568,7 @@ def window_program(namespace, plan, entries, functions):
         native2D=C(True),complete=C(True),loop=G(V("loop"),"/repeat"),**replay_action),
         construction=R(frameJournal=G(state,"/journal"),nativeWindows=G(state,"/nativeWindows"),overlaps=G(state,"/overlaps"),
             **({"phaseRasterReplay":replay_index} if phased else {}),
+            **subframe_construction,
             extent=C([width,height]),delay=G(state,"/delay"),
             originalArtwork=G(state,"/artwork/source",C(None)),motionConstruction=motion,motionVerification=V("verified"),
             nativeRasterInspection=V("inspection"),acquisition=C(plan["acquisition"]),conventionalEncoding=G(V("encoded"),"/metadata"),

@@ -119,7 +119,7 @@ def _id(value):
     return T(_string(value), Both(Q("gt", Len(value), C(0)), Q("le", Len(value), C(512))), C(False))
 
 
-def compile_phase_features(raw_policy):
+def compile_phase_features(raw_policy, *, maximum_subframe_denominator=None):
     """Produce harmonic phase features in exact chronological cyclic order.
 
     Frame residues are reduced as integers before trig. The exact same phase
@@ -127,9 +127,22 @@ def compile_phase_features(raw_policy):
     or when observed in a different overlapping window.
     """
     policy = phase_policy(raw_policy)
+    fractional=maximum_subframe_denominator is not None
     period, stride, count, base, harmonics = map(V, ("period", "stride", "count", "base", "harmonics"))
     frame = Z("rem", Z("add", base, Z("mul", stride, V("sample"))), period)
-    angle = A("mul", C(tau), A("div", Z("rem", Z("mul", V("order"), frame), period), period))
+    den=V("fractionDenominator")
+    num=V("fractionNumerator")
+    if fractional:
+        # Integer residues precede every floating coordinate. The admitted
+        # product cap prevents signed integer overflow even at maximum order.
+        if type(maximum_subframe_denominator) is not int or maximum_subframe_denominator<2 or (
+            maximum_subframe_denominator*policy["maximumPeriodFrames"]*policy["maximumHarmonics"]>=2**63):
+            raise OwnedFault("invalid_planar_subframe_clock", "Bounded exact rational phase products must fit the native integer clock")
+        mod=Z("mul",period,den)
+        shifted=Z("rem",Z("add",Z("mul",frame,den),num),mod)
+        angle=A("mul",C(tau),A("div",Z("rem",Z("mul",V("order"),shifted),mod),mod))
+    else:
+        angle = A("mul", C(tau), A("div", Z("rem", Z("mul", V("order"), frame), period), period))
     pairs = Map(Range(C(1), Z("add", harmonics, C(1))), L([
         ("rows", Map(Range(C(0), count), L([("angle", angle)],
             R(cos=A("cos", V("angle")), sin=A("sin", V("angle")))), "sample")),
@@ -138,6 +151,12 @@ def compile_phase_features(raw_policy):
     contents = L([
         ("period", I("/periodFrames")), ("stride", I("/strideFrames")), ("count", I("/sampleCount")),
         ("harmonics", I("/harmonics")),
+        *([("suppliedDenominator",I("/offset/denominator")),("suppliedNumerator",I("/offset/numerator")),
+            ("fractionAdmission",Require(Both(Q("gt",V("suppliedDenominator"),C(0)),Q("le",V("suppliedDenominator"),C(maximum_subframe_denominator)),
+                Q("ge",V("suppliedNumerator"),C(0)),Q("le",V("suppliedNumerator"),V("suppliedDenominator"))),C(True),
+                "bounded-exact-one-frame-shift")),
+            ("exactOffset",_rational(I("/offset"))),("fractionDenominator",G(V("exactOffset"),"/denominator")),
+            ("fractionNumerator",G(V("exactOffset"),"/numerator"))] if fractional else []),
         ("admission", Require(Both(Q("ge", period, C(3)), Q("le", period, C(policy["maximumPeriodFrames"])),
             Q("gt", stride, C(0)), Q("lt", stride, period), Q("gt", count, C(0)),
             Q("le", count, C(policy["maximumWindowSamples"])), Q("gt", harmonics, C(0)),
@@ -152,7 +171,8 @@ def compile_phase_features(raw_policy):
         phase=R(shape=List(C(1), Z("mul", C(2), harmonics), count), values=flatten(V("phaseChannels"))),
         frameResidues=Map(Range(C(0), count), frame, "sample"),
         channelOrder=C("cos-then-sin-for-each-increasing-harmonic"), periodFrames=period, strideFrames=stride,
-        operatorEvidenceAcquired=C(False), productionRepeatAuthorized=C(False)))
+        operatorEvidenceAcquired=C(False), productionRepeatAuthorized=C(False),
+        **({"offset":R(numerator=num,denominator=den)} if fractional else {})))
     return Program(contents)
 
 
@@ -306,7 +326,7 @@ def phase_execution_functions(namespace, plan, entries, *, harmonics, maximum_so
     return functions
 
 
-def compile_phase_conditioned_window(namespace, plan, operations):
+def compile_phase_conditioned_window(namespace, plan, operations, *, single_frame=False):
     """Run the actual existing learned field on a separately acquired phase lift.
 
     The owned source port really consumes the new tensor. It is not a tag in
@@ -314,10 +334,12 @@ def compile_phase_conditioned_window(namespace, plan, operations):
     fitted/checked lift for this exact learned model is admitted, and the
     result stays a window candidate, never a published or repeating clip.
     """
-    from .production_native import scoped_request
+    from .production_native import native_invocation, scoped_request
     enrollment = plan["phase_lift"]
     entries = {name: operations[operation] for name, operation in plan["entries"].items()}
     needed={"context","flow_source","codec","phase_input","construction_labels","construction_fields"}
+    if single_frame:
+        needed|={"phase_fractional_input","phase_frame"}
     if not needed<=entries.keys():
         raise OwnedFault("incomplete_plan","Phase conditioning needs the actual enrolled field, codec and native context")
     _,channels,times,_,_=plan["latent_shape"]
@@ -326,6 +348,9 @@ def compile_phase_conditioned_window(namespace, plan, operations):
     harmonics=enrollment["harmonics"]
     phase_channels=2*harmonics
     functions=phase_execution_functions(namespace,plan,entries,harmonics=harmonics,maximum_source=enrollment["maximumSourceMagnitude"])
+    if single_frame:
+        from .animation_phase_subframe_native import fractional_sample_functions
+        functions.update(fractional_sample_functions(namespace,plan,entries))
     lift, calibration, phase = map(V,("lift","calibration","phase"))
     lift_pin=C(enrollment["lift"])
     calibration_pin=C(enrollment["calibration"])
@@ -379,7 +404,7 @@ def compile_phase_conditioned_window(namespace, plan, operations):
             Q("gt",G(V("item"),"/observation/framesIndependentlyReopenedPerArm",C(0)),C(1)),
             Q("ne",G(V("item"),"/observation/conditionedRasterDigest",C(None)),
                 G(V("item"),"/observation/controlRasterDigest",C(None))))))
-    body=L([
+    bindings=[
         ("lift",call("read-exact",lift_pin,C("objects"),C("/payload/planarPhaseLift"))),
         ("calibration",call("read-exact",calibration_pin,C("objects"),C("/payload/planarPhaseLiftAdjudication"))),
         ("baseRevision",call("read-exact",R(namespace=C(namespace),revision=C("self"),object=C(entries["flow_source"])),
@@ -406,12 +431,22 @@ def compile_phase_conditioned_window(namespace, plan, operations):
             _all(bias,number(V("item"))),
             Q("gt",Len(Filter(weights,Q("gt",Len(Filter(V("row"),Q("gt",A("abs",V("item")),C(0.0)))),C(0)),"row")),C(0))),
             C(True),"actual-fitted-phase-lift-and-distinct-heldout-effect-for-the-same-owned-field")),
-        ("phase",Call("planarShared.phase",I("/periodFrames"),I("/originFrame"))),
+        ("anchorPhase",Call("planarShared.phase",I("/periodFrames"),I("/originFrame"))),
+        ("phase",Call("planarSubframe.phase",V("anchorPhase"),I("/originFrame"),I("/offset")) if single_frame else V("anchorPhase")),
         ("source",Call("planarShared.source",lift,phase)),
-        ("noise",Call("planarShared.noise",I("/seed"),phase)),
+        ("noise",Call("planarSubframe.noise",I("/seed"),V("anchorPhase"),I("/originFrame"),I("/offset")) if single_frame
+            else Call("planarShared.noise",I("/seed"),phase)),
         ("native",Call("planarShared.context",I("/instruction"),I("/nativeConstruction"))),
         ("rendered",Call("planarShared.render",V("noise"),V("source"),V("native"))),
-    ],R(schema=C("asterion.planar-phase-conditioned-window/1"),state=C("unaccepted-phase-conditioned-candidate"),
+    ]
+    if single_frame:
+        bindings.append(("frame",G(native_invocation(namespace,entries["phase_frame"],R(media=G(V("rendered"),"/media"),
+            localFrame=I("/localFrame"))),"/result")))
+        return Program(L(bindings,R(schema=C("asterion.planar-learned-subframe-sample/1"),raster=G(V("frame"),"/raster"),
+            localFrame=G(V("frame"),"/localFrame"),offset=I("/offset"),authority=R(baseModelRevision=actual_base,lift=lift_pin,
+            calibration=calibration_pin),fitScope=G(lift,"/fitScope"),phaseFeatureDigest={"op":"digest",
+                "domain":"owned-E04-subframe-actual-phase-input/v1","value":G(phase,"/phase")},conventionalRepeatAuthorized=C(False))),functions)
+    body=L(bindings,R(schema=C("asterion.planar-phase-conditioned-window/1"),state=C("unaccepted-phase-conditioned-candidate"),
         phase=phase,sourceLatent=V("source"),latent=G(V("rendered"),"/latent"),media=G(V("rendered"),"/media"),liftPin=lift_pin,calibrationPin=calibration_pin,
         nativeModelRevision=actual_base,fitScope=G(lift,"/fitScope"),operatorEvidenceAcquired=C(True),
         rasterBindingProved=C(False),productionRepeatAuthorized=C(False)))

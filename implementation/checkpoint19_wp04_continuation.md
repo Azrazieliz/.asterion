@@ -1418,6 +1418,15 @@ continuation. No other branch is merged or changed.
   and mixed boundary faces are not promoted to known hidden anatomy.
   Future source fixtures were not executed.
 
+- E04 now optionally seeks an actual fractional phase through the same
+  signed learned flow and temporal codec as the original render. The
+  operation retains the exact emitting recipe and opens both actual
+  frame anchors; the independent pixel observer rejects changed anchors
+  and failed intermediate admission. This is measured native interior
+  sampling, not interpolation of output pictures, a proof of learned C1
+  continuity, or a claim that conventional exports convey the new sample.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -120,7 +120,7 @@ fn resource_bytes(frame:&Value,cap:usize,b:&mut Budget,c:&AtomicBool)->Result<Ve
     }
     Ok(data)
 }
-fn admit_authored_png(raw:&[u8],width:u32,height:u32,b:&mut Budget,c:&AtomicBool)->Result<()>{
+pub(crate) fn admit_authored_png(raw:&[u8],width:u32,height:u32,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let mut at=8usize;
     let mut stage=0;
     while at<raw.len(){

@@ -20,17 +20,12 @@ def signed_replay_descriptor(frame_journal, total, delay, *, width, height, oper
         protected=C(None),authoredDerivedPresentation=C(True),learnedContinuousMotionVerified=C(False))
 
 
-def compile_phase_raster_replay(namespace, plan, operations):
-    kernel=operations[plan["entries"]["replay_kernel"]]
-    limits=plan["phase_replay"]
+def phase_replay_resource_functions(limits):
+    """Reuse the actual owner-scoped signed PNG read for both seek paths."""
     functions=resource_functions()
-    handle,reply,witness,map_,clock_request=map(V,("handle","reply","witness","descriptor","clockRequest"))
-    pointer=C("/payload/phaseRasterReplay")
-    frame=V("frame")
+    handle,frame=V("handle"),V("frame")
     def query(handle,operation,resource,**extra):
         return {"op":"native.query","request":scoped_request(handle,operation=C(operation),id=resource,**extra)}
-    def invoke(action,frames=C([])):
-        return G(native_invocation(namespace,kernel,R(action=C(action),request=clock_request,frames=frames)),"/result")
     functions["phaseRaster.read-key"]={"parameters":["handle","frame","index"],"body":L([
         ("admission",Require(Both(Q("eq",G(frame,"/index"),V("index")),
             Q("gt",Len(G(frame,"/resource")),C(0)),Q("eq",Len(G(frame,"/sha256")),C(64))),
@@ -51,6 +46,19 @@ def compile_phase_raster_replay(namespace, plan, operations):
         Q("eq",G(V("material"),"/resourcePin/revision"),G(handle,"/revision")),
         Q("eq",{"op":"bytes.length","bytes":G(V("material"),"/bytes")},G(V("rawInfo"),"/info/size"))),
         R(index=V("index"),sha256=G(frame,"/sha256"),bytes=G(V("material"),"/bytes")),"exact-reopened-phase-origin-bytes"))}
+    return functions
+
+
+def compile_phase_raster_replay(namespace, plan, operations):
+    kernel=operations[plan["entries"]["replay_kernel"]]
+    limits=plan["phase_replay"]
+    functions=phase_replay_resource_functions(limits)
+    handle,reply,witness,map_,clock_request=map(V,("handle","reply","witness","descriptor","clockRequest"))
+    pointer=C("/payload/phaseRasterReplay")
+    def query(handle,operation,resource,**extra):
+        return {"op":"native.query","request":scoped_request(handle,operation=C(operation),id=resource,**extra)}
+    def invoke(action,frames=C([])):
+        return G(native_invocation(namespace,kernel,R(action=C(action),request=clock_request,frames=frames)),"/result")
     body=L([
         ("handle",I("/source")),
         ("pin",Require(Both(Q("ne",G(handle,"/revision"),C("self")),Q("gt",Len(G(handle,"/namespace")),C(0)),
