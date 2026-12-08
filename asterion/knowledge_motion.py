@@ -329,6 +329,16 @@ def nonlinear_functions(functions, mechanism):
             "actual-native-nonlinear-state-model-and-physical-scope")))
 
 
+def mechanical_fields_contract():
+    from .knowledge_providers import ordinary_contract
+    roles = ["receiver", "correspondence", "receiverState", "correspondenceState", "drivers", "periods", "intensities"]
+    result = ordinary_contract("motion", "mechanical-fields", ["start", "end", *roles],
+        ["state", "clock", "fields", "retargeting", "source", "receiverModified", "sourceAuthorityUnchanged", "empiricalAcceptance"],
+        nullable=roles)
+    result.update(id="asterion.motion.mechanical-fields/2", version=2)
+    return result
+
+
 def intensity_functions(functions):
     """Apply only an authored task-local harmonic amplitude interval.
 
@@ -344,7 +354,7 @@ def intensity_functions(functions):
             T(Q("eq", policy, C(None)), C(False), Both(
                 Q("eq", G(policy, "/mode"), C("harmonic-amplitude")),
                 Q("eq", G(driver, "/basis"), C("harmonic")),
-                Q("in", G(driver, "/effect"), C(["kinematic", "appearance", "soft-trajectory"])),
+                Q("in", G(driver, "/effect"), C(["displacement", "soft-trajectory", "opacity", "flow", "pigment"])),
                 Q("eq", G(driver, "/stateLaw", C(None)), C(None)),
                 Q("eq", Len(G(policy, "/interval")), C(2)),
                 Q("ge", At(G(policy, "/interval"), C(0)), C(0.0)),
