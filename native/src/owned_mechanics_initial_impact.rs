@@ -68,7 +68,10 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::S
         }
         let constraint=candidate.ok_or("E_BINDING: exact source impact relation not found")?;
         let geometry=&inputs["collisionGeometry"];
-        let coefficient=real(&constraint["friction"]["coefficient"])?;
+        if super::friction::uses_incremental_transport(&constraint["friction"]){
+        return Err("E_SCOPE: finite-step incremental material friction does not authorize an instantaneous impact law".into());
+    }
+    let coefficient=real(&constraint["friction"]["coefficient"])?;
         if (coulomb&&coefficient<=0.)||(!coulomb&&coefficient!=0.){
             return Err("E_SCOPE: actual material friction contradicts the signed impact law".into());
         }

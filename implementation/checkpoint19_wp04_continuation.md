@@ -2898,3 +2898,18 @@ without substituting a generic renderer lobe or changing appearance
 authority. Future source fixtures exercise colored and neutral
 controlled samples as well as held-out disagreement. This does
 not qualify arbitrary spectral transport, anisotropy or hidden views.
+
+### Native moving-frame friction driven by actual anchor increments
+
+The signed `asterion.native-prescribed-incremental-friction-frame/1`
+contact profile now projects the actual difference of two world anchor
+states into the current prescribed tangent basis. Its local Coulomb
+impulse uses the projected endpoint anchor Jacobian rather than a
+difference of absolute, rotating-frame coordinates. Resting material
+therefore does not acquire fictitious slip merely because the frame
+rotates. Native admission verifies the original geometric relation,
+rejects unowned warm starts/configuration-dependent tangents, and does
+not reuse this finite-step law for instantaneous impact or independent
+continuous traction claims. The E04 file provider carries both the new
+typed frame and the existing signed virtual-work frame. Authored source
+covers rotating projections, actual covectors and zero slip at rest.

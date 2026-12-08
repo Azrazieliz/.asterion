@@ -21421,13 +21421,14 @@
       "native/src/owned_character_reflectance.rs",
       "native/src/owned_character_reflectance_view.rs",
       "native/src/owned_mechanics_collision.rs",
+      "native/src/owned_mechanics_friction.rs",
       "native/src/owned_codec_mechanical_glb.rs",
       "native/src/owned_codec_mechanical_normals.rs"
     ],
     "remaining_source": [
       "K01: unverified and poorly constrained nonmatching seams, non-dyadic crossings, overlaps without coincident source planes and charts exceeding the exact common-refinement grant, unobserved semantic topology and material/extraction inference not justified by measured source views",
       "E03: arbitrary protected retessellation, general nonlinear cap interiors, multi-stage fit and continuous agreement beyond admitted decoded hierarchical TRS and verified source skin",
-      "E04: nonlinear gaps beyond admitted degree-four polynomial scope, general state-dependent force impact discovery and nonrepresentable exact impact clocks or autonomous cyclic shooting across changing impact schedules, exact feature-changing deforming boundary contact and unresolved cells without a strict swept-distance margin, moving-frame friction and arbitrary dynamic appearance, unresolved optical cells and other camera intrinsics, spectral/volumetric transmission and general indirect lighting and continuous or cross-viewer equivalence beyond signed reopened raster samples",
+      "E04: nonlinear gaps beyond admitted degree-four polynomial scope, general state-dependent force impact discovery and nonrepresentable exact impact clocks or autonomous cyclic shooting across changing impact schedules, exact feature-changing deforming boundary contact and unresolved cells without a strict swept-distance margin, general configuration-dependent and independently continuous moving-frame friction, arbitrary dynamic appearance, unresolved optical cells and other camera intrinsics, spectral/volumetric transmission and general indirect lighting and continuous or cross-viewer equivalence beyond signed reopened raster samples",
       "Reconcile assigned remaining ASRC-012 portions without closing other owners’ obligations."
     ],
     "deferred_integration": [

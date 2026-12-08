@@ -55,7 +55,12 @@ def mechanical_schema(limits):
     ]}
     anchor=object_schema({"component":label,"triangle":integer_,
         "barycentric":arr({**nonnegative,"maximum":1},3,3)})
-    friction=object_schema({"basis":{"const":"orthonormal-material-displacement"},"unit":label,"frame":label,
+    friction_frame={"oneOf":[label,
+        object_schema({"schema":{"const":"asterion.native-material-virtual-work-frame/1"},
+            "transport":{"const":"differentiate-signed-material-coordinates"},"id":label}),
+        object_schema({"schema":{"const":"asterion.native-prescribed-incremental-friction-frame/1"},
+            "transport":{"const":"project-actual-world-anchor-increment-into-prescribed-tangent"},"id":label})]}
+    friction=object_schema({"basis":{"const":"orthonormal-material-displacement"},"unit":label,"frame":friction_frame,
         "basisRoots":arr(arr(node,3,3),2,2),"normalRoots":arr(node,3,3),"displacementRoots":arr(node,3,3),"normalOffsetRoot":node,
         "coefficient":nonnegative,"compliance":nonnegative,"residualScale":positive,"multiplierScale":positive,
         "geometryAnchors":{"oneOf":[{"type":"null"},object_schema({"first":anchor,"second":anchor})]}})

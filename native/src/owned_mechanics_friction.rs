@@ -41,6 +41,94 @@ pub(super) fn basis(source:&Value,normal:&Value,state:expression::State<'_>,prog
     b.charge(24,c)?;maximum=maximum.max((super::dot(&cross,&actual[2])?-1.).abs());
     if !maximum.is_finite()||maximum>tolerance{return Err("E_UNACCEPTED: actual contact basis is outside its declared orthonormal proper-frame tolerance".into());}Ok(maximum)
 }
+pub(super) fn uses_incremental_transport(source:&Value)->bool{
+    source["frame"]["schema"]=="asterion.native-prescribed-incremental-friction-frame/1"
+}
+
+fn dependencies(e:&Value,limits:[usize;2],depth:usize,nodes:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<u8>{
+    b.charge(8,c)?;
+    *nodes=nodes.checked_add(1).ok_or("E_LIMIT: actual material frame expression extent")?;
+    if depth>limits[0]||*nodes>limits[1]{return Err("E_LIMIT: actual material frame expression scope".into());}
+    match e["op"].as_str(){
+        Some("coordinate")=>return Ok(1),
+        Some("velocity")=>return Ok(2),
+        Some("time")=>return Ok(4),
+        _=>{}
+    }
+    let mut dependency=0;
+    if let Some(args)=e["args"].as_array(){
+        for value in args{dependency|=dependencies(value,limits,depth+1,nodes,b,c)?;}
+    }
+    Ok(dependency)
+}
+
+pub(super) fn admit_incremental_transport(constraint:&Value,source:&Value,geometry:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if !uses_incremental_transport(source){return Ok(());}
+    let frame=&source["frame"];
+    if program["frictionSolve"]["allowPrescribedIncrementalTransport"]!=true||program["warmStart"]==true||
+        frame["transport"]!="project-actual-world-anchor-increment-into-prescribed-tangent"||
+        frame["id"].as_str().is_none_or(str::is_empty)||!independently_admits_boundary(constraint,geometry,b,c)?{
+        return Err("E_SCOPE: incremental transport needs the actual enrolled pair, signed prescribed frame and non-warm-started tangent impulses".into());
+    }
+    let limits=[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?];
+    let basis=source["basisVectors"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual prescribed tangent vectors")?;
+    for vector in basis{
+        let entries=vector.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual prescribed tangent extent")?;
+        for expression in entries{
+            let mut nodes=0;
+            if dependencies(expression,limits,0,&mut nodes,b,c)?&3!=0{
+                return Err("E_SCOPE: incremental tangent basis must remain prescribed during the native local projection".into());
+            }
+        }
+    }
+    let coordinates=source["relativeDisplacement"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual material increment terms")?;
+    for expression in coordinates{
+        let mut nodes=0;
+        if dependencies(expression,limits,0,&mut nodes,b,c)?&2!=0{
+            return Err("E_SCOPE: first-hit signed world anchor coordinates cannot use velocity as a position".into());
+        }
+    }
+    Ok(())
+}
+
+/// Use the actual difference of world anchor states from both sides of
+/// the physical step, not the absolute coordinates in a rotating gauge.
+/// Only the current world-anchor Jacobian is projected into the
+/// prescribed tangent direction for virtual work.
+fn incremental_row(source:&Value,row:usize,state:expression::State<'_>,start:expression::State<'_>,with_gradient:bool,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(f64,Vec<(usize,f64)>)>{
+    let tangent=&source["basisVectors"][row];
+    let displacement=&source["relativeDisplacement"];
+    if start.time.is_none()||state.time.is_none(){return Err("E_CLOCK: actual start and end times for material friction increment".into());}
+    let result=b.with_live_scope(|b|->Result<_>{
+        let mut value=0.;let mut covector=std::collections::BTreeMap::<usize,f64>::new();
+        for dim in 0..3{
+            b.charge(32,c)?;
+            let axis=expression::scalar(&tangent[dim],state,program,b,c)?;
+            let origin=expression::scalar(&displacement[dim],start,program,b,c)?;
+            if with_gradient{
+                let (end,rows)=expression::position_gradient(&displacement[dim],state,0.,program,b,c)?;
+                value+=axis*(end-origin);
+                for (index,gradient) in rows{
+                    b.charge(16,c)?;
+                    if !covector.contains_key(&index){b.reserve(128)?;}
+                    *covector.entry(index).or_default()+=axis*gradient;
+                }
+            }else{
+                value+=axis*(expression::scalar(&displacement[dim],state,program,b,c)?-origin);
+            }
+        }
+        let rows=covector.into_iter().filter(|(_,v)|*v!=0.).collect::<Vec<_>>();
+        if !value.is_finite()||rows.iter().any(|(_,v)|!v.is_finite()){
+            return Err("E_NUMERIC: actual world-anchor friction increment and virtual work".into());
+        }
+        b.reserve(bytes(rows.capacity(),std::mem::size_of::<(usize,f64)>())?)?;
+        Ok((value,rows))
+    })?;
+    b.reserve(bytes(result.1.capacity(),std::mem::size_of::<(usize,f64)>())?)?;
+    Ok(result)
+}
+
 pub(super) fn solve_disk_linear_system(matrix:[f64;3],right:[f64;2],shift:f64,pivot:f64)->Result<Option<[f64;2]>>{
     let a=matrix[0]+shift;let d=matrix[2]+shift;let scale=a.abs().max(d.abs()).max(matrix[1].abs());if !scale.is_finite(){return Err("E_NUMERIC: actual friction shifted metric overflow".into());}if scale==0.{return Ok(None);}
     let aa=a/scale;let zz=matrix[1]/scale;let dd=d/scale;let determinant=aa*dd-zz*zz;
@@ -57,10 +145,13 @@ fn data<'a>(source:&'a Value,normal:&Value,dt:f64)->Result<(&'a[Value],f64,f64,f
     let alpha=compliance/(dt*dt);if coefficient<0.||compliance<0.||scale<=0.||multiplier_scale<=0.||!alpha.is_finite(){return Err("E_TYPE: actual friction coefficient/compliance/residual units".into());}
     Ok((expressions,coefficient,alpha,scale,multiplier_scale))
 }
-pub(super) fn project(source:&Value,normal:&Value,normal_multiplier:f64,old:[f64;2],state:expression::State<'_>,mass:&metric::Metric,dt:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Update>{
+pub(super) fn project(source:&Value,normal:&Value,normal_multiplier:f64,old:[f64;2],state:expression::State<'_>,start:expression::State<'_>,mass:&metric::Metric,dt:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Update>{
     let(expressions,coefficient,alpha,_,_)=data(source,normal,dt)?;basis(source,normal,state,program,b,c)?;let radius=coefficient*normal_multiplier;
     if radius<0.||!radius.is_finite()||old.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual Coulomb cone radius or retained multiplier".into());}
-    let (a,g0)=expression::position_gradient(&expressions[0],state,1./dt,program,b,c)?;let(z,g1)=expression::position_gradient(&expressions[1],state,1./dt,program,b,c)?;
+    let row=|i,b:&mut Budget|if uses_incremental_transport(source){
+        incremental_row(source,i,state,start,true,program,b,c)
+    }else{expression::position_gradient(&expressions[i],state,1./dt,program,b,c)};
+    let (a,g0)=row(0,b)?;let(z,g1)=row(1,b)?;
     let(w0,d0)=mass.direction(&g0,b,c)?;let(w1,d1)=mass.direction(&g1,b,c)?;let cross0=sparse_dot(&g0,&d1,b,c)?;let cross1=sparse_dot(&g1,&d0,b,c)?;
     // Both pairings are retained in a symmetric numerical metric; final KKT
     // residuals are re-evaluated from the actual corrected state below.
@@ -85,10 +176,13 @@ pub(super) fn project(source:&Value,normal:&Value,normal_multiplier:f64,old:[f64
     let delta=[next[0]-old[0],next[1]-old[1]];if delta.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual friction increment".into());}
     Ok(Update{gradients:[g0,g1],directions:[d0,d1],delta,multipliers:next})
 }
-pub(super) fn residual(source:&Value,normal:&Value,normal_multiplier:f64,multiplier:[f64;2],state:expression::State<'_>,dt:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Residual>{
+pub(super) fn residual(source:&Value,normal:&Value,normal_multiplier:f64,multiplier:[f64;2],state:expression::State<'_>,start:expression::State<'_>,dt:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Residual>{
     let(expressions,coefficient,alpha,scale,multiplier_scale)=data(source,normal,dt)?;let basis_residual=basis(source,normal,state,program,b,c)?;let radius=coefficient*normal_multiplier;let magnitude=norm(multiplier);
     if !radius.is_finite()||!magnitude.is_finite()||radius<0.{return Err("E_NUMERIC: actual friction verification extent".into());}
-    let actual=[expression::scalar(&expressions[0],state,program,b,c)?+alpha*multiplier[0],expression::scalar(&expressions[1],state,program,b,c)?+alpha*multiplier[1]];
+    let row=|i,b:&mut Budget|if uses_incremental_transport(source){
+        Ok(incremental_row(source,i,state,start,false,program,b,c)?.0)
+    }else{expression::scalar(&expressions[i],state,program,b,c)};
+    let actual=[row(0,b)?+alpha*multiplier[0],row(1,b)?+alpha*multiplier[1]];
     b.charge(32,c)?;let cone_violation=(magnitude-radius).max(0.)/multiplier_scale;
     let(stationarity,complementarity)=if radius==0.{(0.,0.)}else{
         let eta=if magnitude>0.{(-(actual[0]*(multiplier[0]/magnitude)+actual[1]*(multiplier[1]/magnitude))/magnitude).max(0.)}else{0.};
@@ -198,6 +292,7 @@ fn verify_bound_geometry(law:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)
 pub(super) fn fixed_affine_friction_frame<'a>(constraint:&'a Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<([&'a Value;2],f64,f64)>>{
     use super::interval::Range;
     let Some(law)=super::optional(constraint,"friction")else{return Ok(None);};
+    if uses_incremental_transport(law){return Ok(None);}
     if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?<0.
         ||law["unit"]!="m"||law["basis"]!="orthonormal-material-displacement"||real(&law["compliance"])?!=0.
         ||law.get("frame").is_none_or(|v|v.as_str().is_none_or(str::is_empty)&&v.as_object().is_none_or(serde_json::Map::is_empty)){
@@ -248,6 +343,7 @@ pub(super) struct MovingMaterialFrame<'a>{
 }
 pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingMaterialFrame<'a>>>{
     let Some(law)=super::optional(constraint,"friction")else{return Ok(None);};
+    if uses_incremental_transport(law){return Ok(None);}
     if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?<0.
         ||law["unit"]!="m"||law["basis"]!="orthonormal-material-displacement"||real(&law["compliance"])?!=0.
         ||law.get("frame").is_none_or(|v|v.as_str().is_none_or(str::is_empty)&&v.as_object().is_none_or(serde_json::Map::is_empty)){
@@ -368,6 +464,28 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
 #[cfg(test)]
 mod contact_geometry_rebinding{
     use super::*;
+    #[test]
+    fn rotating_prescribed_tangent_projects_the_actual_increment_and_its_endpoint_covector(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<22,1<<23);
+        let angle=json!({"op":"mul","args":[std::f64::consts::FRAC_PI_2,{"op":"time"}]});
+        let cos=json!({"op":"cos","args":[angle]});let sin=json!({"op":"sin","args":[angle]});
+        let source=json!({"frame":{"schema":"asterion.native-prescribed-incremental-friction-frame/1","id":"actual-moving-frame",
+            "transport":"project-actual-world-anchor-increment-into-prescribed-tangent"},
+            "basisVectors":[[cos,sin,0.],[{"op":"neg","args":[sin]},cos,0.]],
+            "relativeDisplacement":[{"op":"coordinate","index":0},{"op":"coordinate","index":1},0.25]});
+        let program=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":12});
+        let from=expression::State{coordinates:&[10.,2.],velocity:&[0.,1.],time:Some(0.)};
+        let to=expression::State{coordinates:&[10.,3.],velocity:&[0.,1.],time:Some(1.)};
+        let (x,dx)=incremental_row(&source,0,to,from,true,&program,&mut b,&c).unwrap();
+        let (y,dy)=incremental_row(&source,1,to,from,true,&program,&mut b,&c).unwrap();
+        assert!((x-1.).abs()<1e-12&&y.abs()<1e-12);
+        assert!(dx.iter().any(|&(axis,value)|axis==1&&(value-1.).abs()<1e-12));
+        assert!(dy.iter().any(|&(axis,value)|axis==0&&(value+1.).abs()<1e-12));
+        let stationary=expression::State{coordinates:&[10.,2.],velocity:&[0.,0.],time:Some(1.)};
+        assert_eq!(incremental_row(&source,0,stationary,from,false,&program,&mut b,&c).unwrap().0,0.);
+        assert_eq!(incremental_row(&source,1,stationary,from,false,&program,&mut b,&c).unwrap().0,0.);
+    }
+
     #[test]
     fn exact_anchor_terms_cannot_name_an_unrelated_triangle_or_change_its_gap(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
