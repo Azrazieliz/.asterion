@@ -453,15 +453,17 @@ pub(crate) fn decode_image(raw:&[u8],format:image::ImageFormat,maximum_frame:usi
 // PNG conditioning is a separate bounded scanline route. Unlike the
 // general frame decoder above it never allocates the decoded source canvas.
 // The requested window is expressed in EXIF-oriented source coordinates.
+#[path="owned_image_color.rs"]
+pub(crate) mod image_color;
 #[path="owned_png_conditioning.rs"]
 mod png_conditioning;
-pub(crate) use png_conditioning::{ImageByteSource,ProjectionGrid,decode_png_conditioning,decode_png_conditioning_source,decode_png_projection,decode_png_exact_tile};
+pub(crate) use png_conditioning::{ImageByteSource,ProjectionGrid,decode_png_conditioning,decode_png_conditioning_source,decode_png_projection,decode_png_managed_projection,decode_png_exact_tile,SliceSource};
 #[path="owned_jpeg_conditioning.rs"]
 mod jpeg_conditioning;
-pub(crate) use jpeg_conditioning::{decode_jpeg_conditioning,decode_jpeg_conditioning_source,decode_jpeg_projection,decode_jpeg_exact_tile};
+pub(crate) use jpeg_conditioning::{decode_jpeg_conditioning,decode_jpeg_conditioning_source,decode_jpeg_projection,decode_jpeg_managed_projection,decode_jpeg_exact_tile};
 #[path="owned_webp_conditioning.rs"]
 mod webp_conditioning;
-pub(crate) use webp_conditioning::{decode_webp_conditioning,decode_webp_conditioning_source,decode_webp_projection,decode_webp_exact_tile};
+pub(crate) use webp_conditioning::{decode_webp_conditioning,decode_webp_conditioning_source,decode_webp_projection,decode_webp_managed_projection,decode_webp_exact_tile};
 
 fn schedule_json(raw:&[u8],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use serde::Deserialize;
