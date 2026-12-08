@@ -12,6 +12,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_action_tasks.rs"]mod action_tasks;
 #[path="native_action_forms.rs"]mod action_forms;
 #[path="native_structural_correction.rs"]mod structural_correction;
+#[path="native_recognition_correction.rs"]mod recognition_correction;
 #[path="native_animation_interface.rs"]mod animation_interface;
 #[path="native_spatial_animation_interface.rs"]mod spatial_animation_interface;
 #[path="native_surface_interface.rs"]mod surface_interface;
@@ -945,6 +946,7 @@ impl NativeSession {
             "nativeResultCorrection"=>self.result_correction(&q,&mut b,cancel.clone()),
             "nativeStructuralCorrection"=>self.structural_correction(&q,&mut b,cancel.clone()),
             "nativeRetainedAnimationCorrection"=>self.retained_animation_correction(&q,&mut b,cancel.clone()),
+            "nativeRecognitionCorrection"=>self.recognition_correction(&q,&mut b,cancel.clone()),
             "nativeRetainedSpatialAnimationCorrection"=>self.retained_spatial_animation_correction(&q,&mut b,cancel.clone()),
             "nativeRetainedSurfaceCorrection"=>self.retained_surface_correction(&q,&mut b,cancel.clone()),
             "nativeAudioCorrection"=>self.retained_audio_correction(&q,&mut b,cancel.clone()),
