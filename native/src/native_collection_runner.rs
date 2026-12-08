@@ -497,15 +497,63 @@ impl NativeSession{
             "targetFile":actual,
             "independentlyAdmitted":true,"populationComplete":false});b.output(&response)?;response["budget"]=b.receipt();Ok(response)
     }
+    fn current_collection_census(&self,configuration:&Value,authority:&Value,journal:&mut Journal,run:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let id=operative::field(run,"id")?;let (source,_memory)=self.collection_taxonomy(configuration,None,false,b)?;
+        let revision=source.source.revision();
+        if let Some(retained)=journal.collection_census(id,b)?{
+            let body=verify(&retained,self.source.namespace(),"native-collection-census",&self.trust,b)?;
+            if body["revision"]==revision&&body["scope"]==run["scope"]&&body["frozenEntries"]==run["entries"]&&body["run"]==id{return Ok(body);}
+        }
+        let subset=!authority["approvedResearch"].is_null();
+        let (count,receipt)=if subset{
+            let count=authority["approvedResearch"]["identities"].as_array().ok_or("E_INTEGRITY: frozen approved subset")?.len()as u64;
+            (count,json!({"submission":authority["approvedResearch"]["submission"],"subset":true}))
+        }else{
+            // Use the actual K07-owned canonical enumeration operation, not
+            // a metadata count or the number of completed historical jobs.
+            let operation=Self::collection_profile_operation(&source,operative::field(&configuration["taxonomy"],"object")?,"taxonomy.collection-page",b)?;
+            let result=source.invoke_metered(&json!({"operation":operation,"revision":revision,"inputs":{"revision":revision,
+                "limit":1,"cursor":Value::Null},"seed":configuration["seed"]}),b,cancel.clone())?;
+            let page=&result["result"];
+            if page["revision"]!=revision||page["canonical_order"]!=true||page["entries"].as_array().is_none_or(|a|a.len()>1)||result["receipt"].is_null(){
+                return Err("E_INTEGRITY: actual current canonical census page".into());
+            }
+            let count=page["count"].as_u64().ok_or("E_INTEGRITY: current canonical population extent")?;
+            if (count==0)!=page["entries"].as_array().unwrap().is_empty(){return Err("E_INTEGRITY: census count differs from actual first entry".into());}
+            (count,result["receipt"].clone())
+        };
+        let body=json!({"schema":"asterion.native-collection-current-census/1","run":id,"scope":run["scope"],"revision":revision,
+            "taxonomyNamespace":configuration["taxonomy"]["namespace"],"frozenEntries":run["entries"],"currentEntries":count,
+            "approvedSubset":subset,"countMatches":run["entries"]==count,"actualCanonicalReceipt":receipt});
+        let signed=sign(self.signing.as_ref().ok_or("E_AUTHORITY: current collection census")?,"native-collection-census",&body,b)?;
+        journal.collection_bind_census(id,revision,&signed,b)?;Ok(body)
+    }
+
     pub(super) fn collection_sweep(&self,configuration:&Value,authority:&Value,journal:&mut Journal,run:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
-        let id=operative::field(run,"id")?;let(current,_memory)=self.collection_taxonomy(configuration,None,false,b)?;
-        let revision=current.source.revision().to_owned();drop(current);drop(_memory);
+        let id=operative::field(run,"id")?;
+        if run["enumerated"]!=true{return Err("E_INCOMPLETE: canonical enumeration must finish before population inspection".into());}
+        let census=self.current_collection_census(configuration,authority,journal,run,b,cancel)?;
+        let revision=operative::field(&census,"revision")?.to_owned();
+        if census["countMatches"]!=true{
+            let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"status":"maintenance-required",
+                "populationComplete":false,"approvedSubsetComplete":false,"census":census,
+                "reason":"The current canonical roster differs from the frozen enumeration. Open a new owner-authorized run at the current K07 revision; unchanged independently admitted Characters will be reused."});
+            b.output(&result)?;result["budget"]=b.receipt();return Ok(result);
+        }
         let mut run=journal.collection_sweep_start(id,&revision,b)?;
         let page=journal.collection_items(id,run["sweepAfter"].as_u64(),1,b)?;
         if let Some(item)=page["entries"].as_array().and_then(|entries|entries.first()){
             let observation=(||->Result<bool>{
             let(source,_memory)=self.collection_taxonomy(configuration,Some(&revision),false,b)?;
             let record=source.source.record("objects",operative::field(&item["source"],"object")?,b)?.ok_or("E_INCOMPLETE: final actual canonical association entry")?;
+            // Equal counts alone do not prove equal identity sets. Resolve
+            // every member in the exact current canonical index, including
+            // retired identities, and compare its construction facts.
+            let indexed=crate::canonical_catalog::query(&source.source.reader,&json!({"revision":revision,
+                "canonicalNamespace":"CH","mode":"get","canonicalId":item["identity"]}),&source.lease(),source.now,b)?;
+            let actual=indexed["entries"].as_array().filter(|a|a.len()==1).and_then(|a|a.first()).ok_or("E_INCOMPLETE: current canonical identity no longer indexed")?;
+            if actual["object"]!=item["source"]["object"]||record["type"]!="taxonomy:candidate"||record["payload"]!=source_entry(actual)?||
+                construction_facts(actual)?!=construction_facts(&item["source"])?{return Ok(false);}
             let verified=if item["status"]=="retired"{record["payload"]["lifecycle"]=="retired"&&record["payload"]["identity"]==item["identity"]}else if matches!(item["status"].as_str(),Some("associated"|"unchanged")){
                 let result=verify(&item["result"],self.source.namespace(),"native-collection-result",&self.trust,b)?;
                 let signed=journal.collection_target(operative::field(&configuration["taxonomy"],"namespace")?,operative::field(item,"identity")?,b)?.ok_or("E_INCOMPLETE: retained actual canonical target authority")?;
@@ -521,7 +569,7 @@ impl NativeSession{
             }else{false};Ok(verified)})();
             let(verified,reason)=match observation{Ok(value)=>(value,Value::Null),Err(error)if !stopped(error.as_ref())=>(false,json!(error.to_string())),Err(error)=>return Err(error)};
             let audit=sign(self.signing.as_ref().ok_or("E_AUTHORITY: actual collection inspection owner")?,"native-collection-sweep",&json!({"run":id,"identity":item["identity"],
-                "sourceDigest":item["sourceDigest"],"taxonomyRevision":revision,"verified":verified,"reason":reason,"canonicalTruthInvented":false}),b)?;
+                "sourceDigest":item["sourceDigest"],"taxonomyRevision":revision,"censusDigest":operative::digest("native-collection-current-census",&census)?,"verified":verified,"reason":reason,"canonicalTruthInvented":false}),b)?;
             run=journal.collection_sweep_item(id,&revision,item["ordinal"].as_u64().ok_or("E_INTEGRITY: final collection cursor")?,verified,&audit,b)?;
         }
         let entries=run["entries"].as_u64().ok_or("E_INTEGRITY: actual canonical enumeration extent")?;
@@ -532,6 +580,6 @@ impl NativeSession{
         b.check()?;let mut result=json!({"protocol":"asterion.native-collection/1","run":id,"status":if complete{"complete"}else{"incomplete"},"populationComplete":complete&&authority["approvedResearch"].is_null(),"approvedSubsetComplete":complete&&!authority["approvedResearch"].is_null(),
             "sweep":{"revision":revision,"after":run["sweepAfter"],"traversed":traversed,"current":current,"verified":verified,"expected":entries},"counts":journal.collection_counts(id,b)?,
             "scope":"actual current canonical associations and independently admitted mandatory Character completeness witnesses","empiricalReleaseVerified":false});
-        let _=cancel;b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+        result["census"]=census;result["maintenanceRequired"]=json!(traversed&&current&&!complete);b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }
 }
