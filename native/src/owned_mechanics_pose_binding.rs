@@ -72,7 +72,7 @@ pub(crate) fn verify(
     b.charge((bindings.len()as u64).checked_mul(64).ok_or("E_LIMIT: sampled state work")?,c)?;
     let q0=vector(&states[low]["coordinates"],bindings.len(),b)?;
     let q1=vector(&states[high]["coordinates"],bindings.len(),b)?;
-    let v0=vector(&states[low]["velocity"],bindings.len(),b)?;
+    let v0=vector(states[low].get("outgoingVelocity").unwrap_or(&states[low]["velocity"]),bindings.len(),b)?;
     let v1=vector(&states[high]["velocity"],bindings.len(),b)?;
     let path=Path{previous:&q0,previous_velocity:&v0,current:&q1,current_velocity:&v1,dt,cubic};
     let u=if time==a{Range::exact(0.)}else if time==z{Range::exact(1.)}else{
@@ -238,16 +238,31 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
             ||path["sourceClock"]["start"]!=times[index]||path["sourceClock"]["end"]!=times[index+1]{
             return Err("E_BINDING: actual solver and renderer segment clocks or interpolation differ".into());
         }
-        for (source,key,state) in [("startCoordinates","coordinates",index),("endCoordinates","coordinates",index+1),
-            ("startVelocity","velocity",index),("endVelocity","velocity",index+1)]{
-            if !match_vectors(&path[source],&states[state][key],b)?{
+        let source_impulse=&certified[index]["integration"]["initialContactImpact"];
+        if source_impulse!=&segment["contactImpulse"]{
+            return Err("E_BINDING: exact signed contact impulse cannot be lost by the retained solver interval".into());
+        }
+        let outgoing=states[index].get("outgoingVelocity");
+        if index>0{
+            if let Some(outgoing)=outgoing{
+                if timeline["periodic"]==true||source_impulse["state"]!="independently-observed-native-initial-normal-impulse"
+                    ||!same_rational(&source_impulse["originalClock"],&times[index])?
+                    ||!match_vectors(&source_impulse["actualPostImpactVelocity"],outgoing,b)?
+                    ||!match_vectors(&source_impulse["originalVelocity"],&states[index]["velocity"],b)?{
+                    return Err("E_BINDING: one-sided native derivatives do not match independently observed impact phase states".into());
+                }
+            }else if !source_impulse.is_null(){return Err("E_BINDING: no outgoing native sample for retained impact".into());}
+        }
+        for (source,actual) in [("startCoordinates",&states[index]["coordinates"]),("endCoordinates",&states[index+1]["coordinates"]),
+            ("startVelocity",outgoing.unwrap_or(&states[index]["velocity"])),("endVelocity",&states[index+1]["velocity"])]{
+            if !match_vectors(&path[source],actual,b)?{
                 return Err("E_BINDING: actual solver and renderer coordinate or derivative state differs".into());
             }
         }
         if !direct.is_empty(){
             let memory=b.live_bytes;
             let (q0,q1,v0,v1)=(vector(&states[index]["coordinates"],count,b)?,vector(&states[index+1]["coordinates"],count,b)?,
-                vector(&states[index]["velocity"],count,b)?,vector(&states[index+1]["velocity"],count,b)?);
+                vector(outgoing.unwrap_or(&states[index]["velocity"]),count,b)?,vector(&states[index+1]["velocity"],count,b)?);
             let actual=Path{previous:&q0,previous_velocity:&v0,current:&q1,current_velocity:&v1,dt,cubic:expected_kind=="cubic-hermite-coordinate"};
             let observation=observe_display_interval(&actual,&direct,b,c);
             drop((q0,q1,v0,v1));b.live_bytes=memory;
@@ -276,6 +291,34 @@ mod continuous_binding_tests{
         assert!(observe_display_interval(&bad,&[0],&mut b,&c).is_err());
         let good=Path{previous:&[0.],previous_velocity:&[2.],current:&[0.],current_velocity:&[-2.],dt:1.,cubic:true};
         assert!(observe_display_interval(&good,&[0],&mut b,&c).unwrap()>0.);
+    }
+
+    #[test]
+    fn interior_impact_replays_distinct_incoming_and_outgoing_tangents_on_the_same_material_knot(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<21);
+        let time=|n|json!({"numerator":n,"denominator":1});
+        let a=time(0);let m=time(1);let z=time(2);
+        let clock=|a:&Value,z:&Value|json!({"start":a,"end":z,"units":"s"});
+        let contact=json!({"state":"independently-observed-native-initial-normal-impulse","originalClock":m,
+            "originalVelocity":[-1.],"actualPostImpactVelocity":[0.5]});
+        let geometry=json!({"sourceBindings":[{"id":"native-world-axis"}]});
+        let mut timeline=json!({"times":[a,m,z],"duration":z,"periodic":false,"coordinatePath":{
+            "schema":"asterion.mechanical-coordinate-trajectory/1","bindings":geometry["sourceBindings"],"interpolation":"cubic-hermite",
+            "states":[{"coordinates":[2.],"velocity":[-1.]},{"coordinates":[1.],"velocity":[-1.],"outgoingVelocity":[0.5]},
+                {"coordinates":[1.5],"velocity":[0.5]}],
+            "segments":[{"startTime":0.,"dt":1.,"sourceClock":clock(&a,&m)},
+                {"startTime":1.,"dt":1.,"sourceClock":clock(&m,&z),"contactImpulse":contact}]}});
+        let frame=|start:f64,q0:f64,q1:f64,v0:f64,v1:f64,clock:Value,receipt:&Value|json!({
+            "integration":{"initialContactImpact":receipt},
+            "continuousVerification":{"schema":"asterion.mechanical-continuous-verification/1","coverageComplete":true,"state":"proved",
+                "geometry":{"schema":"asterion.mechanical-collision-verification/1","coverageComplete":true,"state":"proved","geometry":geometry},
+                "path":{"kind":"cubic-hermite-coordinate","parameter":[0.,1.],"startTime":start,"dt":1.,"sourceClock":clock,
+                    "startCoordinates":[q0],"endCoordinates":[q1],"startVelocity":[v0],"endVelocity":[v1]}}});
+        let solver=json!([frame(0.,2.,1.,-1.,-1.,clock(&a,&m),&Value::Null),
+            frame(1.,1.,1.5,0.5,0.5,clock(&m,&z),&contact)]);
+        assert_eq!(verify_continuous_binding(&timeline,&solver,&geometry,&mut b,&c).unwrap()["complete"],true);
+        timeline["coordinatePath"]["states"][1]["outgoingVelocity"]=json!([-1.]);
+        assert!(verify_continuous_binding(&timeline,&solver,&geometry,&mut b,&c).is_err());
     }
 
     #[test]

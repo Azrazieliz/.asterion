@@ -868,8 +868,8 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
 /// that every centre-sheet projection increases its finite separation.
 /// No endpoint sample can stand in for the positive-duration interval.
 fn separating_initial_envelope(first:&Triangle,second:&Triangle,sources:&[Value],path:&Path<'_>,time:f64,u:Range,
-    anchor:[[f64;3];2],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,f64,f64)>>{
-    let start=Range::exact(0.);
+    at_start:bool,anchor:[[f64;3];2],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,f64,f64)>>{
+    let start=Range::exact(if at_start{0.}else{1.});
     let one=vertices(first,sources,path,time,start,program,b,c)?;
     let two=vertices(second,sources,path,time,start,program,b,c)?;
     if one.iter().chain(&two).flatten().any(|v|!v.defined||v.low!=v.high){return Ok(None);}
@@ -901,7 +901,7 @@ fn separating_initial_envelope(first:&Triangle,second:&Triangle,sources:&[Value]
                 let a=rate(i,b)?;
                 for j in second.vertices{
                     let z=rate(j,b)?;
-                    let difference=a.sub(z);
+                    let difference=if at_start{a.sub(z)}else{z.sub(a)};
                     if !difference.defined||difference.low<=0.{admitted=false;}
                     else{lower=lower.min(difference.low);}
                 }
@@ -925,10 +925,14 @@ mod initial_separating_fixture{
         let anchors=[[0.5,0.25,0.25];2];
         let program=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":8});
         let path=Path{previous:&[1.],previous_velocity:&[1.],current:&[2.],current_velocity:&[1.],dt:1.,cubic:false};
-        let verified=separating_initial_envelope(&first,&second,&sources,&path,0.,Range::interval(0.,1.),anchors,&program,&mut b,&c).unwrap();
+        let verified=separating_initial_envelope(&first,&second,&sources,&path,0.,Range::interval(0.,1.),true,anchors,&program,&mut b,&c).unwrap();
         assert!(verified.is_some_and(|(axis,sign,lower)|axis==2&&sign>0.&&lower>0.));
         let path=Path{current:&[0.5],..path};
-        assert!(separating_initial_envelope(&first,&second,&sources,&path,0.,Range::interval(0.,1.),anchors,&program,&mut b,&c).unwrap().is_none());
+        assert!(separating_initial_envelope(&first,&second,&sources,&path,0.,Range::interval(0.,1.),true,anchors,&program,&mut b,&c).unwrap().is_none());
+        let approach=Path{previous:&[2.],previous_velocity:&[-1.],current:&[1.],current_velocity:&[-1.],dt:1.,cubic:false};
+        let verified=separating_initial_envelope(&first,&second,&sources,&approach,0.,Range::interval(0.,1.),false,anchors,&program,&mut b,&c).unwrap();
+        assert!(verified.is_some_and(|(axis,sign,lower)|axis==2&&sign>0.&&lower>0.));
+
     }
 }
 
@@ -956,7 +960,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -1208,7 +1212,13 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             if !zero_thickness&&segment.low==0.&&axis.is_none()&&moving.is_none()&&crossing.is_none()
                 &&collar_proof.is_none()&&!admitted_thick{
                 if let Some(anchor)=law.and_then(|law|law.anchor_rows){
-                    separating_impact_boundary=separating_initial_envelope(&triangles[first],&triangles[second],sources,path,time,u,anchor,program,b,c)?;
+                    separating_impact_boundary=separating_initial_envelope(&triangles[first],&triangles[second],sources,path,time,u,true,anchor,program,b,c)?;
+                }
+            }
+            if !zero_thickness&&segment.high==1.&&axis.is_none()&&moving.is_none()&&crossing.is_none()
+                &&collar_proof.is_none()&&!admitted_thick&&separating_impact_boundary.is_none(){
+                if let Some(anchor)=law.and_then(|law|law.anchor_rows){
+                    approaching_impact_boundary=separating_initial_envelope(&triangles[first],&triangles[second],sources,path,time,u,false,anchor,program,b,c)?;
                 }
             }
             if let Some(gap)=contact{
@@ -1274,7 +1284,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             ||harmonic_envelope.is_some_and(|(p,_)|p.relation==Ordering::Less)
             ||normalized_envelope.is_some_and(|(p,_,_)|p.relation==Ordering::Less)
             ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Less))||strict_moving_overlap.is_some();
-        let band_settled=thick_separated||admitted_thick||separating_impact_boundary.is_some()||thick_overlap||exact_envelope.is_some()||anchor_envelope.is_some()||harmonic_envelope.is_some()||normalized_envelope.is_some()
+        let band_settled=thick_separated||admitted_thick||separating_impact_boundary.is_some()||approaching_impact_boundary.is_some()||thick_overlap||exact_envelope.is_some()||anchor_envelope.is_some()||harmonic_envelope.is_some()||normalized_envelope.is_some()
             ||thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area);
         let admitted_edge=moving_edge.is_some()&&admitted_constraint.is_some();
         let admitted_point=isolated_point.is_some_and(|(i,j,_)|
@@ -1285,7 +1295,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
         let separated=axis.is_some()||moving.is_some()||topological.is_some()||thick_separated;
-        proved&=separated||admitted_patch||admitted_thick||separating_impact_boundary.is_some()||admitted_edge||anchored_edge.is_some()||admitted_point||interior_contact.is_some()||collar_proof.is_some();
+        proved&=separated||admitted_patch||admitted_thick||separating_impact_boundary.is_some()||approaching_impact_boundary.is_some()||admitted_edge||anchored_edge.is_some()||admitted_point||interior_contact.is_some()||collar_proof.is_some();
         penetration|=crossing.is_some()||thick_overlap;
         let witness=crossing.map(|(side,edge,bounds)|json!({
             "edgeOfTriangle":if side==0{first}else{second},"faceTriangle":if side==0{second}else{first},
@@ -1305,6 +1315,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}
                 else if collar_proof.is_some(){"proved-only-authorized-joined-thickness-collar"}
                 else if separating_impact_boundary.is_some(){"proved-admitted-exact-separating-initial-contact"}
+                else if approaching_impact_boundary.is_some(){"proved-admitted-exact-approaching-terminal-contact"}
                 else if admitted_patch{"proved-admitted-opposed-zero-thickness-contact"}
                 else if admitted_thick&&normalized_envelope.is_some_and(|(p,_,_)|p.margin.is_some()){
                     "proved-admitted-source-gap-nonpenetration-contact-possible"
@@ -1328,6 +1339,10 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "exactInitialContactThenSeparating":separating_impact_boundary.map(|(axis,sign,lower)|json!({
                 "worldAxis":axis,"positiveDirection":sign,"minimumSeparationRateMetresPerSecond":lower,
                 "admittedConstraint":admitted_constraint,"actualInitialMaterialAnchorsAtMinimum":true,
+                "sourceContinuousLoadProofSeparate":true})),
+            "exactTerminalContactAfterApproaching":approaching_impact_boundary.map(|(axis,sign,lower)|json!({
+                "worldAxis":axis,"positiveDirection":sign,"minimumApproachRateMetresPerSecond":lower,
+                "admittedConstraint":admitted_constraint,"actualTerminalMaterialAnchorsAtMinimum":true,
                 "sourceContinuousLoadProofSeparate":true})),
             "commonTranslationCancelled":common_translation,
             "commonAffineDeterminantBound":common_frame.map(|v|[v.low,v.high]),

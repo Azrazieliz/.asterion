@@ -104,6 +104,9 @@ fn anchor<'a>(value:&Value,geometry:&'a Value,policy:&Value,b:&mut Budget,c:&Ato
     Ok(Anchor{axes,weights:integers.map(|n|Range::exact(f64::from(n)).div(Range::exact(f64::from(denom))))})
 }
 
+fn outgoing_key(state:&Value)->&'static str{
+    if state.get("outgoingVelocity").is_some(){"outgoingVelocity"}else{"velocity"}
+}
 fn coordinate(state:&Value,key:&str,index:usize)->Result<Range>{
     let item=state[key].as_array().and_then(|v|v.get(index)).ok_or("E_BINDING: event anchor coordinate absent from retained state")?;
     Ok(Range::exact(real(item)?))
@@ -120,7 +123,7 @@ fn controls(anchor:&Anchor<'_>,left:&Value,right:&Value,dt:f64,cubic:bool)->Resu
                 Axis::World(index)=>{
                     let a=coordinate(left,"coordinates",index)?;let z=coordinate(right,"coordinates",index)?;
                     if cubic{
-                        [a,a.add(coordinate(left,"velocity",index)?.mul(dt_third)),
+                        [a,a.add(coordinate(left,outgoing_key(left),index)?.mul(dt_third)),
                            z.sub(coordinate(right,"velocity",index)?.mul(dt_third)),z]
                     }else{
                         let increment=z.sub(a).mul(third);
@@ -264,7 +267,7 @@ fn observe_transformed_segment(actor:&Anchor<'_>,other:&Anchor<'_>,left:&Value,r
             for item in source{b.charge(1,c)?;output.push(real(item)?);}
             Ok(output)
         };
-        let(a,z,av,zv)=(row(left,"coordinates",b)?,row(right,"coordinates",b)?,row(left,"velocity",b)?,row(right,"velocity",b)?);
+        let(a,z,av,zv)=(row(left,"coordinates",b)?,row(right,"coordinates",b)?,row(left,outgoing_key(left),b)?,row(right,"velocity",b)?);
         if a.len()!=z.len()||a.len()!=av.len()||a.len()!=zv.len(){return Err("E_BINDING: exact transformed anchor phase-space shape".into());}
         let path=Path{previous:&a,current:&z,previous_velocity:&av,current_velocity:&zv,dt,cubic};
         let(first,_)=actual_enclosure(actor,other,&path,time,Range::exact(0.),program,b,c)?;

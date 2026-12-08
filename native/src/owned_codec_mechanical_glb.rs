@@ -100,6 +100,9 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
         return Err(unsupported("the source duration must equal the final exported key"));
     }
     let states=row(&track["states"])?;
+    if states.iter().any(|state|state.get("outgoingVelocity").is_some()){
+        return Err(unsupported("one-sided interior impact tangents require their separately verified conventional cubic channels"));
+    }
     let segments=row(&track["segments"])?;
     let bindings=row(&track["bindings"])?;
     if states.len()!=source_times.len()||segments.len()!=states.len()-1||bindings.is_empty(){

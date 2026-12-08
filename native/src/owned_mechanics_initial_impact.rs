@@ -100,11 +100,15 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         let simultaneous=law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
         let momentum_tolerance=real(&law["maximumMomentumResidualNewtonSeconds"])?;
         let speed_tolerance=real(&law["maximumNormalSpeedResidualMetresPerSecond"])?;
+        let source_clock=super::cycle::rational(&inputs["clock"]["start"])?;
+        let time=real(&inputs["time"])?;
+        let enrolled=optional(inputs,"contactImpactBoundary");
         if !(single||simultaneous)||law.as_object().is_none_or(|v|v.len()!=if single{5}else{4})
-            ||momentum_tolerance<=0.||speed_tolerance<=0.
-            ||inputs["clock"]["units"]!="s"||super::cycle::rational(&inputs["clock"]["start"])?.numerator!=0||real(&inputs["time"])?!=0.
-            ||program["collision"]["allowBoundSurfaceContact"]!=true{
-            return Err("E_SCOPE: initial impact needs exact zero clock, bounded restitution and signed contact authority".into());
+            ||momentum_tolerance<=0.||speed_tolerance<=0.||source_clock.numerator<0
+            ||inputs["clock"]["units"]!="s"||time!=source_clock.numerator as f64/source_clock.denominator as f64
+            ||source_clock.numerator!=0&&(enrolled!=Some(&inputs["clock"]["start"])||inputs["trajectory"]["interpolation"]!="cubic-hermite")
+            ||enrolled.is_some_and(|v|v!=&inputs["clock"]["start"])||program["collision"]["allowBoundSurfaceContact"]!=true{
+            return Err("E_SCOPE: impact needs the actual signed solver boundary clock and actual native contact authority".into());
         }
         let length=position.len();
         if length==0||length!=velocity.len()||["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
@@ -115,7 +119,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             law["contacts"].as_array().filter(|v|(2..=8).contains(&v.len())).map(Vec::as_slice)
                 .ok_or("E_LIMIT: actual bounded simultaneous impact contact set")?
         };
-        let original=expression::State{coordinates:position,velocity,time:Some(0.)};
+        let original=expression::State{coordinates:position,velocity,time:Some(time)};
         let metric=Metric::parse(inputs,original,program,b,c)?;
         b.reserve(bytes(requests.len(),4096)?.checked_add(bytes(length,128)?).ok_or("E_LIMIT: actual initial impact proof state")?)?;
         let mut verified=Vec::new();let mut ids=std::collections::BTreeSet::new();let mut pairs=std::collections::BTreeSet::new();
@@ -170,8 +174,8 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         let position_at=|i|position.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual independent impact coordinates".into());
         let before_at=|i|velocity.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual pre-impact speed".into());
         let after_at=|i|after.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual post-impact speed".into());
-        let before_phase=interval::State{coordinate:&position_at,velocity:&before_at,time:Some(exact(0.))};
-        let after_phase=interval::State{coordinate:&position_at,velocity:&after_at,time:Some(exact(0.))};
+        let before_phase=interval::State{coordinate:&position_at,velocity:&before_at,time:Some(exact(time))};
+        let after_phase=interval::State{coordinate:&position_at,velocity:&after_at,time:Some(exact(time))};
         let mut observations=Vec::new();let mut dissipated=exact(0.);let mut closing_proved=false;
         for (row,&lambda) in verified.iter().zip(&impulses){
             let (_,approach)=interval::evaluate_with_rate(row.equation,&before_phase,&|_|Ok(exact(0.)),program,b,c)?;

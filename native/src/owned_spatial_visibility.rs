@@ -298,7 +298,7 @@ pub(super) fn observe(scope:&Scope<'_>,geometry:&Value,times:&[Value],states:&[V
                 (Some(sampled(&times[step])?),Some(sampled(&times[step+1])?))
             }else{(None,None)};
             let (a,z,av,zv)=(load(&states[step],"coordinates",b)?,load(&states[step+1],"coordinates",b)?,
-                load(&states[step],"velocity",b)?,load(&states[step+1],"velocity",b)?);
+                load(&states[step],super::outgoing_key(&states[step]),b)?,load(&states[step+1],"velocity",b)?);
             if a.len()!=z.len()||a.len()!=av.len()||a.len()!=zv.len(){return Err("E_BINDING: actual visibility phase space".into());}
             let path=Path{previous:&a,current:&z,previous_velocity:&av,current_velocity:&zv,dt,cubic};
             let mut work=Vec::new();work.try_reserve_exact(depth as usize+2)?;work.push((0.,1.,0u32));

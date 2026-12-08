@@ -96,6 +96,7 @@ def mechanical_schema(limits):
         object_schema({"schema":{"const":"asterion.native-initial-frictionless-impact-manifold/1"},
                        "contacts":arr(object_schema(impact_contact),8,2),**impact_admission}),
     ]}
+    step["properties"]["boundaryContactImpact"]=schema["properties"]["initialContactImpact"]
     return schema
 
 
@@ -197,8 +198,10 @@ def realization_functions(namespace,plan,entries):
             compare("eq",length(get(motion,"/forceUnits")),var("extent"))),const(True),"actual-native-mechanical-state-extent")),
         ("last_time",fold(get(motion,"/steps"),"step",const({"numerator":0,"denominator":1}),require(and_(
             compare("gt",get(var("step"),"/time"),var("acc")),compare("eq",length(get(var("step"),"/forces")),var("extent"))),get(var("step"),"/time"),"strict-complete-native-step-clock"))),
-        ("one_shot_impact",require(branch(compare("ne",get(motion,"/initialContactImpact",None),const(None)),
-            compare("eq",get(motion,"/periodic"),const(False)),const(True)),const(True),"initial-contact-impulse-cannot-enter-periodic-shooting")),
+        ("one_shot_impact",require(branch(compare("eq",get(motion,"/periodic"),const(True)),
+            and_(compare("eq",get(motion,"/initialContactImpact",None),const(None)),
+                all_(get(motion,"/steps"),"entry",compare("eq",get(var("entry"),"/boundaryContactImpact",None),const(None)))),
+            const(True)),const(True),"one-shot-contact-impulses-cannot-enter-periodic-shooting")),
         ("complete_clock",require(and_(compare("le",var("last_time"),get(motion,"/duration")),compare("ge",var("last_time"),get(motion,"/duration"))),const(True),"mechanical-steps-cover-actual-duration")),
         ("pending",require(compare("eq",length(get(motion,"/unresolved")),const(0)),const(True),"unresolved-motion-equations-require-correction")),
         ("metric_authority",require(compare("ne",compare("eq",get(motion,"/massMatrix",None),const(None)),compare("eq",get(motion,"/inverseMass",None),const(None))),const(True),"one-actual-kinetic-metric-authority")),
@@ -215,6 +218,10 @@ def realization_functions(namespace,plan,entries):
     time=get(step,"/time")
     delta={"op":"rational","value":time,"offset":{"op":"rational","value":var("previous_time"),"scale":const(-1)},"float":True}
     functions["motion.step-definition"] = function(["motion","step","previous_time","sources","receiver"],bind([
+        ("entryImpact",branch(compare("eq",get(var("previous_time"),"/numerator"),const(0)),get(motion,"/initialContactImpact",None),const(None))),
+        ("explicitImpact",get(step,"/boundaryContactImpact",None)),
+        ("scheduledImpact",require(or_(compare("eq",var("entryImpact"),const(None)),compare("eq",var("explicitImpact"),const(None))),
+            branch(compare("eq",var("explicitImpact"),const(None)),var("entryImpact"),var("explicitImpact")),"one-signed-momentum-jump-per-actual-boundary")),
         ("controls",call("motion.controls",motion,var("sources"),var("receiver"),var("previous_time"),time)),
         ("lowered",call("motion.lower",motion,time,var("controls"))),
         ("constraints",call("motion.constraints",motion,var("lowered"))),
@@ -231,7 +238,7 @@ def realization_functions(namespace,plan,entries):
             record(forceExpressions=var("force_expressions"),constraints=const([])),
             call("motion.combine-fields",motion,var("receiver"),var("controls"),var("force_expressions")))),
     ],record(time={"op":"rational","value":var("previous_time"),"float":True},dt=delta,damping=get(step,"/damping"),forces=get(step,"/forces"),
-        initialContactImpact=branch(compare("eq",get(var("previous_time"),"/numerator"),const(0)),get(motion,"/initialContactImpact",None),const(None)),
+        initialContactImpact=var("scheduledImpact"),contactImpactBoundary=branch(compare("ne",var("explicitImpact"),const(None)),var("previous_time"),const(None)),
         forceExpressions=get(var("fields"),"/forceExpressions"),potentialExpression=var("potential"),coordinateUnits=map_(get(motion,"/bindings"),"binding",get(binding,"/unit")),
         inverseMass=get(motion,"/inverseMass"),massMatrix=var("metric"),stateScale=get(motion,"/stateScale"),forceScale=get(motion,"/forceScale"),
         forceUnits=get(motion,"/forceUnits"),
@@ -278,12 +285,20 @@ def realization_functions(namespace,plan,entries):
     source_impact=get(var("solved"),"/frames/0/integration/initialContactImpact",None)
     actual_initial=branch(compare("eq",source_impact,const(None)),get(var("solved"),"/initial"),
         merge(get(var("solved"),"/initial"),record(velocity=get(source_impact,"/actualPostImpactVelocity"))))
-    states=concat(array(actual_initial),map_(get(var("solved"),"/frames"),"frame",get(var("frame"),"/state")))
+    frames=get(var("solved"),"/frames")
+    outgoing=bind([("next",integer("add",var("i"),const(1))),
+        ("original",get(at(frames,var("i")),"/state")),
+        ("impulse",branch(compare("lt",var("next"),length(frames)),
+            get(at(frames,var("next")),"/integration/initialContactImpact",None),const(None)))],
+        branch(compare("eq",var("impulse"),const(None)),var("original"),
+            merge(var("original"),record(outgoingVelocity=get(var("impulse"),"/actualPostImpactVelocity")))))
+    states=concat(array(actual_initial),map_(range_(length(frames)),"i",outgoing))
     functions["motion.timeline"] = function(["scene","motion","solved","sources","materials"],bind([("states",states),("timeline",merge(record(
         duration=get(motion,"/duration"),times=concat(array(const({"numerator":0,"denominator":1})),map_(get(motion,"/steps"),"step",get(var("step"),"/time"))),
         units=const({"position":"m","time":"s","rotation":"unit-quaternion-xyzw"}),timeUnit=const("s"),encoding=const("rational"),channels=const([]),cloth=const([]),periodic=get(motion,"/periodic"),
         coordinatePath=record(schema=const("asterion.mechanical-coordinate-trajectory/1"),interpolation=get(motion,"/trajectory/interpolation"),bindings=get(motion,"/bindings"),states=var("states"),
-            segments=map_(get(var("solved"),"/frames"),"frame",record(startTime=get(var("frame"),"/integration/startTime"),dt=get(var("frame"),"/integration/dt"),sourceClock=get(var("frame"),"/integration/sourceClock")))),
+            segments=map_(get(var("solved"),"/frames"),"frame",record(startTime=get(var("frame"),"/integration/startTime"),dt=get(var("frame"),"/integration/dt"),
+                sourceClock=get(var("frame"),"/integration/sourceClock"),contactImpulse=get(var("frame"),"/integration/initialContactImpact",None)))),
         sourcePins=var("sources"),closure=get(var("solved"),"/solution"),duplicateEndpointFrame=const(False),initialContactImpact=source_impact,
         physicalModelValidity=const("requires-independent-evidence"),appearanceClosure=const("requires-independent-verification")),
         branch(compare("eq",var("materials"),const(None)),const({}),record(materialChannels=var("materials"))))),

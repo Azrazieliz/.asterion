@@ -2310,9 +2310,13 @@ continuation. No other branch is merged or changed.
   the following interval. A bounded simultaneous frictionless opening
   contact set now shares its inverse-mass influence matrix and complementarity
   solve and independently validates actual post-impact normal rates,
-  aggregate momentum and material-relative work. Mid-clip, frictional and
-  more general discontinuities remain open; the one-shot operation is
-  not enrolled as a repeating periodic solver step.
+  aggregate momentum and material-relative work. Explicit middle-of-clip
+  Hermite solver knots can now retain both velocities of a signed impulse:
+  exact approaching and separating finite-envelope cells, native cubic
+  raster, and signed spatial events all use the correct one-sided state.
+  The conventional alternate abstains until its actual two separate
+  tangents are verified. Automatic collision-time insertion, frictional
+  discontinuities and periodic impact behavior remain open.
 
 ## Open entry points
 

@@ -81,7 +81,7 @@ pub(super) fn observe(scope:&Value,request:&Value,geometry:&Value,times:&[Value]
             };
             let (time,dt)=clock_projection(&times[i],&times[i+1])?;
             let (first,last,first_velocity,last_velocity)=(load(&states[i],"coordinates",b)?,load(&states[i+1],"coordinates",b)?,
-                load(&states[i],"velocity",b)?,load(&states[i+1],"velocity",b)?);
+                load(&states[i],super::outgoing_key(&states[i]),b)?,load(&states[i+1],"velocity",b)?);
             if first.len()!=last.len()||first.len()!=first_velocity.len()||first.len()!=last_velocity.len(){
                 return Err("E_BINDING: the actual oriented-face path has incompatible state rows".into());
             }

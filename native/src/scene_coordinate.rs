@@ -8,7 +8,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[derive(Clone,Copy)]struct AxisLift{axis:usize,coordinate:usize,maximum:f64}
 #[derive(Clone,Copy)]struct LogFactor{indices:[Option<usize>;3],radius:f64}
 #[derive(Clone)]pub(super) struct Track{
-    coordinates:Vec<Vec<f64>>,velocities:Vec<Vec<f64>>,dt:Vec<f64>,times:Vec<f64>,cubic:bool,
+    coordinates:Vec<Vec<f64>>,velocities:Vec<Vec<f64>>,outgoing:Vec<Option<Vec<f64>>>,dt:Vec<f64>,times:Vec<f64>,cubic:bool,
     joints:Vec<JointBinding>,log_joints:BTreeMap<usize,[Option<usize>;3]>,lift_joints:BTreeMap<usize,AxisLift>,chain_joints:BTreeMap<usize,[LogFactor;2]>,surfaces:BTreeMap<(usize,usize),Vec<[usize;3]>>,dimension:usize,
 }
 fn real(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: actual retained mechanical scalar".into())}
@@ -66,6 +66,32 @@ impl Track{
             velocities.push(columns.pop().ok_or("E_INVARIANT: retained velocity column")?);coordinates.push(columns.pop().ok_or("E_INVARIANT: retained coordinate column")?);
         }
         let segments=value["segments"].as_array().filter(|v|v.len()+1==states.len()).ok_or("E_SHAPE: one actual numerical mapping per source interval")?;
+        let mut outgoing=Vec::new();outgoing.try_reserve_exact(segments.len())?;
+        for (i,segment) in segments.iter().enumerate(){
+            admit(48)?;let impact=&segment["contactImpulse"];
+            let changed=states[i].get("outgoingVelocity");
+            if let Some(raw)=changed{
+                if i==0||impact["state"]!="independently-observed-native-initial-normal-impulse"
+                    ||impact["originalClock"]!=segment["sourceClock"]["start"]||impact["originalVelocity"]!=states[i]["velocity"]
+                    ||raw!=&impact["actualPostImpactVelocity"]{
+                    return Err("E_BINDING: one-sided native tangent requires its actual retained impact and original phase state".into());
+                }
+                let row=raw.as_array().filter(|v|v.len()==dimension).ok_or("E_SHAPE: actual native one-sided phase tangent")?;
+                reserve(bytes,dimension.checked_mul(8).ok_or("E_LIMIT: actual one-sided native tangent")?,limit)?;
+                let mut acquired=Vec::new();acquired.try_reserve_exact(dimension)?;
+                for v in row{admit(16)?;acquired.push(v.as_f64().filter(|n|n.is_finite()).ok_or("E_TYPE: finite retained outgoing tangent")?);}
+                outgoing.push(Some(acquired));
+            }else{
+                if i>0&&!impact.is_null()||i==0&&!impact.is_null()&&impact["actualPostImpactVelocity"]!=states[i]["velocity"]{
+                    return Err("E_BINDING: native track cannot hide an authored impulse from the outgoing tangent".into());
+                }
+                outgoing.push(None);
+            }
+        }
+        if states.last().is_some_and(|state|state.get("outgoingVelocity").is_some()){
+            return Err("E_BINDING: terminal state cannot have an unused outgoing tangent".into());
+        }
+
         reserve(bytes,segments.len().checked_mul(8).and_then(|v|v.checked_add(times.len().checked_mul(8)?)).ok_or("E_LIMIT: coordinate clock admission")?,limit)?;
         let exact=exact_times.as_array().filter(|v|v.len()==times.len()).ok_or("E_CLOCK: exact coordinate source clock")?;let mut dt=Vec::new();dt.try_reserve_exact(segments.len())?;
         for(index,segment)in segments.iter().enumerate(){admit(128)?;let step=real(&segment["dt"])?;
@@ -148,15 +174,16 @@ impl Track{
         }
         if surfaces.values().any(|rows|rows.iter().flatten().any(|value|*value==usize::MAX)){return Err("E_INCOMPLETE: final world surface requires its complete actual vertex/axis correspondence".into());}
         admit(times.len()as u64)?;
-        Ok(Self{coordinates,velocities,dt,times:times.to_vec(),cubic,joints,log_joints,lift_joints,chain_joints,surfaces,dimension})
+        Ok(Self{coordinates,velocities,outgoing,dt,times:times.to_vec(),cubic,joints,log_joints,lift_joints,chain_joints,surfaces,dimension})
     }
     pub fn sample(&self,time:f64,c:&AtomicBool)->Result<Vec<f64>>{
         check(c)?;let lower=self.times.partition_point(|t|*t<=time).saturating_sub(1).min(self.times.len()-1);let upper=(lower+1).min(self.times.len()-1);
         let mut result=Vec::new();result.try_reserve_exact(self.dimension)?;
         if lower==upper{result.extend_from_slice(&self.coordinates[lower]);return Ok(result);}
         let u=((time-self.times[lower])/(self.times[upper]-self.times[lower])).clamp(0.,1.);let u2=u*u;let u3=u2*u;
+        let start_velocity=self.outgoing[lower].as_ref().unwrap_or(&self.velocities[lower]);
         for index in 0..self.dimension{if index%4096==0{check(c)?;}let a=self.coordinates[lower][index];let z=self.coordinates[upper][index];let value=if self.cubic{
-                (2.*u3-3.*u2+1.)*a+(u3-2.*u2+u)*self.dt[lower]*self.velocities[lower][index]
+                (2.*u3-3.*u2+1.)*a+(u3-2.*u2+u)*self.dt[lower]*start_velocity[index]
                     +(3.*u2-2.*u3)*z+(u3-u2)*self.dt[lower]*self.velocities[upper][index]
             }else{(1.-u)*a+u*z};if !value.is_finite(){return Err("E_MATERIALIZATION: retained mechanical path overflow".into());}result.push(value);
         }Ok(result)
@@ -197,7 +224,7 @@ impl Track{
     pub fn surface(&self,node:usize,primitive:usize)->Option<&[[usize;3]]>{self.surfaces.get(&(node,primitive)).map(Vec::as_slice)}
     pub fn scratch_bytes(&self)->Result<usize>{self.dimension.checked_mul(8).ok_or_else(||"E_LIMIT: actual coordinate frame workspace".into())}
     pub fn resident(&self,retained:&mut RetainedScene)->Result<()>{
-        retained.vec(&self.coordinates)?;for row in &self.coordinates{retained.vec(row)?;}retained.vec(&self.velocities)?;for row in &self.velocities{retained.vec(row)?;}
+        retained.vec(&self.coordinates)?;for row in &self.coordinates{retained.vec(row)?;}retained.vec(&self.velocities)?;for row in &self.velocities{retained.vec(row)?;}retained.vec(&self.outgoing)?;for row in self.outgoing.iter().flatten(){retained.vec(row)?;}
         retained.vec(&self.dt)?;retained.vec(&self.times)?;retained.vec(&self.joints)?;
         retained.add((self.log_joints.len()as u64).checked_add(self.lift_joints.len()as u64)
             .and_then(|v|v.checked_mul(192)).ok_or("E_LIMIT: actual native rotation map retention")?)?;
