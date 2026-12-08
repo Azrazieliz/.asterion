@@ -1197,6 +1197,15 @@ fn prepare(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:u64,budge
     let result=json!({"interpretations":interpretations,"complete":true,"contextId":context_id,"revision":q["revision"]});budget.output(&result)?;Ok(result)
 }
 
+fn recognition_term<'a>(taxonomy:&'a Value,id:&str)->Result<&'a str>{
+    let term=named(&taxonomy["terms"],id).ok_or("E_RELATION: recognition term is not in this K07 revision")?;
+    let family=operative::field(term,"family")?;
+    if named(&taxonomy["families"],family).is_none_or(|record|record["scope"]!="subject")||term["lifecycle"]=="retired"{
+        return Err("E_SCOPE: Character recognition postings require an active subject taxonomy term".into());
+    }
+    Ok(family)
+}
+
 pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:u64,budget:&mut Budget<'_>)->Result<Value>{
     if q["mode"]=="conversationSchema"{return conversation_schema(reader,q,lease,now,budget);}
     if q["mode"]=="prepare"{return prepare(reader,q,lease,now,budget);}
@@ -1212,7 +1221,11 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     let memory=budget.limits.memory_bytes;let maximum=usize::try_from(budget.limits.work.saturating_sub(budget.work))?;let cancel=budget.cancellation();let held=Cell::new(0u64);
     let store=reader.checked(|reference|{budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
         memory.checked_sub(held.get()).map(|n|n/4).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: canonical query memory".into())},cancel);
-    reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/4)?,cancel)?;
+    // For this point/range query, verify each candidate against the signed
+    // object tree below. A full population sweep would defeat the index.
+    if q["mode"]!="recognition-postings"{
+        reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/4)?,cancel)?;
+    }
     let objects=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};let hash=objects.get(&store,&root.key())?.ok_or("E_INTEGRITY: canonical K07 profile")?;
     let chunk=store.get(hash)?;if chunk.kind!=ChunkKind::OBJECT{return Err("E_INTEGRITY: canonical K07 root kind".into());}
     let profile=projection(&cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/8)?)?)?;
@@ -1266,6 +1279,41 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
                     push(hash,row)?;
                 }
             },
+            "recognition-postings"=>{
+                if code!="CH"{return Err("E_SCOPE: recognition postings address canonical Character identities".into());}
+                let term=operative::field(q,"term")?;let family=recognition_term(taxonomy,term)?;
+                let limit=q["limit"].as_u64().filter(|n|(1..=MAX_PAGE as u64).contains(n)).ok_or("E_LIMIT: recognition posting page")? as usize;
+                let mut start=key(family,term);start.push(0);
+                let mut end=start.clone();*end.last_mut().ok_or("E_INTERNAL: recognition posting range")?=1;
+                let plan=operative::digest("k01-recognition-postings-page/v1",&json!({"revision":revision,"term":term,
+                    "root":catalog.incoming.root.map(|h|h.to_string()),"lease":lease.fingerprint()?}))?;
+                let cursor=q.get("cursor").filter(|c|!c.is_null()).map(|c|->Result<RangeCursor>{
+                    if c["revision"]!=revision||c["query"]!=plan{return Err("E_STALE: recognition posting continuation".into());}
+                    let after=operative::field(c,"after")?.as_bytes();
+                    if after.len()>8192||after<=start.as_slice()||after>=end.as_slice(){
+                        return Err("E_SCOPE: recognition posting continuation left its term".into());
+                    }
+                    Ok(RangeCursor{root:catalog.incoming.root,after:after.to_vec(),end_exclusive:Some(end.clone())})
+                }).transpose()?;
+                let role=format!("$attribute:{family}");
+                let page=catalog.incoming.range(&store,&start,Some(&end),cursor.as_ref(),limit,maximum,cancel)?;
+                for(_,posting)in page.entries{
+                    let posting=raw_json(&store,posting)?;
+                    if posting["role"]!=role{continue;}
+                    let identity:Reference=serde_json::from_value(posting["source"].clone())?;
+                    if identity.canonical_namespace!="CH"{return Err("E_INTEGRITY: recognition posting has a non-Character owner".into());}
+                    let(hash,row)=catalog.entry(&store,&identity)?.ok_or("E_INTEGRITY: unbound Character posting")?;
+                    let p=&row["payload"];let attribute=&p["attributes"][family];
+                    if !active(&row)||p["character"].is_null()||attribute["status"]!="known"{continue;}
+                    if !attribute["values"].as_array().is_some_and(|values|values.iter().any(|value|value==term)){
+                        return Err("E_INTEGRITY: Character posting disagrees with the signed candidate".into());
+                    }
+                    push(hash,row)?;
+                }
+                if let Some(cursor)=page.next{
+                    next=json!({"revision":revision,"query":plan,"after":std::str::from_utf8(&cursor.after)?});
+                }
+            },
             "page"=>{
                 let limit=q["limit"].as_u64().filter(|n|(1..=MAX_PAGE as u64).contains(n)).ok_or("E_LIMIT: canonical page length")? as usize;
                 let start=key(code,"");let mut end=start.clone();*end.last_mut().ok_or("E_INTERNAL")?=1;
@@ -1290,8 +1338,13 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
         else if entries.is_empty(){state="not-found";}
     }
     drop(store);
-    let result=json!({"namespace":namespace.to_string(),"revision":revision,"state":state,"entries":entries,"next":next,"complete":next.is_null(),
-        "count":count,"canonicalAuthority":"pinned-signed-K07","ownerWrite":false});budget.output(&result)?;Ok(result)
+    let mut result=json!({"namespace":namespace.to_string(),"revision":revision,"state":state,"entries":entries,"next":next,"complete":next.is_null(),
+        "count":count,"canonicalAuthority":"pinned-signed-K07","ownerWrite":false});
+    if mode=="recognition-postings"{
+        result["scope"]=json!("positive-character-support-only");result["count"]=json!(result["entries"].as_array().map_or(0,Vec::len));
+        result["missingKnowledgeDoesNotEliminate"]=json!(true);result["requiresCharacterGraphComparison"]=json!(true);
+    }
+    budget.output(&result)?;Ok(result)
 }
 
 #[cfg(test)]
@@ -1385,4 +1438,13 @@ mod tests{
         assert_eq!(added["canonicalId"],"CH000008");
         assert_eq!(root["payload"]["data"]["taxonomy"]["candidateObjects"]["count"],3);
     }
+    #[test]fn recognition_terms_exclude_image_and_retired_attributes(){
+        let taxonomy=json!({"families":{"HC":{"scope":"subject"},"EX":{"scope":"image"}},
+            "terms":{"HC001":{"family":"HC"},"HC002":{"family":"HC","lifecycle":"retired"},"EX001":{"family":"EX"}}});
+        assert_eq!(recognition_term(&taxonomy,"HC001").unwrap(),"HC");
+        assert!(recognition_term(&taxonomy,"HC002").is_err());
+        assert!(recognition_term(&taxonomy,"EX001").is_err());
+        assert!(recognition_term(&taxonomy,"HC999").is_err());
+    }
+
 }
