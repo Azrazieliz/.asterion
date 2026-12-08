@@ -429,26 +429,38 @@ pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     let mut previous=first.clone();let mut previous_velocity=velocity_at_start.clone();
     let mut start_slope=None;
 
+    b.reserve(bytes(dimension,112)?.checked_add(4096).ok_or("E_LIMIT: shared liquid verifier header")?)?;
+    let shared_geometry=super::copy(&input["collisionGeometry"],b,c)?;
+    let mut settings=json!({"trajectory":{"interpolation":"linear"},"constraints":[],"coordinateUnits":vec!["m";dimension]});
+    settings["collisionGeometry"]=shared_geometry;
     let mut frames=Vec::new();
     for (i,frame) in source.iter().enumerate(){
         let (time,dt)=cycle::clock_projection(&times[i],&times[i+1])?;
-        let end=coordinates(&frame["targets"],b)?;
-        b.reserve(bytes(dimension,128)?.checked_add(4096).ok_or("E_LIMIT: independently posed liquid workset")?)?;
-        let velocity=end.iter().zip(&previous).map(|(a,z)|(a-z)/dt).collect::<Vec<_>>();
-        if velocity.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual liquid free-surface rates".into());}
+        let clock=json!({"start":times[i],"end":times[i+1],"units":"s"});
+        settings["time"]=json!(time);settings["dt"]=json!(dt);settings["clock"]=clock;
+        let (end,velocity,row)=b.with_live_scope(|b|->Result<_>{
+            let end=coordinates(&frame["targets"],b)?;
+            b.reserve(bytes(dimension,64)?.checked_add(4096).ok_or("E_LIMIT: independently posed liquid workset")?)?;
+            let velocity=end.iter().zip(&previous).map(|(a,z)|(a-z)/dt).collect::<Vec<_>>();
+            if velocity.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual liquid free-surface rates".into());}
+            // The observer borrows the actual shared geometry. No other
+            // mechanical state can replace the real path arguments.
+            let continuous=b.with_live_scope(|b|super::continuous::verify_basis(
+                program,&settings,&previous,&previous_velocity,&end,&velocity,b,c))?;
+            let retained=super::held(&continuous,b,c)?;b.reserve(retained)?;
+            if continuous["state"]!="proved"||continuous["geometry"]["coverageComplete"]!=true{
+                return Err("E_UNIDENTIFIED: actual liquid height movement failed the independent native swept-shell gate".into());
+            }
+            b.reserve(bytes(dimension,128)?.checked_add(3072).ok_or("E_LIMIT: actual native liquid motion frame")?)?;
+            let mut row=json!({"state":{"coordinates":end,"velocity":velocity},"converged":true,
+                "integration":{"method":"conserved-shallow-liquid-channel","startTime":time,"dt":dt,"sourceClock":settings["clock"],
+                    "initialContactImpact":null}});
+            row["continuousVerification"]=continuous;
+            Ok((end,velocity,row))
+        })?;
+        let retained=super::held(&row,b,c)?;b.reserve(retained)?;
         if i==0{b.reserve(bytes(dimension,8)?)?;start_slope=Some(velocity.clone());}
-        let geometry=super::copy(&input["collisionGeometry"],b,c)?;
-        let settings=json!({"state":{"coordinates":previous,"velocity":previous_velocity},
-            "trajectory":{"interpolation":"linear"},"constraints":[],"time":time,"dt":dt,"coordinateUnits":vec!["m";dimension],
-            "clock":{"start":times[i],"end":times[i+1],"units":"s"},"collisionGeometry":geometry});
-        let continuous=super::continuous::verify_basis(program,&settings,&previous,&previous_velocity,&end,&velocity,b,c)?;
-        if continuous["state"]!="proved"||continuous["geometry"]["coverageComplete"]!=true{
-            return Err("E_UNIDENTIFIED: actual liquid height movement failed the independent native swept-shell gate".into());
-        }
-        b.reserve(bytes(dimension,256)?.checked_add(4096).ok_or("E_LIMIT: actual native liquid motion frames")?)?;
-        frames.push(json!({"state":{"coordinates":end,"velocity":velocity},"converged":true,"continuousVerification":continuous,
-            "integration":{"method":"conserved-shallow-liquid-channel","startTime":time,"dt":dt,"sourceClock":settings["clock"],
-                "initialContactImpact":null}}));
+        frames.push(row);
         previous=end;previous_velocity=velocity;
     }
     let terminal=frames.last().ok_or("E_INTEGRITY: completed liquid animation")?;

@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:17 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `b39d58686112c2f555fa7e9780435eef534a4c2e`.
+this update: `aee049eb8b50ac509f05a57a199d8b7509c3d7a2`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -2999,3 +2999,10 @@ also refuses an authored generalized force, damping, fixed coordinate,
 metric field or impact that its separate fluid solver cannot apply;
 previously some of those channels could be ignored. This does not
 qualify general interaction or resume inside an ongoing fluid pass.
+
+Liquid posing now retains one shared immutable verifier scene across the
+actual source clock. Exact per-window times and real path arguments still
+drive an independent full swept check for each window. The discarded
+observer workspace is released before the retained frame certificate is
+re-admitted; work and peak usage are never refunded. No journal for the
+interior of a liquid integration pass is claimed.
