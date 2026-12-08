@@ -298,3 +298,62 @@ fn signed_local_delivery_rolls_forward_only_after_its_exact_common_decision()->R
     assert!(recovery.recover(&authority)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn revoked_writer_cannot_turn_an_existing_prepare_into_a_first_commit()->Result<()>{
+    let root=tempfile::tempdir()?;
+    let owner=fixture(&root.path().join("owner.asterion"),107)?;
+    let coordinator=fixture(&root.path().join("coordinator.asterion"),108)?;
+    let path=root.path().join("journal");let journal=Journal::open(&path)?;
+    let mut authority=admission(&[&owner,&coordinator],&coordinator);
+    journal.initialize(BTreeMap::from([(owner.namespace.to_string(),owner.old.to_string())]),|_|Ok(()))?;
+    let parent=journal.current()?;
+    let p=proposal("writer-revoked-after-prepare",parent.clone(),&owner,&[&owner],&coordinator)?;
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+    let digest=journal.prepare(&p,&authority,&mut b)?;
+    authority.trust.revoked.insert(owner.key.verifying_key().to_bytes());
+    let commit=decision(&p,&digest,&coordinator,Decision::Commit)?;
+    authority.verify_decision(&commit,&mut b)?; // the independent coordinator remains trusted
+    assert!(journal.decide_bounded(&commit,&authority,&mut b).is_err());
+    assert_eq!(journal.current()?,parent);
+    assert!(!path.join("decision-writer-revoked-after-prepare.json").exists());
+    let abort=decision(&p,&digest,&coordinator,Decision::Abort)?;
+    assert_eq!(journal.decide(&abort,&authority)?,parent);
+    Ok(())
+}
+
+#[test]
+fn rollback_requires_new_signed_revision_with_current_parent_and_retained_lineage()->Result<()>{
+    let root=tempfile::tempdir()?;let file=fixture(&root.path().join("rollback.asterion"),109)?;
+    let authority=admission(&[&file],&file);let namespace=file.namespace.to_string();
+    let journal=Journal::open(root.path().join("journal"))?;
+    journal.initialize(BTreeMap::from([(namespace.clone(),file.new.to_string())]),|_|Ok(()))?;
+    let parent=journal.current()?;
+    let resign=|p:&mut Proposal|->Result<()>{
+        let mut body=serde_json::to_value(&p)?;body.as_object_mut().ok_or("proposal object")?.remove("authority");
+        p.authority=json!({"grants":[{"namespace":namespace,"proof":proof(&file.key,"transaction-proposal",&body)?}]});Ok(())
+    };
+    let mut p=proposal("guarded-rollback",parent.clone(),&file,&[],&file)?;
+    p.heads.insert(namespace.clone(),file.old.to_string());resign(&mut p)?;
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+    assert!(journal.prepare(&p,&authority,&mut b).unwrap_err().to_string().contains("exact published head"));
+    assert_eq!(journal.current()?,parent);
+    let old=Reader::open_revision(&file.path,ReadLimits::default(),file.old,|m|file.trust.authorize(m))?;
+    let current=Reader::open_revision(&file.path,ReadLimits::default(),file.new,|m|file.trust.authorize(m))?;
+    let mut manifest=current.manifest().manifest.clone();
+    manifest.parents=vec![file.new,file.old];
+    manifest.semantic_roots=old.manifest().manifest.semantic_roots.clone();
+    let mut writer=Writer::append(&file.path,ReadLimits::default(),file.new,|m|file.trust.authorize(m))?;
+    let signed=SignedManifest::sign(manifest,AuthorityScope::publication(file.namespace,0),&file.key)?;
+    let rollback=signed.manifest.digest()?;
+    writer.commit(signed,|m|file.trust.authorize(m),&cancel)?;drop(writer);
+    p.heads.insert(namespace.clone(),rollback.to_string());resign(&mut p)?;
+    let vote=journal.prepare(&p,&authority,&mut b)?;
+    let vector=journal.decide(&decision(&p,&vote,&file,Decision::Commit)?,&authority)?;
+    assert_ne!(rollback,file.old);assert_ne!(rollback,file.new);
+    assert_eq!(vector.heads[&namespace],rollback.to_string());
+    let recovered_content=Reader::open_revision(&file.path,ReadLimits::default(),rollback,|m|file.trust.authorize(m))?;
+    assert_eq!(recovered_content.manifest().manifest.semantic_roots,old.manifest().manifest.semantic_roots);
+    assert_eq!(recovered_content.manifest().manifest.parents,vec![file.new,file.old]);
+    Ok(())
+}

@@ -308,6 +308,16 @@ impl Journal {
             digest("prepared-proposal",&value)
         })
     }
+    /// Recheck authority at the last reversible edge. Earlier prepare pins
+    /// establish what was voted on, not permission to promote newly revoked
+    /// owners/evaluators or unavailable bytes. Never rerun this admission to
+    /// invalidate an already durable local participant decision.
+    fn admit_first_commit(p:&Proposal,a:&dyn Admission,b:&mut Budget<'_>)->Result<()>{
+        a.authorize(p,b)?;
+        for(namespace,revision)in &p.heads{a.verify_closure(namespace,revision,&p.retention_roots,b)?;}
+        let witnesses=a.witness_state(p,b)?;
+        contracts::require_all(&p.obligations,&witnesses,b)
+    }
     pub fn decide(&self,receipt:&DecisionReceipt,a:&dyn Admission)->Result<HeadVector> {
         let cancel=AtomicBool::new(false);self.decide_bounded(receipt,a,&mut Budget::new(Limits::default(),&cancel))
     }
@@ -319,8 +329,14 @@ impl Journal {
             Self::require_decision_matches(&raw,id,receipt)?;
             if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
             let p:Proposal=serde_json::from_value(raw)?;
+            let decision=self.root.join(format!("decision-{id}.json"));
+            if !decision.try_exists()?{
+                let common=self.root.join(format!("coordinator-{id}.json"));
+                if common.try_exists()?{a.verify_common_delivery(&read_json_bounded(&common,64<<20,b)?,receipt,b)?;}
+                if receipt.decision==Decision::Commit{Self::admit_first_commit(&p,a,b)?;}
+            }
             b.check()?;
-            durable_new(&self.root.join(format!("decision-{id}.json")),&serde_json::to_value(receipt)?)?;
+            durable_new(&decision,&serde_json::to_value(receipt)?)?;
             self.finish_unlocked(&p,receipt,b)
         })
     }
@@ -393,6 +409,10 @@ impl Journal {
                     if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
                     let recorded=read_json_bounded(&common,64<<20,b)?;
                     a.verify_common_delivery(&recorded,&receipt,b)?;
+                    if receipt.decision==Decision::Commit{
+                        let proposal:Proposal=serde_json::from_value(raw.clone())?;
+                        Self::admit_first_commit(&proposal,a,b)?;
+                    }
                     b.check()?;
                     durable_new(&decision,&raw_receipt)?;
                     receipt

@@ -39,3 +39,7 @@ Historical reopening no longer retains the previous manifest and locator while d
 ## ASRC-010: parser, JNI and C ABI reply lifetimes
 
 Request parsing, copy/flatten work and output transfer share one request ceiling. JNI checks string extent and heap copies before converting a request. C and JNI responses retain their host memory charge through Java copying or exact ast_free, including refusal to release on a mismatched free. Source fixtures were authored, not run. Numeric frame and raw range surfaces are tracked separately.
+
+## ASRC-011: revocation and newly signed rollback lineage
+
+The first durable commit rechecks live owner authority, closure, independently granted witnesses and obligations. Historical content may be restored only as a newly signed child of the current head; an older signed file is not itself a rollback decision. Future fault fixtures cover owner revocation while coordinator trust remains and old versus newly signed rollback.

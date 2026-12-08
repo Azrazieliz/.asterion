@@ -317,7 +317,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "deedada6d900fa4b0af72ab5f4331ddf457b1f13",
+    "sourceCheckpointParent": "23c3f3a84deaab5e63cd473f23e4359229c6d173",
+    "rollbackLineage": "Revalidate live owner authority before the first durable decision; rollback needs a new signed child.",
     "ffiJsonLifetime": "JSON admission, dispatch and reply transfer share bounded work and live ABI memory.",
     "nativeHistoryOverlap": "History and branch opens share actual locator, manifest and read allowances.",
     "authenticatedLocalDelivery": "Recover exact signed participant delivery only after authenticating the common decision.",

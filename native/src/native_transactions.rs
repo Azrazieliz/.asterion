@@ -152,6 +152,14 @@ impl Admission for PackageAdmission{
             // semantic footprint must also include every changed record so
             // impact and reconciliation cannot be bypassed by omission.
             let previous=p.parent.heads.get(namespace).map(|revision|self.reader(namespace,revision,b)).transpose()?;
+            if let Some(previous)=&previous{
+                let manifest=&target.manifest().manifest;
+                let old=&previous.manifest().manifest;
+                if manifest.genesis!=old.genesis||manifest.profile!=old.profile||
+                    (target.revision()!=previous.revision()&&!manifest.parents.contains(&previous.revision())){
+                    return Err("E_CONFLICT: candidate must be a newly signed extension of the exact published head; rollback cannot repoint to historical bytes".into());
+                }
+            }
             for table in ["objects","assertions","relations","mechanisms"]{
                 BudgetRead::new(&target,b).admit(table)?;if let Some(previous)=&previous{BudgetRead::new(previous,b).admit(table)?;}
                 for(reader,other)in [(previous.as_ref(),Some(&target)),(Some(&target),previous.as_ref())]{
