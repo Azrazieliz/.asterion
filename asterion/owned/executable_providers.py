@@ -360,8 +360,10 @@ class ExecutableNativeConstructor:
                                 "layout":"animation-window","windowFrames":extent[0],"height":extent[1],"width":extent[2],
                                 "latentShape":profile["latent_shape"],"codecFactor":factor,**window_policy},
                                 "kernel":"media.encode","max_input_bytes":maximum_input,
-                                "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation","nativeWindow"],
-                                    nullable=["nativeTail","anchor","overlapObservation"])})
+                                "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation","nativeWindow","correctionObservation"],
+                                    nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])})
+                            native_entries["animation_latent_decode"]=codec(prefix+"reopen-planar-window-latent","json",kernel="media.decode",
+                                maximumBytes=math.prod(profile["latent_shape"])*32+512)
                             native_entries["export_animation_windows"]=codec(prefix+"complete-stream-planar-animation","apng",layout="animation-frames",
                                 maximumFrames=window_policy["maximumFrames"],maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
                                 maximumFramePixels=extent[1]*extent[2])

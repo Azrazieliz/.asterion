@@ -686,6 +686,17 @@ continuation. No other branch is merged or changed.
   compares an unresolved world translation enclosure against the proven
   reference cell, without weakening independent boundary requirements.
 
+- E04 now accepts nonphysical Motion-bound long planar target corrections
+  against a signed prior window chain. The actual solver journals affected
+  kinematic targets and checks exact cut derivatives and unselected regions.
+  Each native window reopens its authenticated latent byte extent and
+  independently reproduces the signed prior sample digest before comparing
+  new protected pixels bit-for-bit. The original exporter still observes
+  clocks/overlap. Older windows without exact native digest and byte-range
+  receipts, appearance-only long edits, and force-bearing scoped targets are
+  separately unsupported. See `asterion/owned/animation_continuation_native.py`
+  and `native/src/owned_animation_windows.rs`; future fault fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -696,8 +707,8 @@ continuation. No other branch is merged or changed.
 - K01 / ASRC-012: automatic semantic regions and hidden textured/material
   completion beyond isolated charts/patches and silhouette envelopes; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
-- E03/E04: arbitrary scoped topology replacement and dynamic and long Motion-bound
-  planar kinematic correction, independent standalone long-loop synthesis, within-stage force-based planar
+- E03/E04: arbitrary scoped topology replacement, force-bearing planar targeted correction,
+  long appearance-only correction, independent standalone long-loop synthesis, within-stage force-based planar
   recovery, and checkpointing within individual generated spatial candidates
   or individual periodic verification intervals remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04

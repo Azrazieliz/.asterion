@@ -447,15 +447,17 @@ def _coupled_functions(functions, define, call, policy):
     define("merge-targets", ["prior", "updates"], L([
         ("keys",Map(V("updates"),target_key(V("item"))))],
         Concat(Filter(V("prior"),Q("eq",Q("in",target_key(V("item")),V("keys")),C(False))),V("updates"))))
+    define("correction-targets", ["artwork", "sampled", "controls", "edit", "priorControls"], L([
+        ("newTargets", call("admit-targets", V("artwork"), V("sampled"), V("controls"), V("edit"))),
+        ("priorTargets",call("admit-targets", V("artwork"), V("sampled"), V("priorControls"),
+            R(firstFrame=C(0),lastFrameExclusive=G(V("sampled"),"/frameCount")))),
+    ],call("merge-targets",V("priorTargets"),V("newTargets"))))
     define("solve", ["artwork", "sampled"], call("solve-with-targets", V("artwork"), V("sampled"), C([]), C(None), C([])))
     define("solve-with-targets", ["artwork", "sampled", "controls", "edit", "priorControls"], L([
         ("physical", Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
             Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))),
         ("physicalScope", Require(Q("eq", Len(V("physical")), C(0)), C(True), "state-dependent-artwork-fields-require-the-actual-coupled-mechanical-path")),
-        ("newTargets", call("admit-targets", V("artwork"), V("sampled"), V("controls"), V("edit"))),
-        ("priorTargets",call("admit-targets", V("artwork"), V("sampled"), V("priorControls"),
-            R(firstFrame=C(0),lastFrameExclusive=G(V("sampled"),"/frameCount")))),
-        ("targets",call("merge-targets",V("priorTargets"),V("newTargets"))),
+        ("targets",call("correction-targets", V("artwork"), V("sampled"),V("controls"),V("edit"),V("priorControls"))),
         ("frames", Map(Range(C(0), Len(G(V("sampled"), "/times"))), call("frame-with-targets", V("artwork"), G(V("sampled"), "/fields"),
             V("sampleIndex"), V("targets")), "sampleIndex")),
     ],call("finish-frames",V("sampled"),V("frames"),V("targets"))))

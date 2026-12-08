@@ -1,7 +1,7 @@
 """Exact frame/region composition against an authorized earlier native E04 result."""
 from __future__ import annotations
 
-from ..knowledge_providers import At, Both, C, Call, Either, Filter, G, L, Len, Map, Q, R, Range, Require, T, V, Z
+from ..knowledge_providers import At, Both, C, Call, Concat, Either, Fold, Filter, G, L, Len, Map, Q, R, Range, Require, T, V, Z
 from .construction_native import and_
 from .production_native import length, scoped_request
 from .resolver_native import at, bind, compare, const, function, get, record, require, var
@@ -39,17 +39,30 @@ def animation_correction_functions(namespace, plan):
     # An explicit correction can only make the old protected scope narrower.
     # No write to the source object is needed; query uses the exact admitted
     # source namespace/revision/lease and the canonical pointer for this type.
-    read = bind([
-        ("schema", require(compare("eq", get(edit, "/schema"), const("asterion.animation-correction/1")), const(True),
-            "typed-native-animation-correction")),
-        ("handle", get(edit, "/source")),
-        ("scope", require(and_(compare("eq", get(handle, "/namespace"), const(namespace)),
-            compare("ne", get(handle, "/revision"), const("self"))), const(True), "exact-producing-namespace-and-revision")),
-        ("query", {"op": "native.query", "request": scoped_request(handle, operation=const("get"), kind=const("objects"),
-            id=get(handle, "/object"), pointer=const("/payload/animationSourceState"))}),
-    ],get(at(require(and_(get(var("query"), "/complete"),
-        compare("eq", length(get(var("query"), "/records")), const(1))), get(var("query"), "/records"),
-        "complete-pinned-animation-state"), const(0)), "/value"))
+    def read_at(pointer, contract):
+        return bind([
+            ("schema", require(compare("eq", get(edit, "/schema"), const("asterion.animation-correction/1")), const(True),
+                "typed-native-animation-correction")),
+            ("handle", get(edit, "/source")),
+            ("scope", require(and_(compare("eq", get(handle, "/namespace"), const(namespace)),
+                compare("ne", get(handle, "/revision"), const("self"))), const(True), "exact-producing-namespace-and-revision")),
+            ("query", {"op": "native.query", "request": scoped_request(handle, operation=const("get"), kind=const("objects"),
+                id=get(handle, "/object"), pointer=const(pointer))}),
+        ],get(at(require(and_(get(var("query"), "/complete"),
+            compare("eq", length(get(var("query"), "/records")), const(1))), get(var("query"), "/records"),
+            contract), const(0)), "/value"))
+
+    motion = V("motion")
+    authority = R(artwork=G(motion,"/artwork"),sourceSha256=V("digest"),
+        motionPins=Map(G(motion,"/sources"),G(V("item"),"/pin")),
+        times=G(motion,"/sampled/times"),fields=G(motion,"/sampled/fields"))
+    motion_boundary = R(
+        authority={"op":"digest","domain":"owned-planar-correction-motion-authority/v1","value":authority},
+        pointRegions=Fold(Map(G(motion,"/artwork/regions"),
+            Map(G(V("region"),"/points"),G(V("region"),"/id")),"region"),C([]),Concat(V("acc"),V("item"))),
+        frames=Map(G(motion,"/solved/frames"),R(points=G(V("pose"),"/points"),velocity=G(V("pose"),"/velocity"),
+            constraintDigest={"op":"digest","domain":"owned-planar-correction-motion-constraints/v1",
+                "value":G(V("pose"),"/constraints",C([]))}),"pose"))
     parsed = bind([
         ("handle",get(edit,"/source")),
         ("extent", require(and_(
@@ -75,5 +88,7 @@ def animation_correction_functions(namespace, plan):
         boundaryQuality=const("not-empirically-qualified")),
         editable=get(var("spliced"),"/editable")))
     return {"animation.correct": function(["proposed", "durations", "edit", "currentEditable", "protection", "motion", "boundary", "prior"], parsed),
-        "animation.source-state": function(["edit"],read),
+        "animation.source-state": function(["edit"],read_at("/payload/animationSourceState","complete-pinned-animation-state")),
+        "animation.source-motion": function(["edit"],read_at("/payload/motionConstruction","complete-pinned-animation-motion")),
+        "animation.motion-boundary": function(["motion","digest"],motion_boundary),
         "animation.check-kinematic": function(["boundary","old","edit"],boundary_check)}

@@ -1,6 +1,7 @@
 //! Bounded E04 learned frame-window commit, using the authenticated task spool.
 use crate::{operative::{tasks::TaskReadBinding,Budget},Result};
 use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
 
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: exact animation window count")?)?)}
 fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: actual finite animation window sample".into())}
@@ -51,6 +52,65 @@ fn owned_latent<'a>(program:&Value,media:&'a Value,origin_frame:usize,frames:usi
     Ok(Some(Latent{shape,values,origin_frame,factor}))
 }
 
+fn sample_hash(width:usize,height:usize,channels:usize,offset:usize,append:usize)->Result<Sha256>{
+    let mut digest=Sha256::new();
+    digest.update(b"asterion:planar-window-samples:b64:v1\0");
+    for extent in [width,height,channels,offset,append]{digest.update(u64::try_from(extent)?.to_le_bytes());}
+    Ok(digest)
+}
+
+// Verify the actual earlier rendered values against their revision-pinned
+// digest, then compare every exact appended sample. Leading overlap is not
+// republished and has its separate continuous window-boundary observation.
+fn verify_correction(input:&Value,proposal:&[Value],channels:usize,frames:usize,width:usize,height:usize,
+    offset:usize,skip:usize,append:usize,b:&mut Budget<'_>)->Result<Value>{
+    let correction=&input["correction"];
+    if correction.is_null(){return Ok(Value::Null);}
+    let previous=&correction["priorProposal"];
+    if previous["shape"]!=json!([1,channels,frames,height,width]){
+        return Err("E_TYPE: exact earlier native planar tensor extent".into());
+    }
+    let old=previous["values"].as_array().filter(|v|v.len()==proposal.len())
+        .ok_or("E_TYPE: complete earlier native planar tensor")?;
+    let plane=product(&[width,height])?;
+    let region=&correction["region"];
+    if region["shape"]!=json!([height,width]){return Err("E_TYPE: exact planar correction pixel domain".into());}
+    let region=region["values"].as_array().filter(|v|v.len()==plane).ok_or("E_TYPE: complete correction region")?;
+    let editable=correction["editable"].as_array().filter(|v|v.len()==plane).ok_or("E_TYPE: complete correction permissions")?;
+    let first=count(&correction["firstFrame"])?;let last=count(&correction["lastFrameExclusive"])?;
+    if first>=last||last>count(&input["totalFrames"])?||count(&correction["windowFirstFrame"])?!=offset
+        ||count(&correction["windowFrameCount"])?!=append{
+        return Err("E_SCOPE: exact correction time and native parent window extent".into());
+    }
+    let mut evidence=sample_hash(width,height,channels,offset,append)?;
+    let mut changed=0usize;
+    let mut protected_change=false;
+    for ch in 0..channels{for local in 0..append{
+        let absolute=offset+local;
+        let inside=absolute>=first&&absolute<last;
+        let start=(ch*frames+skip+local)*plane;
+        for px in 0..plane{
+            if px%4096==0{b.charge(u64::try_from((plane-px).min(4096))?*32,0)?;}
+            let permitted=editable[px].as_bool().ok_or("E_TYPE: boolean correction permission")?;
+            let active=region[px].as_bool().ok_or("E_TYPE: boolean correction region")?;
+            let earlier=finite(&old[start+px])?.to_bits();
+            let current=finite(&proposal[start+px])?.to_bits();
+            evidence.update(earlier.to_le_bytes());
+            if earlier!=current{
+                if !inside||!permitted||!active{protected_change=true;}
+                changed=changed.checked_add(1).ok_or("E_LIMIT: actual planar correction sample count")?;
+            }
+        }
+    }}
+    let digest=format!("{:x}",evidence.finalize());
+    if correction["priorSampleDigest"].as_str()!=Some(digest.as_str()){
+        return Err("E_INTEGRITY: rerender does not reproduce the signed prior native window".into());
+    }
+    if protected_change{return Err("E_SCOPE: correction alters protected or out-of-scope native samples".into());}
+    Ok(json!({"priorSampleDigest":digest,"changedSignedUnitSamples":changed,"firstFrame":offset,
+        "frameCount":append,"offScopeNativeSamples":"exact-binary64-match"}))
+}
+
 fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usize,height:usize,
     offset:usize,skip:usize,append:usize,latent:Option<&Latent<'_>>,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     use std::io::Write;
@@ -59,41 +119,59 @@ fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usi
     let mut writer=binding.output_writer(namespace,revision,b)?;
     write!(&mut buffer,"{{\"schema\":\"asterion.native-animation-window-state/1\",\"firstFrame\":{offset},\"shape\":[1,{channels},{append},{height},{width}],\"values\":[")?;
     let mut previous=false;
+    let mut flushed=0u64;
+    let mut evidence=sample_hash(width,height,channels,offset,append)?;
     for k in 0..channels{
         let start=(k*frames+skip)*plane;let end=start+append*plane;
         for batch in proposal[start..end].chunks(4096){
             b.charge(u64::try_from(batch.len())?*24,0)?;
             for value in batch{
-                finite(value)?;
+                evidence.update(finite(value)?.to_bits().to_le_bytes());
                 if previous{buffer.push(b',');}else{previous=true;}
                 serde_json::to_writer(&mut buffer,value)?;
-                if buffer.len()>=65536{writer.write(&buffer,b)?;buffer.clear();}
+                if buffer.len()>=65536{
+                    writer.write(&buffer,b)?;
+                    flushed=flushed.checked_add(u64::try_from(buffer.len())?).ok_or("E_LIMIT: native window byte address")?;
+                    buffer.clear();
+                }
             }
         }
     }
     buffer.push(b']');
+    let mut latent_range=None;
     if let Some(latent)=latent{
         let [one,channels,time,height,width]=latent.shape;
         let origin=latent.origin_frame;
         let factor=latent.factor;
-        write!(&mut buffer,",\"productionLatent\":{{\"schema\":\"asterion.animation-window-latent/1\",\"originFrame\":{origin},\"codecFactor\":{factor},\"shape\":[{one},{channels},{time},{height},{width}],\"values\":[")?;
+        buffer.extend_from_slice(b",\"productionLatent\":");
+        writer.write(&buffer,b)?;
+        flushed=flushed.checked_add(u64::try_from(buffer.len())?).ok_or("E_LIMIT: native latent byte start")?;
+        buffer.clear();
+        let start=flushed;
+        write!(&mut buffer,"{{\"schema\":\"asterion.animation-window-latent/1\",\"originFrame\":{origin},\"codecFactor\":{factor},\"shape\":[{one},{channels},{time},{height},{width}],\"values\":[")?;
         for (i,batch) in latent.values.chunks(4096).enumerate(){
             b.charge(u64::try_from(batch.len())?.checked_mul(24).ok_or("E_LIMIT: temporal latent serialization work")?,0)?;
             for(j,value)in batch.iter().enumerate(){
                 if i!=0||j!=0{buffer.push(b',');}
                 serde_json::to_writer(&mut buffer,value)?;
-                if buffer.len()>=65536{writer.write(&buffer,b)?;buffer.clear();}
+                if buffer.len()>=65536{
+                    writer.write(&buffer,b)?;
+                    flushed=flushed.checked_add(u64::try_from(buffer.len())?).ok_or("E_LIMIT: native latent byte address")?;
+                    buffer.clear();
+                }
             }
         }
         buffer.extend_from_slice(b"]}");
+        let end=flushed.checked_add(u64::try_from(buffer.len())?).ok_or("E_LIMIT: native latent byte end")?;
+        latent_range=Some([start,end]);
     }
     buffer.push(b'}');
     writer.write(&buffer,b)?;
     let reference=writer.finish(b)?;
     Ok(json!({"firstFrame":offset,"frameCount":append,"bytes":reference,"sha256":reference["sha256"],
-       "mime":"application/json","role":"native-animation-window",
+       "mime":"application/json","role":"native-animation-window","sampleDigest":format!("{:x}",evidence.finalize()),
        "latentClock":latent.map(|state|json!({"originFrame":state.origin_frame,"codecFactor":state.factor,
-            "shape":state.shape,"nativeLatentRetained":true}))}))
+            "shape":state.shape,"nativeLatentRetained":true,"byteRange":latent_range}))}))
 }
 
 pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
@@ -124,6 +202,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         (overlap,json!({"rms":rms,"maximum":max,"samples":prior.len(),"policy":"compare-actual-overlap; never-blend-to-hide-disagreement"}))
     };
     let append=(frames-skip).min(total-offset);
+    let correction=verify_correction(input,proposal,channels,frames,width,height,offset,skip,append,b)?;
     let next=offset+append;
     let latent=owned_latent(program,input,offset-skip,frames,b)?;
     let retain_count=if next==total{0}else{product(&[channels,overlap,plane])?};
@@ -182,7 +261,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         }
         let mut record=json!({"shape":[1,channels,height,width],"values":null});record["values"]=Value::Array(values);record
     };
-    let mut output=json!({"nextIndex":next,"nativeTail":null,"anchor":null,"retained":null,"overlapObservation":checked,"nativeWindow":native_window});
+    let mut output=json!({"nextIndex":next,"nativeTail":null,"anchor":null,"retained":null,"overlapObservation":checked,"nativeWindow":native_window,"correctionObservation":correction});
     output["nativeTail"]=tail;output["anchor"]=anchor;output["retained"]=Value::Array(retained);
     Ok(output)
     })();
@@ -194,6 +273,36 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn correction_preserves_protected_pixels_global_time_and_exact_parent_floats(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&cancel);
+        // A three-frame local window represents global positions [2,3,4].
+        // Frame 2 is the overlapping input; frames 3 and 4 are published.
+        let prior=[0.1_f64,0.2,0.3,0.4,0.5,0.6];
+        let mut digest=sample_hash(2,1,1,3,2).unwrap();
+        for n in &prior[2..]{digest.update(n.to_bits().to_le_bytes());}
+        let mut input=json!({"totalFrames":5,"correction":{
+            "firstFrame":3,"lastFrameExclusive":4,"region":{"shape":[1,2],"values":[true,true]},"editable":[true,false],
+            "windowFirstFrame":3,"windowFrameCount":2,"priorSampleDigest":format!("{:x}",digest.finalize()),
+            "priorProposal":{"shape":[1,1,3,1,2],"values":prior}}});
+        let mut values=prior.map(|n|json!(n));
+        values[2]=json!(0.7);
+        let admitted=verify_correction(&input,&values,1,3,2,1,3,1,2,&mut b).unwrap();
+        assert_eq!(admitted["changedSignedUnitSamples"],1);
+        values[3]=json!(0.8);
+        assert!(verify_correction(&input,&values,1,3,2,1,3,1,2,&mut b).unwrap_err().to_string().contains("protected"));
+        values[3]=json!(0.4);
+        values[4]=json!(0.00000000001);
+        assert!(verify_correction(&input,&values,1,3,2,1,3,1,2,&mut b).unwrap_err().to_string().contains("out-of-scope"));
+        values[4]=json!(0.5);
+        // A difference far below conventional 8-bit playback quantization
+        // still invalidates the signed native antecedent.
+        input["correction"]["priorProposal"]["values"][4]=json!(0.500000000001);
+        assert!(verify_correction(&input,&values,1,3,2,1,3,1,2,&mut b).unwrap_err().to_string().contains("signed prior"));
+    }
+
     #[test]
     fn overlap_matches_each_channel_at_the_real_shared_clock_not_the_last_frame(){
         let cancel=AtomicBool::new(false);
