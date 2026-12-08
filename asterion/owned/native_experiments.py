@@ -598,7 +598,7 @@ class NativeExperimentSession:
             reader.unchanged_source()
             return result
 
-    def closure_variant_observation(self, role, name, omitted):
+    def closure_variant_observation(self, role, name, omitted, *, execution_role=None):
         """Read a separately allocated physical variant of the exact signed file.
 
         The independent owner prepares the deletion copy in the later test
@@ -619,6 +619,12 @@ class NativeExperimentSession:
         variant_path = file.closure_variants[name].resolve(strict=True)
         if variant_path.samefile(original_path):
             fail("invalid_experiment", "Closure omission copy aliases the live file")
+        if execution_role is not None and (execution_role not in self.files or execution_role == role
+                or not variant_path.samefile(self.paths[execution_role])
+                or self.revisions[execution_role] != self.revisions[role]
+                or self.files[execution_role].namespace != file.namespace
+                or self.files[execution_role].profile != file.profile):
+            fail("stale_receipt", "Actual execution must use the exact independently observed omission copy")
         with original_path.open("rb") as source, variant_path.open("rb") as variant, \
                 IndependentPackageReader(source, self.budget, limits=limits, **authority) as baseline, \
                 IndependentPackageReader(variant, self.budget, limits=limits, **authority) as changed:
@@ -656,7 +662,7 @@ class NativeExperimentSession:
                     "requiredClosureUnchanged": not missing_required,
                     "baselineClosureDigest": original["closureDigest"],
                     "variantClosureDigest": None if remaining is None else remaining["closureDigest"],
-                    "nativeExecutionObserved": False}
+                    "executionFileRole": execution_role, "nativeExecutionObserved": False}
 
     def _recovery_plan(self, experiment, steps, store, binding):
         recovery = experiment.get("recovery")
@@ -1140,9 +1146,11 @@ class NativeExperimentSession:
                         result = self.closure_observation(role, include_replay=step.get("includeReplay", False))
                         observation = {"operation": "independent_closure_read", "implementation": "asterion.independent-python-reader/1"}
                     elif kind == "closureVariant":
-                        if set(step) != {"id", "kind", "file", "variant", "omittedDigest"}:
+                        fields = {"id", "kind", "file", "variant", "omittedDigest"}
+                        if set(step) not in (fields, fields | {"executionFileRole"}):
                             fail("invalid_experiment", "A closure variant may not replace its host allocation")
-                        result = self.closure_variant_observation(role, step["variant"], step["omittedDigest"])
+                        result = self.closure_variant_observation(role, step["variant"], step["omittedDigest"],
+                                                                  execution_role=step.get("executionFileRole"))
                         observation = {"operation": "independent_physical_closure_omission", "executionEffectsObserved": False}
                     elif kind == "threeReaders":
                         if self.reader_configuration is None:

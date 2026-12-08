@@ -1135,15 +1135,18 @@ def d26_learned_visual_trial(action_object, *, knowledge, instruction, seed, ext
         if (not isinstance(pin, dict) or set(pin) != {"namespace", "revision"} or not isinstance(pin["namespace"], str)
                 or not pin["namespace"] or not isinstance(pin["revision"], str) or not re.fullmatch(r"[0-9a-f]{64}", pin["revision"])):
             fail("D26 must select actual pinned unfamiliar Knowledge")
-    omissions = (("missing-weight", "visual", model_weight), ("missing-style-body", "style", style_body),
-                 ("missing-cache", "visual", optional_cache))
+    # Bind the actual producing role "visual" to the cache-omitted file;
+    # the complete original is separately opened as "visual-original".
+    omissions = (("missing-weight", "visual-original", model_weight), ("missing-style-body", "style", style_body),
+                 ("missing-cache", "visual-original", optional_cache))
     if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for _, _, value in omissions) or model_weight == optional_cache:
         fail("D26 requires actual independent learned-body, parameter and optional-cache digests")
     prefix = [{"id": "owned-" + role, "kind": "closure", "file": role}
-              for role in ("visual", "character", "style")]
-    prefix.extend({"id": key, "kind": "closureVariant", "file": role, "variant": key, "omittedDigest": value}
+              for role in ("visual", "visual-original", "character", "style")]
+    prefix.extend({"id": key, "kind": "closureVariant", "file": role, "variant": key, "omittedDigest": value,
+                   **({"executionFileRole": "visual"} if key == "missing-cache" else {})}
                   for key, role, value in omissions)
-    immutable = ("visual", "character", "style") + (("theme",) if knowledge.get("themeSource") else ())
+    immutable = ("visual", "visual-original", "character", "style") + (("theme",) if knowledge.get("themeSource") else ())
     result = flat_image_trial(action_object, instruction=instruction, seed=seed, extent=extent,
                               regions=regions, limits=limits, maximum_bytes=maximum_bytes, knowledge=knowledge,
                               immutable=immutable, identity="D26", prefix=prefix)
@@ -1156,9 +1159,9 @@ def d26_learned_visual_trial(action_object, *, knowledge, instruction, seed, ext
 def d26_visual_instruments(*, extent, regions, export_policy, max_input_bytes, maximum_elements):
     """Independent byte-closure and actual learned visual observations only.
 
-    The optional-cache omission proves survival of the required byte closure.
-    Actual inference with the absent cache, authorized acquisition lineage,
-    objective and artistic evidence remain separate qualification observations.
+    The optional-cache omission is bound to the exact file selected for the
+    completed signed visual action. Actual objective/acquisition lineage and
+    independent artistic evidence remain separate qualification observations.
     """
     args = {"export_policy": export_policy, "max_input_bytes": max_input_bytes, "maximum_elements": maximum_elements}
     result = [exact_measure("D26/owned_global_learned_closure", "", [
@@ -1170,9 +1173,15 @@ def d26_visual_instruments(*, extent, regions, export_policy, max_input_bytes, m
         result.append(exact_measure("D26/" + key, result_path(key), [
             truth_check("/omittedDigest", "/D26Omissions/" + key),
             eq("/actualLocatorAbsent", True), eq("/requiredClosureRejected", True), nonzero("/omittedRawBytes")], **args))
-    result.append(exact_measure("D26/required_closure_without_cache", result_path("missing-cache"), [
-        truth_check("/omittedDigest", "/D26Omissions/missing-cache"), eq("/actualLocatorAbsent", True),
-        eq("/requiredClosureUnchanged", True), relative_equal("/baselineClosureDigest", "/variantClosureDigest")], **args))
+    result.append(exact_measure("D26/cache_deletion_survives", "", [
+        truth_check(result_path("missing-cache", "/omittedDigest"), "/D26Omissions/missing-cache"),
+        eq(result_path("missing-cache", "/actualLocatorAbsent"), True),
+        eq(result_path("missing-cache", "/requiredClosureUnchanged"), True),
+        eq(result_path("missing-cache", "/executionFileRole"), "visual"),
+        relative_equal(result_path("missing-cache", "/baselineClosureDigest"), result_path("owned-visual", "/closureDigest")),
+        relative_equal(result_path("missing-cache", "/revision"), result_path("start", "/capturedEntry/revision")),
+        eq(result_path("output", "/records/0/payload/native2D"), True),
+        eq("/independentVisual/images/flat/extentMatches", True)], **args))
     root = result_path("construction", "/records/0/payload/knowledgeCooperation")
     checks = []
     for path, role, contract in (("/characters/0/invocation", "character", "asterion.character.correspondence/1"),
