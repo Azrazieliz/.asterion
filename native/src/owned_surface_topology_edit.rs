@@ -89,7 +89,7 @@ fn lineage(first:&Value,second:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value
     if sources.is_empty(){return Err("E_INTEGRITY: changed triangles must preserve their actual source-face lineage".into());}
     Ok(json!(sources))
 }
-pub(super) fn protect_feature_edge(part:&Value,name:&str,a:usize,z:usize,requirements:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+pub(super) fn check_feature_edge(part:&Value,name:&str,a:usize,z:usize,requirements:&Value,allow_exact_split:bool,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let mut matched=None;
     for row in rows(requirements,"components")?{
         b.charge(1,c)?;
@@ -115,16 +115,23 @@ pub(super) fn protect_feature_edge(part:&Value,name:&str,a:usize,z:usize,require
     };
     if extent!=rows(part,"vertices")?.len(){return Err("E_SCOPE: actual retained feature ancestry is incomplete".into());}
     let first=from(a,b)?;let second=from(z,b)?;
+    let mut covered=false;
     for edge in protected{
         b.charge(16,c)?;
         let ids=rows(edge,"vertices")?;
         if ids.len()!=2{return Err("E_TYPE: protected source feature incidence".into());}
         let [u,v]=[ids[0].as_u64().ok_or("E_TYPE: original feature endpoint")?,ids[1].as_u64().ok_or("E_TYPE: original feature endpoint")?];
         if first.contains(&u)&&second.contains(&v)||first.contains(&v)&&second.contains(&u){
-            return Err("E_SCOPE: selected diagonal carries a protected original native feature".into());
+            if !allow_exact_split||edge["allowExactEdgeSubdivision"]!=true||edge["kind"]=="attachment"{
+                return Err("E_SCOPE: selected edge carries a protected original native feature without scoped refinement authority".into());
+            }
+            covered=true;
         }
     }
-    Ok(())
+    Ok(covered)
+}
+pub(super) fn protect_feature_edge(part:&Value,name:&str,a:usize,z:usize,requirements:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    check_feature_edge(part,name,a,z,requirements,false,b,c).map(|_|())
 }
 pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut selected=BTreeMap::new();

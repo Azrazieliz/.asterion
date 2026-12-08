@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:24 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `7e5723e545a0fff6fb6a4474f25b4b3b9a6d84d7`.
+this update: `15d87e07ffdb6a4081804be5f94542f66b153d69`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3058,3 +3058,20 @@ working portable native renderer for a moving region crossing an
 occluded neighbor, transparency, and a protected source pixel. General
 layer recovery, moving visibility topology and artistic quality remain
 separate from this source correctness repair.
+
+### Opt-in protected feature midpoint refinement
+
+The existing scoped exact edge edit now accepts a genuine retained
+protected feature only when the prior surface requirement explicitly
+authorizes exact refinement and both original incident sides bind that
+authority. The native edit preserves the actual feature locus, original
+endpoints and semantic metadata, retains both child edges and reuses
+the existing verified affine appearance, UV and same-palette skin rules.
+It does not reinterpret protected contact or attachment locators. The
+independent conventional reader checks actual indexed child incidence,
+exact decoded midpoint including seam aliases, and the native protected
+feature lineage; unchanged history can be refined again without treating
+a superseded parent as an active edge. Future source covers the authorized
+and denied paths, missing decoded sheet, displaced aliases and substituted
+feature identity. Protected Boolean edge chains and arbitrary changing
+rig or locator remaps remain distinct source obligations.

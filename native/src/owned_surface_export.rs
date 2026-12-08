@@ -341,6 +341,8 @@ fn decoded_containment(rows:&[SceneTriangle],domains:&[DecodedDomain],boundary:&
         "scope":"observed nested component shells; no physical-solid declaration or author-intent inference","relations":relations}))
 }
 
+#[path="owned_surface_feature_refinement.rs"]mod protected_feature_refinement;
+
 pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     verify_export_with_evidence(expected,decoded,requirements,policy,&Value::Null,&Value::Null,&Value::Null,b,c)
 }
@@ -558,6 +560,9 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
                 trim_pending=false;proof
             }else{Value::Null};
+            let protected_features=b.with_live_scope(|b|protected_feature_refinement::observe(component,positions,&indices,b,c))?;
+            let protected_feature_bytes=crate::native_program::value_bytes(&protected_features,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(protected_feature_bytes)?;
             let edit=actual_edit(&mesh,&check,policy,b,c)?;
             if !cap_labels.is_empty()&&component["id"]==trim["component"]&&!array(&decoded_cap["poses"])?.is_empty(){
                 let roles=array(&component["faceLabels"])?;
@@ -566,7 +571,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
             }
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                "uvPairChecks":tested,"baseSelfIntersection":baseline,"openDepthSurfaceVerification":observed_depth,"trimSurfaceVerification":trim_observation,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
+                "uvPairChecks":tested,"baseSelfIntersection":baseline,"openDepthSurfaceVerification":observed_depth,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
         }
         if !depth_rows.is_empty(){return Err("E_BINDING: actual decoded scene omitted an open-depth witness component".into());}
         if trim_pending{return Err("E_BINDING: actual decoded scene omitted the authorized trim component".into());}

@@ -47,6 +47,7 @@ def surface_schema(base,policy,limits):
     array=lambda item,n,minimum=0:{"type":"array","items":item,"minItems":minimum,"maxItems":n}
     optional_count={"oneOf":[{"type":"null"},integer]}
     feature=object_schema({"vertices":array(vertex,2,2),"kind":{"enum":["seam","joint-loop","label-boundary","hard-edge","attachment"]}})
+    feature["properties"]["allowExactEdgeSubdivision"]={"type":"boolean"}
     component=object_schema({"component":label,"faceLabels":array(label,limits["faces"],1),
         "protectedVertices":array(vertex,limits["vertices"]),"featureEdges":array(feature,p["maximumConstraintEdges"]),
         "targetEdgeLength":{"type":"number","exclusiveMinimum":0,"maxDigits":24},"connectedComponents":{**integer,"minimum":1},

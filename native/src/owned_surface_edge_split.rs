@@ -104,6 +104,9 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     let target=id(&edits[0],"component")?;
     if selection[0]["component"]!=target{return Err("E_SCOPE: actual topology edge is not in the authorized region".into());}
     let selected=pair(&edits[0]["topologyEdge"])?;
+    let preserve_chain=match edits[0].get("preserveFeatureChain"){
+        None=>false,Some(v)=>v.as_bool().ok_or("E_SCOPE: explicit native retained feature refinement")?,
+    };
     let cap=usize::try_from(exact_u64(&scope["maximumInsertedVertices"])?)?;
     if !(1..=2).contains(&cap){return Err("E_LIMIT: a manifold split needs up to two admitted render aliases".into());}
     let labels=rows(&selection[0],"faceLabels")?;
@@ -148,10 +151,29 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     let next_topology=topology_ids.iter().copied().max().and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: new actual topology identity")?;
     let mut next_uv=old_uv_ids.iter().copied().max().and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: new actual UV identity")?;
     let protected=part.get("surfaceFeatures");
+    let mut feature_to_refine=None;
     if let Some(features)=protected{
-        for feature in features.as_array().ok_or("E_INTEGRITY: retained exact feature edges")?{
+        for (i,feature) in features.as_array().ok_or("E_INTEGRITY: retained exact feature edges")?.iter().enumerate(){
+            b.charge(16,c)?;
+            if pair(&feature["vertices"])?!=selected{continue;}
+            let kinds=rows(feature,"kinds")?;
+            if !preserve_chain||kinds.is_empty()||kinds.iter().any(|k|k=="attachment")||feature_to_refine.replace(i).is_some(){
+                return Err("E_SCOPE: actual protected edge needs unique authorized feature refinement without an external attachment locator".into());
+            }
+        }
+    }
+    if preserve_chain&&feature_to_refine.is_none(){
+        return Err("E_SCOPE: a requested protected refinement must select an actual retained feature edge".into());
+    }
+    let signed=rows(requirements,"components")?.iter().find(|row|row["component"]==target)
+        .ok_or("E_SCOPE: exact prior component surface requirements")?;
+    let contact=if signed["contactSurfaces"].is_null(){&[][..]}else{rows(signed,"contactSurfaces")?};
+    for region in contact{
+        for role in rows(region,"faceLabels")?{
             b.charge(8,c)?;
-            if pair(&feature["vertices"])?==selected{return Err("E_SCOPE: an actual retained protected feature cannot be split automatically".into());}
+            if role.as_str().is_some_and(|value|allowed.contains(value)){
+                return Err("E_SCOPE: an actual retained contact facet must separately authorize its indexed incidence remap".into());
+            }
         }
     }
     let mut incidents=BTreeMap::<usize,([usize;3],usize,[usize;2])>::new();
@@ -176,7 +198,8 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
             let label=face_labels[face].as_str().ok_or("E_TYPE: actual face label")?;
             if !allowed.contains(label){return Err("E_SCOPE: all faces incident to a topology edge including UV aliases must be selected".into());}
             seen_roles.insert(label);
-            topology_edit::protect_feature_edge(part,target,a,z,requirements,b,c)?;
+            let supported=topology_edit::check_feature_edge(part,target,a,z,requirements,preserve_chain,b,c)?;
+            if preserve_chain&&!supported{return Err("E_SCOPE: both retained incidences need the same signed protected-feature refinement authority".into());}
             let ordered=if forward{[a,z]}else{[z,a]};
             let xy=[finite::<3>(&positions[ordered[0]])?,finite::<3>(&positions[ordered[1]])?];
             let sources=[ancestry(&source_vertices[ordered[0]],b,c)?,ancestry(&source_vertices[ordered[1]],b,c)?];
@@ -344,6 +367,29 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     if left!=incidents.len()||right!=incidents.len(){
         return Err("E_INVARIANT: independent old/new topological edge incidence disagrees".into());
     }
+    let mut refinement=Value::Null;
+    if let Some(chosen)=feature_to_refine{
+        let before=protected.and_then(Value::as_array).ok_or("E_INTEGRITY: selected exact feature preservation catalog")?;
+        let parent=&before[chosen];
+        let segments=[[selected[0],next_topology],[selected[1],next_topology]];
+        let memory=crate::native_program::value_bytes(protected.ok_or("E_INTEGRITY: retained native protected feature catalog")?,
+            b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(memory.checked_mul(3).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: native retained protected feature refinement history")?)?;
+        b.charge(memory.div_ceil(8)+1,c)?;
+        let mut revised=before.clone();
+        revised.remove(chosen);
+        for segment in segments{
+            let mut current=parent.clone();current["vertices"]=json!(segment);
+            revised.push(current);
+        }
+        output["surfaceFeatures"]=Value::Array(revised);
+        refinement=json!({"schema":"asterion.surface-feature-refinement/1","original":parent,"priorEdge":selected,
+            "orderedChain":[selected[0],next_topology,selected[1]],"childEdges":segments,"originalEndpointsPreserved":true,
+            "unchangedOrientedIncidentAreas":true,"originalIncidentSides":incidents.len(),
+            "coverage":"exact midpoint of each actual native and conventional segment"});
+        if output["surfaceFeatureRefinements"].is_null(){output["surfaceFeatureRefinements"]=json!([]);}
+        push(output,"surfaceFeatureRefinements",refinement.clone())?;
+    }
     output["triangles"]=json!(final_faces);output["topologyFaces"]=json!(final_topology);
     output["uvCharts"]=Value::Array(final_charts);output["faceLabels"]=Value::Array(final_labels);
     output["sourceFaces"]=Value::Array(final_sources);
@@ -351,13 +397,20 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     if ownership.is_some(){output["faceOwnership"]=Value::Array(final_owners);}
     if !result["extras"].is_null()&&!result["extras"].is_object(){return Err("E_TYPE: actual retained E03 export correspondence extension".into());}
     result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":
-        rows(&result,"components")?.iter().map(|part|json!({"id":part["id"],"topologyVertices":part["topologyVertices"],"uvVertices":part["uvVertices"],
-            "sourceVertexWeights":part["sourceVertexWeights"],"sourceFaces":part["sourceFaces"],"charts":part["uvCharts"]})).collect::<Vec<_>>()});
+        rows(&result,"components")?.iter().map(|part|{
+            let mut row=json!({"id":part["id"],"topologyVertices":part["topologyVertices"],"uvVertices":part["uvVertices"],
+                "sourceVertexWeights":part["sourceVertexWeights"],"sourceFaces":part["sourceFaces"],"charts":part["uvCharts"]});
+            if !part["surfaceFeatureRefinements"].is_null(){
+                row["refinedFeatures"]=part["surfaceFeatureRefinements"].clone();
+            }
+            row
+        }).collect::<Vec<_>>()});
     Ok(json!({"asset":result,"changedVertices":0,"insertedVertices":aliases.len(),"topologyChanges":[
         {"component":target,"operation":"exact-topology-edge-midpoint-subdivision","priorTopologyEdge":selected,"newTopologyVertex":next_topology,
             "renderAliases":vertex_receipts,"changedFaceIncidence":edited_faces,"retainedFaceIndicesBeforeAfter":retained_faces,
             "actualSplitEdgeIncidences":[left,right],"positionField":"unchanged in native and conventional coordinates",
-            "scope":"original features protected; static straight edge and same-palette articulation only"}],
+            "protectedFeatureRefinement":refinement,
+            "scope":"original feature locus protected; static straight edge and same-palette articulation only"}],
         "untargetedState":"original vertices and unselected face fields retained without recomputation","authority":"pinned-prior-native-surface"}))
 }
 
@@ -424,4 +477,25 @@ mod tests{
         moving_joint["source"]["components"][1]["joint_indices"][1]=json!([1]);
         assert!(super::super::apply(&moving_joint,&mut b,&c).unwrap_err().to_string().contains("different influencing palettes"));
     }
+    #[test]
+    fn opted_in_native_protected_seam_retains_exact_edges_and_original_authority(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<27);
+        let mut req=request();
+        req["source"]["components"][1]["surfaceFeatures"]=json!([{"vertices":[10,11],"kinds":["seam"],"identity":"coat-lining"}]);
+        req["surfaceRequirements"]["components"][0]["featureEdges"]=json!([
+            {"vertices":[20,21],"kind":"seam","allowExactEdgeSubdivision":true}
+        ]);
+        assert!(super::super::apply(&req,&mut b,&c).is_err());
+        req["scope"]["edgeSplits"][0]["preserveFeatureChain"]=json!(true);
+        let result=super::super::apply(&req,&mut b,&c).unwrap();
+        let part=&result["asset"]["components"][1];
+        assert_eq!(part["surfaceFeatures"][0]["vertices"],json!([10,14]));
+        assert_eq!(part["surfaceFeatures"][1]["vertices"],json!([11,14]));
+        assert_eq!(part["surfaceFeatureRefinements"][0]["orderedChain"],json!([10,14,11]));
+        assert_eq!(part["surfaceFeatureRefinements"][0]["original"]["identity"],"coat-lining");
+        let mut failed=req;
+        failed["surfaceRequirements"]["components"][0]["featureEdges"][0]["allowExactEdgeSubdivision"]=json!(false);
+        assert!(super::super::apply(&failed,&mut b,&c).is_err());
+    }
+
 }
