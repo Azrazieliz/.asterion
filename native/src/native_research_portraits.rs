@@ -149,9 +149,10 @@ fn observe_region(data:&Value,source:&Value,group:&Value,subject:&Value,mut out:
     let mask=group["mask"].as_array().filter(|m|m.len()as u64==extent).ok_or("E_EVIDENCE: exact flattened E08 region mask")?;
     b.charge(extent,0)?;
     if mask.iter().any(|v|!v.is_boolean())||!mask.iter().any(|v|v==true){return Err("E_EVIDENCE: exact nonempty binary region mask".into());}
-    let mask_digest=operative::digest("research-original-subject-mask",&group["mask"])?;
-    out["maskDigest"]=json!(mask_digest);
-    out["reviewMask"]=json!({"frame":"E08-perception-grid","shape":[height,width],"values":mask,"digest":mask_digest});
+    let mut review_mask=json!({"schema":"asterion.grounded-review-mask/2","frame":"E08-perception-grid","shape":[height,width],"values":mask});
+    let mask_digest=super::super::portrait_reference::review_mask_digest(&review_mask)?;
+    out["maskDigest"]=json!(mask_digest);review_mask["digest"]=json!(mask_digest);
+    out["reviewMask"]=review_mask;
     Ok(out)
 }
 
@@ -191,13 +192,19 @@ impl NativeSession{
             let source=&portrait["source"];
             let prior=&portrait["nativeVisualObservation"];
             let needs_review_mask=match prior["state"].as_str(){
-                Some("single-grounded-subject")=>prior["reviewMask"].is_null(),
-                Some("multiple-grounded-subjects")=>prior["regionObservations"].as_array().is_none_or(|rows|rows.iter().any(|r|r["reviewMask"].is_null())),
+                Some("single-grounded-subject")=>prior["reviewMask"]["schema"]!="asterion.grounded-review-mask/2",
+                Some("multiple-grounded-subjects")=>prior["regionObservations"].as_array().is_none_or(|rows|rows.iter().any(|r|r["reviewMask"]["schema"]!="asterion.grounded-review-mask/2")),
                 _=>false,
             };
             if !current_source(source,now)||original(acquired,portrait).is_none()||(prior.is_object()&&!needs_review_mask){continue;}
             let observation=self.research_observe_provisional(c,source,b,cancel)?;
             let row=object(s,"portraits")?.get_mut(&key).and_then(Value::as_array_mut).and_then(|v|v.iter_mut().find(|r|r["receipt"]==portrait["receipt"]&&r["source"]==*source)).ok_or("E_STALE: provisional portrait changed")?;
+            if row["nativeVisualObservation"]!=observation{
+                row["provisionalComparisons"]=json!({});
+                if row["nativeIdentityWitness"]["verificationKind"]=="provisional-independent-reference"{
+                    row["nativeIdentityWitness"]=Value::Null;row["identityVerified"]=json!(false);
+                }
+            }
             row["nativeVisualObservation"]=observation;return Ok(true);
         }
         // References need actual E07 attribution, original work lineage,
