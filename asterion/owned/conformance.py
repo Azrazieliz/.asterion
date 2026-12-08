@@ -464,6 +464,45 @@ def decode_images(raw, budget, *, maximum_frames, maximum_pixels):
         raise
 
 
+def decode_expanded_rgba16(raw, budget, *, maximum_frames, maximum_pixels):
+    """Independent still-image common code domain; never downconvert PNG16."""
+    import numpy as np
+    schedule = png_schedule(raw, budget) if raw[:8] == b"\x89PNG\r\n\x1a\n" else None
+    if schedule is not None and (schedule["frames"] or schedule["plays"] is not None):
+        fail("unavailable_observation", "Common exact sample domain is for independently decoded stills")
+    decoder = decode_png16 if schedule is not None and schedule["depth"] == 16 else decode_images
+    output = DecodedFrames(budget)
+    try:
+        with decoder(raw, budget, maximum_frames=maximum_frames, maximum_pixels=maximum_pixels) as rows:
+            if len(rows) != 1 or rows[0].get("colorAuthority") is None:
+                fail("unavailable_observation", "Common exact domain requires actual oriented still color authority")
+            row = rows[0]
+            depth = row.get("bitDepth")
+            if depth not in (8, 16):
+                fail("unavailable_observation", "Independent actual sample precision is unavailable")
+            count = row["width"] * row["height"] * 4
+            budget.charge(work=count * 2)
+            with reserved(budget, count * 4):
+                if depth == 8:
+                    source = np.frombuffer(row["rgba"], dtype=np.uint8)
+                    if source.size != count:
+                        fail("corrupt_image", "Incomplete independently decoded original codes")
+                    actual = source.astype("<u2")
+                    actual *= 257
+                    actual = actual.reshape(row["height"], row["width"], 4)
+                else:
+                    source = row["rgba"]
+                    if source.dtype.str != "<u2" or source.size != count:
+                        fail("corrupt_image", "Actual unsigned sixteen-bit codes unavailable")
+                    actual = np.ascontiguousarray(source).copy()
+                output.retain({**row, "rgba": actual, "bitDepth": 16,
+                    "decodedSourceBitDepth": depth, "sampleFormat": "rgba16-expanded",
+                    "rgbaSha256": sha256(memoryview(actual).cast("B")).hexdigest()})
+        return output
+    except BaseException:
+        output.close()
+        raise
+
 def archive_directory_extent(raw, budget, *, maximum_members, maximum_expanded):
     """Admit actual central metadata before ZipFile allocates ZipInfo objects."""
     if len(raw) < 22:
