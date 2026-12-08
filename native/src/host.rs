@@ -512,32 +512,155 @@ pub unsafe extern "C" fn ast_request(id: u64, data: *const u8, len: usize) -> As
 /// No session owns these host-authorized controls. Keep the existing default
 /// pre-parse guard, then account for ingress, the dispatched operation and
 /// its ABI response in the host-supplied operation budget.
-fn standalone_reply(bytes:&[u8],
+const COMPLETION_WIRE:u64=1024;
+const COMPLETION_MEMORY:u64=16<<10;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum WireEffect{
+    Construct,StageCandidate,PublishCandidate,JournalInit,JournalCoordinator,JournalPrepare,JournalDecide,
+    JournalRecover,TaskSubmit,TaskResume,TaskPause,TaskCancel,TaskInvalidate,TaskSourceWithdrawal,TaskRecover,
+    EvolutionAllocate,EvolutionEvaluate,
+}
+impl WireEffect{
+    pub(crate) fn journal(q:&Value)->Option<Self>{
+        match q["operation"].as_str()?{
+            "initialize"=>Some(Self::JournalInit),"recordCoordinator"=>Some(Self::JournalCoordinator),
+            "prepare"=>Some(Self::JournalPrepare),"decide"=>Some(Self::JournalDecide),"recover"=>Some(Self::JournalRecover),_=>None,
+        }
+    }
+    pub(crate) fn task(q:&Value)->Option<Self>{
+        match q["operation"].as_str()?{
+            "submit"=>Some(Self::TaskSubmit),"resume"=>Some(Self::TaskResume),"pause"=>Some(Self::TaskPause),
+            "cancel"=>Some(Self::TaskCancel),"invalidate"=>Some(Self::TaskInvalidate),"invalidateSource"=>Some(Self::TaskSourceWithdrawal),
+            "recover"=>Some(Self::TaskRecover),_=>None,
+        }
+    }
+    pub(crate) fn evolution(q:&Value)->Option<Self>{
+        match q["operation"].as_str()?{"allocate"=>Some(Self::EvolutionAllocate),"evaluate"=>Some(Self::EvolutionEvaluate),_=>None}
+    }
+    fn name(self)->&'static str{
+        match self{Self::Construct=>"construct",Self::StageCandidate=>"stageCandidate",Self::PublishCandidate=>"publishCandidate",
+            Self::JournalInit=>"initialize",Self::JournalCoordinator=>"recordCoordinator",Self::JournalPrepare=>"prepare",
+            Self::JournalDecide=>"decide",Self::JournalRecover=>"recoverTransaction",
+            Self::TaskSubmit=>"submit",Self::TaskResume=>"resume",Self::TaskPause=>"pause",Self::TaskCancel=>"cancel",
+            Self::TaskInvalidate=>"invalidate",Self::TaskSourceWithdrawal=>"invalidateSource",Self::TaskRecover=>"recoverTask",
+            Self::EvolutionAllocate=>"allocate",Self::EvolutionEvaluate=>"evaluate"}
+    }
+}
+/// Copy only bounded, verified-by-the-completed-operation identifiers.
+/// Never echo arbitrary messages, reasons, reviews, file paths or state trees.
+fn compact_completed(effect:WireEffect,q:&Value,result:&Value)->Option<Value>{
+    use WireEffect::*;
+    fn token(v:&Value)->Option<&str>{
+        v.as_str().filter(|s|!s.is_empty()&&s.len()<=160&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b':')))
+    }
+    fn decision(v:&Value)->Option<&'static str>{match v.as_str()?{"commit"=>Some("commit"),"abort"=>Some("abort"),_=>None}}
+    if result["protocol"]=="asterion.host-completion/1"&&result["operation"]==effect.name(){
+        crate::native_program::value_bytes(result,COMPLETION_MEMORY/2,0).ok()?;
+        return Some(result.clone());
+    }
+    let mut compact=match effect{
+        Construct if result["nativeProfileValid"]==true&&result["closureVerified"]==true=>
+            json!({"durable":"revision","namespace":token(&result["namespace"])?,"revision":token(&result["revision"])?,
+                "manifestChunk":token(&result["manifestChunk"])?,"published":true}),
+        StageCandidate if result["state"]=="private_unpublished_candidate"&&result["published"]==false=>
+            json!({"durable":"private-candidate","namespace":token(&result["namespace"])?,"revision":token(&result["revision"])?,
+                "candidateSha256":token(&result["candidateSha256"])?,"candidateBytes":result["candidateBytes"].as_u64()?,"published":false}),
+        PublishCandidate if result["published"]==true&&result["byteIdenticalToReviewedCandidate"]==true=>
+            json!({"durable":"publication","namespace":token(&result["namespace"])?,"revision":token(&result["revision"])?,
+                "manifestChunk":token(&result["manifestChunk"])?,"sha256":token(&result["sha256"])?,"published":true}),
+        JournalInit if result["epoch"].as_u64().is_some()&&result["transaction"].is_null()=>
+            json!({"durable":"journal-initialized","epoch":result["epoch"].as_u64()?}),
+        JournalPrepare if result["status"]=="prepared"&&result["published"]==false=>
+            json!({"durable":"prepare","transaction":token(&result["transaction"])?,
+                "proposalDigest":token(&result["proposalDigest"])?,"published":false}),
+        JournalCoordinator if result["durable"]==true=>
+            json!({"durable":"coordinator-decision","transaction":token(&result["transaction"])?,"decision":decision(&result["decision"])?}),
+        JournalDecide if result["status"]=="decided"&&result["vector"]["epoch"].as_u64().is_some()=>
+            json!({"durable":"participant-decision","transaction":token(&q["receipt"]["transaction"])?,
+                "proposalDigest":token(&q["receipt"]["proposal_digest"])?,"decision":decision(&q["receipt"]["decision"])?}),
+        JournalRecover if result["recovery"].as_array().is_some()=>
+            json!({"durable":"recovery-report","recoveryEntries":result["recovery"].as_array()?.len(),"claimsAllParticipantsComplete":false}),
+        TaskSubmit|TaskResume=>
+            json!({"durable":"task-state","task":token(&result["task"]["id"])?,
+                "checkpoint":token(&result["task"]["checkpoint"])?,"taskStatus":token(&result["task"]["status"])?}),
+        TaskPause|TaskCancel|TaskInvalidate if result["action"]==effect.name()=>
+            json!({"durable":"task-state","task":token(&result["task"])?,
+                "checkpoint":token(&result["state"]["checkpoint"])?,"taskStatus":token(&result["state"]["status"])?}),
+        TaskSourceWithdrawal if result["futureSubmissionsBlocked"]==true=>
+            json!({"durable":"source-withdrawal","namespace":token(&result["namespace"])?,
+                "revision":token(&result["revision"])?,"record":token(&result["record"])?}),
+        TaskRecover if result["tasks"].as_array().is_some()=>
+            json!({"durable":"task-recovery-report","tasksExamined":result["tasks"].as_array()?.len(),
+                "after":result["after"].as_u64(),"claimsAllTasksRecovered":false}),
+        EvolutionAllocate if result["domain"]=="sealed-allocation"=>
+            json!({"durable":"evaluation-allocation","allocationDigest":token(&result["digest"])?,"published":false}),
+        EvolutionEvaluate if result["published"]==false=>
+            json!({"durable":"evaluation-review","reviewDigest":token(&result["reviewDigest"])?,"published":false}),
+        _=>return None,
+    };
+    compact["protocol"]=json!("asterion.host-completion/1");
+    compact["operation"]=json!(effect.name());
+    compact["reportDeferred"]=json!(true);
+    compact["claimsCurrent"]=json!(false);
+    Some(compact)
+}
+fn completion_room(output:u64,memory:u64,effect:Option<WireEffect>)->Result<u64>{
+    if effect.is_none(){return Ok(0);}
+    if output<COMPLETION_WIRE||memory<COMPLETION_MEMORY{
+        return Err("E_RESOURCE_EXHAUSTED: durable completion receipt requires 1024 output bytes and 16384 memory bytes".into());
+    }
+    Ok(COMPLETION_MEMORY)
+}
+fn completed_wire(q:&Value,result:&Value,effect:Option<WireEffect>,output_workspace:u64,output:u64,
+    cancel:&AtomicBool,mut reserve:Vec<u8>)->Result<Vec<u8>>{
+    let normal=(||->Result<Vec<u8>>{
+        let full=output_workspace.checked_sub(reserve.capacity()as u64).ok_or("E_RESOURCE_EXHAUSTED: retained completion receipt buffer")?;
+        let tree=crate::native_program::value_bytes(result,full,0)?;
+        let maximum=full.checked_sub(tree).ok_or("E_RESOURCE_EXHAUSTED: standalone host response tree")?.min(output);
+        let extent=count_json(result,maximum,cancel)?;
+        encode_json(result,extent,cancel)
+    })();
+    match normal{
+        Ok(bytes)=>Ok(bytes),
+        Err(error)=>{
+            let Some(compact)=effect.and_then(|effect|compact_completed(effect,q,result)) else{return Err(error);};
+            // Reporting an already committed effect is not authorization to
+            // promote new output. It survives reporting cancellation using
+            // only its preallocated, precharged fixed emergency allowance.
+            let reporting=AtomicBool::new(false);
+            let extent=count_json(&compact,output.min(COMPLETION_WIRE),&reporting)?;
+            if reserve.capacity()<extent{return Err("E_INTERNAL: missing standalone completion reserve".into());}
+            serde_json::to_writer(&mut reserve,&compact)?;
+            if reserve.len()!=extent{return Err("E_INTEGRITY: compact completion encoding".into());}
+            Ok(reserve)
+        }
+    }
+}
+fn standalone_reply(bytes:&[u8],classify:impl FnOnce(&Value)->Option<WireEffect>,
     invoke:impl FnOnce(&mut Value,&AtomicBool,&mut crate::operative::Budget<'_>)->Result<Value>,
 )->Result<Vec<u8>>{
     use serde::Deserialize;
     let cancel=AtomicBool::new(false);
     let(mut q,parser_work)=parse_json_metered(bytes,crate::operative::Limits::default(),&cancel)?;
     q.as_object().ok_or("E_TYPE: standalone host operation envelope")?;
+    let effect=classify(&q);
     let limits=q.get("budget").map(crate::operative::Limits::deserialize).transpose()?.unwrap_or_default();
     let input=crate::native_program::value_bytes(&q,limits.memory_bytes,0)?;
     let wire=bytes.len()as u64;
     let mut budget=crate::operative::Budget::new(limits.clone(),&cancel);
     let(reply_work,output)=reply_work_grant(limits.work,parser_work,limits.output_bytes)?;
+    let reserved=completion_room(output,limits.memory_bytes,effect)?;
+    let mut reserve=Vec::new();
+    if reserved!=0{reserve.try_reserve_exact(COMPLETION_WIRE as usize)?;}
     budget.charge(parser_work.checked_add(reply_work).ok_or("E_LIMIT: standalone host wire work")?,0)?;
-    // The caller-owned input bytes remain live while the native operation
-    // consumes its request tree. Do not lend their space to engine caches.
-    let available=limits.memory_bytes.checked_sub(wire).and_then(|n|n.checked_sub(input))
-        .and_then(|n|n.checked_sub(4096)).filter(|n|*n>=65536).ok_or("E_RESOURCE_EXHAUSTED: standalone input and native workspace")?;
+    // Input stays live until even the fallback is assembled from the real
+    // effect's returned identity; the fixed wire buffer is also still live.
+    let output_workspace=limits.memory_bytes.checked_sub(wire).and_then(|n|n.checked_sub(input))
+        .and_then(|n|n.checked_sub(4096)).ok_or("E_RESOURCE_EXHAUSTED: standalone input and response scratch")?;
+    let available=output_workspace.checked_sub(reserved).filter(|n|*n>=65536)
+        .ok_or("E_RESOURCE_EXHAUSTED: standalone input and native workspace")?;
     let result=budget.with_memory_cap(available,|b|invoke(&mut q,&cancel,b))?;
-    drop(q);
-    let output_workspace=limits.memory_bytes.checked_sub(wire).and_then(|n|n.checked_sub(4096))
-        .ok_or("E_RESOURCE_EXHAUSTED: standalone host response scratch")?;
-    let tree=crate::native_program::value_bytes(&result,output_workspace,0)?;
-    let maximum=output_workspace.checked_sub(tree).ok_or("E_RESOURCE_EXHAUSTED: standalone host response tree")?.min(output);
-    let extent=count_json(&result,maximum,&cancel)?;
-    let bytes=encode_json(&result,extent,&cancel)?;
-    Ok(bytes)
+    completed_wire(&q,&result,effect,output_workspace,output,&cancel,reserve)
 }
 fn run_standalone(q:&mut Value,cancel:&AtomicBool,b:&mut crate::operative::Budget<'_>,
     operation:impl FnOnce(&Value,&AtomicBool)->Result<Value>,
@@ -561,20 +684,20 @@ unsafe fn standalone_bytes<'a>(data:*const u8,len:usize)->Result<&'a[u8]>{
 /// import or an operation available through a foreign native clip.
 #[no_mangle]
 pub unsafe extern "C" fn ast_construct(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|crate::native_construct::construct_metered(q,cancel,b)))
+    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::Construct),|q,cancel,b|crate::native_construct::construct_metered(q,cancel,b)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_stage_candidate(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|crate::native_construct::stage_candidate_metered(q,cancel,b)))
+    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::StageCandidate),|q,cancel,b|crate::native_construct::stage_candidate_metered(q,cancel,b)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_publish_candidate(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|crate::native_construct::publish_candidate_metered(q,cancel,b)))
+    guard(||standalone_reply(standalone_bytes(data,len)?,|_|Some(WireEffect::PublishCandidate),|q,cancel,b|crate::native_construct::publish_candidate_metered(q,cancel,b)))
 }
 /// A host-authorized publication journal is separate from all file mechanisms.
 #[no_mangle]
 pub unsafe extern "C" fn ast_transaction(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|run_standalone(q,cancel,b,crate::native_transactions::request)))
+    guard(||standalone_reply(standalone_bytes(data,len)?,WireEffect::journal,|q,cancel,b|run_standalone(q,cancel,b,crate::native_transactions::request)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,h:u32)->AstBuffer{
@@ -582,13 +705,13 @@ pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_evolution(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|run_standalone(q,cancel,b,crate::native_evolution::request)))
+    guard(||standalone_reply(standalone_bytes(data,len)?,WireEffect::evolution,|q,cancel,b|run_standalone(q,cancel,b,crate::native_evolution::request)))
 }
 /// Durable task control is a host capability. A task's file-owned stages run
 /// only through an explicitly authorized live session, never this entry point.
 #[no_mangle]
 pub unsafe extern "C" fn ast_task(data:*const u8,len:usize)->AstBuffer{
-    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|run_standalone(q,cancel,b,crate::native_tasks::request)))
+    guard(||standalone_reply(standalone_bytes(data,len)?,WireEffect::task,|q,cancel,b|run_standalone(q,cancel,b,crate::native_tasks::request)))
 }
 #[no_mangle]
 pub extern "C" fn ast_frame(id: u64, w: u32, h: u32) -> AstBuffer {
@@ -684,7 +807,7 @@ mod deferred_control_admission_tests{
         use serde::Deserialize;
         let request=serde_json::to_vec(&json!({"budget":{"work":10000,"read_bytes":10000,
             "output_bytes":80,"memory_bytes":1000000,"depth":64,"branches":10}}))?;
-        let reply=standalone_reply(&request,|q,cancel,b|{
+        let reply=standalone_reply(&request,|_|None,|q,cancel,b|{
             let used=b.work;assert!(used>0);
             b.charge(0,11)?;
             run_standalone(q,cancel,b,|q,_|{
@@ -695,8 +818,31 @@ mod deferred_control_admission_tests{
             })
         })?;
         assert_eq!(serde_json::from_slice::<Value>(&reply)?["complete"],true);
-        let oversized=standalone_reply(&request,|_,_,_|Ok(json!({"text":".".repeat(80)})));
+        let oversized=standalone_reply(&request,|_|None,|_,_,_|Ok(json!({"text":".".repeat(80)})));
         assert!(oversized.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn known_publication_can_report_exact_receipt_after_oversize_or_cancellation()->Result<()>{
+        use WireEffect::PublishCandidate;
+        let rev="a".repeat(64);let root="b".repeat(64);let bytes="c".repeat(64);
+        let full=json!({"published":true,"byteIdenticalToReviewedCandidate":true,
+            "namespace":"actual-owner","revision":rev,"manifestChunk":root,"sha256":bytes,
+            "review":{"detail":"x".repeat(8192)}});
+        let q=json!({});
+        for cancel in [false,true]{
+            let mut slot=Vec::new();slot.try_reserve_exact(COMPLETION_WIRE as usize)?;
+            let reply=completed_wire(&q,&full,Some(PublishCandidate),1<<20,COMPLETION_WIRE,&AtomicBool::new(cancel),slot)?;
+            let reply:Value=serde_json::from_slice(&reply)?;
+            assert_eq!(reply["protocol"],"asterion.host-completion/1");
+            assert_eq!(reply["revision"],full["revision"]);assert_eq!(reply["manifestChunk"],full["manifestChunk"]);
+            assert_eq!(reply["durable"],"publication");assert_eq!(reply["reportDeferred"],true);
+            assert_eq!(reply["claimsCurrent"],false);assert!(reply.get("review").is_none());
+        }
+        let mut slot=Vec::new();slot.try_reserve_exact(COMPLETION_WIRE as usize)?;
+        assert!(completed_wire(&q,&json!({"published":false}),Some(PublishCandidate),1<<20,COMPLETION_WIRE,&AtomicBool::new(true),slot).is_err());
+        assert!(completion_room(COMPLETION_WIRE-1,COMPLETION_MEMORY,Some(PublishCandidate)).is_err());
         Ok(())
     }
 

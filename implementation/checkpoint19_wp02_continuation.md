@@ -115,3 +115,7 @@ The real native write path charges physical record and footer attempts before ea
 ## ASRC-010: retained selective-read results
 
 The selected-reader path preflights its complete result map and raw extent, charges prior retained buffer capacity before the next decode, and leaves unselected payloads lazy. The public raw-byte semantics are retained and a caller can provide one physical read/work meter. Deferred combined-result/physical-read fixture source was authored only.
+
+## ASRC-010/011: compact standalone durable ABI outcome
+
+The standalone host admits a compact completion envelope and wire room before mutation. If the rich reply exceeds its grant or is interrupted after a proven durable effect, return exact revision/transaction identifiers and a bounded status instead of reporting a precommit failure. Actual engine errors and unconfirmed effects are not reclassified. Future fault fixture source was authored, not run.
