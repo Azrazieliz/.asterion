@@ -48,9 +48,11 @@ def correction_program(namespace,plan,operations):
             correction=get(var("repair"),"/measurement"),scorePitchAuthorityRetained=const(True))),
     ],native_result("E06",namespace,plan,payload=record(sampleRate=const(plan["sample_rate"]),samples=get(var("repair"),"/clock/samples"),
         transcript=get(var("reference"),"/transcript"),pronunciation=get(var("reference"),"/pronunciation"),
+        pronunciationAuthority=get(var("reference"),"/pronunciationAuthority",None),
         score=get(var("reference"),"/score"),performance=get(var("reference"),"/performance"),identity=get(var("reference"),"/identity",None),
         pitchRepair=var("pitchRepair")),construction=record(transcript=get(var("prior"),"/transcript"),
-            pronunciation=get(var("prior"),"/pronunciation"),score=get(var("prior"),"/score"),performance=get(var("prior"),"/performance"),
+            pronunciation=get(var("prior"),"/pronunciation"),pronunciationAuthority=get(var("prior"),"/pronunciationAuthority",None),
+            score=get(var("prior"),"/score"),performance=get(var("prior"),"/performance"),
             timeline=get(var("prior"),"/timeline"),realization=record(signal=get(var("repair"),"/signal"),source=get(var("reference"),"/identity",None)),
             pitchRepair=var("pitchRepair"),empiricalAcceptance=const("pending")),
         encoded=var("wav"),format_="wav",medium="media:audio",alternate_exports=(("flac",var("flac")),)))

@@ -487,21 +487,48 @@ def voice_program(namespace, plan, operations):
     lattices = plan.get("pronunciation_lattices")
     if lattice:
         lattices = {"defaultLocale":lattice["model"]["locale"],"locales":{lattice["model"]["locale"]:lattice}}
-    learned_pronunciation = get(native_invocation(namespace, entries["phonology"], record(
-        context_tensor=get(var("encoded"), "/context"), context_mask=get(var("encoded"), "/mask"))), "/result")
-    pronunciation_decode = learned_pronunciation
     requested_locale=get(inputs,"/locale",None)
+    lexical_profiles=lattices["locales"] if lattices else {}
+    inventory_locales=sorted({row["language"] for row in plan["inventory"].values()})
+    supported_locales=sorted(set(inventory_locales)|set(lexical_profiles))
+    learned_pronunciation=get(native_invocation(namespace,entries["phonology"],record(
+        context_tensor=get(var("encoded"),"/context"),context_mask=get(var("encoded"),"/mask"))),"/result")
+    candidate=get(var("candidate"),"/value")
+    matching_phone_ids=map_(filter_(const(list(plan["inventory"].values())),"entry",
+        compare("eq",get(var("entry"),"/language"),var("requestedLocale"))),"entry",get(var("entry"),"/id"))
+    explicit_learned=merge(var("learned"),record(values=filter_(get(var("learned"),"/values"),"candidate",
+        and_(compare("eq",get(candidate,"/language"),var("requestedLocale")),
+            all_(get(candidate,"/units"),"unit",compare("in",get(var("unit"),"/phone"),var("localePhones")))))))
+    def learned_route(fallback):
+        return bind([("learned",learned_pronunciation),
+            ("admitted",branch(compare("eq",var("requestedLocale"),const(None)),var("learned"),
+                bind([("localePhones",matching_phone_ids)],explicit_learned))),
+            ("complete_locale",require(or_(compare("eq",var("requestedLocale"),const(None)),
+                compare("eq",get(var("admitted"),"/complete"),const(False)),
+                compare("gt",length(get(var("admitted"),"/values")),const(0))),const(True),
+                "owned-learned-pronunciation-does-not-cover-requested-locale"))],
+            record(decoded=var("admitted"),authority=branch(compare("eq",var("requestedLocale"),const(None)),
+                const("owned-learned-auto"),const("owned-learned-exact-locale")),latticeFallback=const(fallback),
+                sourceRevision=const(None)))
+    pronunciation_decode=learned_route("no-lattice-for-selected-locale")
     if lattices:
-        selected_locale=branch(compare("eq",requested_locale,const(None)),const(lattices["defaultLocale"]),requested_locale)
+        selected_locale=branch(compare("eq",var("requestedLocale"),const(None)),const(lattices["defaultLocale"]),var("requestedLocale"))
+        raw_context=get(inputs,"/pronunciationContext",None)
         lexical_decode={"op":"text.resolve-pronunciation","model":get(var("localeProfile"),"/model"),"policy":get(var("localeProfile"),"/policy"),
-            "request":record(text=var("text"),locale=selected_locale,context=get(inputs,"/pronunciationContext",[]))}
-        pronunciation_decode=branch(compare("in",selected_locale,const(list(lattices["locales"]))),bind([
-            ("localeProfile",at(const(lattices["locales"]),selected_locale)),("lexicalCandidates",lexical_decode)],
+            "request":record(text=var("text"),locale=selected_locale,
+                context=branch(compare("eq",raw_context,const(None)),const([]),raw_context))}
+        pronunciation_decode=branch(compare("in",selected_locale,const(list(lexical_profiles))),bind([
+            ("localeProfile",at(const(lexical_profiles),selected_locale)),("lexicalCandidates",lexical_decode)],
             branch(and_(get(var("lexicalCandidates"), "/complete"), compare("eq", length(get(var("lexicalCandidates"), "/values")), const(0))),
-                learned_pronunciation, var("lexicalCandidates"))), learned_pronunciation)
+                learned_route("owned-lattice-has-no-complete-literal-route"),record(decoded=var("lexicalCandidates"),
+                    authority=const("source-owned-pronunciation-lattice"),latticeFallback=const(None),
+                    sourceRevision=get(var("lexicalCandidates"),"/sourceRevision")))), pronunciation_decode)
     capture=record(transcript=var("text"),instruction=get(inputs,"/instruction"),sourceScore=get(inputs,"/score",None))
     values = [
-        ("deliveryMode", get(inputs, "/deliveryMode", "auto")),
+        ("requestedLocale",require(or_(compare("eq",requested_locale,const(None)),compare("in",requested_locale,const(supported_locales))),
+            requested_locale,"requested-vocal-locale-has-no-admitted-phonological-route")),
+        ("mode_input",get(inputs,"/deliveryMode",None)),
+        ("deliveryMode",branch(compare("eq",var("mode_input"),const(None)),const("auto"),var("mode_input"))),
         ("deliveryMode", require(compare("in", var("deliveryMode"), const(["auto", "speech", "singing"])),
             var("deliveryMode"), "typed-E06-delivery-mode")),
         ("source_handles", get(inputs, "/nativeInputs/source", [])),
@@ -512,8 +539,11 @@ def voice_program(namespace, plan, operations):
         ("text", require(and_(compare("gt", length(var("text")), const(0)), compare("le", length(var("text")), const(plan["maximum_transcript_characters"]))), var("text"), "complete-vocal-transcript-resource-profile")),
         ("encoded", get(native_invocation(namespace, entries["context"], record(captured_context=branch(compare("eq",requested_locale,const(None)),
             capture,merge(capture,record(locale=requested_locale))))), "/result")),
-        ("decoded", pronunciation_decode),
-        ("pronunciation", get(call("choose", var("decoded"), get(inputs, "/seed"), const(True)), "/value")),
+        ("pronunciationRoute", pronunciation_decode),
+        ("pronunciation", get(call("choose",get(var("pronunciationRoute"),"/decoded"),get(inputs,"/seed"),const(True)),"/value")),
+        ("pronunciationAuthority",record(requestedLocale=var("requestedLocale"),effectiveLocale=get(var("pronunciation"),"/language"),
+            route=get(var("pronunciationRoute"),"/authority"),fallback=get(var("pronunciationRoute"),"/latticeFallback"),
+            sourceRevision=get(var("pronunciationRoute"),"/sourceRevision"))),
         ("phonology_order", monotone),
         ("coverage", require(covered, const(True), "complete-literal-pronunciation-coverage")),
         ("score", branch(compare("eq", get(inputs, "/score", None), const(None)),
@@ -602,11 +632,13 @@ def voice_program(namespace, plan, operations):
         pitch_observation = branch(or_(const(plan.get("measure_all_vocal_pitch",False)),controlled_request),observed,
             const({"state":"calibrated-instrument-available-not-requested"}))
     values.append(("pitchVerification",pitch_observation))
-    retained = record(transcript=var("text"), pronunciation=var("pronunciation"), deliveryMode=var("deliveryMode"), score=var("score"), timeline=var("timeline"),
+    retained = record(transcript=var("text"), pronunciation=var("pronunciation"),pronunciationAuthority=var("pronunciationAuthority"),
+        deliveryMode=var("deliveryMode"), score=var("score"), timeline=var("timeline"),
         performance=var("typed_performance"), acousticPerformance=var("performance"), realization=var("realized"), source=var("source"),
         pitchVerification=var("pitchVerification"),seed=get(inputs, "/seed"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
     body = bind(values, native_result("E06", namespace, plan, payload=record(sampleRate=const(plan["sample_rate"]), samples=get(var("timeline"), "/samples"),
-        transcript=var("text"), pronunciation=var("pronunciation"), score=var("score"), performance=var("typed_performance"), identity=var("identity_binding"),
+        transcript=var("text"), pronunciation=var("pronunciation"),pronunciationAuthority=var("pronunciationAuthority"), score=var("score"),
+        performance=var("typed_performance"), identity=var("identity_binding"),
         pitchVerification=var("pitchVerification")),
         construction=retained, encoded=var("encoded_output"), format_="wav", medium="media:audio", alternate_exports=(("flac", var("encoded_flac")),)))
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": functions, "body": body}
