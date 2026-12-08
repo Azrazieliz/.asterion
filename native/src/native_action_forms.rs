@@ -427,6 +427,139 @@ impl NativeSession{
             .filter(|value|*value<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: ordinary action declaration retention")?;
         b.charge(extent.div_ceil(32)+1,0)?;Ok((source,object,action,mechanism,operation))
     }
+    // A matched visual study is a native operation over two actual producer
+    // calls. Derive controls from the signed underlying production action;
+    // nested request maps are never a free-form JSON or authority editor.
+    fn visual_study_form(&self,source:&PackageSnapshot,payload:&Value,operation:&str,b:&mut Budget<'_>)->Result<Value>{
+        let Some(suffix)=operation.strip_prefix("study/visual/")else{return Ok(Value::Null);};
+        if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision(){
+            return Err("E_PERMISSION: open the study's actual producer before preparing its matched inputs".into());
+        }
+        let base_contract:operative::contracts::Contract=serde_json::from_value(payload["contextualOperations"]["baselineInputs"]["contract"].clone())?;
+        let candidate_contract:operative::contracts::Contract=serde_json::from_value(payload["contextualOperations"]["candidateInputs"]["contract"].clone())?;
+        let fingerprint=base_contract.fingerprint()?;
+        if !base_contract.effects.is_empty()||candidate_contract.fingerprint()?!=fingerprint{
+            return Err("E_TYPE: matched study requires the same read-only production contract".into());
+        }
+        let production=format!("produce/{suffix}");
+        let export=source.reader.manifest().manifest.exports.get(&production).ok_or("E_INCOMPLETE: actual matched study producer")?;
+        let mechanism=source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: matched producer mechanism")?;
+        let actual:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+        if actual.fingerprint()?!=fingerprint||mechanism["payload"]["continuationProtocol"]=="asterion.continuation/1"{
+            return Err("E_TYPE: matched study requires its exact independently exported single production contract".into());
+        }
+        let root=source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: study producer profile")?;
+        let root=source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: study producer profile record")?;
+        let mut found=None;
+        for id in root["payload"]["content"]["executable.production"].as_array().into_iter().flatten(){
+            b.charge(1,0)?;
+            let record=source.record("objects",id.as_str().ok_or("E_TYPE: native production object")?,b)?.ok_or("E_REFERENT: native production declaration")?;
+            for action in record["payload"]["actions"].as_object().into_iter().flat_map(|actions|actions.values()){
+                if action["operation"]!=production{continue;}
+                if found.is_some(){return Err("E_AMBIGUOUS: matched producer has multiple production declarations".into());}
+                found=Some((record["payload"].clone(),action["inputs"].clone()));
+            }
+        }
+        let (producer,fixed)=found.ok_or("E_INCOMPLETE: actual production interface for matched study")?;
+        let mut defaults=serde_json::Map::new();
+        for row in [&mechanism["payload"]["inputDefaults"],&producer["inputDefaults"],&fixed]{
+            if let Some(fields)=row.as_object(){for(name,value)in fields{
+                if actual.inputs.contains_key(name){defaults.insert(name.clone(),value.clone());}
+            }}
+        }
+        let declared=contextual_parameter_controls(&producer,&actual,&defaults,&fixed,b)?;
+        let mut controls=Vec::new();let mut paired=Vec::new();let mut seen=BTreeSet::new();
+        for control in declared.as_array().into_iter().flatten(){
+            let role=operative::field(control,"id")?;
+            if !actual.inputs.contains_key(role)||fixed.get(role).is_some()||matches!(role,"seed"|"revision"|"namespace"|"nativeInputs"|"nativeProtection"|"nativeEdit"|"instruction"){
+                continue;
+            }
+            if !matches!(control["type"].as_str(),Some("number"|"integer"|"choice"|"boolean"|"text")){
+                continue;
+            }
+            if !seen.insert(role.to_owned()){return Err("E_TYPE: duplicate actual matched-study control".into());}
+            controls.push(control.clone());
+        }
+        // Production instruction is a legitimate producer input. It is not
+        // a substitute for the separately available signed visual controls.
+        if actual.inputs.contains_key("instruction")&&fixed.get("instruction").is_none(){
+            controls.push(json!({"id":"instruction","type":"text","label":"Production direction","default":"","maximumCharacters":8192}));
+        }
+        for control in &controls{
+            for side in ["Baseline","Candidate"]{
+                let role=operative::field(control,"id")?;
+                let mut field=control.clone();
+                field["id"]=json!(format!("study.{side}.{role}"));
+                field["label"]=json!(format!("{side}: {}",control["label"].as_str().unwrap_or(role)));
+                if let Some(value)=defaults.get(role){field["default"]=value.clone();}
+                paired.push(field);
+            }
+        }
+        let slots=if actual.inputs.contains_key("nativeInputs") {producer["inputSlots"].clone()}else{json!([])};
+        let result=json!({"producer":production,"contract":actual,"fingerprint":fingerprint,"defaults":defaults,
+            "controls":controls,"pairedControls":paired,"inputSlots":slots,"fixed":fixed});
+        b.output(&result)?;Ok(result)
+    }
+
+    fn bind_visual_study(&self,form:&Value,inputs:&mut serde_json::Map<String,Value>,namespace:&str,revision:&str,seed:&Value,b:&mut Budget<'_>)->Result<()>{
+        if form.is_null(){return Ok(());}
+        let contract:operative::contracts::Contract=serde_json::from_value(form["contract"].clone())?;
+        let controls=form["controls"].as_array().ok_or("E_TYPE: actual study controls")?;
+        let mut sides=Vec::new();
+        for side in ["baselineInputs","candidateInputs"]{
+            let selected=inputs.get(side).and_then(Value::as_object).ok_or("E_INCOMPLETE: prepare both sides of the actual study")?;
+            let mut values=form["defaults"].as_object().cloned().ok_or("E_TYPE: signed production defaults")?;
+            for (role,value) in selected{
+                b.charge(1,0)?;
+                if role=="nativeInputs"&&contract.inputs.contains_key(role)&&form["fixed"].get(role).is_none(){
+                    if !value.is_object(){return Err("E_TYPE: study originals must be actual named native input handles".into());}
+                }else{
+                    let control=controls.iter().find(|row|row["id"]==*role).ok_or("E_PERMISSION: study inputs must be chosen from its actual producer controls")?;
+                    let valid=match control["type"].as_str(){
+                        Some("number"|"integer")=>value.as_f64().is_some_and(|number|number.is_finite()&&
+                            (control["type"]!="integer"||number.fract()==0.0)&&
+                            control["minimum"].as_f64().is_none_or(|lower|number>=lower)&&
+                            control["maximum"].as_f64().is_none_or(|upper|number<=upper)),
+                        Some("choice")=>control["options"].as_array().is_some_and(|rows|rows.iter().any(|row|row["value"]==*value)),
+                        Some("boolean")=>value.is_boolean(),
+                        Some("text")=>value.as_str().is_some_and(|text|(text.chars().count()as u64)<=control["maximumCharacters"].as_u64().unwrap_or(8192)),
+                        _=>false
+                    };
+                    if !valid&&!(value.is_null()&&control["nullable"]==true){return Err("E_RANGE: actual matched-study control outside its signed domain".into());}
+                }
+                values.insert(role.clone(),value.clone());
+            }
+            if contract.inputs.contains_key("seed"){values.insert("seed".into(),seed.clone());}
+            if contract.inputs.contains_key("namespace"){values.insert("namespace".into(),json!(namespace));}
+            if contract.inputs.contains_key("revision"){values.insert("revision".into(),json!(revision));}
+            for role in contract.inputs.keys(){values.entry(role.clone()).or_insert(Value::Null);}
+            let values=Value::Object(values);
+            operative::contracts::require_all(&contract.preconditions,&values,b)?;
+            sides.push(values);
+        }
+        if sides[0]["nativeInputs"]!=sides[1]["nativeInputs"]{
+            return Err("E_SCOPE: matched study originals must be identical across both sides".into());
+        }
+        let changed=controls.iter().filter_map(|control|{
+            let role=control["id"].as_str()?;
+            (sides[0][role]!=sides[1][role]).then_some(role.to_owned())
+        }).collect::<Vec<_>>();
+        let historical=inputs.get("baselineSource").filter(|value|!value.is_null());
+        if let Some(handle)=historical{
+            if !changed.is_empty()||handle["namespace"]!=namespace||handle["revision"]==revision||handle["operation"]!=form["producer"]{
+                return Err("E_SCOPE: historical matched study requires the same producer and identical controls".into());
+            }
+        }else if changed.is_empty(){
+            return Err("E_INCOMPLETE: choose a different actual production control for the matched candidate".into());
+        }
+        // The native producer re-executes both inputs and independently
+        // retains the actual PNG and construction; no preview substitution.
+        inputs.insert("baselineInputs".into(),sides.remove(0));
+        inputs.insert("candidateInputs".into(),sides.remove(0));
+        inputs.insert("changedInputRoles".into(),json!(changed));
+        Ok(())
+    }
+
     // The host chooses only an existing retained raster and a spatial scope.
     // The file's enrolled visual localization and production operations still
     // decide the actual edit; the explicit mask can only reduce their scope.
@@ -681,11 +814,14 @@ impl NativeSession{
         for defaults in [&mechanism["payload"]["inputDefaults"],&payload["inputDefaults"],&action["inputs"]]{
             if let Some(fields)=defaults.as_object(){for(name,value)in fields{supplied.insert(name.clone(),value.clone());}}
         }
+        let study=self.visual_study_form(&source,payload,&operation,b)?;
         if q["operation"]=="prepare"{
             let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
+            let controls=if study.is_null(){contextual_parameter_controls(payload,&contract,&supplied,&action["inputs"],b)?}else{study["pairedControls"].clone()};
+            let slots=if study.is_null(){payload["inputSlots"].clone()}else{study["inputSlots"].clone()};
             let result=json!({"actionPrompt":{"execution":"single","namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":supplied,"contract":contract,"fixedInputs":action["inputs"],
-                "parameterControls":contextual_parameter_controls(payload,&contract,&supplied,&action["inputs"],b)?,"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
+                "parameterControls":controls,"inputSlots":slots,"studyForm":!study.is_null(),"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
                 "selection":self.view_state["selected"]}});
             b.output(&result)?;return Ok(result);
         }
@@ -707,6 +843,7 @@ impl NativeSession{
         let seed=if let Some(seed)=supplied.get("seed").filter(|value|!value.is_null()){seed.clone()}else if creative{
             let mut bytes=[0u8;32];getrandom::fill(&mut bytes).map_err(|error|format!("E_ENTROPY: {error}"))?;json!(bytes)
         }else{json!(operative::digest("native-ordinary-action-seed",&json!({"inputs":supplied,"context":context}))?)};
+        self.bind_visual_study(&study,&mut supplied,source.namespace(),source.revision(),&seed,b)?;
         let mut invocation=json!({"namespace":source.namespace(),"revision":source.revision(),"operation":operation,"inputs":supplied,
             "creative":creative,"seed":seed,"selection":context["selection"],"task":context["task"]});
         for key in ["lease","lease_epoch","generation"]{if let Some(value)=q.get(key){invocation[key]=value.clone();}}
