@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 #[path="owned_signal_graph.rs"]mod causal_graph;
 #[path="owned_acoustics.rs"]mod acoustics;
+#[path="owned_room_mesh.rs"]mod room_mesh;
 #[path="owned_audio_blocks.rs"]pub(crate) mod blocks;
 #[path="owned_audio_stream.rs"]pub(crate) mod stream;
 
@@ -491,7 +492,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     }else if operation=="modal"{
         let(output,memory,measure)=acoustics::modal(program,inputs,budget,cancel)?;state=memory;measurement=measure;output
     }else if operation=="room-impulse"{
-        let(output,measure)=acoustics::room(program,inputs,budget,cancel)?;measurement=measure;output
+        let(output,measure)=if inputs["room"]["schema"]=="asterion.acoustic-room-facets/1"{room_mesh::room(program,inputs,budget,cancel)?}else{acoustics::room(program,inputs,budget,cancel)?};measurement=measure;output
     }else if operation=="convolve-block"{
         let(output,memory,measure)=acoustics::convolve_block(program,inputs,budget,cancel)?;state=memory;measurement=measure;output
     }else if operation=="waveguide"{

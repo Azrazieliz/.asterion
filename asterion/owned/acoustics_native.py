@@ -11,10 +11,15 @@ from .production_native import length,integer,arithmetic,native_invocation
 def acoustic_policy(value):
     keys=("maximumModes","maximumSamples","maximumTotalSamples","maximumImpulseSamples","maximumChannels","maximumReflectionOrder",
           "maximumPaths","fractionalSupport","blockSize","maximumTailSamples")
-    if not isinstance(value,dict) or set(value)!=set(keys) or any(type(value[k]) is not int or value[k]<=0 for k in keys):
+    if not isinstance(value,dict) or set(value) not in (set(keys),set(keys)|{"generalRoom"}) or any(type(value[k]) is not int or value[k]<=0 for k in keys):
         raise OwnedFault("invalid_resource_profile","Physical Sound requires its actual complete modal, room, transform and retained-state bounds")
     if value["blockSize"]&(value["blockSize"]-1) or value["maximumSamples"]>value["maximumTotalSamples"]:
         raise OwnedFault("invalid_resource_profile","The actual acoustic partition and total sample clocks are incompatible")
+    if "generalRoom" in value:
+        mesh=value["generalRoom"]
+        keys=("maximumFacets","maximumDiffuseRays","maximumDiffuseBounces")
+        if not isinstance(mesh,dict) or set(mesh)!=set(keys) or any(type(mesh[k]) is not int or mesh[k]<=0 for k in keys):
+            raise OwnedFault("invalid_resource_profile","General acoustic reconstruction needs explicit finite facet and ray-frontier bounds")
     return deepcopy(value)
 
 
@@ -26,12 +31,22 @@ def acoustic_schema(policy,text_bytes):
     arr=lambda item,maximum,minimum=0:{"type":"array","items":item,"minItems":minimum,"maxItems":maximum}
     vector=arr(real,3,3)
     mode=object_schema({"frequency_hz":strict,"damping_ratio":{**positive,"exclusiveMaximum":1},"effective_mass":strict,"participation":real})
-    room=object_schema({"dimensions":arr(strict,3,3),"source":vector,"receivers":arr(vector,p["maximumChannels"],1),
-        "walls":arr({**real,"minimum":-1,"maximum":1},6,6),"samples":{**count,"minimum":1,"maximum":p["maximumImpulseSamples"]},
+    clock={"source":vector,"receivers":arr(vector,p["maximumChannels"],1),"samples":{**count,"minimum":1,"maximum":p["maximumImpulseSamples"]},
         "reflectionOrder":{**count,"maximum":p["maximumReflectionOrder"]},"soundSpeed":strict,"airAbsorption":positive,
-        "sourceUnit":label,"outputUnit":label})
+        "sourceUnit":label,"outputUnit":label}
+    room=object_schema({**clock,"dimensions":arr(strict,3,3),"walls":arr({**real,"minimum":-1,"maximum":1},6,6)})
+    rooms=[{"type":"null"},room]
+    if "generalRoom" in p:
+        mesh=p["generalRoom"]
+        facet=object_schema({"vertices":arr(vector,3,3),"pressureReflection":{**real,"minimum":-1,"maximum":1},
+            "scatteringEnergy":{**positive,"maximum":1}})
+        rooms.append(object_schema({**clock,"schema":{"const":"asterion.acoustic-room-facets/1"},
+            "facets":arr(facet,mesh["maximumFacets"],1),"geometricToleranceM":strict,
+            "diffuseRays":{**count,"maximum":mesh["maximumDiffuseRays"]},
+            "diffuseBounces":{**count,"maximum":mesh["maximumDiffuseBounces"]},
+            "seed":{**count,"maximum":2**64-1}}))
     return object_schema({"excitationChannel":{**count,"maximum":p["maximumChannels"]-1},"forceScale":real,"observationGain":real,
-        "sourceUnit":label,"outputUnit":label,"modes":arr(mode,p["maximumModes"]),"room":{"oneOf":[{"type":"null"},room]},
+        "sourceUnit":label,"outputUnit":label,"modes":arr(mode,p["maximumModes"]),"room":{"oneOf":rooms},
         "tailSamples":{**count,"maximum":p["maximumTailSamples"]}})
 
 
