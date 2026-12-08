@@ -10,6 +10,7 @@ use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 pub(in crate::owned_surface_edit) const SCHEMA:&str="asterion.native-planar-solid-boolean/1";
 #[path="owned_surface_boolean_appearance.rs"]mod appearance;
+#[path="owned_surface_boolean_protection.rs"]mod protection;
 type Vertex=usize;
 type WorldKey=[u64;3];
 fn metric_key(p:Point)->WorldKey{p.map(|v|if v==0.{0}else{v.to_bits()})}
@@ -419,8 +420,8 @@ fn material_routes(scope:&Value,original:&Value,target:&Value,cutter:&Value,b:&m
 }
 fn render_geometry(target:&Value,model:&Arrangement,skin:&[BoundaryFace],scope:&Value,material:[u64;3],
     retained:Option<&appearance::Source>,max_vertices:usize,
-    b:&mut Budget,c:&AtomicBool)->Result<(Value,[usize;3],f64)>{
-    let names=role_labels(scope)?;
+    b:&mut Budget,c:&AtomicBool)->Result<(Value,[usize;3],f64,BTreeSet<WorldKey>)>{
+    let names=role_labels(scope)?;let mut rounded=BTreeSet::new();let preserve=protection::granted(scope)?;
     let count=skin.iter().try_fold(0usize,|sum,face|sum.checked_add(face.polygon.vertices.len()).ok_or("E_LIMIT: actual planar render indices"))?;
     if count>max_vertices{return Err("E_BUDGET: actual retained general Boolean mesh extent".into());}
     b.reserve(u64::try_from(count)?.checked_mul(4096).ok_or("E_LIMIT: actual editable planar geometry and provenance allocations")?)?;
@@ -453,6 +454,7 @@ fn render_geometry(target:&Value,model:&Arrangement,skin:&[BoundaryFace],scope:&
                 return Err("E_UNIDENTIFIED: distinct exact rational boundary vertices alias at portable precision".into());
             }
             round=round.max(bound);
+            if preserve&&bound>0.{rounded.insert(metric_key(p));}
             let q=plane.projected(p,poly.positive);
             for k in 0..2{min[k]=min[k].min(q[k]);max[k]=max[k].max(q[k]);}
             chart_points.push(q);
@@ -516,18 +518,20 @@ fn render_geometry(target:&Value,model:&Arrangement,skin:&[BoundaryFace],scope:&
         asset[field]=raw;
     }
     if asset.get("faces").is_some(){asset["faces"]=asset["triangles"].clone();}
-    Ok((asset,topology,round))
+    Ok((asset,topology,round,rounded))
 }
 
-fn edited_roles<'a>(scope:&Value,requirements:&'a Value,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<(usize,&'a Value)>{
+fn edited_roles<'a>(scope:&Value,requirements:&'a Value,source:&Value,retain_features:bool,b:&mut Budget,c:&AtomicBool)->Result<(usize,&'a Value)>{
     let id=id(source,"id")?;
     let index=find(rows(scope,"regions")?,"component",id,b,c)?;
     let rr=&scope["regions"][index];
     let requirements_rows=rows(requirements,"components")?;
     let key=find(requirements_rows,"component",id,b,c)?;
     let original=&requirements_rows[key];
-    if nonempty(&source["surfaceFeatures"])||original["connectedComponents"]!=1||original["boundaryLoops"]!=0
-        ||["protectedVertices","featureEdges","protectedRegions","contactSurfaces"].iter().any(|k|nonempty(&original[*k])){
+    if original["connectedComponents"]!=1||original["boundaryLoops"]!=0
+        ||["protectedRegions","contactSurfaces"].iter().any(|k|nonempty(&original[*k]))
+        ||!retain_features&&(nonempty(&source["surfaceFeatures"])||
+            ["protectedVertices","featureEdges"].iter().any(|k|nonempty(&original[*k]))){
         return Err("E_SCOPE: planar Boolean would rewrite protected or unsupported source boundary topology".into());
     }
     let acquire=|labels:&[Value],b:&mut Budget,c:&AtomicBool|->Result<BTreeSet<String>>{
@@ -561,8 +565,9 @@ pub(in crate::owned_surface_edit) fn apply(original:&Value,request:&Value,requir
     }}
     let (a,z,target,cutter)=sources(original,scope,b,c)?;
     let parts=rows(original,"components")?;
-    let (ai,_)=edited_roles(request,requirements,&parts[a],b,c)?;
-    let (zi,_)=edited_roles(request,requirements,&parts[z],b,c)?;
+    let protect=protection::granted(scope)?;
+    let (ai,target_requirements)=edited_roles(request,requirements,&parts[a],protect,b,c)?;
+    let (zi,_)=edited_roles(request,requirements,&parts[z],false,b,c)?;
     let (materials,retained)=material_routes(scope,original,&parts[a],&parts[z],b,c)?;
     let operation=Op::parse(&scope["operation"])?;
     let max_pairs=scope_limit(scope,"maximumPairs")?;
@@ -575,7 +580,17 @@ pub(in crate::owned_surface_edit) fn apply(original:&Value,request:&Value,requir
         return Err("E_SCOPE: actual planar Boolean operation does not change the authorized solid".into());
     }
     let skin=boundary(&actual,&bits,operation,scope_limit(scope,"maximumBoundaryPolygons")?,b,c)?;
-    let (replacement,observed,projection_error)=render_geometry(&parts[a],&actual,&skin,scope,materials,retained.as_ref(),count(&request["maximumInsertedVertices"])?,b,c)?;
+    let (mut replacement,observed,projection_error,rounded)=render_geometry(&parts[a],&actual,&skin,scope,materials,retained.as_ref(),
+        count(&request["maximumInsertedVertices"])?,b,c)?;
+    let protected=if protect{
+        let authority=protection::authority(target_requirements,&parts[a],b,c)?;
+        protection::assign(&parts[a],&mut replacement,&rounded,b,c)?;
+        let triangles=rows(&replacement,"triangles")?;
+        b.reserve(u64::try_from(triangles.len())?.checked_mul(192).ok_or("E_LIMIT: protected Boolean raw incidence")?)?;
+        let indices=triangles.iter().flat_map(|f|f.as_array().into_iter().flatten().cloned()).collect::<Vec<_>>();
+        let observed=protection::verify(&parts[a],&replacement,rows(&replacement,"vertices")?,&indices,&authority,&rounded,b,c)?;
+        Some((authority,observed))
+    }else{None};
     let vertices=rows(&replacement,"vertices")?.len();
     let labels=replacement["faceLabels"].clone();
     let mut witness=json!({"schema":SCHEMA,"scope":scope,"component":scope["component"],"cutter":scope["cutter"],
@@ -584,6 +599,9 @@ pub(in crate::owned_surface_edit) fn apply(original:&Value,request:&Value,requir
         "maximumPortableProjectionErrorMetres":projection_error,"exactRationalGeometryRetainedByOriginalPlaneWitness":true,
         "expectedTopology":observed});
     if retained.is_some(){witness["retainedOriginalTextureAndNormalPort"]=json!(true);}
+    if let Some((enrollment,observed))=protected{
+        witness["protectedTargetAuthority"]=enrollment;witness["protectedTargetObservation"]=observed;
+    }
     let mut result=original.clone();
     let output=result["components"].as_array_mut().ok_or("E_BINDING: editable planar Boolean component universe")?;
     output[a]=replacement;output.remove(z);
@@ -630,7 +648,7 @@ pub(in crate::owned_surface_edit) fn verify(witness:&Value,part:&Value,positions
         if (witness["retainedOriginalTextureAndNormalPort"]==true)!=retained.is_some(){
             return Err("E_BINDING: original texture/normal authority differs from the reopened witness".into());
         }
-        let roles=role_labels(scope)?;
+        let roles=role_labels(scope)?;let protect=protection::granted(scope)?;let mut rounded=BTreeSet::new();
         let mut wanted=BTreeMap::new();let mut distinct=BTreeMap::new();
         let domains=rows(part,"constructedFaceDomains")?;
         if domains.len()!=skin.len(){return Err("E_BINDING: reopened planar Boolean source patch coverage".into());}
@@ -660,6 +678,7 @@ pub(in crate::owned_surface_edit) fn verify(witness:&Value,part:&Value,positions
                         return Err("E_EXPORT: two exact rational boundary vertices alias in actual decoded output".into());
                     }
                     expected[k]=p;error=error.max(bound);
+                    if protect&&bound>0.{rounded.insert(metric_key(p));}
                 }
                 if orientation_2d(expected.map(|p|plane.projected(p,face.polygon.positive)),b,c)?!=Ordering::Greater{
                     return Err("E_EXPORT: portable world projection changed the independently derived actual orientation".into());
@@ -704,6 +723,20 @@ pub(in crate::owned_surface_edit) fn verify(witness:&Value,part:&Value,positions
             raw_indices.push(rendered);
         }
         if !wanted.is_empty(){return Err("E_EXPORT: actual decoded Boolean misses an independently derived original-plane facet".into());}
+        let protected=if protect{
+            let before=rows(&witness["originalRequirements"],"components")?;
+            let component=id(&parts[a],"id")?;
+            let requirement=find(before,"component",component,b,c)?;
+            let authority=protection::authority(&before[requirement],&parts[a],b,c)?;
+            if authority!=witness["protectedTargetAuthority"]{
+                return Err("E_BINDING: Boolean protected target requirement differs from the original native revision".into());
+            }
+            let proof=protection::verify(&parts[a],part,positions,indices,&authority,&rounded,b,c)?;
+            if witness["protectedTargetObservation"]!=proof{
+                return Err("E_EXPORT: independent protected target Boolean observation disagrees with source".into());
+            }
+            proof
+        }else{Value::Null};
         let mesh=domain(positions,rows(part,"topologyVertices")?,&raw_indices,0,0,b,c)?;
         let topology=topology_checked(&mesh.topology,&scope["expectedResultTopology"],b,c)?;
         let tree=Bvh::build(n_faces,8,|i|Ok(mesh.triangles[i]),b,c)?;
@@ -721,7 +754,7 @@ pub(in crate::owned_surface_edit) fn verify(witness:&Value,part:&Value,positions
             "actualTopology":topology,"exactWorldCoordinatesAndOriginalCellParity":error==0.,
             "boundedRationalWorldProjectionAndOriginalCellParity":true,"maximumPortableProjectionErrorMetres":error,
             "independentlyCheckedOriginalAppearanceFaces":retained_faces,"originalAppearanceAtlasDomains":texture_domains.len(),
-            "sourceDigests":witness["sourceDigests"]}))
+            "independentlyReopenedProtectedTarget":protected,"sourceDigests":witness["sourceDigests"]}))
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
@@ -833,6 +866,36 @@ mod fixtures{
         difference["scope"]["boolean"]["preserveBoundaryAppearance"]["cavityMaterial"]=json!(2);
         let result=super::super::super::apply(&difference,&mut b,&c)?;
         assert!(rows(&result["asset"]["components"][0],"faceMaterials")?.contains(&json!(2)));
+        Ok(())
+    }
+
+    #[test]
+    fn protected_boolean_preserves_actual_native_edge_and_rejects_rewritten_adjacency()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);let mut request=request();
+        let scope=&mut request["scope"]["boolean"];
+        scope["operation"]=json!("union");
+        scope["expectedResultTopology"]["connectedComponents"]=json!(2);
+        scope["preserveTargetFeatures"]=json!("asterion.native-planar-boolean-protected-target/1");
+        scope["preserveBoundaryAppearance"]=json!({
+            "schema":"asterion.native-planar-boolean-retained-appearance/1","maximumOriginalFaces":8,
+            "maximumPortableUvError":0.00001,"maximumUnitNormalError":0.00001,"coincidentDonor":"target"
+        });
+        request["surfaceRequirements"]["components"][0]["featureEdges"]=json!([{"vertices":[0,1],"kind":"hard-edge"}]);
+        request["source"]["components"][0]["surfaceFeatures"]=json!([{"vertices":[0,1],"kinds":["hard-edge"]}]);
+        request["source"]["components"][1]=tetra("cutter","insert",1,4.);
+        let result=super::super::super::apply(&request,&mut b,&c)?;
+        let part=&result["asset"]["components"][0];
+        let mut witness=result["solidBooleanWitness"].clone();
+        witness["original"]=request["source"].clone();witness["originalRequirements"]=request["surfaceRequirements"].clone();
+        let positions=rows(part,"vertices")?;
+        let raw=rows(part,"triangles")?.iter().flat_map(|f|f.as_array().unwrap().iter().cloned()).collect::<Vec<_>>();
+        let inspected=verify(&witness,part,positions,&raw,&mut b,&c)?;
+        assert_eq!(inspected["independentlyReopenedProtectedTarget"]["protectedOriginalEdges"],1);
+        witness["originalRequirements"]["components"][0]["featureEdges"]=json!([]);
+        assert!(verify(&witness,part,positions,&raw,&mut b,&c).is_err());
+        request["source"]["components"][1]=tetra("cutter","insert",1,0.5);
+        request["scope"]["boolean"]["expectedResultTopology"]["connectedComponents"]=json!(1);
+        assert!(super::super::super::apply(&request,&mut b,&c).is_err());
         Ok(())
     }
 

@@ -390,7 +390,11 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 return Err("E_EXPORT: conventional solid Boolean omitted its retained source geometry witness".into());
             }
             let facts=retained.as_object().ok_or("E_BINDING: actual Boolean geometry witness")?;
-            if trim.as_object().is_none_or(|value|value.len()!=facts.len()+1)||facts.iter().any(|(key,value)|trim.get(key)!=Some(value)){
+            let proof_inputs=if facts.contains_key("protectedTargetAuthority"){
+                if trim["originalRequirements"].is_null(){return Err("E_BINDING: exact prior protected surface requirements absent".into());}
+                2
+            }else{1};
+            if trim.as_object().is_none_or(|value|value.len()!=facts.len()+proof_inputs)||facts.iter().any(|(key,value)|trim.get(key)!=Some(value)){
                 return Err("E_BINDING: solid Boolean verification input does not match the retained source witness".into());
             }
         }

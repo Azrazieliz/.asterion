@@ -1,0 +1,181 @@
+//! Exact retention of enrolled target feature identities. A protected
+//! edge keeps both adjacent oriented original triangles, their own
+//! material/normal lineage, and the original topological endpoint IDs.
+//! A cut touching that neighborhood is rejected rather than remapped
+//! through guessed ownership.
+use super::{count,metric_key,oriented,rows,vec,Budget,Result,Value,WorldKey};
+use serde_json::json;
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+pub(super) fn granted(scope:&Value)->Result<bool>{
+    if scope["preserveTargetFeatures"].is_null(){return Ok(false);}
+    if scope["preserveTargetFeatures"]!="asterion.native-planar-boolean-protected-target/1"||scope["preserveBoundaryAppearance"].is_null(){
+        return Err("E_SCOPE: protected planar Boolean needs the signed original-boundary appearance route".into());
+    }
+    Ok(true)
+}
+fn u64v(value:&Value)->Result<u64>{value.as_u64().ok_or_else(||"E_BINDING: original protected topology vertex ID".into())}
+fn optional<'a>(value:&'a Value,name:&str)->Result<&'a[Value]>{
+    if value[name].is_null(){Ok(&[])}else{rows(value,name)}
+}
+fn incidence(row:&Value)->Result<[u64;2]>{
+    let edge=rows(row,"vertices")?;
+    if edge.len()!=2{return Err("E_BINDING: actual two-ended prior protected feature".into());}
+    let mut ids=[u64v(&edge[0])?,u64v(&edge[1])?];
+    if ids[0]==ids[1]{return Err("E_BINDING: collapsed original protected feature".into());}
+    ids.sort_unstable();Ok(ids)
+}
+#[derive(Clone,Copy)]
+struct Point<'a>{id:u64,weight:&'a Value}
+struct Original<'a>{at:BTreeMap<WorldKey,Point<'a>>,by_id:BTreeMap<u64,WorldKey>,maximum:u64}
+fn original<'a>(part:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Original<'a>>{
+    let positions=rows(part,"vertices")?;let ids=rows(part,"topologyVertices")?;let weights=rows(part,"sourceVertexWeights")?;
+    if positions.len()!=ids.len()||positions.len()!=weights.len(){return Err("E_BINDING: complete prior topology and ancestry for protected Boolean".into());}
+    let mut at=BTreeMap::<WorldKey,Point<'_>>::new();let mut by_id=BTreeMap::new();let mut maximum=0;
+    for ((pos,id),weight) in positions.iter().zip(ids).zip(weights){
+        b.charge(32,c)?;b.reserve(384)?;
+        let key=metric_key(vec::<3>(pos)?);let id=u64v(id)?;
+        if let Some(prior)=at.get(&key){
+            let charged=crate::native_program::value_bytes(weight,b.max_bytes,0)?;
+            b.charge(charged.div_ceil(8)+1,c)?;
+            if prior.id!=id||prior.weight!=weight{return Err("E_BINDING: competing protected topology authority at one original position".into());}
+        }else{at.insert(key,Point{id,weight});}
+        if by_id.insert(id,key).is_some_and(|prior|prior!=key){return Err("E_BINDING: one prior topology identity has different actual positions".into());}
+        maximum=maximum.max(id);
+        let ancestry=weight.as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: complete prior vertex ancestry")?;
+        for entry in ancestry{
+            b.charge(8,c)?;
+            let pair=entry.as_array().filter(|v|v.len()==2).ok_or("E_BINDING: actual prior vertex ancestry entry")?;
+            maximum=maximum.max(u64v(&pair[0])?);
+        }
+    }
+    Ok(Original{at,by_id,maximum})
+}
+pub(super) fn assign(target:&Value,part:&mut Value,rounded:&BTreeSet<WorldKey>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let original=original(target,b,c)?;
+    let positions=rows(part,"vertices")?;let mut identities=Vec::new();let mut weights=Vec::new();
+    b.reserve(u64::try_from(positions.len())?.checked_mul(384).ok_or("E_LIMIT: rebuilt protected topology identities")?)?;
+    identities.try_reserve_exact(positions.len())?;weights.try_reserve_exact(positions.len())?;
+    let mut created=BTreeMap::new();let mut cursor=original.maximum;
+    for p in positions{
+        b.charge(48,c)?;
+        let key=metric_key(vec::<3>(p)?);
+        if let Some(old)=original.at.get(&key).filter(|_|!rounded.contains(&key)){
+            let held=crate::native_program::value_bytes(old.weight,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(held)?;b.charge(held.div_ceil(8)+1,c)?;
+            identities.push(old.id);weights.push(old.weight.clone());
+        }else if let Some(id)=created.get(&key).copied(){
+            identities.push(id);weights.push(json!([[id,1.]]));
+        }else{
+            cursor=cursor.checked_add(1).ok_or("E_LIMIT: fresh protected Boolean topology identity")?;
+            created.insert(key,cursor);identities.push(cursor);weights.push(json!([[cursor,1.]]));
+        }
+    }
+    let raw=rows(part,"triangles")?;
+    b.reserve(u64::try_from(raw.len())?.checked_mul(192).ok_or("E_LIMIT: rebuilt protected topology triangles")?)?;
+    let mut faces=Vec::new();faces.try_reserve_exact(raw.len())?;
+    for f in raw{
+        b.charge(16,c)?;
+        let f=f.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: rebuilt protected topology face")?;
+        let mut ids=[0;3];for i in 0..3{ids[i]=*identities.get(count(&f[i])?).ok_or("E_BINDING: actual rebuilt facet index")?;}
+        faces.push(ids);
+    }
+    part["topologyVertices"]=json!(identities);part["topologyFaces"]=json!(faces);part["sourceVertexWeights"]=Value::Array(weights);
+    Ok(())
+}
+pub(super) fn authority(requirement:&Value,target:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let values=[&requirement["protectedVertices"],&requirement["featureEdges"],&target["surfaceFeatures"]];
+    let size=values.into_iter().try_fold(1024u64,|sum,value|->Result<u64>{
+        let extent=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        sum.checked_add(extent).ok_or_else(||"E_LIMIT: original protected target authority extent".into())
+    })?;
+    b.reserve(size)?;b.charge(size.div_ceil(8)+1,c)?;
+    Ok(json!({"protectedVertices":optional(requirement,"protectedVertices")?,"featureEdges":optional(requirement,"featureEdges")?,
+        "nativeSurfaceFeatures":optional(target,"surfaceFeatures")?}))
+}
+pub(super) fn verify(target:&Value,part:&Value,positions:&[Value],indices:&[Value],authority:&Value,rounded:&BTreeSet<WorldKey>,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let original=original(target,b,c)?;
+    let mut protected=BTreeSet::new();let mut edges=BTreeSet::new();
+    for row in rows(authority,"protectedVertices")?{
+        b.charge(8,c)?;b.reserve(64)?;
+        if !protected.insert(u64v(row)?){return Err("E_BINDING: repeated protected vertex requirement".into());}
+    }
+    if rows(authority,"nativeSurfaceFeatures")?!=optional(target,"surfaceFeatures")?||
+        optional(part,"surfaceFeatures")?!=optional(target,"surfaceFeatures")?{
+        return Err("E_EXPORT: actual protected native feature records changed".into());
+    }
+    for row in rows(authority,"featureEdges")?.iter().chain(rows(authority,"nativeSurfaceFeatures")?){
+        b.charge(16,c)?;b.reserve(128)?;
+        let e=incidence(row)?;
+        protected.extend(e);edges.insert(e);
+    }
+    let top=rows(part,"topologyVertices")?;let old_weights=rows(part,"sourceVertexWeights")?;
+    if top.len()!=positions.len()||old_weights.len()!=positions.len()||indices.len()%3!=0{
+        return Err("E_EXPORT: incomplete independent protected output identity binding".into());
+    }
+    let mut actual=BTreeSet::new();
+    for i in 0..positions.len(){
+        b.charge(24,c)?;
+        let id=u64v(&top[i])?;
+        if !protected.contains(&id){continue;}
+        let key=metric_key(vec::<3>(&positions[i])?);
+        let expected=original.at.get(&key).ok_or("E_EXPORT: protected vertex moved away from its exact original world coordinate")?;
+        if rounded.contains(&key)||expected.id!=id||expected.weight!=&old_weights[i]{
+            return Err("E_EXPORT: protected world vertex or its original ancestry changed".into());
+        }
+        b.reserve(64)?;actual.insert(id);
+    }
+    if actual!=protected||protected.iter().any(|id|!original.by_id.contains_key(id)){
+        return Err("E_EXPORT: actual protected original topology vertex disappeared".into());
+    }
+    let mut protected_faces=BTreeMap::new();
+    let mut support_counts=BTreeMap::<[u64;2],usize>::new();
+    for (i,triangle) in rows(target,"topologyFaces")?.iter().enumerate(){
+        b.charge(16,c)?;
+        let t=triangle.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: prior native protected face topology")?;
+        let triple=[u64v(&t[0])?,u64v(&t[1])?,u64v(&t[2])?];
+        for j in 0..3{
+            let mut edge=[triple[j],triple[(j+1)%3]];edge.sort_unstable();
+            if !edges.contains(&edge){continue;}
+            b.reserve(256)?;
+            *support_counts.entry(edge).or_default()+=1;
+            let point=|id:u64|original.by_id.get(&id).copied().ok_or("E_BINDING: actual original protected triangle vertex is absent");
+            let source=[point(triple[0])?,point(triple[1])?,point(triple[2])?];
+            protected_faces.insert(oriented(source),i);
+        }
+    }
+    if support_counts.len()!=edges.len()||support_counts.values().any(|v|*v!=2){
+        return Err("E_BINDING: every protected native edge needs two actual original adjacent triangles".into());
+    }
+    for patch in rows(part,"constructedFaceDomains")?{
+        b.charge(24,c)?;
+        let first=count(&patch["firstFace"])?;let extent=count(&patch["faceCount"])?;
+        let end=first.checked_add(extent).filter(|v|*v<=indices.len()/3).ok_or("E_EXPORT: protected boundary patch triangle incidence")?;
+        for face in first..end{
+            b.charge(24,c)?;
+            let raw=&indices[3*face..3*face+3];
+            let mut triangle=[[0;3];3];
+            for i in 0..3{
+                let p=positions.get(count(&raw[i])?).ok_or("E_EXPORT: actual protected world triangle")?;
+                triangle[i]=metric_key(vec::<3>(p)?);
+            }
+            if let Some(source)=protected_faces.remove(&oriented(triangle)){
+                if triangle.iter().any(|key|rounded.contains(key))||patch["originalAppearance"]["sourcePart"]!=0||
+                    patch["originalAppearance"]["sourceTriangle"].as_u64()!=Some(u64::try_from(source)?){
+                    return Err("E_EXPORT: protected adjacent original triangle changed its surface or appearance lineage".into());
+                }
+                for j in 0..3{
+                    b.charge(16,c)?;
+                    let index=count(&raw[j])?;
+                    let expected=original.at.get(&triangle[j]).ok_or("E_EXPORT: original protected triangle vertex authority")?;
+                    if u64v(&top[index])?!=expected.id||&old_weights[index]!=expected.weight{
+                        return Err("E_EXPORT: protected adjacent original triangle changed its native identity or ancestry".into());
+                    }
+                }
+            }
+        }
+    }
+    if !protected_faces.is_empty(){return Err("E_SCOPE: selected Boolean retessellates a protected edge neighborhood".into());}
+    Ok(json!({"protectedOriginalVertices":protected.len(),"protectedOriginalEdges":edges.len(),"untouchedOriginalIncidentTriangles":true}))
+}

@@ -2047,6 +2047,16 @@ continuation. No other branch is merged or changed.
   trajectory replay. Interruption inside a single pivot update or
   inside the dense multi-knot fallback remains open.
 
+- A scoped protected planar E03 edit can now preserve exact original
+  target vertices and hard edges without renumbering. Each protected
+  edge must keep both complete oriented original adjacent triangles,
+  every corner’s native lineage, and the original appearance donor.
+  The reopened actual GLB is checked against the pinned *prior*
+  requirements and exact projected coordinates; nearby positive-error
+  vertices cannot masquerade as original protected points. Protected
+  patches requiring retessellation and semantic/contact-region remaps
+  still fail closed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

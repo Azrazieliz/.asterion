@@ -171,7 +171,10 @@ def surface_program(namespace,plan,operations):
                     branch(compare("eq",get(scope,"/mode",None),const("subtract-contained-solid")),
                         get(var("native_edit"),"/solidDifferenceWitness"),
                         branch(compare("in",get(scope,"/mode",None),const(["boolean-rectilinear-solid","boolean-planar-solid"])),
-                            merge(get(var("native_edit"),"/solidBooleanWitness"),record(original=get(prior,"/asset"))),const(None)))))}),
+                            merge(get(var("native_edit"),"/solidBooleanWitness"),
+                                branch(compare("ne",get(var("native_edit"),"/solidBooleanWitness/protectedTargetAuthority",None),const(None)),
+                                    record(original=get(prior,"/asset"),originalRequirements=get(prior,"/surfaceRequirements")),
+                                    record(original=get(prior,"/asset")))),const(None)))))}),
         ("actual_export",require(compare("eq",get(var("export_verification"),"/state"),const("verified-structure")),const(True),"actual-conventional-geometry-reimport-and-local-edit-required")),
     ]
     # Prior observations remain tied to their originating immutable surface.
