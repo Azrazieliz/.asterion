@@ -1099,8 +1099,8 @@ function nativeCooperation(card, slot) {
     if (slot.requiresQuery && !(offer.grantedOperations || []).includes("query")) continue;
     unique.set(`${offer.namespace}:${offer.revision}:${offer.operation}`, offer);
   }
-  const offers = [...unique.values()], selected = new Set(), controls = [], driverPanels = [], driverSelections = new Map(), periodSelections = new Map(), intensitySelections = new Map();
-  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected, driverSelections, periodSelections, intensitySelections };
+  const offers = [...unique.values()], selected = new Set(), controls = [], driverPanels = [], driverSelections = new Map(), periodSelections = new Map(), intensitySelections = new Map(), knowledgeSelections = new Map();
+  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected, driverSelections, periodSelections, intensitySelections, knowledgeSelections };
   for (const [index, offer] of offers.entries()) {
     const row = el("label"), field = el("input"); field.type = "checkbox";
     const driverPanel = el("fieldset",null,"motion-drivers");driverPanel.hidden=true;driverPanels.push(driverPanel);
@@ -1149,10 +1149,35 @@ function nativeCooperation(card, slot) {
         }
       }
     }
+    if(slot.id==="characterSources"&&Array.isArray(offer.knowledgeChoices)){
+      driverPanel.append(el("legend","Character features"));
+      const picked=new Set();knowledgeSelections.set(index,picked);
+      const filter=el("input");filter.type="search";filter.placeholder="Find a feature";filter.setAttribute("aria-label","Find actual Character features");
+      const entries=el("div",null,"knowledge-feature-list"),count=el("p","0 selected","caption");
+      for(const feature of offer.knowledgeChoices){
+        const label=el("label"),check=el("input");check.type="checkbox";
+        check.onchange=()=>{if(check.checked)picked.add(feature.id);else picked.delete(feature.id);count.textContent=picked.size+" selected";};
+        label.dataset.search=[feature.label,feature.role,feature.id].filter(Boolean).join(" ").toLowerCase();
+        label.append(check,el("span",feature.label||feature.id));entries.append(label);
+      }
+      filter.oninput=()=>{const q=filter.value.trim().toLowerCase();for(const row of entries.children)row.hidden=!row.dataset.search.includes(q);};
+      driverPanel.append(filter,count,entries);
+    }else if(slot.id==="themeSource"&&Array.isArray(offer.knowledgeChoices)){
+      driverPanel.append(el("legend","Theme version"));
+      const select=el("select");select.setAttribute("aria-label","Exact Theme version");
+      const empty=el("option","Choose version");empty.value="";select.append(empty);
+      for(const version of offer.knowledgeChoices){const option=el("option",version.label||version.id);option.value=version.id;select.append(option);}
+      select.onchange=()=>knowledgeSelections.set(index,select.value);
+      knowledgeSelections.set(index,"");
+      driverPanel.append(select,el("p","Construct the first verified feasible native state within the actual search grant.","caption"));
+    }else if(slot.id==="styleKnowledgeSource"){
+      knowledgeSelections.set(index,true);
+      driverPanel.append(el("p","Apply this Art Style to the actual selected native subject or constructed Theme.","caption"));
+    }
     field.onchange = () => {
       if(field.checked){if(!slot.multiple){selected.clear();controls.forEach((other,i)=>{if(other!==field){other.checked=false;driverPanels[i].hidden=true;}});}selected.add(index);}
       else selected.delete(index);
-      driverPanel.hidden=!field.checked||!driverSelections.has(index);
+      driverPanel.hidden=!field.checked||!(driverSelections.has(index)||knowledgeSelections.has(index));
     };
     controls.push(field); row.append(field, el("span", offer.title || `${offer.profile || "Knowledge"} · ${offer.namespace}`)); box.append(row,driverPanel);
   }
@@ -1161,7 +1186,7 @@ function nativeCooperation(card, slot) {
 }
 function cooperationInputs(card) {
   const result = {};
-  for (const { slot, offers, selected, driverSelections, periodSelections, intensitySelections } of Object.values(card.taskCooperation || {})) {
+  for (const { slot, offers, selected, driverSelections, periodSelections, intensitySelections, knowledgeSelections } of Object.values(card.taskCooperation || {})) {
     if (slot.required && !selected.size) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
     if ((!slot.multiple && selected.size > 1) || (slot.maximumSelections !== undefined && selected.size > slot.maximumSelections)) throw new Error(`Too many files selected for ${slot.label || words(slot.id)}.`);
     const handles = [...selected].sort((a, b) => a - b).map(index => {
@@ -1187,6 +1212,24 @@ function cooperationInputs(card) {
       return handle;
     });
     result[slot.id] = slot.multiple ? handles : handles[0] || null;
+    if(slot.id==="characterSources"){
+      result.characterSelections=[];
+      for(const index of selected){
+        const offer=offers[index],picked=knowledgeSelections?.get(index);
+        if(!(picked instanceof Set)||!picked.size)throw new Error("Choose actual features of each selected Character.");
+        for(const feature of offer.knowledgeChoices)if(picked.has(feature.id))
+          result.characterSelections.push({namespace:offer.namespace,revision:offer.revision,feature:feature.id,representation:null,conditioningPaths:[]});
+      }
+    }else if(slot.id==="themeSource"){
+      result.themeSelection=null;
+      if(selected.size){
+        const index=[...selected][0],offer=offers[index],version=knowledgeSelections?.get(index);
+        if(!version||!offer.themeSearch||!offer.knowledgeChoices.some(row=>row.id===version))throw new Error("Choose an actual Theme version.");
+        result.themeSelection={version,context:{},conditioningPaths:[],directRealization:"conditioning",...offer.themeSearch};
+      }
+    }else if(slot.id==="styleKnowledgeSource"){
+      result.styleSelection=selected.size?{subject:null,subjectPath:"",protectedFeatures:[],conditioningPaths:[],directRealization:"conditioning"}:null;
+    }
   }
   return result;
 }
