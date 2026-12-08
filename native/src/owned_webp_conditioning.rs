@@ -1,8 +1,8 @@
-//! Range-backed VP8L still-image conditioning. Generic conventional codec,
+//! Range-backed VP8/VP8L still-image conditioning. Generic conventional codec,
 //! based on the WebP lossless bitstream specification:
 //! https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification
-//! Only the bounded entropy history, subresolution transform/entropy maps,
-//! inverse-transform scanlines and requested destination are retained.
+//! VP8L uses bounded entropy history and transform maps; VP8 uses rolling
+//! macroblock rows, bounded arithmetic partitions and synchronized alpha.
 use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,exif_orientation}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
@@ -502,7 +502,7 @@ fn picture_rows(source:&mut impl ImageByteSource,layout:&Layout,b:&mut Budget,c:
     })
 }
 pub(crate) fn decode_webp_conditioning_source(source:&mut impl ImageByteSource,maximum:usize,
-    window:Option<[u32;4]>,output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<Option<(RgbaImage,(u32,u32),[u32;4],String)>>{
+    window:Option<[u32;4]>,output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     let before=b.live_bytes;b.reserve(SCRATCH)?;
     let result=(||->Result<_>{
         let layout=layout(source,maximum,b,c)?;
@@ -514,9 +514,9 @@ pub(crate) fn decode_webp_conditioning_source(source:&mut impl ImageByteSource,m
         b.reserve(u64::try_from(ScanlineProjection::allocation(out)?)?)?;
         let mut projection=ScanlineProjection::new([layout.width,layout.height],layout.orientation,selected.map(|v|v as usize),out,b,c)?;
         picture_rows(source,&layout,b,c,|y,row,b,c|projection.row(y,0,1,layout.width,|x|Ok(row[x]),b,c))?;
-        Ok(Some((projection.finish(b,c)?,(u32::try_from(dw)?,u32::try_from(dh)?),selected,hash)))
+        Ok((projection.finish(b,c)?,(u32::try_from(dw)?,u32::try_from(dh)?),selected,hash))
     })();
-    let retained=if matches!(&result,Ok(Some(_))){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: VP8L output bytes")?}else{0};
+    let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(4)).ok_or("E_LIMIT: VP8L output bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: VP8L memory accounting")?);
     result
 }
@@ -559,8 +559,8 @@ pub(crate) fn decode_webp_exact_tile(source:&mut impl ImageByteSource,maximum:us
     result
 }
 pub(crate) fn decode_webp_conditioning(raw:&[u8],maximum:usize,window:Option<[u32;4]>,output:[u32;2],
-    b:&mut Budget,c:&AtomicBool)->Result<Option<(RgbaImage,(u32,u32),[u32;4])>>{
-    Ok(decode_webp_conditioning_source(&mut SliceSource(raw),maximum,window,output,b,c)?.map(|(image,extent,selected,_)|(image,extent,selected)))
+    b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4])>{
+    let(image,extent,selected,_)=decode_webp_conditioning_source(&mut SliceSource(raw),maximum,window,output,b,c)?;Ok((image,extent,selected))
 }
 
 #[cfg(test)]
@@ -575,7 +575,7 @@ mod future_tests{
         let mut bytes=Vec::new();image::codecs::webp::WebPEncoder::new_lossless(&mut bytes).write_image(&rgba,w,h,image::ExtendedColorType::Rgba8)?;
         let independent=image::load_from_memory_with_format(&bytes,image::ImageFormat::WebP)?.into_rgba8();
         let cancel=AtomicBool::new(false);let mut b=Budget::new(8<<20,1<<32);
-        let window=[83,61,17,19];let(actual,extent,selected)=decode_webp_conditioning(&bytes,(w*h)as usize,Some(window),[17,19],&mut b,&cancel)?.ok_or("E_INTEGRITY: expected lossless fixture")?;
+        let window=[83,61,17,19];let(actual,extent,selected)=decode_webp_conditioning(&bytes,(w*h)as usize,Some(window),[17,19],&mut b,&cancel)?;
         assert_eq!(extent,(w,h));assert_eq!(selected,window);
         for y in 0..19{for x in 0..17{assert_eq!(actual.get_pixel(x,y),independent.get_pixel(x+83,y+61));}}
         let mut bad=bytes;bad.pop();assert!(decode_webp_conditioning(&bad,(w*h)as usize,None,[5,7],&mut Budget::new(8<<20,1<<32),&cancel).is_err());
