@@ -88,7 +88,109 @@ fn reviewed_portrait(row:&Value,choice:&Value,identity:&Value,now:u64)->Result<V
         "sha256":selected.map(|p|p["source"]["sha256"].clone()),"ownerAcknowledged":true,
         "witnessDigest":null,"independentlyAdmitted":false}))
 }
+fn external_receipt_body(s:&Value,receipt:&Value)->Result<Value>{
+    let pending=&s["admission"]["pending"];
+    let request=&pending["externalRequest"];
+    if s["phase"]!="admitting"||request["contract"]!="asterion.nexus-corpus/1"||s["admission"]["submission"].as_str().is_none(){
+        return Err("E_STATE: no exact signed owner external canonical intent".into());
+    }
+    let mutation=&request["mutation"];
+    let state=label(receipt,"state",32)?;
+    if !matches!(state.as_str(),"pending"|"committed"|"unchanged"|"conflict"|"rejected")||
+        receipt["idempotencyKey"]!=mutation["idempotencyKey"]{
+        return Err("E_INTEGRITY: authority receipt does not answer the exact pending mutation".into());
+    }
+    pin(receipt,"mutationDigest")?;
+    if matches!(state.as_str(),"committed"|"unchanged"){
+        if receipt["previousRevision"]!=mutation["expectedRevision"]||receipt["atomic"]!=true||
+            receipt["duplicateDetectionPerformed"]!=true||receipt["relationshipsResolved"]!=true{
+            return Err("E_INTEGRITY: authoritative transaction result incomplete".into());
+        }
+        label(receipt,"revision",4096)?;label(receipt,"receiptId",4096)?;
+        let effects=array(receipt,"effects",1)?;
+        let effect=effects.first().ok_or("E_INTEGRITY: authoritative allocation result missing")?;
+        if effect["canonicalNamespace"]!=pending["action"]["canonicalNamespace"]{
+            return Err("E_INTEGRITY: external authority allocated another canonical namespace".into());
+        }
+        label(effect,"canonicalId",128)?;label(effect,"entryRevision",4096)?;
+    }
+    Ok(json!({"run":s["id"],"scope":s["scope"],"producer":s["owner"],"revision":s["baseline"],
+        "submission":s["admission"]["submission"],"requestDigest":operative::digest("research-external-canonical-request",request)?,
+        "providerPackage":request["providerPackage"],"providerSigner":request["providerSigner"],
+        "canonicalAuthority":mutation["canonicalAuthority"],"authorityEpoch":mutation["authorityEpoch"],"receipt":receipt}))
+}
+fn external_entry(taxonomy:&NativeSession,pending:&Value,authority:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    let request=&pending["externalRequest"];let mutation=&request["mutation"];
+    let receipt=&pending["externalReceipt"]["body"]["receipt"];
+    if !matches!(receipt["state"].as_str(),Some("committed"|"unchanged")){return Ok(None);}
+    if authority["mode"]!="external-authority"||authority["completeSnapshot"]!=true||
+        authority["revision"]!=receipt["revision"]{return Ok(None);}
+    for field in ["providerPackage","providerSigner"]{
+        if authority[field]!=request[field]{return Err("E_AUTHORITY: refreshed mirror provider changed".into());}
+    }
+    for field in ["canonicalAuthority","authorityEpoch"]{
+        if authority[field]!=mutation[field]{return Err("E_AUTHORITY: refreshed mirror authority changed".into());}
+    }
+    let effect=array(receipt,"effects",1)?.first().ok_or("E_INTEGRITY: exact external effect")?;
+    let code=label(effect,"canonicalNamespace",8)?;let id=label(effect,"canonicalId",128)?;
+    let row=actual_entry(taxonomy,&code,&id,b)?;
+    let source=&row["sourceRecord"];
+    if source["revision"]!=effect["entryRevision"]||source["canonicalNamespace"]!=code||source["canonicalId"]!=id{
+        return Err("E_INTEGRITY: refreshed authoritative entry does not bind transaction effect".into());
+    }
+    let action=&pending["action"];let entry=&action["entry"];
+    let expected=crate::canonical_series::normalize(&label(entry,"canonicalName",2048)?)?;
+    let actual=crate::canonical_series::normalize(&label(&row,"canonicalName",2048)?)?;
+    if expected!=actual{return Err("E_CONFLICT: authority entry name differs from owner-reviewed identity".into());}
+    let names=canonical_names(&row)?;
+    for alias in array(entry,"aliases",4096)?{
+        let text=alias.as_str().or_else(||alias["text"].as_str()).ok_or("E_TYPE: approved alias")?;
+        if !names.contains(&crate::canonical_series::normalize(text)?){return Err("E_CONFLICT: authoritative entry omitted reviewed alias".into());}
+    }
+    if code=="SE"{
+        let parent=action["parentId"].as_str().unwrap_or(&id);
+        if row["franchise"]!=parent{return Err("E_CONFLICT: actual SE placement differs from approved franchise".into());}
+    }else if code=="CH"{
+        let series=label(entry,"series_code",128)?;
+        if !series_member(&row,&series){return Err("E_CONFLICT: actual CH placement differs from approved SE".into());}
+        let links=array(&row,"relationships",4096)?;
+        for required in array(entry,"relationships",4096)?{
+            if !links.iter().any(|link|link==required){return Err("E_CONFLICT: authoritative CH relationship differs from approval".into());}
+        }
+        if source["payload"]["researchProvenance"]!=entry["researchProvenance"]{
+            return Err("E_CONFLICT: external authority omitted exact research provenance; retain transaction for reconciliation".into());
+        }
+    }else{return Err("E_AUTHORITY: research cannot allocate this namespace".into());}
+    Ok(Some(row))
+}
 impl NativeSession{
+    pub(super) fn research_canonical_digest(&self,c:&Value,s:&Value,receipt:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if self.embedded_library.is_some()||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true{
+            return Err("E_PERMISSION: authenticated external canonical host and frozen owner submission required".into());
+        }
+        let body=external_receipt_body(s,receipt)?;
+        b.charge(crate::native_program::value_bytes(&body,b.limits.memory_bytes,0)?.saturating_mul(4),0)?;
+        let result=json!({"body":body,"digest":operative::digest("nexus-research-canonical-receipt",&body)?,
+            "issuer":c["hostIssuer"],"signatureRequired":true});
+        b.output(&result)?;Ok(result)
+    }
+    pub(super) fn research_canonical_handoff(&self,c:&Value,s:&mut Value,handoff:&Value,b:&mut Budget<'_>)->Result<()>{
+        let expected=self.research_canonical_digest(c,s,&handoff["body"]["receipt"],b)?;
+        if expected["body"]!=handoff["body"]{return Err("E_INTEGRITY: external receipt exact intent binding".into());}
+        b.charge(6_400_000,0)?;
+        verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-canonical-receipt",&handoff["body"],&handoff["proof"])?;
+        let pending=&mut s["admission"]["pending"];
+        let previous=&pending["externalReceipt"];
+        if !previous.is_null()&&previous["body"]["receipt"]["state"]!="pending"{
+            if previous!=handoff{return Err("E_CONFLICT: terminal authoritative transaction receipt already retained".into());}
+            return Ok(());
+        }
+        pending["externalReceipt"]=handoff.clone();
+        let state=handoff["body"]["receipt"]["state"].clone();
+        s["admission"]["blocked"]=json!({"state":if matches!(state.as_str(),Some("committed"|"unchanged")){"external-snapshot-reconciliation-required"}else{"external-canonical-unresolved"},
+            "externalState":state,"externalRevision":handoff["body"]["receipt"]["revision"],"localCanonicalWrite":false});
+        Ok(())
+    }
     pub(super) fn research_choose_placement(&self,c:&Value,s:&mut Value,choice:&Value,b:&mut Budget<'_>)->Result<()>{
         let mode=label(choice,"mode",32)?;
         let proposal=&s["proposal"]["placement"];
@@ -201,12 +303,33 @@ impl NativeSession{
         let namespace=NamespaceId::from_str(taxonomy.source.namespace())?;
         if !taxonomy.edit||taxonomy.signing.is_none()||taxonomy.output_only{return Err("E_PERMISSION: actual K07 signing owner required".into());}
         let current=taxonomy.source.revision().to_owned();
+        let profile=taxonomy.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 profile")?.object;
+        let root=taxonomy.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: actual K07 profile record")?;
+        let authority=&root["payload"]["data"]["taxonomy"]["externalAuthority"];
+        if !authority.is_null()&&self.embedded_library.is_some(){return Err("E_AUTHORITY: embedded mode cannot delegate canonical allocations".into());}
         if !s["admission"]["pending"].is_null(){
             let pending=s["admission"]["pending"].clone();
             let action=&pending["action"];
             let object_id=label(action,"object",128)?;
             let code=label(action,"canonicalNamespace",8)?;
-            let recovered=taxonomy.source.record("objects",&object_id,b)?;
+            if !pending["externalRequest"].is_null(){
+                if pending["externalReceipt"].is_null(){return Ok(());}
+                let expected=external_receipt_body(s,&pending["externalReceipt"]["body"]["receipt"])?;
+                if expected!=pending["externalReceipt"]["body"]{return Err("E_INTEGRITY: retained external receipt changed".into());}
+                verify_statement(&self.trust,operative::field(c,"hostIssuer")?,"nexus-research-canonical-receipt",&expected,&pending["externalReceipt"]["proof"])?;
+                let Some(row)=external_entry(&taxonomy,&pending,authority,b)?else{return Ok(());};
+                if code=="SE"{s["admission"]["series"]=row;}
+                else{let key=label(&pending,"candidate",64)?;object(&mut s["admission"],"characters")?.insert(key,row);}
+                if s["admission"]["externalTransactions"].is_null(){s["admission"]["externalTransactions"]=json!([]);}
+                append(&mut s["admission"],"externalTransactions",json!({"request":pending["externalRequest"],"receipt":pending["externalReceipt"],
+                    "reconciledMirrorRevision":current,"externalRevision":authority["revision"],"canonicalNamespace":code,"localCanonicalWrite":false}))?;
+                s["admission"]["externalCanonicalWrite"]=json!(true);
+                s["admission"]["pending"]=Value::Null;s["admission"]["blocked"]=Value::Null;
+                return Ok(());
+            }
+            // The partner alone allocates CH/SE identifiers. Never use a
+            // locally minted prospective object as recovery evidence for it.
+            let recovered=if authority.is_null(){taxonomy.source.record("objects",&object_id,b)?}else{None};
             let mut wrote=false;
             let row=if let Some(row)=recovered{
                 // Crash recovery verifies exact staged object and owner
@@ -224,6 +347,14 @@ impl NativeSession{
                 let result=taxonomy.maintain_canonical_inner(&current,action,b);b.limits.memory_bytes=previous;
                 let result=result?;
                 if result["published"]!=true{
+                    if result["status"]=="external-canonical-required"{
+                        if authority.is_null()||result["namespace"]!=taxonomy.source.namespace()||
+                            result["externalCanonical"]["mutation"]["ownerContext"]!=submission{
+                            return Err("E_INTEGRITY: external authority request differs from signed research owner intent".into());
+                        }
+                        s["admission"]["pending"]["externalRequest"]=result["externalCanonical"].clone();
+                        s["admission"]["pending"]["externalReceipt"]=Value::Null;
+                    }
                     s["admission"]["blocked"]=result;
                     return Ok(());
                 }
