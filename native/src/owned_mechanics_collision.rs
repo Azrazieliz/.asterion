@@ -168,10 +168,29 @@ fn upper_distance(a:Point,z:Point)->Option<Range>{
 }
 // Midpoints select an actual barycentric candidate only. Membership and
 // distance are independently checked using directed interval arithmetic.
+fn float_dot(a:[f64;3],z:[f64;3])->f64{
+    a.into_iter().zip(z).map(|(x,y)|x*y).sum()
+}
+fn unit_candidate(v:f64)->Option<f64>{(v.is_finite()&&(0. ..=1.).contains(&v)).then_some(v)}
+fn point_segment_candidate(point:[f64;3],start:[f64;3],end:[f64;3])->Option<f64>{
+    let d=plain_sub(end,start);let length=float_dot(d,d);
+    if length<=0.||!length.is_finite(){return None;}
+    unit_candidate(float_dot(plain_sub(point,start),d)/length)
+}
+fn segment_pair_candidate(a:[f64;3],b:[f64;3],z:[f64;3],w:[f64;3])->Option<[f64;2]>{
+    let u=plain_sub(b,a);let v=plain_sub(w,z);let s=plain_sub(a,z);
+    let uu=float_dot(u,u);let vv=float_dot(v,v);let uv=float_dot(u,v);
+    let us=float_dot(u,s);let vs=float_dot(v,s);
+    let determinant=uu*vv-uv*uv;
+    if determinant<=0.||!determinant.is_finite(){return None;}
+    Some([unit_candidate((uv*vs-vv*us)/determinant)?,unit_candidate((uu*vs-uv*us)/determinant)?])
+}
+fn segment_point(a:Point,z:Point,t:f64)->Point{
+    std::array::from_fn(|i|a[i].add(z[i].sub(a[i]).mul(Range::exact(t))))
+}
 fn projected_weights(point:[f64;3],face:[[f64;3];3])->Option<[f64;2]>{
     let u=plain_sub(face[1],face[0]);let v=plain_sub(face[2],face[0]);let z=plain_sub(point,face[0]);
-    let dot=|a:[f64;3],b:[f64;3]|a.into_iter().zip(b).map(|(x,y)|x*y).sum::<f64>();
-    let uu=dot(u,u);let vv=dot(v,v);let uv=dot(u,v);let uz=dot(u,z);let vz=dot(v,z);
+    let uu=float_dot(u,u);let vv=float_dot(v,v);let uv=float_dot(u,v);let uz=float_dot(u,z);let vz=float_dot(v,z);
     let determinant=uu*vv-uv*uv;
     if determinant<=0.||!determinant.is_finite(){return None;}
     let x=(vv*uz-uv*vz)/determinant;let y=(uu*vz-uv*uz)/determinant;
@@ -202,7 +221,31 @@ fn proximity(a:[Point;3],z:[Point;3],gap:f64,b:&mut Budget,c:&AtomicBool)->Resul
                         "faceCoordinates":[alpha,beta],"distanceUpperSquaredSquareMetres":bound.high})));
                 }
             }
+            for edge in 0..3{
+                b.charge(128,c)?;
+                let end=(edge+1)%3;
+                if let Some(t)=point_segment_candidate(points_mid[vertex],face_mid[edge],face_mid[end]){
+                    let target=segment_point(face[edge],face[end],t);
+                    if let Some(bound)=upper_distance(point,target).filter(|v|v.high<=squared.low){
+                        return Ok(Some(json!({"state":"within-distance","pointTriangleSide":side,"localVertex":vertex,
+                            "edge":[edge,end],"edgeParameter":t,"distanceUpperSquaredSquareMetres":bound.high})));
+                    }
+                }
+            }
         }
+    }
+    if let(Some(am),Some(zm))=(midpoint(a),midpoint(z)){
+        for i in 0..3{for j in 0..3{
+            b.charge(256,c)?;
+            let ie=(i+1)%3;let je=(j+1)%3;
+            if let Some([u,v])=segment_pair_candidate(am[i],am[ie],zm[j],zm[je]){
+                let point=segment_point(a[i],a[ie],u);let target=segment_point(z[j],z[je],v);
+                if let Some(bound)=upper_distance(point,target).filter(|r|r.high<=squared.low){
+                    return Ok(Some(json!({"state":"within-distance","edges":[[i,ie],[j,je]],
+                        "edgeParameters":[u,v],"distanceUpperSquaredSquareMetres":bound.high})));
+                }
+            }
+        }}
     }
     Ok(None)
 }
@@ -345,6 +388,12 @@ mod tests{
         assert!(near["faceCoordinates"].is_array());
         let far=proximity(a,z,0.01,&mut b,&stop).unwrap().unwrap();
         assert_eq!(far["state"],"far");
+    }
+    #[test]
+    fn closest_interior_edge_parameters_are_witnesses_not_plane_intersections(){
+        let pair=segment_pair_candidate([-1.,0.,0.],[1.,0.,0.],[0.,-1.,0.03],[0.,1.,0.03]).unwrap();
+        assert_eq!(pair,[0.5,0.5]);
+        assert!(segment_pair_candidate([-1.,0.,0.],[1.,0.,0.],[-1.,1.,0.],[1.,1.,0.]).is_none());
     }
     #[test]
     fn transverse_interior_crossing_is_not_a_grazing_contact(){
