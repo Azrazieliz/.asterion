@@ -136,10 +136,9 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
             if nonempty(&value[*key]){return Err("E_CAPABILITY: current scoped split does not remap an authored dynamic vertex field".into());}
         }
     }
-    // Existing semantic point locators may refer to dense face indices,
-    // which change after a split. The scoped edge law doesn't guess them.
-    if nonempty(&source["semanticBindings"])||nonempty(&part["semanticBindings"]){
-        return Err("E_CAPABILITY: use an explicit authority-preserving remap for retained semantic surface locators".into());
+    // Component-local locator dialects are not native scene face selectors.
+    if nonempty(&part["semanticBindings"]){
+        return Err("E_CAPABILITY: use an explicit authority-preserving remap for component-local surface locators".into());
     }
     let positions=rows(part,"vertices")?;let n=positions.len();let faces=rows(part,"triangles")?;
     let morph_keys=["morphTargets","morph_targets"].into_iter().filter(|k|part.get(*k).is_some()).collect::<Vec<_>>();
@@ -393,6 +392,8 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     let mut final_faces=Vec::<[usize;3]>::new();let mut final_sources=Vec::new();let mut final_labels=Vec::new();
     let mut final_materials=Vec::new();let mut final_owners=Vec::new();let mut final_charts=Vec::new();
     let mut retained_faces=Vec::new();let mut edited_faces=Vec::new();
+    b.reserve(u64::try_from(faces.len())?.checked_mul(24).ok_or("E_LIMIT: retained native face selector map")?)?;
+    let mut child_ranges=Vec::new();child_ranges.try_reserve_exact(faces.len())?;
     let mut expected_first=0usize;
     for chart in rows(part,"uvCharts")?{
         b.charge(8,c)?;
@@ -420,6 +421,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
                 edited_faces.push(json!({"sourceFace":index,"childFaces":[child_first,child_first+1],"insertedRenderVertex":mid}));
                 2
             }else{final_faces.push(triangle(&faces[index],n)?);retained_faces.push([index,child_first]);1};
+            child_ranges.push((child_first,copies));
             for _ in 0..copies{
                 final_sources.push(source_faces[index].clone());final_labels.push(face_labels[index].clone());new_chart.push(old_chart[index-first].clone());
                 if let Some(material)=material{final_materials.push(material[index].clone());}
@@ -482,6 +484,8 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
             "preservesExactDirectionalCoefficients":has_shading});
         push(output,"surfacePositionMorphRefinements",record)?;
     }
+    let (semantic,semantic_receipt)=super::semantic_refinement::triangle_bindings(source,part_index,&child_ranges,b,c)?;
+    if !semantic.is_null(){result["semanticBindings"]=semantic;}
     if !result["extras"].is_null()&&!result["extras"].is_object(){return Err("E_TYPE: actual retained E03 export correspondence extension".into());}
     result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":
         rows(&result,"components")?.iter().map(|part|{
@@ -500,7 +504,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
             "renderAliases":vertex_receipts,"changedFaceIncidence":edited_faces,"retainedFaceIndicesBeforeAfter":retained_faces,
             "actualSplitEdgeIncidences":[left,right],"positionField":"unchanged in native and conventional coordinates",
             "protectedFeatureRefinement":refinement,"exactPreservedPositionMorphTargets":position_count,
-            "preservedDirectionalMorphCoefficients":has_shading,
+            "preservedDirectionalMorphCoefficients":has_shading,"nativeTriangleSemanticRefinement":semantic_receipt,
             "scope":"original feature locus protected; static straight edge and same-palette articulation only"}],
         "untargetedState":"original vertices and unselected face fields retained without recomputation","authority":"pinned-prior-native-surface"}))
 }
@@ -550,6 +554,14 @@ mod tests{
         assert_eq!(part["uvCharts"][1]["sourceFaces"],json!([80,80]));
         assert_eq!(part["uvCharts"][1]["priorAtlasProof"],"b");
         assert_eq!(reply["topologyChanges"][0]["actualSplitEdgeIncidences"],json!([2,2]));
+        let mut semantic=source;
+        semantic["source"]["semanticBindings"]=json!([{"component":"coat","triangle":1,"target":"lining","authority":"owner"}]);
+        let picked=super::super::apply(&semantic,&mut b,&c).unwrap();
+        assert_eq!(picked["asset"]["semanticBindings"],json!([
+            {"component":"coat","triangle":2,"target":"lining","authority":"owner"},
+            {"component":"coat","triangle":3,"target":"lining","authority":"owner"}
+        ]));
+
     }
     #[test]
     fn partial_seam_feature_ancestry_and_pose_changing_edits_fail_closed(){

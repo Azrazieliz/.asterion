@@ -1229,7 +1229,12 @@ impl NativeAsset{
         let mut bindings=value["semanticBindings"].as_array().cloned().unwrap_or_default();
         for binding in &mut bindings{if binding["node"].is_null(){let component=binding["component"].as_str().ok_or("E_TYPE: native semantic component")?;let index=parts.iter().position(|p|p["id"]==component).ok_or("E_SCOPE: semantic component")?;binding["node"]=json!(instances[index].node);binding["primitive"]=json!(instances[index].primitive);}
             let node=usize::try_from(binding["node"].as_u64().ok_or("E_TYPE: explicit semantic node")?)?;
-            if !instances.iter().any(|i|i.node==node&&(binding["primitive"].is_null()||binding["primitive"]==i.primitive))||binding["target"].as_str().is_none(){return Err("E_SCOPE: explicit semantic binding".into());}}
+            let triangle=binding.get("triangle").filter(|v|!v.is_null()).map(|v|->
+                Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: native semantic triangle index")?)?)}).transpose()?;
+            if !instances.iter().any(|i|i.node==node&&(binding["primitive"].is_null()||binding["primitive"]==i.primitive)&&
+                triangle.is_none_or(|at|at<i.geometry.triangles.len()))||binding["target"].as_str().is_none(){
+                return Err("E_SCOPE: explicit semantic binding to an actual native face or component".into());
+            }}
         let mut rig_budget=budget.clone();rig_budget.fragment_work=rig_budget.fragment_work.checked_sub(textures.work)
             .ok_or("E_RESOURCE_EXHAUSTED: native rig after texture work")?;
         let rig=dynamic::Rig::native(value,&parts,&instances,&materials,&rig_budget,budget.decoded_bytes.saturating_sub(bytes+textures.bytes),c,work)?.map(Arc::new);
@@ -1737,7 +1742,9 @@ fn pick(s:&Session,q:&Value,c:&AtomicBool)->Result<Value>{
     let &(first,index)=rendered.faces.iter().rev().find(|(first,_)|*first<=face).ok_or("E_INTEGRITY: rendered primitive identity")?;
     let instance=&asset.instances[index];let triangle=(face-first)as usize;
     let indices=instance.geometry.triangles.get(triangle).ok_or("E_INTEGRITY: rendered triangle identity")?;
-    let bindings=asset.bindings.as_array().unwrap().iter().filter(|b|b["node"]==instance.node&&(b["primitive"].is_null()||b["primitive"]==instance.primitive)).cloned().collect::<Vec<_>>();
+    let bindings=asset.bindings.as_array().ok_or("E_TYPE: semantic bindings")?.iter()
+        .filter(|binding|binding["node"]==instance.node&&(binding["primitive"].is_null()||binding["primitive"]==instance.primitive)&&
+            (binding["triangle"].is_null()||binding["triangle"]==triangle)).cloned().collect::<Vec<_>>();
     result["selection"]=json!({"node":instance.node,"name":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,
         "triangle":triangle,"indices":indices,"material":instance.face_material(triangle),"semanticBindings":bindings,
         "authority":"authored bindings only; no inferred semantic identity"});
@@ -1768,6 +1775,26 @@ mod tests{
         "background":[0,0,0,0]})}
     fn explicit_fixture_mesh()->Value{json!({"positions":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]],
         "uvs":[[0,0],[1,0],[0,1]]})}
+    #[test]
+    fn picked_native_face_selectors_do_not_leak_into_the_other_sheet(){
+        let c=AtomicBool::new(false);let budget=RenderBudget::default();
+        let mut source=json!({"components":[{"id":"coat",
+            "vertices":[[-1.,-1.,0.],[1.,-1.,0.],[-1.,1.,0.],[1.,1.,0.]],"triangles":[[0,1,2],[1,3,2]],
+            "uv":[[0.,0.],[1.,0.],[0.,1.],[1.,1.]]}],
+            "semanticBindings":[{"component":"coat","triangle":0,"target":"outer"},
+                                {"component":"coat","triangle":1,"target":"lining"}]});
+        let asset=NativeAsset::from_mesh(&source,json!({}),&budget,&c).unwrap();
+        let view=NativeView::from_value(&explicit_fixture_view()).unwrap();
+        let frame=asset.render(64,64,&view,&budget,&c).unwrap();
+        for (face,target) in [(0u32,"outer"),(1,"lining")]{
+            let pixel=frame.rendered.ids.iter().position(|&i|i==face).unwrap();
+            let picked=asset.pick(&frame,(pixel%64)as u32,(pixel/64)as u32,&c).unwrap();
+            assert_eq!(picked["selection"]["semanticBindings"].as_array().unwrap().len(),1);
+            assert_eq!(picked["selection"]["semanticBindings"][0]["target"],target);
+        }
+        source["semanticBindings"][0]["triangle"]=json!(99);
+        assert!(NativeAsset::from_mesh(&source,json!({}),&budget,&c).is_err());
+    }
     fn authored_material_fixture()->Value{
         let times=json!([{"numerator":0,"denominator":1},{"numerator":1,"denominator":3},{"numerator":1,"denominator":1}]);
         json!({"materials":[{"baseColor":[0.2,0.2,0.2,1.],"alphaMode":"BLEND","doubleSided":true}],

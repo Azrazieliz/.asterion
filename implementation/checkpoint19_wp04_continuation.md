@@ -3309,3 +3309,15 @@ vertex. Future source encodes and independently reopens a shading-only
 GLB, and rejects a false midpoint or handedness. An unequal-direction,
 nonlinear or independently animated frame still needs its own
 normalization-preserving remap and comparison.
+
+### Preserve picked semantic face identity through exact E03 refinement
+
+The native edge splitter now rebinds original whole-face semantic
+selectors to the actual emitted child ranges, including dense index
+shifts of untouched later faces. It retains source identity and
+authority values, and refuses to guess point/attachment relocations or
+ambiguous shared-node primitive selectors. Native picking uses exact
+triangle identity in both established paths and native opening rejects
+an out-of-range bound face. Original semantic authority stays in the
+native file; this does not carry private bindings into a portable GLB.
+Future source exercises the actual split and native picking.

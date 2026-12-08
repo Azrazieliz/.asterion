@@ -6,6 +6,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_topology_edit.rs"]mod topology_edit;
 #[path="owned_surface_local_collapse.rs"]mod local_collapse;
 #[path="owned_surface_edge_split.rs"]mod edge_split;
+#[path="owned_surface_semantic_refinement.rs"]mod semantic_refinement;
 #[path="owned_surface_boundary_weld.rs"]mod boundary_weld;
 #[path="owned_surface_halfspace_trim.rs"]mod halfspace_trim;
 #[path="owned_surface_contained_void.rs"]mod contained_void;
