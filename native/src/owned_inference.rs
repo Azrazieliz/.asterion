@@ -536,6 +536,15 @@ pub fn execute(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn Parame
     }
     execute_resident(program,inputs,source,budget,cancelled)
 }
+pub(crate) fn flow_needs_spill(program:&Value,state:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let state_peak=state.bytes()?.checked_mul(5).ok_or("E_LIMIT: flow state workspace")?;
+    if state_peak>b.max_bytes.saturating_sub(b.live_bytes)/2{return Ok(true);}
+    b.with_live_scope(|b|{b.reserve(state_peak)?;paged::needs_spill(program,b,c)})
+}
+pub(crate) fn integrate_paged(store:&dyn crate::owned_training::CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
+    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    paged::integrate(store,program,inputs,source,state_name,time_name,velocity_name,time_shape,steps,b,c)
+}
 pub(crate) fn execute_resident(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,budget:&mut Budget,cancelled:&AtomicBool)->Result<BTreeMap<String,Tensor>>{
     if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: unowned or unsupported program".into());}
     let nodes=program["nodes"].as_array().ok_or("E_MODEL: program nodes")?;
@@ -562,7 +571,7 @@ pub(crate) fn execute_resident(program:&Value,inputs:&BTreeMap<String,Tensor>,so
                     if tensor.shape!=integers(&node["shape"])?{return Err("E_MODEL: wave output shape".into());}
                     budget.reserve(tensor.bytes()?)?;budget.charge(tensor.values.len()as u64,cancelled)?;values.insert(name.to_owned(),tensor);
                 }
-                for idx in &indices[..width]{release_graph_inputs(&graph_inputs(&nodes[*idx])?,&mut references,&mut values,budget)?;ready.complete(*idx)?;}
+                for idx in &indices[..width]{release_graph_inputs(&graph_inputs(&nodes[*idx])?,&mut references,&mut values,budget)?;let id=nodes[*idx]["id"].as_str().ok_or("E_MODEL: node identity")?;if !references.contains_key(id){if let Some(t)=values.remove(id){budget.release(t.bytes()?);}}ready.complete(*idx)?;}
                 continue;
             }
             let idx=indices[0];let node=&nodes[idx];let name=node["id"].as_str().ok_or("E_MODEL: node identity")?;
@@ -574,10 +583,10 @@ pub(crate) fn execute_resident(program:&Value,inputs:&BTreeMap<String,Tensor>,so
             budget.reserve(bytes)?;let result=primitive(op,&args,attrs,budget,cancelled)?;
             if result.shape!=expected{return Err("E_MODEL: computed output shape differs from typed program".into());}
             budget.charge(result.values.len()as u64,cancelled)?;values.insert(name.to_owned(),result);
-            release_graph_inputs(&input_names,&mut references,&mut values,budget)?;ready.complete(idx)?;
+            release_graph_inputs(&input_names,&mut references,&mut values,budget)?;if !references.contains_key(name){if let Some(t)=values.remove(name){budget.release(t.bytes()?);}}ready.complete(idx)?;
         }
         ready.finish()?;
-        let mut result=BTreeMap::new();for(name,edge)in outputs{let edge=edge.as_str().ok_or("E_MODEL: output")?;let tensor=values.get(edge).ok_or("E_MODEL: unavailable output")?;budget.reserve(tensor.bytes()?)?;result.insert(name.clone(),tensor.clone());}
+        let mut result=BTreeMap::new();for(name,edge)in outputs{let edge=edge.as_str().ok_or("E_MODEL: output")?;materialize_inputs(&[edge],&mut values,parameters,source,budget,cancelled)?;let tensor=values.get(edge).ok_or("E_MODEL: unavailable output")?;budget.reserve(tensor.bytes()?)?;result.insert(name.clone(),tensor.clone());}
         Ok(result)
     })();budget.live_bytes=baseline;outcome
 }

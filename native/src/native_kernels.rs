@@ -385,12 +385,16 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             let state_name=operative::field(plan,"state")?;let time_name=operative::field(plan,"time")?;
             let velocity_name=operative::field(plan,"velocity")?;
             let original=inputs.get(state_name).ok_or("E_TYPE: initial native state")?;
-            if numeric.live_bytes.checked_add(original.bytes()?).is_none_or(|bytes|bytes>numeric.max_bytes){return Err("E_RESOURCE_EXHAUSTED: initial flow state copy".into());}
-            let state=original.clone();
-            let steps=usize::try_from(q["inputs"]["controls"]["steps"].as_u64().or_else(||plan["steps"].as_u64()).ok_or("E_TYPE: integration steps")?)?;
+             let steps=usize::try_from(q["inputs"]["controls"]["steps"].as_u64().or_else(||plan["steps"].as_u64()).ok_or("E_TYPE: integration steps")?)?;
             if steps==0||steps as u64>plan["maximumSteps"].as_u64().ok_or("E_TYPE: integration limit")?{return Err("E_RESOURCE_EXHAUSTED: integration steps".into());}
             let time_shape=shape(&plan["timeShape"])?;let time_extent=time_shape.iter().try_fold(1usize,|a,n|a.checked_mul(*n).ok_or("E_LIMIT: time extent"))?;
-            let output=owned_inference::integrate(state,steps,&mut numeric,cancelled,|state,time,b|{
+            let spill=if let Some(storage)=parameters.inference_storage(){if owned_inference::flow_needs_spill(field,original,&mut numeric,cancelled)?{Some(storage)}else{None}}else{None};
+            let output=if let Some(storage)=spill{
+                owned_inference::integrate_paged(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&mut numeric,cancelled)?
+            }else{
+                if numeric.live_bytes.checked_add(original.bytes()?).is_none_or(|bytes|bytes>numeric.max_bytes){return Err("E_RESOURCE_EXHAUSTED: initial flow state copy".into());}
+                let state=original.clone();
+                owned_inference::integrate(state,steps,&mut numeric,cancelled,|state,time,b|{
                 let scratch=input_bytes.checked_add(state.bytes()?).and_then(|bytes|bytes.checked_add((time_extent as u64).checked_mul(4)?)).ok_or("E_LIMIT: flow native argument scratch")?;
                 b.reserve(scratch)?;
                 let result=(||{
@@ -398,7 +402,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                     arguments.insert(time_name.into(),Tensor::new(time_shape.clone(),vec![time as f32;time_extent])?);
                     owned_inference::execute(field,&arguments,&parameters,b,cancelled)?.remove(velocity_name).ok_or_else(||"E_TYPE: field velocity output".into())
                 })();b.release(scratch);result
-            })?;
+            })?};
             BTreeMap::from([(operative::field(plan,"output")?.to_owned(),output)])
         }
         _=>return Err("E_UNSUPPORTED: generic native kernel".into()),

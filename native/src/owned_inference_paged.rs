@@ -176,3 +176,65 @@ pub(super) fn execute(store:&dyn CheckpointStorage,program:&Value,inputs:&BTreeM
         Ok(result)
     })
 }
+
+/// Heun state, both velocity fields and the predictor live in authenticated
+/// private records. Keep exactly the f32 operations and rounding of integrate().
+pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
+    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    if steps==0||steps.checked_mul(2).is_none()||state_name==time_name{return Err("E_MODEL: invalid paged flow integration".into());}
+    let original=inputs.get(state_name).ok_or("E_MODEL: initial flow state")?;
+    let shape=&original.shape;let count=extent(shape)?;
+    b.with_live_scope(|b|{
+        let mut fixed=Records::new();for(name,t)in inputs{
+            if name==state_name||name==time_name{continue;}
+            let r=b.with_live_scope(|b|store.save_f32(t,b,c))?;put(&mut fixed,name.clone(),r,b)?;
+        }
+        let mut state=b.with_live_scope(|b|store.save_f32(original,b,c))?;
+        let mut state_bytes=metadata(&state,b)?;b.reserve(state_bytes)?;
+        let eval=|current:&Value,time:f32,pinned:&[&Value],b:&mut Budget|->Result<Value>{
+            b.with_live_scope(|b|{
+                let mut args=Records::new();
+                for(name,r)in &fixed{put(&mut args,name.clone(),r.clone(),b)?;}
+                put(&mut args,state_name.to_owned(),current.clone(),b)?;
+                let t=b.with_live_scope(|b|store.generate_f32(time_shape,1,&mut |_|Ok(time),b,c))?;
+                put(&mut args,time_name.to_owned(),t,b)?;
+                let mut output=execute_records(store,program,&args,source,pinned,b,c)?;
+                let result=output.remove(velocity_name).ok_or("E_MODEL: missing field velocity")?;
+                if integers(&result["shape"])?!=*shape{return Err("E_MODEL: paged velocity shape".into());}
+                Ok(result)
+            })
+        };
+        for step in 0..steps{
+            b.charge((count as u64).checked_mul(6).ok_or("E_LIMIT: paged flow integration work")?,c)?;
+            let replacement=b.with_live_scope(|b|{
+                let first=eval(&state,step as f32/steps as f32,&[&state],b)?;
+                b.reserve(metadata(&first,b)?)?;
+                let proposal=b.with_live_scope(|b|store.write_f32_blocks(shape,&mut |start,n,b,c|{
+                    b.with_live_scope(|b|{
+                        b.reserve((n as u64).checked_mul(12).ok_or("E_LIMIT: predictor blocks")?)?;
+                        let x=store.read_f32_range(&state,start,n,b,c)?;let v=store.read_f32_range(&first,start,n,b,c)?;
+                        Ok(x.into_iter().zip(v).map(|(x,v)|x+v/steps as f32).collect())
+                    })
+                },b,c))?;
+                b.reserve(metadata(&proposal,b)?)?;
+                let mut live=fixed.values().collect::<Vec<_>>();live.extend([&state,&first,&proposal]);
+                store.retain_live(&live,b,c)?;
+                let second=eval(&proposal,(step+1)as f32/steps as f32,&[&state,&first],b)?;
+                b.reserve(metadata(&second,b)?)?;
+                let result=store.write_f32_blocks(shape,&mut |start,n,b,c|{
+                    b.with_live_scope(|b|{
+                        b.reserve((n as u64).checked_mul(16).ok_or("E_LIMIT: corrector blocks")?)?;
+                        let x=store.read_f32_range(&state,start,n,b,c)?;
+                        let a=store.read_f32_range(&first,start,n,b,c)?;
+                        let z=store.read_f32_range(&second,start,n,b,c)?;
+                        Ok(x.into_iter().zip(a.into_iter().zip(z)).map(|(x,(a,z))|x+(a+z)/(2*steps)as f32).collect())
+                    })
+                },b,c)?;
+                let mut live=fixed.values().collect::<Vec<_>>();live.push(&result);store.retain_live(&live,b,c)?;Ok(result)
+            })?;
+            let next=metadata(&replacement,b)?;b.reserve(next)?;b.release(state_bytes);state=replacement;state_bytes=next;
+        }
+        let result=load(store,&state,b,c)?;b.charge(1,c)?;store.retain_live(&[],b,c)?;
+        Ok(result)
+    })
+}
