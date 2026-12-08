@@ -190,6 +190,7 @@ def realization_functions(namespace,plan,entries):
     ],record(time={"op":"rational","value":var("previous_time"),"float":True},dt=delta,damping=get(step,"/damping"),forces=get(step,"/forces"),
         forceExpressions=get(var("fields"),"/forceExpressions"),potentialExpression=var("potential"),coordinateUnits=map_(get(motion,"/bindings"),"binding",get(binding,"/unit")),
         inverseMass=get(motion,"/inverseMass"),massMatrix=var("metric"),stateScale=get(motion,"/stateScale"),forceScale=get(motion,"/forceScale"),
+        forceUnits=get(motion,"/forceUnits"),
         constraints=concat(var("constraints"),get(var("fields"),"/constraints")),controlReceipts=var("controls"),trajectory=get(motion,"/trajectory"),collisionGeometry=get(motion,"/collisionGeometry"),
         clock=record(start=var("previous_time"),end=time,units=const("s")))))
     schedule=fold(get(motion,"/steps"),"step",record(time=const({"numerator":0,"denominator":1}),steps=const([])),bind([

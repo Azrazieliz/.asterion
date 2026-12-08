@@ -1153,6 +1153,13 @@ continuation. No other branch is merged or changed.
   no conventional GGX substitution, canonical publishing or scene-scale
   reflection equivalence claim. Future fixtures not executed.
 
+- E04's declared Cartesian diagonal unilateral profile now independently
+  checks between-key acceleration, damping and actual external force. Exact
+  stationary native gap supports a directed nonnegative normal reaction;
+  open axes must balance with zero reaction. The solver's XPBD impulses
+  are not repurposed as continuous forces. Coupled kinetic, tangent and
+  general manifold loads remain unresolved. Future fixtures not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

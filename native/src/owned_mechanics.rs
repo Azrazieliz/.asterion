@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_continuous.rs"]mod continuous;
 #[path="owned_mechanics_collision.rs"]mod collision;
 #[path="owned_mechanics_friction.rs"]mod friction;
+#[path="owned_mechanics_reactions.rs"]mod reactions;
 #[path="owned_mechanics_rotation.rs"]pub(crate) mod rotation;
 #[path="owned_mechanics_observation.rs"]mod observation;
 #[path="owned_mechanics_pose_binding.rs"]pub(crate) mod pose_binding;
