@@ -423,7 +423,7 @@ pub(crate) fn decode_jpeg_exact_tile(source:&mut impl ImageByteSource,maximum:us
             tile.push(rgba.map(|v|u16::from(v)*257));
         }}
         Ok(ExactPngTile{pixels:tile,extent:[extent.0,extent.1],depth:8,
-            digest:hash,srgb_intent:frame.srgb_intent,icc_present:frame.icc_present,other_color_metadata:frame.other_color_metadata})
+            digest:hash,srgb_intent:frame.srgb_intent,icc_present:frame.icc_present,png_color:None,other_color_metadata:frame.other_color_metadata})
     })();
     let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: JPEG exact tile bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: JPEG exact tile accounting")?);
