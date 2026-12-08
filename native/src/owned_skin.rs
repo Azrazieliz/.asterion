@@ -381,7 +381,7 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                         else if config["schema"]=="asterion.native-decoded-cap-local-arc-path-proof/1"{
                             cap_arc::observe(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
                                 &source_faces,&cap_faces,config,&p,b,c)?
-                                .ok_or("E_SCOPE: actual changing relative joint pose is not one admitted leaf arc")?
+                                .ok_or("E_SCOPE: actual changing relative joint pose is not an admitted independent-leaf arc bank")?
                         }else{return Err("E_SCOPE: varying relative joint rotation/scale has no admitted cap trajectory proof".into());};
                     path["fromPose"]=poses[ordinal-1]["id"].clone();path["toPose"]=json!(id);
                 }

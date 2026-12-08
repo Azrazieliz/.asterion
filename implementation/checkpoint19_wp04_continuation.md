@@ -2418,12 +2418,12 @@ continuation. No other branch is merged or changed.
   fixed-linear-block pose interpolation. With a separate signed profile, an
   exact unit-partition skin, one decoded common root, and fixed local
   descendants also prove whole-shell invariance through root rotation and
-  translation. A separately signed local-arc profile can recover one
-  changing leaf joint's true eccentric, weighted shortest-arc motion from
-  the decoded rig. It checks independently decoded endpoints, directed
-  area/edge envelopes and all swept shell pairs on the actual analytic
-  trajectory. Multiple varying local joints, changing scales and broad
-  nonlinear cap mechanisms remain open.
+  translation. A separately signed local-arc profile recovers the distinct
+  eccentric shortest arcs and linearly translated contributions of up to
+  eight independent moving leaf joints from the decoded rig. It checks
+  the actual weighted trajectory, decoded endpoints, directed area/edge
+  envelopes and all swept shell pairs. Moving ancestors, changing scales
+  and general nonlinear cap laws beyond this remain open.
 
 ## Open entry points
 
