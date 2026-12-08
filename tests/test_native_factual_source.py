@@ -33,14 +33,19 @@ class FactualSourceNative(unittest.TestCase):
         assembly=Assembly(item,Budget(32<<20,2_000_000,8<<20),self.namespace)
         profile={"maximumWindowBytes":1024,"maximumMentions":8,"maximumRelations":8}
         limits={"maximum_label_bytes":128,"maximum_references":8,"maximum_clauses":8}
+        rules={"relationSemantics":{},"inferenceRules":[{"id":"contained-in-transitivity","leftProperty":"inside",
+            "rightProperty":"inside","conclusionProperty":"inside","distinctEndpoints":True}],"maximumConclusions":4}
         functions={**semantic_source_functions({"length_normalized_log_probability_coefficients":[0.,1.]}),
-            **extraction_functions(profile,limits),**reconciliation_functions({"relationSemantics":{}})}
+            **extraction_functions(profile,limits),**reconciliation_functions(rules)}
         parameters={"op":"input","path":""}
         assembly.program("fixture.observe",Program(call("factual.verify",get(parameters,"/literal"),get(parameters,"/reading"),const("fr")),functions),
             ordinary_contract("fixture","literal-grounding",["literal","reading"],["mentions","relations","unresolved","locale"]))
         assembly.program("fixture.compare",Program({"op":"record","fields":{"result":call("factual.reconcile-pair",
             get(parameters,"/left"),get(parameters,"/right"))}},functions),
             ordinary_contract("fixture","factual-comparison",["left","right"],["result"]))
+        assembly.program("fixture.infer",Program({"op":"record","fields":{"result":call("factual.derive-grounded",
+            get(parameters,"/claims"),get(parameters,"/comparisons"))}},functions),
+            ordinary_contract("fixture","conditional-relation-inference",["claims","comparisons"],["result"]))
         packed=assembly.finish()
         self.path=self.root/"fixture.asterion"
         self.library.construct({"construct":True,"edit":True,"path":str(self.path),"namespace":self.namespace,"profile":"E07",
@@ -97,3 +102,19 @@ class FactualSourceNative(unittest.TestCase):
         self.assertEqual(separate["kind"],"distinct-pinned-times")
         self.assertFalse(separate["temporalOverlapEstablished"])
         self.assertTrue(separate["evidenceIndependenceEstablished"])
+
+    def test_inference_retains_both_premises_and_is_suppressed_by_a_contested_source(self):
+        def claim(sub,obj,mark,start,end):
+            def identity(value):return {"kind":"pinned-correspondence","namespace":"fixture","id":value}
+            return {"eligible":True,"subject":identity(sub),"object":identity(obj),
+                "predicate":{"property":"inside"},"assertion":{"polarity":"positive"},"anchor":{"sha256":mark},
+                "timeEvidence":{"status":"pinned","evidence":{"interval":{"timeline":"fixture","clock":"gregorian-day","start":start,"end":end}}}}
+        first=claim("a","b","a",0,10)
+        second=claim("b","c","b",6,14)
+        established=self.invoke("fixture.infer",{"claims":[first,second],"comparisons":[]})["result"]
+        self.assertEqual(len(established),1)
+        self.assertEqual(established[0]["premises"],[first,second])
+        self.assertEqual(established[0]["interval"]["start"],{"numerator":6,"denominator":1})
+        self.assertFalse(established[0]["externalTruthAsserted"])
+        self.assertEqual(self.invoke("fixture.infer",{"claims":[first,second],
+            "comparisons":[{"kind":"potential-source-contradiction","left":first,"right":{**first,"anchor":{"sha256":"third"}}}]})["result"],[])

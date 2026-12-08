@@ -4,6 +4,7 @@ from __future__ import annotations
 from .construction_native import and_, fold
 from .contracts import OwnedFault
 from .factual_evidence_proofs_native import factual_proof_functions
+from .factual_inference_native import factual_inference_functions
 from .identification_native import filter_, keys
 from .narrative_native import any_, rational
 from .production_native import length, native_invocation
@@ -12,7 +13,7 @@ from .resolver_native import array, at, bind, branch, call, compare, concat, con
 
 def reconciliation_policy(value, observer):
     fields={"maximumSources","maximumClaims","maximumBindings","relationSemantics"}
-    if (not isinstance(value,dict) or not fields<=set(value)<=fields|{"proofAuthorities"} or
+    if (not isinstance(value,dict) or not fields<=set(value)<=fields|{"proofAuthorities","inferenceRules","maximumConclusions"} or
             any(type(value[f]) is not int or value[f]<=0 for f in fields-{"relationSemantics"})
             or not isinstance(value["relationSemantics"],dict) or not value["relationSemantics"]
             or set(value["relationSemantics"])-set(observer["locales"])):
@@ -35,6 +36,22 @@ def reconciliation_policy(value, observer):
             or any(not isinstance(names,list) or any(not isinstance(name,str) or not name for name in names) or len(set(names))!=len(names)
                    for names in authorities.values())):
         raise OwnedFault("invalid_profile","Each optional factual proof requires exact authorized signer namespaces")
+    rules=value.get("inferenceRules",[])
+    maximum=value.get("maximumConclusions",0)
+    if (not isinstance(rules,list) or type(maximum) is not int or maximum<0
+            or rules and (maximum==0 or not authorities.get("identity") or not authorities.get("time"))
+            or not rules and maximum):
+        raise OwnedFault("invalid_profile","Factual inference requires pinned identity/time and an explicit conclusion extent")
+    rule_ids=set()
+    for rule in rules:
+        if (not isinstance(rule,dict) or not {"id","leftProperty","rightProperty","conclusionProperty"}<=set(rule)
+                <= {"id","leftProperty","rightProperty","conclusionProperty","distinctEndpoints"}
+                or not isinstance(rule["id"],str) or not rule["id"] or rule["id"] in rule_ids
+                or any(not isinstance(rule[key],str) or rule[key] not in cardinalities
+                       for key in ("leftProperty","rightProperty","conclusionProperty"))
+                or type(rule.get("distinctEndpoints",True)) is not bool):
+            raise OwnedFault("invalid_profile","Inference rules must name actual admitted typed semantic predicates")
+        rule_ids.add(rule["id"])
     return value
 
 
@@ -122,6 +139,7 @@ def reconciliation_functions(policy):
                 evidenceIndependenceEstablished=lineage_verified,temporalOverlapEstablished=var("overlap"),timeComparison=var("time")),const(None)))),const(None))
     return {
         **factual_proof_functions(policy),
+        **factual_inference_functions(policy),
         "factual.mention-key":function(["source","reading","id","bindings","proofs"],identity),
         "factual.reconcile-relation":function(["source","reading","relation","bindings","proofs"],relation),
         "factual.reconcile-pair":function(["left","right"],pair),
@@ -156,6 +174,7 @@ def factual_reconciliation_program(namespace,plan,operations):
                 bind([("next",concat(var("acc"),call("factual.source-assertions",var("source"),bindings,var("proofs"))))],
                     require(compare("le",length(var("next")),const(policy["maximumClaims"])),var("next"),"bounded-actual-source-assertion-population")))),
             ("pairs",all_pairs),
+            ("inferred",call("factual.derive-grounded",var("assertions"),var("pairs"))),
         ],record(schema=const("asterion.factual-reconciliation/1"),observed=var("observed"),assertions=var("assertions"),
-            compared=var("pairs"),proofs=var("proofs"),authorityChanged=const(False),inferredConclusions=const([]),
+            compared=var("pairs"),proofs=var("proofs"),authorityChanged=const(False),inferredConclusions=var("inferred"),
             correspondencesOwnerConfirmed=const(False),externalTruthAsserted=const(False)))}
