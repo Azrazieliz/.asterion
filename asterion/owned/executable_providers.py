@@ -641,6 +641,12 @@ class ExecutableNativeConstructor:
                         "input_defaults":{"track":None,"selectPulseHypothesis":None,"selectAdaptivePulse":None},
                         "contract":music_observation_contract(music_observation)})
                     audio_observation_operations[label]=music_observation
+                    fingerprint_observation="observe/original-sample-fingerprint/"+label
+                    plans.append({**plan,"operation":fingerprint_observation,"kind":"native-original-sample-bank-observation",
+                        "entries":{"decode":native_entries["impulse_decode"],"measure":native_entries["music_fingerprint_observe"]},
+                        "mode":"deterministic","input_defaults":{"track":None},
+                        "contract":contract(fingerprint_observation,["resource","originalSha256","track","geometry","amplitudeFloor"],
+                            ["fingerprint","source"],nullable=("track",))})
                     if "source_decomposition" in profile:
                         from .music_decompose_native import policy as decomposition_policy
                         split=decomposition_policy(profile["source_decomposition"],profile["source_audio"])
@@ -1251,6 +1257,8 @@ class ExecutableNativeConstructor:
             assembly.data["roomDecayAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-room-decay-acquisition"]
             assembly.data["artistStudyOperations"]=audio_study_operations
             assembly.data["musicObservationOperations"]=audio_observation_operations
+            assembly.data["sampleFingerprintObservationOperations"]=[
+                plan["operation"] for plan in plans if plan.get("kind")=="native-original-sample-bank-observation"]
             assembly.data["musicAlignmentOperations"]=audio_alignment_operations
         if item.derivative in ("E07","E09"):
             assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]

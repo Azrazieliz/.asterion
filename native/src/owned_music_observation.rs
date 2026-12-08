@@ -2,6 +2,7 @@
 //! hypothesis, not a transcription, metre, named chord or verified work.
 use super::{amount, fft, number, size, AtomicBool, Budget, Complex, Result, Signal, Value, json};
 #[path="owned_music_pulse_track.rs"]mod pulse_track;
+#[path="owned_music_recurrence.rs"]mod phrase_recurrence;
 
 #[derive(Clone, Copy)]
 struct Frame {
@@ -239,6 +240,7 @@ fn observe_inner(plan:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBool
     }).collect::<Vec<_>>();
     let (pulse,lag)=observe_pulse(&frames,&onsets,rate,hop,plan,budget,cancel)?;
     let adaptive=pulse_track::track(&onsets,frames[0].sample,rate,hop,plan,budget,cancel)?;
+    let recurrence=phrase_recurrence::observe(&frames,&onsets,plan,budget,cancel)?;
     budget.reserve(amount(count,1280)?)?;
     let neighborhood=lag.unwrap_or(context).max(context).min(count/2);
     let mut changes=Vec::new();
@@ -258,7 +260,8 @@ fn observe_inner(plan:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBool
         "clock":{"sampleRate":rate,"originalSamples":signal.samples,"observedSamples":(count-1)*hop+frame,
             "unobservedTailSamples":signal.samples-((count-1)*hop+frame),"frameSamples":frame,"hopSamples":hop,
             "coordinate":"source-sample-index-from-first-decoded-frame"},
-        "pulse":pulse,"adaptivePulse":adaptive,"onsetCalibration":{"medianFlux":middle,"medianAbsoluteDeviation":mad,"appliedThreshold":cutoff},
+        "pulse":pulse,"adaptivePulse":adaptive,"phraseRecurrence":recurrence,
+        "onsetCalibration":{"medianFlux":middle,"medianAbsoluteDeviation":mad,"appliedThreshold":cutoff},
         "onsets":onsets.iter().map(|(index,flux)|json!({"centerSample":frames[*index].sample,"flux":flux,
             "localizationUncertaintySamples":frame/2})).collect::<Vec<_>>(),
         "pitchClassObservations":frames.iter().map(|f|json!({"centerSample":f.sample,"energyRms":f.energy,
