@@ -480,6 +480,9 @@ def visual_program(profile, namespace, plan, operations):
 
 
 def _compile_production(profile, namespace, plan, operations):
+    if plan.get("kind") == "native-visual-portfolio-task":
+        from .visual_study_native import visual_portfolio_program
+        return visual_portfolio_program(profile,namespace,plan,operations)
     if plan.get("kind") == "native-tiled-image-study-task":
         from .visual_study_native import tiled_visual_study_program
         return tiled_visual_study_program(profile,namespace,plan,operations)
