@@ -971,6 +971,9 @@ class ExecutableNativeConstructor:
                         "title":"Sound with Voice","description":"Compose actual musical or spoken passages and realize their precise events through the selected Voice file.",
                         "actions":production_actions,"actionLabels":{"produce":"Create sound with Voice"},"inputSlots":slots,
                         "producerRole":"asterion:sound/source-performance","parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
+        if item.derivative in ("E05","E06"):
+            from .retained_correction_interfaces import enroll_retained_audio_interfaces
+            enroll_retained_audio_interfaces(assembly,item.derivative,plans)
         if item.derivative=="E09":
             for plan in plans:
                 if plan.get("kind")=="native-neutral-file" and plan.get("derivative")=="K01":
