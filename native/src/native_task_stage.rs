@@ -143,7 +143,7 @@ impl NativeSession{
         let stream=if call.prior.streams.contains_key("entry"){"entry"}else{call.prior.streams.keys().next().ok_or("E_CONTEXT: recorded task seed stream")?};
         let direct=super::direct_experience::is_direct(&call.spec);
         let seed=match super::direct_experience::operation_seed(call)?{Some(seed)=>seed,None=>call.operation_seed(stream)?};
-        let mut calls=self.router(cancel.clone());let mut restored_input_work=0;
+        let mut calls=self.router(cancel.clone());calls.restrict(limits.clone());let mut restored_input_work=0;
         // Original media selected in the current host may be transient. The
         // authorized action submission captured its complete immutable bytes
         // in the actual task specification, so process restart never depends
@@ -156,6 +156,7 @@ impl NativeSession{
             let source=PackageSnapshot::new(self.source_at(namespace,revision)?);
             let mut grant=limits.clone();grant.memory_bytes=limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: captured input reconstruction workspace")?;
             let mut budget=Budget::with_reads(grant,&cancel,calls.reads.clone());let mut records=BTreeMap::new();let mut buffers=BTreeMap::new();let mut memory=0u64;
+            let restored=(||->Result<()>{
             for(id,record)in captured["records"].as_object().ok_or("E_TYPE: captured task input objects")?{
                 if SemanticId::from_str(id)?.namespace.to_string()!=namespace||record["id"]!=*id||record["kind"]!="Object"||source.record("objects",id,&mut budget)?.is_some(){
                     return Err("E_AUTHORITY: retained task input cannot replace canonical native state".into());
@@ -186,6 +187,9 @@ impl NativeSession{
                 }
                 buffers.insert(id.clone(),NativeBuffer::Inline(bytes));
             }
+            Ok(())
+            })();
+            restored.map_err(|error|operative::sandbox::with_failed_work(error,budget.work,calls.reads.used()))?;
             restored_input_work=budget.work;
             retained=retained.checked_add(memory).filter(|bytes|*bytes<=limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: restored original input retention")?;
             calls.transients.insert((namespace.into(),revision.into()),TaskObjects{records:Arc::new(records),buffers:Arc::new(buffers)});
@@ -201,8 +205,11 @@ impl NativeSession{
         let continuation_reservation=limits.memory_bytes/8;
         let mut recovery_limits=limits.clone();recovery_limits.memory_bytes=limits.memory_bytes.checked_sub(retained)
             .filter(|n|*n>=continuation_reservation).ok_or("E_RESOURCE_EXHAUSTED: mechanism continuation recovery workspace")?;
+        recovery_limits.work=recovery_limits.work.checked_sub(restored_input_work).ok_or("E_RESOURCE_EXHAUSTED: mechanism recovery after input restoration")?;
         let mut recovery=Budget::with_reads(recovery_limits,&cancel,calls.reads.clone());
-        let continuations=Arc::new(super::mechanism_continuation::Registry::restore(host,call,continuation_reservation/3,&mut recovery)?);
+        let recovered=super::mechanism_continuation::Registry::restore(host,call,continuation_reservation/3,&mut recovery);
+        let continuations=Arc::new(recovered.map_err(|error|operative::sandbox::with_failed_work(error,
+            restored_input_work.saturating_add(recovery.work),calls.reads.used()))?);
         restored_input_work=restored_input_work.checked_add(recovery.work).ok_or("E_LIMIT: input and mechanism state recovery work")?;
         drop(recovery);
         retained=retained.checked_add(continuation_reservation).filter(|n|*n<limits.memory_bytes)
@@ -221,26 +228,37 @@ impl NativeSession{
         let mut execution=limits.clone();execution.memory_bytes=limits.memory_bytes.checked_sub(retained).and_then(|bytes|bytes.checked_sub(input_bytes))
             .filter(|bytes|*bytes>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: task invocation and retained input memory")?;
         execution.work=limits.work.checked_sub(restored_input_work).ok_or("E_RESOURCE_EXHAUSTED: input restoration work")?.saturating_mul(3)/4;
-        calls.restrict(execution.clone());
+        // The restored input windows already paid this meter. Tightening
+        // execution limits must not replace it with a fresh full read grant.
+        let restored_reads=calls.reads.clone();calls.restrict(execution.clone());calls.reads=restored_reads;
         let input_digest=operative::digest("task-bound-native-input",&inputs)?;
         // Optional reuse has a small independent ceiling, while its actual
         // reads share the same aggregate meter as the invocation. A declined
         // lookup cannot consume the full task grant or reset it on fallback.
-        let mut cache_limits=execution.clone();cache_limits.work=limits.work/16;
+        let mut cache_limits=execution.clone();cache_limits.work=execution.work.min(limits.work/16);
         cache_limits.read_bytes=execution.read_bytes/8;cache_limits.memory_bytes=execution.memory_bytes/4;
         let mut lookup=Budget::with_reads(cache_limits,&cancel,calls.reads.clone());
-        let cached=self.task_cache_lookup(host,call,&inputs,&calls,&mut lookup)?;
+        let cached=self.task_cache_lookup(host,call,&inputs,&calls,&mut lookup);
         let lookup_work=lookup.work;drop(lookup);
+        let cached=cached.map_err(|error|operative::sandbox::with_failed_work(error,
+            restored_input_work.saturating_add(lookup_work),calls.reads.used()))?;
         let reused=cached.is_some();
         let mut invocation=if let Some(invocation)=cached{invocation}else{
-            let native_work=execution.work.checked_sub(lookup_work).filter(|work|*work>=2).ok_or("E_RESOURCE_EXHAUSTED: task execution after cache inspection")?;
-            if call.spec.entry.namespace==self.source.namespace()&&call.spec.entry.revision==self.source.revision(){
-                calls.invoke(&call.spec.entry.namespace,&call.spec.entry.revision,&call.spec.entry.operation,&inputs,Some(&json!(seed)),cancel.clone(),native_work,execution.memory_bytes)?
+            let native_work=execution.work.checked_sub(lookup_work).filter(|work|*work>=2).ok_or_else(||
+                operative::sandbox::with_failed_work("E_RESOURCE_EXHAUSTED: task execution after cache inspection".into(),
+                    restored_input_work.saturating_add(lookup_work),calls.reads.used()))?;
+            let actual=if call.spec.entry.namespace==self.source.namespace()&&call.spec.entry.revision==self.source.revision(){
+                calls.invoke(&call.spec.entry.namespace,&call.spec.entry.revision,&call.spec.entry.operation,&inputs,Some(&json!(seed)),cancel.clone(),native_work,execution.memory_bytes)
             }else{
                 let request=json!({"namespace":call.spec.entry.namespace,"revision":call.spec.entry.revision,"operation":call.spec.entry.operation,"inputs":inputs,"seed":seed});
-                let(mut invocation,work)=calls.call_value_bounded(1,&request,native_work,execution.memory_bytes,&cancel)?;
-                invocation["accounting"]["work"]=json!(work);invocation
-            }
+                calls.call_value_bounded(1,&request,native_work,execution.memory_bytes,&cancel).map(|(mut invocation,work)|{
+                    invocation["accounting"]["work"]=json!(work);invocation
+                })
+            };
+            actual.map_err(|error|{
+                let spent=operative::sandbox::failed_work(error.as_ref()).map_or(native_work,|(work,_)|work);
+                operative::sandbox::with_failed_work(error,restored_input_work.saturating_add(lookup_work).saturating_add(spent),calls.reads.used())
+            })?
         };
         let native_work=if reused{0}else{match invocation["accounting"]["work"].as_u64(){Some(work)=>work,None=>
             invocation["receipt"]["fuel"].as_u64().ok_or("E_EVIDENCE: task fuel receipt")?
@@ -253,7 +271,9 @@ impl NativeSession{
                 let mut cache_limits=execution.clone();cache_limits.work=(limits.work.saturating_sub(work)/4).min(limits.work/16);
                 cache_limits.read_bytes=limits.read_bytes.saturating_sub(calls.reads.used())/4;cache_limits.memory_bytes=memory/2;
                 let mut store=Budget::with_reads(cache_limits,&cancel,calls.reads.clone());
-                if let Some(key)=self.task_cache_store(host,call,&inputs,&calls,&invocation,&mut store)?{
+                let stored=self.task_cache_store(host,call,&inputs,&calls,&invocation,&mut store);
+                let stored=stored.map_err(|error|operative::sandbox::with_failed_work(error,work.saturating_add(store.work),calls.reads.used()))?;
+                if let Some(key)=stored{
                     invocation["cache"]=json!({"status":"stored-actual-pure-result","key":key,"newNativeExecution":true});
                 }
                 store_work=store.work;work=work.checked_add(store_work).ok_or("E_LIMIT: task cache storage work")?;
@@ -263,12 +283,18 @@ impl NativeSession{
         let read_bytes=calls.reads.used();
         invocation["taskBinding"]=json!({"task":call.spec.id,"stage":call.stage,"idempotenceKey":call.idempotence_key,"inputsDigest":input_digest,
             "seedStream":stream,"counter":call.prior.streams[stream].counter,"operationSeed":seed,"continuationProtocol":call.spec.continuation_protocol});
-        self.check_output_retention(&invocation["dependencies"],"local",&cancel)?;
-        let returned=crate::native_program::value_bytes(&invocation,limits.memory_bytes,0)?;
-        let available=limits.memory_bytes.checked_sub(retained).and_then(|bytes|bytes.checked_sub(returned)).filter(|bytes|*bytes>65536).ok_or("E_RESOURCE_EXHAUSTED: task result and retained checkpoint memory")?;
+        let prepared=(||->Result<(u64,u64)>{
+            self.check_output_retention(&invocation["dependencies"],"local",&cancel)?;
+            let returned=crate::native_program::value_bytes(&invocation,limits.memory_bytes,0)?;
+            let available=limits.memory_bytes.checked_sub(retained).and_then(|bytes|bytes.checked_sub(returned)).filter(|bytes|*bytes>65536)
+                .ok_or("E_RESOURCE_EXHAUSTED: task result and retained checkpoint memory")?;
+            Ok((returned,available))
+        })();
+        let(returned,available)=prepared.map_err(|error|operative::sandbox::with_failed_work(error,work,read_bytes))?;
         let mut post_limits=limits.clone();post_limits.work=post_limits.work.checked_sub(work).ok_or("E_RESOURCE_EXHAUSTED: task native work accounting")?;post_limits.memory_bytes=available;
         post_limits.read_bytes=post_limits.read_bytes.checked_sub(read_bytes).ok_or("E_RESOURCE_EXHAUSTED: task read accounting")?;
         let mut post=Budget::new(post_limits,&cancel);
+        let outcome=(||->Result<StageOutcome>{
         post.charge(returned.div_ceil(16)+1,0)?;
         let mut result=invocation.as_object_mut().ok_or("E_INTERNAL: actual native invocation envelope")?.remove("result").ok_or("E_INCOMPLETE: actual native task result")?;
         invocation["resultDigest"]=json!(operative::digest("native-produced-state",&result)?);
@@ -310,6 +336,8 @@ impl NativeSession{
         invocation["accounting"]=json!({"work":work,"readBytes":read_bytes,"nativeExecutionWork":native_work,"cacheInspectionWork":lookup_work,
             "cacheStorageWork":store_work,"restoredInputWork":restored_input_work,"postprocessingWork":post.work,"streamedOutputBytes":binding.streamed_bytes(),"retention":"actual bytes with independent source authority"});
         Ok(StageOutcome{status,phase,native_state,continuation,streams:call.advanced_streams(stream)?,outputs,retained_artifacts,receipt:invocation,pure:true,work,read_bytes})
+        })();
+        outcome.map_err(|error|operative::sandbox::with_failed_work(error,work.saturating_add(post.work),read_bytes.saturating_add(post.read_bytes)))
     }
 }
 

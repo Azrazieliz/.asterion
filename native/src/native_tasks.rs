@@ -153,17 +153,28 @@ pub fn run_next(q:&Value,outer:Arc<AtomicBool>,execute:&mut dyn FnMut(&StageCall
         else{journal.claim(operative::field(q,"worker")?,after,&a,&mut b)?};
     let Some(lease)=attempt.lease else{return Ok(json!({"status":"pending","after":attempt.after,"reasons":attempt.pending,"executed":false}))};
     let stage_cancel=Arc::new(AtomicBool::new(outer.load(Ordering::Acquire)));
+    let mut observation=tasks::AttemptObservation::default();
     let execution=(||->Result<tasks::TaskState>{
         let clock=tasks::StageClock::start()?;
         let mut watchdog=tasks::Watchdog::start(PathBuf::from(operative::field(q,"journal")?),&lease.call,outer.clone(),stage_cancel.clone())?;
         let returned=execute(&lease.call,stage_cancel.clone());
         let timing=clock.elapsed();
+        observation.timing=timing.as_ref().ok().cloned();
         let response=match returned{
             Ok(outcome)=>{
+                observation.work=Some(outcome.work);observation.read_bytes=Some(outcome.read_bytes);
+                observation.complete_execution=true;
+                observation.output_bytes=outcome.outputs.iter().try_fold(0u64,|sum,artifact|
+                    artifact.extent().ok().and_then(|bytes|sum.checked_add(bytes)));
                 if stage_cancel.load(Ordering::Acquire){Err(watchdog.reason().unwrap_or_else(||"E_CANCELLED: task stage".into()).into())}
                 else{let mut persistence=Budget::new(limits(q)?,&stage_cancel);journal.complete(&lease,outcome,timing?,&a,&mut persistence)}
             }
-            Err(error)=>Err(error),
+            Err(error)=>{
+                if let Some((work,reads))=operative::sandbox::failed_work(error.as_ref()){
+                    observation.work=Some(work);observation.read_bytes=Some(reads);
+                }
+                Err(error)
+            },
         };
         watchdog.stop();response
     })();
@@ -173,8 +184,8 @@ pub fn run_next(q:&Value,outer:Arc<AtomicBool>,execute:&mut dyn FnMut(&StageCall
             // Cleanup is separately bounded and cannot promote any output. A
             // cancelled invocation must still release its durable reservation.
             let cleanup_cancel=AtomicBool::new(false);let mut cleanup=Budget::new(limits(q)?,&cleanup_cancel);
-            let reason=json!({"error":error.to_string(),"uncheckpointedWork":"discarded","retry":"explicit resume or rebase"});
-            match journal.abandon(&lease,&reason,&mut cleanup){Ok(state)=>Ok(json!({"status":state.status,"task":state,"incomplete":true,"reason":reason,"canonicalPublication":false})),
+            let reason=json!({"error":error.to_string(),"unpublishedOutputs":"discarded","retry":"explicit resume or rebase"});
+            match journal.abandon_observed(&lease,&reason,&observation,&mut cleanup){Ok(state)=>Ok(json!({"status":state.status,"task":state,"incomplete":true,"reason":reason,"canonicalPublication":false})),
                 Err(cleanup_error)=>Err(format!("E_PENDING: stage stopped ({error}); durable cleanup requires recovery ({cleanup_error})").into())}
         }
     }

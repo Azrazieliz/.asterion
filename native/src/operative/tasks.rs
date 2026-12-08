@@ -178,6 +178,26 @@ impl StageOutcome{
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Timing{pub wall_nanos:u64,pub thread_cpu_nanos:u64,pub process_cpu_nanos:u64,pub process_cpu_is_shared:bool}
+/// Trusted host observation for a failed attempt. Absence of a reading is
+/// not a zero or an assertion that the whole reservation was consumed.
+#[derive(Default)]
+pub(crate) struct AttemptObservation{
+    pub work:Option<u64>,pub read_bytes:Option<u64>,pub output_bytes:Option<u64>,
+    pub timing:Option<Timing>,pub complete_execution:bool,
+}
+impl AttemptObservation{
+    fn retention(&self,reservation:&Resources)->Value{
+        let exceeds=self.work.is_some_and(|work|work>reservation.work)||
+            self.read_bytes.is_some_and(|read|read>reservation.read_bytes)||
+            self.output_bytes.is_some_and(|output|output>reservation.output_bytes)||
+            self.timing.as_ref().is_some_and(|time|time.wall_nanos>reservation.wall_nanos||
+                time.thread_cpu_nanos>reservation.cpu_nanos||time.process_cpu_nanos>reservation.cpu_nanos);
+        let scope=if self.complete_execution{"complete-execution"}else if self.work.is_some()||self.read_bytes.is_some(){"observed-prefix"}else{"unobserved"};
+        let exceeds=if self.complete_execution||exceeds{Some(exceeds)}else{None};
+        json!({"scope":scope,"work":self.work,"readBytes":self.read_bytes,"producedBytes":self.output_bytes,
+            "timing":self.timing,"reservation":reservation,"observedOverReservation":exceeds,"outputsPromoted":false})
+    }
+}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct QueueCursor{pub priority:i32,pub ordinal:u64}
 pub struct ClaimAttempt{pub lease:Option<RunLease>,pub after:Option<QueueCursor>,pub pending:Vec<Value>}
@@ -630,9 +650,17 @@ impl Journal{
         })
     }
     pub fn abandon(&mut self,lease:&RunLease,reason:&Value,b:&mut Budget<'_>)->Result<TaskState>{
+        self.abandon_observed(lease,reason,&AttemptObservation::default(),b)
+    }
+    pub(crate) fn abandon_observed(&mut self,lease:&RunLease,reason:&Value,observation:&AttemptObservation,b:&mut Budget<'_>)->Result<TaskState>{
         self.write(b,|db,policy,root,b|{let current=Self::lease_state(db,root,lease)?;
             let status=match current.status.as_str(){"cancel_requested"=>"cancelled","invalidate_requested"=>"invalidated",_=>"paused"};
-            let reason_hash=event(db,&current.id,"stage_incomplete",json!({"reason":reason,"checkpoint":current.checkpoint,"idempotenceKey":lease.call.idempotence_key,"fence":current.fence,"partialOutputPromoted":false}),policy,b)?;
+            // Keep the historical consumption independently of whether
+            // this attempt could promote an output or update the checkpoint.
+            // Releasing live capacity is not deleting this audit receipt.
+            let reason_hash=event(db,&current.id,"stage_incomplete",json!({"reason":reason,"checkpoint":current.checkpoint,
+                "idempotenceKey":lease.call.idempotence_key,"fence":current.fence,"partialOutputPromoted":false,
+                "consumption":observation.retention(&lease.call.resources)}),policy,b)?;
             db.execute("UPDATE tasks SET status=?2,worker=NULL,claim=NULL,reason=?3,work=0,memory=0,read_bytes=0,output_bytes=0,wall=0,cpu=0 WHERE id=?1",params![current.id,status,reason_hash])?;required_state(db,&current.id)
         })
     }
@@ -656,7 +684,8 @@ impl Journal{
                 let mut reason=Value::Null;let mut status=match current.status.as_str(){"cancel_requested"=>"cancelled","invalidate_requested"=>"invalidated","pause_requested"=>"paused",_=>"queued"};
                 if status=="queued"{if let Err(error)=a.validate(&specification,Some(&prior),b){status="paused";reason=json!({"admission":error.to_string()});}
                     else if dependency_health(db,&id,policy,b)?.is_some(){status="invalidated";reason=json!({"dependency":"invalidated"});}}
-                let receipt=event(db,&id,"recovered",json!({"checkpoint":current.checkpoint,"lostFence":current.fence,"status":status,"reason":reason,"uncheckpointedWork":"not retained","vmStackRestored":false}),policy,b)?;
+                let receipt=event(db,&id,"recovered",json!({"checkpoint":current.checkpoint,"lostFence":current.fence,"status":status,"reason":reason,"unpublishedOutputs":"not promoted",
+                    "consumption":AttemptObservation::default().retention(&specification.resources),"vmStackRestored":false}),policy,b)?;
                 db.execute("UPDATE tasks SET status=?2,worker=NULL,claim=NULL,reason=?3,work=0,memory=0,read_bytes=0,output_bytes=0,wall=0,cpu=0 WHERE id=?1",params![id,status,receipt])?;
                 FileExt::unlock(&lock)?;outcomes.push(json!({"task":id,"status":status,"checkpoint":current.checkpoint,"recovered":true}));
             }Ok(json!({"tasks":outcomes,"after":next,"removedOrphanTemporaryFiles":removed,"recovery":"only leases proven absent by the operating system"}))
@@ -856,3 +885,53 @@ impl Watchdog{
     pub fn stop(&mut self){self.stop.store(true,Ordering::Release);if let Some(thread)=self.thread.take(){thread.thread().unpark();let _=thread.join();}}
 }
 impl Drop for Watchdog{fn drop(&mut self){self.stop();}}
+
+#[cfg(test)]
+mod attempt_accounting_fixtures{
+    use super::*;
+    struct Boundary;
+    impl Admission for Boundary{
+        fn validate(&self,_:&TaskSpec,_:Option<&Checkpoint>,b:&mut Budget<'_>)->Result<()>{b.charge(1,0)}
+        fn rebase(&self,_:&TaskSpec,_:&Checkpoint,_:&TaskSpec,_:&mut Budget<'_>)->Result<()>{Err("test requires no rebase".into())}
+        fn outcome(&self,_:&StageCall,_:&StageOutcome,b:&mut Budget<'_>)->Result<()>{b.charge(1,0)}
+    }
+    fn spec()->Result<TaskSpec>{
+        let namespace=crate::neutral::NamespaceId::mint()?;
+        let mechanism=crate::neutral::SemanticId::mint(namespace)?.to_string();
+        let pin="ab".repeat(32);
+        Ok(TaskSpec{protocol:FORMAT.into(),id:"observed-attempt".into(),
+            entry:Entry{namespace:namespace.to_string(),revision:pin.clone(),operation:"future-accounting-unit".into(),mechanism,
+                body:pin.clone(),contract:pin.clone(),closure:pin.clone()},
+            request:json!({}),context:json!({}),
+            pins:vec![Pin{namespace:namespace.to_string(),revision:pin.clone(),manifest:pin.clone(),roots:BTreeSet::from([pin])}],
+            streams:BTreeMap::from([("entry".into(),SeedStream{seed:"12".repeat(32),counter:0})]),numeric_policy:json!("strict-reference-v1"),
+            dependencies:vec![],priority:0,resources:Resources{work:1000,memory_bytes:64<<20,read_bytes:4096,output_bytes:4096,
+                wall_nanos:1_000_000_000,cpu_nanos:1_000_000_000},continuation_protocol:None,rebase:None})
+    }
+    #[test]
+    fn failed_attempt_history_survives_reopen_retry_and_unobserved_orphan()->Result<()>{
+        let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        let specification=spec()?;let initial=journal.submit(specification.clone(),&Boundary,&mut b)?;
+        let lease=journal.claim_task("unit-worker",&initial.id,&Boundary,&mut b)?.lease.ok_or("fixture initial claim")?;
+        let observed=AttemptObservation{work:Some(71),read_bytes:Some(253),..Default::default()};
+        let stopped=journal.abandon_observed(&lease,&json!({"interrupt":"portable trap"}),&observed,&mut b)?;
+        assert_eq!(stopped.status,"paused");assert_eq!(stopped.checkpoint,initial.checkpoint);
+        drop(lease);drop(journal);
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;journal.resume(&initial.id,&Boundary,&mut b)?;
+        let retry=journal.claim_task("second-worker",&initial.id,&Boundary,&mut b)?.lease.ok_or("fixture retry claim")?;
+        assert_ne!(retry.call.fence,stopped.fence);drop(retry);
+        journal.recover_task(&initial.id,&Boundary,&mut b)?;
+        let events=journal.events(&initial.id,None,32,&mut b)?;
+        let events=events["events"].as_array().ok_or("fixture event page")?;
+        let interrupted=events.iter().find(|row|row["event"]["kind"]=="stage_incomplete").ok_or("retained failure event")?;
+        let usage=&interrupted["event"]["body"]["consumption"];
+        assert_eq!(usage["scope"],"observed-prefix");assert_eq!(usage["work"],71);assert_eq!(usage["readBytes"],253);
+        assert!(usage["producedBytes"].is_null());assert_eq!(usage["outputsPromoted"],false);
+        let recovered=events.iter().find(|row|row["event"]["kind"]=="recovered").ok_or("orphan recovery event")?;
+        let unknown=&recovered["event"]["body"]["consumption"];
+        assert_eq!(unknown["scope"],"unobserved");assert!(unknown["work"].is_null());assert_eq!(unknown["reservation"]["work"],1000);
+        let(pin,checkpoint)=journal.historical_checkpoint(&initial.id,None,&mut b)?;
+        assert_eq!(pin,initial.checkpoint);assert!(checkpoint.artifacts.is_empty());Ok(())
+    }
+}
