@@ -10,6 +10,7 @@ use std::collections::{BTreeMap,BTreeSet};
 const MAX_SAMPLES:usize=256;
 const MAX_FIELDS:usize=48;
 const MAX_CANDIDATES:usize=768;
+const NONLINEAR_CANDIDATES:usize=768;
 const BEAM:usize=12;
 const DEPTH:usize=4;
 const MAX_SWITCHES:usize=8;
@@ -271,11 +272,16 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
         if same_type(field,out){base.push((input(field.path),values.clone()));}
         if field.unit==&json!("1"){dimensionless.push((input(field.path),values));}
     }
+    // Preserve the established linear/compositional frontier before
+    // introducing nonlinear bases. Expanded factors must not consume
+    // every attempt of an older applicable native hypothesis.
+    let (mut beam,attempted)=numeric_frontier(&target,samples,&base,&dimensionless,MAX_CANDIDATES,budget)?;
     expand_dimensionless(&mut dimensionless,samples,budget)?;
     if out.unit==&json!("1"){
         for (expr,values) in &dimensionless{if !base.iter().any(|(term,_)|term==expr){base.push((expr.clone(),values.clone()));}}
     }
-    let (mut beam,attempted)=numeric_frontier(&target,samples,&base,&dimensionless,MAX_CANDIDATES,budget)?;
+    let (nonlinear,nonlinear_attempted)=numeric_frontier(&target,samples,&base,&dimensionless,NONLINEAR_CANDIDATES,budget)?;
+    for c in nonlinear{if !beam.iter().any(|v|v.expr==c.expr){beam.push(c);}}
     let (switches,switch_attempted)=switch_laws(ins,samples,&target,&base,&dimensionless,budget)?;
     // The branch frontier is constructed using fit data only; preserve it
     // separately rather than letting an already-good scalar beam erase it.
@@ -305,7 +311,7 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
     }).collect::<Vec<_>>();
     let residuals=samples.iter().zip(best.values.iter().zip(&target)).map(|(s,(v,t))|
         json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},"residual":v-t})).collect::<Vec<_>>();
-    Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"switchSearchAttempts":switch_attempted,"fitMaximumError":best.fit,
+    Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"nonlinearSearchAttempts":nonlinear_attempted,"switchSearchAttempts":switch_attempted,"fitMaximumError":best.fit,
         "selectionMaximumError":selection,"tolerance":out.tolerance,"alternatives":alternatives,"rejected":rejected,"residuals":residuals,
         "uncertainty":if !variable{"unidentified-variable-response"}else{"bounded-observational-law-not-causal-proof"}}),variable))
 }
@@ -588,9 +594,12 @@ fn temporal_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&m
         if control.semantic==state.semantic&&control.unit==state.unit{base.push((expression.clone(),values.clone()));}
         if control.unit==&json!("1"){dimensionless.push((expression,values));}
     }
+    let(mut beam,attempted)=numeric_frontier(&target,&fitting,&base,&dimensionless,MAX_CANDIDATES,budget)?;
     expand_dimensionless(&mut dimensionless,&fitting,budget)?;
     if state.unit==&json!("1"){for (expr,values) in &dimensionless{if !base.iter().any(|(term,_)|term==expr){base.push((expr.clone(),values.clone()));}}}
-    let(beam,attempted)=numeric_frontier(&target,&fitting,&base,&dimensionless,MAX_CANDIDATES,budget)?;
+    let(nonlinear,additional)=numeric_frontier(&target,&fitting,&base,&dimensionless,NONLINEAR_CANDIDATES,budget)?;
+    for c in nonlinear{if !beam.iter().any(|v|v.expr==c.expr){beam.push(c);}}
+    let attempted=attempted.checked_add(additional).ok_or("E_LIMIT: trajectory search attempts")?;
     // No teacher forcing after construction: each returned state is fed
     // into the next step. Selection never supplies an intermediate state.
     let mut result=Vec::new();
