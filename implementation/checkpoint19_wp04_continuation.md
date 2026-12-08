@@ -1257,6 +1257,13 @@ continuation. No other branch is merged or changed.
   cannot preserve instead of isolating them in the wrong frame. Source
   fixtures were authored, not run.
 
+- E03 open depth patches can optionally assimilate distinct measured
+  fitting-camera support along the original calibrated rays. It checks
+  tangent orientation, reprojection, physical uncertainty and conflicting
+  neighboring depth hypotheses before adjusting actual native vertices.
+  Unsupported cells stay absent; independent held-out final decoded
+  verification remains mandatory. Future fusion fixture not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

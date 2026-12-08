@@ -13,6 +13,78 @@ fn camera_center(source:&Value,p:&Policy)->Result<Point>{
 }
 fn edge(a:usize,z:usize)->[usize;2]{if a<z{[a,z]}else{[z,a]}}
 
+struct FitView<'a>{projection:[[f64;4];3],width:usize,height:usize,by_pixel:BTreeMap<usize,&'a Sample>}
+struct FitPolicy {maximum_pixels:f64,maximum_disagreement:f64,minimum_views:usize}
+impl FitPolicy{
+    fn read(value:&Value)->Result<Self>{
+        let minimum_views=count(&value["minimumAdditionalFittingViews"])?;
+        if minimum_views==0{return Err("E_TYPE: actual positive independent fitting view count".into());}
+        Ok(Self{maximum_pixels:positive(&value["maximumReprojectionPixels"])?,
+            maximum_disagreement:positive(&value["maximumDisagreementSigma"])?,minimum_views})
+    }
+}
+fn project(matrix:[[f64;4];3],point:Point)->Option<[f64;2]>{
+    let h=matrix.map(|v|dot([v[0],v[1],v[2]],point)+v[3]);
+    if h.iter().any(|v|!v.is_finite())||h[2]<=0.{return None;}
+    let pixel=[h[0]/h[2],h[1]/h[2]];
+    pixel.iter().all(|v|v.is_finite()).then_some(pixel)
+}
+fn fitting_depth(original:Point,primary:&Sample,origin:Point,views:&[FitView<'_>],domain:Domain,policy:&FitPolicy,
+    min_normal:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<(Point,usize,f64)>>{
+    let direction=sub(original,origin);let extent=norm(direction);
+    if !extent.is_finite()||extent==0.{return Ok(None);}
+    let sigma0=primary.sigma*domain.size/extent;
+    let weight0=primary.weight/(sigma0*sigma0);
+    if !weight0.is_finite()||weight0<=0.{return Ok(None);}
+    let (mut moment,mut weight,mut enrolled)=(weight0,weight0,0usize);
+    for camera in views{
+        b.charge(96,c)?;
+        let Some(pixel)=project(camera.projection,original)else{continue;};
+        let lo=[(pixel[0]-policy.maximum_pixels).ceil().max(0.),(pixel[1]-policy.maximum_pixels).ceil().max(0.)];
+        let hi=[(pixel[0]+policy.maximum_pixels).floor().min((camera.width-1)as f64),
+            (pixel[1]+policy.maximum_pixels).floor().min((camera.height-1)as f64)];
+        if lo[0]>hi[0]||lo[1]>hi[1]{continue;}
+        let (mut best,mut ambiguous)=(None::<(f64,f64,f64,f64)>,false);
+        for y in lo[1]as usize..=hi[1]as usize{for x in lo[0]as usize..=hi[0]as usize{
+            b.charge(96,c)?;
+            let Some(sample)=camera.by_pixel.get(&(y*camera.width+x))else{continue;};
+            if dot(sample.normal,primary.normal).abs()<min_normal{continue;}
+            let point=domain.world(sample.point)?;
+            let denom=dot(sample.normal,direction);
+            if denom.abs()<=min_normal*extent{continue;}
+            // The independently observed tangent plane is a *local*
+            // correspondence hypothesis. Comparing both projected support
+            // and measured-error neighborhoods prevents treating a distant
+            // similarly oriented surface as the same source feature.
+            let t=dot(sample.normal,sub(point,origin))/denom;
+            let sigma=sample.sigma*domain.size/denom.abs();
+            if !t.is_finite()||t<=0.||!sigma.is_finite()||sigma<=0.{continue;}
+            let total_sigma=sigma0.hypot(sigma);
+            if (t-1.).abs()>policy.maximum_disagreement*total_sigma{continue;}
+            let projected=add(origin,scale(direction,t));
+            let Some(predicted)=project(camera.projection,projected)else{continue;};
+            let error=(predicted[0]-x as f64).hypot(predicted[1]-y as f64);
+            if error>policy.maximum_pixels{continue;}
+            let score=(pixel[0]-x as f64).hypot(pixel[1]-y as f64);
+            let significance=sample.weight/(sigma*sigma);
+            if !significance.is_finite()||significance<=0.{continue;}
+            if let Some((old_score,old_t,old_sigma,_))=best{
+                if (old_t-t).abs()>policy.maximum_disagreement*old_sigma.hypot(sigma){ambiguous=true;}
+                if score<old_score{best=Some((score,t,sigma,significance));}
+            }else{best=Some((score,t,sigma,significance));}
+        }}
+        if ambiguous{continue;}
+        if let Some((_,t,_,significance))=best{
+            moment=finite(moment+significance*t)?;weight=finite(weight+significance)?;enrolled+=1;
+        }
+    }
+    if enrolled<policy.minimum_views{return Ok(None);}
+    let t=finite(moment/weight)?;
+    let result=add(origin,scale(direction,t));
+    if result.iter().any(|v|!v.is_finite()){return Ok(None);}
+    Ok(Some((result,enrolled,finite(extent/weight.sqrt())?)))
+}
+
 pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
     role:&str,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
@@ -36,8 +108,36 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     }
     if holding.is_empty(){return Err("E_EVIDENCE: an independent calibrated open-surface view is required".into());}
     let by_pixel=evidence.samples.iter().filter(|v|v.source==primary&&!v.heldout).map(|s|(s.pixel,s)).collect::<BTreeMap<_,_>>();
+    let fusion=request.get("fitViewFusion").filter(|v|!v.is_null()).map(FitPolicy::read).transpose()?;
+    let mut fused=BTreeMap::new();
+    if let Some(fusion)=fusion.as_ref(){
+        let mut views=Vec::new();
+        let primary_group=selected["sourceGroup"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact primary fitting view capture group")?;
+        let mut used_groups=BTreeSet::from([primary_group]);
+        for row in evidence.reports.iter().filter(|v|v["partition"]=="fit"&&v["state"]=="source-asserted-measured"){
+            let source=count(&row["source"])?;
+            if source==primary{continue;}
+            let group=row["sourceGroup"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact secondary fitting view capture group")?;
+            if !used_groups.insert(group){continue;}
+            let raw=array(&row["camera"])?;
+            if raw.len()!=3{return Err("E_CAMERA: actual secondary fitting camera".into());}
+            let projection=[vector(&raw[0])?,vector(&raw[1])?,vector(&raw[2])?];
+            let by_pixel=evidence.samples.iter().filter(|v|!v.heldout&&v.source==source).map(|v|(v.pixel,v)).collect();
+            views.push(FitView{projection,width:count(&row["width"])?,height:count(&row["height"])?,by_pixel});
+        }
+        if views.len()<fusion.minimum_views{
+            return Err("E_EVIDENCE: insufficient distinct measured fitting views for requested open-patch fusion".into());
+        }
+        let origin=camera_center(sources.get(primary).ok_or("E_EVIDENCE: exact primary fitting view")?,p)?;
+        for (&pixel,sample) in &by_pixel{
+            b.charge(32,c)?;
+            if let Some(point)=fitting_depth(domain.world(sample.point)?,sample,origin,&views,domain,fusion,p.min_normal,b,c)?{
+                fused.insert(pixel,point);
+            }
+        }
+    }
     let mut mapped=BTreeMap::<usize,usize>::new();
-    let mut vertices=Vec::<Point>::new();let mut fit_pixels=Vec::new();let mut normals=Vec::<Point>::new();
+    let mut vertices=Vec::<Point>::new();let mut fit_pixels=Vec::new();let mut multi_view_support=Vec::new();let mut normals=Vec::<Point>::new();
     let mut faces=Vec::<[usize;3]>::new();
     let mut counter=0usize;
     for y in 0..height.saturating_sub(1){for x in 0..width.saturating_sub(1){
@@ -46,12 +146,15 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
         let ids=[a,a+1,a+width+1,a+width];
         let [Some(a),Some(z),Some(u),Some(v)]=ids.map(|i|by_pixel.get(&i).copied())else{continue;};
         let samples=[a,z,u,v];
+        if fusion.is_some()&&ids.iter().any(|pixel|!fused.contains_key(pixel)){continue;}
         let mut world=[[0.;3];4];
         for i in 0..4{
-            let original=domain.world(samples[i].point)?;
+            let (original,uncertainty)=if let Some((point,_,error))=fused.get(&ids[i]){(*point,*error)}else{
+                (domain.world(samples[i].point)?,samples[i].sigma*domain.size)
+            };
             world[i]=original.map(|value|f64::from(value as f32));
             let displacement=norm(sub(original,world[i]));
-            if !displacement.is_finite()||displacement>samples[i].sigma*domain.size{
+            if !displacement.is_finite()||displacement>uncertainty{
                 return Err("E_RANGE: conventional precision exceeds actual measured open patch uncertainty".into());
             }
         }
@@ -87,7 +190,10 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
                 let index=if let Some(value)=mapped.get(&pix){*value}else{
                     let index=vertices.len();
                     if index>=p.vertices{return Err("E_LIMIT: complete explicit open patch vertex extent".into());}
-                    mapped.insert(pix,index);vertices.push(world[i]);fit_pixels.push(pix);normals.push([0.;3]);index
+                    mapped.insert(pix,index);vertices.push(world[i]);fit_pixels.push(pix);
+                    multi_view_support.push(fused.get(&pix).map(|(_,views,error)|json!({
+                        "additionalFittingViews":views,"localAssimilationScaleMetres":error})).unwrap_or(Value::Null));
+                    normals.push([0.;3]);index
                 };
                 actual[slot]=index;
             }
@@ -160,7 +266,7 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     let component=json!({"id":original["id"],"vertices":vertices,"triangles":faces,"normals":normals,"uv":uv,
         "material":original["material"],"weights":[],"joint_indices":[],"faceLabels":vec![role;checks.len()],
         "reconstructionEvidence":{"schema":"asterion.open-depth-sheet-kept-observations/1","fittingView":primary,
-            "fitPixels":fit_pixels,"heldoutHitsPerFace":checks,"maximumHeldoutRaySigma":max_error,
+            "fitPixels":fit_pixels,"multiViewPerVertex":multi_view_support,"heldoutHitsPerFace":checks,"maximumHeldoutRaySigma":max_error,
             "faceIndexSpace":"original world patch; subsequent sourceFaces preserve lineage",
             "canonicalFact":false,"unobservedRegionAuthority":"not constructed by this open depth operation"}});
     Ok(json!({"component":component,"exportEvidence":{"component":original["id"],"maximumHeldoutRayErrorSigma":max_sigma,
@@ -168,7 +274,8 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
             "pinnedCaptures":evidence.reports.iter().map(|report|json!({"source":report["source"],"partition":report["partition"],
                 "resourcePin":report["resourcePin"]})).collect::<Vec<_>>()},
         "report":{"kind":"registered-open-depth-patch","supportedCells":counter,"boundaryEdges":boundary_edges,
-        "actualSelfIntersectionPairChecks":pairs,"outsideHoldoutRays":no_coverage,"boundaryOnlyHoldoutRays":boundary_only,
+        "actualSelfIntersectionPairChecks":pairs,"outsideHoldoutRays":no_coverage,
+        "multiViewFitRequested":fusion.is_some(),"supportedFittingVerticesBeforeMeshing":if fusion.is_some(){Some(fused.len())}else{None},"boundaryOnlyHoldoutRays":boundary_only,
         "eachTriangleIndependentlyObserved":true,"freeSpaceRayChecks":evidence.rays.len(),
         "maximumHeldoutRayErrorSigma":max_error,"independentAcceptance":"pending"}}))
 }
@@ -253,6 +360,21 @@ pub(crate) fn observe_reopened(witness:&Value,vertices:&[Point],faces:&[[usize;3
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn actual_distinct_fitting_view_adjusts_the_primary_depth_but_not_to_unrelated_geometry(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let sample=|point|Sample{point,pixel:0,source:1,heldout:false,normal:[0.,0.,-1.],area:0.01,sigma:0.01,weight:1.};
+        let primary=sample([0.2,0.2,0.5]);let observed=sample([0.2,0.2,0.51]);
+        let different=sample([0.2,0.2,0.7]);
+        let make=|row|FitView{projection:[[100.,0.,0.,-20.],[0.,100.,0.,-20.],[0.,0.,1.,0.]],
+            width:3,height:3,by_pixel:BTreeMap::from([(0,row)])};
+        let domain=Domain{origin:[0.,0.,0.],size:1.};
+        let policy=FitPolicy{maximum_pixels:1.25,maximum_disagreement:1.5,minimum_views:1};
+        let fitted=fitting_depth(primary.point,&primary,[0.;3],&[make(&observed)],domain,&policy,0.05,&mut b,&c).unwrap().unwrap();
+        assert_eq!(fitted.1,1);
+        assert!(fitted.0[2]>0.5&&fitted.0[2]<0.51);
+        assert!(fitting_depth(primary.point,&primary,[0.;3],&[make(&different)],domain,&policy,0.05,&mut b,&c).unwrap().is_none());
+    }
     #[test]
     fn actual_thin_native_surface_has_no_closed_back_and_requires_independent_first_hits(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);

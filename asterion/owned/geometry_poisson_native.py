@@ -53,6 +53,9 @@ def solid_schema(base,policy):
     closed=object_schema({**shared,"targetCellSize":positive})
     open_patch=object_schema({**shared,"mode":{"const":"open-depth-patch"},"boundaryLoops":{**count,"minimum":1},
         "topologySource":{**count,"maximum":p["maximumSources"]-1},"maximumPatchEdgeMetres":positive,"maximumHeldoutRayErrorSigma":positive})
+    open_patch["properties"]["fitViewFusion"]=object_schema({
+        "maximumReprojectionPixels":positive,"maximumDisagreementSigma":positive,
+        "minimumAdditionalFittingViews":{**count,"minimum":1}})
     out=deepcopy(base)
     out["properties"]["solidReconstruction"]={"oneOf":[{"type":"null"},object_schema({"components":array({"oneOf":[closed,open_patch]},p["maximumComponents"],1)})]}
     out["required"]=sorted([*out["required"],"solidReconstruction"])
