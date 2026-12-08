@@ -39,7 +39,7 @@ def adjudication_enrollment(raw, fit, actual):
     return raw
 
 
-def adjudication_program(namespace, plan, operations):
+def adjudication_functions(namespace, plan, operations):
     enrollment=plan["phase_adjudication"]
     fit=plan["phase_fit"]
     entries={k:operations[value] for k,value in plan["entries"].items()}
@@ -106,13 +106,13 @@ def adjudication_program(namespace, plan, operations):
         sharedInputDigest=digest("owned-E04-A-B-frozen-shared-input/v1",R(seed=G(case,"/seed"),context=V("context"),noise=V("noise"),
             clock=observed,projection=C(fit_scope))),
         observation=V("metrics"),admitted=G(V("metrics"),"/passed"))))
-    handle=I("/lift")
+    handle=G(V("request"),"/lift")
     scoped_lift=stable(handle)
     cases=G(assignment,"/cases")
     captures=V("captures")
     beta=G(lift,"/coefficients")
     bias=G(lift,"/bias")
-    body=L([
+    define("authority",["request"],L([
         ("assignment",open_("read-exact",assignment_pin,C("objects"),C("/payload/planarPhaseProductionAssignment"))),
         ("base",model("flow_source")),
         ("separate",Require(Both(Q("ne",G(handle,"/revision"),C("self")),
@@ -142,24 +142,57 @@ def adjudication_program(namespace, plan, operations):
             is_a(G(fit_exposure,"/decodedPixelWindows"),"array"),
             Q("eq",Len(G(fit_exposure,"/decodedPixelWindows")),Len(G(fit_exposure,"/roots")))),C(True),
             "actual-source-fit-and-declared-capture-exposure-match-the-independently-pinned-lift")),
-        ("inputs",Require(Both(is_a(I("/histories"),"array"),Q("eq",Len(I("/histories")),Len(roots))),I("/histories"),
-            "only-fixed-untouched-production-histories-may-be-read")),
+    ],R(assignment=assignment,lift=lift,baseModelRevision=V("base"),liftPin=scoped_lift,liftDigest=V("liftDigest"),
+        assignmentDigest=digest("owned-E04-frozen-phase-production-assignment/v1",assignment))))
+    authority=V("authority")
+    fit_history=G(authority,"/lift/fitExposure")
+    cases=G(authority,"/assignment/cases")
+    define("inputs",["request"],Require(Both(is_a(G(V("request"),"/histories"),"array"),
+        Q("eq",Len(G(V("request"),"/histories")),Len(roots))),G(V("request"),"/histories"),
+        "only-fixed-untouched-production-histories-may-be-read"))
+    define("case-envelope",["case","capture"],L([
+        ("bound",call("case-authority",case,capture)),
+    ],R(root=G(case,"/root"),capture=G(capture,"/pin"),alignment=G(capture,"/alignmentPin"),
+        signedCaseDigest=digest("owned-E04-predeclared-phase-production-case/v1",case),
+        sourceDescriptorDigest=G(capture,"/digest"),alignmentWitnessDigest=G(capture,"/alignmentDigest"))))
+    define("admit-manifest",["request","authority"],L([
+        ("inputs",call("inputs",V("request"))),
         ("captures",Map(V("inputs"),open_("history",V("item")))),
-        ("authorized",Map({"op":"range","start":C(0),"end":Len(captures)},
-            call("case-authority",At(cases,case_index),At(captures,case_index)),"caseIndex")),
-        ("used",Concat(G(fit_exposure,"/captureIdentityKeys"),
+        ("manifest",Map({"op":"range","start":C(0),"end":Len(captures)},
+            call("case-envelope",At(cases,case_index),At(captures,case_index)),"caseIndex")),
+        ("used",Concat(G(fit_history,"/captureIdentityKeys"),
             Fold(Map(captures,open_("identity-keys",V("item"))),C([]),Concat(V("acc"),V("item"))))),
         ("disjoint",Require(Q("eq",Len(V("used")),Len(unique(V("used")))),C(True),
             "independent-production-captures-disjoint-by-byte-hash-work-and-capture-lineage")),
-        ("checks",Map({"op":"range","start":C(0),"end":Len(captures)},
-            call("measure",At(cases,case_index),At(captures,case_index),lift),"caseIndex")),
-        ("samePixels",Concat(G(fit_exposure,"/decodedPixelWindows"),Map(V("checks"),G(V("item"),"/pixelWindowDigest")))),
+    ],R(manifest=V("manifest"),captures=captures,identityDigest=digest("owned-E04-frozen-production-partition/v1",V("used")))))
+    define("verify-case",["request","authority","caseIndex","expected"],L([
+        ("case",At(cases,case_index)),
+        ("capture",open_("history",At(call("inputs",V("request")),case_index))),
+        ("bound",Require(Q("eq",call("case-envelope",case,capture),V("expected")),C(True),
+            "live-reopened-adjudication-case-must-equal-the-signed-frozen-capture-envelope")),
+    ],call("measure",case,capture,G(authority,"/lift"))))
+    define("finish",["authority","checks"],L([
+        ("samePixels",Concat(G(fit_history,"/decodedPixelWindows"),Map(V("checks"),G(V("item"),"/pixelWindowDigest")))),
         ("independentOriginals",Q("eq",Len(V("samePixels")),Len(unique(V("samePixels"))))),
         ("passed",Both(V("independentOriginals"),every(V("checks"),G(V("item"),"/admitted")))),
     ],R(schema=C("asterion.planar-phase-production-adjudication-draft/1"),
         state=T(V("independentOriginals"),T(V("passed"),C("all-paired-production-checks-observed"),C("negative-or-unresolved-production-checks")),
-            C("duplicate-original-media-invalidates-independence")),assignment=assignment_pin,liftPin=scoped_lift,
-        liftDigest=V("liftDigest"),baseModelRevision=V("base"),fitScope=C(fit_scope),
+            C("duplicate-original-media-invalidates-independence")),assignment=assignment_pin,liftPin=G(authority,"/liftPin"),
+        liftDigest=G(authority,"/liftDigest"),baseModelRevision=G(authority,"/baseModelRevision"),fitScope=C(fit_scope),
         comparison=C("true-vs-fixed-shuffled-phase-conditioned-independently-reopened-rgba8"),checks=V("checks"),
-        independentlyAssigned=C(True),signedProductionAdjudication=C(False),productionRepeatAuthorized=C(False),automaticEnrollment=C(False)))
-    return Program(body,functions)
+        independentlyAssigned=C(True),signedProductionAdjudication=C(False),productionRepeatAuthorized=C(False),automaticEnrollment=C(False))))
+    return functions
+
+
+def adjudication_program(namespace, plan, operations):
+    functions=adjudication_functions(namespace,plan,operations)
+    call=lambda name,*args:Call("adjudicatePhase."+name,*args)
+    ix=V("index")
+    return Program(L([
+        ("request",I("")),
+        ("authority",call("authority",V("request"))),
+        ("sources",call("admit-manifest",V("request"),V("authority"))),
+        ("checks",Map({"op":"range","start":C(0),"end":Len(G(V("sources"),"/manifest"))},
+            call("measure",At(G(V("authority"),"/assignment/cases"),ix),At(G(V("sources"),"/captures"),ix),
+                G(V("authority"),"/lift")),"index")),
+    ],call("finish",V("authority"),V("checks"))),functions)

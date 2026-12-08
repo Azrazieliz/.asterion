@@ -1366,6 +1366,14 @@ continuation. No other branch is merged or changed.
   prototype outline is substituted for missing visible structure and
   no canonical change occurs. Future fixtures were not executed.
 
+- E04 now has an authenticated recoverable A/B adjudication path that
+  solves and independently measures one paired original capture per
+  stage. Exact scope and source permissions are rechecked before
+  reconciling compact receipts into the same unsigned draft. It does
+  not publish media, results-in-progress or an approval, and can resume
+  between paired windows. Recovery inside one arm remains separate.
+  Future resume fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

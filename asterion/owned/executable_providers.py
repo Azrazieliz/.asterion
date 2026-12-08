@@ -452,12 +452,20 @@ class ExecutableNativeConstructor:
                                                     "conditionedRasterDigest","controlRasterDigest","framesIndependentlyReopenedPerArm",
                                                     "sameExtentAndPixelClock","metricScope","continuousTrajectoryOrCreativeQualityQualified"])})
                                         adjudicate="observe/planar-phase-production-ab/"+label
-                                        plans.append({**base,"operation":adjudicate,"kind":"native-planar-phase-production-adjudication",
+                                        adjudication_plan={**base,"operation":adjudicate,"kind":"native-planar-phase-production-adjudication",
                                             "entries":{key:native_entries[key] for key in ("context","flow_source","codec","construction_labels","construction_fields")}
                                                 |{"phase_input":phase_input,"phase_decode":phase_decode,"phase_encode":phase_encode,
                                                      "phase_moments":phase_moments,"phase_pixel_observer":phase_observer},
                                             "phase_fit":phase_fit,"phase_adjudication":adjudication,"codec_factor":factor,
-                                            "phase_input_channels":spec.input_channels,"contract":contract(adjudicate,["lift","histories"],ADJUDICATION_OUTPUTS)})
+                                            "phase_input_channels":spec.input_channels,"contract":contract(adjudicate,["lift","histories"],ADJUDICATION_OUTPUTS)}
+                                        plans.append(adjudication_plan)
+                                        from .animation_phase_adjudication_continuation_native import OUTPUTS as ADJUDICATION_TASK_OUTPUTS
+                                        adjudicate_task="observe/planar-phase-production-ab-task/"+label
+                                        plans.append({**adjudication_plan,"operation":adjudicate_task,"kind":"native-planar-phase-production-adjudication-task",
+                                            "continuation_protocol":"asterion.continuation/1","request_defaults":{},
+                                            "request_contract":contract(adjudicate_task+"/request",["lift","histories"],ADJUDICATION_OUTPUTS),
+                                            "contract":contract(adjudicate_task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                                ADJUDICATION_TASK_OUTPUTS,nullable=["nativeState","continuation"])})
                                 if "animation_phase_lift" in assets:
                                     lift=phase_lift_enrollment(assets["animation_phase_lift"],phase,actual)
                                     if profile["latent_shape"][2]>phase["policy"]["maximumWindowSamples"]:
@@ -1704,6 +1712,8 @@ class ExecutableNativeConstructor:
             if "animation_phase_production_adjudication" in assets and not production_checks:
                 raise OwnedFault("unacquired_planar_phase_adjudicator", "An actual source acquisition and owned rendering profile must support this separate phase production check")
             assembly.data["planarPhaseProductionObservationOperations"]=production_checks
+            assembly.data["planarPhaseProductionObservationTaskOperations"]=[
+                plan["operation"] for plan in plans if plan.get("kind")=="native-planar-phase-production-adjudication-task"]
         if item.derivative=="E05":
             assembly.data["roomDecayAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-room-decay-acquisition"]
             assembly.data["artistStudyOperations"]=audio_study_operations
