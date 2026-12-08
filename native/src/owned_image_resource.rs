@@ -1,7 +1,7 @@
 //! Generic media projection over an already authorized immutable resource.
 //! The caller supplies the existing native resource reader and grant. This
 //! module cannot resolve a package, source, selector, lease, or host path.
-use crate::{owned_inference,owned_video::{ImageByteSource,decode_png_conditioning_source,decode_png_exact_tile,decode_jpeg_conditioning_source,decode_jpeg_exact_tile,decode_webp_conditioning_source,decode_webp_exact_tile},operative::Budget,Result};
+use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_projection,decode_png_exact_tile,decode_jpeg_projection,decode_jpeg_exact_tile,decode_webp_projection,decode_webp_exact_tile},operative::Budget,Result};
 use serde_json::{json,Value};
 
 const MAX_BLOCK:usize=1<<20;
@@ -68,8 +68,16 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let output=extent::<2>(&q["conditioningExtent"],"conditioned image [width,height]")?;
     if output.contains(&0){return Err("E_TYPE: positive conditioned image extent".into());}
     let window=if q["window"].is_null(){None}else{Some(extent::<4>(&q["window"],"oriented source window [x,y,width,height]")?)};
-    let exact=match q.get("mode"){None=>false,Some(v) if v=="conditioning"=>false,Some(v) if v=="exact-source-tile"=>true,
-        _=>return Err("E_TYPE: actual image source projection mode".into())};
+    let mode=match q.get("mode"){None=>"conditioning",Some(v)=>v.as_str().ok_or("E_TYPE: actual image source projection mode")?};
+    let exact=mode=="exact-source-tile";
+    let grid=if mode=="scaled-source-tile"{
+        let canvas=extent::<2>(&q["outputCanvas"],"global reference output canvas [width,height]")?;
+        let origin=extent::<2>(&q["origin"],"global reference tile origin [x,y]")?;
+        let area=u64::from(canvas[0]).checked_mul(u64::from(canvas[1])).ok_or("E_LIMIT: global reference canvas")?;
+        if canvas.contains(&0)||area>u64::try_from(maximum)?||origin[0]>=canvas[0]||origin[1]>=canvas[1]||window.is_some(){
+            return Err("E_SCOPE: actual global reference output tile and canvas".into());}
+        Some(ProjectionGrid{canvas,origin})
+    }else if exact||mode=="conditioning"{None}else{return Err("E_TYPE: actual image source projection mode".into());};
     let origin=if exact{Some(extent::<2>(&q["origin"],"oriented exact source tile origin")?)}else{None};
     if exact&&window.is_some(){return Err("E_TYPE: exact source tiles do not resample a window".into());}
     let channels=positive(q,"conditioningChannels")?;
@@ -125,9 +133,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
             drop(tile);numeric.release(retained_bytes);return result;
         }
         let(image,(width,height),selected,digest)=if codec=="png"{
-            decode_png_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?
-        }else if codec=="jpeg"{decode_jpeg_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?}
-        else{decode_webp_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?};
+            decode_png_projection(&mut source,maximum,window,output,grid,&mut numeric,cancel)?
+        }else if codec=="jpeg"{decode_jpeg_projection(&mut source,maximum,window,output,grid,&mut numeric,cancel)?}
+        else{decode_webp_projection(&mut source,maximum,window,output,grid,&mut numeric,cancel)?};
         let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: conditioned image allocation")?;
         if !digest.eq_ignore_ascii_case(expected){
             drop(image);numeric.release(rgba_bytes);
@@ -149,6 +157,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                 "colorSpace":"actual decoded source code values; original color-profile bytes retained",
                 "conditioning":{"width":output[0],"height":output[1],"channels":channels,"filter":"lanczos3",
                     "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
+                    "globalOutputGrid":grid.map(|g|json!({"canvas":g.canvas,"origin":g.origin,"padding":"replicated-edge-outside-canvas"})),
                     "implementation":implementation,"fullOriginalDecodedCanvasRetained":false,
                     "fullOriginalCompressedProjectionRetained":false,"canonicalRepresentationReplaced":false}}}))
     })();
