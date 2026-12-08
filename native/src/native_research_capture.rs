@@ -16,6 +16,26 @@ fn grant(c:&Value)->Result<&Value>{
     }
     Ok(g)
 }
+fn construction_allowed(c:&Value,pin:&Value)->bool{
+    c["nexusOriginalCapture"]["snapshots"].as_array().is_some_and(|rows|rows.iter().any(|row|
+        row["id"]==pin["snapshotId"]&&row["revision"]==pin["snapshotRevision"]&&row["taxonomyRevision"]==pin["taxonomyRevision"]&&row["constructionAuthorized"]==true))
+}
+fn post_submission(s:&Value)->bool{matches!(s["phase"].as_str(),Some("submitted"|"approved"|"admitting"|"admitted"))}
+fn approved_original(s:&Value,hash:&Value)->bool{
+    if hash.as_str().is_none(){return false;}
+    if s["admission"]["constructionQueue"]["body"]["sourceBindings"].get(hash.as_str().unwrap()).is_some(){return true;}
+    s["submission"]["body"]["decisions"].as_array().is_some_and(|rows|rows.iter().any(|row|{
+        row["decision"]=="include"&&(
+            row["evidence"].as_array().is_some_and(|a|a.iter().any(|v|v==hash))||
+            row["candidate"]["evidence"].as_array().is_some_and(|a|a.iter().any(|v|v["sourceSha256"]==*hash&&v["contested"]!=true))||
+            row["portrait"]["sha256"]==*hash)
+    }))||s["admission"]["characters"].as_object().is_some_and(|rows|rows.values().any(|row|
+        row["evidence"].as_array().is_some_and(|a|a.contains(hash))))
+}
+fn restoring(s:&Value,plan:&Value)->bool{
+    !plan["acceptedReceipt"].is_null()&&(matches!(s["phase"].as_str(),Some("investigating"|"review"|"awaiting-host"))||
+        (post_submission(s)&&approved_original(s,&plan["pin"]["originalSha256"])))
+}
 fn groups(pin:&Value)->Result<BTreeSet<String>>{
     let mut result=BTreeSet::new();
     for field in ["sourceGroups","groups"]{
@@ -117,7 +137,7 @@ impl NativeSession{
                 b.branch()?;
                 let pending=s["phase"]=="awaiting-host"&&s["pending"]["digest"]==key.as_str();
                 let accepted=!plan["acceptedReceipt"].is_null();
-                if !pending&&!accepted{continue;}
+                if !pending&&!restoring(s,plan){continue;}
                 let source=&plan["source"];let handle=&source["resource"];
                 let live=source["expires"].as_u64().is_some_and(|v|v>now)&&handle["namespace"].as_str().zip(handle["revision"].as_str())
                     .is_some_and(|(namespace,revision)|self.source_at(namespace,revision).is_ok());
@@ -131,10 +151,10 @@ impl NativeSession{
         let key=label(q,"captureKey",64)?;Digest::from_str(&key)?;
         let plan=s["capturePlans"].get(&key).ok_or("E_PERMISSION: exact reserved original research capture")?;
         let pending=s["phase"]=="awaiting-host"&&s["pending"]["digest"]==key;
-        let restoring=!plan["acceptedReceipt"].is_null()&&matches!(s["phase"].as_str(),Some("investigating"|"review"|"awaiting-host"));
+        let restoring=restoring(s,plan);
         if !pending&&!restoring{return Err("E_STATE: source retrieval is outside the live research frontier".into());}
         let _=grant(c)?;
-        let body=json!({"run":s["id"],"scope":s["scope"],"sequence":s["sequence"],"captureKey":key,"pin":plan["pin"],"nativeIdentity":plan["identity"]});
+        let body=json!({"run":s["id"],"scope":s["scope"],"sequence":s["sequence"],"captureKey":key,"pin":plan["pin"],"nativeIdentity":plan["identity"],"constructionAuthorized":construction_allowed(c,&plan["pin"])});
         let digest=operative::digest("nexus-research-source-preflight",&body)?;
         let verified=if q["proof"].is_null(){false}else{
             b.charge(6_400_000,0)?;
@@ -148,7 +168,7 @@ impl NativeSession{
         let key=label(q,"captureKey",64)?;Digest::from_str(&key)?;
         let plan=s["capturePlans"].get(&key).ok_or("E_PERMISSION: exact reserved original research capture")?;
         let pending=s["phase"]=="awaiting-host"&&s["pending"]["digest"]==key;
-        let restoring=!plan["acceptedReceipt"].is_null()&&matches!(s["phase"].as_str(),Some("investigating"|"review"|"awaiting-host"));
+        let restoring=restoring(s,plan);
         if !pending&&!restoring{return Err("E_STATE: original capture is outside the live research frontier".into());}
         let receipt=&q["sourceReceipt"];
         if receipt["purpose"]!="research"||crate::native_session::input::immutable_nexus_receipt(receipt)?!=plan["pin"]{
@@ -158,9 +178,19 @@ impl NativeSession{
         let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
         if expiry as u128<=now{return Err("E_REVOKED: exact original research grant expired".into());}
         let _=grant(c)?;
+        let construction=&q["constructionReceipt"];
+        if !construction.is_null(){
+            if !construction_allowed(c,&plan["pin"])||construction["purpose"]!="construct_owned_file"||
+                crate::native_session::input::immutable_nexus_receipt(construction)?!=plan["pin"]{
+                return Err("E_PERMISSION: separate provider construction grant must bind the same approved original".into());
+            }
+            if positive(construction,"expiresAtEpochMs",u64::MAX)? as u128<=now{return Err("E_REVOKED: construction grant expired".into());}
+            b.charge(crate::native_program::value_bytes(construction,b.limits.memory_bytes,0)?.saturating_mul(4),0)?;
+        }
         b.charge(crate::native_program::value_bytes(receipt,b.limits.memory_bytes,0)?.saturating_mul(4),0)?;
         let body=json!({"run":s["id"],"scope":s["scope"],"sequence":s["sequence"],"captureKey":key,"pin":plan["pin"],
-            "nativeIdentity":plan["identity"],"grantDigest":operative::digest("nexus-source-live-grant",receipt)?});
+            "nativeIdentity":plan["identity"],"grantDigest":operative::digest("nexus-source-live-grant",receipt)?,
+            "constructionGrantDigest":if construction.is_null(){Value::Null}else{json!(operative::digest("nexus-source-construction-grant",construction)?)}});
         let digest=operative::digest("nexus-research-capture",&body)?;
         let result=json!({"body":body,"digest":digest,"issuer":c["hostIssuer"],"signatureRequired":true});
         b.output(&result)?;Ok(result)
@@ -221,6 +251,16 @@ impl NativeSession{
             "sourceGroups":pin["sourceGroups"],"groups":groups(pin)?,"resource":handle,"rightsReceipt":challenge["body"]["grantDigest"],
             "notBefore":self.now,"expires":actual["sourceGrantExpires"],"purposes":["research"],"locale":s["objective"]["locale"],
             "provenance":pin,"metadataObject":actual["metadataObject"],"metadataDigest":actual["metadataDigest"]});
+        if !q["constructionReceipt"].is_null(){
+            let expiry=positive(&q["constructionReceipt"],"expiresAtEpochMs",u64::MAX)?/1000;
+            let research_expiry=positive(&source,"expires",u64::MAX)?;
+            live_source(expiry)?;
+            source["researchGrantExpires"]=json!(research_expiry);
+            source["constructionGrantExpires"]=json!(expiry);
+            source["expires"]=json!(expiry.min(research_expiry));
+            source["purposes"]=json!(["research","construct_owned_file"]);
+            source["rightsReceipt"]=challenge["digest"].clone();
+        }
         if plan["action"]["media"]=="text"{
             if old["windows"].is_array(){source["windows"]=old["windows"].clone();}
             else{
@@ -243,7 +283,7 @@ impl NativeSession{
             append(entry,"receiptHistory",prior)?;
         }
         entry["source"]=source.clone();
-        entry["receipt"]=json!({"body":challenge["body"],"proof":q["proof"],"providerReceipt":q["sourceReceipt"]});
+        entry["receipt"]=json!({"body":challenge["body"],"proof":q["proof"],"providerReceipt":q["sourceReceipt"],"constructionReceipt":q["constructionReceipt"]});
         let required=self.research_capture_requirements(s,b)?;
         s["sourceRecovery"]=json!(required.as_array().ok_or("E_INTEGRITY: source recovery frontier")?.iter().map(|row|row["key"].clone()).collect::<Vec<_>>());
         let result=json!({"protocol":"asterion.native-research-original/1","run":s["id"],"captureKey":key,"source":source,
@@ -259,6 +299,7 @@ impl NativeSession{
             if !same_resource(&row["source"]["resource"],&source["resource"]){return Err("E_INTEGRITY: cannot retarget accepted research original".into());}
             row["source"]=source.clone();
         }else{return Err("E_INTEGRITY: retained research originals".into());}
+        if post_submission(s){s["constructionQueueRenewalRequired"]=json!(true);return Ok(());}
         let changed_handle=previous!=&source["resource"];
         s["recoveryRequiresReplan"]=json!(true);
         if s["phase"]=="review"{s["phase"]=json!("investigating");}
