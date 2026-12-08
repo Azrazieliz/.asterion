@@ -2422,8 +2422,12 @@ continuation. No other branch is merged or changed.
   eccentric shortest arcs and linearly translated contributions of up to
   eight independent moving leaf joints from the decoded rig. It checks
   the actual weighted trajectory, decoded endpoints, directed area/edge
-  envelopes and all swept shell pairs. Moving ancestors, changing scales
-  and general nonlinear cap laws beyond this remain open.
+  envelopes and all swept shell pairs. The relative-rig profile separately
+  composes moving ancestors and descendants in a bounded sparse native
+  trigonometric matrix law. Phases remain distinct through decoded bind
+  matrices and actual vertex weights; both original endpoint shapes and
+  the whole swept shell are checked. Changing local scales, arbitrary
+  learned deformations and non-admitted complex rigs remain open.
 
 ## Open entry points
 

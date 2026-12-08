@@ -90,7 +90,7 @@ pub(crate) fn verify_reopened_analytic_shell(geometry:&Value,maximum_pairs:usize
         return Err("E_SCOPE: bounded reopened analytic cap shell".into());
     }
     let result=b.with_live_scope(|b|->Result<_>{
-        let program=json!({"maximumExpressionNodes":192,"maximumExpressionDepth":8,"collision":{
+        let program=json!({"maximumExpressionNodes":4096,"maximumExpressionDepth":8,"collision":{
             "maximumVertices":vertices,"maximumTriangles":triangles,"maximumPairs":maximum_pairs,"leafTriangles":8,
             "maximumCoverageCells":maximum_pairs,"maximumDepth":maximum_depth,"maximumIntervals":maximum_cells,
             "minimumParameterWidth":libm::ldexp(1.,-(maximum_depth as i32))}});
