@@ -748,20 +748,36 @@ impl NativeLighting{
             let slot=usize::try_from(row["lightSlot"].as_u64().ok_or("E_BINDING: actual reopened light slot")?)?;
             let light=lighting.directional.get_mut(slot).ok_or("E_BINDING: actual active portable light")?;
             let times=row["times"].as_array().filter(|v|v.len()>=2).ok_or("E_CLOCK: actual reopened light times")?;
-            let values=row["radiances"].as_array().filter(|v|v.len()==times.len()).ok_or("E_SHAPE: actual reopened radiance values")?;
             let start=times[0].as_f64().ok_or("E_CLOCK: actual first reopened light time")?;
             let end=times[times.len()-1].as_f64().ok_or("E_CLOCK: actual final reopened light time")?;
             if end<=start{return Err("E_CLOCK: positive reopened light extent".into());}
             let time=if view.loop_animation{start+(view.time-start).rem_euclid(end-start)}else{view.time.clamp(start,end)};
             let left=times.partition_point(|v|v.as_f64().is_some_and(|t|t<=time)).saturating_sub(1);
-            let a=vector3(&values[left])?;
-            light.1=if row["interpolation"]=="step"||left+1==times.len(){a}else{
+            let step=row["interpolation"]=="step"||left+1==times.len();
+            let u=if step{0.}else{
                 let x=times[left].as_f64().ok_or("E_CLOCK: actual portable light interval start")?;
                 let y=times[left+1].as_f64().ok_or("E_CLOCK: actual portable light interval end")?;
-                let z=vector3(&values[left+1])?;
-                let u=((time-x)/(y-x)).clamp(0.,1.);
-                std::array::from_fn(|k|(f64::from(a[k])*(1.-u)+f64::from(z[k])*u)as f32)
+                ((time-x)/(y-x)).clamp(0.,1.)
             };
+            match row["kind"].as_str(){
+                Some("orientation")=>{
+                    let keys=row["orientations"].as_array().filter(|v|v.len()==times.len()).ok_or("E_SHAPE: actual reopened light orientations")?;
+                    let a=light_timeline::orientation(&keys[left])?;
+                    let q=if step{crate::scene_camera_dolly::normalized(a)?}else{
+                        crate::scene_camera_dolly::shortest_rotation(a,light_timeline::orientation(&keys[left+1])?,u)?
+                    };
+                    light.0=crate::scene_camera_dolly::camera_basis(q)[2].map(|v|v as f32);
+                },
+                Some("radiance")=>{
+                    let values=row["radiances"].as_array().filter(|v|v.len()==times.len()).ok_or("E_SHAPE: actual reopened radiance values")?;
+                    let a=vector3(&values[left])?;
+                    light.1=if step{a}else{
+                        let z=vector3(&values[left+1])?;
+                        std::array::from_fn(|k|(f64::from(a[k])*(1.-u)+f64::from(z[k])*u)as f32)
+                    };
+                },
+                _=>return Err("E_TYPE: actual reopened direct light channel".into()),
+            }
         }}
         Ok(lighting)
     }
@@ -1417,7 +1433,7 @@ fn bind_rendered_joint_authority(native:&Value,geometry:&Value,b:&mut crate::own
     }
     Ok(())
 }
-#[path="scene_light_timeline.rs"]mod light_timeline;
+#[path="scene_light_timeline.rs"]pub(crate) mod light_timeline;
 pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
     resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,collision:Option<(&Value,&Value)>)->Result<SceneRaster>{
     check(cancel)?;

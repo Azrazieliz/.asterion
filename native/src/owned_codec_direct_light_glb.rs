@@ -143,7 +143,7 @@ pub(crate) fn read_scene_lights(document:&Value,bytes:&[u8],index:usize,c:&Atomi
         }
         let vector=if node["rotation"].is_null(){[0.,0.,1.]}else{direction(tuple(&node["rotation"])?)?};
         if result.len()==64{return Err("E_LIMIT: actual active GLB directional lights".into());}
-        result.push(json!({"direction":vector,"radiance":color.map(|v|v*intensity),"portableLightSlot":light}));
+        result.push(json!({"direction":vector,"radiance":color.map(|v|v*intensity),"portableLightSlot":light,"portableLightNode":index}));
     }
     let active_light_nodes=nodes.iter().filter(|v|!v["extensions"][EXT].is_null()).count();
     if active_light_nodes!=result.len(){return Err("E_CAPABILITY: directional light nodes are not all direct roots of the selected scene".into());}

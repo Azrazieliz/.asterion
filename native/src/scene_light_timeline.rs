@@ -23,11 +23,52 @@ fn exact_time(v:&Value)->Result<[u64;2]>{
 fn compare(a:[u64;2],z:[u64;2])->Ordering{(u128::from(a[0])*u128::from(z[1])).cmp(&(u128::from(z[0])*u128::from(a[1])))}
 pub(super) fn count(lighting:&Value)->Result<usize>{
     let lights=lighting["directional"].as_array().filter(|v|v.len()<=64).ok_or("E_SHAPE: bounded source directional lights")?;
-    lights.iter().try_fold(0usize,|sum,light|{
-        let Some(track)=light.get("radianceTrack")else{return Ok(sum)};
-        let times=track["times"].as_array().filter(|v|(2..=4096).contains(&v.len())).ok_or("E_LIMIT: exact timed directional light extent")?;
-        sum.checked_add(times.len()).filter(|&n|n<=32768).ok_or_else(||"E_LIMIT: aggregate authored directional light keys".into())
+    lights.iter().try_fold(0usize,|mut sum,light|{
+        for name in ["radianceTrack","orientationTrack"]{
+            let Some(track)=light.get(name)else{continue};
+            let times=track["times"].as_array().filter(|v|(2..=4096).contains(&v.len())).ok_or("E_LIMIT: exact timed directional light extent")?;
+            sum=sum.checked_add(times.len()).filter(|&n|n<=32768).ok_or("E_LIMIT: aggregate authored directional light keys")?;
+        }
+        Ok(sum)
     })
+}
+pub(crate) fn orientation(row:&Value)->Result<[f32;4]>{
+    let row=row.as_array().filter(|v|v.len()==4).ok_or("E_SHAPE: actual source light quaternion")?;
+    let mut unit=[0.;4];
+    for (out,value) in unit.iter_mut().zip(row){
+        *out=value.as_f64().filter(|v|(-1. ..=1.).contains(v)).ok_or("E_RANGE: exact source light quaternion components")? as f32;
+    }
+    scene_camera_dolly::normalized(unit)?;
+    Ok(unit)
+}
+fn light_direction(track:&Value,start:[u64;2],end:[u64;2],at:[u64;2],source_clock:&Value,original:[f32;3],cancel:&AtomicBool)
+    ->Result<([f32;3],usize)>{
+    if track["schema"]!="asterion.native-directional-orientation-track/1"||track.as_object().is_none_or(|v|v.len()!=4)||
+        !matches!(track["interpolation"].as_str(),Some("step"|"linear")){
+        return Err("E_TYPE: explicit signed direct illumination orientation track".into());
+    }
+    let keys=track["times"].as_array().filter(|v|(2..=4096).contains(&v.len())).ok_or("E_LIMIT: actual light orientation times")?;
+    let samples=track["orientations"].as_array().filter(|v|v.len()==keys.len()).ok_or("E_SHAPE: actual light orientation values")?;
+    let initial=scene_camera_dolly::camera_basis(scene_camera_dolly::normalized(orientation(&samples[0])?)?)[2];
+    if exact_time(&keys[0])?!=start||exact_time(&keys[keys.len()-1])?!=end||
+        initial.into_iter().zip(original).any(|(a,z)|(a-f64::from(z)).abs()>2e-6){
+        return Err("E_BINDING: tracked light must retain its actual original direction and clip extent".into());
+    }
+    let mut previous=None;let mut left=0usize;
+    for (i,(time,q)) in keys.iter().zip(samples).enumerate(){
+        if cancel.load(AtomicOrdering::Relaxed){return Err("E_CANCELLED: native directional light orientation".into());}
+        let time=exact_time(time)?;orientation(q)?;
+        if previous.is_some_and(|p|compare(p,time)!=Ordering::Less){return Err("E_CLOCK: actual directional light orientation order".into());}
+        if compare(time,at)!=Ordering::Greater{left=i;}
+        previous=Some(time);
+    }
+    let a=orientation(&samples[left])?;
+    let q=if track["interpolation"]=="step"||left+1==keys.len()||exact_time(&keys[left])?==at{scene_camera_dolly::normalized(a)?}else{
+        let part=crate::owned_mechanics::clock_projection(&keys[left],source_clock)?.1;
+        let dt=crate::owned_mechanics::clock_projection(&keys[left],&keys[left+1])?.1;
+        scene_camera_dolly::shortest_rotation(a,orientation(&samples[left+1])?,(part/dt).clamp(0.,1.))?
+    };
+    Ok((scene_camera_dolly::camera_basis(q)[2].map(|q|q as f32),keys.len()))
 }
 pub(super) fn sample(lighting:&Value,timeline:&Value,source_clock:&Value,time:f64,
     destination:&mut[([f32;3],[f32;3])],cancel:&AtomicBool)->Result<Value>{
@@ -40,6 +81,12 @@ pub(super) fn sample(lighting:&Value,timeline:&Value,source_clock:&Value,time:f6
     }
     let mut observation=Vec::new();
     for (slot,(target,original)) in destination.iter_mut().zip(lights).enumerate(){
+        if let Some(track)=original.get("orientationTrack"){
+            let (actual,count)=light_direction(track,start,end,at,source_clock,target.0,cancel)?;
+            target.0=actual;
+            observation.push(json!({"lightSlot":slot,"sourceClock":source_clock,"interpolation":track["interpolation"],
+                "actualLightDirection":actual,"sourceKeyCount":count}));
+        }
         let Some(track)=original.get("radianceTrack")else{continue};
         if track["schema"]!="asterion.native-directional-radiance-track/1"||track.as_object().is_none_or(|v|v.len()!=4)||
             !matches!(track["interpolation"].as_str(),Some("step"|"linear")){
@@ -75,8 +122,8 @@ pub(super) fn sample(lighting:&Value,timeline:&Value,source_clock:&Value,time:f6
         observation.push(json!({"lightSlot":slot,"sourceClock":source_clock,"interpolation":track["interpolation"],
             "actualSpectralRadiance":radiance,"sourceKeyCount":keys.len()}));
     }
-    Ok(json!({"state":"native-direct-radiance-sampled-on-exact-clock","channels":observation,
-        "fixedOriginalDirectionsRetained":true,"ambientAndExposureUnchanged":true}))
+    Ok(json!({"state":"native-direct-lighting-sampled-on-exact-clock","channels":observation,
+        "nonanimatedDirectionsRetained":true,"ambientAndExposureUnchanged":true}))
 }
 
 #[cfg(test)]

@@ -54,6 +54,20 @@ fn aligned(a:[f64;4],mut z:[f64;4])->([f64;4],f64){
 fn compare(a:[u64;2],z:[u64;2])->std::cmp::Ordering{
     (u128::from(a[0])*u128::from(z[1])).cmp(&(u128::from(z[0])*u128::from(a[1])))
 }
+pub(crate) fn shortest_rotation(a:[f32;4],z:[f32;4],u:f64)->Result<[f64;4]>{
+    let a=normalized(a)?;let z=normalized(z)?;
+    if !(0. ..=1.).contains(&u){return Err("E_TIME: actual scoped rotation phase".into());}
+    if u==0.{return Ok(a);}if u==1.{return Ok(z);}
+    let (z,cosine)=aligned(a,z);
+    let (one,two)=if cosine>=1.-8.*f64::EPSILON{(1.-u,u)}else{
+        let angle=libm::acos(cosine);let sine=short_sine(angle);
+        (short_sine((1.-u)*angle)/sine,short_sine(u*angle)/sine)
+    };
+    let q:[f64;4]=std::array::from_fn(|i|one*a[i]+two*z[i]);
+    let length=q.iter().map(|x|x*x).sum::<f64>().sqrt();
+    if !length.is_finite()||length==0.{return Err("E_NUMERIC: actual interpolated orientation is undefined".into());}
+    Ok(q.map(|v|v/length))
+}
 pub(crate) fn exact_time(value:&Value)->Result<[u64;2]>{
     let n=value["numerator"].as_u64().ok_or("E_CLOCK: exact nonnegative camera rational numerator")?;
     let d=value["denominator"].as_u64().filter(|v|*v!=0).ok_or("E_CLOCK: exact positive camera rational denominator")?;
@@ -191,21 +205,13 @@ impl Dolly{
         }else{self.keys.partition_point(|key|key.time<=time)};
         let a=self.keys[after.saturating_sub(1)];
         let Some(q)=a.orientation else{return Err("E_INTEGRITY: missing bound camera orientation".into());};
-        let q=normalized(q)?;
         if after==0||after==self.keys.len()||self.interpolation==Interpolation::Step||a.time==time{
-            return Ok(Some(camera_basis(q)));
+            return Ok(Some(camera_basis(normalized(q)?)));
         }
         let z=self.keys[after];
-        let (p,cosine)=aligned(q,normalized(z.orientation.ok_or("E_INTEGRITY: actual camera orientation key")?)?);
         let u=((time-a.time)/(z.time-a.time)).clamp(0.,1.);
-        let (one,two)=if cosine>=1.-8.*f64::EPSILON{(1.-u,u)}else{
-            let angle=libm::acos(cosine);let sine=short_sine(angle);
-            (short_sine((1.-u)*angle)/sine,short_sine(u*angle)/sine)
-        };
-        let q: [f64;4]=std::array::from_fn(|i|one*q[i]+two*p[i]);
-        let length=q.iter().map(|x|x*x).sum::<f64>().sqrt();
-        if !length.is_finite()||length==0.{return Err("E_NUMERIC: actual interpolated camera orientation is undefined".into());}
-        Ok(Some(camera_basis(q.map(|v|v/length))))
+        let rotation=shortest_rotation(q,z.orientation.ok_or("E_INTEGRITY: actual camera orientation key")?,u)?;
+        Ok(Some(camera_basis(rotation)))
     }
     pub(crate) fn step_eye(&self,time:[u64;2])->[f32;3]{
         let at=self.keys.partition_point(|key|compare(key.rational,time)!=std::cmp::Ordering::Greater);

@@ -21,7 +21,7 @@ fn key_values<const N:usize>(row:&Value,maximum:f64)->Result<[f64;N]>{
 }
 fn cancel_now(c:&AtomicBool)->Result<()>{if c.load(Ordering::Relaxed){return Err("E_CANCELLED: native timed directional light".into());}Ok(())}
 pub(super) fn requested(source:&Value)->bool{
-    source["directional"].as_array().is_some_and(|v|v.iter().any(|light|light.get("radianceTrack").is_some()))
+    source["directional"].as_array().is_some_and(|v|v.iter().any(|light|light.get("radianceTrack").is_some()||light.get("orientationTrack").is_some()))
 }
 pub(crate) fn pointer_slot(pointer:&str)->Result<Option<usize>>{
     let Some(value)=pointer.strip_prefix(PREFIX)else{return Ok(None)};
@@ -32,6 +32,13 @@ pub(crate) fn pointer_slot(pointer:&str)->Result<Option<usize>>{
 }
 fn field(path:&Value)->Option<&str>{path["target"]["extensions"][POINTER]["pointer"].as_str()}
 
+fn kind(width:usize)->&'static str{match width{1=>"SCALAR",3=>"VEC3",4=>"VEC4",_=>""}}
+fn light_rotation_target(document:&Value,channel:&Value)->Result<Option<usize>>{
+    if channel["target"]["path"]!="rotation"{return Ok(None);}
+    let node=index(&channel["target"]["node"])?;
+    let node_row=list(&document["nodes"])?.get(node).ok_or("E_BINDING: actual light rotation node")?;
+    Ok((!node_row["extensions"][LIGHTS].is_null()).then_some(node))
+}
 /// Preflight actual light output extents before retaining decoded JSON
 /// curve banks. The full reader still verifies every sampler and buffer.
 pub(crate) fn declared_key_extent(document:&Value,c:&AtomicBool)->Result<usize>{
@@ -40,8 +47,8 @@ pub(crate) fn declared_key_extent(document:&Value,c:&AtomicBool)->Result<usize>{
     for clip in animations{
         for channel in list(&clip["channels"])?{
             cancel_now(c)?;
-            let Some(pointer)=field(channel)else{continue};
-            if pointer_slot(pointer)?.is_none(){continue;}
+            let pointer=field(channel).map(pointer_slot).transpose()?.flatten();
+            if pointer.is_none()&&light_rotation_target(document,channel)?.is_none(){continue;}
             let sample=list(&clip["samplers"])?.get(index(&channel["sampler"])?).ok_or("E_BINDING: admitted direct light sampler")?;
             let count=index(&list(&document["accessors"])?.get(index(&sample["output"])?)
                 .ok_or("E_BINDING: admitted time-varying light accessor")?["count"])?;
@@ -54,7 +61,7 @@ pub(crate) fn declared_key_extent(document:&Value,c:&AtomicBool)->Result<usize>{
 fn samples<'a>(doc:&Value,bin:&'a[u8],access:&Value,width:usize)->Result<(usize,&'a[u8])>{
     let a=list(&doc["accessors"])?.get(index(access)?).ok_or("E_BINDING: actual light key accessor")?;
     let count=index(&a["count"])?;
-    if !(2..=4096).contains(&count)||a["componentType"]!=5126||a["type"]!=if width==1{"SCALAR"}else{"VEC3"}||
+    if !(2..=4096).contains(&count)||a["componentType"]!=5126||a["type"]!=kind(width)||
         a.get("sparse").is_some()||a["normalized"]==true||a.get("byteOffset").is_some_and(|v|v.as_u64()!=Some(0)){
         return Err("E_SCOPE: actual dense binary32 conventional light accessor".into());
     }
@@ -72,18 +79,49 @@ fn f32_samples(bytes:&[u8])->impl Iterator<Item=f32>+'_{
 }
 pub(super) fn read_tracks(document:&Value,bytes:&[u8],lights:&[Value],c:&AtomicBool)->Result<Vec<Value>>{
     let animations=document["animations"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    if !document["extensionsUsed"].as_array().is_some_and(|v|v.iter().any(|x|x==POINTER)){return Ok(Vec::new());}
+    if declared_key_extent(document,c)?==0{return Ok(Vec::new());}
     let mut slots=BTreeSet::new();let mut tracks=Vec::new();let mut total=0usize;
     let glb=gltf::binary::Glb::from_slice(bytes)?;
     let bin=glb.bin.as_deref().ok_or("E_BINDING: embedded light sample buffer")?;
     for (animation,clip) in animations.iter().enumerate(){
         for channel in list(&clip["channels"])?{
             cancel_now(c)?;
+            if let Some(node)=light_rotation_target(document,channel)?{
+                let slot=lights.iter().position(|l|l["portableLightNode"].as_u64()==Some(node as u64))
+                    .ok_or("E_BINDING: animated direction targets a nonactive punctual light")?;
+                if animation!=0||!slots.insert((slot,true)){return Err("E_SCOPE: exact one active directional orientation curve".into());}
+                let source=list(&clip["samplers"])?.get(index(&channel["sampler"])?).ok_or("E_BINDING: actual directional orientation sampler")?;
+                let mode=match source["interpolation"].as_str(){Some("STEP")=>"step",Some("LINEAR")=>"linear",
+                    _=>return Err("E_SCOPE: actual directional light uses step or shortest-arc quaternion interpolation".into())};
+                let (count,times)=samples(document,bin,&source["input"],1)?;
+                let (values,quaternions)=samples(document,bin,&source["output"],4)?;
+                if values!=count{return Err("E_SHAPE: actual light orientation key clock extent".into());}
+                total=total.checked_add(count).filter(|n|*n<=32768).ok_or("E_LIMIT: aggregate portable light keys")?;
+                let mut clocks=Vec::new();let mut keys=Vec::new();
+                clocks.try_reserve_exact(count)?;keys.try_reserve_exact(count)?;
+                for (time,data) in f32_samples(times).zip(quaternions.chunks_exact(16)){
+                    cancel_now(c)?;
+                    if !time.is_finite()||time<0.||clocks.last().is_some_and(|v|*v>=time){
+                        return Err("E_CLOCK: actual portable orientation key clock".into());
+                    }
+                    let mut rotation=[0.;4];
+                    for (out,value) in rotation.iter_mut().zip(f32_samples(data)){*out=value;}
+                    crate::scene_camera_dolly::normalized(rotation)?;
+                    clocks.push(time);keys.push(rotation);
+                }
+                let initial=crate::scene_camera_dolly::camera_basis(crate::scene_camera_dolly::normalized(keys[0])?)[2];
+                let rest=&lights[slot]["direction"];
+                if clocks[0]!=0.||!(0..3).all(|k|rest[k].as_f64().is_some_and(|v|(v-initial[k]).abs()<=2e-6)){
+                    return Err("E_BINDING: actual first decoded direction must equal the active original light".into());
+                }
+                tracks.push(json!({"kind":"orientation","lightSlot":slot,"times":clocks,"orientations":keys,"interpolation":mode}));
+                continue;
+            }
             let Some(pointer)=field(channel)else{continue};
             let Some(slot)=pointer_slot(pointer)?else{continue};
             let mut matching=lights.iter().enumerate().filter(|(_,l)|l["portableLightSlot"].as_u64()==Some(slot as u64));
             let (slot_display,_)=matching.next().ok_or("E_BINDING: light pointer must target an actual active scene-root light")?;
-            if matching.next().is_some()||animation!=0||channel["target"]["path"]!="pointer"||channel["target"].get("node").is_some()||!slots.insert(slot){
+            if matching.next().is_some()||animation!=0||channel["target"]["path"]!="pointer"||channel["target"].get("node").is_some()||!slots.insert((slot_display,false)){
                 return Err("E_SCOPE: exactly one active direct light curve per portable production clip".into());
             }
             let sampler=list(&clip["samplers"])?.get(index(&channel["sampler"])?).ok_or("E_BINDING: actual light sampler")?;
@@ -113,7 +151,7 @@ pub(super) fn read_tracks(document:&Value,bytes:&[u8],lights:&[Value],c:&AtomicB
                 .any(|(a,z)|(a-z).abs()>1e-6+1e-6*a){
                 return Err("E_BINDING: first portable light key changed the actual rest light".into());
             }
-            tracks.push(json!({"lightSlot":slot_display,"times":times_out,"radiances":values_out,"interpolation":mode}));
+            tracks.push(json!({"kind":"radiance","lightSlot":slot_display,"times":times_out,"radiances":values_out,"interpolation":mode}));
         }
     }
     Ok(tracks)
@@ -152,6 +190,37 @@ fn plan(source:&Value,timeline:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<T
     }
     Ok(result)
 }
+struct RotationTrack{slot:usize,times:Vec<f32>,keys:Vec<[f32;4]>,step:bool}
+fn rotations(source:&Value,timeline:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<RotationTrack>>{
+    let mut result=Vec::new();let mut total=0usize;
+    let actual=list(&timeline["times"])?;
+    for (slot,light) in list(&source["directional"])?.iter().enumerate(){
+        let Some(track)=light.get("orientationTrack")else{continue};
+        let clock=list(&track["times"])?;let q=list(&track["orientations"])?;
+        if track["schema"]!="asterion.native-directional-orientation-track/1"||track.as_object().is_none_or(|v|v.len()!=4)||
+            !(2..=4096).contains(&clock.len())||q.len()!=clock.len()||clock.first()!=actual.first()||clock.last()!=actual.last(){
+            return Err("E_BINDING: retained native light orientation and full clip clock".into());
+        }
+        let step=match track["interpolation"].as_str(){Some("step")=>true,Some("linear")=>false,
+            _=>return Err("E_SCOPE: actual native direction interpolation".into())};
+        total=total.checked_add(clock.len()).filter(|n|*n<=32768).ok_or("E_LIMIT: aggregate authored light rotations")?;
+        b.reserve(u64::try_from(clock.len())?.checked_mul(192).ok_or("E_LIMIT: actual light rotation plan extent")?)?;
+        let mut times=Vec::new();let mut keys=Vec::new();
+        for (time,orientation) in clock.iter().zip(q){
+            b.charge(96,c)?;
+            let [n,d]=crate::scene_camera_dolly::exact_time(time)?;
+            let t=(n as f64/d as f64)as f32;
+            if !mechanical_glb::exact_conventional_clock(time,t,b,c)?||times.last().is_some_and(|z|*z>=t){
+                return Err(mechanical_glb::Unavailable("directional orientation clock is not conventionally exact").into());
+            }
+            times.push(t);keys.push(crate::scene_asset::light_timeline::orientation(orientation)?);
+        }
+        if times[0]!=0.{return Err("E_CLOCK: actual directional orientation playback starts at zero".into());}
+        result.push(RotationTrack{slot,times,keys,step});
+    }
+    Ok(result)
+}
+
 fn add_samples(doc:&mut Value,tail:&mut Vec<u8>,offset:usize,data:impl Iterator<Item=f32>,count:usize,width:usize,min_max:Option<[f32;2]>)->Result<usize>{
     let absolute=offset.checked_add(tail.len()).ok_or("E_LIMIT: actual light append offset")?;
     let length=count.checked_mul(width*4).ok_or("E_LIMIT: actual light append bytes")?;
@@ -162,7 +231,7 @@ fn add_samples(doc:&mut Value,tail:&mut Vec<u8>,offset:usize,data:impl Iterator<
     let view=views.len();views.push(json!({"buffer":0,"byteOffset":absolute,"byteLength":length}));
     let accessors=doc["accessors"].as_array_mut().ok_or("E_BINDING: retained light append accessors")?;
     let index=accessors.len();
-    let mut record=json!({"bufferView":view,"componentType":5126,"type":if width==1{"SCALAR"}else{"VEC3"},"count":count});
+    let mut record=json!({"bufferView":view,"componentType":5126,"type":kind(width),"count":count});
     if let Some([low,high])=min_max{record["min"]=json!([low]);record["max"]=json!([high]);}
     accessors.push(record);Ok(index)
 }
@@ -171,6 +240,7 @@ pub(super) fn extend(source:&Value,timeline:&Value,core:&[u8],b:&mut Budget,c:&A
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         let tracks=plan(source,timeline,b,c)?;
+        let rotation_tracks=rotations(source,timeline,b,c)?;
         let original=direct_light_glb::document(core,b,c)?;
         b.reserve(crate::native_program::value_bytes(&original,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
         let mut doc=original.clone();
@@ -196,7 +266,32 @@ pub(super) fn extend(source:&Value,timeline:&Value,core:&[u8],b:&mut Budget,c:&A
             clip["channels"].as_array_mut().ok_or("E_BINDING: existing mechanical clip channels")?.push(json!({"sampler":sampler,
                 "target":{"path":"pointer","extensions":{(POINTER):{"pointer":format!("{PREFIX}{}/color",track.slot)}}}}));
         }
+        let original_scene=index(&original["scene"])?;
+        let base_lights=direct_light_glb::read_scene_lights(&original,core,original_scene,c)?
+            .ok_or("E_BINDING: actual active light layout for authored directions")?;
+        let directional=list(&base_lights["directional"])?;
+        let mut touched_nodes=BTreeSet::new();
+        for track in &rotation_tracks{
+            b.charge(128,c)?;b.reserve(u64::try_from(track.times.len())?.checked_mul(128).ok_or("E_LIMIT: conventional light orientation workspace")?)?;
+            let light=directional.get(track.slot).ok_or("E_BINDING: authored light slot")?;
+            let node=index(&light["portableLightNode"])?;
+            let initial=crate::scene_camera_dolly::camera_basis(crate::scene_camera_dolly::normalized(track.keys[0])?)[2];
+            if !(0..3).all(|k|light["direction"][k].as_f64().is_some_and(|v|(v-initial[k]).abs()<=2e-6)){
+                return Err("E_BINDING: authored light rotation does not start from actual original direction".into());
+            }
+            doc["nodes"][node]["rotation"]=json!(track.keys[0]);touched_nodes.insert(node);
+            let count=track.times.len();
+            let input=add_samples(&mut doc,&mut tail,bin.len(),track.times.iter().copied(),count,1,Some([0.,track.times[count-1]]))?;
+            let output=add_samples(&mut doc,&mut tail,bin.len(),track.keys.iter().flatten().copied(),count,4,None)?;
+            let clip=&mut doc["animations"][0];
+            let samplers=clip["samplers"].as_array_mut().ok_or("E_BINDING: existing owned light rotation clip")?;
+            let sampler=samplers.len();
+            samplers.push(json!({"input":input,"output":output,"interpolation":if track.step{"STEP"}else{"LINEAR"}}));
+            clip["channels"].as_array_mut().ok_or("E_BINDING: existing mechanical clip rotation channels")?
+                .push(json!({"sampler":sampler,"target":{"path":"rotation","node":node}}));
+        }
         for key in ["extensionsUsed","extensionsRequired"]{
+            if tracks.is_empty(){break;}
             if doc[key].is_null(){doc[key]=json!([]);}
             let ext=doc[key].as_array_mut().ok_or("E_BINDING: conventional radiance extension declarations")?;
             if !ext.iter().any(|v|v==POINTER){ext.push(json!(POINTER));}
@@ -206,7 +301,18 @@ pub(super) fn extend(source:&Value,timeline:&Value,core:&[u8],b:&mut Budget,c:&A
         let actual=direct_light_glb::document(&out,b,c)?;
         let observed=direct_light_glb::read_scene_lights(&actual,&out,index(&original["scene"])?,c)?
             .ok_or("E_EXPORT: active conventional direct lights were lost")?;
-        for key in ["nodes","meshes","scenes","materials","images","textures","skins"]{
+        let nodes=list(&actual["nodes"])?;let expected_nodes=list(&original["nodes"])?;
+        if nodes.len()!=expected_nodes.len(){return Err("E_EXPORT: direct illumination rewrote the active node domain".into());}
+        for (i,(new,old)) in nodes.iter().zip(expected_nodes).enumerate(){
+            if touched_nodes.contains(&i){
+                let old=old.as_object().ok_or("E_EXPORT: original directional node")?;
+                let new=new.as_object().ok_or("E_EXPORT: actual animated directional node")?;
+                if old.len()!=new.len()||old.iter().any(|(key,value)|key!="rotation"&&new.get(key)!=Some(value)){
+                    return Err("E_EXPORT: directional pose altered unrelated active node fields".into());
+                }
+            }else if new!=old{return Err("E_EXPORT: directional pose altered an unrelated node".into());}
+        }
+        for key in ["meshes","scenes","materials","images","textures","skins"]{
             if actual[key]!=original[key]{return Err("E_EXPORT: conventional radiance changed underlying scene authority".into());}
         }
         for key in ["channels","samplers"]{
@@ -220,9 +326,9 @@ pub(super) fn extend(source:&Value,timeline:&Value,core:&[u8],b:&mut Budget,c:&A
             return Err("E_EXPORT: conventional light rewrite changed retained binary geometry or material clocks".into());
         }
         let rows=list(&observed["portableTimedRadiance"])?;
-        if rows.len()!=tracks.len(){return Err("E_EXPORT: exact reopened direct radiance channel incidence".into());}
+        if rows.len()!=tracks.len()+rotation_tracks.len(){return Err("E_EXPORT: exact reopened directional light channel incidence".into());}
         let mut error=0f64;
-        for (track,seen) in tracks.iter().zip(rows){
+        for (track,seen) in tracks.iter().zip(rows.iter().filter(|row|row["kind"]=="radiance")){
             if index(&seen["lightSlot"])?!=track.slot||seen["interpolation"]!=if track.step{"step"}else{"linear"}||
                 seen["times"]!=json!(track.times){return Err("E_EXPORT: actual conventional direct radiance clock or law changed".into());}
             let values=list(&seen["radiances"])?;
@@ -236,7 +342,15 @@ pub(super) fn extend(source:&Value,timeline:&Value,core:&[u8],b:&mut Budget,c:&A
                 }
             }
         }
-        Ok((out,json!({"state":"independently-reopened-actual-directional-radiance-curves","portableChannels":rows.len(),
+        for (expected,actual) in rotation_tracks.iter().zip(rows.iter().filter(|row|row["kind"]=="orientation")){
+            b.charge(u64::try_from(expected.times.len())?.saturating_mul(32),c)?;
+            if index(&actual["lightSlot"])?!=expected.slot||actual["times"]!=json!(expected.times)||
+                actual["orientations"]!=json!(expected.keys)||actual["interpolation"]!=if expected.step{"step"}else{"linear"}{
+                return Err("E_EXPORT: decoded owned direction did not retain actual quaternion keys and continuous interpolation".into());
+            }
+        }
+        Ok((out,json!({"state":"independently-reopened-actual-directional-light-curves","portableChannels":rows.len(),
+            "exactConventionalOrientationCurves":rotation_tracks.len(),
             "maximumSpectralKeyError":error,"fullStepOrLinearSegmentBoundedByKeyError":true,"pixelEquivalence":false})))
     })();
     b.live_bytes=baseline;
@@ -256,7 +370,9 @@ mod future_roundtrip_fixtures{
         let first=json!({"numerator":0,"denominator":1});let last=json!({"numerator":1,"denominator":1});
         let source=json!({"directional":[{"direction":[0,0,-1],"radiance":[0.5,0.25,0.],
             "radianceTrack":{"schema":"asterion.native-directional-radiance-track/1","times":[first,last],
-                "radiances":[[0.5,0.25,0.],[0.,1.,0.5]],"interpolation":"linear"}}]});
+                "radiances":[[0.5,0.25,0.],[0.,1.,0.5]],"interpolation":"linear"},
+            "orientationTrack":{"schema":"asterion.native-directional-orientation-track/1","times":[first,last],
+                "orientations":[[1.,0.,0.,0.],[0.,0.,0.,1.]],"interpolation":"step"}}]});
         let timeline=json!({"times":[first,last],"duration":last});
         let doc=json!({"asset":{"version":"2.0"},"scene":0,"nodes":[{"translation":[0,0,0]}],"scenes":[{"nodes":[0]}],
             "buffers":[{"byteLength":32}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":8},{"buffer":0,"byteOffset":8,"byteLength":24}],
@@ -268,10 +384,12 @@ mod future_roundtrip_fixtures{
         let core=material_glb::serialize(&doc,&bytes,&[],&mut b,&c).unwrap();
         let lit=direct_light_glb::extend(&source,&core,&mut b,&c).unwrap().0;
         let (timed,proof)=extend(&source,&timeline,&lit,&mut b,&c).unwrap();
-        assert_eq!(proof["portableChannels"],1);
+        assert_eq!(proof["portableChannels"],2);
+        assert_eq!(proof["exactConventionalOrientationCurves"],1);
         let mut actual=direct_light_glb::document(&timed,&mut b,&c).unwrap();
         let reopened=direct_light_glb::read_scene_lights(&actual,&timed,0,&c).unwrap().unwrap();
         assert_eq!(reopened["portableTimedRadiance"][0]["radiances"][1],json!([0.,1.,0.5]));
+        assert_eq!(reopened["portableTimedRadiance"][1]["orientations"][1],json!([0.,0.,0.,1.]));
         assert_eq!(actual["animations"][0]["channels"][0],doc["animations"][0]["channels"][0]);
         actual["animations"][0]["channels"][1]["target"]["extensions"][POINTER]["pointer"]=json!(format!("{PREFIX}4/color"));
         assert!(direct_light_glb::read_scene_lights(&actual,&timed,0,&c).is_err());

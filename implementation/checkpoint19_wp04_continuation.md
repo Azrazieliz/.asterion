@@ -2391,7 +2391,12 @@ continuation. No other branch is merged or changed.
   GLB punctual-light color pointers and constant photometric intensity.
   Its independent reader reopens the actual active node, standard sampler
   and dense buffer, then samples the result in the native viewport.
-  The bound covers direct spectral radiance, not tone-map or pixel parity.
+  Fixed-direction stages can now also opt into explicit unit-quaternion
+  orientation keys. Native production uses the existing shortest-arc
+  computation and exact step semantics. GLB writes ordinary active light
+  node rotations and reopens the actual clock, interpolation and
+  quaternion accessors alongside independent RGB light curves. These
+  bounds cover direct lighting inputs, not tone-map or pixel parity.
   Source: [Khronos glTF Object Model, punctual lights](https://github.com/KhronosGroup/glTF/blob/main/specification/2.0/ObjectModel.adoc#52-khr_lights_punctual).
 
 - K01 also supports a proper non-identical overlap between two measured
