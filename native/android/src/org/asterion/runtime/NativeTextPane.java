@@ -24,19 +24,20 @@ final class NativeTextPane implements AutoCloseable {
     private final NativePackage file;
     private final ExecutorService worker;
     private final Conversation conversation;
+    private final java.util.function.Consumer<JSONObject> openCorrection;
     private AlertDialog dialog;
     private AlertDialog contextDialog;
     private NativeEditorialPane editorial;
     private TextView text,position,selection;
     private LinearLayout navigation;
-    private Button previous,next,ask;
+    private Button previous,next,ask,correct;
     private JSONObject page;
     private long generation;
     private boolean disposed,busy;
     private static final int CHARACTERS=8192;
 
-    NativeTextPane(View host,NativePackage file,ExecutorService worker,Conversation conversation){
-        this.host=host;this.file=file;this.worker=worker;this.conversation=conversation;
+    NativeTextPane(View host,NativePackage file,ExecutorService worker,Conversation conversation,java.util.function.Consumer<JSONObject> openCorrection){
+        this.host=host;this.file=file;this.worker=worker;this.conversation=conversation;this.openCorrection=openCorrection;
     }
     void show(JSONObject actual){
         if(disposed)return;
@@ -61,6 +62,7 @@ final class NativeTextPane implements AutoCloseable {
         LinearLayout actions=new LinearLayout(host.getContext());actions.setOrientation(LinearLayout.HORIZONTAL);
         ask=button("Ask or change selection",()->choose(true));actions.addView(ask);
         actions.addView(button("Inspect selection",()->choose(false)));form.addView(actions);
+        correct=button("Correct selected text",()->choose(false,true));correct.setVisibility(View.GONE);form.addView(correct);
         if(actual.optBoolean("editorialComparisonAvailable"))form.addView(button("Compare original and revision",()->compare()));
         text.setCustomSelectionActionModeCallback(new ActionMode.Callback(){
             public boolean onCreateActionMode(ActionMode mode,Menu menu){menu.add(0,0x4153,0,"Inspect native context");return true;}
@@ -87,6 +89,7 @@ final class NativeTextPane implements AutoCloseable {
         page=actual;text.setText(literal);selection.setText("Select text to inspect its context or request a change.");
         position.setText((start+(actual.getLong("characters")==0?0:1))+"–"+end+" / "+actual.getLong("characters"));
         previous.setEnabled(start>0);next.setEnabled(!actual.isNull("next"));ask.setEnabled(actual.optBoolean("conversationAvailable"));
+        correct.setVisibility(actual.optBoolean("retainedCorrectionAvailable")?View.VISIBLE:View.GONE);correct.setEnabled(true);
         navigation.removeAllViews();JSONArray structure=actual.getJSONArray("structure");
         if(structure.length()>128)throw new IOException("The native structure page exceeds its bound.");
         for(int i=0;i<structure.length();i++){
@@ -107,29 +110,46 @@ final class NativeTextPane implements AutoCloseable {
             catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});
     }catch(Exception error){failure(error);}}
     private void load(JSONObject q){
-        if(disposed||dialog==null||busy)return;busy=true;final long ticket=++generation;previous.setEnabled(false);next.setEnabled(false);ask.setEnabled(false);
+        if(disposed||dialog==null||busy)return;busy=true;final long ticket=++generation;previous.setEnabled(false);next.setEnabled(false);ask.setEnabled(false);correct.setEnabled(false);
         worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));result.put("structureAfter",q.optLong("structureAfter",0));
             host.post(()->{if(disposed||dialog==null||ticket!=generation)return;busy=false;try{display(result);}catch(Exception error){failure(error);}});
         }catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});
     }
     private static boolean boundary(String value,int offset){return !(offset>0&&offset<value.length()&&Character.isLowSurrogate(value.charAt(offset))&&Character.isHighSurrogate(value.charAt(offset-1)));}
-    private void choose(boolean askQuestion){
+    private void choose(boolean askQuestion){choose(askQuestion,false);}
+    private void choose(boolean askQuestion,boolean revision){
         if(disposed||dialog==null||busy||page==null)return;
+        if(revision&&!page.optBoolean("retainedCorrectionAvailable"))return;
         try{
             String literal=page.getString("text");int a=Math.min(text.getSelectionStart(),text.getSelectionEnd()),z=Math.max(text.getSelectionStart(),text.getSelectionEnd());
             if(a<0||a==z||z>literal.length()||!boundary(literal,a)||!boundary(literal,z))throw new IOException("Select the actual text you want to inspect.");
             if(!literal.contentEquals(text.getText()))throw new IOException("The displayed text differs from the native source.");
             JSONObject q=request("select").put("textPath",page.getString("textPath")).put("sha256",page.getString("sha256"))
                 .put("start",page.getLong("start")+literal.codePointCount(0,a)).put("end",page.getLong("start")+literal.codePointCount(0,z))
-                .put("text",literal.substring(a,z)).put("ask",askQuestion);
+                .put("text",literal.substring(a,z)).put("ask",askQuestion).put("prepareRevision",revision);
             final long ticket=++generation;busy=true;
             worker.execute(()->{try{JSONObject reply=new JSONObject(file.request(q.toString()));host.post(()->{
                 if(disposed||dialog==null||ticket!=generation)return;busy=false;
                 try{if(askQuestion){JSONObject prompt=reply.getJSONObject("commandPrompt");dialog.dismiss();conversation.open(prompt);}
+                    else if(revision){chooseCorrection(reply.getJSONArray("revisionChoices"),reply.getJSONObject("selection"));}
                     else{JSONObject range=reply.getJSONObject("selection").getJSONObject("textRange");selection.setText("Selected: "+range.getString("text"));showContext(range);}}
                 catch(Exception error){failure(error);}
             });}catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});
         }catch(Exception error){failure(error);}
+    }
+    private void chooseCorrection(JSONArray choices,JSONObject selected)throws Exception{
+        if(choices.length()==0)throw new IOException("No actual compatible correction operation is available.");
+        String[] labels=new String[choices.length()];
+        for(int i=0;i<choices.length();i++){
+            JSONObject choice=choices.getJSONObject(i);
+            if(!selected.toString().equals(choice.getJSONObject("selection").toString()))throw new IOException("The correction does not retain the exact selected passage.");
+            labels[i]=choice.optString("title","Writing")+" · "+choice.optString("action");
+        }
+        if(choices.length()==1){JSONObject choice=choices.getJSONObject(0);dialog.dismiss();openCorrection.accept(choice);return;}
+        new AlertDialog.Builder(host.getContext()).setTitle("Choose the native Writing operation").setItems(labels,(d,index)->{
+            try{if(disposed||dialog==null)return;JSONObject choice=choices.getJSONObject(index);dialog.dismiss();openCorrection.accept(choice);}
+            catch(Exception e){failure(e);}
+        }).setNegativeButton("Cancel",null).show();
     }
     private void showContext(JSONObject range)throws Exception{
         JSONArray links=range.getJSONArray("links");LinearLayout content=new LinearLayout(host.getContext());content.setOrientation(LinearLayout.VERTICAL);int[] used={0,0};
@@ -156,7 +176,7 @@ final class NativeTextPane implements AutoCloseable {
             TextView row=new TextView(host.getContext());row.setText(literal);row.setTextIsSelectable(true);row.setPadding(depth*10,0,0,4);content.addView(row);}
     }
     private void failure(Exception error){selection.setText(String.valueOf(error.getMessage()));
-        if(page!=null&&!busy){previous.setEnabled(page.optLong("start")>0);next.setEnabled(!page.isNull("next"));ask.setEnabled(page.optBoolean("conversationAvailable"));}
+        if(page!=null&&!busy){previous.setEnabled(page.optLong("start")>0);next.setEnabled(!page.isNull("next"));ask.setEnabled(page.optBoolean("conversationAvailable"));correct.setEnabled(true);}
         Toast.makeText(host.getContext(),String.valueOf(error.getMessage()),Toast.LENGTH_LONG).show();}
     @Override public void close(){disposed=true;generation++;if(editorial!=null)editorial.close();host.post(()->{if(dialog!=null)dialog.dismiss();if(contextDialog!=null)contextDialog.dismiss();page=null;});}
 }
