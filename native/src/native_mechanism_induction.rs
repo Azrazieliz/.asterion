@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap,BTreeSet};
 #[path="native_mechanism_paths.rs"]mod paths;
 #[path="native_mechanism_abstraction.rs"]mod abstraction;
+#[path="native_mechanism_composition.rs"]mod composition;
 
 const MAX_SAMPLES:usize=256;
 const MAX_FIELDS:usize=48;
@@ -448,11 +449,16 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
     // introducing nonlinear bases. Expanded factors must not consume
     // every attempt of an older applicable native hypothesis.
     let (mut beam,attempted)=numeric_frontier(&target,samples,&base,&dimensionless,MAX_CANDIDATES,budget)?;
-    let measured=ins.iter().filter(|f|f.kind=="number").map(|field|{
+    let mut measured=ins.iter().filter(|f|f.kind=="number").map(|field|{
         let values=samples.iter().map(|s|numeric(typed(s.input,field)?)).collect::<Result<Vec<_>>>()?;
         Ok(MeasuredNumeric{expr:input(field.path),values,unit:field.unit.clone()})
     }).collect::<Result<Vec<_>>>()?;
+    // Collection statistics are measured features, not a domain-specific
+    // output guess. Search over them jointly with direct native ports.
+    let (aggregate_terms,aggregate_report)=composition::aggregates(ins,samples,budget)?;
+    measured.extend(aggregate_terms);
     let (typed_terms,typed_factors,dimensional_attempted)=measured_terms(&measured,out.unit,samples,budget)?;
+    let (higher_terms,higher_factors,higher_report)=composition::higher(&measured,out.unit,samples,budget)?;
     for (expr,values) in typed_terms{if !base.iter().any(|(term,_)|term==&expr){base.push((expr,values));}}
     for (expr,values) in typed_factors{if !dimensionless.iter().any(|(term,_)|term==&expr){dimensionless.push((expr,values));}}
     let joint=joint_affine(&target,samples,&base,budget)?;let joint_count=joint.len();
@@ -463,6 +469,17 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
     }
     let (nonlinear,nonlinear_attempted)=numeric_frontier(&target,samples,&base,&dimensionless,NONLINEAR_CANDIDATES,budget)?;
     for c in nonlinear{if !beam.iter().any(|v|v.expr==c.expr){beam.push(c);}}
+    // Preserve a separate high-order frontier. It cannot consume the
+    // established scalar, dimensional or nonlinear search allocations.
+    let mut expanded=base.clone();let mut expanded_factors=dimensionless.clone();
+    for (expr,values) in higher_terms{if !expanded.iter().any(|(term,_)|term==&expr){expanded.push((expr,values));}}
+    for (expr,values) in higher_factors{if !expanded_factors.iter().any(|(term,_)|term==&expr){expanded_factors.push((expr,values));}}
+    // Rank actual high-order basis terms directly, including those whose
+    // intermediate unit is not the target. Fit labels rank but never
+    // generate the terms. Selection labels are still withheld.
+    let (higher_candidates,higher_attempted)=numeric_frontier(&target,samples,&expanded,&expanded_factors,NONLINEAR_CANDIDATES,budget)?;
+    let higher_joint=joint_affine(&target,samples,&expanded,budget)?;
+    for c in higher_candidates.into_iter().chain(higher_joint){if !beam.iter().any(|v|v.expr==c.expr){beam.push(c);}}
     let (switches,switch_attempted)=switch_laws(ins,samples,&target,&base,&dimensionless,budget)?;
     // The branch frontier is constructed using fit data only; preserve it
     // separately rather than letting an already-good scalar beam erase it.
@@ -492,7 +509,8 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
     }).collect::<Vec<_>>();
     let residuals=samples.iter().zip(best.values.iter().zip(&target)).map(|(s,(v,t))|
         json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},"residual":v-t})).collect::<Vec<_>>();
-    Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"dimensionalPairAttempts":dimensional_attempted,"jointAffineAlternatives":joint_count,"nonlinearSearchAttempts":nonlinear_attempted,"switchSearchAttempts":switch_attempted,"fitMaximumError":best.fit,
+    Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"dimensionalPairAttempts":dimensional_attempted,"jointAffineAlternatives":joint_count,"nonlinearSearchAttempts":nonlinear_attempted,"switchSearchAttempts":switch_attempted,"higherOrderSearchAttempts":higher_attempted,
+        "aggregateBasis":aggregate_report,"higherOrderBasis":higher_report,"fitMaximumError":best.fit,
         "selectionMaximumError":selection,"tolerance":out.tolerance,"alternatives":alternatives,"rejected":rejected,"residuals":residuals,
         "uncertainty":if !variable{"unidentified-variable-response"}else{"bounded-observational-law-not-causal-proof"}}),variable))
 }
