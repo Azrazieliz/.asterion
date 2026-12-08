@@ -687,7 +687,7 @@ public final class PackageView extends View implements AutoCloseable {
             inspect.setText(published?"Open created file":"Inspect unpublished candidate");
             inspect.setEnabled(!running&&(published||value.optBoolean("previewAvailable")));
             JSONObject verification=value.optJSONObject("verification"),witnesses=verification==null?null:verification.optJSONObject("witnesses");
-            if(witnesses!=null){StringBuilder verdicts=new StringBuilder("\nIndependent review");java.util.Iterator<String> names=witnesses.keys();
+            if(witnesses!=null){StringBuilder verdicts=new StringBuilder("\nIndependent review\nVerifier: "+verification.optString("verifierNamespace")+" @ "+verification.optString("verifierRevision")+"\nCandidate: "+verification.optString("candidateRevision")+" · "+verification.optString("candidateSha256")+"\nIndependent: "+verification.optBoolean("independent")+" · Actual execution: "+verification.optBoolean("actualExecution"));java.util.Iterator<String> names=witnesses.keys();
                 while(names.hasNext()){String name=names.next();JSONObject witness=witnesses.optJSONObject(name);if(witness!=null)verdicts.append("\n").append(name.replace('_',' ')).append(": ").append(witness.optString("verdict","unknown"));}
                 status.append(verdicts.toString());}
             if(value.has("uncertainty")&&!value.isNull("uncertainty"))status.append("\nRetained uncertainty: "+String.valueOf(value.opt("uncertainty")));

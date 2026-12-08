@@ -1284,7 +1284,7 @@ async function durableCreator(initial, box, owner, expanded, automaticallyRun = 
     proceed.disabled = running || terminal(value.phase); pause.disabled = terminal(value.phase); cancel.disabled = terminal(value.phase);
     preview.disabled = running || !value.previewAvailable;
     review.replaceChildren();
-    if(value.verification?.witnesses){review.append(el("h4","Independent review"));for(const [name,witness] of Object.entries(value.verification.witnesses))review.append(el("p",`${words(name)}: ${String(witness.verdict ?? "unknown")}`,"copy"));}
+    if(value.verification?.witnesses){review.append(el("h4","Independent review"),valueView({verifierNamespace:value.verification.verifierNamespace,verifierRevision:value.verification.verifierRevision,candidateRevision:value.verification.candidateRevision,candidateSha256:value.verification.candidateSha256,independent:value.verification.independent===true,actualExecution:value.verification.actualExecution===true}));for(const [name,witness] of Object.entries(value.verification.witnesses))review.append(el("p",`${words(name)}: ${String(witness.verdict ?? "unknown")}`,"copy"));}
     if(value.uncertainty!=null){review.append(el("h4","Retained uncertainty"),valueView(value.uncertainty));}
     if (value.phase === "complete" && value.targetFile?.hostView && opened !== value.targetFile.revision) {
       opened = value.targetFile.revision; output.replaceChildren(await embeddedFile(value.targetFile, expanded, scope));
@@ -1475,27 +1475,29 @@ function durableResearch(initial,scope,mount) {
       (latest.boundedFrontierExhausted?" The bounded frontier is exhausted, not a proof of complete research.":"")+
       (latest.boundedStop?" "+display(latest.boundedStop):"")+
       (phase==="awaiting-host"?" Waiting for the opening host's authenticated discovery/acquisition receipt.":"")+
-      (admission?.blocked?" "+display(admission.blocked):"");
+      (admission?.blocked?" "+display(admission.blocked):"")+(latest.recoveryRequiresReplan?" Original-source recovery requires replanning before owner review.":"")+(latest.constructionQueueRenewalRequired?" Construction queue source authority must be renewed.":"");
     controls.replaceChildren(button("Refresh retained checkpoint",()=>change("inspect")));series.replaceChildren();roster.replaceChildren();
-    if(phase==="investigating"){controls.append(button("Investigate next native step",()=>change("advance"),"primary"));if(proposal)controls.append(button("Review current evidence",()=>change("review")));}
+    if(phase==="investigating"){controls.append(button("Investigate next native step",()=>change("advance"),"primary"));if(proposal&&!latest.recoveryRequiresReplan)controls.append(button("Review current evidence",()=>change("review")));}
     if(phase==="review"){
       controls.append(button("Continue investigating",()=>change("continueResearch")));
       if(scope.ownerSubmission){const submit=button("Authorize reviewed series and roster",()=>researchModal("Submit owner decisions",(pane,close)=>{
         pane.append(el("p","Authorize only the retained inclusion and exclusion decisions and selected series placement. Unreviewed candidates remain undecided. Canonical admission is separate.","copy"),
           button("Authorize",async()=>{close();await change("submit");},"primary"),button("Back",close));
-      }),"primary");submit.disabled=!latest.placementDecision||(latest.staleSelections||[]).length>0;controls.append(submit);}
+      }),"primary");submit.disabled=!latest.placementDecision||(latest.staleSelections||[]).length>0||latest.recoveryRequiresReplan===true;controls.append(submit);}
     }
     if(phase==="submitted")controls.append(button("Record authorized selection and learn preferences",()=>change("advance"),"primary"));
     if(["approved","admitting"].includes(phase)&&scope.canonicalAdmission)controls.append(button("Continue authorized canonical admission",()=>change("admit"),"primary"));
     if(["investigating","review","awaiting-host"].includes(phase))controls.append(button("Cancel investigation",()=>researchModal("Cancel investigation?",(pane,close)=>{
       pane.append(el("p","Retained evidence and previous decisions are not silently replaced."),button("Cancel investigation",async()=>{close();await change("cancel");}),button("Back",close));
     })));
-    if(admission){series.append(el("h4","Canonical outcome"));if(admission.series)series.append(el("p",display(admission.series)));
+    if(latest.sourceRecovery?.length)series.append(el("h4","Retained source recovery"),valueView(latest.sourceRecovery));
+    if(latest.withdrawnSelections?.length)series.append(el("h4","Withdrawn selections"),valueView(latest.withdrawnSelections));
+    if(admission){series.append(el("h4","Canonical outcome"),el("p","Canonical write: "+(latest.canonicalWrite?"recorded":"not recorded")+" · External canonical write: "+(latest.externalCanonicalWrite?"recorded":"not recorded"),"caption"));if(admission.series)series.append(el("p",display(admission.series)));
       series.append(el("p",Object.keys(admission.characters||{}).length+" actual Character admission records; operational construction remains separate.","caption"));}
     if(!proposal)return;
     const placement=proposal.placement||{};series.append(el("h4","Series placement"));
     if(latest.placementDecision)series.append(valueView(latest.placementDecision));
-    if(phase==="review"&&scope.ownerSubmission)series.append(button("Choose investigated series placement",()=>choosePlacement(placement)));
+    if(phase==="review"&&scope.ownerSubmission&&!latest.recoveryRequiresReplan)series.append(button("Choose investigated series placement",()=>choosePlacement(placement)));
     const candidates=proposal.candidates||[], stale=latest.staleSelections||[];
     roster.append(el("h4",candidates.length+" investigated candidates"),el("p",stale.length+" selections require renewed review.","caption"));
     if(phase==="review"&&scope.ownerSubmission)for(const key of stale.filter(k=>!candidates.some(c=>c.key===k)).slice(0,PAGE))
@@ -1511,7 +1513,7 @@ function durableResearch(initial,scope,mount) {
         el("p","Affiliation: "+display(row.affiliations)+" · Continuity: "+display(row.continuity),"copy"),
         el("p","Owner decision: "+words(latest.decisions?.[row.key]||"undecided")+" · Suggestion: "+words(row.recommendation?.suggestion||"undecided"),"copy"),
         button("Inspect candidate evidence and portrait alternatives",()=>inspect(row)));
-      if(phase==="review"&&scope.ownerSubmission)card.append(button("Include with identity and portrait review",()=>include(row),"primary"),button("Exclude",()=>decide(row,"exclude")),button("Leave undecided",()=>decide(row,"undecided")));
+      if(phase==="review"&&scope.ownerSubmission&&!latest.recoveryRequiresReplan)card.append(button("Include with identity and portrait review",()=>include(row),"primary"),button("Exclude",()=>decide(row,"exclude")),button("Leave undecided",()=>decide(row,"undecided")));
       grid.append(card);
     }
     roster.append(grid);const nav=el("div",null,"actions");
@@ -1855,6 +1857,10 @@ function retainedMethodologyInspection(handle, owner, expanded){
     if(!offer.available||owner.viewScope?.disposed)return;
     if(offer.protocol!=="asterion.original-character/1"||Object.keys(selection).some(key=>offer.selection?.[key]!==selection[key])||!offer.routes?.length)
       throw new Error("The original Character offer does not bind this retained candidate.");
+    const inventory=offer.originalInventory;
+    if(inventory?.schema!=="asterion.original-character-source-inventory/1"||!inventory.completeNativeEnvelopeRetained||inventory.claimsCanonicalTruth!==false||!/^([a-f0-9]{64})$/.test(offer.sourceRoot)||!Array.isArray(inventory.rows)||!inventory.rows.length||inventory.rows.length>4096||inventory.rows.some(row=>typeof row.sourcePointer!=="string"||!row.sourcePointer.startsWith("/")||typeof row.role!=="string"||typeof row.contextEligible!=="boolean"||!/^([a-f0-9]{64})$/.test(row.digest)||!Number.isSafeInteger(row.nativeBytes)||row.nativeBytes<0))throw new Error("The producer has not exposed the authenticated original source inventory.");
+    if(digest!==null&&digest!==offer.sourceRoot)throw new Error("Original source inventory does not match the retained construction.");
+    digest=offer.sourceRoot;
     promotion.append(button("Create independent Character Knowledge",()=>{
       const dialog=el("dialog",null,"native-creator-form"),form=el("div",null,"card-body"),route=el("select"),name=el("input");
       name.type="text";name.maxLength=256;name.placeholder="Character name";name.setAttribute("aria-label","Character name");
@@ -1873,9 +1879,15 @@ function retainedMethodologyInspection(handle, owner, expanded){
           work.replaceChildren();await durableCreator(initial,work,owner,expanded,true);
         }catch(problem){node.disabled=false;error(problem);}
       },"primary"),button("Close",()=>{dialog.close();dialog.remove();}));
+      const inventoryPane=el("section",null,"native-source-inventory"),rows=el("div"),navigation=el("div",null,"actions");let offset=0;
+      const renderInventory=()=>{rows.replaceChildren();navigation.replaceChildren();for(const fragment of inventory.rows.slice(offset,offset+16)){
+        const card=el("div",null,"record");card.append(el("strong",fragment.role),el("code",fragment.sourcePointer),el("small",fragment.nativeBytes+" native bytes · "+(fragment.contextEligible?"Context eligible; not omitted":"Requires operative preservation")),button("Inspect exact source fragment",async()=>{dialog.close();dialog.remove();await page(fragment.sourcePointer,0);}));rows.append(card);
+      }navigation.append(el("span",(offset+1)+"–"+Math.min(offset+16,inventory.rows.length)+" of "+inventory.rows.length));
+        if(offset>0)navigation.append(button("Previous",()=>{offset-=16;renderInventory();}));if(offset+16<inventory.rows.length)navigation.append(button("Next",()=>{offset+=16;renderInventory();}));};
+      inventoryPane.append(el("h3","Authenticated original source inventory"),el("p","Source root: "+offer.sourceRoot),el("p","This inventory is not an independent preservation verdict or canonical identity. The Creator's independent review must establish actual preservation."),rows,navigation);renderInventory();
       dialog.addEventListener("cancel",()=>dialog.remove());form.append(el("h2","Create independent Character Knowledge"),
         el("p","Preserve the selected native construction and its representations. Independent review precedes publication; canonical registration is separate.","copy"),
-        route,name,controls);dialog.append(form);document.body.append(dialog);dialog.showModal();
+        inventoryPane,route,name,controls);dialog.append(form);document.body.append(dialog);dialog.showModal();
     },"primary"));
   }
   let digest=null,ticket=0,loaded=false;

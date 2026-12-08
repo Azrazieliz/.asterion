@@ -193,6 +193,9 @@ final class NativeResultPane {
     private void showPromotionForm(JSONObject candidate,JSONObject offer){
         try{
             JSONArray routes=offer.getJSONArray("routes");if(routes.length()==0)throw new IOException("No authorized independent Character destination.");
+            JSONObject inventory=offer.getJSONObject("originalInventory");String root=offer.getString("sourceRoot");JSONArray fragments=inventory.getJSONArray("rows");
+            if(!"asterion.original-character-source-inventory/1".equals(inventory.getString("schema"))||!inventory.getBoolean("completeNativeEnvelopeRetained")||inventory.getBoolean("claimsCanonicalTruth")||!root.matches("[a-f0-9]{64}")||fragments.length()==0||fragments.length()>4096)throw new IOException("Invalid authenticated original inventory");
+            for(int i=0;i<fragments.length();i++){JSONObject row=fragments.getJSONObject(i);if(!row.getString("sourcePointer").startsWith("/")||!row.getString("digest").matches("[a-f0-9]{64}")||row.getLong("nativeBytes")<0)throw new IOException("Invalid source fragment");row.getBoolean("contextEligible");row.getString("role");}
             LinearLayout content=new LinearLayout(context);content.setOrientation(1);
             TextView guidance=new TextView(context);guidance.setText("Candidate "+(candidate.getLong("index")+1)+" · Preserve the original native construction and its representations. Independent review precedes publication; canonical registration is separate.");content.addView(guidance);
             Spinner route=new Spinner(context);ArrayList<String> labels=new ArrayList<>();
@@ -205,8 +208,19 @@ final class NativeResultPane {
                 public void onNothingSelected(AdapterView<?> parent){}
                 public void onItemSelected(AdapterView<?> parent,View item,int index,long id){setIdentity.run();}
             });setIdentity.run();
-            AlertDialog form=new AlertDialog.Builder(context).setTitle("Create independent Character Knowledge").setView(content)
+            TextView evidence=new TextView(context);evidence.setText("Authenticated original source inventory\n"+root+"\nNot a preservation verdict or canonical identity.");content.addView(evidence);
+            LinearLayout fragmentsPane=new LinearLayout(context);fragmentsPane.setOrientation(1);content.addView(fragmentsPane);
+            final int[] offset={0};final AlertDialog[] holder={null};
+            Runnable renderFragments=new Runnable(){public void run(){fragmentsPane.removeAllViews();try{
+                for(int i=offset[0];i<Math.min(offset[0]+16,fragments.length());i++){JSONObject row=fragments.getJSONObject(i);String pointer=row.getString("sourcePointer");Button open=new Button(context);open.setAllCaps(false);open.setText(row.getString("role")+" · "+pointer+"\n"+row.getLong("nativeBytes")+" native bytes · "+(row.getBoolean("contextEligible")?"Context eligible":"Requires operative preservation"));open.setOnClickListener(v->{if(holder[0]!=null)holder[0].dismiss();inspectCandidate(candidate,pointer,0,root);});fragmentsPane.addView(open);}
+                TextView page=new TextView(context);page.setText((offset[0]+1)+"–"+Math.min(offset[0]+16,fragments.length())+" / "+fragments.length());fragmentsPane.addView(page);
+                if(offset[0]>0){Button back=new Button(context);back.setText("Previous fragments");back.setOnClickListener(v->{offset[0]-=16;run();});fragmentsPane.addView(back);}
+                if(offset[0]+16<fragments.length()){Button next=new Button(context);next.setText("Next fragments");next.setOnClickListener(v->{offset[0]+=16;run();});fragmentsPane.addView(next);}
+            }catch(Exception e){failure.report(e);}}};renderFragments.run();
+            ScrollView scroll=new ScrollView(context);scroll.addView(content);
+            AlertDialog form=new AlertDialog.Builder(context).setTitle("Create independent Character Knowledge").setView(scroll)
                 .setPositiveButton("Create or reopen job",null).setNegativeButton("Close",null).create();
+            holder[0]=form;
             form.setOnShowListener(d->form.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 String identity=name.getText().toString().trim();JSONObject selected=routes.optJSONObject(route.getSelectedItemPosition());
                 if(identity.isEmpty()||selected==null){name.setError("Select a destination and enter a Character name");return;}

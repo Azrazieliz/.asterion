@@ -151,17 +151,21 @@ final class NativeResearchPane implements Closeable {
             if(!report.isNull("boundedStop"))message+="\n"+report.opt("boundedStop");
             if("awaiting-host".equals(phase))message+="\nWaiting for the opening host's authenticated discovery/acquisition receipt.";
             JSONObject admission=object(report,"admission");if(!admission.isNull("blocked"))message+="\nCanonical admission: "+admission.opt("blocked");
+            if(report.optBoolean("recoveryRequiresReplan"))message+="\nOriginal-source recovery requires replanning before owner review.";
+            if(report.optBoolean("constructionQueueRenewalRequired"))message+="\nConstruction queue source authority must be renewed.";
             detail.setText(message);
+            if(rows(report,"sourceRecovery").length()>0)text(placement,"Retained source recovery: "+rows(report,"sourceRecovery").toString());
+            if(rows(report,"withdrawnSelections").length()>0)text(placement,"Withdrawn selections: "+rows(report,"withdrawnSelections").toString());
             button(controls,"Refresh retained checkpoint",()->change("inspect",null));
             if("investigating".equals(phase)){button(controls,"Investigate next native step",()->change("advance",null));
-                if(!report.isNull("proposal"))button(controls,"Review current evidence",()->change("review",null));}
+                if(!report.isNull("proposal")&&!report.optBoolean("recoveryRequiresReplan"))button(controls,"Review current evidence",()->change("review",null));}
             if("review".equals(phase)){
                 button(controls,"Continue investigating",()->change("continueResearch",null));
                 if(scope.optBoolean("ownerSubmission")){
                     Button submit=button(controls,"Authorize reviewed series and roster",()->new AlertDialog.Builder(context()).setTitle("Submit owner decisions")
                         .setMessage("Authorize only the retained inclusion and exclusion decisions and the selected series placement. Unreviewed candidates remain undecided. Canonical admission is separate.")
                         .setNegativeButton("Back",null).setPositiveButton("Authorize",(d,w)->change("submit",null)).show());
-                    submit.setEnabled(!report.isNull("placementDecision")&&rows(report,"staleSelections").length()==0);
+                    submit.setEnabled(!report.isNull("placementDecision")&&rows(report,"staleSelections").length()==0&&!report.optBoolean("recoveryRequiresReplan"));
                 }
             }
             if("submitted".equals(phase))button(controls,"Record authorized selection and learn preferences",()->change("advance",null));
@@ -171,7 +175,7 @@ final class NativeResearchPane implements Closeable {
                 button(controls,"Cancel investigation",()->new AlertDialog.Builder(context()).setTitle("Cancel investigation?").setMessage("Retained evidence and previous decisions are not silently replaced.")
                     .setNegativeButton("Back",null).setPositiveButton("Cancel investigation",(d,w)->change("cancel",null)).show());
             if(!report.isNull("admission")){
-                text(placement,"Canonical outcome");
+                text(placement,"Canonical outcome · Local canonical write: "+report.optBoolean("canonicalWrite")+" · External canonical write: "+report.optBoolean("externalCanonicalWrite"));
                 JSONObject series=admission.optJSONObject("series");if(series!=null)text(placement,series.optString("canonicalId")+" · "+series.optString("canonicalName"));
                 JSONObject characters=object(admission,"characters");text(placement,characters.length()+" actual Character admission records");
                 text(placement,"Operational Character construction remains separate from the canonical roster.");
@@ -179,10 +183,10 @@ final class NativeResearchPane implements Closeable {
             if(!report.isNull("proposal")){
                 JSONObject series=object(proposal,"placement");text(placement,"Series placement");
                 if(!report.isNull("placementDecision"))text(placement,report.optJSONObject("placementDecision").toString());
-                if("review".equals(phase)&&scope.optBoolean("ownerSubmission"))button(placement,"Choose investigated series placement",()->choosePlacement(series));
+                if("review".equals(phase)&&scope.optBoolean("ownerSubmission")&&!report.optBoolean("recoveryRequiresReplan"))button(placement,"Choose investigated series placement",()->choosePlacement(series));
                 JSONArray candidates=rows(proposal,"candidates"),stale=rows(report,"staleSelections");
                 text(roster,candidates.length()+" investigated candidates · "+stale.length()+" selections require renewed review");
-                if(stale.length()>0&&"review".equals(phase)&&scope.optBoolean("ownerSubmission")){
+                if(stale.length()>0&&"review".equals(phase)&&scope.optBoolean("ownerSubmission")&&!report.optBoolean("recoveryRequiresReplan")){
                     for(int i=0;i<Math.min(stale.length(),PAGE);i++){final String key=stale.optString(i);
                         if(find(candidates,key)==null)button(roster,"Withdraw disappeared selection "+key,()->decide(key,"undecided",null));}
                 }
@@ -208,7 +212,7 @@ final class NativeResearchPane implements Closeable {
             text(card,"Affiliation: "+rows(row,"affiliations")+"\nContinuity: "+rows(row,"continuity"));
             text(card,"Owner decision: "+object(report,"decisions").optString(key,"undecided")+" · Suggestion: "+object(row,"recommendation").optString("suggestion","undecided"));
             button(card,"Inspect candidate evidence and portrait alternatives",()->inspectCandidate(row));
-            if("review".equals(phase)&&scope.optBoolean("ownerSubmission")){
+            if("review".equals(phase)&&scope.optBoolean("ownerSubmission")&&!report.optBoolean("recoveryRequiresReplan")){
                 button(card,"Include with explicit identity and portrait review",()->chooseIdentity(row));
                 button(card,"Exclude",()->decide(key,"exclude",null));
                 button(card,"Leave undecided",()->decide(key,"undecided",null));
